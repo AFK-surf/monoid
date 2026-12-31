@@ -86,7 +86,7 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   }
   if seen {
     let value = match windows {
-      base_codec::Json::Arr(ws) if pt_any_used(windows) || pt_any_used(scoped) => wp_used_windows(ws, cj_arr_of(scoped), c.lang)
+      base_codec::Json::Arr(ws) if pt_any_used(windows) || pt_any_used(scoped) => wp_used_windows(quota_apply_pool_expiries(q, ws, c.now), cj_arr_of(scoped), c.lang)
       _ => wp_plain_windows(present_times(windows, c))
     }
     fields.push(("windows", value))
@@ -95,7 +95,7 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   let last = cj_at(q, "last")
   if cj_is_obj(last) {
     let kept = wp_picked(last, ["checkedAt"])
-    kept.push(("windows", wp_used_windows(cj_arr(last, "windows"), cj_arr(last, "scoped"), c.lang)))
+    kept.push(("windows", wp_used_windows(quota_apply_pool_expiries(last, cj_arr(last, "windows"), c.now), cj_arr(last, "scoped"), c.lang)))
     fields.push(("last", base_codec::json_obj(kept)))
   }
   base_codec::json_obj(fields)

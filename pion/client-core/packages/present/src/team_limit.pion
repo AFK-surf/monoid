@@ -64,16 +64,51 @@ fn team_window_spent(w : base_codec::Json, at : Double) -> base_codec::Json {
   cj_with(cj_with(w, "usedPercent", base_codec::json_int(100)), "resetsAt", base_codec::json_num(till))
 }
 
-/// `quota` as it is known at `now`: a window used up whose time to refill has come is left out, what is left in it not
-/// known till its station reads it again (a refused account's, of whose quota nothing is to be believed).
+fn quota_window_non_recurring(w : base_codec::Json) -> Bool {
+  match cj_string(w, "kind") {
+    Some("trial") | Some("bonus") => true
+    _ => false
+  }
+}
+
+/// Apply elapsed `poolExpiries` on `quota` to `windows` at `now` (`now > 0`).
+fn quota_apply_pool_expiries(quota : base_codec::Json, windows : Array[base_codec::Json], now : Int64) -> Array[base_codec::Json] {
+  if now <= 0L {
+    return windows
+  }
+  let pct = match account_rules::quota_pool_expiry_used_pct_json(quota, now.to_double()) {
+    Some(p) => p
+    None => return windows
+  }
+  let out : Array[base_codec::Json] = Array::with_capacity(windows.length())
+  let pct_json = base_codec::json_int(pct)
+  for w in windows {
+    let reset = !quota_window_non_recurring(w) && match cj_num(w, "resetsAt") {
+      Some(r) => r <= now.to_double()
+      None => false
+    }
+    if reset {
+      out.push(w)
+    } else {
+      out.push(cj_with(w, "usedPercent", pct_json))
+    }
+  }
+  out
+}
+
+/// `quota` as it is known at `now`: elapsed `poolExpiries` update window usage, and a recurring window used up whose
+/// time to refill has come is left out, what is left in it not known till its station reads it again.
 pub fn quota_known(quota : base_codec::Json, now : Int64) -> base_codec::Json {
-  let windows = cj_arr(quota, "windows")
+  let raw_windows = cj_arr(quota, "windows")
+  let windows = quota_apply_pool_expiries(quota, raw_windows, now)
+  let mut changed = !physical_equal(windows, raw_windows)
   let kept : Array[base_codec::Json] = []
   for w in windows {
+    let non_rec = quota_window_non_recurring(w)
     match (cj_num(w, "usedPercent"), cj_num(w, "resetsAt")) {
-      (Some(u), Some(r)) if u >= 100.0 && r <= now.to_double() => ()
+      (Some(u), Some(r)) if !non_rec && u >= 100.0 && r <= now.to_double() => changed = true
       _ => kept.push(w)
     }
   }
-  if kept.length() == windows.length() { quota } else { cj_with(quota, "windows", base_codec::json_arr(kept)) }
+  if !changed { quota } else { cj_with(quota, "windows", base_codec::json_arr(kept)) }
 }

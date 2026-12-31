@@ -744,9 +744,13 @@ fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
     match cj_num(wins[i], "usedPercent") {
       Some(u) => if u >= 100.0 {
         any = true
-        let at = match cj_num(wins[i], "resetsAt") {
-          Some(r) => r
-          None => CH_FOREVER
+        let at = if quota_window_non_recurring(wins[i]) {
+          CH_FOREVER
+        } else {
+          match cj_num(wins[i], "resetsAt") {
+            Some(r) => r
+            None => CH_FOREVER
+          }
         }
         if at > max {
           max = at

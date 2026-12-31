@@ -53,7 +53,8 @@ pub struct ProfileQuota {
   pub extra_usage : Option[Bool]
   pub detail : Option[String]
   pub checked_at : Int64
-  pub pool_expires_at : Option[Int64]
+  pub pool_expiries : Array[(Int64, Int)]
+  pub non_recurring : Bool
 }
 
 pub struct ProfileCheck {
@@ -81,7 +82,8 @@ pub fn ProfileHealth::ok(windows : Array[QuotaWindow]) -> ProfileHealth {
       extra_usage: None,
       detail: None,
       checked_at: 0L,
-      pool_expires_at: None,
+      pool_expiries: [],
+      non_recurring: false,
     }),
     spent: false,
     host_unreachable: false,
@@ -153,25 +155,35 @@ pub fn is_session_capped(profile : Profile, cap : Option[Int], total_active : In
   }
 }
 
-/// Whether `quota`'s supplemental credit pool (`pool_expires_at`) has expired at `now_ms`
-/// before any recurring allowance window has reset.
-pub fn quota_pool_expired(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+/// Effective `usedPercent` from elapsed `pool_expiries` at `now_ms`, or `None` when none has elapsed
+/// or a recurring window has already reset.
+pub fn quota_pool_expiry_used_pct(quota : Option[ProfileQuota], now_ms : Int64) -> Option[Int] {
   match quota {
-    Some(q) if q.state == "ok" => {
+    Some(q) if q.state == "ok" && q.pool_expiries.length() > 0 => {
       let ws : Array[(Int, Option[Int64], Option[Int])] = []
       for i in 0..<q.windows.length() {
         let w = q.windows[i]
         ws.push((w.used_percent, w.resets_at, w.minutes))
       }
-      account_rules::quota_pool_expired_ms(q.pool_expires_at, ws, now_ms)
+      account_rules::quota_pool_expiry_used_pct_ms(q.pool_expiries, ws, now_ms)
     }
-    _ => false
+    _ => None
+  }
+}
+
+fn window_effective_used_for(q : ProfileQuota, w : QuotaWindow, pool_pct : Option[Int], now_ms : Int64) -> Int {
+  if !q.non_recurring && account_rules::window_reset_ms(w.resets_at, now_ms) {
+    return 0
+  }
+  match pool_pct {
+    Some(p) => p
+    None => w.used_percent
   }
 }
 
 fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWindow] {
   let out : Array[QuotaWindow] = []
-  let expired = quota_pool_expired(quota, now_ms)
+  let pool_pct = quota_pool_expiry_used_pct(quota, now_ms)
   match quota {
     Some(q) => {
       if q.state != "ok" {
@@ -179,10 +191,9 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
       }
       for i in 0..<q.windows.length() {
         let w = q.windows[i]
-        let eff = if expired { 100 } else { account_rules::window_effective_used_pct(w.used_percent, w.resets_at, now_ms) }
         out.push(QuotaWindow::{
           label: w.label,
-          used_percent: eff,
+          used_percent: window_effective_used_for(q, w, pool_pct, now_ms),
           resets_at: w.resets_at,
           minutes: w.minutes,
           model_scope: w.model_scope,
@@ -194,20 +205,26 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
   out
 }
 
-fn quota_window_pairs(q : ProfileQuota) -> Array[(Int, Option[Int64])] {
-  let out : Array[(Int, Option[Int64])] = []
-  for i in 0..<q.windows.length() {
-    let w = q.windows[i]
-    out.push((w.used_percent, w.resets_at))
-  }
-  out
-}
-
 pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
-  if quota_pool_expired(quota, now_ms) { return 100 }
   match quota {
-    Some(q) => account_rules::quota_windows_used_max(q.state, quota_window_pairs(q), now_ms)
-    None => account_rules::quota_windows_used_max("", [], now_ms)
+    Some(q) if q.state == "ok" => {
+      let pool_pct = quota_pool_expiry_used_pct(quota, now_ms)
+      if q.windows.length() == 0 {
+        return match pool_pct {
+          Some(p) => p
+          None => 50
+        }
+      }
+      let mut m = window_effective_used_for(q, q.windows[0], pool_pct, now_ms)
+      for i in 1..<q.windows.length() {
+        let u = window_effective_used_for(q, q.windows[i], pool_pct, now_ms)
+        if u > m {
+          m = u
+        }
+      }
+      m
+    }
+    _ => 50
   }
 }
 
@@ -314,11 +331,7 @@ pub fn quota_unavailable(h : ProfileHealth) -> Bool {
 }
 
 pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
-  if quota_pool_expired(quota, now_ms) { return false }
-  match quota {
-    Some(q) => account_rules::quota_windows_within_limit(q.state, quota_window_pairs(q), now_ms)
-    None => account_rules::quota_windows_within_limit("", [], now_ms)
-  }
+  quota_used_max(quota, now_ms) < 100
 }
 
 pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
@@ -341,7 +354,28 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
     Some(s) => s
     None => return None
   }
-  let windows = parse_quota_windows(base_codec::json_get(obj, "windows"))
+  let windows_raw = base_codec::json_get(obj, "windows")
+  let windows = parse_quota_windows(windows_raw)
+  let non_recurring = match windows_raw {
+    Some(base_codec::Json::Arr(xs)) if windows.length() > 0 => {
+      let mut saw = false
+      let mut all_nr = true
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Obj(_) => {
+            saw = true
+            match station_common::json_str_field(xs[i], "kind") {
+              Some("trial") | Some("bonus") => ()
+              _ => all_nr = false
+            }
+          }
+          _ => ()
+        }
+      }
+      saw && all_nr
+    }
+    _ => false
+  }
   let scoped = parse_quota_windows(base_codec::json_get(obj, "scoped"))
   let credits = match base_codec::json_get(obj, "credits") {
     Some(c) => {
@@ -369,7 +403,22 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
     Some(ms) => ms
     None => 0L
   }
-  let pool_expires_at = parse_epoch_ms(base_codec::json_get(obj, "poolExpiresAt"))
+  let pool_expiries : Array[(Int64, Int)] = []
+  match base_codec::json_get(obj, "poolExpiries") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match (parse_epoch_ms(base_codec::json_get(xs[i], "at")), base_codec::json_get(xs[i], "usedPercent")) {
+          (Some(at), Some(base_codec::Json::Num(p, _))) if at > 0L => {
+            let pct = p.round().to_int()
+            let clamped = if pct < 0 { 0 } else if pct > 100 { 100 } else { pct }
+            pool_expiries.push((at, clamped))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
   Some(ProfileQuota::{
     state: state,
     windows: windows,
@@ -378,7 +427,8 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
     extra_usage: None,
     detail: station_common::json_str_field(obj, "detail"),
     checked_at: checked_at,
-    pool_expires_at: pool_expires_at,
+    pool_expiries: pool_expiries,
+    non_recurring: non_recurring,
   })
 }
 
@@ -809,26 +859,37 @@ pub fn overage_window_since_ms(quota : Option[ProfileQuota], now_ms : Int64) -> 
     Some(v) => v
     None => return None
   }
+  let pool_pct = quota_pool_expiry_used_pct(quota, now_ms)
   let epoch_parts : Array[String] = []
   let mut max_since = -1L
   for i in 0..<q.windows.length() {
     let w = q.windows[i]
-    let refilled = account_rules::window_reset_ms(w.resets_at, now_ms)
-    if w.used_percent >= 100 && !refilled {
-      let key_part = match w.resets_at {
-        Some(r) => r.to_string()
-        None => w.label + ":none"
+    let eff_used = window_effective_used_for(q, w, pool_pct, now_ms)
+    let refilled = !q.non_recurring && account_rules::window_reset_ms(w.resets_at, now_ms)
+    if eff_used >= 100 && !refilled {
+      let key_part = if q.non_recurring {
+        w.label + ":none"
+      } else {
+        match w.resets_at {
+          Some(r) => r.to_string()
+          None => w.label + ":none"
+        }
       }
       epoch_parts.push(key_part)
-      let start_ms = match (w.resets_at, w.minutes) {
-        (Some(r), Some(mins)) if mins > 0 => {
-          let s = r - mins.to_int64() * 60000L
-          let nonneg = if s > 0L { s } else { 0L }
-          if nonneg > now_ms { now_ms } else { nonneg }
-        }
-        _ => {
-          let s = now_ms - DAY_MS
-          if s > 0L { s } else { 0L }
+      let start_ms = if q.non_recurring {
+        let s = now_ms - DAY_MS
+        if s > 0L { s } else { 0L }
+      } else {
+        match (w.resets_at, w.minutes) {
+          (Some(r), Some(mins)) if mins > 0 => {
+            let s = r - mins.to_int64() * 60000L
+            let nonneg = if s > 0L { s } else { 0L }
+            if nonneg > now_ms { now_ms } else { nonneg }
+          }
+          _ => {
+            let s = now_ms - DAY_MS
+            if s > 0L { s } else { 0L }
+          }
         }
       }
       if start_ms > max_since {

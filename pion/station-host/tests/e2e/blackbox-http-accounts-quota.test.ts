@@ -739,17 +739,19 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     const none = await quota("k-empty");
     assert.deepEqual([none.state, none.detail], ["unavailable", "登录已过期或失效"]);
     // Bonuses alone (no base allowance, no trial): ok, with a bonus window.
-    kiroAnswer = () => ({ status: 200, body: { subscriptionInfo: { subscriptionTitle: "KIRO FREE" }, usageBreakdownList: [{ resourceType: "CREDIT", usageLimit: 0, currentUsage: 0, bonuses: [{ bonusCode: "WELCOME", status: "ACTIVE", usageLimit: 100, currentUsage: 25, expiresAt: 1799999999 }] }] } });
+    const futureExpirySec = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
+    const futureExpiryMs = futureExpirySec * 1000;
+    kiroAnswer = () => ({ status: 200, body: { subscriptionInfo: { subscriptionTitle: "KIRO FREE" }, usageBreakdownList: [{ resourceType: "CREDIT", usageLimit: 0, currentUsage: 0, bonuses: [{ bonusCode: "WELCOME", status: "ACTIVE", usageLimit: 100, currentUsage: 25, expiresAt: futureExpirySec }] }] } });
     const bonus = await quota("k1");
     assert.equal(bonus.state, "ok", JSON.stringify(bonus));
-    assert.deepEqual(bonus.windows, [{ label: "赠送", kind: "bonus", usedPercent: 25, resetsAt: 1799999999000 }]);
+    assert.deepEqual(bonus.windows, [{ label: "赠送", kind: "bonus", usedPercent: 25, resetsAt: futureExpiryMs }]);
     assert.deepEqual(bonus.credits, { hasCredits: true, unlimited: false, balance: "75 / 100" });
     // A free tier's active trial (a bonus spent beside it, one expired left out).
     kiroAnswer = () => ({ status: 200, body: { overageConfiguration: { overageStatus: "ENABLED" }, subscriptionInfo: { subscriptionTitle: "KIRO FREE" }, usageBreakdownList: [{ resourceType: "CREDIT", usageLimit: 0, currentUsage: 0,
-      freeTrialInfo: { freeTrialStatus: "ACTIVE", usageLimitWithPrecision: 500.0, currentUsageWithPrecision: 500.0, freeTrialExpiry: 1799999999.0 },
+      freeTrialInfo: { freeTrialStatus: "ACTIVE", usageLimitWithPrecision: 500.0, currentUsageWithPrecision: 500.0, freeTrialExpiry: futureExpirySec },
       bonuses: [{ status: "ACTIVE", usageLimit: 100, currentUsage: 100 }, { status: "EXPIRED", usageLimit: 999, currentUsage: 0 }] }] } });
     const trial = await quota("k1");
-    assert.deepEqual([trial.state, trial.plan, trial.windows, trial.credits], ["ok", "Kiro Free", [{ label: "试用", kind: "trial", usedPercent: 100, resetsAt: 1799999999000 }], { hasCredits: true, unlimited: false, balance: "0 / 600", overage: true }]);
+    assert.deepEqual([trial.state, trial.plan, trial.windows, trial.credits], ["ok", "Kiro Free", [{ label: "试用", kind: "trial", usedPercent: 100, resetsAt: futureExpiryMs }], { hasCredits: true, unlimited: false, balance: "0 / 600", overage: true }]);
     // An OIDC login asked with its token for its profile; a token that does not read is no login.
     kiroAnswer = () => ({ status: 200, body: okBody });
     kiroAsked.length = 0;

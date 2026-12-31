@@ -281,18 +281,33 @@ test "fb293_pr3: profile_is_billed_per_use and local_switch_candidates enforce b
   account_rules_must(u_empty_auth.own_ok, "empty own_profile retains own_ok=true on auth:")
 }
 
-test "poolExpiresAt expires cached supplemental pool before monthly reset and recovers on reset" {
-  let q_monthly = ar_parse("{\"state\":\"ok\",\"poolExpiresAt\":2000,\"windows\":[{\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1500\"}}")
-  account_rules_must(!quota_exhausted(q_monthly, "claude-opus-5-5", 1500.0), "usable before poolExpiresAt")
-  account_rules_must(quota_left_percent(q_monthly, "claude-opus-5-5", 1500.0) == Some(33.0), "left percent before expiry")
-  account_rules_must(quota_exhausted(q_monthly, "claude-opus-5-5", 2000.0), "exhausted once poolExpiresAt elapses before monthly reset")
-  account_rules_must(quota_left_percent(q_monthly, "claude-opus-5-5", 2000.0) is None, "no left percent once supplemental pool expires")
-  account_rules_must(quota_refill_at(q_monthly, "claude-opus-5-5", 2000.0) == Some(5000.0), "refill points to monthly reset")
-  account_rules_must(!quota_exhausted(q_monthly, "claude-opus-5-5", 5000.0), "recovers once recurring monthly window resets")
-  let q_trial_only = ar_parse("{\"state\":\"ok\",\"poolExpiresAt\":2000,\"windows\":[{\"usedPercent\":20,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 500\"}}")
-  account_rules_must(!quota_exhausted(q_trial_only, "claude-opus-5-5", 1500.0), "trial usable before expiry")
-  account_rules_must(quota_exhausted(q_trial_only, "claude-opus-5-5", 2000.0), "non-recurring trial stays exhausted past expiry")
-  account_rules_must(quota_refill_at(q_trial_only, "claude-opus-5-5", 2000.0) is None, "non-recurring trial has no refill")
-  let q_overage = ar_parse("{\"state\":\"ok\",\"poolExpiresAt\":2000,\"windows\":[{\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"500 / 1500\"}}")
-  account_rules_must(!quota_exhausted(q_overage, "claude-opus-5-5", 2000.0), "overage credits stay usable past poolExpiresAt")
+test "poolExpiries step cached usage, respect partial expiry, and keep non-recurring windows from faking refill" {
+  // Partial expiry at 2000 (99% used, 1% left), full exhaustion at 3000, monthly reset at 5000.
+  let q_partial = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":99},{\"at\":3000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"}}")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 1500.0), "usable before first expiry")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 1500.0) == Some(50.0), "50% left before first expiry")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 2000.0), "still usable with 1% left after partial expiry")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 2000.0) == Some(1.0), "partial expiry drops left percent to 1%")
+  account_rules_must(quota_refill_at(q_partial, "claude-opus-5-5", 2000.0) is None, "not exhausted at 99%")
+  account_rules_must(quota_exhausted(q_partial, "claude-opus-5-5", 3000.0), "exhausted once final supplemental bucket expires")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 3000.0) is None, "no left percent at 100%")
+  account_rules_must(quota_refill_at(q_partial, "claude-opus-5-5", 3000.0) == Some(5000.0), "refill points to monthly reset")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 5000.0), "recovers once recurring monthly window resets")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 5000.0) == Some(100.0), "100% left on monthly reset")
+
+  // Exhausted non-recurring trial window never reports expiry as a refill time and stays exhausted past expiry.
+  let q_trial_spent = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"}}")
+  account_rules_must(quota_exhausted(q_trial_spent, "claude-opus-5-5", 1900.0), "exhausted trial before expiry")
+  account_rules_must(quota_refill_at(q_trial_spent, "claude-opus-5-5", 1900.0) is None, "exhausted trial expiry is not a refill time")
+  account_rules_must(quota_exhausted(q_trial_spent, "claude-opus-5-5", 2500.0), "exhausted trial stays exhausted past expiry")
+  account_rules_must(quota_refill_at(q_trial_spent, "claude-opus-5-5", 2500.0) is None, "expired trial has no refill")
+
+  // Active trial-only account expires at 2000 and stays exhausted rather than resetting to 0%.
+  let q_trial_active = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"trial\",\"usedPercent\":20,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 500\"}}")
+  account_rules_must(!quota_exhausted(q_trial_active, "claude-opus-5-5", 1500.0), "trial usable before expiry")
+  account_rules_must(quota_exhausted(q_trial_active, "claude-opus-5-5", 2000.0), "non-recurring trial exhausted at expiry")
+
+  // Overage credits keep account usable past poolExpiries.
+  let q_overage = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"500 / 1500\"}}")
+  account_rules_must(!quota_exhausted(q_overage, "claude-opus-5-5", 2000.0), "overage credits stay usable past poolExpiries")
 }

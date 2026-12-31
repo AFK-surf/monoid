@@ -238,15 +238,17 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     let mut refills_val = base_codec::Json::Null
     let mut set_short = false
     let mut short_val = base_codec::Json::Null
-    match cj_num(w, "resetsAt") {
-      Some(at) => {
-        refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
-        if left == 0L {
-          set_short = true
-          short_val = base_codec::json_str(refill_short(at, c.now))
+    if !quota_window_non_recurring(w) {
+      match cj_num(w, "resetsAt") {
+        Some(at) => {
+          refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
+          if left == 0L {
+            set_short = true
+            short_val = base_codec::json_str(refill_short(at, c.now))
+          }
         }
+        None => ()
       }
-      None => ()
     }
     let mut put_label = false
     let mut put_mark = false
@@ -963,7 +965,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if windows_is_arr && (pt_any_used(from[i].1) || pt_any_used(cj_at(obj, "scoped"))) {
-        let all = cj_arr_of(from[i].1)
+        let all = if (mode & PT_FIT) != 0 { cj_arr_of(from[i].1) } else { quota_apply_pool_expiries(obj, cj_arr_of(from[i].1), c.now) }
         let list : Array[base_codec::Json] = []
         for j in 0..<all.length() {
           list.push(all[j])
