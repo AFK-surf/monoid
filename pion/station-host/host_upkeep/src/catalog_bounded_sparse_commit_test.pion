@@ -640,10 +640,19 @@ test "BSC-9: 17 legacy delete jobs across 17 buckets perform 0 locked leaf GETs"
   let t = rig.cloud().targets(false)[0]
   let _ = sdb_expand_46_b_pages(seed_cat, 1000L)
   let cat = old_catalog(rig)
-  for i in 0..<17 {
-    let r = old_fixture(rig, cat, "leg-" + i.to_string(), ["blob-" + i.to_string()])
+  let distinct_x_buckets : Map[String, Bool] = Map::new()
+  let mut leg_i = 0
+  while distinct_x_buckets.length() < 17 {
+    let name = "leg-" + leg_i.to_string()
+    let id = crypto::sha256_hex(name.to_bytes()).slice(0, 32)
+    let xb = cat.bucket("x:" + id)
+    leg_i += 1
+    if distinct_x_buckets.contains(xb) { continue }
+    distinct_x_buckets.set(xb, true)
+    let r = old_fixture(rig, cat, name, ["blob-" + leg_i.to_string()])
     old_enqueue(rig, r)
   }
+  debug_assert(distinct_x_buckets.length() >= 17, "expected >=17 distinct x: buckets, got " + distinct_x_buckets.length().to_string())
   let base_send = rig.bucket.send("kept")
   let mut locked_leaf_gets = 0
   let locked_leaf_keys : Array[String] = []
@@ -741,4 +750,120 @@ test "BSC-11: allow_remote=false / forbid_remote_reload issue 0 remote leaf GETs
   snap.release_caches()
   cat.release_caches()
   brd_rm_rf(rig.root)
+
+  // End-to-end live_prewrite_pass cold z: prefetch stops immediately once catalog_mod_seq advances.
+  let rig2 = LpuRig::new("bsc-z-abort")
+  let base2 = rig2.bucket.send(rig2.target.bucket)
+  let plain2 = lpu_level(rig2.target, base2)
+  let seed_z = lpu_open(plain2.client)
+  let _ = sdb_expand_46_b_pages(seed_z, 1700000000000L)
+  let (files_z, _) = w8b_bucket_chunks(rig2, "bsc-z-base", 1)
+  let head_z0 = w8b_make_head(1L, files_z, [S3_BATCH])
+  debug_assert(live_ok(lpu_publish(plain2, rig2, head_z0)) == 0, "seed base live head")
+  let (files_z1, _) = w8b_bucket_chunks(rig2, "bsc-z-new", 1)
+  let mut new_h1 = ""
+  for h in files_z1.keys() { new_h1 = h; break }
+  let head_z1 = w8b_make_head(2L, files_z1, [S3_BATCH])
+  let cat_z0 = lpu_open(plain2.client)
+  let view_z0 = live_ok(LiveView::new(plain2.client, "w1", ORIGIN, cat_z0))
+  let init_z = LiveInit::{
+    cat: cat_z0, view: view_z0,
+    mod_seq: catalog_mod_seq(rig2.target, "w1", ORIGIN),
+    sweep_seq: catalog_sweep_seq(rig2.target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(rig2.target, "w1", ORIGIN),
+  }
+  let plan_z0 = match live_ok(live_build_plan(
+    plain2, head_z1, false, Map::new(), Map::new(), false, fn(_) {},
+    fn() { Ok(lpu_open(plain2.client)) }, None, "", Map::new(), 0, init_z,
+    LiveCarry::new(), None, 60000L, fn() { false }, fn() { 1000L }, allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry in BSC-11 z: test")
+  }
+  let stager_z = live_ok(LiveStagedPass::new(view_z0))
+  let hot_buckets : Map[String, Bool] = Map::new()
+  for h in files_z.keys() {
+    hot_buckets.set(cat_z0.bucket("c:" + h), true)
+    hot_buckets.set(cat_z0.bucket("f:" + h), true)
+  }
+  for h in files_z1.keys() {
+    hot_buckets.set(cat_z0.bucket("c:" + h), true)
+    hot_buckets.set(cat_z0.bucket("f:" + h), true)
+  }
+  for k in cat_z0.pages.keys() {
+    if k.starts_with("A") { hot_buckets.set(k, true) }
+  }
+  let mut z_key1 = ""
+  let mut z_b1 = ""
+  let mut z_key2 = ""
+  let mut z_b2 = ""
+  for _ in 0..<512 {
+    let cand = stager_z.allocate("cas")
+    let pb = cat_z0.bucket("p:" + cand)
+    let zb = cat_z0.bucket("z:" + cand)
+    let pid = cat_z0.pages.get(zb).unwrap_or("")
+    if pid == "" || hot_buckets.contains(zb) || zb == pb { continue }
+    if z_key1 == "" {
+      z_key1 = cand; z_b1 = zb; hot_buckets.set(pb, true)
+    } else if zb != z_b1 && pb != z_b1 {
+      z_key2 = cand; z_b2 = zb
+      break
+    }
+  }
+  debug_assert(z_key1 != "" && z_key2 != "" && z_b1 != z_b2, "found two distinct cold z: buckets")
+  let z_pid1 = cat_z0.pages.get(z_b1).unwrap_or("")
+  let z_pid2 = cat_z0.pages.get(z_b2).unwrap_or("")
+  let w1 = w9k_put_dummy_obj(plain2, z_key1, "z-1".to_bytes())
+  let w2 = w9k_put_dummy_obj(plain2, z_key2, "z-2".to_bytes())
+  let now_z = plain2.client.catalog_time()
+  stager_z.cas_order.push(LiveStagedCas::{ stored: new_h1, path: z_key1, proof: w1, uploaded_at_ms: now_z })
+  stager_z.cas_order.push(LiveStagedCas::{ stored: new_h1, path: z_key2, proof: w2, uploaded_at_ms: now_z })
+  // Confirm both z: buckets are truly cold in an unlocked control pass before testing the locked z: prewarm loop.
+  let mut ctrl_z_gets = 0
+  let ctrl_obs = lpu_level(rig2.target, fn(method, url, h, body) {
+    let named = dcu_url_key(rig2.target.bucket, url)
+    if method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if id == z_pid1 || id == z_pid2 { ctrl_z_gets += 1 }
+    }
+    base2(method, url, h, body)
+  })
+  let ctrl_cat = lpu_open(ctrl_obs.client)
+  ctrl_cat.loaded.clear()
+  let ctrl_view = live_ok(LiveView::new(ctrl_obs.client, "w1", ORIGIN, ctrl_cat))
+  let pw_ctrl = live_ok(live_prewrite_pass(ctrl_obs, head_z1, Map::new(), false, LivePlan::{ ..plan_z0, cat: ctrl_cat, view: ctrl_view, mod_seq: catalog_mod_seq(rig2.target, "w1", ORIGIN) }, stager_z, None))
+  live_finish_prewrite(ctrl_obs, pw_ctrl, false, None)
+  debug_assert(ctrl_z_gets == 0, "unlocked control must perform 0 GETs on cold z: buckets, got " + ctrl_z_gets.to_string())
+  ctrl_cat.release_caches()
+
+  let mut z_gets_total = 0
+  let mut z_bumped = false
+  let obs_z = lpu_level(rig2.target, fn(method, url, h, body) {
+    let named = dcu_url_key(rig2.target.bucket, url)
+    if method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if id == z_pid1 || id == z_pid2 {
+        z_gets_total += 1
+        if !z_bumped {
+          z_bumped = true
+          catalog_note_mod(rig2.target, "w1", ORIGIN)
+        }
+      }
+    }
+    base2(method, url, h, body)
+  })
+  let fk_z = catalog_fence_key(rig2.target, "w1", ORIGIN)
+  let obs_cat_z = lpu_open(obs_z.client)
+  obs_cat_z.loaded.clear()
+  let obs_view_z = live_ok(LiveView::new(obs_z.client, "w1", ORIGIN, obs_cat_z))
+  let plan_z_run = LivePlan::{ ..plan_z0, cat: obs_cat_z, view: obs_view_z, mod_seq: catalog_mod_seq(rig2.target, "w1", ORIGIN) }
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fk_z, []) })
+  let pw_z = live_ok(live_prewrite_pass(obs_z, head_z1, Map::new(), false, plan_z_run, stager_z, None))
+  CATALOG_WRITERS.with_lock(fn(m) { let _ = m.remove(fk_z) })
+  live_finish_prewrite(obs_z, pw_z, false, None)
+  debug_assert(z_bumped && z_gets_total == 1,
+    "expected mod_seq bump on first cold z: GET to skip second cold z: bucket, got bumped=" + z_bumped.to_string() + " z_gets=" + z_gets_total.to_string())
+  obs_cat_z.release_caches()
+  cat_z0.release_caches()
+  brd_rm_rf(rig2.root)
 }

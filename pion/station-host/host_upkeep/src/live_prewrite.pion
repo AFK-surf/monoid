@@ -611,12 +611,12 @@ fn live_prewrite_pass(
             snap.release_caches()
             return Err(S3_STOPPED)
           }
+          if catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq { break }
           let zb = snap.bucket(zk)
           if seen_z.contains(zb) || snap.loaded.contains(zb) { continue }
           seen_z.set(zb, true)
           match snap.get(zk) {
             Ok(_) => ()
-            Err(e) if live_is_stale_read_error(e) => ()
             Err(_) => break
           }
         }
