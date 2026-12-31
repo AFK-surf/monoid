@@ -1,0 +1,459 @@
+// Streaming seal + bounded concurrent PUT batching for `Catalog::prewrite_dirty_leaves`.
+// Keeps at most one temporary leaf Map live during sealing and buffers at most
+// `CATALOG_PREWRITE_PUT_CONCURRENCY` sealed items / `CATALOG_PREWRITE_BATCH_MAX_BYTES` ciphertext.
+import "host_shim"
+import "station_replica"
+
+let CATALOG_PREWRITE_PUT_CONCURRENCY : Int = 6
+let CATALOG_PREWRITE_BATCH_MAX_BYTES : Int = 2 * 1024 * 1024
+
+struct PendingLeafUpload {
+  parent_prefix : String
+  child_prefix : String
+  hash : String
+  path : String
+  body : Bytes
+}
+
+struct PendingParentLeaf {
+  base_page_id : Option[String]
+  rows_count : Int
+  rows_digest : String
+  edits_count : Int
+  edits_digest : String
+  mut expected_children : Int
+  children : Array[(String, String)]
+  paths : Array[String]
+  mut sealed_done : Bool
+  uploaded_at_ms : Int64
+}
+
+fn try_complete_pending_parent(
+  parent_prefix : String,
+  pending_parents : Map[String, PendingParentLeaf],
+  out : Map[String, PrewrittenLeaf],
+) -> Unit {
+  match pending_parents.get(parent_prefix) {
+    Some(par) if par.sealed_done && par.expected_children > 0 && par.children.length() == par.expected_children => {
+      out.set(parent_prefix, PrewrittenLeaf::{
+        base_page_id: par.base_page_id,
+        rows_count: par.rows_count,
+        rows_digest: par.rows_digest,
+        edits_count: par.edits_count,
+        edits_digest: par.edits_digest,
+        children: par.children,
+        paths: par.paths,
+        uploaded_at_ms: par.uploaded_at_ms,
+      })
+      let _ = pending_parents.remove(parent_prefix)
+    }
+    _ => ()
+  }
+}
+
+struct PrewriteBatchState {
+  sink : station_replica::ReplicaSink
+  client : station_replica::S3Client
+  key : Bytes
+  ws : String
+  origin : String
+  base : String
+  leaf_cache_root : String
+  track_path : (String) -> Unit
+  stop : () -> Bool
+  stopped_err : String
+  before_put : () -> Unit
+  should_abort : () -> Bool
+  on_leaf_put : () -> Unit
+  pending : Array[PendingLeafUpload]
+  mut pending_bytes : Int
+  pending_parents : Map[String, PendingParentLeaf]
+  out : Map[String, PrewrittenLeaf]
+}
+
+fn PrewriteBatchState::flush(self : PrewriteBatchState) -> Result[Unit, String] {
+  let n = self.pending.length()
+  if n == 0 { return Ok(()) }
+  if (self.stop)() {
+    self.pending.clear()
+    self.pending_bytes = 0
+    return Err(self.stopped_err)
+  }
+  if (self.should_abort)() {
+    self.pending.clear()
+    self.pending_bytes = 0
+    return Err(CATALOG_PREWRITE_EARLY_STOP)
+  }
+  for _ in 0..<n {
+    (self.before_put)()
+  }
+  if (self.stop)() {
+    self.pending.clear()
+    self.pending_bytes = 0
+    return Err(self.stopped_err)
+  }
+  if (self.should_abort)() {
+    self.pending.clear()
+    self.pending_bytes = 0
+    return Err(CATALOG_PREWRITE_EARLY_STOP)
+  }
+  let cancelled_text = s3_error_text(station_replica::S3ErrorKind::Cancelled)
+  let mut cancel_err : Option[String] = None
+  let mut first_err : Option[String] = None
+  let use_batch = match self.sink.put_immutable_batch {
+    Some(_) if n > 1 => true
+    _ => false
+  }
+  if use_batch {
+    // Track every queued path BEFORE issuing any concurrent PUT so partial failure or cancel leaves zero orphans.
+    for i in 0..<n {
+      (self.track_path)(self.pending[i].path)
+    }
+    let batch_fn = match self.sink.put_immutable_batch {
+      Some(f) => f
+      None => panic("unreachable")
+    }
+    let items : Array[(String, Bytes)] = []
+    for i in 0..<n {
+      items.push((self.pending[i].path, self.pending[i].body))
+    }
+    let raw = batch_fn(items)
+    for i in 0..<n {
+      let item = self.pending[i]
+      let mapped = if i >= raw.length() {
+        Err(s3_error_text(station_replica::S3ErrorKind::Offline))
+      } else {
+        match catalog_s3(raw[i]) {
+          Ok(w) if proof_valid(w) => Ok(w)
+          Ok(_) => Err(catalog_bad)
+          Err(e) => Err(e)
+        }
+      }
+      match mapped {
+        Ok(_) => {
+          (self.on_leaf_put)()
+          if self.leaf_cache_root != "" {
+            catalog_leaf_cache_put(self.leaf_cache_root, catalog_leaf_cache_key(self.client.target, item.path), item.body)
+          }
+          match self.pending_parents.get(item.parent_prefix) {
+            Some(par) => {
+              par.children.push((item.child_prefix, item.hash))
+              par.paths.push(item.path)
+            }
+            None => ()
+          }
+          try_complete_pending_parent(item.parent_prefix, self.pending_parents, self.out)
+        }
+        Err(e) => {
+          if (self.stop)() || e == self.stopped_err || e == cancelled_text {
+            if cancel_err.is_none() { cancel_err = Some(e) }
+          } else if first_err.is_none() {
+            first_err = Some(e)
+          }
+        }
+      }
+    }
+  } else {
+    // Serial fallback checks stop/should_abort before every single PUT so abort signals stop immediately.
+    let mut early_stopped = false
+    for i in 0..<n {
+      if (self.stop)() {
+        cancel_err = Some(self.stopped_err)
+        break
+      }
+      if (self.should_abort)() {
+        early_stopped = true
+        break
+      }
+      let item = self.pending[i]
+      (self.track_path)(item.path)
+      match catalog_prewrite_upload_tracked(self.sink, self.client, item.path, item.body) {
+        Ok(_) => {
+          (self.on_leaf_put)()
+          if self.leaf_cache_root != "" {
+            catalog_leaf_cache_put(self.leaf_cache_root, catalog_leaf_cache_key(self.client.target, item.path), item.body)
+          }
+          match self.pending_parents.get(item.parent_prefix) {
+            Some(par) => {
+              par.children.push((item.child_prefix, item.hash))
+              par.paths.push(item.path)
+            }
+            None => ()
+          }
+          try_complete_pending_parent(item.parent_prefix, self.pending_parents, self.out)
+        }
+        Err(e) => {
+          if (self.stop)() || e == self.stopped_err || e == cancelled_text {
+            cancel_err = Some(e)
+          } else {
+            first_err = Some(e)
+          }
+          break
+        }
+      }
+    }
+    if early_stopped {
+      self.pending.clear()
+      self.pending_bytes = 0
+      return Err(CATALOG_PREWRITE_EARLY_STOP)
+    }
+  }
+  self.pending.clear()
+  self.pending_bytes = 0
+  if let Some(ce) = cancel_err { return Err(ce) }
+  if let Some(fe) = first_err { return Err(fe) }
+  Ok(())
+}
+
+fn PrewriteBatchState::enqueue(
+  self : PrewriteBatchState,
+  parent_prefix : String,
+  child_prefix : String,
+  hash : String,
+  path : String,
+  body : Bytes,
+) -> Result[Unit, String] {
+  let sz = body.length()
+  if self.pending.length() > 0 && self.pending_bytes + sz > CATALOG_PREWRITE_BATCH_MAX_BYTES {
+    self.flush()?
+  }
+  self.pending.push(PendingLeafUpload::{
+    parent_prefix: parent_prefix,
+    child_prefix: child_prefix,
+    hash: hash,
+    path: path,
+    body: body,
+  })
+  self.pending_bytes += sz
+  if self.pending.length() >= CATALOG_PREWRITE_PUT_CONCURRENCY || self.pending_bytes >= CATALOG_PREWRITE_BATCH_MAX_BYTES {
+    self.flush()?
+  }
+  Ok(())
+}
+
+fn catalog_prewrite_collect_split(
+  st : PrewriteBatchState,
+  parent_prefix : String,
+  prefix : String,
+  rows : Map[String, String],
+  oversized : Bool,
+  clear_on_split : Bool,
+  child_count_out : Array[Int],
+  is_final_child : Bool,
+) -> Result[Unit, String] {
+  if rows.length() == 0 { return Ok(()) }
+  if !oversized && catalog_leaf_fits(rows) {
+    let wire = catalog_pack_page(catalog_encode("P1", rows))?
+    if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
+      if (st.stop)() { return Err(st.stopped_err) }
+      if (st.should_abort)() { return Err(CATALOG_PREWRITE_EARLY_STOP) }
+      let ctx = station_replica::Sfb1Context::{ ws: st.ws, origin: st.origin, logical_path: "catalog/P1" }
+      let body = station_replica::sfb1_seal(st.key, ctx, wire, ca_nonce()?)?
+      let hash = host_shim::sha256_hex(body)
+      let path = st.base + "/idx/" + hash + ".enc"
+      if clear_on_split { rows.clear() }
+      child_count_out[0] += 1
+      // Mark the parent sealed before `enqueue` can trigger a synchronous batch flush on this child,
+      // so a failing sibling in the same batch cannot hide an already-complete leaf.
+      if is_final_child {
+        if let Some(par) = st.pending_parents.get(parent_prefix) {
+          par.expected_children = child_count_out[0]
+          par.sealed_done = true
+        }
+      }
+      return st.enqueue(parent_prefix, prefix, hash, path, body)
+    }
+  }
+  if rows.length() == 1 || prefix.length() >= (if prefix.starts_with("A") { 66 } else { 65 }) {
+    return Err(catalog_bad)
+  }
+  let sub : Map[String, Map[String, String]] = Map::new()
+  for k in rows.keys() {
+    let child = if prefix == "" { catalog_family(k) } else { catalog_route(k).slice(0, prefix.length() + 1) }
+    let m = sub.get(child).unwrap_or(Map::new())
+    m.set(k, rows.get(k).unwrap_or(""))
+    sub.set(child, m)
+  }
+  if clear_on_split { rows.clear() }
+  let unchanged = sub.length() == 1
+  let sub_keys = sub.keys()
+  let last_idx = sub_keys.length() - 1
+  for i in 0..<sub_keys.length() {
+    let p = sub_keys[i]
+    let child = sub.get(p).unwrap_or(Map::new())
+    let _ = sub.remove(p)
+    catalog_prewrite_collect_split(
+      st, parent_prefix, p, child, unchanged, true, child_count_out, is_final_child && i == last_idx,
+    )?
+  }
+  Ok(())
+}
+
+/// Streaming sealed + bounded concurrent PUT driver for `Catalog::prewrite_dirty_leaves`.
+fn catalog_prewrite_dirty_leaves_batched(
+  cat : Catalog,
+  track_path : (String) -> Unit,
+  stop : () -> Bool,
+  stopped_err : String,
+  before_put : () -> Unit,
+  on_abort : () -> Unit,
+  on_abort_err : (String) -> Unit,
+  should_abort : () -> Bool,
+  reuse_leaves : Option[Map[String, PrewrittenLeaf]],
+  on_leaf_put : () -> Unit,
+  forbid_remote_reload : () -> Bool,
+  empty_out : Option[Map[String, PrewrittenEmptyLeaf]],
+) -> Result[Map[String, PrewrittenLeaf], String] {
+  let st = PrewriteBatchState::{
+    sink: cat.sink,
+    client: cat.client,
+    key: cat.key,
+    ws: cat.ws,
+    origin: cat.origin,
+    base: cat.base,
+    leaf_cache_root: cat.leaf_cache_root,
+    track_path: track_path,
+    stop: stop,
+    stopped_err: stopped_err,
+    before_put: before_put,
+    should_abort: should_abort,
+    on_leaf_put: on_leaf_put,
+    pending: [],
+    pending_bytes: 0,
+    pending_parents: Map::new(),
+    out: Map::new(),
+  }
+  let dirty_prefixes = cat.dirty.keys()
+  dirty_prefixes.sort()
+  let cancelled_text = s3_error_text(station_replica::S3ErrorKind::Cancelled)
+  for p in dirty_prefixes {
+    if stop() {
+      st.pending.clear()
+      st.pending_bytes = 0
+      return Err(stopped_err)
+    }
+    if should_abort() {
+      st.pending.clear()
+      st.pending_bytes = 0
+      return Ok(st.out)
+    }
+    let base_page_id = cat.pages.get(p)
+    let use_edits = cat.snapshot && !cat.in_place_dirty.contains(p)
+    let (edits_count, edits_digest) = if use_edits {
+      match cat.snap_edits.get(p) {
+        Some(ed) => (ed.length(), catalog_edits_digest(ed))
+        None => (0, catalog_edits_digest(Map::new()))
+      }
+    } else { (-1, "") }
+    if use_edits {
+      match reuse_leaves {
+        Some(map) => match map.get(p) {
+          Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 &&
+          pw.edits_count >= 0 && pw.edits_count == edits_count && pw.edits_digest == edits_digest => {
+            for path in pw.paths { track_path(path) }
+            st.out.set(p, pw)
+            continue
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    let (src, is_temp) = match cat.materialize_snapshot_leaf(p, allow_remote=!forbid_remote_reload())? {
+      Some(pair) => pair
+      None => if forbid_remote_reload() { on_abort(); return Ok(st.out) } else { continue }
+    }
+    let src_count = src.length()
+    if src_count == 0 {
+      if is_temp { src.clear() }
+      if use_edits {
+        if let Some(em) = empty_out {
+          em.set(p, PrewrittenEmptyLeaf::{ base_page_id: base_page_id, edits_count: edits_count, edits_digest: edits_digest })
+        }
+      }
+      continue
+    }
+    let mut src_digest = ""
+    match reuse_leaves {
+      Some(map) => match map.get(p) {
+        Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 && pw.rows_count == src_count => {
+          src_digest = catalog_rows_digest(src)
+          if pw.rows_digest == src_digest {
+            if is_temp { src.clear() }
+            for path in pw.paths { track_path(path) }
+            st.out.set(p, pw)
+            continue
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    if stop() {
+      if is_temp { src.clear() }
+      st.pending.clear()
+      st.pending_bytes = 0
+      return Err(stopped_err)
+    }
+    if should_abort() {
+      if is_temp { src.clear() }
+      st.pending.clear()
+      st.pending_bytes = 0
+      return Ok(st.out)
+    }
+    if src_digest == "" { src_digest = catalog_rows_digest(src) }
+    let uploaded_at_ms = cat.client.catalog_time()
+    st.pending_parents.set(p, PendingParentLeaf::{
+      base_page_id: base_page_id,
+      rows_count: src_count,
+      rows_digest: src_digest,
+      edits_count: edits_count,
+      edits_digest: edits_digest,
+      expected_children: -1,
+      children: [],
+      paths: [],
+      sealed_done: false,
+      uploaded_at_ms: uploaded_at_ms,
+    })
+    let child_count_out : Array[Int] = [0]
+    let res = catalog_prewrite_collect_split(st, p, p, src, false, is_temp, child_count_out, true)
+    if is_temp { src.clear() }
+    match res {
+      Ok(()) => match st.pending_parents.get(p) {
+        Some(par) => {
+          par.expected_children = child_count_out[0]
+          par.sealed_done = true
+          try_complete_pending_parent(p, st.pending_parents, st.out)
+        }
+        None => ()
+      }
+      Err(e) if e == CATALOG_PREWRITE_EARLY_STOP => {
+        st.pending.clear()
+        st.pending_bytes = 0
+        return Ok(st.out)
+      }
+      Err(e) if stop() || e == stopped_err || e == cancelled_text => {
+        st.pending.clear()
+        st.pending_bytes = 0
+        return Err(e)
+      }
+      Err(e) => {
+        st.pending.clear()
+        st.pending_bytes = 0
+        on_abort()
+        on_abort_err(e)
+        return Ok(st.out)
+      }
+    }
+  }
+  match st.flush() {
+    Ok(()) => Ok(st.out)
+    Err(e) if e == CATALOG_PREWRITE_EARLY_STOP => Ok(st.out)
+    Err(e) if stop() || e == stopped_err || e == cancelled_text => Err(e)
+    Err(e) => {
+      on_abort()
+      on_abort_err(e)
+      Ok(st.out)
+    }
+  }
+}

@@ -229,13 +229,13 @@ test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite imme
   let init_plan = lpr_r2_plan(c0, v0, sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN))
   let carry = LiveCarry::new()
   catalog_note_sweep_retire_key(fence_key)
-  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan.sweep_retire_seq, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
   debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_swept"; _ => false },
     "T-RetireStillAborts carry.swept=true and reason=pre_swept")
   brd_rm_rf(rig.root)
 }
 
-test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports pre_mod not pre_swept" (w : World) {
+test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports rebase_exhausted not pre_swept" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpr4-mark-only")
   let (_, _) = w8b_seed_split_live_16(rig)
@@ -276,7 +276,7 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   )
   debug_assert(got == Ok(0) && marked, "T-MarkOnlySweepNoMislabel eventually converged")
   debug_assert(retries.length() >= 1, "T-MarkOnlySweepNoMislabel expected exhausted rebase retry, got 0 (round_bumps=" + round_bumps.to_string() + " marked=" + marked.to_string() + ")")
-  debug_assert(retries[0] == "pre_mod", "T-MarkOnlySweepNoMislabel must report pre_mod not pre_swept, got " + retries.join(","))
+  debug_assert(retries[0] == "rebase_exhausted", "T-MarkOnlySweepNoMislabel must report rebase_exhausted not pre_swept, got " + retries.join(","))
   brd_rm_rf(rig.root)
 }
 
@@ -974,9 +974,9 @@ test "T-MarkOnlySweepDepAbort: mark-only sweep_seq plus unrelated dep failure se
   match res {
     AbortToRetry(Retry(true), _, reason) => {
       debug_assert(carry.swept, "mark-only dep abort must set carry.swept=true")
-      debug_assert(reason == "pre_mod", "mark-only dep abort must report pre_mod not " + reason)
+      debug_assert(reason == "deps_stale", "mark-only dep abort must report deps_stale not " + reason)
     }
-    _ => panic("expected AbortToRetry(Retry(true), _, pre_mod)")
+    _ => panic("expected AbortToRetry(Retry(true), _, deps_stale)")
   }
   brd_rm_rf(rig.root)
 }

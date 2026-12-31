@@ -424,7 +424,7 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
   let carry = LiveCarry::new()
   // P2-3 + mark-only sweep fix: live_rebase_abort marks carry.swept = true whenever sweep_seq
   // moved since cur_plan, while keeping reason "pre_mod" unless sweep_retire_seq moved.
-  let ab = live_ok(live_rebase_abort(RetryKeepPacks, live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  let ab = live_ok(live_rebase_abort(RetryKeepPacks, live_empty_prewrite(), [], init_plan.sweep_retire_seq, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
   debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_mod"; _ => false }, "mark-only sweep sets carry.swept without mislabeling pre_swept")
 
   // P2-5: 6 consecutive splits prune every stale base_page_id from accum_leaves while tracked_paths stays intact.

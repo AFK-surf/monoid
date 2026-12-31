@@ -1,0 +1,178 @@
+// Deterministic zero-sleep tests for `S3Client::put_tracked_batch` and `BrokerClient::put_immutable_batch`.
+
+fn sbp_target() -> NormalizedS3Target {
+  NormalizedS3Target::{
+    ws: "ws",
+    legacy: true,
+    include_attachments: true,
+    id: "batch-test",
+    name: "batch-test",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:9000",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+}
+
+test "S3Client::put_tracked_batch preserves order, retries transient 503/offline serially, and paces once" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut batch_len = 0
+  let mut serial_calls : Array[String] = []
+  let mut pace_bytes = 0
+  let sleeps : Array[Int] = []
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, url : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_calls.push(url)
+      let hdrs : Map[String, String] = Map::new()
+      hdrs.set("etag", "\"retry-ok\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        pace_bytes = pace_bytes + n
+        Ok(PaceTicket::none())
+      },
+      wait_ticket: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    retry_sleep=Some(fn(ms : Int) -> Bool { sleeps.push(ms); true }),
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      batch_len = reqs.length()
+      // Return 200 for idx 0 & 2, 503 for idx 1, Offline for idx 3.
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"e0\"")
+      let ok2 : Map[String, String] = Map::new()
+      ok2.set("etag", "\"e2\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 200, headers: ok2, body: Bytes::new(0) }),
+        Err("connection reset"),
+      ]
+    }),
+  )
+  let items : Array[(String, Bytes)] = [
+    ("p/a", "aaa".to_bytes()),
+    ("p/b", "bbbb".to_bytes()),
+    ("p/c", "cc".to_bytes()),
+    ("p/d", "ddddd".to_bytes()),
+  ]
+  let res = client.put_tracked_batch(items)
+  debug_assert(batch_calls == 1 && batch_len == 4, "all 4 sent in one batch")
+  debug_assert(res.length() == 4, "4 ordered results")
+  debug_assert(match res[0] { Ok(w) => w.etag == Some("\"e0\"") && w.size == 3L; _ => false }, "idx 0 ok")
+  debug_assert(match res[1] { Ok(w) => w.etag == Some("\"retry-ok\"") && w.size == 4L; _ => false }, "idx 1 retried")
+  debug_assert(match res[2] { Ok(w) => w.etag == Some("\"e2\"") && w.size == 2L; _ => false }, "idx 2 ok")
+  debug_assert(match res[3] { Ok(w) => w.etag == Some("\"retry-ok\"") && w.size == 5L; _ => false }, "idx 3 retried")
+  debug_assert(serial_calls.length() == 2 && serial_calls[0].ends_with("/p/b") && serial_calls[1].ends_with("/p/d"),
+    "only failed items retried serially in order")
+  debug_assert(sleeps.length() == 2 && sleeps[0] == 100 && sleeps[1] == 100, "retry backoff applied")
+  debug_assert(pace_bytes == 14, "pace charged once for 3+4+2+5=14 bytes, got " + pace_bytes.to_string())
+}
+
+test "S3Client::put_tracked_batch falls back to serial for single item and stops on cancellation" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut serial_calls = 0
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_calls += 1
+      let hdrs : Map[String, String] = Map::new()
+      hdrs.set("etag", "\"s\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+    },
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for _ in 0..<reqs.length() {
+        out.push(Err("S3 request cancelled"))
+      }
+      out
+    }),
+  )
+  let one = client.put_tracked_batch([("p/one", "x".to_bytes())])
+  debug_assert(one.length() == 1 && one[0].is_ok() && batch_calls == 0 && serial_calls == 1,
+    "single item uses serial fallback")
+
+  let cancelled = client.put_tracked_batch([("p/a", "x".to_bytes()), ("p/b", "y".to_bytes())])
+  debug_assert(batch_calls == 1 && serial_calls == 1, "cancelled batch must not retry serially")
+  debug_assert(cancelled.length() == 2, "two results")
+  debug_assert(cancelled[0] is Err(S3ErrorKind::Cancelled) && cancelled[1] is Err(S3ErrorKind::Cancelled),
+    "both returned Cancelled")
+}
+
+test "BrokerClient::put_immutable_batch presigns serially, dispatches batch PUTs, and reserves pace" {
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let mut presign_calls = 0
+  let mut batch_calls = 0
+  let mut batch_len = 0
+  let mut pace_bytes = 0
+  let body_a = "alpha".to_bytes()
+  let body_b = "beta-payload".to_bytes()
+  let sha_a = host_shim::sha256_hex(body_a)
+  let sha_b = host_shim::sha256_hex(body_b)
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1000L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "POST" && u.ends_with("/v1/replica/presign-put"), "serial presign only")
+      presign_calls += 1
+      let key = if presign_calls == 1 { "pfx/ws/objects/a.enc" } else { "pfx/ws/objects/b.enc" }
+      let sha = if presign_calls == 1 { sha_a } else { sha_b }
+      let resp = "{\"url\":\"http://127.0.0.1:9000/" + key + "?sig=1\",\"method\":\"PUT\",\"key\":\"" + key + "\",\"sha256\":\"" + sha + "\",\"maxBytes\":1024,\"issuedAtMs\":1000,\"expiresAtMs\":181000,\"headers\":{\"if-none-match\":\"*\",\"x-sf-sha256\":\"" + sha + "\"}}"
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        pace_bytes = pace_bytes + n
+        Ok(PaceTicket::none())
+      },
+      wait_ticket: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      batch_len = reqs.length()
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"ba\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Err("reset"),
+      ]
+    }),
+  )
+  let res = client.put_immutable_batch([
+    ("pfx/ws/objects/a.enc", body_a),
+    ("pfx/ws/objects/b.enc", body_b),
+  ])
+  debug_assert(presign_calls == 2 && batch_calls == 1 && batch_len == 2, "presigned serially then batched")
+  debug_assert(pace_bytes == body_a.length() + body_b.length(), "pace reserved once per object")
+  debug_assert(match res[0] { Ok(w) => w.etag == Some("\"ba\"") && w.sha256 == sha_a; _ => false }, "idx 0 ok")
+  debug_assert(res[1] is Err(S3ErrorKind::Offline), "idx 1 offline without blind retry")
+}

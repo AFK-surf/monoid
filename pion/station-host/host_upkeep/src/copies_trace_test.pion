@@ -349,3 +349,48 @@ test "P2-7: replica_level_tell clamps extreme timestamps and copies_trace_to sat
   while ch.try_recv() is Ok(Some(_)) { drained += 1 }
   debug_assert(drained == COPIES_TRACES_MOST, "channel held exactly 256 spans, got " + drained.to_string())
 }
+
+test "stillfail.sub_reason maps full closed enum through host_mesh and rejects unknown values" (w : World) {
+  station_sys::set_world(w)
+  let tr = host_mesh::Traces::new(true, tail_only=true)
+  let emit = Some(fn(p : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(tr), p) })
+  let stale_cases = [
+    ("The local copy changed before it could be sent", "copy_changed"),
+    (live_stale, "live_stale"),
+    ("S3 already holds a newer generation", "newer_gen"),
+    ("unexpected refresh reason", "other"),
+  ]
+  for pair in stale_cases {
+    let sub = stale_export_sub_reason(pair.0)
+    debug_assert(sub == pair.1, "stale_export_sub_reason mismatch: " + sub + " vs " + pair.1)
+    replica_level_s3_stale(emit, 100L, 105L, sub_reason=sub)
+    let span = tr.spans[tr.spans.length() - 1]
+    let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs") }
+    debug_assert(attrs.length() == 3, "stale_export sub_reason retained for " + sub)
+  }
+  let retry_cases = [
+    ("pre_mod", "pre_mod"),
+    ("pre_swept", "pre_swept"),
+    ("lock_mod", "lock_mod"),
+    ("lock_swept", "lock_swept"),
+    ("rebase_exhausted", "rebase_exhausted"),
+    ("heads_changed", "heads_changed"),
+    ("deps_stale", "deps_stale"),
+    ("staged_stale", "staged_stale"),
+    ("put_err", "put_err"),
+    ("something_else", "other"),
+  ]
+  for pair in retry_cases {
+    let sub = live_retry_sub_reason(pair.0)
+    debug_assert(sub == pair.1, "live_retry_sub_reason mismatch: " + sub + " vs " + pair.1)
+    replica_level_s3_retry(emit, 100L, 105L, sub_reason=sub)
+    let span = tr.spans[tr.spans.length() - 1]
+    let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs") }
+    debug_assert(attrs.length() == 3, "live_retry sub_reason retained for " + sub)
+  }
+  replica_level_s3_retry(emit, 100L, 105L, sub_reason="private-bucket-name")
+  let bad_span = tr.spans[tr.spans.length() - 1]
+  let bad_attrs = match base_codec::json_get(bad_span, "attributes") { Some(Arr(xs)) => xs; _ => panic("bad attrs") }
+  debug_assert(bad_attrs.length() == 2, "unknown sub_reason dropped by host_mesh")
+  tr.close()
+}

@@ -105,18 +105,57 @@ fn replica_level_s3_ok(on_trace : Option[(base_codec::Json) -> Unit], start_ms :
   ], false, true)
 }
 
-fn replica_level_s3_stale(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64) -> Unit {
-  replica_level_tell(on_trace, start_ms, end_ms, [
-    ("stillfail.target_kind", base_codec::json_str("s3")),
-    ("stillfail.reason", base_codec::json_str("stale_export")),
-  ], true, true)
+fn stale_export_sub_reason(why : String) -> String {
+  if is_local_copy_change(why) {
+    "copy_changed"
+  } else if why == live_stale {
+    "live_stale"
+  } else if why == "S3 already holds a newer generation" {
+    "newer_gen"
+  } else {
+    "other"
+  }
 }
 
-fn replica_level_s3_retry(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64) -> Unit {
-  replica_level_tell(on_trace, start_ms, end_ms, [
+fn live_retry_sub_reason(reason : String) -> String {
+  match reason {
+    "pre_mod" | "pre_swept" | "lock_mod" | "lock_swept" |
+    "rebase_exhausted" | "heads_changed" | "deps_stale" |
+    "staged_stale" | "put_err" => reason
+    _ => "other"
+  }
+}
+
+fn replica_level_s3_stale(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  sub_reason~ : String = "",
+) -> Unit {
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str("stale_export")),
+  ]
+  if sub_reason != "" {
+    attrs.push(("stillfail.sub_reason", base_codec::json_str(sub_reason)))
+  }
+  replica_level_tell(on_trace, start_ms, end_ms, attrs, true, true)
+}
+
+fn replica_level_s3_retry(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  sub_reason~ : String = "",
+) -> Unit {
+  let attrs : Array[(String, base_codec::Json)] = [
     ("stillfail.target_kind", base_codec::json_str("s3")),
     ("stillfail.reason", base_codec::json_str("live_retry")),
-  ], true, true)
+  ]
+  if sub_reason != "" {
+    attrs.push(("stillfail.sub_reason", base_codec::json_str(sub_reason)))
+  }
+  replica_level_tell(on_trace, start_ms, end_ms, attrs, true, true)
 }
 
 fn replica_level_s3_failed(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, why : String, reason : String) -> Unit {

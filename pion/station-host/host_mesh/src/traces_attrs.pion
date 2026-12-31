@@ -1,0 +1,197 @@
+// Closed-enum attribute allowlists for host_mesh trace spans.
+// Split from `traces.pion` to keep both files under 800 lines.
+
+import "base_codec"
+
+// Read only fixed, typed counters. Never stringify payload values or copy arbitrary keys.
+fn sync_trace_attrs(fields : base_codec::Json, failed : Bool) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let keys = ["stillfail.sync.put.bytes_count", "stillfail.sync.put.inline_count"]
+  for phase in ["begin", "manifest", "base", "put", "commit", "abort"] {
+    keys.push("stillfail.sync." + phase + ".count")
+    keys.push("stillfail.sync." + phase + ".max_ms")
+  }
+  for key in keys {
+    match base_codec::json_get(fields, key) {
+      Some(Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => {
+        attrs.push((key, IntAttr(n.to_int64())))
+      }
+      _ => ()
+    }
+  }
+  if failed {
+    let phases = ["begin", "manifest", "base", "put", "commit", "local", "unknown"]
+    let errors = ["connection_timeout", "peer_timeout", "ambiguous_timeout", "timeout", "other"]
+    match base_codec::json_get(fields, "stillfail.sync.failure_stage") {
+      Some(Str(s)) if phases.contains(s) => attrs.push(("stillfail.sync.failure_stage", StrAttr(s)))
+      _ => ()
+    }
+    match base_codec::json_get(fields, "stillfail.sync.error") {
+      Some(Str(s)) if errors.contains(s) => attrs.push(("stillfail.sync.error", StrAttr(s)))
+      _ => ()
+    }
+  }
+  attrs
+}
+
+// `replica.level` (copies.ts `#level`, `#levelS3`), in the order the copies said them: only these enums, flags and
+// counts, each once, never a peer, workspace, bucket or error's words.
+fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields {
+    Obj(kvs) => kvs
+    _ => return attrs
+  }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.target_kind", Str(v)) if v == "station" || v == "s3" => Some(StrAttr(v))
+      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export", "live_retry"].contains(v) => Some(StrAttr(v))
+      ("stillfail.sub_reason", Str(v)) if [
+        "copy_changed", "live_stale", "newer_gen",
+        "pre_mod", "pre_swept", "lock_mod", "lock_swept",
+        "rebase_exhausted", "heads_changed", "deps_stale",
+        "staged_stale", "put_err", "other",
+      ].contains(v) => Some(StrAttr(v))
+      ("error.type", Str(v)) if ["enoent", "network", "old", "other"].contains(v) => Some(StrAttr(v))
+      ("stillfail.not_lan", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.answers", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.refused_copies", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.missing", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+// The attributes a session's spans (`turn.run`, `agent.open`) carry, and no other: a word of a kind the station made,
+// a count, a time or a model's name.
+fn session_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields {
+    Obj(kvs) => kvs
+    _ => return attrs
+  }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.runtime", Str(v)) if v != "" && v.length() <= 32 => Some(StrAttr(v))
+      ("stillfail.model", Str(v)) if v != "" && v.length() <= 128 => Some(StrAttr(v))
+      ("stillfail.outcome", Str(v)) if ["done", "failed", "stopped", "cap"].contains(v) => Some(StrAttr(v))
+      ("stillfail.kind", Str(v)) if ["kick", "recover", "warm", "other"].contains(v) => Some(StrAttr(v))
+      ("error.type", Str(v)) if ["timeout", "abort", "cap", "auth", "model_unsupported", "missing", "spawn", "rpc"].contains(v) => Some(StrAttr(v))
+      ("stillfail.take_across", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.open_timeout", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.tools_count", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
+      ("stillfail.ttft_ms", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+/// A posted message's (`station.message`, host_sessions send_spans.pion): how long each part took and the names of the
+/// kinds it says, each from a list; anything else is left out.
+fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    seen.push(key)
+    match kv.1 {
+      Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && [
+        "http.response.status_code", "stillfail.queue_ms", "stillfail.prepare_ms", "stillfail.store_ms", "stillfail.answer_ms",
+        "stillfail.wait_ms", "stillfail.hold_ms", "stillfail.launch_ms", "stillfail.open_ms", "stillfail.ready_ms", "stillfail.first_ms",
+        "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms",
+      ].contains(key) => attrs.push((key, IntAttr(n.to_int64())))
+      Str(v) => {
+        let known = match key {
+          "stillfail.path" => ["direct", "relay", "hub", "local"]
+          "stillfail.outcome" => ["began", "steered", "silent", "failed", "stopped", "refused", "kept", "handover", "dropped"]
+          "stillfail.hold" => ["account", "login", "busy", "paused", "files", "server", "handoff", "retry", "other"]
+          "stillfail.hold_detail" => ["explicit_mismatch", "explicit_unselectable", "team_limit", "cap_queue", "slot_claim", "slot_capped", "explicit_slot_err", "explicit_lend_err", "explicit_login_refused"]
+          "stillfail.step" => ["admit", "prepare", "card", "store", "starting", "busy", "stopping"]
+          "stillfail.opening" => ["load", "new"]
+          "error.type" => ["busy", "readonly", "io", "corrupt", "full", "constraint", "unready", "other"]
+          "stillfail.runtime" => ["claude", "codex", "agy", "devin", "hermes", "kiro", "grok", "fx", "vibe", "acp", "dsh", "cursor", "copilot", "pi", "mar"]
+          _ => []
+        }
+        if known.contains(v) { attrs.push((key, StrAttr(v))) }
+      }
+      _ => ()
+    }
+  }
+  attrs
+}
+
+/// Zero-PII slow-round attributes for `station.plane.slow_round`: only closed-enum phase/op/variant names, booleans,
+/// and non-negative integer counts or millisecond timings.
+fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && [
+        "stillfail.total_ms", "stillfail.dispatch_ms", "stillfail.disk_poll_ms", "stillfail.sync_ticks_ms",
+        "stillfail.mesh_tick_ms", "stillfail.tick_ms", "stillfail.front_drain_ms", "stillfail.front_drain_count",
+        "stillfail.front_drain_max_ms", "stillfail.hub_tick_ms", "stillfail.hub_tick_max_ms",
+        "stillfail.publish_ms", "stillfail.maintenance_ms", "stillfail.burst_ms", "stillfail.burst_count",
+        "stillfail.burst_max_ms", "stillfail.uptime_ms", "stillfail.suppressed",
+      ].contains(k) => Some(IntAttr(n.to_int64()))
+      ("stillfail.handover", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.top_phase", Str(v)) if [
+        "dispatch", "disk_poll", "sync_ticks", "mesh_tick", "tick",
+        "front_drain", "hub_tick", "publish", "maintenance", "burst",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.front_drain_top", Str(v)) if [
+        "none", "tools_alpn", "mesh_op", "leaf_attach", "enroll", "rescue", "peer",
+        "relay_sample", "relay", "peer_relays", "storms", "peer_rtt", "meter_path",
+        "gate", "forward", "member", "presence",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.hub_tick_top", Str(v)) if [
+        "none", "sync_marks", "sync_records", "peer_tick", "sched_tick", "connector_asks",
+        "connector_streams", "answers_tick", "expire_members", "sync_carried", "on_change",
+        "machine_tick", "describe", "key_load", "ws_open", "rescue_tick",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.burst_top", Str(v)) if [
+        "none", "Completion", "List", "Ask", "AskBackground", "AskMetered", "AskFile",
+        "ListControlled", "AskControlled", "AskControlledFile", "Serve", "Answered",
+        "OutsideChat", "ServeOutside", "ReachShrunk", "ReachSaid", "Roster", "Rosters",
+        "Watch", "WatchRostersLatch", "WatchMemberAuthority", "WatchSlots", "WatchSaid",
+        "Forward", "Members", "MemberDuplex", "DuplexWrite", "DuplexPaths", "DuplexFinish",
+        "DuplexReset", "DuplexReadAck", "DuplexClosed", "Told", "Streamed", "More",
+        "MoreMany", "ReadyForMore", "Own", "Stop", "CommitRigDue", "PersistRigPendingLock",
+        "PersistRigFullPending", "PersistRigPending", "VerifyRigAdd", "TakeRigAdd",
+        "VerifyRigRevoke", "RigAddRecovery", "ReloadCloud", "NetworkChanged", "SwitchOrigin",
+        "Fanout", "ConnectorAsk", "ConnectorStream", "ConnectorRetry", "MeshRosters",
+        "MeshOp", "MeshWatch", "LeafScopeUpdate", "LeafAvailable", "WaysRelays",
+        "EnrollReply", "EnrollWatchPush", "EnrollWatchClose", "RescueTarget", "RescueDial",
+        "ToolResult", "ToolProcessStarted", "OrgRpcResult", "ToolMemberAsk", "LocalAsk",
+        "DeviceAdmitDone", "RigTried", "SendCloudFrame", "SetRigRevokeSink", "ProbeWake",
+      ].contains(v) => Some(StrAttr(v))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}

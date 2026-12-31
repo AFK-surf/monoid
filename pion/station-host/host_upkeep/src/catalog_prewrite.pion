@@ -6,8 +6,8 @@ import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
 let CATALOG_WARM_LOADED_MAX : Int = 4096
-let CATALOG_WARM_OPENED_LIMIT : Int = 512
-let CATALOG_WARM_OPENED_MAX : Int = 2048
+let CATALOG_WARM_OPENED_LIMIT : Int = 128
+let CATALOG_WARM_OPENED_MAX : Int = 256
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
 let CATALOG_SWEEP_RETIRE_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
@@ -445,72 +445,6 @@ fn catalog_prewrite_upload_tracked(
 
 let CATALOG_PREWRITE_EARLY_STOP : String = "__catalog_prewrite_early_stop__"
 
-fn catalog_prewrite_split_page(
-  sink : station_replica::ReplicaSink,
-  client : station_replica::S3Client,
-  key : Bytes,
-  ws : String,
-  origin : String,
-  base : String,
-  prefix : String,
-  rows : Map[String, String],
-  oversized : Bool,
-  track_path : (String) -> Unit,
-  stop : () -> Bool,
-  stopped_err : String,
-  before_put : () -> Unit,
-  children : Array[(String, String)],
-  paths : Array[String],
-  clear_on_split : Bool = true,
-  leaf_cache_root : String = "",
-  should_abort : () -> Bool = fn() { false },
-  on_leaf_put : () -> Unit = fn() {},
-) -> Result[Unit, String] {
-  if rows.length() == 0 { return Ok(()) }
-  if !oversized && catalog_leaf_fits(rows) {
-    let wire = catalog_pack_page(catalog_encode("P1", rows))?
-    if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
-      before_put()
-      if stop() { return Err(stopped_err) }
-      if should_abort() { return Err(CATALOG_PREWRITE_EARLY_STOP) }
-      let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: "catalog/P1" }
-      let body = station_replica::sfb1_seal(key, ctx, wire, ca_nonce()?)?
-      let hash = host_shim::sha256_hex(body)
-      let path = base + "/idx/" + hash + ".enc"
-      track_path(path)
-      let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
-      on_leaf_put()
-      if leaf_cache_root != "" { catalog_leaf_cache_put(leaf_cache_root, catalog_leaf_cache_key(client.target, path), body) }
-      children.push((prefix, hash))
-      paths.push(path)
-      return Ok(())
-    }
-  }
-  if rows.length() == 1 || prefix.length() >= (if prefix.starts_with("A") { 66 } else { 65 }) {
-    return Err(catalog_bad)
-  }
-  let sub : Map[String, Map[String, String]] = Map::new()
-  for k in rows.keys() {
-    let child = if prefix == "" { catalog_family(k) } else { catalog_route(k).slice(0, prefix.length() + 1) }
-    let m = sub.get(child).unwrap_or(Map::new())
-    m.set(k, rows.get(k).unwrap_or(""))
-    sub.set(child, m)
-  }
-  if clear_on_split { rows.clear() }
-  let unchanged = sub.length() == 1
-  for p in sub.keys() {
-    let child = sub.get(p).unwrap_or(Map::new())
-    let _ = sub.remove(p)
-    catalog_prewrite_split_page(
-      sink, client, key, ws, origin, base, p, child, unchanged,
-      track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=true, leaf_cache_root=leaf_cache_root,
-      should_abort=should_abort, on_leaf_put=on_leaf_put,
-    )?
-  }
-  Ok(())
-}
-
 /// Encodes, seals, and uploads every dirty `P1` leaf page on `self` outside the write lock,
 /// returning content-addressed `PrewrittenLeaf` entries for `Catalog::commit`.
 fn Catalog::prewrite_dirty_leaves(
@@ -527,89 +461,10 @@ fn Catalog::prewrite_dirty_leaves(
   forbid_remote_reload : () -> Bool = fn() { false },
   empty_out : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Result[Map[String, PrewrittenLeaf], String] {
-  let out : Map[String, PrewrittenLeaf] = Map::new()
-  let dirty_prefixes = self.dirty.keys()
-  dirty_prefixes.sort()
-  for p in dirty_prefixes {
-    if stop() { return Err(stopped_err) }
-    if should_abort() { return Ok(out) }
-    let base_page_id = self.pages.get(p)
-    let use_edits = self.snapshot && !self.in_place_dirty.contains(p)
-    let (edits_count, edits_digest) = if use_edits {
-      match self.snap_edits.get(p) {
-        Some(ed) => (ed.length(), catalog_edits_digest(ed))
-        None => (0, catalog_edits_digest(Map::new()))
-      }
-    } else { (-1, "") }
-    if use_edits {
-      match reuse_leaves {
-        Some(map) => match map.get(p) {
-          Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 &&
-          pw.edits_count >= 0 && pw.edits_count == edits_count && pw.edits_digest == edits_digest => {
-            for path in pw.paths { track_path(path) }
-            out.set(p, pw)
-            continue
-          }
-          _ => ()
-        }
-        None => ()
-      }
-    }
-    let (src, is_temp) = match self.materialize_snapshot_leaf(p, allow_remote=!forbid_remote_reload())? {
-      Some(pair) => pair
-      None => if forbid_remote_reload() { on_abort(); return Ok(out) } else { continue }
-    }
-    let src_count = src.length()
-    if src_count == 0 {
-      if use_edits {
-        if let Some(em) = empty_out {
-          em.set(p, PrewrittenEmptyLeaf::{ base_page_id: base_page_id, edits_count: edits_count, edits_digest: edits_digest })
-        }
-      }
-      continue
-    }
-    let mut src_digest = ""
-    match reuse_leaves {
-      Some(map) => match map.get(p) {
-        Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 && pw.rows_count == src_count => {
-          src_digest = catalog_rows_digest(src)
-          if pw.rows_digest == src_digest {
-            for path in pw.paths { track_path(path) }
-            out.set(p, pw)
-            continue
-          }
-        }
-        _ => ()
-      }
-      None => ()
-    }
-    before_put()
-    if stop() { return Err(stopped_err) }
-    if should_abort() { return Ok(out) }
-    if src_digest == "" { src_digest = catalog_rows_digest(src) }
-    let uploaded_at_ms = self.client.catalog_time()
-    let children : Array[(String, String)] = []
-    let paths : Array[String] = []
-    let res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
-      track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=is_temp, leaf_cache_root=self.leaf_cache_root,
-      should_abort=should_abort, on_leaf_put=on_leaf_put,
-    )
-    match res {
-      Ok(_) => if children.length() > 0 {
-        out.set(p, PrewrittenLeaf::{
-          base_page_id: base_page_id, rows_count: src_count, rows_digest: src_digest,
-          edits_count: edits_count, edits_digest: edits_digest,
-          children: children, paths: paths, uploaded_at_ms: uploaded_at_ms,
-        })
-      }
-      Err(e) if e == CATALOG_PREWRITE_EARLY_STOP => return Ok(out)
-      Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
-      Err(e) => { on_abort(); on_abort_err(e); return Ok(out) }
-    }
-  }
-  Ok(out)
+  catalog_prewrite_dirty_leaves_batched(
+    self, track_path, stop, stopped_err, before_put, on_abort, on_abort_err,
+    should_abort, reuse_leaves, on_leaf_put, forbid_remote_reload, empty_out,
+  )
 }
 
 /// Fail-closed validation before passing unlocked prewritten leaves to `Catalog::commit`.
