@@ -1234,13 +1234,14 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }
     }
     let seg = fn(k : view::View, pad : () -> (Double, Double, Double, Double)) {
-      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail").radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
     }
     right.box(fn(pill) {
       small_glass_capsule(pill)
       pill.shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
       pill.show(has_jobs, at_once=true, fn(j_slot) {
+        j_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         let alarm = fn() { sfbase::chat_jobs_service_alarm(jobs()) }
         sf::action_box_node(j_slot, fn() { sfbase::tr("android-misc.jobs.services") }, fn(_) { open_chat_jobs(src, r, scope_=ServicesOnly) }, fn(k) {
           seg(k, fn() { (10.0, 0.0, if driven() || has_subchats() || has_gpus() { 8.0 } else { 10.0 }, 0.0) })

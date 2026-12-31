@@ -137,6 +137,17 @@ fn plane_message_name(msg : PlaneMessage) -> String {
   }
 }
 
+fn completion_burst_label(kind : String) -> String {
+  match kind {
+    "hub" => "Completion:hub"
+    "front" => "Completion:front"
+    "tools_alpn" => "Completion:tools_alpn"
+    "member" => "Completion:member"
+    "presence" => "Completion:presence"
+    _ => "Completion:peer"
+  }
+}
+
 fn slow_round_top_phase(
   dispatch_ms : Int64,
   disk_poll_ms : Int64,

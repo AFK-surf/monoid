@@ -192,7 +192,7 @@ test "d292: late sleeping close from link A never overrides link B 426 refusal" 
   env.ev.woke.hub_sleeping = true
   env.ev.woke.sleeping_link_uid = 42
   env.ev.woke.sleeping_seq += 1
-  let out = env.ev.resolve_sleeping_end(false, 99, 0, 0, Some(effect::EffectError::Custom("events stream status 426: station_too_old")))
+  let out = env.ev.resolve_sleeping_end(false, 99, 0, 0, 0, Some(effect::EffectError::Custom("events stream status 426: station_too_old")))
   d284_must(!env.ev.woke.hub_sleeping && env.ev.woke.sleeping_link_uid == 0, "426 clears stale sleeping state")
   d284_must(match out { Some(effect::EffectError::Custom("events stream status 426: station_too_old")) => true; _ => false }, "426 error preserved")
 }
@@ -349,4 +349,179 @@ test "d292: late first chunk after link dropped to uid 0 does not publish Connec
   d284_must(ev.link.state != "online", "late first chunk with uid 0 must not publish online")
   d284_must(ev.woke.hub_sleeping, "late first chunk with uid 0 must not clear hub_sleeping")
   d284_must(streams.length() == 1 && d284_wait(D284Env::{ rt, ev, chunks, streams }) == OFFLINE_RETRY_MS, "aborted stream keeps OFFLINE_RETRY_MS wait")
+}
+
+test "d292: first send on sleeping station stays making=true and delivers after wake" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = OPS_WS + "/st-first-sleep"
+  let reqs : Array[(String, String, (effect::Exit[HttpReply]) -> Unit)] = []
+  let req_tr = StationTransport::{
+    request_k: fn(m : String, p : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push((m, p, k))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  let core = ops_core(rt, sim_db, HeldStation::new())
+  core.set_online(true)
+  core.local_outbox.register_station_transport(st, req_tr)
+  core.local_outbox.may_dispatch_first = fn(_s : String) -> Bool { true }
+  core.local_outbox.station_down = fn(_s : String) -> Bool { false }
+  let sleeping = [true]
+  core.local_outbox.first_sends.station_hub_sleeping = fn(s : String) -> Bool { s == st && sleeping[0] }
+
+  // 1) Pre-EOF sleeping window (station_down=false, hub_sleeping=true): deferred with making=true, zero network calls.
+  let msg = base_codec::json_obj([("text", base_codec::json_str("hello first"))])
+  d284_must(core.local_outbox.queue_first_send(rt, st, "sess-1", "m1", msg, fn() -> Unit {}) is sql::SqlResult::Ok(_), "queued first send")
+  let _ = rt.run_ready()
+  d284_must(reqs.length() == 0, "sleeping first send must not dispatch chat.forSession")
+  match core.local_outbox.first_sends.get(first_sends_key(st, "sess-1")) {
+    Some(f) => d284_must(f.making && f.failed.is_none(), "sleeping first send keeps making=true and no failure")
+    None => panic("missing queued first send")
+  }
+
+  // 2) After wake, flush_first_sends automatically dispatches chat.forSession; if it hits station_sleeping in flight,
+  //    it still preserves making=true instead of persisting making=false.
+  sleeping[0] = false
+  core.local_outbox.flush_first_sends(rt, Some(st))
+  let _ = rt.run_ready()
+  d284_must(reqs.length() == 1 && reqs[0].1 == "/threads", "first send dispatches after wake: " + reqs.length().to_string())
+  let k0 = reqs[0].2
+  k0(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+  let _ = rt.run_ready()
+  match core.local_outbox.first_sends.get(first_sends_key(st, "sess-1")) {
+    Some(f) => d284_must(f.making && f.failed.is_none(), "in-flight station_sleeping keeps making=true")
+    None => panic("missing first send after sleeping error")
+  }
+
+  // 3) Next wake delivers chat.forSession -> creates thread -> promotes & sends message automatically.
+  core.local_outbox.flush_first_sends(rt, Some(st))
+  let _ = rt.run_ready()
+  d284_must(reqs.length() == 2, "retried automatically after second wake")
+  let k1 = reqs[1].2
+  k1(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"id\":42,\"session\":\"sess-1\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  d284_must(core.local_outbox.first_sends.get(first_sends_key(st, "sess-1")).is_none(), "first send promoted after thread made")
+  d284_must(reqs.length() == 3 && reqs[2].1.contains("/threads/42/messages"), "promoted message dispatched automatically")
+}
+
+test "d292: EOF -> user send wake intent -> late closed wakes once; answered clears it" {
+  let env = d284_env(true)
+  let wakes = [0]
+  // Simulate EOF before late station_sleeping close.
+  let end0 = env.streams[0]
+  end0(effect::Exit::Succeeded(()))
+  let _ = env.rt.run_ready()
+  d284_must(!env.ev.woke.hub_sleeping && env.ev.link.state == "reconnecting", "EOF leaves link reconnecting before late close")
+  env.ev.note_user_send_wake_pending(Some(fn() -> Unit { wakes[0] += 1 }))
+  env.ev.note_station_sleeping(42)
+  d284_must(env.ev.woke.hub_sleeping && wakes[0] == 1, "late station_sleeping consumes pending user send wake once")
+  env.ev.note_station_sleeping(42)
+  d284_must(wakes[0] == 1, "repeated sleeping close does not double wake")
+
+  // An answered request clears the pending wake intent so a subsequent idle sleep does not wake.
+  env.ev.note_user_send_wake_pending(Some(fn() -> Unit { wakes[0] += 1 }))
+  env.ev.note_answered(env.rt.now())
+  env.ev.note_station_sleeping(43)
+  d284_must(env.ev.woke.hub_sleeping && wakes[0] == 1, "answered request clears pending user send wake")
+}
+
+test "d292: clear_station_sleeping invalidates stale stream EOF and unopened sleeping error" {
+  // Case A: opened stream received note_station_sleeping, /wake returned running, then old stream hits EOF.
+  let env = d284_env(true)
+  env.ev.note_station_sleeping(42)
+  d284_must(env.ev.woke.hub_sleeping, "initially sleeping")
+  env.ev.clear_station_sleeping()
+  d284_must(!env.ev.woke.hub_sleeping, "cleared on running wake")
+  let end0 = env.streams[0]
+  end0(effect::Exit::Succeeded(()))
+  let _ = env.rt.run_ready()
+  d284_must(!env.ev.woke.hub_sleeping && d284_wait(env) < OFFLINE_RETRY_MS, "stale EOF after running wake must not re-sleep 600s")
+
+  // Case B: unopened stream failed with station_sleeping before running wake finished resolving.
+  let e2 = d284_env(false)
+  e2.ev.note_station_sleeping(0)
+  e2.ev.clear_station_sleeping()
+  let end1 = e2.streams[0]
+  end1(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+  let _ = e2.rt.run_ready()
+  d284_must(!e2.ev.woke.hub_sleeping && d284_wait(e2) < OFFLINE_RETRY_MS, "stale unopened sleeping error after running wake must not re-sleep 600s")
+}
+
+test "d292: late 200 headers with serving_link_getter returning uid 0 abort as ENDED_PLAIN without Connected" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-late-hdr-zero") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let head_cbs : Array[(Array[(String, String)]) -> Unit] = []
+  let chunk_cbs : Array[(Bytes) -> Unit] = []
+  let end_cbs : Array[(effect::Exit[Unit]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_ : String, _ : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      head_cbs.push(on_headers)
+      chunk_cbs.push(on_chunk)
+      end_cbs.push(k)
+    },
+  }
+  let uid_box = [0]
+  let ev = StationEvents::new(D284_WS, D284_WS + "/st1", db, outbox::FrameOutbox::new(fn() -> Unit {}), tr)
+  ev.set_event_stream(Some(es))
+  ev.serving_link_getter = Some(fn() -> (Int, Int64) { (uid_box[0], 1L) })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  ev.note_station_sleeping(42)
+  let h0 = head_cbs[0]
+  let c0 = chunk_cbs[0]
+  h0([("content-type", "text/event-stream")])
+  c0(": ping\n\n".to_bytes())
+  let _ = rt.run_ready()
+  d284_must(ev.link.state != "online", "late headers with uid 0 must not mark link online")
+  d284_must(ev.woke.hub_sleeping, "late headers with uid 0 must not clear hub_sleeping")
+  d284_must(match ev.handoff.previous { Some((why, _)) => why == "open_failed"; None => false }, "aborted before opening")
+}
+
+test "d292: switch_account_db preserves first_sends.station_hub_sleeping gate" {
+  let rt = effect::Runtime::new()
+  let sim_a = SimAccountDb::new(rt)
+  let sim_b = SimAccountDb::new(rt)
+  let db_b = match sql::Sql::open(sim_b.sh, "acct-bob-sleep") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open bob failed")
+  }
+  let st = OPS_WS + "/st-switch-sleep"
+  let reqs : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, p : String, _ : Array[(String, String)], _ : Bytes, _ : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push(p)
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  let core = ops_core(rt, sim_a, HeldStation::new())
+  match core.switch_account_db(db_b, "u-alice", emit_auth_boundary=false) {
+    Ok(_) => ()
+    Err(e) => panic("switch_account_db failed: " + e)
+  }
+  core.set_online(true)
+  core.attach_station_transport(st, tr, workspace=OPS_WS)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing station events") }
+  ev.note_station_sleeping(42)
+  d284_must(core.station_is_sleeping(st), "station marked sleeping after switch_account_db")
+  core.local_outbox.may_dispatch_first = fn(_s : String) -> Bool { true }
+  let msg = base_codec::json_obj([("text", base_codec::json_str("after switch"))])
+  d284_must(core.local_outbox.queue_first_send(rt, st, "sess-sw", "m-sw", msg, fn() -> Unit {}) is sql::SqlResult::Ok(_), "queued first send after switch")
+  let _ = rt.run_ready()
+  d284_must(reqs.length() == 0, "sleeping gate survived switch_account_db")
+  match core.local_outbox.first_sends.get(first_sends_key(st, "sess-sw")) {
+    Some(f) => d284_must(f.making && f.failed.is_none(), "first send kept making=true after switch_account_db")
+    None => panic("missing queued first send after switch")
+  }
 }

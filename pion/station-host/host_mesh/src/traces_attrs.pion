@@ -172,7 +172,9 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
         "machine_tick", "describe", "key_load", "ws_open", "rescue_tick",
       ].contains(v) => Some(StrAttr(v))
       ("stillfail.burst_top", Str(v)) if [
-        "none", "Completion", "List", "Ask", "AskBackground", "AskMetered", "AskFile",
+        "none", "Completion", "Completion:hub", "Completion:front", "Completion:tools_alpn",
+        "Completion:member", "Completion:presence", "Completion:peer",
+        "List", "Ask", "AskBackground", "AskMetered", "AskFile",
         "ListControlled", "AskControlled", "AskControlledFile", "Serve", "Answered",
         "OutsideChat", "ServeOutside", "ReachShrunk", "ReachSaid", "Roster", "Rosters",
         "Watch", "WatchRostersLatch", "WatchMemberAuthority", "WatchSlots", "WatchSaid",

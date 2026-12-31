@@ -1258,9 +1258,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let mut burst_count=0
     let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
       burst_count += 1
-      let msg_kind = plane_message_name(msg)
       let msg_t0 = clock_ms()
-      let looked_msg = p.take_message(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
+      let (looked_msg, msg_kind) = p.take_message_kind(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
       burst_stat.record(msg_kind, clock_ms() - msg_t0)
       looked_msg
     }, proc_scope=Some(proc_scope))

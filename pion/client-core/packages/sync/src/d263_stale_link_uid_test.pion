@@ -259,3 +259,23 @@ test "d263 mesh: a stream's head come on the link held, or on a standby way of i
   d263_must(match ctrl.active_link { Some(l) => l.uid == link.uid; None => false }, "the link held stays its own")
   hd_close(net, ctrl)
 }
+
+test "d263 mesh: a late stream head on a link that is no longer usable is dropped before watcher clears active_link" {
+  let (net, ctrl, _, link) = hd_fixture(["https://only.example.test/"])
+  let (ev, _) = hd_events(net, ctrl)
+  let asks = hd_asked(net, HD_EVENTS)
+  d263_must(asks.length() == 1, "asked on its link")
+  // Simulate native close before the async watcher clears ctrl.active_link.
+  let cid = match link.conn {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => panic("expected numeric conn handle")
+  }
+  net.gone.set(cid, true)
+  d263_must(!link.usable() && ctrl.active_link.is_some(), "link unusable while active_link still cached")
+  net.answer(asks[0], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  d263_must(ev.heads.length() == 0 && ev.chunks.length() == 0, "late head on unusable link never told")
+  d263_must(ev.ends.length() == 1, "stream failed as superseded")
+  d263_must(ctrl.active_link.is_none(), "live_link cleared unusable active_link")
+  hd_close(net, ctrl)
+}

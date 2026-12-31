@@ -145,9 +145,15 @@ fn woke_wake_back_wait(w : StreamWoke) -> Unit {
   }
 }
 
+fn woke_clear_user_send_wake(w : StreamWoke) -> Unit {
+  w.user_send_wake_pending = false
+  w.on_user_send_sleeping = None
+}
+
 fn woke_note_answered(w : StreamWoke, now_ms : Int64) -> Unit {
   w.hub_sleeping = false
   w.sleeping_link_uid = 0
+  woke_clear_user_send_wake(w)
   w.answered_at = Some(now_ms)
   woke_wake_back_wait(w)
 }
@@ -179,6 +185,7 @@ pub fn StationEvents::set_cloud_online(self : StationEvents, online : Bool) -> U
   if online && was_offline {
     self.woke.hub_sleeping = false
     self.woke.sleeping_link_uid = 0
+    woke_clear_user_send_wake(self.woke)
     self.wake_back_wait()
   }
 }
@@ -218,7 +225,40 @@ pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
 pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
   self.woke.hub_sleeping = false
   self.woke.sleeping_link_uid = 0
+  woke_clear_user_send_wake(self.woke)
   self.wake_back_wait()
+}
+
+/// Clear any pending sleeping backoff after an explicit `/wake` reports `running`, invalidating
+/// stale sleeping close/EOF signals from streams started before that wake.
+pub fn StationEvents::clear_station_sleeping(self : StationEvents) -> Unit {
+  self.woke.hub_sleeping = false
+  self.woke.sleeping_link_uid = 0
+  self.woke.sleeping_clear_gen += 1
+  woke_clear_user_send_wake(self.woke)
+}
+
+/// Retain a one-shot wake intent for an unconfirmed explicit user send so a late `station_sleeping`
+/// close (after EOF or pre-EOF) still triggers an explicit wake without letting background flushes wake.
+pub fn StationEvents::note_user_send_wake_pending(self : StationEvents, cb : Option[() -> Unit]) -> Unit {
+  self.woke.user_send_wake_pending = true
+  self.woke.on_user_send_sleeping = cb
+}
+
+pub fn StationEvents::clear_user_send_wake_pending(self : StationEvents) -> Unit {
+  woke_clear_user_send_wake(self.woke)
+}
+
+fn StationEvents::consume_user_send_wake_if_sleeping(self : StationEvents) -> Unit {
+  if !self.woke.hub_sleeping || !self.woke.user_send_wake_pending {
+    return
+  }
+  let cb = self.woke.on_user_send_sleeping
+  woke_clear_user_send_wake(self.woke)
+  match cb {
+    Some(wake) => wake()
+    None => ()
+  }
 }
 
 /// Record that a station P2P link closed with application reason `station_sleeping` so an open or
@@ -245,6 +285,7 @@ pub fn StationEvents::note_station_sleeping(self : StationEvents, link_uid : Int
     self.link.put("offline", LinkWhy::Failed(effect::EffectError::Custom("station_sleeping")), false)
     self.note_back_state()
   }
+  self.consume_user_send_wake_if_sleeping()
 }
 
 fn StationEvents::resolve_sleeping_end(
@@ -253,16 +294,21 @@ fn StationEvents::resolve_sleeping_end(
   stream_link_uid : Int,
   sleeping_seq_before : Int,
   open_bi_seq_before : Int,
+  sleeping_clear_before : Int,
   err : Option[effect::EffectError],
 ) -> Option[effect::EffectError] {
   match err {
     Some(e) if link_answered(e) => {
       self.woke.hub_sleeping = false
       self.woke.sleeping_link_uid = 0
+      woke_clear_user_send_wake(self.woke)
       return err
     }
     _ => ()
   }
+  // An explicit `/wake` returning `running` bumps `sleeping_clear_gen`, invalidating stale sleep signals
+  // from streams that began before the wake completed.
+  let cleared_since_start = self.woke.sleeping_clear_gen != sleeping_clear_before
   let closed_asleep = self.woke.hub_sleeping && (
     (self.woke.open_bi_sleeping_seq != open_bi_seq_before && self.woke.sleeping_link_uid == 0) ||
     (self.woke.sleeping_link_uid != 0 && (
@@ -270,15 +316,18 @@ fn StationEvents::resolve_sleeping_end(
       (!opened && self.woke.sleeping_seq != sleeping_seq_before)
     ))
   )
-  let sleeping = closed_asleep || (!opened && station_sleeping(err))
+  let sleeping = closed_asleep || (!opened && !cleared_since_start && station_sleeping(err))
   self.woke.hub_sleeping = sleeping
   if sleeping {
     self.woke.answered_at = None
+    self.consume_user_send_wake_if_sleeping()
   } else {
     self.woke.sleeping_link_uid = 0
   }
   if closed_asleep && !station_sleeping(err) {
     Some(effect::EffectError::Custom("station_sleeping"))
+  } else if cleared_since_start && !self.woke.hub_sleeping && station_sleeping(err) {
+    None
   } else {
     err
   }

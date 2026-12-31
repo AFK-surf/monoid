@@ -5,6 +5,17 @@ import "base_codec"
 import "wire"
 import "shell"
 
+fn sleeping_close_of(sh : shell::Shell, conn : base_codec::Json) -> Option[Closed] {
+  match sh.ask("conn.closeReason", base_codec::json_obj([("id", conn)])) {
+    shell::AskResult::Ok(j) =>
+    match closed_of(j) {
+      Some(c) if c.kind == "application" && c.reason == "station_sleeping" => Some(c)
+      _ => None
+    }
+    shell::AskResult::Err(_) => None
+  }
+}
+
 fn Mesh::open_k(
   self : Mesh,
   place : Place,
@@ -497,6 +508,16 @@ fn Mesh::open_in_k(
             Some(id) => sh.give_up(id)
             None => ()
           }
+          // Read structured close reason before forgetting the conn handle so a concurrent
+          // `application/station_sleeping` close is not masked as a generic dial/openBi failure.
+          let sleeping_err = match (other, st.conn, cred_failed[0]) {
+            (effect::Exit::Failed(_), Some(conn), false) =>
+            match sleeping_close_of(sh, conn) {
+              Some(c) => Some(closed_error(c))
+              None => None
+            }
+            _ => None
+          }
           match st.conn {
             Some(conn) =>
             sh.tell(
@@ -510,8 +531,13 @@ fn Mesh::open_in_k(
             )
             None => ()
           }
-          match other {
-            effect::Exit::Failed(e) => {
+          match (other, sleeping_err) {
+            (_, Some(e)) => {
+              record_dial(outcome_of(e))
+              let _ = note_attempt(attempt_outcome(e), Some(said_short(text_of(e))))
+              k(effect::Exit::Failed(e))
+            }
+            (effect::Exit::Failed(e), None) => {
               record_dial(outcome_of(e))
               let _ = note_attempt(attempt_outcome(e), Some(said_short(text_of(e))))
               k(effect::Exit::Failed(e))

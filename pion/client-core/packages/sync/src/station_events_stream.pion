@@ -778,7 +778,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   // (whether it opened, read where it ended: `link.ts` `opened`)
   let opened_box : Array[Bool] = [false]
-  let (sleeping_seq_before, open_bi_seq_before) = (self.woke.sleeping_seq, self.woke.open_bi_sleeping_seq)
+  let (sleeping_seq_before, open_bi_seq_before, sleeping_clear_before) = (self.woke.sleeping_seq, self.woke.open_bi_sleeping_seq, self.woke.sleeping_clear_gen)
   let opened_at : Array[Int64] = [-1L]
   let snapshotted : Array[Bool] = [false]
   let since_before = self.cursor.since()
@@ -880,12 +880,17 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         let _ = done_sig.succeed(true)
         return
       }
+      // Reject late headers when the serving link already closed natively before its watcher ran.
+      let opened_uid = if hub_watched[0] { 0 } else { self.opened_stream_link_uid(adopt) }
+      if !hub_watched[0] && self.serving_link_getter.is_some() && (opened_uid == 0 || self.current_serving_link_uid() == 0) {
+        emit_open_span(2, true, None); ended[0] = ENDED_PLAIN; aborted[0] = true; self.cancel_active_stream(); let _ = done_sig.succeed(true); return
+      }
       // 2xx response headers mean the stream open succeeded (`requests.ts:473`): end open span immediately!
       opened_box[0] = true
       self.drop_pending_open(pending_no)
       if opened_at[0] < 0L { opened_at[0] = rt.now() }
       // (the link it opened on, as its head came: one held from before it was asked is the link it replaced)
-      if !hub_watched[0] { stream_link_uid_box[0] = self.opened_stream_link_uid(adopt) }
+      if !hub_watched[0] { stream_link_uid_box[0] = opened_uid }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       match opening {
         Some((_, t)) => {
@@ -950,6 +955,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       let contact = self.on_contact
       contact()
       let cur_uid = self.current_serving_link_uid()
+      if !hub_watched[0] && self.serving_link_getter.is_some() && cur_uid == 0 {
+        ended[0] = ENDED_PLAIN; aborted[0] = true; if !opened_box[0] { emit_open_span(2, true, None) }; self.cancel_active_stream(); let _ = done_sig.succeed(true); return
+      }
       if stream_link_uid_box[0] == 0 && cur_uid != 0 { stream_link_uid_box[0] = cur_uid }
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = if cur_uid == 0 { ENDED_PLAIN } else { ENDED_REPLACED }
@@ -982,7 +990,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
         emit_open_span(1, false, None)
-        self.woke.hub_sleeping = false; self.woke.sleeping_link_uid = 0
+        self.woke.hub_sleeping = false; self.woke.sleeping_link_uid = 0; woke_clear_user_send_wake(self.woke)
         self.attempts = 0
         self.stream_numbered(handover=self.handing_over)
         self.live_rates.clear()
@@ -1341,7 +1349,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {
-        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, sleeping_clear_before, ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
@@ -1442,7 +1450,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
-        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, sleeping_clear_before, ended_err[0])
         self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1

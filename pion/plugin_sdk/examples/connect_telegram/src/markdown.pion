@@ -125,15 +125,6 @@ pub fn tg_points(s : String) -> Array[String] {
   out
 }
 
-pub fn tg_ascii_lower(s : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i) & 0xFF
-    sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte)
-  }
-  sb.to_string()
-}
-
 pub fn tg_join_strs(xs : Array[String], sep : String) -> String {
   if xs.length() == 0 {
     return ""
@@ -453,6 +444,10 @@ fn tg_push_fence(out : Array[Int]) -> Unit {
   out.push(96)
 }
 
+fn tg_push_u_escaped(out : Array[Int], u : Array[Int], place : TgPlace) -> Unit {
+  for k in 0..<u.length() { tg_push_escaped(out, u[k], place) }
+}
+
 fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
   let mut cut = 0
   for k in 0..<url.length() {
@@ -466,7 +461,7 @@ fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlag
     out.push(40)
   }
   out.push(96)
-  for k in 0..<name.length() { tg_push_escaped(out, name[k], TgPlace::Code) }
+  tg_push_u_escaped(out, name, TgPlace::Code)
   out.push(96)
   if text.length() > 0 {
     out.push(92)
@@ -477,13 +472,13 @@ fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlag
 fn tg_emit_link(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
   out.push(91)
   if text.length() == 0 {
-    for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Text) }
+    tg_push_u_escaped(out, url, TgPlace::Text)
   } else {
     tg_inline(text, TgFlags::{ bold: flags.bold, links: false }, out)
   }
   out.push(93)
   out.push(40)
-  for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Url) }
+  tg_push_u_escaped(out, url, TgPlace::Url)
   out.push(41)
 }
 
@@ -614,22 +609,23 @@ fn tg_heading(line : Array[Int]) -> Option[Array[Int]] {
   Some(tg_slice(line, m, e))
 }
 
+fn tg_no_term(line : Array[Int], from : Int, n : Int) -> Bool {
+  for k in from..<n {
+    if tg_terminator(line[k]) { return false }
+  }
+  true
+}
+
 fn tg_quote(line : Array[Int]) -> Option[Array[Int]] {
   let n = line.length()
   let mut p = 0
   while p < n && line[p] == 32 { p = p + 1 }
   if p > 3 || tg_at(line, p) != 62 { return None }
   let start = p + 1
-  let clean = fn(from : Int) -> Bool {
-    for k in from..<n {
-      if tg_terminator(line[k]) { return false }
-    }
-    true
-  }
-  if start < n && tg_is_js_space(line[start]) && clean(start + 1) {
+  if start < n && tg_is_js_space(line[start]) && tg_no_term(line, start + 1, n) {
     return Some(tg_slice(line, start + 1, n))
   }
-  if clean(start) {
+  if tg_no_term(line, start, n) {
     return Some(tg_slice(line, start, n))
   }
   None

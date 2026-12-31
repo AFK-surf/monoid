@@ -176,3 +176,18 @@ test "max_cause passes allowlist and unknown keys remain dropped" {
   let got = base_codec::json_stringify(client_metric_attrs(attrs))
   uft_must(got == "{\"max_cause\":\"frame\"}", "max_cause allowlist mismatch: " + got)
 }
+
+///|
+test "externally supplied app_run is always dropped from client metrics" {
+  for v in [
+    base_codec::json_str("0123456789abcdef"),
+    base_codec::json_str("DEADBEEF"),
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_str(""),
+    base_codec::json_int(1234),
+    base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+  ] {
+    let attrs = base_codec::json_obj([("app_run", v)])
+    uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == "{}", "external app_run must be dropped")
+  }
+}
