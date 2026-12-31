@@ -189,6 +189,7 @@ fn ClientCore::with_chat_station(
   host : TopicHost,
   overview : base_codec::Json,
   live_handoff : Array[base_codec::Json] = [],
+  quota_superseded : Array[String] = [],
 ) -> core_bus::TypedChatView {
   self.transcripts.chat_accounts.reading.clear()
   let lang = host.lang
@@ -340,6 +341,7 @@ fn ClientCore::with_chat_station(
       auth_actions=store::station_acts_on_auth(overview),
       rate_limit_actions=store::station_acts_on_rate_limit(overview),
       active_jobs_handoff=store::station_handoffs_active_jobs(overview),
+      quota_superseded~,
     )
     out = match sw_opt {
       Some(sw) => core_bus::TypedChatView::{ ..next_out, switch_station: Some(sw) }
@@ -348,7 +350,7 @@ fn ClientCore::with_chat_station(
   } else {
     out = without_station_auto(out)
   }
-  match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
+  match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double(), quota_superseded~) {
     Some((session, at)) => {
       out = with_refill_at(out, session, at.to_int64(), host.now_ms)
       self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)

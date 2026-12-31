@@ -92,6 +92,7 @@ pub struct CrossStationHandoffJob {
   pub subscription_only : Bool
   // The accounts it was refused by already (`refused_carry`; "": none), for its target to pass over.
   pub refused : String
+  pub resume_unanswered : Bool
   // Non-empty when a model_change job has active jobs (or query_error) that must block Transfer while still allowing local StayHere/QueueHere.
   pub jobs_block : String
 }

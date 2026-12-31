@@ -113,7 +113,7 @@ fn switch_gone_on(row : base_codec::Json) -> Bool {
 
 /// A chat's one agent stuck on a quota (its session) and when that is given again: its own account's, or, left to the
 /// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota, or gone on.
-fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_bus::TypedChatView, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[(String, Double)] {
+fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_bus::TypedChatView, row_agents : Array[base_codec::Json], now_ms : Double, quota_superseded~ : Array[String] = []) -> Option[(String, Double)] {
   if out.archived {
     return None
   }
@@ -132,7 +132,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
   }
   let turn = present::cj_at(row, "lastTurn")
   match account_rules::stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
-    Some("rate_limit") | Some("limit") => ()
+    Some("rate_limit") | Some("limit") => if quota_superseded.contains(sess_key) { return None }
     _ => return None
   }
   let own = match sess_opt {
@@ -405,6 +405,7 @@ fn ClientCore::switch_station_apply(
   auth_actions~ : Bool = false,
   rate_limit_actions~ : Bool = false,
   active_jobs_handoff~ : Bool = false,
+  quota_superseded~ : Array[String] = [],
 ) -> (core_bus::TypedChatView, Option[core_bus::TypedChatSwitchStation]) {
   if out.archived || out.offline || out.moving.is_some() {
     return (out, None)
@@ -678,6 +679,9 @@ fn ClientCore::switch_station_apply(
     }
   }
   if !matched || sess_key == "" {
+    return (out, None)
+  }
+  if is_rate_limit_reason(reason) && quota_superseded.contains(sess_key) {
     return (out, None)
   }
   if last_turn_at <= self.switch_station_dismissed_at(station, sess_key) {

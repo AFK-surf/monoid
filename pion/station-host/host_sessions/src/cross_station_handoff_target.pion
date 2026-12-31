@@ -702,7 +702,8 @@ fn handoff_handle_activate(
       return handoff_connect_finish_hop_done(db, owner, data, session_key, record, at, done_e, done_l, cids~)
     }
   }
-  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+  let mut wake_by_itself = false
+  let tx_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let shared_pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
     if preserve_session {
       let e_map = handoff_n_map_clone(base_entry_map); let l_map = handoff_n_map_clone(base_letter_map)
@@ -727,13 +728,15 @@ fn handoff_handle_activate(
       final_entry_map = fe; final_letter_map = fl
     }
     let force_amb = if preserve_session { handoff_connect_collect_force_amb(shared_pending_df) } else { Map::new() }
-    for m in msgs {
-      let (dtid, dn) = if preserve_session { handoff_connect_resolve_triggering_target(t, session_key, m, tmap, hop_opt, use_chain_lookup, req_wms, final_entry_map, final_letter_map, dst_e_map, dst_l_map) } else { (None, None) }
-      ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup, skip_edit=preserve_session, dst_tid_opt=dtid, dst_n_opt=dn, only_existing=(preserve_session && dtid.is_some())))?
-    }
+    wake_by_itself = handoff_activate_msgs_and_wake_in_tx(t, owner, session_key, msgs, by, now_ms, touched, told, preserve_session, use_chain_lookup, tmap, hop_opt, req_wms, final_entry_map, final_letter_map, dst_e_map, dst_l_map, field(request, "goesOn"))?
     if preserve_session { handoff_connect_save_all_confirmed_in_tx(t, session_key, handoff_connect_update_record_maps(record, at, final_entry_map, final_letter_map), force_amb~)? }
     Ok(())
-  })?
+  })
+  if let Err(e) = tx_res {
+    owner.notices.ahead = None
+    return Err(e)
+  }
+  if wake_by_itself { let _ = owner.notices.push(db, session_key, field(request, "goesOn"), now_ms) }
   let record = if preserve_session { handoff_connect_update_record_maps(record, at, final_entry_map, final_letter_map) } else { record }
   for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   told_rows(owner, told)

@@ -10,6 +10,7 @@
 // nothing of what it was given.
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 
 /// Why a chat does not move by itself where nothing is owed: it stays where it is, and has no need of another station.
@@ -181,6 +182,8 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))), ("threads", prop(rec, "threads")),
     ("triggeringMessages", prop(rec, "triggeringMessages")),
   ])
+  let goes_on = field(rec, "goesOn")
+  let base = if goes_on != "" { with_key(base, "goesOn", base_codec::json_str(goes_on)) } else { base }
   if prop(rec, "preserveSession") is Bool(true) {
     let mut r = with_key(
       with_key(
@@ -396,8 +399,19 @@ fn handoff_threads_go(
       let carry_prev = again && db_retired
       if (if preserve_session { carry_prev } else { again }) { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
       let retry_waiting_only = if preserve_session { carry_prev } else { again }
-      for m in handoff_owed(t, key, waiting_only=retry_waiting_only || stopped || field(rec, "reason") == "model_change")? { keep(m) }
+      let model_change_resume = field(rec, "reason") == "model_change" && prop(rec, "resumeUnanswered") is Bool(true)
+      for m in handoff_owed(t, key, waiting_only=retry_waiting_only || stopped || (field(rec, "reason") == "model_change" && !model_change_resume))? { keep(m) }
       let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
+      if !stopped && model_change_resume && msgs.length() == 0 && field(next, "goesOn") == "" {
+        if let Some(row) = ix(before_pause(t, key))? {
+          let detail = text_column(row, "detail")
+          let is_quota = text_column(row, "outcome") == "failed" && (detail.starts_with("rate_limit") || detail.starts_with("limit:"))
+          let let_be = int_column(row, "let_be") == 1L || ix(cut_off_let_be_at(t, key, text_column(row, "id")))?.is_some()
+          if is_quota && !let_be {
+            next = with_key(next, "goesOn", base_codec::json_str(with_unread_words(station_drivers::GO_ON_AFTER_SPENT, detail.ends_with(WORDS_UNREAD))))
+          }
+        }
+      }
       if preserve_session {
         let in_rec_opt = handoff_record(handoff_in_path(owner.data, key))?
         let in_here = match in_rec_opt { Some(ir) => field(ir, "here"); None => "" }
@@ -564,4 +578,40 @@ fn handoff_take_in_tx(
   }
   touches(tid)
   Ok(())
+}
+
+/// Applies triggering messages and queues the `goesOn` wake notice when no message is pending on target activation.
+fn handoff_activate_msgs_and_wake_in_tx(
+  t : sql_db::Db,
+  owner : TurnOwner,
+  session_key : String,
+  msgs : Array[base_codec::Json],
+  by : String,
+  now_ms : Int64,
+  touched : Array[Int64],
+  told : Array[base_codec::Json],
+  preserve_session : Bool,
+  use_chain_lookup : Bool,
+  tmap : Array[base_codec::Json],
+  hop_opt : Option[base_codec::Json],
+  req_wms : Array[base_codec::Json],
+  final_entry_map : Map[String, Int64],
+  final_letter_map : Map[String, Int64],
+  dst_e_map : Map[String, Int64],
+  dst_l_map : Map[String, Int64],
+  goes_on : String,
+) -> Result[Bool, String] {
+  for m in msgs {
+    let (dtid, dn) = if preserve_session {
+      handoff_connect_resolve_triggering_target(t, session_key, m, tmap, hop_opt, use_chain_lookup, req_wms, final_entry_map, final_letter_map, dst_e_map, dst_l_map)
+    } else {
+      (None, None)
+    }
+    ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup, skip_edit=preserve_session, dst_tid_opt=dtid, dst_n_opt=dn, only_existing=(preserve_session && dtid.is_some())))?
+  }
+  let should_wake = goes_on != "" && msgs.length() == 0 && !ix(station_store::has_pending_db(t, session_key))?
+  if should_wake {
+    ix(owner.notices.ahead_in_tx(t, session_key, goes_on, "", now_ms))?
+  }
+  Ok(should_wake)
 }

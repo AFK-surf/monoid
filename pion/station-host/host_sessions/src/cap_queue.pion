@@ -12,7 +12,7 @@ import "station_ops"
 
 enum QueuedAutoTurn {
   WaitingWake(Map[String, base_codec::Json], Int64)
-  ResumeWake(Int64, String, Bool, Option[PendingInput], String, Option[(String, Bool)])
+  ResumeWake(Int64, String, Bool, Option[PendingInput], String, Option[(String, Bool)], String)
 }
 
 struct CapPausedInfo {
