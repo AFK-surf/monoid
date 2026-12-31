@@ -191,6 +191,7 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   kpe_must(p2.length() == 2 && kpe_find_items(p2, a_slim).length() == 0 && kpe_find_items(p2, a_ns).length() == 0, "call 2 empty items")
   kpe_must(pic_ran(sh, from2, "SELECT address,rows FROM profile_row") == 0, "call 2 skips kept_rows_text")
   kpe_must(kpe_count_reverify(sh, from2) == 1, "call 2 runs 1 batched re-verify to stamp cold inserts")
+  kpe_must(kpe_count_dv(sh, from2) == 2, "call 2 first warm re-verify runs 2 PRAGMA data_version")
   kpe_must(memo.parsed() == parsed2, "call 2 reuses projected brief+meta in m.docs without re-parsing, delta=" + (memo.parsed() - parsed2).to_string())
 
   // Call 3 hits m.parts directly (`physical_equal`) with 0 re-parse, 0 rows fetch, 0 re-verify SQL, and 1 PRAGMA data_version
@@ -714,8 +715,138 @@ test "kept_profiles empty station: brief half-NULL, unverified station_part slim
   db.row_caches.clear()
   let nosp_st = pic_ok(prepare_empty_rows(db, profile_rows_key("en"), nosp_rows, [true], None, Map::new(), Map::new(), Map::new(), Map::new(), profile_rows_digest("[]").unwrap_or(""), true))
   kpe_must(nosp_st.pending_deletes.contains("ws/nosp") && nosp_st.invalid_ov.contains("ws/nosp") && nosp_st.verified_now.is_empty() && nosp_st.cold_ok_empty.is_empty(), "unverified station_profile fails closed and queues delete: " + nosp_st.pending_deletes.join(","))
+  // Even with a warm matching stamp in db.row_caches, !can_check_sp must bypass the fast path
   db.verified_tables.remove("station_overview_profiles")
   db.verified_tables.set("station_profile", true)
+  let nosp_dv = empty_data_version(db)
+  let nosp_gen = store::station_overview_row_gen_sync(db, "ws/nosp")
+  empty_row_mark_verified(db, "ws/nosp", nosp_gen, nosp_dv, empty_row_stamp(nosp_rows[0]))
+  kpe_must(empty_row_is_verified(db, "ws/nosp", nosp_dv, empty_row_stamp(nosp_rows[0])), "precondition: nosp stamp planted in row_caches")
+  db.verified_tables.remove("station_profile")
+  db.verified_tables.set("station_overview_profiles", true)
+  let f_nosp_w = sh.ran.length()
+  let nosp_st2 = pic_ok(prepare_empty_rows(db, profile_rows_key("en"), nosp_rows, [true], None, Map::new(), Map::new(), Map::new(), Map::new(), profile_rows_digest("[]").unwrap_or(""), true))
+  kpe_must(kpe_count_reverify(sh, f_nosp_w) == 1 && nosp_st2.verified_now.is_empty() && nosp_st2.invalid_ov.contains("ws/nosp") && nosp_st2.pending_deletes.contains("ws/nosp"), "warm stamp bypassed when !can_check_sp")
+  db.verified_tables.remove("station_overview_profiles")
+  db.verified_tables.set("station_profile", true)
+  sh.dispose()
+}
+
+test "kept_profiles empty station: stamp distinguishes NULL vs empty string and rejects delimiter collisions" {
+  kpe_must(empty_row_stamp_of(None, Some("m")) != empty_row_stamp_of(Some(""), Some("m")), "brief None vs Some(\"\")")
+  kpe_must(empty_row_stamp_of(Some("b"), None) != empty_row_stamp_of(Some("b"), Some("")), "meta None vs Some(\"\")")
+  kpe_must(empty_row_stamp_of(None, None) != empty_row_stamp_of(Some(""), Some("")), "both None vs Some(\"\")")
+  kpe_must(empty_row_stamp_of(Some("a\u{1}b"), Some("c")) != empty_row_stamp_of(Some("a"), Some("b\u{1}c")), "\\u{1} boundary collision")
+  kpe_must(empty_row_stamp_of(Some("0"), Some("1:0:")) != empty_row_stamp_of(None, Some("1:0:")), "literal \"0\" vs None")
+  kpe_must(empty_row_stamp_of(Some("a|0"), Some("b")) != empty_row_stamp_of(Some("a"), Some("0|b")), "pipe delimiter collision")
+  kpe_must(empty_row_stamp_of(Some("x"), Some("1:1:y")) != empty_row_stamp_of(Some("x|1:1:y"), None), "prefix token collision")
+
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("kpe-stamp")
+  let db = pic_open(sh, "kpe-stamp")
+  let memo = ProfilePartsMemo::new()
+
+  // (1) brief=NULL (brief_rev=2) steady-state hit -> raw UPDATE sets brief='' (brief_rev=2, overview gen unchanged)
+  kpe_seed_nonslim(db, "ws/bn", "bn", "{\"id\":\"bn\",\"name\":\"BN\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"bn\",\"name\":\"BN\",\"online\":true}")
+  pic_run(db, "UPDATE station_part SET brief=NULL, brief_rev=2 WHERE address='ws/bn'")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"bn\",\"name\":\"BN\"}]")
+  let _ = kpe_parts(db, "ws", true, Some(memo))
+  let f_bn2 = sh.ran.length()
+  let _ = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f_bn2) == 1 && kpe_count_dv(sh, f_bn2) == 2, "bn first warm re-verify counts")
+  let f_bn3 = sh.ran.length()
+  let p_bn3 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f_bn3) == 0 && kpe_count_dv(sh, f_bn3) == 1, "bn steady-state hit before brief=''")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_bn3, "ws/bn"), "online") == Some("true"), "bn online true before brief=''")
+  let gen_bn = store::station_overview_row_gen_sync(db, "ws/bn")
+  pic_run(db, "UPDATE station_part SET brief='' WHERE address='ws/bn'")
+  kpe_must(pic_int(db, "SELECT brief_rev FROM station_part WHERE address='ws/bn'") == 2, "bn brief_rev kept at 2")
+  kpe_must(store::station_overview_row_gen_sync(db, "ws/bn") == gen_bn, "bn overview gen unchanged")
+  let f_bn4 = sh.ran.length()
+  let p_bn4 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f_bn4) == 1, "brief='' misses brief=NULL stamp and triggers re-verify")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_bn4, "ws/bn"), "id") == Some("\"bn\""), "bn id preserved after brief=''")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_bn4, "ws/bn"), "name") == Some("\"BN\""), "bn name preserved after brief=''")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_bn4, "ws/bn"), "online") == Some("true"), "bn online preserved after brief=''")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_bn4, "ws/bn"), "sharing") == Some("true"), "bn sharing preserved after brief=''")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/bn'") == 0, "invalid brief='' deletes profile_row")
+
+  // (2) r_meta=NULL vs r_meta='' (same profiled_rev, same overview gen) + \u{1} value non-collision
+  let br_rm = "{\"id\":\"rm\",\"name\":\"RM\",\"online\":true}"
+  kpe_seed_nonslim(db, "ws/rm", "rm", "{\"id\":\"rm\",\"name\":\"RM\",\"online\":true,\"sharing\":true,\"profiles\":[]}", br_rm)
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"rm\",\"name\":\"RM\"}]")
+  let memo_rm = ProfilePartsMemo::new()
+  let _ = kpe_parts(db, "ws", true, Some(memo_rm))
+  let _ = kpe_parts(db, "ws", true, Some(memo_rm))
+  let dv_rm = empty_data_version(db)
+  let gen_rm = store::station_overview_row_gen_sync(db, "ws/rm")
+  empty_row_mark_verified(db, "ws/rm", gen_rm, dv_rm, empty_row_stamp_of(Some(br_rm), None))
+  kpe_must(empty_row_is_verified(db, "ws/rm", dv_rm, empty_row_stamp_of(Some(br_rm), None)), "precondition: rm stamp with meta=None")
+  kpe_must(!empty_row_is_verified(db, "ws/rm", dv_rm, empty_row_stamp_of(Some(br_rm), Some(""))), "meta=Some(\"\") does not collide with meta=None")
+  pic_run(db, "UPDATE profile_row SET meta='' WHERE address='ws/rm'")
+  kpe_must(store::station_overview_row_gen_sync(db, "ws/rm") == gen_rm, "rm overview gen unchanged")
+  let f_rm = sh.ran.length()
+  let p_rm = kpe_parts(db, "ws", true, Some(memo_rm))
+  kpe_must(kpe_count_reverify(sh, f_rm) == 1, "r_meta='' misses r_meta=NULL stamp and triggers re-verify")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_rm, "ws/rm"), "sharing") == Some("true"), "rm sharing restored from merged_ov")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rm'") == 0, "invalid r_meta='' deletes profile_row")
+
+  let gen_u1 = store::station_overview_row_gen_sync(db, "ws/u1")
+  empty_row_mark_verified(db, "ws/u1", gen_u1, dv_rm, empty_row_stamp_of(Some("a\u{1}b"), Some("c")))
+  kpe_must(empty_row_is_verified(db, "ws/u1", dv_rm, empty_row_stamp_of(Some("a\u{1}b"), Some("c"))), "exact \\u{1} stamp hits")
+  kpe_must(!empty_row_is_verified(db, "ws/u1", dv_rm, empty_row_stamp_of(Some("a"), Some("b\u{1}c"))), "shifted \\u{1} stamp misses")
+  sh.dispose()
+}
+
+test "kept_profiles empty station: existing_stamp != rev_stamp projects fresh merged_ov without deleting valid profile_row" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("kpe-rstamp")
+  let db = pic_open(sh, "kpe-rstamp")
+  let ov_old = "{\"id\":\"rs\",\"name\":\"OldName\",\"online\":true,\"sharing\":true,\"profiles\":[]}"
+  let br_old = "{\"id\":\"rs\",\"name\":\"OldName\",\"online\":true}"
+  let ov_new = "{\"id\":\"rs\",\"name\":\"NewName\",\"online\":false,\"sharing\":true,\"profiles\":[]}"
+  let br_new = "{\"id\":\"rs\",\"name\":\"NewName\",\"online\":false}"
+  kpe_seed_nonslim(db, "ws/rs", "rs", ov_old, br_old)
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"rs\"}]")
+
+  // Call 1 cold-inserts profile_row without stamping verification
+  let memo = ProfilePartsMemo::new()
+  let p1 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/rs"), "name") == Some("\"OldName\""), "call 1 sees OldName")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rs'") == 1, "call 1 cached rs empty row")
+
+  // Call 2 mutates station.json and brief after main query captured OldName but before re-verify runs
+  let fired = [false]
+  let race_allow = fn(addr : String) -> Bool {
+    if addr == "ws/rs" && !fired[0] {
+      fired[0] = true
+      pic_run(db, "UPDATE station SET json=? WHERE address='ws/rs'", params=[base_codec::json_str(ov_new)])
+      pic_run(db, "UPDATE station_part SET brief=?, brief_rev=2 WHERE address='ws/rs'", params=[base_codec::json_str(br_new)])
+    }
+    true
+  }
+  let f2 = sh.ran.length()
+  let p2 = kpe_parts(db, "ws", true, Some(memo), allow_station=Some(race_allow))
+  kpe_must(fired[0], "race injected between main query and re-verify")
+  kpe_must(kpe_count_reverify(sh, f2) == 1, "call 2 ran re-verify")
+  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "name") == Some("\"NewName\""), "call 2 projects fresh NewName rather than stale OldName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "online") == Some("false"), "call 2 projects fresh online=false")
+  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "profiles") == Some("[]"), "call 2 preserves explicit empty profiles")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rs'") == 1, "valid profile_row retained across stamp race")
+
+  // Call 3 re-verifies because call 2 forgot the stamp, then stamps the new rev_stamp
+  let f3 = sh.ran.length()
+  let p3 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f3) == 1 && kpe_count_dv(sh, f3) == 2, "call 3 re-verifies and stamps new state")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "name") == Some("\"NewName\""), "call 3 sees NewName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "online") == Some("false"), "call 3 sees online=false")
+
+  // Call 4 hits steady state with 0 re-verify and 1 data_version
+  let f4 = sh.ran.length()
+  let p4 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f4) == 0 && kpe_count_dv(sh, f4) == 1, "call 4 hits steady state with new stamp")
+  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "name") == Some("\"NewName\""), "call 4 steady state sees NewName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "online") == Some("false"), "call 4 steady state sees online=false")
   sh.dispose()
 }
 
