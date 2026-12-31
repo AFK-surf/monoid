@@ -542,7 +542,7 @@ fn card_phone_src(mode : String, doing? : Option[codec::Json], old? : Bool, call
   }
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "adbShare" {
-      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("grants", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("oldStation", codec::Json::True)]))]))]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("sharing", codec::Json::False), ("phase", codec::Json::String("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("on", codec::Json::True), ("grants", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("")), ("id", codec::Json::String("p-1")), ("session", codec::Json::String("")), ("chat", codec::Json::String("")), ("reason", codec::Json::String("")), ("status", codec::Json::String("pending")), ("at", codec::Json::Number(0.0, Option::None)), ("oldStation", codec::Json::True)]))]))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }

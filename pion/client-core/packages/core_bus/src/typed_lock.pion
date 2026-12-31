@@ -87,6 +87,8 @@ pub struct TypedLockPair {
   pub this_device_code : Option[String]
   pub this_device_text : Option[String]
   pub adopt_root : Option[String]
+  pub showing : Option[Rows[String]]
+  pub unverified_text : Option[String]
 }
 
 #derive(Eq, Json)
@@ -238,6 +240,7 @@ pub fn TypedLockPair::empty() -> TypedLockPair {
     state: "", devices: 0L, left: None, error: None, until: None, until_text: None,
     checking_text: None, approvers: None, approvers_unverified_text: None,
     this_device_code: None, this_device_text: None, adopt_root: None,
+    showing: None, unverified_text: None,
   }
 }
 

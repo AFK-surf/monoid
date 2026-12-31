@@ -33,6 +33,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Lock(_)) => other.write_string("lk")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Plugins(_)) => other.write_string("pls")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Plugin(_)) => other.write_string("plg")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AdbShare(_)) => other.write_string("as")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LinkRooms(_)) => other.write_string("lr")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::PluginChats(_)) => other.write_string("pc")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatListPluginData(_)) => other.write_string("cl")

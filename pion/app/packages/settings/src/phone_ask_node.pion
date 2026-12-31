@@ -47,8 +47,7 @@ fn phone_decide(core : Core, station : String, card : () -> PhoneCard, scope_ : 
   let k = "phone/" + request
   vault_pending.put(k, yes)
   // (Wireless debugging the app may turn on itself: on as it is allowed, as the switch turned on does)
-  let turn_on = signals::untracked(phone_lends_said) &&
-  !flag(signals::untracked(fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }), "on")
+  let turn_on = signals::untracked(fn() { phone_lends_said() && !(adb_share_of(core) is Some(v) && v.on) })
   if yes && turn_on {
     adb_turn(core, true)
   } else if yes {
@@ -154,14 +153,19 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
 /// from before signatures, this device not approved by its person's trusted devices (`join`: 去批准这台设备 in 允许's place),
 /// else None.
 fn phone_lacks(core : Core, request : String) -> Option[(String, Bool)] {
-  let row = phone_row(core, request)
-  if flag(row, "oldStation") {
-    Some((tr("android-misc.personal.updateStation"), false))
-  } else if flag(row, "join") {
-    Some((tr("android-misc.adb.ask.approve"), true))
-  } else {
-    Option::None
+  guard adb_share_of(core) is Some(v) else { return None }
+  for g in v.grants.items {
+    if g.id == request {
+      if g.old_station == Some(true) {
+        return Some((tr("android-misc.personal.updateStation"), false))
+      }
+      if g.join == Some(true) {
+        return Some((tr("android-misc.adb.ask.approve"), true))
+      }
+      break
+    }
   }
+  None
 }
 
 ///|
