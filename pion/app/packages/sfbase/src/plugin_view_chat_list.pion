@@ -13,6 +13,80 @@ import "view"
 // / `UiQuery` dispatch.
 
 ///|
+/// Semantic JSON equality ignoring object field order.
+fn pv_json_eq(a : proto::Json, b : proto::Json) -> Bool {
+  match (a, b) {
+    (proto::Json::Null, proto::Json::Null) => true
+    (proto::Json::Bool(x), proto::Json::Bool(y)) => x == y
+    (proto::Json::Int(x), proto::Json::Int(y)) => x == y
+    (proto::Json::Num(x), proto::Json::Num(y)) => x == y
+    (proto::Json::Str(x), proto::Json::Str(y)) => x == y
+    (proto::Json::Kept(x), proto::Json::Kept(y)) => x == y
+    (proto::Json::Arr(xs), proto::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !pv_json_eq(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (proto::Json::Obj(fa), proto::Json::Obj(fb)) => {
+      if fa.length() != fb.length() {
+        return false
+      }
+      for ea in fa {
+        let mut found = false
+        for eb in fb {
+          if eb.0 == ea.0 {
+            if !pv_json_eq(ea.1, eb.1) {
+              return false
+            }
+            found = true
+            break
+          }
+        }
+        if !found {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Remove top-level `"cursor"` from a `proto::Json` object.
+fn pv_strip_cursor(j : proto::Json) -> proto::Json {
+  match j {
+    proto::Json::Obj(fs) => {
+      let out : Array[(String, proto::Json)] = []
+      for f in fs {
+        if f.0 != "cursor" {
+          out.push(f)
+        }
+      }
+      proto::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+///|
+/// Normalize a `views.chat_list` query update: when any field other than `"cursor"` changes (compared semantically
+/// regardless of JSON key order), drop any stale `"cursor"` so filtering/sorting/window switches restart from page 1
+/// while pure pagination keeps its cursor. Uses explicit `has_query` so a prior `{cursor:...}` is not treated as unset.
+fn pv_next_query_normalized(has_query : Bool, prev : proto::Json, next : proto::Json) -> proto::Json {
+  if !has_query || pv_json_eq(pv_strip_cursor(prev), pv_strip_cursor(next)) {
+    return next
+  }
+  pv_strip_cursor(next)
+}
+
+///|
 /// Compute the remaining `OP_UI_DATA` payload budget after reserving space for host-injected fields
 /// (`rev`, `layout`, `selectedChat`, `state`, and a 13-digit `nowMs`). Returns `Err` when the host
 /// envelope itself leaves fewer than 256 bytes for the core window.
@@ -134,8 +208,53 @@ pub fn plugin_view_bind_chat_slot(v : PluginView) -> Unit {
         Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
       }
     },
+    open_in: fn(instance_id : String, key : String) -> Unit {
+      guard collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else { return }
+      v.clicked_card.v = Some((instance_id, key))
+      v.selected_chat.set(key)
+      match v.on_chat_open {
+        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, true)
+        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+      }
+    },
     selected: fn() -> String { v.selected_chat.get() },
     version: fn() -> Int { v.authorized_chats_ver.get() },
+    reveal_x: fn(start : Double, end : Double) -> Unit {
+      match v.on_reveal_x {
+        Some(f) => f(start, end)
+        Option::None => ()
+      }
+    },
+    shared_across: fn() -> Bool { v.external_scroll_x },
+    viewport_w: fn() -> Double {
+      let lw = v.host_layout_w.get()
+      if lw > 0 { lw.to_double() } else { 0.0 }
+    },
+    alloc_lane_id: fn() -> Int {
+      v.lane_seq += 1
+      v.lane_seq
+    },
+    alloc_mount_id: fn() -> Int {
+      v.mount_seq += 1
+      v.mount_seq
+    },
+    report_lane: fn(lane_id : Int, pull : () -> (Double, Array[LaneHit])) -> () -> Unit {
+      match v.on_lane_report {
+        Some(f) => f(lane_id, pull)
+        Option::None => fn() { }
+      }
+    },
+    notify_lane: fn() -> Unit {
+      match v.on_lane_notify {
+        Some(f) => f()
+        Option::None => ()
+      }
+    },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
   })
 }
 
@@ -304,6 +423,7 @@ pub fn plugin_view_fail_data(v : PluginView, msg : String) -> Unit {
     v.authorized_chats_sig = ""
     v.authorized_chats_ver.set(v.authorized_chats_ver.untracked() + 1)
   }
+  v.kept_split.set(Option::None)
   v.selected_chat.set("")
   match v.on_split_clear {
     Some(f) => f()
@@ -990,9 +1110,6 @@ pub fn plugin_view_push_data(
     }
   }
   sig_fields.push(("layout", layout))
-  if selected != "" {
-    sig_fields.push(("selectedChat", proto::js(selected)))
-  }
   sig_fields.push(("state", pv_state_proto(v)))
   let dedup_sig = proto::json_text(proto::obj(sig_fields))
   if dedup_sig == v.last_data_sig {
@@ -1002,6 +1119,9 @@ pub fn plugin_view_push_data(
   let fields : Array[(String, proto::Json)] = [("rev", proto::ji(next_rev))]
   for f in sig_fields {
     fields.push(f)
+  }
+  if selected != "" {
+    fields.push(("selectedChat", proto::js(selected)))
   }
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
   let bounded = pv_fit_ui_data(fields, row_cursors=decoded.row_cursors, qfp=decoded.qfp, host_rows=decoded.host_rows, require_host_rows=true)?

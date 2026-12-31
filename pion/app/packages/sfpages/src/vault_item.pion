@@ -109,20 +109,15 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       settings::vault_instance_invalidate(inst_id)
     }
   }, at_start=false)
-  let pw_view = fn() -> Option[codec::Json] {
-    if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
-      return Option::None
-    }
-    (core.topic)("passwords", collections::ordered_map_from_array([("workspace", settings::str(ws()))])).get().value
+  let pw_view = fn() -> Option[core_bus::TypedPasswordsView] {
+    if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() { return None }
+    settings::passwords_of(core, ws())
   }
   let can_save_bw = fn() -> Bool {
-    if !settings::bitwarden_save_kind_supported(ri().kind) {
-      return false
-    }
-    let pv = pw_view()
-    settings::flag(pv, "enabled") && settings::flag(pv, "connected")
+    if !settings::bitwarden_save_kind_supported(ri().kind) { return false }
+    match pw_view() { Some(p) => p.enabled && p.connected; None => false }
   }
-  let bw_unlocked = fn() -> Bool { settings::flag(pw_view(), "unlocked") }
+  let bw_unlocked = fn() -> Bool { match pw_view() { Some(p) => p.unlocked; None => false } }
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = signals::computed(fn(_) {
     if view() is None || list() is None {

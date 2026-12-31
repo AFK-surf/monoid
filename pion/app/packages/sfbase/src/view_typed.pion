@@ -600,3 +600,8 @@ pub fn mark_item_empty() -> core_bus::TypedMarkItem {
     snoozed_until: Option::None, target: Option::None, at: 0L, read: Option::None, last_seq: Option::None,
   }
 }
+
+/// The `passwords` topic (Bitwarden plugin state and history).
+pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPasswordsView] {
+  match view_said("passwords", v) { Some(core_bus::TypedView::Passwords(x)) => Some(x); _ => None }
+}

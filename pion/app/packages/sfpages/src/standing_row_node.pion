@@ -315,18 +315,17 @@ fn standing_whose(v : view::View, s : () -> Standing) -> Unit {
 
 ///|
 /// Row `s` in `v`, what it offers done as `does` says, with what the notice it is of holds besides (`notice`); each as it
-/// changes. What goes on by itself, or only was, is a row at the agent's place; what stands still till a person has it go
-/// on, and what is under way for it then, is a card in the middle of the chat.
+/// changes. It wears a mark, so it stands where an agent's own messages do, that mark in line with their pictures. What
+/// stands still till a person has it go on, and what is under way for it then, is a card there; what goes on by itself,
+/// or only was, has none.
 fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
-  v.pick(fn() { s().ring is .Stopped || s().ring is .Turns }, fn(at, card) {
-    if card { sf::style_node(at, fn() { chat_card_place() }, loc=loc) }
-    standing_said_row_node(at, src, here, s, does, notice?=notice, card~)
-  }, loc=loc)
+  v.pick(fn() { s().ring is .Stopped || s().ring is .Turns }, fn(at, card) { standing_said_row_node(at, src, here, s, does, notice?=notice, card~) }, loc=loc)
 }
 
 ///|
-/// standing_row_node's row, as a `card` or not.
+/// standing_row_node's row, as a `card` or not: its words alone, its mark out in the margin; all of it where the list is
+/// too narrow to have one.
 fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice, card~ : Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   let n = fn() { match notice { Some(of) => (of.n)(), Option::None => chat_body_none } }
@@ -406,13 +405,16 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
   let beside = fn() { (s().others, detailed(), reported()) }
   let has_beside = fn(b : (Array[StandingAct], Bool, Bool)) { b.0.length() > 0 || b.1 || b.2 }
   v.box(fn(row) {
-    let within = fn() { card || message_inline(here) }
-    sf::style_node(row, fn() { if card { standing_card() } else if within() { standing_row_narrow() } else { standing_row() } }, in_row=card, loc=loc)
-    if card { sf::ask_glass_surface_decorate(row, radius=opened_card_radius) |> ignore }
+    let within = fn() { message_inline(here) }
+    sf::style_node(row, fn() { if !within() { standing_row() } else if card { standing_card() } else { standing_row_narrow() } }, loc=loc)
+    // (either is a card by turns, never made anew: what of it is pressed, or reached by the keys, as the list changes its
+    // width stays so)
+    if card { sf::ask_glass_surface_decorate(row, radius=opened_card_radius, active=within) |> ignore }
     sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
     standing_face_node(row, s, within)
     row.box(fn(col) {
-      sf::style_node(col, fn() { standing_words() }, loc=loc)
+      sf::style_node(col, fn() { if card && !within() { standing_card_words() } else { standing_words() } }, loc=loc)
+      if card { sf::ask_glass_surface_decorate(col, radius=opened_card_radius, active=fn() { !within() }) |> ignore }
       // (whose it is, over what happened: as the messages of that agent are headed, its history a press away, and whole:
       // what is done here is done to that one)
       col.show(fn() { s().who is Some(_) }, fn(k) {

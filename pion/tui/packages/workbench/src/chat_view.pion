@@ -161,6 +161,7 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     else if !resolved && message_kind == "options" {
       let ink = widgets::style(theme.warning_amber, -1, 0)
       self.push_line("!  " + tui_words::tr("tui.ui.common.pending"), ink, i)
+      self.push_card_header(message, muted, i, width)
       let options = options_of(message)
       for j in 0..<options.length() {
         self.push_wrapped(option_label(j, options[j]), ink, i, width)
@@ -171,6 +172,7 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
       let ink = widgets::style(theme.warning_amber, -1, 0)
       let qs = questions_of(message)
       self.push_line("!  " + tui_words::fill("tui.ui.chat.questionsCardHint", [("count", qs.length().to_string())]), ink, i)
+      self.push_card_header(message, muted, i, width)
       for j in 0..<qs.length() {
         self.push_wrapped("\{j + 1}. " + words(qs[j], "question"), muted, i, width)
         let qctx = clean_card_images(words(qs[j], "context"))
@@ -183,6 +185,9 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
           self.push_wrapped(qline, widgets::style(theme.accent, -1, 0), i, width)
         }
       }
+    } else if !resolved && message_kind == "text" {
+      self.push_line("!  " + tui_words::tr("tui.ui.chat.inputCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
+      self.push_card_header(message, muted, i, width)
     } else if !resolved && message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
     self.push_line("", text_ink, i)
   }

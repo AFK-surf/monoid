@@ -1,0 +1,23 @@
+import "collections"
+import "signals"
+import "ui"
+
+///|
+test "a card's surface there at times is drawn, and cuts what it holds, only then, in either look" {
+  for comma in [false, true] {
+    let card = signals::signal(false)
+    let t = primitive_scene(comma, Look::Wide, fn(root) {
+      root.box(fn(k) { ask_glass_surface_decorate(k.width(.Is(Some(200.0))).height(.Is(Some(80.0))), active=fn() { card.get() }) |> ignore }) |> ignore
+    })
+    for on in [false, true, false] {
+      card.set(on)
+      t.run_for(ui::move_most_ms)
+      let drawn = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w == 200.0 && d.h == 80.0 })
+      let cut = collections::arr_filter(drawn, fn(d) { d.clips })
+      let seen = collections::arr_filter(drawn, fn(d) { d.shadow.0 > 0.0 && (if comma { d.edge.0 > 0.0 && d.ground == theme().p.raised } else { d.glass is Some(_) }) })
+      let any = collections::arr_filter(drawn, fn(d) { d.shadow.0 > 0.0 || d.edge.0 > 0.0 || (d.ground & 0xFFL) != 0L || d.glass is Some(_) })
+      let want = if on { 1 } else { 0 }
+      if (cut.length(), seen.length(), any.length()) != (want, want, want) { panic("a card \{on}, comma \{comma}: \{cut.length()} cut, \{seen.length()} seen, \{any.length()} drawn at all") }
+    }
+  }
+}

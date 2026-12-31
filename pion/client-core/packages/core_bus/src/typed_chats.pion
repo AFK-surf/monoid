@@ -113,6 +113,7 @@ pub enum TypedView {
   LongJobs(TypedLongJobsView)
   Rigs(TypedRigsView)
   Devices(TypedDevicesView)
+  Passwords(TypedPasswordsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -674,6 +675,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
     (TypedView::Rigs(x), TypedView::Rigs(y)) => x == y
     (TypedView::Devices(x), TypedView::Devices(y)) => x == y
+    (TypedView::Passwords(x), TypedView::Passwords(y)) => x == y
     _ => false
   }
 }

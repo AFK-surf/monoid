@@ -1947,6 +1947,8 @@ pub let rigs_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::
 /// A workspace's devices (`devices`, sensitive), read typed (`sfbase::devices_view_of` fills this once linked).
 pub let devices_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedDevicesView]] = signals::ref_new(fn(_) { Option::None })
 
+pub let passwords_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPasswordsView]] = signals::ref_new(fn(_) { Option::None })
+
 pub fn ws_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
   collections::ordered_map_from_array([("workspace", str(ws))])
 }
@@ -1957,6 +1959,10 @@ fn ws_topic(core : Core, name : String, ws : String) -> Option[codec::Json] {
 
 pub fn rigs_view_now(core : Core, here : Here) -> Option[core_bus::TypedRigsView] {
   (rigs_view_read.v)(ws_topic(core, "rigs", here.workspace))
+}
+
+pub fn passwords_of(core : Core, ws : String) -> Option[core_bus::TypedPasswordsView] {
+  (passwords_view_read.v)(ws_topic(core, "passwords", ws))
 }
 
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {

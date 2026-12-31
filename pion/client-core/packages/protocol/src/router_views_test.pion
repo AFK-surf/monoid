@@ -2389,6 +2389,7 @@ test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps n
   })
   r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "stationRates" }, fn(_) { () })
   rv_must(wire_delta_view("stationRates", false) && wire_delta_view("stationRates", true), "wire_delta_view must cover stationRates keyed=false and keyed=true")
+  rv_must(wire_delta_view("passwords", false) && wire_delta_view("passwords", true), "wire_delta_view must cover passwords keyed=false and keyed=true")
   // 1. Off-bus unkeyed (`keyed=false`)
   match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
     Some(CoreEvent::Value(1L, v, None)) => {

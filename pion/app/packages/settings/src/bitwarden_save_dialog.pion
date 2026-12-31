@@ -37,15 +37,14 @@ pub fn bitwarden_initial_uri(host : String) -> String {
 ///|
 /// Whether the Bitwarden plugin is enabled and connected in workspace `ws` on this device.
 pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
-  let pv = ws_topic(core, "passwords", ws)
-  flag(pv, "enabled") && flag(pv, "connected")
+  match passwords_of(core, ws) { Some(p) => p.enabled && p.connected; None => false }
 }
 
 ///|
 /// Whether the person's Bitwarden is unlocked here (the core's `passwords` `unlocked`): only then can anything be
 /// written to it; locked, what would save there says so and leads to where it is unlocked, as the save dialog does.
 pub fn bitwarden_unlocked(core : Core, ws : String) -> Bool {
-  flag(ws_topic(core, "passwords", ws), "unlocked")
+  match passwords_of(core, ws) { Some(p) => p.unlocked; None => false }
 }
 
 ///|
@@ -64,11 +63,9 @@ pub fn bitwarden_save_dialog(
   let initial_uri = match initial_uri { Some(v) => v, None => "" }
   let initial_notes = match initial_notes { Some(v) => v, None => "" }
   let on_gone = match on_gone { Some(v) => v, None => fn() { () } }
-  let pw = fn() {
-    ws_topic(core, "passwords", ws)
-  }
-  let unlocked = fn() { flag(pw(), "unlocked") }
-  let initial_folder = signals::untracked(fn() { text(pw(), "folderName") })
+  let pw = fn() { passwords_of(core, ws) }
+  let unlocked = fn() { match pw() { Some(p) => p.unlocked; None => false } }
+  let initial_folder = signals::untracked(fn() { match pw() { Some(p) => p.folder_name; None => "" } })
   let folder_choice : signals::Signal[String] = signals::signal(initial_folder)
   let new_folder_field = ui::Field::new()
   let new_folder_text : signals::Signal[String] = signals::signal("")
@@ -84,7 +81,7 @@ pub fn bitwarden_save_dialog(
   let folder_options = fn() -> Array[(String, String)] {
     let opts : Array[(String, String)] = [("", tr("web-pages.plugins.bitwarden.saveFolderNone"))]
     let cur = folder_choice.get()
-    let folders = strings(pw(), "folders")
+    let folders = match pw() { Some(p) => p.folders.items; None => [] }
     let mut seen_cur = cur == "" || cur == new_folder_token
     for f in folders {
       if f == cur {
