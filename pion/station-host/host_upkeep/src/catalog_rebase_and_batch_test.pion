@@ -356,6 +356,9 @@ test "Catalog::prewrite_dirty_leaves batches K=6 concurrently, caps loaded<=16, 
   debug_assert(max_loaded <= LIVE_INVENTORY_LOADED_LIMIT, "snap.loaded.length() must stay <= 16 across 24 dirty pages, got " + max_loaded.to_string())
   for k in expected_kv.keys() { live_ok(cat.set(k, Some(expected_kv[k]))) }
   live_ok(cat.commit([], 1700000000200L, prewritten=Some(leaves)))
+  debug_assert(cat.last_stats.pw_hit == 24 && cat.last_stats.pw_miss == 0,
+    "commit must adopt all 24 prewritten leaves with 0 misses, got pw_hit=" +
+    cat.last_stats.pw_hit.to_string() + " pw_miss=" + cat.last_stats.pw_miss.to_string())
   snap.release_caches()
   let verify_cat = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc())))
   for k in expected_kv.keys() {
@@ -556,8 +559,14 @@ test "Catalog::prewrite_dirty_leaves batches K=6 concurrently, caps loaded<=16, 
   debug_assert(bad_r.is_err() && bad_trk.length() == 8, "split partial failure tracked all 8")
   debug_assert(!bad_out.contains("B"), "split partial failure must omit incomplete parent B")
 
-  // 5) Cancellation during batch returns Err and still tracks all 6 queued paths.
+  // 5) Cancellation during batch returns Err and tracks every newly written /idx/ object (zero orphans).
   let cancel_tracked : Array[String] = []
+  let cancel_tracked_map : Map[String, Bool] = Map::new()
+  let bkt_objs = rig.bucket.objects_in(rig.target.bucket)
+  let before_idx : Map[String, Bool] = Map::new()
+  for k in bkt_objs.keys() {
+    if k.contains("/idx/") { before_idx.set(k, true) }
+  }
   let cancel_sink = station_replica::ReplicaSink::{
     ..base_sink,
     put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
@@ -586,9 +595,18 @@ test "Catalog::prewrite_dirty_leaves batches K=6 concurrently, caps loaded<=16, 
     }
   }
   let snap_c = cat_c.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
-  let res_c = snap_c.prewrite_dirty_leaves(fn(p) { cancel_tracked.push(p) }, fn() { false })
+  let res_c = snap_c.prewrite_dirty_leaves(fn(p) { cancel_tracked.push(p); cancel_tracked_map.set(p, true) }, fn() { false })
   debug_assert(res_c.is_err() && cancel_tracked.length() == 6,
     "cancel must return Err and track all 6 queued paths, got tracked=" + cancel_tracked.length().to_string())
+  let after_objs = rig.bucket.objects_in(rig.target.bucket)
+  let mut new_idx_count = 0
+  for k in after_objs.keys() {
+    if k.contains("/idx/") && !before_idx.contains(k) {
+      new_idx_count += 1
+      debug_assert(cancel_tracked_map.contains(k), "untracked /idx/ orphan written on cancel: " + k)
+    }
+  }
+  debug_assert(new_idx_count == 5, "expected 5 written /idx/ objects before cancel, got " + new_idx_count.to_string())
   snap_c.release_caches()
   cat_c.release_caches()
 
