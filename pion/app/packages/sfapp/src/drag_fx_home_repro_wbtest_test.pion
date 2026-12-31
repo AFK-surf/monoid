@@ -1,0 +1,1246 @@
+import "codec"
+import "collections"
+import "dmath"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+///|
+struct DfxProbe {
+  phase : signals::Signal[Int]
+  syncing : signals::Signal[Option[String]]
+  interrupted : signals::Signal[Option[codec::Json]]
+  trouble : signals::Signal[Option[(String, String)]]
+  folders_on : signals::Signal[Bool]
+  ver : signals::Ref[Int]
+  subs : collections::OrderedMap[String, Int]
+  rels : collections::OrderedMap[String, Int]
+  sigs : collections::OrderedMap[String, signals::Signal[sfbase::TopicState]]
+  folders : Int
+  per_folder : Int
+  src : () -> sfbase::Source
+}
+
+///|
+fn dfx_map_inc(m : collections::OrderedMap[String, Int], k : String) -> Unit {
+  m.set(k, m.get(k).unwrap_or(0) + 1)
+}
+
+///|
+fn dfx_map_sum(m : collections::OrderedMap[String, Int]) -> Int {
+  let mut total = 0
+  let it = collections::ordered_map_iter_lazy(m)
+  while true {
+    match (it.next)() {
+      Some((_, v)) => total += v
+      None => break
+    }
+  }
+  total
+}
+
+///|
+fn dfx_assert_same_subs(
+  p : DfxProbe,
+  subs_base : Int,
+  rels_base : Int,
+  keys_base : Array[String],
+  label : String,
+) -> Unit {
+  let subs_now = dfx_map_sum(p.subs)
+  let rels_now = dfx_map_sum(p.rels)
+  if rels_now != rels_base {
+    panic("\{label}: expected 0 chats releases, got \{rels_now - rels_base}")
+  }
+  if subs_now != subs_base {
+    panic("\{label}: expected 0 chats resubscriptions/extra keys, got \{subs_now - subs_base}")
+  }
+  let keys_now = collections::ordered_map_keys_iter(p.sigs).collect()
+  if keys_now != keys_base {
+    panic("\{label}: active chats subscription keys changed")
+  }
+}
+
+///|
+fn dfx_interrupted_json(count : Int) -> codec::Json {
+  let chat = settings::obj([
+    ("key", codec::Json::String("s-cut-1")),
+    ("thread", codec::Json::Number(101.0, Option::None)),
+    ("title", codec::Json::String("中断测试对话")),
+    ("last", codec::Json::String("正在跑测试")),
+  ])
+  codec::Json::Array([
+    settings::obj([
+      ("station", codec::Json::String("ws1/st-alpha")),
+      ("stationName", codec::Json::String("Node-Alpha")),
+      ("count", codec::Json::Number(count.to_double(), Option::None)),
+      ("chats", codec::Json::Array([chat])),
+    ]),
+  ])
+}
+
+///|
+fn dfx_chats(
+  phase : Int,
+  folders : Int,
+  per_folder : Int,
+  syncing : Option[String],
+  interrupted : Option[codec::Json],
+  trouble : Option[(String, String)],
+  folders_on : Bool,
+) -> codec::Json {
+  let groups : Array[codec::Json] = []
+  let flat : Array[codec::Json] = []
+  let add = fn(kind : String, key : String, label : String, items : Array[codec::Json]) {
+    groups.push(settings::obj([
+      ("key", codec::Json::String(key)),
+      ("kind", codec::Json::String(kind)),
+      ("folder", codec::Json::String(label)),
+      ("label", codec::Json::String(label)),
+      ("chatCount", codec::Json::Number(items.length().to_double(), Option::None)),
+      ("items", codec::Json::Array(items)),
+    ]))
+    for it in items { flat.push(it) }
+  }
+  add("pin", "pin:s/Pinned", "", [held_row("Pinned", 1, false)])
+  for f in 0..<folders {
+    let items : Array[codec::Json] = []
+    let folder = "Folder " + f.to_string()
+    for i in 0..<per_folder {
+      let name = "Chat " + f.to_string() + "." + i.to_string()
+      let seq = 10 + (if f == 0 && i == 0 { phase } else if f == folders - 1 && i == per_folder - 1 { phase } else { 0 })
+      let row = held_row(name, seq, false)
+      let row = if (phase % 2 == 1) && i == 0 && f == folders - 1 {
+        neighbour_field(row, "unread", codec::Json::True)
+      } else {
+        row
+      }
+      let row = if f == 0 && i == 0 && phase > 0 {
+        neighbour_field(row, "title", codec::Json::String("Chat 0.0 #" + phase.to_string()))
+      } else {
+        row
+      }
+      items.push(row)
+    }
+    add("folder", "folder:" + folder, folder, items)
+  }
+  let days = codec::Json::Array([settings::obj([("label", codec::Json::String("Today")), ("items", codec::Json::Array(flat))])])
+  let stations = codec::Json::Array([
+    settings::obj([
+      ("station", codec::Json::String("ws1/st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", codec::Json::True),
+      ("folders", if folders_on { codec::Json::True } else { codec::Json::False }),
+    ]),
+  ])
+  let pairs : Array[(String, codec::Json)] = [
+    ("days", days),
+    ("folders", if folders_on { codec::Json::True } else { codec::Json::False }),
+    ("stations", stations),
+    ("groups", codec::Json::Array(groups)),
+  ]
+  match syncing {
+    Some(w) => pairs.push(("syncing", codec::Json::String(w)))
+    Option::None => ()
+  }
+  match interrupted {
+    Some(arr) => pairs.push(("interrupted", arr))
+    Option::None => ()
+  }
+  match trouble {
+    Some((txt, st)) => pairs.push(("trouble", settings::obj([("text", codec::Json::String(txt)), ("state", codec::Json::String(st))])))
+    Option::None => ()
+  }
+  settings::obj(pairs)
+}
+
+///|
+fn dfx_snapshot(p : DfxProbe) -> sfbase::TopicState {
+  let ph = p.phase.untracked()
+  let body = dfx_chats(
+    ph,
+    p.folders,
+    p.per_folder,
+    p.syncing.untracked(),
+    p.interrupted.untracked(),
+    p.trouble.untracked(),
+    p.folders_on.untracked(),
+  )
+  sfbase::TopicState::{ value: Some(body), error: Option::None, version: p.ver.v, waiting: false }
+}
+
+///|
+fn dfx_push(p : DfxProbe) -> Unit {
+  p.ver.v += 1
+  let snap = dfx_snapshot(p)
+  let it = collections::ordered_map_iter_lazy(p.sigs)
+  while true {
+    match (it.next)() {
+      Some((_, sig)) => sig.set(snap)
+      None => break
+    }
+  }
+}
+
+///|
+fn dfx_fmt(v : Double) -> String {
+  let r = dmath::round_half_up(v * 1000.0) / 1000.0
+  dmath::format_double_shortest(r)
+}
+
+///|
+/// Caller MUST invoke `new_run()` before `ui::Tester::new(...)`; `kept` runs inside `Tester::new`
+/// after `env` is applied and must never call `fixture_app` (which resets `reset_by_hand` too late).
+fn dfx_make_probe(folders : Int, per_folder : Int, inbox? : Bool) -> DfxProbe {
+  let inbox = match inbox { Some(b) => b, None => false }
+  let phase = signals::signal(0)
+  let syncing : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let interrupted : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let trouble : signals::Signal[Option[(String, String)]] = signals::signal(Option::None)
+  let folders_on = signals::signal(true)
+  let ver = signals::ref_new(1)
+  let subs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let rels : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let sigs : collections::OrderedMap[String, signals::Signal[sfbase::TopicState]] = collections::ordered_map_new()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let holder : signals::Ref[Option[DfxProbe]] = signals::ref_new(Option::None)
+  let src_fn = fn() -> sfbase::Source {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        (sfbase::made().projects)("projects-arc")
+        let base = (sfbase::made().fixture)("projects-arc")
+        let s = sfbase::Source::{
+          ..base,
+          release: fn(name, params) {
+            if name == "chats" {
+              let key = codec::Json::Object(params).stringify()
+              dfx_map_inc(rels, key)
+              sigs.remove(key)
+            }
+            (base.release)(name, params)
+          },
+          topic_read: fn(name, params) {
+            if name == "chats" {
+              let key = codec::Json::Object(params).stringify()
+              match sigs.get(key) {
+                Some(sig) => return sig.get().snapshot()
+                Option::None => {
+                  dfx_map_inc(subs, key)
+                  let snap = match holder.v {
+                    Some(pr) => dfx_snapshot(pr)
+                    Option::None => sfbase::TopicState::{ value: Option::None, error: Option::None, version: ver.v, waiting: false }
+                  }
+                  let sig = signals::signal(snap)
+                  sigs.set(key, sig)
+                  return sig.get().snapshot()
+                }
+              }
+            }
+            if name == "prefs" && inbox {
+              let snap = base.topic(name, params).get().snapshot()
+              let m : collections::OrderedMap[String, codec::Json] = match snap.value {
+                Some(codec::Json::Object(o)) => o.copy()
+                _ => collections::ordered_map_new()
+              }
+              let feats : collections::OrderedMap[String, codec::Json] = match m.get("features") {
+                Some(codec::Json::Object(fo)) => fo.copy()
+                _ => collections::ordered_map_new()
+              }
+              feats.set("inbox", codec::Json::True)
+              m.set("features", codec::Json::Object(feats))
+              return sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+            }
+            base.topic(name, params).get().snapshot()
+          },
+        }
+        kept.v = Some(s)
+        open_fixture_over("projects-arc", s)
+        s
+      }
+    }
+  }
+  let p = DfxProbe::{
+    phase,
+    syncing,
+    interrupted,
+    trouble,
+    folders_on,
+    ver,
+    subs,
+    rels,
+    sigs,
+    folders,
+    per_folder,
+    src: src_fn,
+  }
+  holder.v = Some(p)
+  p
+}
+
+///|
+fn dfx_idle_frames(t : ui::Tester, count : Int) -> (Int, Int, Int, Int) {
+  t.tree_frames_from_now()
+  let mut max_tl = 0
+  let mut max_l = 0
+  for _i in 0..<count {
+    t.frame()
+    let fp = t.frame_perf()
+    if fp.tree_laid > max_tl { max_tl = fp.tree_laid }
+    if fp.laid > max_l { max_l = fp.laid }
+  }
+  let frames = t.tree_frames()
+  let bindings = collections::arr_fold(frames, 0, fn(n, f) { n + f.bindings })
+  let made = collections::arr_fold(frames, 0, fn(n, f) { n + f.made })
+  (bindings, made, max_tl, max_l)
+}
+
+///|
+fn dfx_run_batches(
+  t : ui::Tester,
+  p : DfxProbe,
+  iters : Int,
+) -> (Int, Int, Int, Double, Int, Double, Double, Int, Int, Int, Int, Int) {
+  t.tree_frames_from_now()
+  let mut wn = 0
+  let mut wrn = 0
+  let mut an = 0
+  let mut ts_n = 0
+  let mut cpu_ms = 0.0
+  let mut wb_cpu_ms = 0.0
+  let mut max_step_cpu = 0.0
+  let mut en = 0
+  let mut max_tl = 0
+  let mut max_l = 0
+  for i in 1..<(iters + 1) {
+    let mut step_ts_n = 0
+    signals::start_batch()
+    p.phase.set(i)
+    dfx_push(p)
+    let t0 = hostapi::wall_ms()
+    let prof = hostapi::with_work_tap(
+      hostapi::wall_ms,
+      fn(what, _ms) {
+        if what == "tree structures" {
+          step_ts_n = step_ts_n + 1
+        }
+      },
+      fn() { signals::end_batch_profiled(hostapi::wall_ms) },
+    )
+    let t1 = hostapi::wall_ms()
+    let dc = if t0 >= 0.0 && t1 >= t0 { t1 - t0 } else { 0.0 }
+    cpu_ms = cpu_ms + dc
+    if dc > max_step_cpu { max_step_cpu = dc }
+    wn = wn + prof.watch_n
+    wrn = wrn + prof.watch_resting_n
+    en = en + prof.effect_n
+    if prof.watch_body_ms > 0.0 { wb_cpu_ms = wb_cpu_ms + prof.watch_body_ms }
+    an = an + prof.after_n
+    ts_n = ts_n + step_ts_n
+    t.frame()
+    let fp = t.frame_perf()
+    if fp.tree_laid > max_tl { max_tl = fp.tree_laid }
+    if fp.laid > max_l { max_l = fp.laid }
+  }
+  let frames = t.tree_frames()
+  let bindings = collections::arr_fold(frames, 0, fn(n, f) { n + f.bindings })
+  let made = collections::arr_fold(frames, 0, fn(n, f) { n + f.made })
+  (wn, wrn, an, wb_cpu_ms, ts_n, cpu_ms, max_step_cpu, en, bindings, made, max_tl, max_l)
+}
+
+///|
+test "drag_fx repro: Small 351x805 Android Comma hidden Home under Chat" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=351.0,
+    h=805.0,
+    scale=3.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if ui::platform() != 2 { panic("expected platform=2 (Android), got \{ui::platform()}") }
+  if !sf::comma_look_now() { panic("expected Comma look enabled") }
+  let home_serial = sfbase::app.nav.top_stay().0
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  sfbase::open_page(.Chat(r))
+  t.draw()
+  t.run_for(ui::move_most_ms + 100.0)
+  if sfbase::app.nav.shows(home_serial) { panic("expected Home hidden under settled Chat") }
+  let m = dfx_run_batches(t, p, 100)
+  let msg = "DFX_SMALL_HIDDEN_HOME plat=\{ui::platform()} comma=\{sf::comma_look_now()} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9} max_tl=\{m.10} max_l=\{m.11}"
+  sfbase::app.nav.pop() |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms + 100.0)
+  let woke_ok = t.query(.Link, label="Chat 0.0 #100") is Some(_)
+  t.dispose()
+  if m.0 != 0 || m.1 != 0 || m.2 != 0 || m.4 != 0 || m.8 != 0 || m.9 != 0 || m.10 != 0 || m.11 != 0 {
+    panic("expected covered Home parked with zero churn | " + msg)
+  }
+  if !woke_ok { panic("woken Home missing Chat 0.0 #100 | " + msg) }
+}
+
+///|
+test "drag_fx repro: Small 351x805 Android Comma active Home visible" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=351.0,
+    h=805.0,
+    scale=3.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if ui::platform() != 2 { panic("expected platform=2 (Android)") }
+  if !sf::comma_look_now() { panic("expected Comma look enabled") }
+  let m = dfx_run_batches(t, p, 100)
+  let msg = "DFX_SMALL_VISIBLE_HOME plat=\{ui::platform()} comma=\{sf::comma_look_now()} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9}"
+  t.dispose()
+  if m.0 != 100 || m.2 != 100 || m.4 < 100 || m.8 < 100 {
+    panic("expected visible Home to update on chats topic | " + msg)
+  }
+}
+
+///|
+test "drag_fx repro: Medium 692x763@2.25 Android Comma TapePane::Page peeking Side" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if ui::platform() != 2 { panic("expected platform=2 (Android)") }
+  if !sf::comma_look_now() { panic("expected Comma look enabled") }
+  if !sfdesk::wide.tape.get() { panic("expected 692x763 Medium to use taped_shell") }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  sfbase::open_page(.Chat(r))
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t.draw()
+  t.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page { panic("expected resting on TapePane::Page") }
+  let m = dfx_run_batches(t, p, 100)
+  let msg = "DFX_MED_TAPED_PAGE plat=\{ui::platform()} comma=\{sf::comma_look_now()} tape_shows=\{dfx_fmt(sfdesk::tape_shows)} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9}"
+  let live_ok = t.find("Chat 0.0 #100") is Some(_)
+  t.dispose()
+  if !live_ok {
+    panic("expected TapePane::Page 56pt peeking sidebar to stay live with Chat 0.0 #100 | " + msg)
+  }
+  if m.0 == 0 || m.8 == 0 {
+    panic("expected TapePane::Page peeking sidebar to keep updating on chats topic | " + msg)
+  }
+}
+
+///|
+test "drag_fx repro: Medium 692x763@2.25 Android Comma TapePane::Panel pauses band and foot" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if ui::platform() != 2 { panic("expected platform=2 (Android)") }
+  if !sf::comma_look_now() { panic("expected Comma look enabled") }
+  if !sfdesk::wide.tape.get() { panic("expected 692x763 Medium to use taped_shell") }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  sfbase::open_page(.Chat(r))
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t.draw()
+  t.run_for(ui::move_most_ms + 100.0)
+  tap_said(t, "打开侧栏")
+  t.leave()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel { panic("expected resting on TapePane::Panel") }
+  let subs_base = dfx_map_sum(p.subs)
+  let rels_base = dfx_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+  // Matched equal-length 100-frame idle baseline before pushing 100 delta frames.
+  let idle = dfx_idle_frames(t, 100)
+  let m = dfx_run_batches(t, p, 100)
+  let hidden_ok = t.find("Chat 0.0 #100") is None
+  dfx_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel 100 deltas")
+  // Push foot restart/trouble and folders toggle while paused: must stay hidden with zero layout.
+  signals::start_batch()
+  p.interrupted.set(Some(dfx_interrupted_json(12)))
+  p.folders_on.set(false)
+  dfx_push(p)
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp_int = t.frame_perf()
+  signals::start_batch()
+  p.trouble.set(Some(("工作站连接异常", "down")))
+  dfx_push(p)
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp_foot = t.frame_perf()
+  let foot_hidden_ok = t.find("意外重启，12 个对话中断") is None && t.find("工作站连接异常") is None
+  dfx_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel foot/folders delta")
+  let msg = "DFX_MED_TAPED_PANEL plat=\{ui::platform()} comma=\{sf::comma_look_now()} idle_b100=\{idle.0} idle_m100=\{idle.1} idle_tl=\{idle.2} idle_l=\{idle.3} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9} max_tl=\{m.10} max_l=\{m.11} int_tl=\{fp_int.tree_laid} int_l=\{fp_int.laid} foot_tl=\{fp_foot.tree_laid} foot_l=\{fp_foot.laid}"
+  sfdesk::wide.tape_pull.set(Some(sfdesk::TapePane::Side))
+  t.frame_at(t.next_frame_time())
+  let woke_immediate = t.find("Chat 0.0 #100") is Some(_)
+  let woke_restart = t.find("意外重启，12 个对话中断") is Some(_)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let woke_settled = t.query(.Link, label="Chat 0.0 #100") is Some(_)
+  dfx_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel wake")
+  t.dispose()
+  if !hidden_ok || !foot_hidden_ok {
+    panic("expected paused Panel sidebar not to publish Chat/foot updates | " + msg)
+  }
+  if m.8 != idle.0 || m.9 != idle.1 || m.10 != 0 || m.11 != 0 || fp_int.tree_laid != 0 || fp_int.laid != 0 {
+    panic("expected paused Panel sidebar band/foot zero extra bindings/made/layout | " + msg)
+  }
+  if !woke_immediate || !woke_settled || !woke_restart {
+    panic("woken Panel Side missing updates imm=\{woke_immediate} settled=\{woke_settled} restart=\{woke_restart} | " + msg)
+  }
+}
+
+///|
+test "drag_fx repro: Folded desktop pauses sidebar band and foot" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if !sf::comma_look_now() { panic("expected Comma look enabled") }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  sfbase::open_page(.Chat(r))
+  sfdesk::wide.folded.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let subs_base = dfx_map_sum(p.subs)
+  let rels_base = dfx_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+  let idle = dfx_idle_frames(t, 100)
+  let m = dfx_run_batches(t, p, 100)
+  let hidden_ok = t.find("Chat 0.0 #100") is None
+  dfx_assert_same_subs(p, subs_base, rels_base, keys_base, "Folded 100 deltas")
+  signals::start_batch()
+  p.interrupted.set(Some(dfx_interrupted_json(12)))
+  dfx_push(p)
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp_int = t.frame_perf()
+  signals::start_batch()
+  p.trouble.set(Some(("工作站连接异常", "down")))
+  dfx_push(p)
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp_foot = t.frame_perf()
+  let foot_hidden_ok = t.find("意外重启，12 个对话中断") is None && t.find("工作站连接异常") is None
+  let msg = "DFX_DESKTOP_FOLDED plat=\{ui::platform()} comma=\{sf::comma_look_now()} idle_b100=\{idle.0} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9} max_tl=\{m.10} max_l=\{m.11} int_tl=\{fp_int.tree_laid} int_l=\{fp_int.laid} foot_tl=\{fp_foot.tree_laid} foot_l=\{fp_foot.laid}"
+  sfdesk::wide.folded.set(false)
+  t.frame_at(t.next_frame_time())
+  let woke_ok = t.query(.Link, label="Chat 0.0 #100") is Some(_)
+  let woke_restart = t.find("意外重启，12 个对话中断") is Some(_)
+  dfx_assert_same_subs(p, subs_base, rels_base, keys_base, "Folded wake")
+  t.dispose()
+  if !hidden_ok || !foot_hidden_ok {
+    panic("expected folded desktop sidebar not to publish Chat/foot updates | " + msg)
+  }
+  if m.8 != idle.0 || m.9 != idle.1 || m.10 != 0 || m.11 != 0 || fp_int.tree_laid != 0 || fp_int.laid != 0 {
+    panic("expected folded desktop sidebar band/foot zero extra bindings/made/layout | " + msg)
+  }
+  if !woke_ok || !woke_restart {
+    panic("woken folded desktop missing updates chat=\{woke_ok} restart=\{woke_restart} | " + msg)
+  }
+}
+
+///|
+test "drag_fx repro: paused sidebar keeps chats subscriptions alive across all 8 filter cells" {
+  let modes = ["panel", "folded"]
+  let filters = ["all", "mine", "watching", "hidden"]
+  for mode in modes {
+    for filter in filters {
+      let label = "\{mode}/\{filter}"
+      new_run()
+      let p = dfx_make_probe(2, 5)
+      let is_panel = mode == "panel"
+      let t = ui::Tester::new(
+        fn(c) { view(c, (p.src)()) },
+        tree=fn(root) { app_tree((p.src)())(root) },
+        w=if is_panel { 692.0 } else { 1280.0 },
+        h=if is_panel { 763.0 } else { 800.0 },
+        scale=if is_panel { 2.25 } else { 2.0 },
+        platform=if is_panel { 2 } else { 0 },
+        pointing=if is_panel { .Finger } else { .Mouse },
+        native=if is_panel { .Finger } else { .Mouse },
+        corners_held=false,
+        env=[("STILLFAIL_LOOK", "comma")],
+        loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+      )
+      t.set_frame_period(1000.0 / (if is_panel { 120.0 } else { 60.0 }))
+      t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+      let src = (p.src)()
+      sfbase::set_filter_of(src, "ws1", filter)
+      t.draw()
+      t.run_for(ui::move_most_ms + 50.0)
+      let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+      sfbase::open_page(.Chat(r))
+      if is_panel {
+        sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+        t.draw()
+        t.run_for(ui::move_most_ms + 100.0)
+      } else {
+        t.draw()
+        t.run_for(ui::move_most_ms + 50.0)
+      }
+      // Record subscription baseline BEFORE entering Panel or Folded.
+      let subs_base = dfx_map_sum(p.subs)
+      let rels_base = dfx_map_sum(p.rels)
+      let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+      let exact_key = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::default_list_query(filter))).stringify()
+      if !collections::arr_iter(keys_base).any(fn(k) { k == exact_key }) {
+        panic("\{label}: expected exact active chats subscription key=\{exact_key}, got keys=\{keys_base.length()}")
+      }
+      if is_panel {
+        tap_said(t, "打开侧栏")
+        t.leave()
+        t.run_for(ui::move_most_ms * 2.0)
+        if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+          panic("\{label}: expected resting on TapePane::Panel")
+        }
+      } else {
+        sfdesk::wide.folded.set(true)
+        t.draw()
+        t.run_for(ui::move_most_ms * 2.0)
+      }
+      let pane_key = sfbase::pane_scroll_key(src, "ws1", sfbase::filter_of(src, "ws1"))
+      if !sfbase::pane_paused(pane_key) {
+        panic("\{label}: expected pane paused")
+      }
+      dfx_assert_same_subs(p, subs_base, rels_base, keys_base, label + " enter")
+      let idle = dfx_idle_frames(t, 100)
+      let m = dfx_run_batches(t, p, 100)
+      if m.8 != idle.0 || m.9 != idle.1 || m.10 != 0 || m.11 != 0 {
+        panic("\{label}: expected zero extra bindings/made/layout while paused, idle_b=\{idle.0} b=\{m.8} idle_m=\{idle.1} made=\{m.9} max_tl=\{m.10} max_l=\{m.11}")
+      }
+      dfx_assert_same_subs(p, subs_base, rels_base, keys_base, label + " deltas")
+      if is_panel {
+        sfdesk::wide.tape_pull.set(Some(sfdesk::TapePane::Side))
+      } else {
+        sfdesk::wide.folded.set(false)
+      }
+      t.frame_at(t.next_frame_time())
+      let woke_ok = t.find("Chat 0.0 #100") is Some(_)
+      dfx_assert_same_subs(p, subs_base, rels_base, keys_base, label + " wake")
+      t.dispose()
+      if !woke_ok {
+        panic("\{label}: woke sidebar missing Chat 0.0 #100")
+      }
+    }
+  }
+}
+
+///|
+test "drag_fx repro: inbox=true foot trouble and interrupted stay paused and wake together" {
+  let modes = ["panel", "folded"]
+  for mode in modes {
+    let label = "inbox/\{mode}"
+    new_run()
+    let p = dfx_make_probe(2, 5, inbox=true)
+    let is_panel = mode == "panel"
+    let t = ui::Tester::new(
+      fn(c) { view(c, (p.src)()) },
+      tree=fn(root) { app_tree((p.src)())(root) },
+      w=if is_panel { 692.0 } else { 1280.0 },
+      h=if is_panel { 763.0 } else { 800.0 },
+      scale=if is_panel { 2.25 } else { 2.0 },
+      platform=if is_panel { 2 } else { 0 },
+      pointing=if is_panel { .Finger } else { .Mouse },
+      native=if is_panel { .Finger } else { .Mouse },
+      corners_held=false,
+      env=[("STILLFAIL_LOOK", "comma")],
+      loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    )
+    t.set_frame_period(1000.0 / (if is_panel { 120.0 } else { 60.0 }))
+    t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+    if !sfbase::inbox_on((p.src)()) {
+      panic("\{label}: expected inbox_on=true")
+    }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+    sfbase::open_page(.Chat(r))
+    if is_panel {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.draw()
+      t.run_for(ui::move_most_ms + 100.0)
+      tap_said(t, "打开侧栏")
+      t.leave()
+      t.run_for(ui::move_most_ms * 2.0)
+      if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+        panic("\{label}: expected resting on TapePane::Panel")
+      }
+    } else {
+      sfdesk::wide.folded.set(true)
+      t.draw()
+      t.run_for(ui::move_most_ms * 2.0)
+    }
+    t.tree_frames_from_now()
+    signals::start_batch()
+    p.interrupted.set(Some(dfx_interrupted_json(12)))
+    p.trouble.set(Some(("工作站连接异常", "down")))
+    dfx_push(p)
+    signals::end_batch()
+    t.frame_at(t.next_frame_time())
+    let fp = t.frame_perf()
+    let made = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+    let hidden_ok = t.find("意外重启，12 个对话中断") is None && t.find("工作站连接异常") is None
+    if is_panel {
+      sfdesk::wide.tape_pull.set(Some(sfdesk::TapePane::Side))
+    } else {
+      sfdesk::wide.folded.set(false)
+    }
+    t.frame_at(t.next_frame_time())
+    let woke_restart = t.find("意外重启，12 个对话中断") is Some(_)
+    let woke_trouble = t.find("工作站连接异常") is Some(_)
+    t.dispose()
+    if !hidden_ok || made != 0 || fp.tree_laid != 0 || fp.laid != 0 {
+      panic("\{label}: expected paused inbox foot zero made/layout, hidden_ok=\{hidden_ok} made=\{made} tl=\{fp.tree_laid} l=\{fp.laid}")
+    }
+    if !woke_restart || !woke_trouble {
+      panic("\{label}: expected wake frame 0 to show both restart and trouble, restart=\{woke_restart} trouble=\{woke_trouble}")
+    }
+  }
+}
+
+///|
+test "drag_fx repro: hidden syncing preserves 400ms start delay without spurious wake" {
+  let new_chat_w = fn(t : ui::Tester) -> Double {
+    match t.query(.Button, label="新建对话") {
+      Some(b) => b.rect.2
+      Option::None => -1.0
+    }
+  }
+  let sync_w = fn(t : ui::Tester) -> Double {
+    match t.query(.Status, label="同步中") {
+      Some(s) => s.rect.2
+      Option::None => -1.0
+    }
+  }
+
+  // 1. Panel hidden start >=400ms (2200ms): wake immediately shows Status (32pt) and shifts 新建对话 without waiting 400ms.
+  new_run()
+  let p1 = dfx_make_probe(2, 5)
+  let t1 = ui::Tester::new(
+    fn(c) { view(c, (p1.src)()) },
+    tree=fn(root) { app_tree((p1.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t1.set_frame_period(1000.0 / 120.0)
+  t1.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let base_new_w_1 = new_chat_w(t1)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  sfbase::open_page(.Chat(r))
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t1.draw()
+  t1.run_for(ui::move_most_ms + 100.0)
+  tap_said(t1, "打开侧栏")
+  t1.leave()
+  t1.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel { panic("sync1: expected Panel") }
+  signals::start_batch()
+  p1.syncing.set(Some("同步中"))
+  dfx_push(p1)
+  signals::end_batch()
+  t1.run_for(2200.0)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t1.draw()
+  let wake_sw_1 = sync_w(t1)
+  let wake_nw_1 = new_chat_w(t1)
+  let wake_f0_1 = (wake_sw_1 - 32.0).abs() < 0.5 && base_new_w_1 > 0.0 && (wake_nw_1 - (base_new_w_1 - 36.0)).abs() < 0.5
+  t1.run_for(50.0)
+  let wake_50_1 = t1.query(.Status, label="同步中") is Some(_)
+  t1.run_for(ui::move_most_ms)
+  let wake_moved_1 = t1.query(.Status, label="同步中") is Some(_)
+  t1.dispose()
+  let sync1_err = if !wake_f0_1 || !wake_50_1 || !wake_moved_1 {
+    "sync1 (>=400ms hidden on Panel): sw=\{dfx_fmt(wake_sw_1)} base_nw=\{dfx_fmt(base_new_w_1)} wake_nw=\{dfx_fmt(wake_nw_1)} wake_50=\{wake_50_1} wake_moved=\{wake_moved_1} | "
+  } else {
+    ""
+  }
+
+  // 1b. Folded desktop hidden start >=400ms (2200ms): wake frame 0 shows Status (32pt) and shifts 新建对话 immediately.
+  new_run()
+  let p1b = dfx_make_probe(2, 5)
+  let t1b = ui::Tester::new(
+    fn(c) { view(c, (p1b.src)()) },
+    tree=fn(root) { app_tree((p1b.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t1b.set_frame_period(1000.0 / 60.0)
+  t1b.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let base_new_w_1b = new_chat_w(t1b)
+  sfdesk::wide.folded.set(true)
+  t1b.draw()
+  t1b.run_for(ui::move_most_ms * 2.0)
+  signals::start_batch()
+  p1b.syncing.set(Some("同步中"))
+  dfx_push(p1b)
+  signals::end_batch()
+  t1b.run_for(2200.0)
+  sfdesk::wide.folded.set(false)
+  t1b.frame_at(t1b.next_frame_time())
+  let wake_sw_1b = sync_w(t1b)
+  let wake_nw_1b = new_chat_w(t1b)
+  let wake_f0_1b = (wake_sw_1b - 32.0).abs() < 0.5 && base_new_w_1b > 0.0 && (wake_nw_1b - (base_new_w_1b - 36.0)).abs() < 0.5
+  t1b.dispose()
+  let sync1b_err = if !wake_f0_1b {
+    "sync1b (>=400ms hidden folded): sw=\{dfx_fmt(wake_sw_1b)} base_nw=\{dfx_fmt(base_new_w_1b)} wake_nw=\{dfx_fmt(wake_nw_1b)} | "
+  } else {
+    ""
+  }
+
+  // 2. Folded desktop hidden start <400ms (150ms): wake waits only remaining ~250ms.
+  new_run()
+  let p2 = dfx_make_probe(2, 5)
+  let t2 = ui::Tester::new(
+    fn(c) { view(c, (p2.src)()) },
+    tree=fn(root) { app_tree((p2.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t2.set_frame_period(1000.0 / 60.0)
+  t2.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  sfdesk::wide.folded.set(true)
+  t2.draw()
+  t2.run_for(ui::move_most_ms * 2.0)
+  signals::start_batch()
+  p2.syncing.set(Some("同步中"))
+  dfx_push(p2)
+  signals::end_batch()
+  t2.run_for(150.0)
+  let hidden_none_2 = t2.query(.Status, label="同步中") is None
+  sfdesk::wide.folded.set(false)
+  t2.frame_at(t2.next_frame_time())
+  let wake_f0_2 = t2.query(.Status, label="同步中") is None
+  t2.run_for(120.0)
+  let mid_still_none_2 = t2.query(.Status, label="同步中") is None
+  // Baseline `sync_key_node(along_row=false)` snaps the row -32pt at the 400ms reveal threshold.
+  t2.motion_unjudged(true)
+  t2.run_for(180.0)
+  let after_rem_shown_2 = t2.query(.Status, label="同步中") is Some(_)
+  t2.dispose()
+  let sync2_err = if !hidden_none_2 || !wake_f0_2 || !mid_still_none_2 || !after_rem_shown_2 {
+    "sync2 (<400ms hidden folded): hidden_none=\{hidden_none_2} wake_f0_none=\{wake_f0_2} mid_none=\{mid_still_none_2} after_rem_shown=\{after_rem_shown_2} | "
+  } else {
+    ""
+  }
+
+  // 3. Folded desktop hidden start + hidden end within <300ms: wake never shows spurious Status.
+  new_run()
+  let p3 = dfx_make_probe(2, 5)
+  let t3 = ui::Tester::new(
+    fn(c) { view(c, (p3.src)()) },
+    tree=fn(root) { app_tree((p3.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t3.set_frame_period(1000.0 / 60.0)
+  t3.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  sfdesk::wide.folded.set(true)
+  t3.draw()
+  t3.run_for(ui::move_most_ms * 2.0)
+  signals::start_batch()
+  p3.syncing.set(Some("同步中"))
+  dfx_push(p3)
+  signals::end_batch()
+  t3.run_for(200.0)
+  signals::start_batch()
+  p3.syncing.set(Option::None)
+  dfx_push(p3)
+  signals::end_batch()
+  t3.run_for(100.0)
+  sfdesk::wide.folded.set(false)
+  t3.frame_at(t3.next_frame_time())
+  let wake_none_3 = t3.query(.Status, label="同步中") is None
+  t3.run_for(500.0)
+  let settled_none_3 = t3.query(.Status, label="同步中") is None
+  t3.dispose()
+  let sync3_err = if !wake_none_3 || !settled_none_3 {
+    "sync3 (hidden start+end <300ms): wake_none=\{wake_none_3} settled_none=\{settled_none_3} | "
+  } else {
+    ""
+  }
+
+  // 4. Foreground desktop keeps full 400ms start delay.
+  new_run()
+  let p4 = dfx_make_probe(2, 5)
+  let t4 = ui::Tester::new(
+    fn(c) { view(c, (p4.src)()) },
+    tree=fn(root) { app_tree((p4.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t4.set_frame_period(1000.0 / 60.0)
+  t4.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  signals::start_batch()
+  p4.syncing.set(Some("同步中"))
+  dfx_push(p4)
+  signals::end_batch()
+  let t4_0 = t4.time()
+  t4.frame_at(t4.next_frame_time())
+  let fg_f0_none = t4.query(.Status, label="同步中") is None
+  t4.run_for(200.0)
+  let fg_200_none = t4.query(.Status, label="同步中") is None
+  t4.run_for(150.0)
+  let t4_mid = t4.time()
+  let fg_367_none = t4.query(.Status, label="同步中") is None
+  // Baseline `sync_key_node(along_row=false)` snaps the row -32pt at the 400ms reveal threshold.
+  t4.motion_unjudged(true)
+  t4.run_for(100.0)
+  let t4_end = t4.time()
+  let fg_467_shown = t4.query(.Status, label="同步中") is Some(_)
+  t4.dispose()
+  let sync4_err = if !fg_f0_none || !fg_200_none || !fg_367_none || !fg_467_shown {
+    "sync4 (foreground 400ms delay): f0_none=\{fg_f0_none} t200_none=\{fg_200_none} t367_none=\{fg_367_none} (dt=\{dfx_fmt(t4_mid - t4_0)}) t467_shown=\{fg_467_shown} (dt=\{dfx_fmt(t4_end - t4_0)}) | "
+  } else {
+    ""
+  }
+
+  // 5. Rapid pause flapping (<400ms) keeps original sync_started_at timestamp.
+  new_run()
+  let p5 = dfx_make_probe(2, 5)
+  let t5 = ui::Tester::new(
+    fn(c) { view(c, (p5.src)()) },
+    tree=fn(root) { app_tree((p5.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t5.set_frame_period(1000.0 / 60.0)
+  t5.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  sfdesk::wide.folded.set(true)
+  t5.draw()
+  t5.run_for(ui::move_most_ms * 2.0)
+  signals::start_batch()
+  p5.syncing.set(Some("同步中"))
+  dfx_push(p5)
+  signals::end_batch()
+  t5.run_for(100.0)
+  sfdesk::wide.folded.set(false)
+  t5.frame_at(t5.next_frame_time())
+  let flap_100_none = t5.query(.Status, label="同步中") is None
+  t5.run_for(80.0)
+  sfdesk::wide.folded.set(true)
+  t5.frame_at(t5.next_frame_time())
+  t5.run_for(270.0)
+  sfdesk::wide.folded.set(false)
+  t5.frame_at(t5.next_frame_time())
+  let flap_450_shown = (sync_w(t5) - 32.0).abs() < 0.5
+  t5.dispose()
+  let sync5_err = if !flap_100_none || !flap_450_shown {
+    "sync5 (rapid pause flapping): flap_100_none=\{flap_100_none} flap_450_shown=\{flap_450_shown}"
+  } else {
+    ""
+  }
+  let all_err = sync1_err + sync1b_err + sync2_err + sync3_err + sync4_err + sync5_err
+  if all_err != "" { panic(all_err) }
+}
+
+///|
+test "drag_fx repro: same-batch tape_ask and syncing order matches baseline" {
+  let orders = [false, true]
+  for sync_first in orders {
+    let label = if sync_first { "sync-then-ask" } else { "ask-then-sync" }
+    // Long sync (>400ms): absent at 150ms/350ms, shown at 32pt after 400ms.
+    new_run()
+    let p = dfx_make_probe(2, 5)
+    let t = ui::Tester::new(
+      fn(c) { view(c, (p.src)()) },
+      tree=fn(root) { app_tree((p.src)())(root) },
+      w=692.0,
+      h=763.0,
+      scale=2.25,
+      platform=2,
+      pointing=.Finger,
+      native=.Finger,
+      corners_held=false,
+      env=[("STILLFAIL_LOOK", "comma")],
+      loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    )
+    t.set_frame_period(1000.0 / 120.0)
+    t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+    sfbase::open_page(.Chat(r))
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.draw()
+    t.run_for(ui::move_most_ms + 100.0)
+    tap_said(t, "打开侧栏")
+    t.leave()
+    t.run_for(ui::move_most_ms * 2.0)
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+      panic("\{label}: expected Panel")
+    }
+    signals::start_batch()
+    if sync_first {
+      p.syncing.set(Some("同步中"))
+      dfx_push(p)
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    } else {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+      p.syncing.set(Some("同步中"))
+      dfx_push(p)
+    }
+    signals::end_batch()
+    let t0 = t.time()
+    t.frame_at(t.next_frame_time())
+    t.run_for(140.0)
+    let dt_150 = t.time() - t0
+    let none_150 = t.query(.Status, label="同步中") is None
+    t.run_for(200.0)
+    let dt_350 = t.time() - t0
+    let none_350 = t.query(.Status, label="同步中") is None
+    // Baseline `sync_key_node(along_row=false)` snaps the row -32pt at the 400ms reveal threshold.
+    t.motion_unjudged(true)
+    t.run_for(120.0)
+    let dt_460 = t.time() - t0
+    let shown_460 = match t.query(.Status, label="同步中") {
+      Some(s) => (s.rect.2 - 32.0).abs() < 0.5
+      Option::None => false
+    }
+    t.dispose()
+    if !none_150 || !none_350 || !shown_460 {
+      panic("\{label}: none_150=\{none_150} (dt=\{dfx_fmt(dt_150)}) none_350=\{none_350} (dt=\{dfx_fmt(dt_350)}) shown_460=\{shown_460} (dt=\{dfx_fmt(dt_460)})")
+    }
+
+    // Short sync (<300ms): cleared at 200ms, never flashes Status.
+    new_run()
+    let ps = dfx_make_probe(2, 5)
+    let ts = ui::Tester::new(
+      fn(c) { view(c, (ps.src)()) },
+      tree=fn(root) { app_tree((ps.src)())(root) },
+      w=692.0,
+      h=763.0,
+      scale=2.25,
+      platform=2,
+      pointing=.Finger,
+      native=.Finger,
+      corners_held=false,
+      env=[("STILLFAIL_LOOK", "comma")],
+      loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    )
+    ts.set_frame_period(1000.0 / 120.0)
+    ts.run_for(first_page_ms + ui::move_most_ms + 50.0)
+    sfbase::open_page(.Chat(r))
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    ts.draw()
+    ts.run_for(ui::move_most_ms + 100.0)
+    tap_said(ts, "打开侧栏")
+    ts.leave()
+    ts.run_for(ui::move_most_ms * 2.0)
+    signals::start_batch()
+    if sync_first {
+      ps.syncing.set(Some("同步中"))
+      dfx_push(ps)
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    } else {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+      ps.syncing.set(Some("同步中"))
+      dfx_push(ps)
+    }
+    signals::end_batch()
+    ts.run_for(200.0)
+    let short_mid_none = ts.query(.Status, label="同步中") is None
+    signals::start_batch()
+    ps.syncing.set(Option::None)
+    dfx_push(ps)
+    signals::end_batch()
+    ts.run_for(400.0)
+    let short_end_none = ts.query(.Status, label="同步中") is None
+    ts.dispose()
+    if !short_mid_none || !short_end_none {
+      panic("\{label} short: mid_none=\{short_mid_none} end_none=\{short_end_none}")
+    }
+  }
+}
+
+///|
+test "drag_fx repro: switching between two syncing workspaces keeps Status shown" {
+  new_run()
+  let p = dfx_make_probe(2, 5)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  signals::start_batch()
+  p.syncing.set(Some("同步中"))
+  dfx_push(p)
+  signals::end_batch()
+  // Baseline `sync_key_node(along_row=false)` snaps the row -32pt at the 400ms reveal threshold.
+  t.motion_unjudged(true)
+  t.run_for(480.0)
+  if t.query(.Status, label="同步中") is None {
+    panic("expected Status shown on ws1 after 480ms syncing")
+  }
+  sfbase::switch_workspace_to((p.src)(), "ws2")
+  t.frame_at(t.next_frame_time())
+  let sw_after = match t.query(.Status, label="同步中") {
+    Some(s) => s.rect.2
+    Option::None => -1.0
+  }
+  t.dispose()
+  if (sw_after - 32.0).abs() >= 0.5 {
+    panic("expected switching to syncing ws2 to keep Status visible at 32pt (baseline parity), got width=\{dfx_fmt(sw_after)}")
+  }
+}
+
+///|
+test "drag_fx repro: folded foot restart popup auto-closes when interrupted clears" {
+  new_run()
+  let p = dfx_make_probe(2, 5)
+  p.interrupted.set(Some(dfx_interrupted_json(12)))
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let hdr = match t.find("意外重启，12 个对话中断") {
+    Some(h) => h
+    Option::None => panic("expected foot restart chip for 12 interrupted chats")
+  }
+  t.tap(hdr.0, hdr.1)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="全部拉起") is None {
+    panic("expected restart popup open before folding sidebar")
+  }
+  sfdesk::wide.folded.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.query(.Button, label="全部拉起") is None {
+    panic("expected restart popup still open after folding sidebar before clearing interrupted")
+  }
+  signals::start_batch()
+  p.interrupted.set(Option::None)
+  dfx_push(p)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  let closed = t.query(.Button, label="全部拉起") is None
+  t.dispose()
+  if !closed {
+    panic("expected open restart popup to auto-close when interrupted cleared while folded")
+  }
+}
+
+///|
+test "drag_fx repro: plain Tester after projects-arc cases starts on Home" {
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(
+    fn(c) { view(c, src) },
+    tree=app_tree(src),
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=0,
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let top_pages = sfbase::app.nav.pages()
+  t.dispose()
+  if top_pages != [sfbase::Page::Home] {
+    panic("expected plain Tester after projects-arc tests to start strictly on [Home], got len=\{top_pages.length()}")
+  }
+}
