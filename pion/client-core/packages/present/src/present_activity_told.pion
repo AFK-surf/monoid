@@ -51,24 +51,6 @@ fn tm_words(a : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-fn tm_basename(p : String) -> String {
-  let parts : Array[String] = []
-  let mut from = 0
-  for i in 0..<p.length() {
-    let c = p.code_unit_at(i)
-    if c == 47 || c == 92 {
-      if i > from {
-        parts.push(p.slice(from, i))
-      }
-      from = i + 1
-    }
-  }
-  if from < p.length() {
-    parts.push(p.slice(from, p.length()))
-  }
-  if parts.length() > 0 { parts[parts.length() - 1] } else { p }
-}
-
 fn tm_ph(lang : String, key : String, args : Array[(String, String)]) -> String {
   js_trim(i18n::tr(lang, key, args=args))
 }
@@ -204,7 +186,7 @@ fn told_more(name : String, a : base_codec::Json, known : ActKnown, lang : Strin
     return Some(if tm_true(a, "done") { tr("core-logic.activity.phone.return") } else { tr("core-logic.activity.phone.request") })
   }
   if name == "phone_send" {
-    let file = match tm_said(a, "path") { Some(p) => tm_basename(p); None => "" }
+    let file = match tm_said(a, "path") { Some(p) => act_basename(p); None => "" }
     return Some(tm_ph(lang, "core-logic.activity.phone.send", [("file", file)]))
   }
   if name == "adb_devices" {
@@ -406,7 +388,22 @@ fn tm_js_array_string(v : base_codec::Json) -> String {
   }
 }
 
-let g_tm_url : regex::Regex = ts_re("(?i)^https?://")
+/// Case-insensitive `^https?://` matching Unicode simple case-folding (`s` also folds with `U+017F`).
+fn tm_is_http_url(u : String) -> Bool {
+  let n = u.length()
+  if n < 7 { return false }
+  if (u.code_unit_at(0) | 32) != 104 || (u.code_unit_at(1) | 32) != 116 || (u.code_unit_at(2) | 32) != 116 || (u.code_unit_at(3) | 32) != 112 {
+    return false
+  }
+  let mut i = 4
+  let b4 = u.code_unit_at(4)
+  if (b4 | 32) == 115 {
+    i = 5
+  } else if b4 == 0xC5 && n > 5 && u.code_unit_at(5) == 0xBF {
+    i = 6
+  }
+  i + 3 <= n && u.code_unit_at(i) == 58 && u.code_unit_at(i + 1) == 47 && u.code_unit_at(i + 2) == 47
+}
 
 fn tm_web_run(a : base_codec::Json, lang : String) -> String {
   let tr = fn(key : String) -> String { i18n::tr(lang, key) }
@@ -428,7 +425,7 @@ fn tm_web_run(a : base_codec::Json, lang : String) -> String {
         return i18n::tr(lang, "core-logic.activity.web.openMany", args=[("n", os.length().to_string())])
       }
       let u = match tm_str(os[0], "ref_id") { Some(x) => js_first_line(x); None => "" }
-      return if g_tm_url.is_match(u) { i18n::tr(lang, "core-logic.activity.web.openUrl", args=[("url", u)]) } else { tr("core-logic.activity.web.open") }
+      return if tm_is_http_url(u) { i18n::tr(lang, "core-logic.activity.web.openUrl", args=[("url", u)]) } else { tr("core-logic.activity.web.open") }
     }
     _ => ()
   }
@@ -538,11 +535,12 @@ let OTHER_KEYS : Array[String] = [
 /// `doing`: what a call does in a few words: what still.fail's own tools say of it, else its own description, else its
 /// verb and what it works on.
 pub fn doing(tool : String, input : String, known : ActKnown, lang : String) -> String {
-  match told(tool, input, known, lang) {
+  let (unwrapped_tool, raw_a) = unwrap_mcp_call(tool, act_args(input))
+  let tname = tool_name(unwrapped_tool)
+  match told_call(tname, raw_a, known, lang, raw=input) {
     Some(own) => if own.length() > 0 { return own }
     None => ()
   }
-  let (unwrapped_tool, raw_a) = unwrap_mcp_call(tool, act_args(input))
   let a = match raw_a {
     Some(x) => x
     None => base_codec::json_obj([])
@@ -555,26 +553,24 @@ pub fn doing(tool : String, input : String, known : ActKnown, lang : String) -> 
   if said.length() > 0 {
     return said
   }
-  let kind = kind_of(unwrapped_tool, Some(a))
+  let kind = activity_kind(tname, Some(a), false)
   let keys = if kind == "search" { SEARCH_KEYS } else { OTHER_KEYS }
   let mut target = ""
   for key in keys {
     let s = match base_codec::json_get(a, key) {
       Some(base_codec::Json::Str(x)) => x
       Some(base_codec::Json::Arr(xs)) => {
-        let parts : Array[String] = []
+        let sb = StringBuilder::new()
+        let mut wrote = false
         for x in xs {
           match x {
-            base_codec::Json::Str(p) => parts.push(p)
+            base_codec::Json::Str(p) => {
+              if wrote { sb.write_string(" ") }
+              sb.write_string(p)
+              wrote = true
+            }
             _ => ()
           }
-        }
-        let sb = StringBuilder::new()
-        for i in 0..<parts.length() {
-          if i > 0 {
-            sb.write_string(" ")
-          }
-          sb.write_string(parts[i])
         }
         sb.to_string()
       }
@@ -587,13 +583,12 @@ pub fn doing(tool : String, input : String, known : ActKnown, lang : String) -> 
     key == "SearchPath"
     let raw = if is_cmd { summary_command(s) } else if is_path { clean_path(s) } else { s }
     let line = js_first_line(raw)
-    target = if kind == "read" || kind == "edit" { tm_basename(line) } else { line }
+    target = if kind == "read" || kind == "edit" { act_basename(line) } else { line }
     break
   }
-  let tname = tool_name(unwrapped_tool)
   if target.length() == 0 && unwrapped_tool.starts_with("File ") {
     let p = clean_path(js_trim(unwrapped_tool.slice(5, unwrapped_tool.length())))
-    target = tm_basename(p)
+    target = act_basename(p)
   } else if target.length() == 0 && kind == "command" && !(tname == "Bash" || tname == "bash" || tname == "run_command" ||
     tname == "run_terminal_command" ||
     tname == "exec" ||
