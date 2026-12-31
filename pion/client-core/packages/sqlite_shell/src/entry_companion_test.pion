@@ -55,7 +55,7 @@ test "single trigger drift: media and person rebuild empty, thing keeps non-drif
   ec_exec(db, "BEGIN")
   ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"text\":\"see https://example.com\",\"attachments\":[{\"name\":\"a.png\"}]}')")
   ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 2, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"plain\"}')")
-  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{\"kind\":\"edit\",\"text\":\"updated\"}')")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{\"kind\":\"edit\",\"target\":1,\"text\":\"updated\"}')")
   ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 4, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":20,\"author\":\"sam\",\"fromBot\":1,\"text\":\"hello\"}')")
   ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 5, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"https://example.org\"}')")
   ec_exec(db, "COMMIT")

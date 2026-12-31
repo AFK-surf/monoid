@@ -148,7 +148,11 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, m
     }
     let mut m = cp_message_of(n, entry, lang)
     let mut applied_edit = false
-    if media && cj_get(entry, "placed").is_some() { m = cj_with(m, "placed", cj_at(entry, "placed")) }
+    if media {
+      for k in ["placed", "sentOpened", "placedRest"] {
+        if cj_get(entry, k).is_some() { m = cj_with(m, k, cj_at(entry, k)) }
+      }
+    }
     for edit in edits {
       if cj_is_obj(cj_at(edit, "card")) {
         m = cj_with(m, "card", cj_at(edit, "card"))
@@ -169,17 +173,20 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, m
       m = cj_with(m, "attachments", match cj_get(edit, "attachments") { Some(a) => a; None => base_codec::json_arr([]) })
       m = cj_with(m, "quotes", match cj_get(edit, "quotes") { Some(q) => q; None => base_codec::json_arr([]) })
       if media {
-        match cj_get(edit, "placed") {
-          Some(names) => m = cj_with(m, "placed", names)
-          None => if cj_get(m, "placed").is_some() { m = cj_without(m, "placed") }
+        for k in ["placed", "sentOpened", "placedRest"] {
+          match cj_get(edit, k) {
+            Some(v) => m = cj_with(m, k, v)
+            None => if cj_get(m, k).is_some() { m = cj_without(m, k) }
+          }
         }
       }
       if changed {
         m = cj_with(m, "editedAt", match cj_get(edit, "at") { Some(a) => a; None => base_codec::json_null() })
       }
     }
-    if media && applied_edit && cj_is_obj(cj_at(m, "card")) && cj_get(m, "placed").is_some() {
-      m = cj_without(m, "placed")
+    if media && applied_edit && cj_is_obj(cj_at(m, "card")) {
+      if cj_get(m, "placed").is_some() { m = cj_without(m, "placed") }
+      if cj_get(m, "placedRest").is_some() { m = cj_without(m, "placedRest") }
     }
     out.push(m)
   }
@@ -847,11 +854,27 @@ pub fn chat_letters_value(
 /// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not
 /// still.fail's, those with files or a web address; not yet drawn. Of the same entries, or of only those that may
 /// (`entry_things_rows` and the messages their edits change), it comes out the same.
+fn is_letter_media(m : base_codec::Json, keys : Array[String]) -> Bool {
+  if cj_is_obj(cj_at(m, "letter")) {
+    return true
+  }
+  if cj_text(m, "authorKind") != Some("agent") || cp_has(keys, match cj_text(m, "author") { Some(a) => a; None => "" }) {
+    return false
+  }
+  match cj_bool(m, "sentOpened") {
+    Some(opened) => !opened
+    None => match sent_head(match cj_text(m, "text") { Some(t) => t; None => "" }) {
+      Some((_, _, _, opened)) => !opened
+      None => false
+    }
+  }
+}
+
 pub fn things_merged(thread : base_codec::Json, entries : Array[(Int, base_codec::Json)], lang : String, media : Bool = false) -> Array[base_codec::Json] {
   let keys = thread_members(thread)
   let some : Array[base_codec::Json] = []
   for m in merge_messages(entries, lang, media~) {
-    if is_letter(m, keys) || is_station_author(cj_text(m, "authorKind")) {
+    if (if media { is_letter_media(m, keys) } else { is_letter(m, keys) }) || is_station_author(cj_text(m, "authorKind")) {
       continue
     }
     let has_files = cj_arr(m, "attachments").length() > 0
