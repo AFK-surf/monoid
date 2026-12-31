@@ -64,13 +64,13 @@ test "workspace marks keep the subscription silent for unrelated edits and move 
     Some((t, _)) => ch_at(mis_parse(t), ["value"])
     None => panic("missing subscription")
   }
-  let old = imt_marks(core, false)
-  let items = imt_items(old, CH_WS)
-  imt_must(items.length() == 44 && ch_s(items[0], "at") == "1700000010010", "raised and handled rows")
+  let old_t = imt_marks_typed(core, false)
+  let items_t = match old_t.workspaces.get(CH_WS) { Some(m) => m.items; None => ImmArray::new() }
+  imt_must(items_t.length() == 44 && items_t[0].at == 1700000010010L, "raised and handled rows")
   let builds = core.workspace_marks.ordered_rebuilds
   wmr_update(core, 11, 0, 1)
   imt_must(core.refresh_topic("workspaceMarks").length() == 0, "no message")
-  imt_must(physical_equal(old, imt_marks(core, false)) && core.workspace_marks.ordered_rebuilds == builds, "root reuse")
+  imt_must(physical_equal(old_t, imt_marks_typed(core, false)) && core.workspace_marks.ordered_rebuilds == builds, "root reuse")
   wmr_update(core, 11, 1, 2)
   let events = core.refresh_topic("workspaceMarks")
   imt_must(events.length() == 1, "one event")
@@ -78,9 +78,10 @@ test "workspace marks keep the subscription silent for unrelated edits and move 
     protocol::CoreEvent::Delta(51L, ops, _, _) => ops
     _ => panic("expected delta")
   }
-  let fresh = inbox_check_fresh(core)
-  let next = imt_items(fresh, CH_WS)
-  for i in 0..<10 { imt_must(physical_equal(items[i], next[i + 1]), "raised item reused") }
+  let fresh_t = inbox_check_fresh_typed(core)
+  let fresh = wmt_json(fresh_t)
+  let next_t = match fresh_t.workspaces.get(CH_WS) { Some(m) => m.items; None => ImmArray::new() }
+  for i in 0..<10 { imt_must(physical_equal(items_t[i], next_t[i + 1]), "raised item reused") }
   imt_must(base_codec::json_stringify(base_codec::json_arr(ops)).length() < 1024, "small delta")
   imt_must(base_codec::json_stringify(protocol::apply_keyed(first, ops)) == base_codec::json_stringify(fresh), "cold bytes")
 }

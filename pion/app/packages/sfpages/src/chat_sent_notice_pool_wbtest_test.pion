@@ -161,7 +161,7 @@ fn csn_wrong(t : ui::Tester, h : Double, open : Int) -> Array[String] {
     best.0
   }
   for w in words {
-    match csn_num(w.0, "另有 ", [" 条"]) {
+    match csn_num(w.0, "还有 ", [" 条"]) {
       Some(n) => {
         let g = after(w.2)
         if g > 0 && csn_group_n(g) - 1 != n { wrong.push("group after #\{g}: \{n} more said, \{csn_group_n(g)} in it") }
@@ -212,7 +212,7 @@ test "what was said elsewhere and groups of notices taken for others as a chat i
   t.run_for(ui::move_most_ms)
   let wrong = csn_wrong(t, h, -1)
   // (the last group opened by a press on its line)
-  let more = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("另有 ") && x.5 > 0.5 && x.2 > 0.0 && x.2 + x.4 < h })
+  let more = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("还有 ") && x.5 > 0.5 && x.2 > 0.0 && x.2 + x.4 < h })
   guard more.length() > 0 else { panic("a group's line shown at the chat's end") }
   let at = more[more.length() - 1]
   t.tap(at.1 + at.3 / 2.0, at.2 + at.4 / 2.0)
@@ -273,9 +273,9 @@ test "what was said elsewhere and groups of notices taken for others as a chat i
     }
     ui::picked_let_go()
   }
-  // (540 made and 378 let go, a twentieth over that the bar; each row of what was said elsewhere and each group made
-  // anew as it came, never taken from those put by, were 3531 and 3487)
-  let most = (567, 397)
+  // (584 made and 375 let go, a notice's line with when it was, a twentieth over that the bar; each row of what was said
+  // elsewhere and each group made anew as it came, never taken from those put by, were 3531 and 3487)
+  let most = (613, 394)
   if made > most.0 || let_go > most.1 {
     wrong.push("made \{made}, let go \{let_go} scrolling up and down: over \{most.0}, \{most.1}")
   }

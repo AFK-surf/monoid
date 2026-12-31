@@ -194,7 +194,12 @@ fn PeerOpening::told(self : PeerOpening, got : base_codec::Json, again~ : Bool =
 }
 
 fn PeerOpening::unsent(self : PeerOpening, got : base_codec::Json, why : String) -> String {
-  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but its first message was not sent: "+why+". Call chat_create again with the same key."
+  opened_but(got,"its first message was not sent: "+why,"the same key")
+}
+
+// `again`: what the next call names, to find that chat and open no other.
+fn opened_but(got : base_codec::Json, what : String, again : String) -> String {
+  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but "+what+". Call chat_create again with "+again+"."
 }
 
 // Checks what is asked, and gives what it is asked of the station with.
@@ -289,7 +294,8 @@ fn peer_opening(
   Ok((opening,base_codec::json_obj(settings)))
 }
 
-// Keeps the chat `got` says was opened, and tells its opener; whether it was not kept before.
+// Keeps the chat `got` says was opened, and tells its opener; whether it was not kept before. It is there all the same
+// where it cannot be kept: its opener is told so, and asks again with the key, or would open a second one.
 fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::Json) -> Result[Bool,String] {
   let args = tool_json(self.args)
   let (station,now_ms) = (self.station,self.now_ms)
@@ -298,7 +304,11 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   let child = field(got,"session")
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
-  let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // (with its station: where a chat asked for with none went is only in this process' memory until its record is kept)
+  let unkept = fn(e : sql_db::SqlError) -> Result[Bool,String] {
+    Err(opened_but(got,"it could not be recorded here: "+e.message,"the same key and station \""+station+"\""))
+  }
+  let local = match attach_host_db(call.data+"/stillfail.db") { Ok(d) => d; Err(e) => return unkept(e) }
   let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
@@ -317,7 +327,7 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   local.close()
   let first_time = stored is Ok(n) && n > 0
   match stored {
-    Err(e) => return Err(e.message)
+    Err(e) => return unkept(e)
     // (the opener told of the chat it opened there, before its first message: store.ts `insertOpened`; one opened
     // before and asked again inserts nothing and tells nothing)
     Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms), comma_session_row(call.session)])
@@ -352,7 +362,7 @@ fn remember_peer_leader(call : StationTool, station : String, mode : String, ans
 fn remember_peer_leader_in_dir(data : String, session : String, station : String, mode : String, answer : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[Unit,String] {
   let child = field(answer,"target")
   if child=="" { return Err("that station is not updated yet: ownership cannot be changed there") }
-  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match attach_host_db(data+"/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
   let prev = match db.first("SELECT parent_station, parent FROM opened_chats WHERE child_station=?1 AND child=?2 LIMIT 1",id) {
     Ok(Some(r)) => Some((text_column(r,"parent_station"),text_column(r,"parent")))

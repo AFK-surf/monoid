@@ -68,7 +68,7 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
 
   // 5) ConnectsPause
   let pause_ch : Channel[Bool] = Channel::new(1)
-  refuse_stopping(Request::ConnectsPause("c1", pause_ch))
+  refuse_stopping(Request::ConnectsPause("op-1", ["c1"], pause_ch))
   debug_assert(pause_ch.try_recv() == Ok(Some(false)), "ConnectsPause refused with false")
 
   // 6) CommitShared (including atomic claimed idempotency)
@@ -320,6 +320,7 @@ fn sd_inbound(ack : Channel[Bool], kind : String = "feishu") -> host_connects::C
     explicit_runtime: "", explicit_model: "", ack: Some(ack), files_json: "", quoted: "", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 

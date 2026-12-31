@@ -40,11 +40,11 @@ fn panel_search_lang_src(base : sfbase::Source, lang : signals::Signal[String]) 
 /// Whether the button named `label` currently has a visible hover/highlight background fill covering its rect.
 fn panel_row_highlighted(t : ui::Tester, label : String) -> Bool {
   let (rx, ry, rw, rh) = t.get(.Button, label=label).rect
-
+  let hover = sf::theme().p.hover
   collections::arr_iter(t
     .drawn_rects())
   .any(fn(r) {
-    (r.4 & 0xFFL) > 0L &&
+    r.4 == hover &&
     (r.0 - rx).abs() < 2.0 &&
     (r.1 - ry).abs() < 2.0 &&
     (r.2 - rw).abs() < 2.0 &&

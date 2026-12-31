@@ -361,3 +361,32 @@ test "json_exact says the same only of values written alike" {
   if same("{\"a\":true}", "{\"a\":1}") || same("{\"a\":\"1\"}", "{\"a\":1}") || same("{\"a\":null}", "{\"a\":false}") { panic("of other kinds") }
   if same("{\"a\":\"x\"}", "{\"a\":\"y\"}") { panic("other words") }
 }
+
+///|
+test "inline preview lazily resolves owner and pv suppression across messages" {
+  let r = chat_ref("station", "chat")
+  let owned = op_json(
+    #|{"seq":1,"authorKind":"agent","text":"owned","placed":["a.html"],"attachments":[{"name":"a.html","owner":"own","path":"a.html","size":13}]}
+  )
+  let unowned = op_json(
+    #|{"seq":2,"authorKind":"agent","text":"skip","placed":["b.html"],"attachments":[{"name":"b.html","path":"b.html","size":13}]}
+  )
+  let pv_elsewhere = op_json(
+    #|{"seq":3,"authorKind":"person","text":"hi","attachments":[{"name":"c.png","path":"c.png","pv":"99smG6XQB1w"}]}
+  )
+  let with_pv = op_json(
+    #|{"seq":4,"authorKind":"agent","text":"pv","placed":["d.html"],"attachments":[{"name":"d.html","owner":"own","path":"d.html","size":13,"pv":"99smG6XQB1w"}]}
+  )
+  guard op_chat([owned, unowned, pv_elsewhere]) is .Object(o) else { panic("expected chat") }
+  o.set("agents", op_json("[{\"session\":{\"key\":\"\"}}]"))
+  o.set("inlinePreviews", op_json("{\"a.html\":\"<p>ok1234</p>\",\"d.html\":\"<p>ok1234</p>\"}"))
+  o.set("at", codec::to_json(2.0))
+  // unowned msg at seq=2 falls through with empty agent key; no earlier match from at=2 forward -> None
+  if opening_preview(r, codec::Json::Object(o), 3) is Some(_) { panic("empty agent key should skip unowned") }
+  // walking back from end skips pv_elsewhere and unowned, finds owned, and suppresses carried text due to pv_elsewhere
+  o.remove("at")
+  if opening_preview(r, codec::Json::Object(o), 3) != Some(("own", "a.html", 13.0, None, "")) { panic("expected pv suppression on unversioned preview") }
+  // versioned preview keeps inline text even when pv exists elsewhere
+  o.set("messages", codec::Json::Array([owned, unowned, pv_elsewhere, with_pv]))
+  if opening_preview(r, codec::Json::Object(o), 3) != Some(("own", "d.html", 13.0, Some("<p>ok1234</p>"), "99smG6XQB1w")) { panic("versioned preview should keep inline text") }
+}

@@ -135,8 +135,8 @@ test "w216 chat.open span emits opened_stats, draw, elsewhere, hot hit omission,
     Some(e) => e
     None => panic("station events missing")
   }
-  let plain_upd = "{\"id\":\"sub-plain\",\"session\":\"sub-plain\",\"title\":\"Plain Updated\",\"led\":true,\"archived\":false,\"lastActiveAt\":1001,\"agents\":[]}"
-  let alias_upd = "{\"id\":\"sub-alias-actual\",\"session\":\"sub-alias-req\",\"title\":\"Alias Failed\",\"led\":true,\"archived\":false,\"lastActiveAt\":1002,\"agents\":[{\"key\":\"worker\",\"runtime\":\"claude\",\"model\":\"test\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":3}}]}"
+  let plain_upd = "{\"id\":\"sub-plain\",\"session\":\"sub-plain\",\"title\":\"Plain Updated\",\"opener\":{\"led\":true},\"archived\":false,\"lastActiveAt\":1001,\"agents\":[]}"
+  let alias_upd = "{\"id\":\"sub-alias-actual\",\"session\":\"sub-alias-req\",\"title\":\"Alias Failed\",\"opener\":{\"led\":true},\"archived\":false,\"lastActiveAt\":1002,\"agents\":[{\"key\":\"worker\",\"runtime\":\"claude\",\"model\":\"test\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":3}}]}"
   ct_must(ev.apply_sse_batch([
     wire::Event::{ id: None, name: "chat-shared", data: plain_upd },
     wire::Event::{ id: None, name: "chat-shared", data: alias_upd },

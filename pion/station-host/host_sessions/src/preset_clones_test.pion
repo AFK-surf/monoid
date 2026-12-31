@@ -154,20 +154,31 @@ test "preset clones: wait_preset_clone_child drains large stdout without deadloc
   }
 }
 
+test "preset clones: append_clone_stderr keeps the last CLONE_STDERR_HELD bytes" {
+  let marker = "FINAL_CLONE_ERR_MARKER"
+  let text = StringBuilder::new()
+  for _ in 0..<CLONE_STDERR_HELD { text.write_string("e") }
+  text.write_string(marker)
+  let err = append_clone_stderr("", text.to_string().to_bytes())
+  debug_assert(err.length() == CLONE_STDERR_HELD, "wrong stderr tail length: " + err.length().to_string())
+  debug_assert(err.ends_with(marker), "missing trailing stderr marker")
+}
+
 test "preset clones: wait_preset_clone_child drains remaining stderr on exit and preserves trailing marker" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
-  let err_cmd = "awk 'BEGIN { s = \"\"; for (i = 0; i < 64; i++) s = s \"e\"; for (i = 0; i < 200; i++) print s; print \"FINAL_CLONE_ERR_MARKER\" }' >&2; exit 1"
+  // We wait for stdout EOF before we read stderr. The 6,523 bytes fit in an 8 KiB pipe but need two reads.
+  let err_cmd = "awk 'BEGIN { s = \"\"; for (i = 0; i < 64; i++) s = s \"e\"; for (i = 0; i < 100; i++) print s; print \"FINAL_CLONE_ERR_MARKER\" }' >&2; exit 1"
   let child = match proc::child_spawn(w, ["/bin/sh", "-c", err_cmd], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => panic("spawn stderr child: " + e.to_string())
   }
-  // Wait for stdout EOF (process exit) so all ~13 KiB + marker are buffered in stderr before wait starts.
   let _ = pc_read_stdout_until_eof(w, child)
   let outcome = wait_preset_clone_child(w, child, fn() -> Bool { false }, timeout_ms=5000L)
   proc::child_close(w, child)
   match outcome {
     CloneWaitOutcome::Exited(false, err) => {
+      debug_assert(err.length() == 6523, "incomplete stderr: " + err.length().to_string())
       debug_assert(err.length() <= CLONE_STDERR_HELD, "stderr tail exceeded cap: " + err.length().to_string())
       debug_assert(err.contains("FINAL_CLONE_ERR_MARKER"), "missing trailing stderr marker; len=" + err.length().to_string())
       debug_assert(clone_error_of(err).contains("FINAL_CLONE_ERR_MARKER"), "clone_error_of missing marker: " + clone_error_of(err))

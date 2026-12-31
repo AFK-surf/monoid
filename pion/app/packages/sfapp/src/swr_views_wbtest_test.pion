@@ -30,7 +30,7 @@ fn swr_jobs_at(late : signals::Signal[Bool], swr : Bool, w? : Double) -> ui::Tes
       // (the bar's summary as the core says it: whether it has any, none of them listed)
       // (the bar's summary as the core says it: whether it has any, none of them listed)
       ("chatJobs", true) =>
-      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null)]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
   }, swr_views: fn() { swr } }

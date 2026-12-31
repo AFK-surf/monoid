@@ -553,11 +553,8 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
   let target_view = fn() { read_shown(target_ws()) }
   let many_ws = fn() { ws_list.get().length() > 1 }
   let pw_view = fn() {
-    if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
-      None
-    } else {
-      (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
-    }
+    if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() { None }
+    else { settings::passwords_of(core, here().workspace) }
   }
   let keys = signals::computed(fn(_) {
     settings::recovery_words_turned.get() |> ignore
@@ -567,7 +564,7 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
     match gate.get() {
       Some((_, _, first)) => {
         out.extend(first)
-        if settings::flag(pw_view(), "enabled") && !collections::arr_iter(out).any(fn(k) { k == "waiting" || k == "words" || k.starts_with("p-words/") || k == "read-only" }) {
+        if match pw_view() { Some(p) => p.enabled; None => false } && !collections::arr_iter(out).any(fn(k) { k == "waiting" || k == "words" || k.starts_with("p-words/") || k == "read-only" }) {
           out.push("external-providers")
         }
         return out
@@ -686,7 +683,7 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
     if !personal.is_empty() && collections::arr_iter(personal).any(fn(e) { !e.plain && vault_can_manage(Some(e.row)) }) {
       out.push("p-delete")
     }
-    if settings::flag(pw_view(), "enabled") {
+    if match pw_view() { Some(p) => p.enabled; None => false } {
       out.push("external-providers")
     }
     out

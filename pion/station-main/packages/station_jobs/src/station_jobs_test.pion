@@ -1593,7 +1593,7 @@ test "Wave 4: load_from_store hydrates catalog passively without adopting, final
   expect(jm.load_from_store(svc_job), "load svc_job into catalog")
   expect(!jm.load_from_store(dead_job), "duplicate load_from_store is idempotent no-op")
 
-  // Catalog lookups work for `#jobs` (`getJob` / `jobsUp`), but zero lifecycle mutation occurred.
+  // Catalog lookups work for `#jobs` (`getJob`) and `#remote` (`jobsUp`), but zero lifecycle mutation occurred.
   expect(jm.get("job_w4_dead").is_some() && jm.get("job_w4_live").is_some() && jm.get("job_w4_svc").is_some(), "all loaded jobs visible in catalog")
   expect(job_state_to_str(dead_job.state) == "running" && dead_job.exit_code is None, "dead_job NOT prematurely marked failed")
   expect(job_state_to_str(live_job.state) == "running", "live_job stays running")

@@ -100,6 +100,35 @@ pub struct TypedSlackLinks {
   pub oauth : String
 }
 
+/// The links into a Slack app's pages in Slack (`slackApp`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackAppLinks {
+  #json(default = "")
+  pub settings : String
+  #json(default = "")
+  pub install : String
+  #json(default = "")
+  pub app_token : String
+  #json(default = "")
+  pub oauth : String
+}
+
+/// The `slackApp` topic as the core makes it and the app reads it (`view_pipe.pion`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackAppView {
+  #json(default = "")
+  pub state : String
+  pub app_id : Option[String]
+  pub links : Option[TypedSlackAppLinks]
+  pub settings : Option[TypedSlackAppSettings]
+  pub groups : Option[Rows[String]]
+  pub error : Option[String]
+  #json(default = Rows::of([]))
+  pub sections : Rows[TypedSlackSection]
+}
+
 /// The Slack app this wizard made: `install`, the link that installs it through Slack's OAuth.
 #derive(Eq, Json)
 #json(rename_all = "camelCase")

@@ -46,6 +46,14 @@ fn link_not_asked(why : String, ai : String) -> base_codec::Json {
   link_answer(0, base_codec::json_obj([("errorCode", base_codec::json_obj([("key", base_codec::json_str(why))]))]), ai)
 }
 
+/// Whether `newChat` reports an empty target pool (`auto_empty`, `labels_empty`, `all_empty`, or `stations_empty`).
+fn link_pool_empty(page : base_codec::Json) -> Bool {
+  match present::cj_text(page, "blocked") {
+    Some("auto_empty") | Some("labels_empty") | Some("all_empty") | Some("stations_empty") => true
+    _ => false
+  }
+}
+
 /// `linkRoom.ask {workspace, action, request, role, task, inviterName, again, box_suite, token}`.
 fn ClientCore::call_link_room(self : ClientCore, id : Int64, raw : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
@@ -122,7 +130,7 @@ fn ClientCore::link_prepare(self : ClientCore, ws : String, request : String, pa
     let page = self.choose_new_chat(ws)
     if present::cj_true(page, "down") { "" } else { row_text(present::cj_at(page, "station"), "station") }
   }
-  self.link_wait(request, fn() -> Bool { self.choose_overview(shown_now()).is_some() }, fn(ready : Bool) -> Unit {
+  self.link_wait(request, fn() -> Bool { self.choose_overview(shown_now()).is_some() || link_pool_empty(self.choose_new_chat(ws)) }, fn(ready : Bool) -> Unit {
     if !stands() {
       done(Ok(link_answer(0, base_codec::Json::Null, "")))
       return
@@ -136,7 +144,7 @@ fn ClientCore::link_prepare(self : ClientCore, ws : String, request : String, pa
       return
     }
     // (stations up, and none that new chats may go to by themselves: the placing says so)
-    if !ready && present::cj_text(self.choose_new_chat(ws), "blocked") != Some("auto_empty") {
+    if !ready && !link_pool_empty(self.choose_new_chat(ws)) {
       store.asks.remove(request)
       done(Ok(link_not_asked("link.away", "")))
       return

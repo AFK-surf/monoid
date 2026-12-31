@@ -44,6 +44,7 @@ pub struct App {
 /// the locale from the first frame, and until the core says another (`prefs`).
 pub fn App::new(options : Options, view : String, origin : String, locale? : String, user_agent? : String) -> App {
   let workbench = if options.demo { workbench::demo_workbench() } else { workbench::Workbench::new(view) }
+  workbench.resize(80, 24)
   let locale = match locale { Some(value) => value; None => "" }
   let user_agent = match user_agent { Some(value) => value; None => "" }
   let env_lang = tui_words::lang_of_posix(locale)
@@ -379,6 +380,7 @@ pub fn App::render(self : App, screen : cellbuf::ScreenBuf) -> Unit {
 pub fn App::resize(self : App, cols : Int, rows : Int, restore : Bool = false) -> Array[HostEffect] {
   self.cols = cols
   self.rows = rows
+  self.workbench.resize(cols, rows)
   let out = self.refresh_side()
   for terminal in self.terminals() {
     let (page, view) = terminal

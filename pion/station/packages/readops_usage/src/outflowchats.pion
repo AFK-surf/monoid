@@ -332,6 +332,43 @@ pub fn outflow_state(turn : base_codec::Json) -> base_codec::Json {
   base_codec::json_str(if said == "need_help" { "need_human" } else { said })
 }
 
+fn outflow_quote(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let q = match raw {
+    Some(v) => {
+      match v {
+        base_codec::Json::Obj(_) => v
+        _ => return None
+      }
+    }
+    None => return None
+  }
+  let ts = match readops_core::json_val(q, "ts") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => jscase::trim(s)
+    _ => return None
+  }
+  let author = match readops_core::json_val(q, "author") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => readops_chats::take_chars(jscase::trim(s), 100)
+    _ => ""
+  }
+  let text = match readops_core::json_val(q, "text") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => readops_chats::take_chars(jscase::trim(s), 300)
+    _ => ""
+  }
+  if text == "" {
+    return None
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("ts", base_codec::json_str(ts)),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+  ]
+  match readops_core::json_val(q, "role") {
+    Some(base_codec::Json::Str(r)) if !readops_chats::js_blank(r) => out.push(("role", base_codec::json_str(readops_chats::take_chars(jscase::trim(r), 40))))
+    _ => ()
+  }
+  Some(base_codec::json_obj(out))
+}
+
 /// outflow.ts `outflowCard`: a message's card as Comma and the Router read it,
 /// with no internal ids or credentials.
 pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -430,6 +467,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
       }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => out.push(("quote", q))
+        None => ()
+      }
       return Some(base_codec::json_obj(out))
     }
     Some(base_codec::Json::Str("questions")) => {
@@ -439,7 +480,7 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       }
       let questions : Array[base_codec::Json] = []
       for qi in 0..<raw_qs.length() {
-        if questions.length() >= 4 {
+        if questions.length() >= 8 {
           break
         }
         let qitem = raw_qs[qi]
@@ -496,9 +537,34 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         let qm : Array[(String, base_codec::Json)] = [
           ("question", base_codec::json_str(readops_chats::take_chars(jscase::trim(qtext), 200))),
         ]
+        match readops_core::json_val(qitem, "context") {
+          Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => qm.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 400))))
+          _ => ()
+        }
+        match outflow_quote(readops_core::json_val(qitem, "quote")) {
+          Some(q) => qm.push(("quote", q))
+          None => ()
+        }
         match readops_core::json_val(qitem, "multiple") {
           Some(base_codec::Json::Bool(true)) => qm.push(("multiple", base_codec::json_bool(true)))
           _ => ()
+        }
+        match readops_core::json_val(qitem, "optional") {
+          Some(base_codec::Json::Bool(true)) => qm.push(("optional", base_codec::json_bool(true)))
+          _ => ()
+        }
+        let allow_text = match readops_core::json_val(qitem, "allowText") {
+          Some(base_codec::Json::Bool(true)) => {
+            qm.push(("allowText", base_codec::json_bool(true)))
+            true
+          }
+          _ => false
+        }
+        if allow_text {
+          match readops_core::json_val(qitem, "placeholder") {
+            Some(base_codec::Json::Str(ph)) if !readops_chats::js_blank(ph) => qm.push(("placeholder", base_codec::json_str(readops_chats::take_chars(jscase::trim(ph), 120))))
+            _ => ()
+          }
         }
         qm.push(("options", base_codec::json_arr(opts)))
         questions.push(base_codec::json_obj(qm))
@@ -514,6 +580,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       match readops_core::json_val(c, "context") {
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
+      }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => out.push(("quote", q))
+        None => ()
       }
       return Some(base_codec::json_obj(out))
     }
@@ -534,6 +604,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       match readops_core::json_val(c, "context") {
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => m.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
+      }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => m.push(("quote", q))
+        None => ()
       }
       return Some(base_codec::json_obj(m))
     }
@@ -745,6 +819,55 @@ fn resolve_outflow_need(
   }
 }
 
+fn outflow_thread_archived_map(
+  db : sql_db::Db,
+  thread : Map[String, base_codec::Json],
+  members : Array[String],
+  sessions : Map[String, Option[Map[String, base_codec::Json]]],
+) -> Result[Bool, readops_core::ReadError] {
+  match readops_core::field(thread, "hidden_at") {
+    base_codec::Json::Null => ()
+    _ => return Ok(true)
+  }
+  match readops_core::field(thread, "home") {
+    base_codec::Json::Str(home) => {
+      if home != "" {
+        for j in 0..<members.length() {
+          if members[j] == home {
+            match session_cached(db, sessions, home) {
+              Ok(Some(s)) => {
+                match readops_core::field(s, "archived_at") {
+                  base_codec::Json::Null => ()
+                  _ => return Ok(true)
+                }
+              }
+              Ok(None) => ()
+              Err(e) => return Err(e)
+            }
+            break
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut any_found = false
+  for j in 0..<members.length() {
+    match session_cached(db, sessions, members[j]) {
+      Ok(Some(s)) => {
+        any_found = true
+        match readops_core::field(s, "archived_at") {
+          base_codec::Json::Null => return Ok(false)
+          _ => ()
+        }
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(any_found)
+}
+
 /// outflow.ts `attentionOf`: what a chat asks of someone now; none when nothing (and for an archived chat).
 fn attention_of(
   db : sql_db::Db,
@@ -755,14 +878,14 @@ fn attention_of(
   creator : Option[String],
   email : Option[String],
   has_entries_said : Bool,
+  archived : Bool,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   match latest {
     base_codec::Json::Null => return Ok(None)
     _ => ()
   }
-  match readops_core::field(thread, "hidden_at") {
-    base_codec::Json::Null => ()
-    _ => return Ok(None)
+  if archived {
+    return Ok(None)
   }
   let mine : Array[base_codec::Json] = match email {
     Some(e) => [base_codec::json_str(jscase::lower(e))]
@@ -1318,7 +1441,11 @@ pub fn outflow_chats(
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email, has_entries_said) {
+    let archived = match outflow_thread_archived_map(db, thread, members, sessions) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email, has_entries_said, archived) {
       Ok(a) => a
       Err(e) => return Err(e)
     }
@@ -1395,10 +1522,6 @@ pub fn outflow_chats(
     } else {
       surf_col
     }
-    let hidden = match readops_core::field(thread, "hidden_at") {
-      base_codec::Json::Null => false
-      _ => true
-    }
     let chat : Array[(String, base_codec::Json)] = [
       ("thread", id),
       ("surface", surface_out),
@@ -1418,7 +1541,7 @@ pub fn outflow_chats(
       ("creator", who),
       ("createdAt", readops_core::field(thread, "created_at")),
       ("lastActiveAt", base_codec::json_num(last_active_at)),
-      ("archived", base_codec::json_bool(hidden)),
+      ("archived", base_codec::json_bool(archived)),
       ("agents", base_codec::json_arr(agents)),
     ]
     match attention {
@@ -1494,6 +1617,7 @@ struct OutflowThread {
   created_by : Option[String]
   created_at : base_codec::Json
   hidden : Bool
+  home : Option[String]
 }
 
 struct OutflowSession {
@@ -1501,6 +1625,46 @@ struct OutflowSession {
   created_by : Option[String]
   runtime : base_codec::Json
   model : base_codec::Json
+  archived : Bool
+}
+
+fn outflow_thread_archived(
+  thread : OutflowThread,
+  members : Array[String],
+  sessions : Map[String, Option[OutflowSession]],
+) -> Bool {
+  if thread.hidden {
+    return true
+  }
+  match thread.home {
+    Some(home) => {
+      if home != "" {
+        for j in 0..<members.length() {
+          if members[j] == home {
+            match sessions.get(home) {
+              Some(Some(s)) => if s.archived { return true }
+              _ => ()
+            }
+            break
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let mut any_found = false
+  for j in 0..<members.length() {
+    match sessions.get(members[j]) {
+      Some(Some(s)) => {
+        any_found = true
+        if !s.archived {
+          return false
+        }
+      }
+      _ => ()
+    }
+  }
+  any_found
 }
 
 struct OutflowTurn {
@@ -2289,15 +2453,22 @@ fn outflow_chats_render(
     tid_arr.push(base_codec::json_str(readops_core::id_key(threads[i].0)))
   }
   let tid_param = readops_core::ids_json(tid_arr)
-  let has_auto_title = match db.sqlite_master_sql("table", "threads") {
-    Ok(Some(sql)) => sql.contains("auto_title")
-    Ok(None) => false
+  let threads_ddl = match db.sqlite_master_sql("table", "threads") {
+    Ok(Some(sql)) => sql
+    Ok(None) => ""
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let threads_sql = if has_auto_title {
-    "SELECT t.id, t.surface, t.channel, t.title, t.auto_title, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
-  } else {
-    "SELECT t.id, t.surface, t.channel, t.title, NULL, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
+  let has_auto_title = threads_ddl.contains("auto_title")
+  let has_home = threads_ddl.contains("home")
+  let threads_sql = match (has_auto_title, has_home) {
+    (true, true) =>
+    "SELECT t.id, t.surface, t.channel, t.title, t.auto_title, t.created_by, t.created_at, t.hidden_at, t.home FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
+    (true, false) =>
+    "SELECT t.id, t.surface, t.channel, t.title, t.auto_title, t.created_by, t.created_at, t.hidden_at, NULL FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
+    (false, true) =>
+    "SELECT t.id, t.surface, t.channel, t.title, NULL, t.created_by, t.created_at, t.hidden_at, t.home FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
+    (false, false) =>
+    "SELECT t.id, t.surface, t.channel, t.title, NULL, t.created_by, t.created_at, t.hidden_at, NULL FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
   }
   let threads_by_id : Map[String, OutflowThread] = Map::new()
   match db.each_row(threads_sql, [tid_param], fn(cur : sql_db::RowCursor) -> Unit {
@@ -2328,6 +2499,7 @@ fn outflow_chats_render(
         created_by: cur.opt_str(5),
         created_at: cur.json(6),
         hidden: !cur.is_null(7),
+        home: cur.opt_str(8),
       },
     )
   }) {
@@ -2360,8 +2532,18 @@ fn outflow_chats_render(
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   if s_keys.length() > 0 {
+    let has_session_archived = match db.sqlite_master_sql("table", "sessions") {
+      Ok(Some(sql)) => sql.contains("archived_at")
+      Ok(None) => false
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let sessions_sql = if has_session_archived {
+      "SELECT s.key, s.ws, s.created_by, s.runtime, s.model, s.archived_at FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value"
+    } else {
+      "SELECT s.key, s.ws, s.created_by, s.runtime, s.model, NULL FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value"
+    }
     match db.each_row(
-      "SELECT s.key, s.ws, s.created_by, s.runtime, s.model FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value",
+      sessions_sql,
       [readops_core::ids_json(s_keys)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let sk = readops_core::js_text(cur.json(0))
@@ -2373,6 +2555,7 @@ fn outflow_chats_render(
               created_by: cur.opt_str(2),
               runtime: cur.json(3),
               model: cur.json(4),
+              archived: !cur.is_null(5),
             },
           ),
         )
@@ -2702,12 +2885,15 @@ fn outflow_chats_render(
     }
   }
   // Resolve `(resolved_state, need_info)` for each thread and collect `all_done` unread candidates.
+  let archived_flags : Array[Bool] = []
   let resolved_states : Array[Option[String]] = []
   let need_infos : Array[Option[(Option[String], Option[String])]] = []
   let unread_tids : Array[base_codec::Json] = []
   let unread_tid_seen : Map[String, Bool] = Map::new()
   for i in 0..<listed.length() {
-    let (thread, _, _, _) = listed[i]
+    let (thread, members, _, _) = listed[i]
+    let archived = outflow_thread_archived(thread, members, sessions)
+    archived_flags.push(archived)
     let st = init_states[i]
     let (rst, ninfo) : (Option[String], Option[(Option[String], Option[String])]) = if st != Some("need_human") {
       (st, None)
@@ -2796,7 +2982,7 @@ fn outflow_chats_render(
     }
     resolved_states.push(rst)
     need_infos.push(ninfo)
-    if !thread.hidden && thread.is_chat && rst == Some("all_done") && creators[i] is Some(_) && emails[i] is Some(_) {
+    if !archived && thread.is_chat && rst == Some("all_done") && creators[i] is Some(_) && emails[i] is Some(_) {
       if !unread_tid_seen.contains(thread.id_k) {
         unread_tid_seen.set(thread.id_k, true)
         unread_tids.push(base_codec::json_str(thread.id_k))
@@ -2828,7 +3014,7 @@ fn outflow_chats_render(
   let read_pair_seen : Map[String, Bool] = Map::new()
   for i in 0..<listed.length() {
     let (thread, _, _, _) = listed[i]
-    if thread.hidden || !thread.is_chat || resolved_states[i] != Some("all_done") {
+    if archived_flags[i] || !thread.is_chat || resolved_states[i] != Some("all_done") {
       continue
     }
     match (creators[i], emails[i], said_by_thread.get(thread.id_k)) {
@@ -2911,7 +3097,8 @@ fn outflow_chats_render(
     sql_db::write_json_val(sb, thread.created_at)
     sb.write_string(",\"lastActiveAt\":")
     sql_db::write_json_num(sb, last_active_at)
-    sb.write_string(if thread.hidden { ",\"archived\":true,\"agents\":[" } else { ",\"archived\":false,\"agents\":[" })
+    let archived = archived_flags[i]
+    sb.write_string(if archived { ",\"archived\":true,\"agents\":[" } else { ",\"archived\":false,\"agents\":[" })
     for j in 0..<members.length() {
       if j > 0 {
         sb.write_byte(44 as Byte)
@@ -2929,7 +3116,7 @@ fn outflow_chats_render(
     }
     sb.write_byte(93 as Byte)
     // Optional `attention`
-    if !thread.hidden {
+    if !archived {
       match latest_turns[i] {
         Some(lt) => {
           let mine : Array[String] = match email {

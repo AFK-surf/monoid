@@ -155,18 +155,18 @@ fn nb_merged(old : Option[base_codec::Json], field : String, value : base_codec:
   base_codec::json_obj(next)
 }
 
-fn nb_mutate_and_flush(
+fn nb_mutate_and_flush_changed(
   data : String,
   path : String,
   key : String,
   update : (Option[base_codec::Json]) -> Option[base_codec::Json],
-) -> Bool {
+) -> (Bool, Bool) {
   nb_path_lock(path).with_lock(fn(_) {
-    if !nb_ensure_loaded_locked(path) { return false }
+    if !nb_ensure_loaded_locked(path) { return (false, false) }
     let prefix = path + "\u{0000}"
     let slot = prefix + key
     let was_dirty = NAMEBOOK_DIRTY.with_lock(fn(d) { d.get(path).unwrap_or(false) })
-    let payload_opt : Option[String] = NAMEBOOK_ENTRIES.with_lock(fn(entries) {
+    let (did_change, payload_opt) : (Bool, Option[String]) = NAMEBOOK_ENTRIES.with_lock(fn(entries) {
       let old : Option[base_codec::Json] = match entries.get(slot) {
         Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
         None => None
@@ -178,7 +178,7 @@ fn nb_mutate_and_flush(
         }
         None => false
       }
-      if !changed && !was_dirty { return None }
+      if !changed && !was_dirty { return (false, None) }
       let fs : Array[(String, base_codec::Json)] = []
       let plen = prefix.length()
       for k in entries.keys() {
@@ -189,7 +189,7 @@ fn nb_mutate_and_flush(
           }
         }
       }
-      Some(base_codec::json_stringify(base_codec::json_obj(fs)))
+      (changed, Some(base_codec::json_stringify(base_codec::json_obj(fs))))
     })
     match payload_opt {
       Some(payload) => {
@@ -197,15 +197,24 @@ fn nb_mutate_and_flush(
           let new_stamp = nb_stat_stamp(path)
           NAMEBOOK_STAMPS.with_lock(fn(stamps) { stamps.set(path, new_stamp) })
           NAMEBOOK_DIRTY.with_lock(fn(d) { let _ = d.remove(path) })
-          true
+          (true, did_change)
         } else {
           NAMEBOOK_DIRTY.with_lock(fn(d) { d.set(path, true) })
-          false
+          (false, false)
         }
       }
-      None => !was_dirty
+      None => (!was_dirty, false)
     }
   })
+}
+
+fn nb_mutate_and_flush(
+  data : String,
+  path : String,
+  key : String,
+  update : (Option[base_codec::Json]) -> Option[base_codec::Json],
+) -> Bool {
+  nb_mutate_and_flush_changed(data, path, key, update).0
 }
 
 fn nb_known_person_entry(data : String, platform : String, place : String, user : String) -> Option[(String, String, Int64)] {
@@ -241,6 +250,13 @@ fn nb_known_person_entry(data : String, platform : String, place : String, user 
 pub fn namebook_known_person(data : String, platform : String, place : String, user : String) -> Option[String] {
   match nb_known_person_entry(data, platform, place, user) {
     Some((n, _, _)) => Some(n)
+    None => None
+  }
+}
+
+pub fn namebook_known_person_info(data : String, platform : String, place : String, user : String) -> Option[(String, String)] {
+  match nb_known_person_entry(data, platform, place, user) {
+    Some((n, em, _)) => Some((n, em))
     None => None
   }
 }
@@ -348,6 +364,68 @@ pub fn namebook_note_person(
   bot~ : Bool = false,
 ) -> Unit {
   let _ = nb_note_person(data, platform, place, user, name, email, picture, now, bot=bot)
+}
+
+/// Persist a remote/Hub-resolved Slack or Feishu person's display name and/or verified email into
+/// the disk NameBook (`slack-names.json` / `feishu-names.json`), preserving existing `picture`,
+/// `bot`, and `email` fields. Never writes a raw platform UID (`name == user`) or an empty display
+/// name. Returns `true` only when the on-disk NameBook entry actually changed.
+pub fn namebook_note_remote_person(
+  data : String,
+  platform : String,
+  place : String,
+  user : String,
+  name : String,
+  email : String,
+  now : Int64,
+) -> Bool {
+  if data == "" || place == "" || user == "" { return false }
+  if platform != "slack" && platform != "feishu" { return false }
+  let raw_name = name.trim()
+  let valid_name = if raw_name != "" && raw_name != user { raw_name } else { "" }
+  let norm_email = http::ascii_lower(email.trim())
+  if valid_name == "" && norm_email == "" { return false }
+  let path = namebook_path(data, platform)
+  let key = namebook_person_key(place, user)
+  let (ok, did_change) = nb_mutate_and_flush_changed(data, path, key, fn(old) {
+    let mut old_name = ""
+    let mut old_email = ""
+    let mut old_picture = ""
+    let mut old_bot = false
+    match old {
+      Some(e) => match base_codec::json_get(e, "person") {
+        Some(p) => {
+          old_name = j_str(p, "name")
+          old_email = http::ascii_lower(j_str(p, "email").trim())
+          old_picture = j_str(p, "picture")
+          old_bot = match base_codec::json_get(p, "bot") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => false
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    let final_name = if valid_name != "" {
+      valid_name
+    } else if old_name != "" && old_name != user {
+      old_name
+    } else {
+      ""
+    }
+    if final_name == "" { return None }
+    let final_email = if norm_email != "" { norm_email } else { old_email }
+    if old_name == final_name && old_email == final_email { return None }
+    let pfields : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str(final_name)),
+      ("email", base_codec::json_str(final_email)),
+      ("picture", base_codec::json_str(old_picture)),
+    ]
+    if old_bot { pfields.push(("bot", base_codec::json_bool(true))) }
+    Some(nb_merged(old, "person", base_codec::json_obj(pfields), now))
+  })
+  ok && did_change
 }
 
 pub fn namebook_note_channel(

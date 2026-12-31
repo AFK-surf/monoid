@@ -7,7 +7,7 @@ fn lr_dropped(inbox : ConnectInbox) -> Array[Int64] {
   let out : Array[Int64] = []
   for it in inbox.waiting() {
     match it {
-      InboxItem::Dropped(conn, _) => out.push(conn)
+      InboxItem::Dropped(conn, _, _) => out.push(conn)
       _ => panic("something else than a dropped connection")
     }
   }

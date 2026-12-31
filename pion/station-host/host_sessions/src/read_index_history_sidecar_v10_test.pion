@@ -591,7 +591,7 @@ test "history_sidecar_v10: history-perm-errors.json v=1 -> v=2 migration reindex
     Err(_) => panic("read persisted history-perm-errors.json")
   }
   debug_assert(persisted.contains("\"v\":2"), "persisted history-perm-errors.json must have v=2: " + persisted)
-  let reader = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall) {
+  let reader = match builders_search::HistorySidecarReader::open_fast(builders_search::history_v3_seg_db_path(dir, 1L), wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(r) => r
     Err(e) => panic("open_fast: " + e)
   }

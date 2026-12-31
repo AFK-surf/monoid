@@ -229,7 +229,7 @@ fn live_inventory_verified(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, init_sweep_retire_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let saved_limit = snap.cat.loaded_limit
   snap.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
@@ -250,7 +250,7 @@ fn live_inventory_verified(
     step_stats=step_stats, allow_inv_yield=allow_inv_yield,
     can_seed_step=can_seed_step, seed_existing=seed_existing,
     seed_reused_absent=seed_reused_absent, seed_init_pages=seed_init_pages,
-    init_mod_seq=init_mod_seq,
+    init_mod_seq=init_mod_seq, init_sweep_retire_seq=init_sweep_retire_seq,
   )
   snap.cat.loaded_limit = saved_limit
   snap.cat.ensure_warm_loaded_capacity()
@@ -263,10 +263,11 @@ fn live_inventory_verified_inner(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, init_sweep_retire_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
-  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  let eff_retire_seq = if init_sweep_retire_seq >= 0 { init_sweep_retire_seq } else { catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) }
+  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if wanted.length() == 0 { return Ok(st) }
   let mut packs_added = 0
   let start_mod_seq = snap.mod_seq
@@ -373,7 +374,7 @@ fn live_inventory_verified_inner(
   let mut last_flush_mono_ms = now_mono_ms()
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
-    if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
       if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
@@ -384,7 +385,7 @@ fn live_inventory_verified_inner(
       return Err(LIVE_STEP_YIELDED)
     }
     let hashes = groups[locator]
-    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
+    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, now_mono_ms) {
       Ok(added) => {
         packs_added += added
         if added > 0 {
@@ -415,7 +416,7 @@ fn live_inventory_verified_inner(
     }
   }
   groups.clear(); b_seq.clear()
-  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
     if let Some(vp) = verified_packs { let _ = vp.flush_disk() }

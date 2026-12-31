@@ -102,7 +102,8 @@ fn apply_slack_stop_coords(
           Some(run) if run.thread_id == tid_v && prev_turn != "" && run.turn == prev_turn => {
             // Only retry if the turn is NOT already stopping; a duplicate delivery while exiting
             // must confirm without escalating `stop_session` to a second-stop warm-runner kill.
-            let already_stopping = match owner.stopping.get(sk) { Some(t) => t == run.turn; None => false }
+            // (one stopped to go on with another model or in a new context is not stopped by a person: that stop failed)
+            let already_stopping = owner.stopping.get(sk) == Some(run.turn) && !stopped_to_go_on(owner, sk, run.turn)
             if !already_stopping {
               if !stop_fn(sk) { all_ok = false }
             }

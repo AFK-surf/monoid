@@ -36,8 +36,8 @@ struct ClassifyChange {
 
 /// Where chat `thread` of `st` is as its station's rows say (`Local.#rowProjectRev`): its folder ("" none) and how often
 /// its station wrote it (`projectRev`, 0 none said); None where it is not listed, archived or cannot be read.
-fn ClientCore::classify_cur_rev(self : ClientCore, st : String, thread : Int) -> Option[(String, Int)] {
-  let rec = match store::get_chat_by_thread(self.db, st, thread) { sql::SqlResult::Ok(Some(r)) => r; _ => return None }
+fn ClientCore::classify_cur_rev(self : ClientCore, st : String, thread : Int64) -> Option[(String, Int)] {
+  let rec = match store::get_chat_by_thread_i64(self.db, st, thread) { sql::SqlResult::Ok(Some(r)) => r; _ => return None }
   let j = match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => j; _ => return None }
   let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(p)) => p; _ => "" }
   Some((project, project_rev_of(j)))
@@ -47,7 +47,7 @@ fn ClientCore::classify_cur_rev(self : ClientCore, st : String, thread : Int) ->
 /// them; `Local.classifyTaken`): let go of at once where its rows say it so or later already, its chat's folder as they
 /// say it given; else done, kept till they do (`classify_rows_changed`), none given.
 fn ClientCore::classify_taken(self : ClientCore, cid : Int, change : ClassifyChange, rev : Int) -> Option[String] {
-  let now = self.classify_cur_rev(change.station, change.thread.to_int())
+  let now = self.classify_cur_rev(change.station, change.thread)
   // (a station from before them: its rows say it there already, moved from where it was as it was asked)
   let settled = fn(cur : String, cur_rev : Int) -> Bool {
     if rev > 0 { return cur_rev >= rev }
@@ -128,7 +128,7 @@ fn ClientCore::call_chat_classify(self : ClientCore, id : Int64, params : base_c
     // (`place`: where it goes by hand in its folder, made with it, never sent its station)
     let place = match base_codec::json_get(params, "place") {
       None | Some(base_codec::Json::Null) => None
-      Some(_) => match self.classify_place(st, thread.to_int(), params) {
+      Some(_) => match self.classify_place(st, thread, params) {
         Ok(p) => Some(p)
         Err(e) => {
           reply(protocol::CoreEvent::Err(id, e))
@@ -167,13 +167,13 @@ struct ClassifyPlace {
   mut touched : Bool
 }
 
-fn ClientCore::classify_place(self : ClientCore, st : String, thread : Int, params : base_codec::Json) -> Result[ClassifyPlace, protocol::CoreError] {
+fn ClientCore::classify_place(self : ClientCore, st : String, thread : Int64, params : base_codec::Json) -> Result[ClassifyPlace, protocol::CoreError] {
   let refused = fn(field : String) -> protocol::CoreError { invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", field)])) }
   let folder = match base_codec::json_get(params, "project") { Some(base_codec::Json::Str(f)) if f.length() > 0 => f; _ => return Err(refused("place")) }
   let place = match base_codec::json_get(params, "place") { Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs); _ => return Err(refused("place")) }
   let ws = station_workspace_prefix(st)
   let moved = match base_codec::json_get(place, "move") {
-    None | Some(base_codec::Json::Null) => match store::get_chat_id_by_thread(self.db, st, thread) {
+    None | Some(base_codec::Json::Null) => match store::get_chat_id_by_thread_i64(self.db, st, thread) {
       sql::SqlResult::Ok(Some(i)) => base_codec::json_str(st + "/" + i)
       _ => return Err(refused("move"))
     }
@@ -362,7 +362,7 @@ fn ClientCore::classify_one_k(self : ClientCore, st : String, thread : Int64, gi
               p.pending = false
               if p.folder == project || p.manual { manual.push("folder:" + p.folder) }
             }
-            let _ = self.folder_order_filed_all(station_workspace_prefix(st), [FolderMoved::{ station: st, thread: thread.to_int(), project, prev_project: "", restore: None }], manual~)
+            let _ = self.folder_order_filed_all(station_workspace_prefix(st), [FolderMoved::{ station: st, thread, project, prev_project: "", restore: None }], manual~)
             if place is Some(p) && p.reread && manual.length() == 0 { self.sidebar_carry_all(p.ws, None) }
           }
           None => ()
@@ -391,7 +391,10 @@ fn ClientCore::classify_show(self : ClientCore, st : String, thread : Int64, giv
     Some(_) => Some("")
     None => None
   }
-  let from_project = match target_project { Some(_) => match self.classify_cur_rev(st, thread.to_int()) { Some((p, _)) => p; None => "" }; None => "" }
+  let from_project = match target_project {
+    Some(_) => match self.classify_cur_rev(st, thread) { Some((p, _)) => p; None => "" }
+    None => ""
+  }
   let change = ClassifyChange::{ station: st, thread, epoch: self.account_epoch, done: false, fields: [], target_project, project_rev: None, from_project, asked_one: false }
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_int(cid)),
@@ -436,36 +439,35 @@ fn ClientCore::classify_settle(self : ClientCore, cid : Int, change : ClassifyCh
 /// changed alone, `Local.rowsChanged`) is let go of as its rows say the chat as its station took it or later
 /// (`projectRev`, in the order its station wrote them, whatever order its words come in; from a station from before
 /// them, as they say it anywhere but where it was as it was asked); its folder's order then as they say it.
-pub fn ClientCore::classify_rows_changed(self : ClientCore, st : String, changed_threads~ : Option[Map[Int, Bool]] = None) -> Unit {
+pub fn ClientCore::classify_rows_changed(self : ClientCore, st : String, changed_threads~ : Option[Map[Int, Bool]] = None, changed_threads_i64~ : Option[Map[Int64, Bool]] = None) -> Unit {
   if self.classify_changes.length() == 0 { return }
   let ids = self.classify_changes.keys()
   let mut dropped = false
   let reconcile : Array[FolderMoved] = []
+  let has_filter = changed_threads_i64.is_some() || changed_threads.is_some()
   for i in 0..<ids.length() {
     let c = match self.classify_changes.get(ids[i]) { Some(c) => c; None => continue }
     if c.station != st { continue }
     match c.target_project {
       None => if !c.done { continue }
       Some(target) => {
-        // (rows of other chats alone: nothing of this one read)
-        match changed_threads {
-          Some(ts) => if !ts.contains(c.thread.to_int()) { continue }
-          None => ()
+        match changed_threads_i64 {
+          Some(ts) => if !ts.contains(c.thread) { continue }
+          None => match changed_threads {
+            Some(ts) => if c.thread < -2147483648L || c.thread > 2147483647L || !ts.contains(c.thread.to_int()) { continue }
+            None => ()
+          }
         }
         if !c.done { continue }
-        let cur = self.classify_cur_rev(st, c.thread.to_int())
-        match (cur, changed_threads) {
-          // (gone, archived, or asked of no chat's rows alone: let go of as it was)
-          (None, _) | (_, None) => ()
-          (Some((now, now_rev)), Some(_)) => {
+        let cur = self.classify_cur_rev(st, c.thread)
+        match (cur, has_filter) {
+          (None, _) | (_, false) => ()
+          (Some((now, now_rev)), true) => {
             match c.project_rev {
-              // (its station's word on it in order: an older one kept for, one as late or later let go of)
               Some(rev) => if now_rev < rev { continue }
-              // (a station from before them: kept while its rows say it where it was as it was asked, let go of as they
-              // say it anywhere else)
               None => if now == c.from_project && now != target { continue }
             }
-            reconcile.push(FolderMoved::{ station: st, thread: c.thread.to_int(), project: now, prev_project: "", restore: None })
+            reconcile.push(FolderMoved::{ station: st, thread: c.thread, project: now, prev_project: "", restore: None })
           }
         }
       }

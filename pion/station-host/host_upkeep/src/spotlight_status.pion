@@ -1,0 +1,718 @@
+// Volume-level Spotlight indexing probe with APFS firmlink projection and bounded TTL cache.
+
+import "host_runtime"
+import "host_shim"
+import "station_common"
+import "station_sys"
+
+let SPOTLIGHT_PROBE_TTL_MS : Int64 = 300_000L
+let SPOTLIGHT_PROBE_ERR_TTL_MS : Int64 = 60_000L
+let SPOTLIGHT_PROBE_MAX_MS : Int64 = 500L
+let SPOTLIGHT_PROBE_MAX_VOLUMES : Int = 32
+let SPOTLIGHT_PROBE_MAX_BYTES : Int = 4096
+
+let DARWIN_DATA_FIRMLINKS : Array[String] = [
+  "/Users", "/Applications", "/Library", "/opt", "/private", "/usr/local", "/cores",
+]
+
+enum SpotlightVolState {
+  Enabled
+  Disabled
+  Unknown
+}
+
+struct SpotlightVolume {
+  mount : String
+  state : SpotlightVolState
+}
+
+struct SpotlightProbeCache {
+  mut checked_at : Int64
+  mut err_at : Int64
+  mut volumes : Array[SpotlightVolume]
+  mut ok : Bool
+  mut next_seq : Int64
+  mut published_seq : Int64
+}
+
+fn SpotlightProbeCache::new() -> SpotlightProbeCache {
+  SpotlightProbeCache::{
+    checked_at: -1L,
+    err_at: -1L,
+    volumes: [],
+    ok: false,
+    next_seq: 1L,
+    published_seq: 0L,
+  }
+}
+
+/// Optional dependency overrides for volume-level Spotlight probing and fallback walking.
+struct SpotProbeDeps {
+  run_probe : Option[(Int) -> Result[String, String]]
+  os_name : Option[String]
+  apps_dirs : Option[Array[String]]
+  privacy_home : Option[String]
+  no_privacy_home : Bool
+}
+
+fn SpotProbeDeps::empty() -> SpotProbeDeps {
+  SpotProbeDeps::{ run_probe: None, os_name: None, apps_dirs: None, privacy_home: None, no_privacy_home: false }
+}
+
+fn normalize_mount_path(raw : String) -> String {
+  if !raw.starts_with("/") { return "" }
+  let mut s = raw
+  while s.length() > 1 && s.ends_with("/") {
+    s = s.slice(0, s.length() - 1)
+  }
+  s
+}
+
+fn is_darwin_data_firmlink(path : String) -> Bool {
+  for prefix in DARWIN_DATA_FIRMLINKS {
+    if file_search_under(path, prefix) { return true }
+  }
+  false
+}
+
+/// Strips `/System/Volumes/Data` when the remainder starts with a known macOS APFS data firmlink.
+fn strip_apfs_data_prefix(path : String) -> String {
+  let prefix = "/System/Volumes/Data/"
+  if path.starts_with(prefix) {
+    let tail = path.slice(prefix.length() - 1, path.length())
+    if is_darwin_data_firmlink(tail) { return tail }
+  }
+  path
+}
+
+fn merge_spotlight_state(a : SpotlightVolState, b : SpotlightVolState) -> SpotlightVolState {
+  match (a, b) {
+    (SpotlightVolState::Enabled, _) => SpotlightVolState::Enabled
+    (_, SpotlightVolState::Enabled) => SpotlightVolState::Enabled
+    (SpotlightVolState::Unknown, _) => SpotlightVolState::Unknown
+    (_, SpotlightVolState::Unknown) => SpotlightVolState::Unknown
+    (SpotlightVolState::Disabled, SpotlightVolState::Disabled) => SpotlightVolState::Disabled
+  }
+}
+
+fn strip_single_trailing_dot(s : String) -> String {
+  if s.ends_with(".") { s.slice(0, s.length() - 1) } else { s }
+}
+
+/// Single-pass cursor-based streaming `mdutil -as` parser with hard unique-volume and UTF-8 byte caps.
+/// Checks budget immediately when each new volume header is encountered and returns `None` on overflow.
+fn parse_mdutil_as_bounded(
+  text : String,
+  max_volumes : Int,
+  max_bytes : Int,
+) -> Option[Array[SpotlightVolume]] {
+  let out : Array[SpotlightVolume] = []
+  let idx_map : Map[String, Int] = Map::new()
+  let mut total_bytes = 0
+  let mut cur_idx = -1
+  let mut cur_is_new = false
+  let mut cur_state : Option[SpotlightVolState] = None
+  let flush = fn() -> Unit {
+    if cur_idx >= 0 {
+      let st = match cur_state {
+        Some(v) => v
+        None => SpotlightVolState::Unknown
+      }
+      let existing = out[cur_idx]
+      let next_state = if cur_is_new {
+        st
+      } else {
+        merge_spotlight_state(existing.state, st)
+      }
+      out[cur_idx] = SpotlightVolume::{
+        mount: existing.mount,
+        state: next_state,
+      }
+    }
+    cur_idx = -1
+    cur_is_new = false
+    cur_state = None
+  }
+  let len = text.length()
+  let mut pos = 0
+  while pos < len {
+    let mut end = pos
+    while end < len && text.code_unit_at(end) != 10 {
+      end += 1
+    }
+    let mut line_end = end
+    while line_end > pos && text.code_unit_at(line_end - 1) == 13 {
+      line_end -= 1
+    }
+    let line = text.slice(pos, line_end)
+    pos = if end < len { end + 1 } else { len }
+    if line.trim() == "" { continue }
+    let indented = line.starts_with("\t") || line.starts_with(" ")
+    if !indented {
+      flush()
+      if line.starts_with("/") && line.ends_with(":") {
+        let m = normalize_mount_path(line.slice(0, line.length() - 1))
+        if m != "" {
+          match idx_map.get(m) {
+            Some(i) => {
+              cur_idx = i
+              cur_is_new = false
+            }
+            None => {
+              if out.length() >= max_volumes { return None }
+              let next_bytes = total_bytes + m.to_bytes().length()
+              if next_bytes > max_bytes { return None }
+              total_bytes = next_bytes
+              let idx = out.length()
+              idx_map.set(m, idx)
+              out.push(SpotlightVolume::{ mount: m, state: SpotlightVolState::Unknown })
+              cur_idx = idx
+              cur_is_new = true
+            }
+          }
+          cur_state = None
+        }
+      }
+      continue
+    }
+    if cur_idx < 0 { continue }
+    let trimmed = station_common::ascii_lower(line.trim())
+    let exact = strip_single_trailing_dot(trimmed)
+    if exact == "indexing enabled" {
+      cur_state = Some(SpotlightVolState::Enabled)
+    } else if !(cur_state is Some(SpotlightVolState::Enabled)) {
+      if trimmed.starts_with("error:") {
+        cur_state = Some(SpotlightVolState::Unknown)
+      } else if !(cur_state is Some(SpotlightVolState::Unknown)) {
+        if exact == "indexing disabled" ||
+        exact == "indexing and searching disabled" ||
+        exact == "spotlight server is disabled" ||
+        exact == "server is disabled" ||
+        exact == "no index" {
+          cur_state = Some(SpotlightVolState::Disabled)
+        }
+      }
+    }
+  }
+  flush()
+  Some(out)
+}
+
+fn parse_mdutil_as(text : String) -> Array[SpotlightVolume] {
+  parse_mdutil_as_bounded(text, SPOTLIGHT_PROBE_MAX_VOLUMES, SPOTLIGHT_PROBE_MAX_BYTES).unwrap_or([])
+}
+
+fn has_known_spotlight_volume(volumes : Array[SpotlightVolume]) -> Bool {
+  for v in volumes {
+    match v.state {
+      SpotlightVolState::Enabled => return true
+      SpotlightVolState::Disabled => return true
+      SpotlightVolState::Unknown => ()
+    }
+  }
+  false
+}
+
+fn is_apfs_data_path(path : String) -> Bool {
+  let m = normalize_mount_path(path)
+  m == "/System/Volumes/Data" || file_search_under(m, "/System/Volumes/Data")
+}
+
+fn project_apfs_mount(path : String, use_data_ns : Bool) -> String {
+  if use_data_ns && is_darwin_data_firmlink(path) {
+    "/System/Volumes/Data" + path
+  } else {
+    path
+  }
+}
+
+fn has_non_ascii(s : String) -> Bool {
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) >= 128 { return true }
+  }
+  false
+}
+
+/// Checks whether `path_segs` starts with `mount_segs` under ASCII case-folding, treating any
+/// segment containing non-ASCII code units as potentially equivalent (e.g. APFS/HFS+ Unicode folding).
+fn segs_may_alias_ci_or_non_ascii(path_segs : Array[String], mount_segs : Array[String]) -> Bool {
+  if mount_segs.length() == 0 || path_segs.length() < mount_segs.length() { return false }
+  for i in 0..<mount_segs.length() {
+    if has_non_ascii(path_segs[i]) || has_non_ascii(mount_segs[i]) { continue }
+    if station_common::ascii_lower(path_segs[i]) != station_common::ascii_lower(mount_segs[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/// Fails open on case-only or non-ASCII mismatches against macOS firmlinks, `/System/Volumes/Data`,
+/// `/Volumes`, or any non-root mount in `projected` (checked symmetrically across logical and
+/// projected segments), keeping case-sensitive volumes exact when no alias exists.
+fn has_mount_ambiguity(path : String, p_path : String, projected : Array[SpotlightVolume]) -> Bool {
+  let raw_segs = spotlight_path_segments(path)
+  if !is_darwin_data_firmlink(path) && is_darwin_firmlink_segs_ci(raw_segs, 0) {
+    return true
+  }
+  if !is_apfs_data_path(path) &&
+  raw_segs.length() >= 3 &&
+  station_common::ascii_lower(raw_segs[0]) == "system" &&
+  station_common::ascii_lower(raw_segs[1]) == "volumes" &&
+  station_common::ascii_lower(raw_segs[2]) == "data" {
+    return true
+  }
+  if path != "/Volumes" &&
+  !file_search_under(path, "/Volumes") &&
+  raw_segs.length() >= 1 &&
+  station_common::ascii_lower(raw_segs[0]) == "volumes" {
+    return true
+  }
+  let p_segs = spotlight_path_segments(p_path)
+  let r_logical = strip_apfs_data_segs_ci(raw_segs)
+  for entry in projected {
+    let m = entry.mount
+    if m == "/" { continue }
+    if p_path == m || file_search_under(p_path, m) { continue }
+    let m_segs = spotlight_path_segments(m)
+    if !is_apfs_data_path(m) &&
+    m_segs.length() >= 3 &&
+    station_common::ascii_lower(m_segs[0]) == "system" &&
+    station_common::ascii_lower(m_segs[1]) == "volumes" &&
+    station_common::ascii_lower(m_segs[2]) == "data" {
+      if m_segs.length() == 3 {
+        if is_darwin_data_firmlink(path) || is_darwin_firmlink_segs_ci(raw_segs, 0) || is_apfs_data_path(path) {
+          return true
+        }
+      } else {
+        let tail : Array[String] = []
+        for i in 3..<m_segs.length() { tail.push(m_segs[i]) }
+        if segs_may_alias_ci_or_non_ascii(r_logical, tail) {
+          return true
+        }
+      }
+    }
+    let m_logical = strip_apfs_data_segs_ci(m_segs)
+    if segs_may_alias_ci_or_non_ascii(r_logical, m_logical) ||
+    segs_may_alias_ci_or_non_ascii(p_segs, m_segs) {
+      return true
+    }
+  }
+  false
+}
+
+/// Returns whether Spotlight should be used for `roots` given parsed `mdutil -as` volumes,
+/// checking `is_aborted()` before each root. Projects both volume mounts and roots into a unified
+/// APFS Data namespace whenever any volume or query root lives under `/System/Volumes/Data`,
+/// merging duplicate mounts with precedence `Enabled > Unknown > Disabled`. Fails open on abort,
+/// empty/non-absolute roots, mount aliasing ambiguity, or unknown mounts.
+fn spotlight_indexed_for_roots_checked(
+  volumes : Array[SpotlightVolume],
+  roots : Array[String],
+  is_aborted : () -> Bool,
+) -> Bool {
+  if volumes.length() == 0 || roots.length() == 0 || is_aborted() { return true }
+  let mut use_data_ns = false
+  for v in volumes {
+    if is_aborted() { return true }
+    if is_apfs_data_path(v.mount) {
+      use_data_ns = true
+      break
+    }
+  }
+  if !use_data_ns {
+    for r in roots {
+      if is_aborted() { return true }
+      if is_apfs_data_path(r) {
+        use_data_ns = true
+        break
+      }
+    }
+  }
+  let projected : Array[SpotlightVolume] = []
+  let idx_map : Map[String, Int] = Map::new()
+  for entry in volumes {
+    if is_aborted() { return true }
+    let m = normalize_mount_path(entry.mount)
+    if m == "" { continue }
+    let pm = project_apfs_mount(m, use_data_ns)
+    match idx_map.get(pm) {
+      Some(i) => {
+        projected[i] = SpotlightVolume::{
+          mount: pm,
+          state: merge_spotlight_state(projected[i].state, entry.state),
+        }
+      }
+      None => {
+        idx_map.set(pm, projected.length())
+        projected.push(SpotlightVolume::{ mount: pm, state: entry.state })
+      }
+    }
+  }
+  for raw_root in roots {
+    if is_aborted() { return true }
+    let path = normalize_mount_path(raw_root)
+    if path == "" { return true }
+    let p_path = project_apfs_mount(path, use_data_ns)
+    if has_mount_ambiguity(path, p_path, projected) { return true }
+    let is_data_path = file_search_under(p_path, "/System/Volumes/Data")
+    let mut best : Option[SpotlightVolume] = None
+    let mut best_len = -1
+    for entry in projected {
+      let m = entry.mount
+      if is_data_path && (m == "/System" || m == "/System/Volumes") { continue }
+      let matches = p_path == m || (m == "/" && p_path.starts_with("/")) || file_search_under(p_path, m)
+      if matches && m.length() > best_len {
+        best = Some(entry)
+        best_len = m.length()
+      }
+    }
+    match best {
+      None => return true
+      Some(b) => {
+        if file_search_under(path, "/Volumes") && (b.mount == "/" || b.mount == "/Volumes") { return true }
+        if !(b.state is SpotlightVolState::Disabled) { return true }
+      }
+    }
+  }
+  false
+}
+
+fn spotlight_indexed_for_roots(volumes : Array[SpotlightVolume], roots : Array[String]) -> Bool {
+  spotlight_indexed_for_roots_checked(volumes, roots, fn() -> Bool { false })
+}
+
+fn spot_probe_commit_aborted(
+  tok : host_runtime::CancelToken,
+  deadline_ms : Option[Int64],
+  clock : Option[FileSearchClock],
+) -> Bool {
+  if host_runtime::cancelled(tok) { return true }
+  match deadline_ms {
+    Some(dl) => {
+      let t_now = match clock {
+        Some(cl) => cl.get()
+        None => host_shim::now_ms()
+      }
+      t_now >= dl
+    }
+    None => false
+  }
+}
+
+/// Probes whether Spotlight indexing is enabled for at least one root, keeping a bounded cache
+/// (32 volumes / 4,096 bytes) with 5 min TTL on known results and 1 min error backoff.
+/// Re-checks cancellation and `deadline_ms` at both lock entry and commit point.
+fn FileSearchState::spotlight_indexed(
+  self : FileSearchState,
+  w : World,
+  tok : host_runtime::CancelToken,
+  roots : Array[String],
+  now_fn : () -> Int64,
+  left_ms : () -> Int64,
+  run_probe~ : Option[(Int) -> Result[String, String]] = None,
+  resolve_roots~ : Bool = true,
+  deadline_ms~ : Option[Int64] = None,
+  clock~ : Option[FileSearchClock] = None,
+) -> Bool {
+  if roots.length() == 0 { return true }
+  let resolved_roots : Array[String] = []
+  for r in roots {
+    if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+    if !r.starts_with("/") { return true }
+    if resolve_roots {
+      match real(r) {
+        Some(rp) if rp.starts_with("/") => resolved_roots.push(rp)
+        _ => return true
+      }
+    } else {
+      resolved_roots.push(r)
+    }
+  }
+  if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+  let t_check = now_fn()
+  if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+  let is_check_aborted = fn() -> Bool { host_runtime::cancelled(tok) || left_ms() <= 0L }
+  let mut my_seq = 0L
+  let mut lock_aborted = false
+  let mut hit_err_backoff = false
+  let mut cached_snap : Option[Array[SpotlightVolume]] = None
+  self.spot_probe.with_lock(fn(c) {
+    if spot_probe_commit_aborted(tok, deadline_ms, clock) {
+      lock_aborted = true
+      return
+    }
+    if c.err_at >= 0L {
+      if file_search_age_ok(t_check, c.err_at, SPOTLIGHT_PROBE_ERR_TTL_MS) {
+        hit_err_backoff = true
+        return
+      }
+      if t_check >= c.err_at {
+        c.err_at = -1L
+      }
+    }
+    if c.checked_at >= 0L {
+      let ttl = if c.ok { SPOTLIGHT_PROBE_TTL_MS } else { SPOTLIGHT_PROBE_ERR_TTL_MS }
+      if file_search_age_ok(t_check, c.checked_at, ttl) {
+        let snap : Array[SpotlightVolume] = []
+        for v in c.volumes { snap.push(v) }
+        cached_snap = Some(snap)
+        return
+      }
+      if t_check >= c.checked_at {
+        c.volumes.clear()
+        c.checked_at = -1L
+        c.ok = false
+      }
+    }
+    my_seq = c.next_seq
+    c.next_seq += 1L
+  })
+  if lock_aborted || hit_err_backoff { return true }
+  match cached_snap {
+    Some(snap) => return spotlight_indexed_for_roots_checked(snap, resolved_roots, is_check_aborted)
+    None => ()
+  }
+  if host_runtime::cancelled(tok) { return true }
+  let rem = left_ms()
+  if rem <= 0L { return true }
+  let probe_ms = if rem < SPOTLIGHT_PROBE_MAX_MS { rem.to_int() } else { SPOTLIGHT_PROBE_MAX_MS.to_int() }
+  let probe_res = match run_probe {
+    Some(f) => f(probe_ms)
+    None => command(w, tok, ["/usr/bin/mdutil", "-as"], probe_ms)
+  }
+  if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+  match probe_res {
+    Ok(out) => match parse_mdutil_as_bounded(out, SPOTLIGHT_PROBE_MAX_VOLUMES, SPOTLIGHT_PROBE_MAX_BYTES) {
+      Some(parsed) if has_known_spotlight_volume(parsed) => {
+        if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+        let mut final_answer = spotlight_indexed_for_roots_checked(parsed, resolved_roots, is_check_aborted)
+        let t_store = now_fn()
+        if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+        let mut stale_snap : Option[Array[SpotlightVolume]] = None
+        self.spot_probe.with_lock(fn(c) {
+          if spot_probe_commit_aborted(tok, deadline_ms, clock) {
+            final_answer = true
+            return
+          }
+          if my_seq > c.published_seq {
+            c.published_seq = my_seq
+            c.checked_at = t_store
+            c.err_at = -1L
+            c.volumes.clear()
+            for v in parsed { c.volumes.push(v) }
+            c.ok = true
+          } else if c.err_at >= 0L {
+            final_answer = true
+          } else if c.ok && c.checked_at >= 0L && file_search_age_ok(t_store, c.checked_at, SPOTLIGHT_PROBE_TTL_MS) {
+            let snap : Array[SpotlightVolume] = []
+            for v in c.volumes { snap.push(v) }
+            stale_snap = Some(snap)
+          } else {
+            final_answer = true
+          }
+        })
+        match stale_snap {
+          Some(snap) => return spotlight_indexed_for_roots_checked(snap, resolved_roots, is_check_aborted)
+          None => return final_answer
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+  let t_store = now_fn()
+  if host_runtime::cancelled(tok) || left_ms() <= 0L { return true }
+  self.spot_probe.with_lock(fn(c) {
+    if spot_probe_commit_aborted(tok, deadline_ms, clock) { return }
+    if my_seq <= c.published_seq { return }
+    c.published_seq = my_seq
+    c.err_at = t_store
+    let keep_healthy = c.ok &&
+    c.checked_at >= 0L &&
+    (t_store < c.checked_at || file_search_age_ok(t_store, c.checked_at, SPOTLIGHT_PROBE_TTL_MS))
+    if !keep_healthy {
+      c.checked_at = -1L
+      c.volumes.clear()
+      c.ok = false
+    }
+  })
+  true
+}
+
+struct SpotModeDecision {
+  use_spot : Bool
+  darwin_spot_fallback : Bool
+  aborted : Bool
+  hit_deadline : Bool
+  privacy_home : String
+  resolved_privacy_home : String
+  privacy_home_base_segs : Array[String]
+  privacy_home_alias_links : Array[TrustedAliasLink]
+  privacy_home_id : Option[(Int64, Int64)]
+  safe_open_pinned : Array[VerifiedRoot]
+}
+
+fn spot_mode_keep_spot() -> SpotModeDecision {
+  SpotModeDecision::{
+    use_spot: true,
+    darwin_spot_fallback: false,
+    aborted: false,
+    hit_deadline: false,
+    privacy_home: "",
+    resolved_privacy_home: "",
+    privacy_home_base_segs: [],
+    privacy_home_alias_links: [],
+    privacy_home_id: None,
+    safe_open_pinned: [],
+  }
+}
+
+fn spot_mode_aborted(
+  has_deadline : Bool,
+  walk_left : () -> Int64,
+  priv_home : String,
+  resolved_priv : String,
+  home_id : Option[(Int64, Int64)],
+) -> SpotModeDecision {
+  SpotModeDecision::{
+    use_spot: false,
+    darwin_spot_fallback: false,
+    aborted: true,
+    hit_deadline: has_deadline && walk_left() <= 0L,
+    privacy_home: priv_home,
+    resolved_privacy_home: resolved_priv,
+    privacy_home_base_segs: [],
+    privacy_home_alias_links: [],
+    privacy_home_id: home_id,
+    safe_open_pinned: [],
+  }
+}
+
+fn spot_dir_id_key(id : (Int64, Int64)) -> String {
+  id.0.to_uint64().to_string() + ":" + id.1.to_uint64().to_string()
+}
+
+/// Shared Spotlight mode decision for both parallel preflight and serial `file_search_query`.
+/// Only probes on Darwin when `auto_spotlight` is enabled and no explicit override or runner is set.
+fn file_search_resolve_spot_mode(
+  state : FileSearchState,
+  world : Option[World],
+  pinned : Array[String],
+  writer : Bool,
+  eff_tok : host_runtime::CancelToken,
+  now_fn : () -> Int64,
+  walk_left : () -> Int64,
+  has_deadline : Bool,
+  auto_spotlight : Bool,
+  use_spot_override : Option[Bool],
+  has_spot_runner : Bool,
+  spot_deps : Option[SpotProbeDeps],
+  deadline_ms~ : Option[Int64] = None,
+  clock~ : Option[FileSearchClock] = None,
+) -> SpotModeDecision {
+  let deps = match spot_deps {
+    Some(d) => d
+    None => SpotProbeDeps::empty()
+  }
+  let is_darwin = match deps.os_name {
+    Some(os) => os == "darwin"
+    None => station_sys::os_name() == "darwin"
+  }
+  let use_spot = match use_spot_override {
+    Some(v) => v
+    None => has_spot_runner || (auto_spotlight && is_darwin)
+  }
+  if !use_spot || use_spot_override.is_some() || has_spot_runner || !auto_spotlight || !is_darwin {
+    return SpotModeDecision::{
+      use_spot,
+      darwin_spot_fallback: false,
+      aborted: false,
+      hit_deadline: false,
+      privacy_home: "",
+      resolved_privacy_home: "",
+      privacy_home_base_segs: [],
+      privacy_home_alias_links: [],
+      privacy_home_id: None,
+      safe_open_pinned: [],
+    }
+  }
+  let priv_home = if deps.no_privacy_home {
+    ""
+  } else {
+    match deps.privacy_home {
+      Some(h) if h != "" => h
+      _ => ""
+    }
+  }
+  if priv_home == "" || !priv_home.starts_with("/") { return spot_mode_keep_spot() }
+  let w = match world {
+    Some(wv) => wv
+    None => return spot_mode_keep_spot()
+  }
+  let is_aborted = fn() -> Bool {
+    host_runtime::cancelled(eff_tok) || (has_deadline && walk_left() <= 0L)
+  }
+  if is_aborted() { return spot_mode_aborted(has_deadline, walk_left, priv_home, "", None) }
+  let resolved_priv_opt = real(priv_home)
+  if is_aborted() { return spot_mode_aborted(has_deadline, walk_left, priv_home, "", None) }
+  let resolved_priv = match resolved_priv_opt {
+    Some(r) if r.starts_with("/") => r
+    _ => return spot_mode_keep_spot()
+  }
+  let (home_base_segs, home_id, home_alias_links) = match resolve_home_with_aliases(w, priv_home, resolved_priv, is_aborted) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    ResolveHomeAliases::Unsafe => return spot_mode_keep_spot()
+    ResolveHomeAliases::Aborted => return spot_mode_aborted(has_deadline, walk_left, priv_home, resolved_priv, None)
+  }
+  let safe_open_pinned : Array[VerifiedRoot] = []
+  let probe_roots : Array[String] = []
+  let seen_probe_roots : Map[String, Bool] = Map::new()
+  let seen_ids : Map[String, Bool] = Map::new()
+  if writer {
+    probe_roots.push(resolved_priv)
+    seen_probe_roots.set(resolved_priv, true)
+  } else {
+    for d in pinned {
+      if is_aborted() { return spot_mode_aborted(has_deadline, walk_left, priv_home, resolved_priv, Some(home_id)) }
+      let check = verify_safe_reader_root(w, d, priv_home, resolved_priv, home_base_segs, home_id, home_alias_links, is_aborted)
+      if is_aborted() { return spot_mode_aborted(has_deadline, walk_left, priv_home, resolved_priv, Some(home_id)) }
+      match check {
+        ReaderRootCheck::Safe(vroot) => {
+          if !seen_probe_roots.contains(vroot.canon) {
+            seen_probe_roots.set(vroot.canon, true)
+            probe_roots.push(vroot.canon)
+          }
+          let id_key = spot_dir_id_key(vroot.dir_id) + "\u{0}" + vroot.orig
+          if !seen_ids.contains(id_key) {
+            seen_ids.set(id_key, true)
+            safe_open_pinned.push(vroot)
+          }
+        }
+        ReaderRootCheck::Protected => ()
+        ReaderRootCheck::Unsafe => return spot_mode_keep_spot()
+        ReaderRootCheck::Aborted => return spot_mode_aborted(has_deadline, walk_left, priv_home, resolved_priv, Some(home_id))
+      }
+    }
+    if probe_roots.length() == 0 {
+      probe_roots.push(resolved_priv)
+    }
+  }
+  let indexed = state.spotlight_indexed(
+    w, eff_tok, probe_roots, now_fn, walk_left,
+    run_probe=deps.run_probe, resolve_roots=false, deadline_ms=deadline_ms, clock=clock,
+  )
+  if is_aborted() { return spot_mode_aborted(has_deadline, walk_left, priv_home, resolved_priv, Some(home_id)) }
+  SpotModeDecision::{
+    use_spot: indexed,
+    darwin_spot_fallback: !indexed,
+    aborted: false,
+    hit_deadline: false,
+    privacy_home: priv_home,
+    resolved_privacy_home: resolved_priv,
+    privacy_home_base_segs: home_base_segs,
+    privacy_home_alias_links: home_alias_links,
+    privacy_home_id: Some(home_id),
+    safe_open_pinned,
+  }
+}

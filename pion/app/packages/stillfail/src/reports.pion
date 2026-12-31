@@ -228,6 +228,7 @@ fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Js
   if w.subs > 0 { attrs.set("drag_fx_subs", codec::Json::Number(w.subs.to_double(), Option::None)) }
   if w.items > 0 { attrs.set("drag_fx_items", codec::Json::Number(w.items.to_double(), Option::None)) }
   if w.topic != "" { attrs.set("drag_fx_topic", codec::Json::String(w.topic)) }
+  if w.page != "" { attrs.set("drag_fx_page", codec::Json::String(w.page)) }
   put_drag_fx_ms(attrs, "drag_fx_wd_ms", w.wd_ms)
   put_drag_fx_ms(attrs, "drag_fx_wb_ms", w.wb_ms)
   put_drag_fx_ms(attrs, "drag_fx_ed_ms", w.ed_ms)
@@ -1510,6 +1511,13 @@ fn reports_start() -> Unit {
     }))
   }
   listen_for_hangs()
+  core::set_drag_fx_page_reader(Some(fn() {
+    if sfbase::share_over.get() {
+      "Share"
+    } else {
+      sfbase::page_kind(sfbase::app.nav.top())
+    }
+  }))
   ui::hang_summary_told(Some(report_hang_summary))
   // (each chat subscription by id, at most 32: asked at, its first value at and whether that waited for the frame)
   let chat_timed = fn(id : Int, topic : String, first : Bool) {
@@ -1603,17 +1611,9 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
   if reported.v {
     return
   }
-  match accounts.value {
-    Some(codec::Json::Array(a)) if a.length() > 0 =>
-    match a[0] {
-      codec::Json::Object(m) =>
-      match collections::ordered_map_get_mapkey(m, "sub") {
-        Some(codec::Json::String(s)) if s != "" => ()
-        _ => return
-      }
-      _ => return
-    }
-    _ => return
+  match sfbase::accounts_view_of(accounts.value) {
+    Some(a) => if a.length() == 0 || a.items[0].sub == "" { return }
+    None => return
   }
   c.after_build("crashes", fn() {
     if !reported.v {

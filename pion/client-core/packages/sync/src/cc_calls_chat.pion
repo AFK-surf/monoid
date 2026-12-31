@@ -384,9 +384,18 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(base_codec::Json::Arr(xs)) => Some(xs)
     Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
-  // (`core/calls.ts` `decision.answer`: accept exactly one of `option`, `options`, or `answers`, never empty)
+  let raw_notes = match base_codec::json_get(params, "notes") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
+  // (`core/calls.ts` `decision.answer`: accept exactly one of `option`, `options`, or `answers`; `notes` only with `answers`)
+  if raw_notes.is_some() && raw_answers.is_none() {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
   let mut options_opt : Option[Array[String]] = None
   let mut answers_opt : Option[Array[Array[String]]] = None
+  let mut notes_opt : Array[String] = []
   match (raw_option, raw_options, raw_answers) {
     (Some(o), None, None) => {
       let trimmed = o.trim()
@@ -421,7 +430,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
       let out : Array[Array[String]] = []
       for q_item in qs {
         match q_item {
-          base_codec::Json::Arr(xs) if xs.length() > 0 => {
+          base_codec::Json::Arr(xs) => {
             let q_out : Array[String] = []
             for item in xs {
               match item {
@@ -439,6 +448,28 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
           }
           _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
         }
+      }
+      match raw_notes {
+        Some(ns) => {
+          if ns.length() != out.length() {
+            return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+          }
+          let n_out : Array[String] = []
+          for item in ns {
+            match item {
+              base_codec::Json::Str(s) => {
+                let trimmed = s.replace("\r\n", "\n").replace("\r", "\n").trim()
+                if views::questions_utf8_len(trimmed) > 1000 {
+                  return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.note_too_long"))))
+                }
+                n_out.push(trimmed)
+              }
+              _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+            }
+          }
+          notes_opt = n_out
+        }
+        None => ()
       }
       answers_opt = Some(out)
     }
@@ -460,13 +491,13 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(answers) => {
       let resolved = match base_codec::json_get(asked, "card") {
         Some(c) =>
-        match views::resolve_card_questions(c, answers) {
+        match views::resolve_card_questions(c, answers, notes=notes_opt) {
           Some(r) => r
           None => return Some(protocol::CoreEvent::Err(id, no_option))
         }
         None => return Some(protocol::CoreEvent::Err(id, no_option))
       }
-      views::format_questions_answer(resolved)
+      views::format_questions_answer(resolved, lang=self.lang)
     }
     None => {
       let options = options_opt.unwrap_or([])
@@ -570,16 +601,20 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let raw_th = match proto_int(params, "thread") {
+  let raw_th = match proto_int64(params, "thread") {
     Some(t) => t
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
-  let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
-    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
-      Some(t) => (loc.station, t)
-      None => (src_st, raw_th)
+  let (resolved_st, th) = if raw_th >= -2147483648L && raw_th <= 2147483647L {
+    match store::resolve_chat_now_by_thread(self.db, src_st, raw_th.to_int()) {
+      sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+        Some(t) => (loc.station, t.to_int64())
+        None => (src_st, raw_th)
+      }
+      _ => (src_st, raw_th)
     }
-    _ => (src_st, raw_th)
+  } else {
+    (src_st, raw_th)
   }
   let target_st = match self.canonical_write_station(resolved_st) {
     Ok(s) => s
@@ -589,19 +624,19 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let read_seq = match proto_int(params, "seq") {
+  let read_seq = match proto_int64(params, "seq") {
     Some(s) => s
     None =>
-    match proto_int(params, "n") {
+    match proto_int64(params, "n") {
       Some(n) => n
       None =>
-      match proto_int(params, "read") {
+      match proto_int64(params, "read") {
         Some(r) => r
         None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing seq" }))
       }
     }
   }
-  if th < 0 || read_seq < 0 {
+  if th < 0L || read_seq < 0L {
     return Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
   }
   let unread = match proto_int(params, "unread") {
@@ -612,13 +647,15 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   // Legacy anonymous `SimStation` test (`sim_station_test.pion:3434`): no bound account `sub` and no `wire_sink`.
-  if self.membership.effective_sub().length() == 0 && self.wire_sink.is_none() && self.station_transport_of(target_st).is_some() {
-    match self.mark_chat_read(th, read_seq, unread_count=unread, station=Some(target_st)) {
+  if th >= -2147483648L && th <= 2147483647L && read_seq <= 2147483647L && self.membership.effective_sub().length() == 0 && self.wire_sink.is_none() && self.station_transport_of(target_st).is_some() {
+    let th32 = th.to_int()
+    let rs32 = read_seq.to_int()
+    match self.mark_chat_read(th32, rs32, unread_count=unread, station=Some(target_st)) {
       sql::SqlResult::Ok(_) =>
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(target_st)),
-        ("thread", base_codec::json_int(th)),
-        ("read", base_codec::json_int(read_seq)),
+        ("thread", base_codec::json_int(th32)),
+        ("read", base_codec::json_int64(read_seq)),
         ("unread", base_codec::json_int(unread)),
       ]), None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -631,7 +668,7 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
   let epoch = self.account_epoch
   let replied : Array[Option[protocol::CoreEvent]] = [None]
   let async_mode : Array[Bool] = [false]
-  match self.read_thread_reconciled(
+  match self.read_thread_reconciled_i64_seq(
     target_st,
     th,
     read_seq,
@@ -639,15 +676,15 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     keep=keep,
     read_unchanged=read_unchanged,
     defer_marks_push=defer_marks_push,
-    on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
+    on_settled=Some(fn(res : Result[Int64, protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))
       } else {
         match res {
           Ok(final_n) => protocol::CoreEvent::Ok(id, base_codec::json_obj([
             ("station", base_codec::json_str(target_st)),
-            ("thread", base_codec::json_int(th)),
-            ("read", base_codec::json_int(final_n)),
+            ("thread", base_codec::json_int64(th)),
+            ("read", base_codec::json_int64(final_n)),
             ("unread", base_codec::json_int(unread)),
           ]), None)
           Err(e) => protocol::CoreEvent::Err(id, e)

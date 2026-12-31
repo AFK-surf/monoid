@@ -32,7 +32,12 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let station = sfbase::chat_live_station(src, r)
   let card_topic = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
   let a = fn() { sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key) }
-  let card = fn() { card_topic.get().value }
+  let card = fn() { sfbase::agent_card_of(card_topic.get().value) }
+  let latest = fn() { card().latest.items.to_array() }
+  let attention = fn() { card().attention.items.to_array() }
+  let ctx = fn() { card().context }
+  let work_line = fn() { card().work_line.unwrap_or("") }
+  let jobs = fn() { card().jobs.unwrap_or("") }
   // (what was last opened from it, while it is presented: the card kept open)
   let opened : signals::Signal[Option[sf::Anchor]] = signals::signal(Option::None, same=fn(x, y) { x == y })
   let move_waiting : signals::Signal[Bool] = signals::signal(false)
@@ -75,14 +80,14 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     agent_card_head_node(b, a, tips, runs, hand)
     agent_card_stands_node(b, src, r, key, a, tips)
     // its latest lines, what it does now in the words' colour
-    b.show(fn() { settings::items(card(), "latest").length() > 0 }, fn(l) {
+    b.show(fn() { latest().length() > 0 }, fn(l) {
       sf::style_node(l, fn() { agent_card_lines() }, loc="src/sfpages/agent_card_node.pion@stillfail")
-      l.each(fn() { settings::items(card(), "latest") }, fn(line) { settings::text(Some(line), "key") }, fn(row, line) {
-        let k = settings::text(Some(line.untracked()), "key")
-        sf::action_box_node(row, fn() { settings::text(Some(line.get()), "text") }, fn(_) { history(line_entry(k)) }, fn(n) {
+      l.each(latest, fn(line) { line.key }, fn(row, line) {
+        let k = line.untracked().key
+        sf::action_box_node(row, fn() { line.get().text }, fn(_) { history(line_entry(k)) }, fn(n) {
           sf::style_node(n, fn() { agent_card_line_box() }, loc="src/sfpages/agent_card_node.pion@stillfail")
-          sf::words_node(n, fn() { settings::text(Some(line.get()), "text") }, fn() {
-            if settings::flag(Some(line.get()), "now") || sf::lit_node(n) {
+          sf::words_node(n, fn() { line.get().text }, fn() {
+            if line.get().now.unwrap_or(false) || sf::lit_node(n) {
               agent_card_now
             } else {
               agent_card_line
@@ -94,10 +99,10 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // what it has going in the background and its checklist, in a line: to its execution history
-    b.show(fn() { settings::text(card(), "workLine") != "" }, fn(w) {
-      sf::action_box_node(w, fn() { settings::text(card(), "workLine") }, fn(_) { history(Option::None) }, fn(x) {
+    b.show(fn() { work_line() != "" }, fn(w) {
+      sf::action_box_node(w, work_line, fn(_) { history(Option::None) }, fn(x) {
         sf::style_node(x, fn() { work_line_inset() }, loc="src/sfpages/agent_card_node.pion@stillfail")
-        sf::words_node(x, fn() { settings::text(card(), "workLine") }, fn() {
+        sf::words_node(x, work_line, fn() {
           if sf::lit_node(x) {
             work_line_hot
           } else {
@@ -110,8 +115,8 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // the figures that say most (its context's to what can be done to it)
     b.show(fn() {
-      card() is Some(codec::Json::Object(_)) &&
-      (settings::text(card(), "cost") != "" || settings::field(card(), "cache") is Some(_) || settings::field(card(), "context") is Some(_))
+      let c = card()
+      c.cost.unwrap_or("") != "" || c.cache is Some(_) || c.context is Some(_)
     }, fn(x) {
       x.pick(fn() {
         let (can_compact, can_clear, can_afresh) = sfbase::chat_agent_raw_caps(a())
@@ -128,14 +133,13 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // the rest: a quiet line (work / tokens / compactionText when no compaction attention banner); its jobs and what is wrong
-    let quiet_base = fn() { collections::arr_filter([settings::text(card(), "work"), settings::text(card(), "tokens")], fn(q) { q != "" }) }
-    let has_compaction_attention = fn() {
-      collections::arr_any(settings::items(card(), "attention"), fn(n) { settings::text(Some(n), "kind") == "compaction" })
+    let quiet_base = fn() {
+      let c = card()
+      collections::arr_filter([c.work.unwrap_or(""), c.tokens.unwrap_or("")], fn(q) { q != "" })
     }
-    let compaction_text = fn() {
-      if has_compaction_attention() { "" } else { settings::text(settings::field(card(), "context"), "compactionText") }
-    }
-    let compaction_level = fn() { settings::text(settings::field(card(), "context"), "compactionLevel") }
+    let has_compaction_attention = fn() { collections::arr_any(attention(), fn(n) { n.kind == Some("compaction") }) }
+    let compaction_text = fn() { if has_compaction_attention() { "" } else { match ctx() { Some(x) => x.compaction_text.unwrap_or(""); _ => "" } } }
+    let compaction_level = fn() { match ctx() { Some(x) => x.compaction_level.unwrap_or(""); _ => "" } }
     b.show(fn() { quiet_base().length() > 0 || compaction_text() != "" }, fn(x) {
       x.box(fn(w) {
         w
@@ -167,13 +171,13 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // what is wrong, each a note on its tone's ground (an account that cannot run: to how it runs; a compaction
     // handoff note: to start afresh, saying so under it)
-    b.show(fn() { settings::items(card(), "attention").length() > 0 }, fn(x) {
+    b.show(fn() { attention().length() > 0 }, fn(x) {
       sf::style_node(x, fn() { agent_card_notes() }, loc="src/sfpages/agent_card_node.pion@stillfail")
-      x.each(fn() { collections::arr_makei(settings::items(card(), "attention").length(), fn(i) { i }) }, fn(i) { i }, fn(row, i) {
+      x.each(fn() { collections::arr_makei(attention().length(), fn(i) { i }) }, fn(i) { i }, fn(row, i) {
         let at = i.untracked()
-        let one = fn() { collections::arr_get(settings::items(card(), "attention"), at) }
+        let one = fn() { collections::arr_get(attention(), at) }
         row.pick(fn() {
-          let k = settings::text(one(), "kind")
+          let k = match one() { Some(n) => n.kind.unwrap_or(""); _ => "" }
           if k == "account" {
             1
           } else if k == "compaction" && !sfbase::chat_moving(src, r) && sfbase::chat_agent_raw_caps(a()).2 {
@@ -210,11 +214,11 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       foot.box(fn(rows) {
         rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         // (its jobs at work, to the chat's jobs: what they are cut short at the row's end, its name kept whole)
-        rows.show(fn() { sfbase::jobs_allowed_at(station) && settings::text(card(), "jobs") != "" }, fn(j) {
+        rows.show(fn() { sfbase::jobs_allowed_at(station) && jobs() != "" }, fn(j) {
           sf::panel_row_node(j, fn() { sf::t("web-pages.jobs.title") }, fn() {
             close()
             (sfbase::chat_jobs_open.v)(src, r, j.window_w())
-          }, icon=fn() { "watch" }, note=fn() { settings::text(card(), "jobs") }, plain=true, note_cut=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+          }, icon=fn() { "watch" }, note=jobs, plain=true, note_cut=true, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         sf::panel_row_node(rows, fn() { sf::t("android-chat.history.title") }, fn() {
           close()
@@ -566,8 +570,8 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// first line, so they stand on that line however many it wraps to; its words in its tone, and under them its `more`
 /// detail (for `account` notes) or, where it starts afresh (`afresh`), what its press does. `press`: what it leads to,
 /// its ground lit under the hand; none, a note alone, pressed by nothing.
-pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : Option[() -> Unit], afresh : Bool) -> Unit {
-  let level = fn() { settings::text(one(), "level") }
+pub fn agent_note_node(p : view::View, one : () -> Option[core_bus::TypedCardNote], press : Option[() -> Unit], afresh : Bool) -> Unit {
+  let level = fn() { match one() { Some(n) => n.level; _ => "" } }
   let ink = fn() {
     let t = sf::theme()
     match level() {
@@ -576,12 +580,11 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
       _ => t.p.muted
     }
   }
-  let words = fn() { settings::text(one(), "text") }
+  let words = fn() { match one() { Some(n) => n.text; _ => "" } }
   let more = fn() {
-    if settings::text(one(), "kind") == "account" {
-      settings::text(one(), "more")
-    } else {
-      ""
+    match one() {
+      Some(n) => if n.kind == Some("account") { n.more.unwrap_or("") } else { "" }
+      _ => ""
     }
   }
   let label = fn() {
@@ -601,7 +604,20 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
       }
     }), loc="src/sfpages/agent_card_node.pion@stillfail")
     |> ignore
-    sf::icon_node(n, "", agent_card_note_icon, .By(ink), name_now=fn() { if settings::text(one(), "kind") == "compaction" { "refresh" } else { "info" } }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+    sf::icon_node(
+      n,
+      "",
+      agent_card_note_icon,
+      .By(ink),
+      name_now=fn() {
+        match one() {
+          Some(x) => if x.kind == Some("compaction") { "refresh" } else { "info" }
+          _ => "info"
+        }
+      },
+      loc="src/sfpages/agent_card_node.pion@stillfail",
+    )
+    |> ignore
     n.box(fn(c) {
       sf::style_node(c, fn() { agent_card_note_words() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       sf::words_node(c, words, fn() { agent_card_note_said }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore

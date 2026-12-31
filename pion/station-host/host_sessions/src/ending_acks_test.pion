@@ -193,14 +193,22 @@ test "ending acks: a store locked through the stop gives what was read once and 
 test "ending acks: the leader of a chat whose turn was over before the stop is told of it once" (w : World) {
   station_sys::set_world(w)
   for through in [false, true] {
-    for stopped in [false, true] {
-      let what = (if stopped { "stopped" } else { "ended" }) + (if through { ", locked through the stop" } else { "" })
+    // (one that asks a person what the turn before did, while it waits itself, tells its leader nothing: kept_ask.pion)
+    for how in ["ended", "stopped", "asks still"] {
+      if how == "asks still" && through { continue }
+      let what = how + (if through { ", locked through the stop" } else { "" })
+      let (stopped, asks) = (how == "stopped", how == "asks still")
       let a = oo_station(w, "st-a")
       a.chat("p")
       a.chat("c")
       a.opened("", "c", "", "p")
-      r2_seed_turn(a.db, "c", "t1", "cc", "input", 1000L)
-      if !stopped { jno_must_run(a.db, "UPDATE turns SET declared='all_done',need='words of t1',state_seq=4 WHERE id='t1'", []) }
+      if asks {
+        r2_seed_turn(a.db, "c", "t0", "cc", "input", 500L)
+        jno_must_run(a.db, "UPDATE turns SET ended_at=600,outcome='completed',declared='need_help',need='which one' WHERE id='t0'", [])
+      }
+      r2_seed_turn(a.db, "c", "t1", "cc", if asks { "job" } else { "input" }, 1000L)
+      if asks { jno_must_run(a.db, "UPDATE turns SET declared='waiting',wait_seconds=600,wait_for='a build',state_seq=4 WHERE id='t1'", []) }
+      else if !stopped { jno_must_run(a.db, "UPDATE turns SET declared='all_done',need='words of t1',state_seq=4 WHERE id='t1'", []) }
       let pending = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
       a.owner.active.set("c", Running::{ ..r2_make_run("cc", "t1", ["cc"]), pending: Some(pending) })
       note_owed_turn_ack(a.owner, "c", "t1", OwedAckKind::Written, 2000L, 2000L)
@@ -215,12 +223,16 @@ test "ending acks: the leader of a chat whose turn was over before the stop is t
       if !through { stop() }
       let handed = a.engine.owed.hand_on()
       debug_assert(handed.length() == (if through { 1 } else { 0 }) && a.heard("p").length() == 0, what + ": handed on")
+      if asks {
+        debug_assert(text_column(dreg_turn_row(a.db, "c", "t1"), "declared") == "need_help", what + ": as before")
+        debug_assert(match a.owner.waiting.get("c") { Some(t) => t.seconds == 600L; None => false }, what + ": and it waits")
+      }
       a.engine.close()
       let b = oo_open(w, a.name, a.data, a.db)
       b.engine.owed.take_up(handed)
       settle_owed_ends(None, b.engine, b.db, b.owner, 4000L, all=true)
       b.remote.tell_owed()
-      debug_assert(b.heard("p").length() == 1 && b.heard("p")[0].contains(if stopped { "stopped" } else { "words of t1" }), what + ": " + b.heard("p").join("|"))
+      debug_assert(if asks { b.heard("p").length() == 0 } else { b.heard("p").length() == 1 && b.heard("p")[0].contains(if stopped { "stopped" } else { "words of t1" }) }, what + ": " + b.heard("p").join("|"))
       b.close()
     }
   }

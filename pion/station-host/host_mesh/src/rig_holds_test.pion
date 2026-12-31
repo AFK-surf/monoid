@@ -162,7 +162,7 @@ test "rig_adds cache: 20x hot reads hit, unrelated writes keep cache, in-process
 
   // In-process write via `write_persisted_rig_add`: 0ms immediate invalidation.
   let new_body = form::Json::Obj([("rig", form::Json::Str("rig-extra"))])
-  match write_persisted_rig_add(store, t.ws, "rig-extra", "alice", new_body, None) { Ok(_) => (); Err(e) => panic(e) }
+  match write_persisted_rig_add(store, t.ws, "rig-extra", "alice", new_body, None) { Ok(_) => (); Err(e) => panic(e.message) }
   let after_put = match read_persisted_rig_adds_for_ws_at(store, t.ws, 2000L) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(after_put.get("rig-extra").unwrap_or("") != "", "write_persisted_rig_add visible at 0ms")
 

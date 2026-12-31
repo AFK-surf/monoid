@@ -1133,6 +1133,24 @@ fn file_k(seq : Double, a : sfbase::Attachment) -> String {
 }
 
 ///|
+/// Whether attachment `name` of message `seq` in the current share picture was explicitly unchecked by the user.
+fn publish_file_removed(seq : Double, name : String) -> Bool {
+  let publishing = pictures.v
+  let mut saw_kept = false
+  let mut saw_off = false
+  for f in settings::items(publishing.preview.untracked(), "files") {
+    if settings::number(Some(f), "n") == seq && settings::text(settings::field(Some(f), "file"), "name") == name {
+      if publishing.off.contains(settings::text(Some(f), "k")) {
+        saw_off = true
+      } else {
+        saw_kept = true
+      }
+    }
+  }
+  saw_off && !saw_kept
+}
+
+///|
 /// The seq of the preview's message `ts` (its files' `n`), -1 where it holds none.
 fn publish_seq_of(ts : String) -> Double {
   let publishing = pictures.v

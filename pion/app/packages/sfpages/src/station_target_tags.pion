@@ -53,15 +53,29 @@ fn sp_sort_labels(xs : Array[(String, String)]) -> Array[(String, String)] {
 }
 
 /// Extract sorted `(key, value)` labels from a station row (`st.labels` or `st.overview.scheduling.station.labels`).
-/// Synthesizes `("工作区白名单", "true")` ONLY when that key is absent and `acceptAutoChats == true`
-/// (matching `host_upkeep/src/share_selector.pion` `scheduling_with_whitelist`).
+/// Migrated stations (carrying `labels`, `overview.scheduling.station`, or `shareSelector`) are authoritative as-is;
+/// synthesizes `("工作区白名单", "true")` ONLY for legacy stations lacking label support when `acceptAutoChats == true`.
 fn sp_station_labels_of(st : Option[codec::Json]) -> Array[(String, String)] {
   let direct = settings::field(st, "labels")
+  let has_labels_field = match direct {
+    Some(codec::Json::Object(_)) => true
+    _ => false
+  }
+  let ov_sched = settings::field(settings::field(st, "overview"), "scheduling")
+  let ov_station = settings::field(ov_sched, "station")
+  let has_ov_sched = match ov_station {
+    Some(codec::Json::Object(_)) => true
+    _ => false
+  }
+  let has_selector = settings::field(st, "shareSelector").is_some() || settings::field(ov_sched, "shareSelector").is_some()
   let src = match direct {
-    Some(codec::Json::Object(m)) if m.length() > 0 => Some(codec::Json::Object(m))
-    _ => settings::field(settings::field(settings::field(settings::field(st, "overview"), "scheduling"), "station"), "labels")
+    Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+    _ => settings::field(ov_station, "labels")
   }
   let raw = sp_labels_from_json(src)
+  if has_labels_field || has_ov_sched || has_selector {
+    return raw
+  }
   if !settings::flag(st, "acceptAutoChats") {
     return raw
   }
@@ -543,6 +557,7 @@ fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line?
     slot
     .row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
     .height(.By(fn() { Some(if single_line { sp_mark_slot_w } else { sf::theme().t.ui_line }) }), loc="src/sfpages/station_picker_node.pion@stillfail")
+    .padding(.By(fn() { (sf::dmax(0.0, sf::row_corner - 8.0 + 0.001), 0.0, 0.0, 0.0) }), loc="src/sfpages/station_picker_node.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")

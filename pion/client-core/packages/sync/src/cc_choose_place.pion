@@ -69,18 +69,6 @@ fn choose_chat_station(s : base_codec::Json) -> Bool {
   cj_string(s, "mode") != Some("tasks") && cj_string(s, "station").is_some()
 }
 
-/// With a policy in force the pool falls back to all chat stations if none has profiles.
-/// The enforcing station itself is in that fallback, so no profile reads are needed here.
-fn ClientCore::choose_has_auto_pool(self : ClientCore, online : Array[base_codec::Json]) -> Bool {
-  for s in online {
-    if choose_accepts_auto(s) { return true }
-  }
-  for s in online {
-    if choose_chat_station(s) && self.choose_enforcing(s) { return true }
-  }
-  false
-}
-
 /// `#autoPool`: the stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling
 /// policy in force (a station up says so), every station up that takes chats, those with a profile shown first; else
 /// none.
@@ -502,10 +490,14 @@ fn ClientCore::choose_place_decide_with_snapshot(
   // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
   // shown, else of any up; what is picked read as on the station shown)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
+  let effective_target = match frozen_target {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  }
   let asked = match self.choose_place_coordinator(scope_ws, shown, preview, ahead) {
     Some(s) => s
     None => {
-      k(Err((invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")), true, None)))
+      k(Err((invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))), true, None)))
       return
     }
   }
@@ -541,10 +533,6 @@ fn ClientCore::choose_place_decide_with_snapshot(
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
-  let effective_target = match frozen_target {
-    Some(Some(t)) => t
-    _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
-  }
   push_place_target_fields(fields, effective_target)
   push_place_prefs(fields, sticky, avoid, station_order)
   let gen = self.auth.workspace_auth_gen(scope_ws)
@@ -687,11 +675,7 @@ fn ClientCore::choose_placed(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
   }
-  let is_whitelist_labels = match effective_target {
-    present::StationTarget::Labels(ls) => views::station_labels_equal(ls, present::whitelist_labels())
-    _ => false
-  }
-  if !is_whitelist_labels && !target_allows_row(effective_target, present::choose_station_id(target_id), there_row) {
+  if !target_allows_row(effective_target, present::choose_station_id(target_id), there_row) {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
   }
   let there = match cj_string(there_row, "station") { Some(x) => x; None => "" }
@@ -1105,7 +1089,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
         _ => Some(choose_carry_from_preview(preview, picked))
       }
     }
-    let picked_ask = match self.choose_ask_on(there, of_name, carry, picked_override=Some(picked), has_picked_override=true) {
+    let picked_ask = match self.choose_ask_on(there, of_name, carry, target_override=frozen_target, picked_override=Some(picked), has_picked_override=true) {
       Ok(a) => a
       Err(e) => {
         op.place_ask = Some(pa)

@@ -511,19 +511,66 @@ test "entry.person and md.copy yield during foreground active window and resume 
   }
 }
 
+fn ep_used_bytes(db : sql::Sql, label : String) -> Int64 {
+  match store::transcripts_used(db) {
+    Some(b) => b
+    None => panic("entry person: transcripts_used returned None (" + label + ")")
+  }
+}
+
+fn ep_det_past_room(
+  rt : effect::Runtime,
+  s : sqlite_shell::SqliteShell,
+  seen_read_ms : Array[Option[Int64]],
+  seen_begin_ms : Array[Option[Int64]],
+) -> ClientCore {
+  let wrapped = det_sql_shell_with(rt, s, fn(op : String, args : base_codec::Json) {
+    if op == "sql.begin" {
+      seen_begin_ms.push(det_budget_ms_of(args))
+    } else if op == "sql.all" || op == "sql.all.bin" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      // Match the target `room.keep` pagination query unconditionally (even if `budget` is omitted).
+      if q.contains("FROM log_bytes lb") {
+        seen_read_ms.push(det_budget_ms_of(args))
+      }
+    }
+  })
+  seed_empty_account(s, RK_ACCT)
+  let h = match store::open_account_db(wrapped, RK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("entry person: open: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = det_pin_core(ClientCore::new(OPS_WS, DL_ST, rt, h.db, st.transport(), fn() -> Unit {}))
+  let _ = core.set_db_account_sub("u-alice")
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  rk_fill(core)
+  ep_must(store::transcripts_counted(core.db), "counted")
+  ep_must(store::transcript_bytes(core.db, DL_ST, RK_SESSION) > 0L, "its bytes counted")
+  core.set_transcript_room(Some(1L))
+  core.maint_keep(core.transcripts.epoch)
+  core
+}
+
 test "room.keep evicts over-room cache during continuous foreground activity while keeping WAL backpressure" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = rk_past_room(rt, sh)
+  let seen_read_ms : Array[Option[Int64]] = []
+  let seen_begin_ms : Array[Option[Int64]] = []
+  let core = ep_det_past_room(rt, sh, seen_read_ms, seen_begin_ms)
   core.maint.begun = true
-  let mut prev_bytes = store::transcripts_used(core.db).unwrap_or(0L)
+  let mut prev_bytes = ep_used_bytes(core.db, "before eviction")
   ep_must(prev_bytes > 1L, "over-room bytes before eviction")
   let mut now = rt.now()
   let mut steps = 0
   let mut keep_steps = 0
+  let mut total_page_reads = 0
   while core.maint.keep.is_some() && steps < RK_ROWS {
     // Advance foreground activity every 20 s so now - since stays < MAINT_IDLE_MS (30 s).
     let fg = maint_quiet_of(now, false, false)
+    // Reset per-turn capture so unrelated maintenance tasks cannot populate room.keep assertions.
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     let _ = core.maint_turn(now + 19000L, Some(fg), true)
     let stepped = core.maint_last_step_name()
     if stepped == "log.bytes:again" || stepped == "log.bytes" {
@@ -532,14 +579,30 @@ test "room.keep evicts over-room cache during continuous foreground activity whi
       continue
     }
     ep_must(stepped == "room.keep", "room.keep runs despite active foreground, got " + stepped)
-    let cur_bytes = store::transcripts_used(core.db).unwrap_or(0L)
+    // First room.keep turn performs the `log_bytes` PK page scan (`run.at >= run.logs.length()`).
+    if keep_steps == 0 {
+      ep_must(seen_read_ms.length() >= 1, "first room.keep turn observed target log_bytes page read")
+    }
+    for ms in seen_read_ms {
+      // `maint_turn(..., web=true)` passes `MAINT_STEP_MS_WEB` (16 ms).
+      ep_must(ms == Some(store::MAINT_STEP_MS_WEB), "room.keep page read budget must carry ms=16")
+    }
+    total_page_reads += seen_read_ms.length()
+    ep_must(seen_begin_ms.length() >= 1, "room.keep turn observed sql.begin write: step=" + keep_steps.to_string())
+    for ms in seen_begin_ms {
+      ep_must(ms == Some(store::MAINT_STEP_MS_WEB), "room.keep sql.begin budget must carry ms=16")
+    }
+    let cur_bytes = ep_used_bytes(core.db, "step " + steps.to_string())
     ep_must(cur_bytes < prev_bytes, "room.keep reduces over-room bytes each step: " + cur_bytes.to_string() + " < " + prev_bytes.to_string())
     prev_bytes = cur_bytes
     keep_steps += 1
     now += 20000L
     steps += 1
   }
-  ep_must(keep_steps > 1 && core.maint.keep.is_none() && prev_bytes == 0L, "room.keep completed eviction under continuous foreground activity")
+  ep_must(total_page_reads >= 1, "room.keep executed target log_bytes page read")
+  ep_must(keep_steps > 1 && core.maint.keep.is_none(), "room.keep completed eviction under continuous foreground activity: keep_steps=" + keep_steps.to_string())
+  ep_must(store::transcripts_used(core.db) == Some(0L), "room.keep converged transcripts_used to Some(0)")
+  ep_must(rk_left(core.db) == 0, "room.keep evicted all transcript rows")
   sh.dispose()
 
   // room.keep still defers under WAL backpressure even in an active foreground window.

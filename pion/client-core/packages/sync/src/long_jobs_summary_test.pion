@@ -3,6 +3,7 @@
 // began, and no wake but as something has been up an hour.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -49,7 +50,10 @@ fn ljs_read(core : ClientCore, summary : Bool) -> base_codec::Json {
   let topic = ljs_topic(summary)
   core.made.topic_gone(protocol::topic_key(topic))
   match core.evaluate_long_jobs_topic(1L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::LongJobs(v))) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::LongJobs(v)).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("bad longJobs wire")
+    }
     _ => panic("expected long jobs")
   }
 }

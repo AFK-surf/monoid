@@ -475,6 +475,11 @@ pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_cod
   if ua != ub {
     return if ua > ub { a } else { b }
   }
+  let la = station_labels_from_json_opt(base_codec::json_get(a, "stationLabels").unwrap_or(base_codec::json_null())).length() > 0
+  let lb = station_labels_from_json_opt(base_codec::json_get(b, "stationLabels").unwrap_or(base_codec::json_null())).length() > 0
+  if la != lb {
+    return if la { a } else { b }
+  }
   if cmp_str_pv(preset_records_canonical(a), preset_records_canonical(b)) >= 0 { a } else { b }
 }
 

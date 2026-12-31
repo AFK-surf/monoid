@@ -10,7 +10,7 @@ fn ts_js(text : String) -> base_codec::Json { base_codec::json_str(text) }
 
 // The write `name`, which is kept: what it changed, as JSON.
 fn ts_wrote(db : sql_db::Db, name : String, args : Array[base_codec::Json], at : Int64) -> String {
-  match turn_store_write(db, "", name, args, at.to_double()) {
+  match turn_store_write(db, name, args, at.to_double()) {
     Ok(Some(changes)) => base_codec::json_stringify(base_codec::json_arr(changes))
     Ok(None) => panic(name + ": no such write")
     Err(e) => panic(name + ": " + e.message)
@@ -177,7 +177,7 @@ test "a write nobody knows, or made on a closed store, is refused" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("turn-store-closed")
   let (engine, db) = clear_engine(dir)
-  ts_must(turn_store_write(db, dir, "startTurn", [ts_js("t1"), ts_js("chat:c1"), ts_js("input")], 1.0) is Ok(None), "no such write")
+  ts_must(turn_store_write(db, "startTurn", [ts_js("t1"), ts_js("chat:c1"), ts_js("input")], 1.0) is Ok(None), "no such write")
   ts_must(engine.store("startTurn", [ts_js("t1"), ts_js("chat:c1"), ts_js("input")]) is Err("sessions store unavailable"), "refused")
   engine.close()
   ts_must(engine.store("setRunning", [ts_js("chat:c1"), base_codec::json_bool(true)]) is Err("sessions store unavailable"), "closed")

@@ -43,7 +43,7 @@ fn CodexRequest::_from_json_at(v : base_codec::Json, path : String) -> Result[Co
   let f_params = match base_codec::json_obj_get(_fs, "params") {
     None => return Err(path + "." + "params" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "params") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

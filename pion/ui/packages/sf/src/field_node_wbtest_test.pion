@@ -49,6 +49,12 @@ fn field_middle(t : ui::Tester, label : String) -> (Double, Double) {
 }
 
 ///|
+/// Whether a field's caret is drawn in `t` (as faded as its field).
+fn field_caret(t : ui::Tester) -> Bool {
+  collections::arr_any(t.drawn_rects(), fn(r) { r.2 <= 3.0 && r.4 >> 8 == theme().p.accent >> 8 })
+}
+
+///|
 test "input_node, keyboard and mouse or touch: tapped, the focus its; what is typed its Field's; Enter gives it up once, at that key" {
   for platform in [0, 2] {
     let f = ui::Field::new()
@@ -85,22 +91,39 @@ test "input_node, secret: its words said as none, not drawn as written" {
 }
 
 ///|
-test "input_node disabled: tapped, no focus and nothing typed in; written in and then disabled, the focus let go of at once" {
-  let off = signals::signal(true)
-  let f = ui::Field::new()
-  let t = field_node_case(fn(b) { input_node(b, f, placeholder="名字", disabled=fn() { off.get() }) |> ignore })
-  let (x, y) = field_middle(t, "名字")
-  t.tap(x, y)
-  t.type_text("字")
-  let while_off = (collections::opt_map(t.focused(), fn(s) { s.label }), f.text())
-  off.set(false)
-  t.draw()
-  t.tap(x, y)
-  let on = collections::opt_map(t.focused(), fn(s) { s.label })
-  off.set(true)
-  // (at that cause, no frame drawn)
-  let lost = collections::opt_map(t.focused(), fn(s) { s.label })
-  if !((while_off, on, lost) == ((None, ""), Some("名字"), None)) { panic("assert_eq failed at field_node_wbtest.mbt:95") }
+test "input_node, textarea_node disabled: tapped, no focus and nothing typed in; written in and then disabled, nothing typed in and no caret till that ends: with a computer's keyboard written on then, with a phone's the focus let go of at once" {
+  for lines in [false, true] {
+    for platform in [0, 2] {
+      let off = signals::signal(true)
+      let f = ui::Field::new()
+      let disabled = fn() { off.get() }
+      let t = field_node_case(platform=platform, fn(b) {
+        (if lines { textarea_node(b, f, placeholder="名字", disabled=disabled) } else { input_node(b, f, placeholder="名字", disabled=disabled) }) |> ignore
+      })
+      let written = fn() { t.focused() is Some(_) }
+      let (x, y) = field_middle(t, "名字")
+      t.tap(x, y)
+      t.type_text("字")
+      let while_off = (written(), f.text())
+      off.set(false)
+      t.draw()
+      t.tap(x, y)
+      t.type_text("一")
+      t.draw()
+      let on = written() && field_caret(t)
+      off.set(true)
+      // (at that cause, no frame drawn)
+      let kept = written()
+      t.type_text("二")
+      t.draw()
+      let shows = t.ime().0 || field_caret(t)
+      off.set(false)
+      t.draw()
+      t.type_text("三")
+      let want = if platform == 0 { (true, "一三") } else { (false, "一") }
+      if while_off != (false, "") || !on || shows || (kept, f.text()) != want { panic("lines \{lines}, platform \{platform}: \{while_off.1}, \{on}, \{shows}, \{kept}, \{f.text()}") }
+    }
+  }
 }
 
 ///|

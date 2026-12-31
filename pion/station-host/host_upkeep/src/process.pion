@@ -7,6 +7,7 @@ extern "C" fn upkeep_command_stdin(packed : Ptr, len : Int, argc : Int, stdin_pa
 extern "C" fn upkeep_command_said(packed : Ptr, len : Int, argc : Int, cancel : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 extern "C" fn upkeep_git_query(packed : Ptr, len : Int, argc : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 extern "C" fn upkeep_spawn_detached_to_log(program : Ptr, argv_nul : Ptr, argc : Int, env_set_nul : Ptr, env_unset_nul : Ptr, log_path : Ptr) -> Int
+extern "C" fn upkeep_reap_handle_later(handle : Int64, notify_fd : Int) -> Int
 
 fn pack_command(args : Array[String]) -> Result[String, String] {
   let sb = StringBuilder()
@@ -216,6 +217,61 @@ let NUL_STREAM_READ_BYTES : Int = 16384
 let NUL_STREAM_STDERR_BYTES : Int = 4096
 let NUL_STREAM_POLL_MS : Int64 = 50L
 let NUL_STREAM_MAX_MS : Int64 = 86400000L
+let NUL_STREAM_REAP_MS : Int64 = 1000L
+
+// Ends a streaming child without blocking indefinitely on uninterruptible kernel I/O:
+// polls non-blocking `try_wait` with 1/2/5 ms backoff up to `reap_ms`, and on POSIX
+// hands any still-running handle to a detached reaper thread so `child_close` never
+// races `waitpid` or leaks the slot. Returns `true` if handed to the detached thread.
+fn reap_nul_child_with(
+  w : World,
+  child : proc::Child,
+  held : host_runtime::HeldChild,
+  reap_ms : Int64,
+  kill_first : Bool,
+  fallback_wait : Bool = true,
+  notify_fd : Int = -1,
+) -> Bool {
+  if kill_first {
+    let _ = proc::child_kill_tree(w, child)
+  }
+  held.reaping()
+  let until_us = clock_monotonic_us() + (if reap_ms > 0L { reap_ms } else { 0L }) * 1000L
+  let mut polls = 0
+  let mut reaped = false
+  while true {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(_)) | Err(_) => { reaped = true; break }
+      Ok(None) => ()
+    }
+    let rem_us = until_us - clock_monotonic_us()
+    if rem_us <= 0L { break }
+    let rem_ms = (rem_us + 999L) / 1000L
+    let backoff_ms = if polls == 0 {
+      1L
+    } else if polls == 1 {
+      2L
+    } else {
+      5L
+    }
+    polls += 1
+    let nap_ms = if rem_ms < backoff_ms { rem_ms } else { backoff_ms }
+    sleep_ms(w, nap_ms.to_int()) // timer: bounded 1/2/5 ms backoff waiting for killed child before detached reap
+  }
+  if reaped {
+    proc::child_close(w, child)
+    return false
+  }
+  if station_sys::os_name() != "win32" && unsafe { upkeep_reap_handle_later(child.handle, notify_fd) } == 1 {
+    return true
+  }
+  if !fallback_wait {
+    return false
+  }
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  false
+}
 
 struct TreeGate {
   mut reaped : Bool
@@ -433,11 +489,10 @@ pub fn run_nul_lines_streaming(
   })
   tree.close()
   if !let_go_done {
-    let _ = proc::child_kill_tree(w, child)
-    held.reaping()
-    let _ = proc::child_wait(w, child)
+    let _ = reap_nul_child_with(w, child, held, NUL_STREAM_REAP_MS, true)
+  } else {
+    proc::child_close(w, child)
   }
-  proc::child_close(w, child)
   if cancelled_hit || host_runtime::cancelled(tok) { return nul_stream_result([], false, false) }
   if reached_lim { return nul_stream_result(paths, true, false, hit_limit=true) }
   if timed_out { return nul_stream_result(paths, true, true) }

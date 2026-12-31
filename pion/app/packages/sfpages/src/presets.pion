@@ -1989,7 +1989,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         }
     }))), ("instructions", codec::Json::String(signals::untracked(fn() { e.instructions.text() })))])
     let ls = e.station_labels.untracked()
-    let is_pool = !ls.is_empty() || (e.station.untracked() == "" && e.stations.untracked().length() != 1)
+    let keep_accounts = ls.is_empty() && (e.station.untracked() != "" || !e.stations.untracked().is_empty())
     if !ls.is_empty() {
       params.set("stationLabels", sp_labels_json(ls))
     } else if e.station.untracked() != "" {
@@ -1998,8 +1998,8 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
       params.set("stations", codec::Json::Array(collections::arr_map(e.stations.untracked(), fn(s) { codec::Json::String(s) })))
     }
     if e.model.untracked() is Some(m) && m.model != "" {
-      // An account is one station's: a preset bound to a pool (All / Labels / Many) names none.
-      params.set("model", codec::Json::Object(preset_model_params(m, !is_pool)))
+      // Dynamic pools (All / Labels) carry no fixed station account; explicit single or multi-station presets keep accounts.
+      params.set("model", codec::Json::Object(preset_model_params(m, keep_accounts)))
     }
     let save_project_step = fn(target_id : String) {
       let proj = e.folder.untracked()
@@ -2738,10 +2738,10 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       for said in [effort_text(m.effort.unwrap_or("")), preset_speed_text(m), preset_context_text(m.context.unwrap_or(0))] {
         if said != "" { parts.push(said) }
       }
-      // (an account is one station's: none is said of a preset bound to a pool)
-      let is_single = e.station_labels.get().is_empty() && e.station.get() != ""
+      // Dynamic pools (All / Labels) carry no fixed station account; explicit single or multi-station presets keep accounts.
+      let keep_accounts = e.station_labels.get().is_empty() && (e.station.get() != "" || !e.stations.get().is_empty())
       let account = if e.picked_here.get() && same(m) { settings::text(settings::field(pick_v(), "account"), "text") } else { "" }
-      if !is_single {
+      if !keep_accounts {
         ()
       } else if account != "" {
         parts.push(account)
@@ -2815,8 +2815,8 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
           sfbase::answer_unread,
         )
         if signals::untracked(model) is Some(m) {
-          let is_single = e.station_labels.untracked().is_empty() && e.station.untracked() != ""
-          let save_p = preset_model_params(m, is_single)
+          let keep_accounts = e.station_labels.untracked().is_empty() && (e.station.untracked() != "" || !e.stations.untracked().is_empty())
+          let save_p = preset_model_params(m, keep_accounts)
           save_p.set("station", codec::Json::String(target))
           save_p.set("of", codec::Json::String(of))
           (src.call)("pick.save", codec::Json::Object(save_p), sfbase::answer_unread)
@@ -2844,12 +2844,6 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
 fn preset_capsule_pill(parent : view::View, lead : (view::View) -> Unit, words : () -> String, has_value : () -> Bool, on_open : (view::View) -> Unit, clear_label : () -> String, on_clear : () -> Unit) -> Unit {
   sf::filter_pill_node(parent, words, on_open, picked=has_value, lead=lead, clear=on_clear, clear_label=clear_label, loc="src/sfpages/presets.pion@stillfail")
   |> ignore
-}
-
-///|
-fn preset_station_id(s : codec::Json) -> String {
-  let id = settings::text(Some(s), "id")
-  if id != "" { id } else { settings::text(Some(s), "station") }
 }
 
 ///|
@@ -2944,13 +2938,25 @@ fn preset_station_open(src : sfbase::Source, address : String, stations : Preset
       sf::button_node(bar, fn() { sf::t("web-main.newChat.confirmSelection") }, close, tone=.Primary, loc="src/sfpages/presets.pion@stillfail") |> ignore
     }, loc="src/sfpages/presets.pion@stillfail")
   }
+  let on_toggle_multi = fn() {
+    let next_on = !multi_on.untracked()
+    multi_on.set(next_on)
+    if !next_on && mode_sig.untracked() == "stations" {
+      let cur = ids_sig.untracked()
+      if cur.length() >= 2 {
+        ids_sig.set([cur[0]])
+        mode_sig.set("station")
+        sync_to_editing()
+      }
+    }
+  }
   if signals::untracked(stations_fn).length() >= station_table_from {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_many_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id)
+      station_many_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, on_toggle_multi=on_toggle_multi)
     }, from=.Unanchored, w=740.0, wide=true, hugs_centred=true, foot=footer, foot_visible=show_done)
   } else {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_few_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id)
+      station_few_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, on_toggle_multi=on_toggle_multi)
     }, from=from, w=420.0, foot=footer, foot_visible=show_done)
   }
 }

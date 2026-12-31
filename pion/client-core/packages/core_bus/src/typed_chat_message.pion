@@ -166,8 +166,6 @@ pub struct TypedNoticeShown {
   pub count : Option[Int64]
   pub last_seq : Option[Int64]
   pub opened_chat : Option[Bool]
-  pub job_action : Option[String]
-  pub job_id : Option[String]
 }
 
 #derive(Eq, Json)
@@ -178,6 +176,7 @@ pub struct TypedMessageDecision {
   pub chosen : Option[String]
   pub chosen_options : Option[Rows[String]]
   pub chosen_answers : Option[Rows[StringList]]
+  pub chosen_notes : Option[Rows[String]]
   pub text : Option[String]
 }
 
@@ -402,7 +401,13 @@ pub struct TypedSignInAsk {
 #json(rename_all = "camelCase")
 pub struct TypedDecisionQuestion {
   pub question : String
+  pub context : Option[String]
+  pub context_md : Option[TypedMd]
+  pub quote : Option[TypedQuote]
   pub multiple : Option[Bool]
+  pub optional : Option[Bool]
+  pub allow_text : Option[Bool]
+  pub placeholder : Option[String]
   pub options : Rows[TypedDecisionOption]
 }
 
@@ -498,7 +503,7 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   if m.install.is_some() { return true }
   guard m.notice is Some(n) else { return false }
   if n.standing.is_some() || n.software.is_some() { return true }
-  let said = [n.note, n.said, n.proxy_action, n.job_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  let said = [n.note, n.said, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
   for v in said {
     if v.unwrap_or("") != "" { return true }
   }

@@ -1,0 +1,721 @@
+// Handle-based directory opener, trusted symlink alias binder, zero-alloc ASCII-folded
+// TCC/name helpers, and bounded file reader for macOS Spotlight fallback.
+// Performs zero `real()` and zero path-based `stat` calls.
+// Explicit invariant: `vw_step_segs_nofollow` calls `fs::open_subdir` directly (which enforces
+// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` on POSIX and `FILE_FLAG_OPEN_REPARSE_POINT`
+// + directory/nofollow checks on Windows) after TCC checks, fetching intermediate
+// `fs::dir_metadata` lazily only when `check_tcc && vw_is_darwin_tcc_top_name_ci(seg)` and
+// always checking `base_id`/`expected_id` at the verified endpoints.
+
+import "fs"
+import "station_common"
+import "station_sys"
+
+let VW_RO_OPTS : fs::OpenOptions = fs::OpenOptions::{ ..fs::open_options(), nonblock: true, nofollow: true }
+let VW_MAX_CONTENT_BYTES : Int64 = 262144L
+let VW_SCRATCH_BYTES : Int = 65536
+
+struct TrustedAliasLink {
+  parent_segs : Array[String]
+  parent_id : (Int64, Int64)
+  name : String
+  expected_target : String
+}
+
+struct VerifiedRoot {
+  orig : String
+  canon : String
+  base_segs : Array[String]
+  base_id : (Int64, Int64)
+  alias_links : Array[TrustedAliasLink]
+  rel_segs : Array[String]
+  dir_id : (Int64, Int64)
+}
+
+enum ResolveHomeAliases {
+  Resolved(Array[String], (Int64, Int64), Array[TrustedAliasLink])
+  Unsafe
+  Aborted
+}
+
+enum OpenVerifiedDir {
+  Opened(fs::Dir, (Int64, Int64))
+  SkipProtected
+  Changed
+  Aborted
+}
+
+enum ReadOpenFile {
+  Ok(Bytes, Int64, Int64)
+  Skip
+  ReadErr
+  Aborted
+}
+
+fn vw_join_child(parent : String, entry : String) -> String {
+  if parent == "/" { "/" + entry } else { parent + "/" + entry }
+}
+
+fn vw_join_segs(segs : Array[String]) -> String {
+  let mut out = "/"
+  for seg in segs { out = vw_join_child(out, seg) }
+  out
+}
+
+fn vw_push_seg(segs : Array[String], seg : String) -> Array[String] {
+  let out : Array[String] = []
+  for s in segs { out.push(s) }
+  out.push(seg)
+  out
+}
+
+fn vw_ascii_lower_cu(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn vw_str_eq_ci(s : String, lower : String) -> Bool {
+  let n = lower.length()
+  if s.length() != n { return false }
+  for i in 0..<n {
+    if vw_ascii_lower_cu(s.code_unit_at(i)) != lower.code_unit_at(i) { return false }
+  }
+  true
+}
+
+fn vw_str_ends_with_ci(s : String, lower_suffix : String) -> Bool {
+  let sl = s.length()
+  let nl = lower_suffix.length()
+  if sl < nl { return false }
+  let off = sl - nl
+  for i in 0..<nl {
+    if vw_ascii_lower_cu(s.code_unit_at(off + i)) != lower_suffix.code_unit_at(i) { return false }
+  }
+  true
+}
+
+fn vw_ascii_folded_contains(hay : String, lower_needle : String) -> Bool {
+  let wlen = lower_needle.length().to_int64()
+  if wlen <= 0L { return true }
+  let hlen = hay.length().to_int64()
+  if hlen < wlen { return false }
+  (unsafe { upkeep_ascii_folded_contains(hay.as_cstr(), hlen, lower_needle.as_cstr(), wlen) }) != 0
+}
+
+fn vw_entry_contains_all_words_ci(entry : String, words : Array[String]) -> Bool {
+  let hlen = entry.length().to_int64()
+  for w in words {
+    let wlen = w.length().to_int64()
+    if wlen <= 0L { continue }
+    if hlen < wlen { return false }
+    if (unsafe { upkeep_ascii_folded_contains(entry.as_cstr(), hlen, w.as_cstr(), wlen) }) == 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn vw_is_darwin_tcc_top_name_ci(name : String) -> Bool {
+  match name.length() {
+    6 => vw_str_eq_ci(name, "movies")
+    7 => vw_str_eq_ci(name, "desktop") || vw_str_eq_ci(name, "library")
+    9 => vw_str_eq_ci(name, "documents") || vw_str_eq_ci(name, "downloads")
+    _ => false
+  }
+}
+
+fn vw_is_darwin_tcc_bundle_name_ci(name : String) -> Bool {
+  if !vw_str_ends_with_ci(name, "library") { return false }
+  vw_str_ends_with_ci(name, ".photoslibrary") ||
+  vw_str_ends_with_ci(name, ".photolibrary") ||
+  vw_str_ends_with_ci(name, ".migratedphotolibrary") ||
+  vw_str_ends_with_ci(name, ".musiclibrary") ||
+  vw_str_ends_with_ci(name, ".tvlibrary") ||
+  vw_str_ends_with_ci(name, ".aplibrary")
+}
+
+fn vw_is_text_ext_ci(name : String) -> Bool {
+  let n = name.length()
+  if n < 2 { return false }
+  let min_dot = if n > 5 { n - 5 } else { 0 }
+  let mut dot = -1
+  let mut i = n - 1
+  while i >= min_dot {
+    if name.code_unit_at(i) == 46 { dot = i; break }
+    i -= 1
+  }
+  if dot < 0 { return false }
+  let ext_len = n - dot
+  if ext_len == 2 {
+    return vw_str_ends_with_ci(name, ".c") || vw_str_ends_with_ci(name, ".h")
+  }
+  if ext_len == 3 {
+    for ext in [".md", ".ts", ".js", ".rs", ".py", ".go", ".sh"] {
+      if vw_str_ends_with_ci(name, ext) { return true }
+    }
+    return false
+  }
+  if ext_len == 4 {
+    for ext in [
+      ".txt", ".tsx", ".jsx", ".mjs", ".cjs", ".mbt", ".cpp", ".hpp",
+      ".yml", ".css", ".sql", ".log", ".csv", ".xml", ".ini", ".cfg",
+    ] {
+      if vw_str_ends_with_ci(name, ext) { return true }
+    }
+    return false
+  }
+  if ext_len == 5 {
+    for ext in [".json", ".pion", ".toml", ".yaml", ".html", ".conf"] {
+      if vw_str_ends_with_ci(name, ext) { return true }
+    }
+  }
+  false
+}
+
+fn vw_lower_tcc_segs(path : String, empty : Array[String]) -> Array[String] {
+  if path == "" || !path.starts_with("/") { return empty }
+  let raw = strip_apfs_data_segs_ci(spotlight_path_segments(path))
+  if raw.length() == 0 { return empty }
+  let out : Array[String] = []
+  for seg in raw { out.push(station_common::ascii_lower(seg)) }
+  out
+}
+
+fn vw_path_seg_at(base_segs : Array[String], rel_segs : Array[String], i : Int) -> String {
+  let bl = base_segs.length()
+  if i < bl { base_segs[i] } else { rel_segs[i - bl] }
+}
+
+fn vw_apfs_offset_pair(base_segs : Array[String], rel_segs : Array[String], total : Int) -> Int {
+  if total < 4 { return 0 }
+  if !vw_str_eq_ci(vw_path_seg_at(base_segs, rel_segs, 0), "system") ||
+  !vw_str_eq_ci(vw_path_seg_at(base_segs, rel_segs, 1), "volumes") ||
+  !vw_str_eq_ci(vw_path_seg_at(base_segs, rel_segs, 2), "data") {
+    return 0
+  }
+  let first = vw_path_seg_at(base_segs, rel_segs, 3)
+  let is_firm = vw_str_eq_ci(first, "users") ||
+  vw_str_eq_ci(first, "applications") ||
+  vw_str_eq_ci(first, "library") ||
+  vw_str_eq_ci(first, "opt") ||
+  vw_str_eq_ci(first, "private") ||
+  vw_str_eq_ci(first, "cores") ||
+  (vw_str_eq_ci(first, "usr") && total > 4 && vw_str_eq_ci(vw_path_seg_at(base_segs, rel_segs, 4), "local"))
+  if is_firm { 3 } else { 0 }
+}
+
+fn vw_segs_match_lower_at(base_segs : Array[String], rel_segs : Array[String], off : Int, lower_segs : Array[String]) -> Bool {
+  for i in 0..<lower_segs.length() {
+    if !vw_str_eq_ci(vw_path_seg_at(base_segs, rel_segs, off + i), lower_segs[i]) { return false }
+  }
+  true
+}
+
+fn vw_matches_home_tcc(
+  base_segs : Array[String],
+  rel_segs : Array[String],
+  parent_len : Int,
+  home_tcc_segs : Array[String],
+) -> Bool {
+  let hl = home_tcc_segs.length()
+  if hl == 0 { return false }
+  let total = base_segs.length() + parent_len
+  let off = vw_apfs_offset_pair(base_segs, rel_segs, total)
+  total - off == hl && vw_segs_match_lower_at(base_segs, rel_segs, off, home_tcc_segs)
+}
+
+fn vw_path_is_home_tcc(path : String, home_tcc_segs : Array[String]) -> Bool {
+  if home_tcc_segs.length() == 0 || path == "" || !path.starts_with("/") { return false }
+  let empty : Array[String] = []
+  vw_matches_home_tcc(spotlight_path_segments(path), empty, 0, home_tcc_segs)
+}
+
+fn vw_segs_under_tcc(
+  segs : Array[String],
+  home_tcc_segs : Array[String],
+  rhome_tcc_segs : Array[String],
+) -> Bool {
+  let total = segs.length()
+  for seg in segs {
+    if seg == ".." || vw_is_darwin_tcc_bundle_name_ci(seg) { return true }
+  }
+  let empty : Array[String] = []
+  let off = vw_apfs_offset_pair(segs, empty, total)
+  let hl = home_tcc_segs.length()
+  if hl > 0 && total - off > hl && vw_is_darwin_tcc_top_name_ci(segs[off + hl]) && vw_segs_match_lower_at(segs, empty, off, home_tcc_segs) {
+    return true
+  }
+  let rl = rhome_tcc_segs.length()
+  rl > 0 && total - off > rl && vw_is_darwin_tcc_top_name_ci(segs[off + rl]) && vw_segs_match_lower_at(segs, empty, off, rhome_tcc_segs)
+}
+
+/// Filters `protect` to rules strictly beneath `dir/`, returning shared `empty` when none apply.
+fn vw_filter_active_protect(dir : String, protect : Array[String], empty : Array[String]) -> Array[String] {
+  if protect.length() == 0 { return empty }
+  let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
+  let plen = prefix.length()
+  let mut out : Option[Array[String]] = None
+  for rule in protect {
+    if rule == "" { continue }
+    let r = if rule.length() > 1 && rule.ends_with("/") { rule.slice(0, rule.length() - 1) } else { rule }
+    if r.length() > plen && r.starts_with(prefix) {
+      match out {
+        Some(arr) => arr.push(rule)
+        None => { let arr : Array[String] = [rule]; out = Some(arr) }
+      }
+    }
+  }
+  match out { Some(arr) => arr; None => empty }
+}
+
+/// Resolves `priv_home` from `/` segment-by-segment, recording up to 8 symlink hops as
+/// `TrustedAliasLink` entries (never opening untrusted targets without walking them).
+/// For direct paths with no symlinks, `alias_links` is empty.
+fn resolve_home_with_aliases(
+  w : World,
+  priv_home : String,
+  resolved_priv : String,
+  is_cut : () -> Bool,
+) -> ResolveHomeAliases {
+  let target_norm = normalize_mount_path(resolved_priv)
+  let orig_norm = normalize_mount_path(priv_home)
+  if orig_norm == "" || target_norm == "" { return ResolveHomeAliases::Unsafe }
+  let links : Array[TrustedAliasLink] = []
+  let mut pending = spotlight_path_segments(orig_norm)
+  let mut pos = 0
+  let mut hops = 0
+  let mut cur_segs : Array[String] = []
+  if is_cut() { return ResolveHomeAliases::Aborted }
+  let mut cur_d = match fs::open_dir(w, "/") {
+    Ok(d) => d
+    Err(_) => return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+  }
+  if is_cut() { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Aborted }
+  let mut cur_id : (Int64, Int64) = match fs::dir_metadata(w, cur_d) {
+    Ok(m) if m.kind is fs::FileKind::Dir => (m.dev, m.ino)
+    _ => {
+      let _ = fs::dir_close(w, cur_d)
+      return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+    }
+  }
+  while pos < pending.length() {
+    if is_cut() { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Aborted }
+    let seg = pending[pos]
+    pos += 1
+    let next_path = vw_join_child(vw_join_segs(cur_segs), seg)
+    if seg == ".." ||
+    vw_is_darwin_tcc_bundle_name_ci(seg) ||
+    file_search_is_tcc_protected_path(next_path, priv_home, resolved_priv) {
+      let _ = fs::dir_close(w, cur_d)
+      return ResolveHomeAliases::Unsafe
+    }
+    let meta = fs::dir_try_symlink_metadata_at(w, cur_d, seg)
+    if is_cut() { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Aborted }
+    match meta {
+      Ok(Some(m)) if m.kind is fs::FileKind::Dir => {
+        let next_d = match fs::open_subdir(w, cur_d, seg) {
+          Ok(d) => d
+          Err(_) => {
+            let _ = fs::dir_close(w, cur_d)
+            return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+          }
+        }
+        let _ = fs::dir_close(w, cur_d)
+        if is_cut() { let _ = fs::dir_close(w, next_d); return ResolveHomeAliases::Aborted }
+        let next_id : (Int64, Int64) = match fs::dir_metadata(w, next_d) {
+          Ok(nm) if nm.kind is fs::FileKind::Dir => (nm.dev, nm.ino)
+          _ => {
+            let _ = fs::dir_close(w, next_d)
+            return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+          }
+        }
+        cur_d = next_d
+        cur_id = next_id
+        cur_segs.push(seg)
+      }
+      Ok(Some(m)) if m.kind is fs::FileKind::Symlink => {
+        hops += 1
+        if hops > 8 { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Unsafe }
+        let parent_copy : Array[String] = []
+        for s in cur_segs { parent_copy.push(s) }
+        let link_path = vw_join_child(vw_join_segs(cur_segs), seg)
+        let target_opt = station_sys::readlink(link_path)
+        if is_cut() { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Aborted }
+        let target = match target_opt {
+          Some(t) if t != "" => t
+          _ => { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Unsafe }
+        }
+        links.push(TrustedAliasLink::{ parent_segs: parent_copy, parent_id: cur_id, name: seg, expected_target: target })
+        let next_pending : Array[String] = []
+        if !target.starts_with("/") {
+          for s in cur_segs { next_pending.push(s) }
+        }
+        for part in target.split("/") {
+          if part == "" || part == "." { continue }
+          if part == ".." {
+            if next_pending.length() == 0 { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Unsafe }
+            let _ = next_pending.pop()
+          } else {
+            next_pending.push(part)
+          }
+        }
+        for i in pos..<pending.length() { next_pending.push(pending[i]) }
+        let _ = fs::dir_close(w, cur_d)
+        if is_cut() { return ResolveHomeAliases::Aborted }
+        cur_d = match fs::open_dir(w, "/") {
+          Ok(d) => d
+          Err(_) => return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+        }
+        if is_cut() { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Aborted }
+        cur_id = match fs::dir_metadata(w, cur_d) {
+          Ok(rm) if rm.kind is fs::FileKind::Dir => (rm.dev, rm.ino)
+          _ => {
+            let _ = fs::dir_close(w, cur_d)
+            return if is_cut() { ResolveHomeAliases::Aborted } else { ResolveHomeAliases::Unsafe }
+          }
+        }
+        cur_segs = []
+        pending = next_pending
+        pos = 0
+      }
+      _ => { let _ = fs::dir_close(w, cur_d); return ResolveHomeAliases::Unsafe }
+    }
+  }
+  let _ = fs::dir_close(w, cur_d)
+  if is_cut() { return ResolveHomeAliases::Aborted }
+  if vw_join_segs(cur_segs) != target_norm { return ResolveHomeAliases::Unsafe }
+  ResolveHomeAliases::Resolved(cur_segs, cur_id, links)
+}
+
+fn vw_dir_id_of(w : World, d : fs::Dir, is_cut : () -> Bool) -> Result[(Int64, Int64), OpenVerifiedDir] {
+  if is_cut() { return Err(OpenVerifiedDir::Aborted) }
+  match fs::dir_metadata(w, d) {
+    Ok(m) if m.kind is fs::FileKind::Dir => {
+      if is_cut() { Err(OpenVerifiedDir::Aborted) } else { Ok((m.dev, m.ino)) }
+    }
+    _ => if is_cut() { Err(OpenVerifiedDir::Aborted) } else { Err(OpenVerifiedDir::Changed) }
+  }
+}
+
+/// Steps `cur_d` through `step_segs` using `fs::open_subdir` directly (enforcing `O_NOFOLLOW |
+/// O_DIRECTORY` on POSIX and `FILE_FLAG_OPEN_REPARSE_POINT` + directory/nofollow checks on Windows).
+/// Intermediate `fs::dir_metadata` is fetched lazily only when `check_tcc && vw_is_darwin_tcc_top_name_ci(seg)`.
+fn vw_step_segs_nofollow(
+  w : World,
+  init_d : fs::Dir,
+  init_have_id : Bool,
+  init_id : (Int64, Int64),
+  base_segs : Array[String],
+  rel_segs : Array[String],
+  is_rel : Bool,
+  check_tcc : Bool,
+  home_tcc_segs : Array[String],
+  rhome_tcc_segs : Array[String],
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> Result[(fs::Dir, Bool, (Int64, Int64)), OpenVerifiedDir] {
+  let mut cur_d = init_d
+  let mut have_id = init_have_id
+  let mut cur_id = init_id
+  let step_segs = if is_rel { rel_segs } else { base_segs }
+  let bl = base_segs.length()
+  let sl = step_segs.length()
+  for i in 0..<sl {
+    if is_cut() { let _ = fs::dir_close(w, cur_d); return Err(OpenVerifiedDir::Aborted) }
+    let seg = step_segs[i]
+    if check_tcc {
+      if seg == ".." || vw_is_darwin_tcc_bundle_name_ci(seg) {
+        let _ = fs::dir_close(w, cur_d)
+        return Err(OpenVerifiedDir::SkipProtected)
+      }
+      if vw_is_darwin_tcc_top_name_ci(seg) {
+        let parent_len = if is_rel { i } else { i - bl }
+        if vw_matches_home_tcc(base_segs, rel_segs, parent_len, home_tcc_segs) ||
+        vw_matches_home_tcc(base_segs, rel_segs, parent_len, rhome_tcc_segs) {
+          let _ = fs::dir_close(w, cur_d)
+          return Err(OpenVerifiedDir::SkipProtected)
+        }
+        if !have_id {
+          match vw_dir_id_of(w, cur_d, is_cut) {
+            Ok(cid) => { cur_id = cid; have_id = true }
+            Err(e) => { let _ = fs::dir_close(w, cur_d); return Err(e) }
+          }
+        }
+        if cur_id == home_id {
+          let _ = fs::dir_close(w, cur_d)
+          return Err(OpenVerifiedDir::SkipProtected)
+        }
+      }
+    }
+    if is_cut() { let _ = fs::dir_close(w, cur_d); return Err(OpenVerifiedDir::Aborted) }
+    let next_d = match fs::open_subdir(w, cur_d, seg) {
+      Ok(d) => d
+      Err(_) => {
+        let _ = fs::dir_close(w, cur_d)
+        return Err(if is_cut() { OpenVerifiedDir::Aborted } else { OpenVerifiedDir::Changed })
+      }
+    }
+    let _ = fs::dir_close(w, cur_d)
+    if is_cut() { let _ = fs::dir_close(w, next_d); return Err(OpenVerifiedDir::Aborted) }
+    cur_d = next_d
+    have_id = false
+  }
+  Ok((cur_d, have_id, cur_id))
+}
+
+fn vw_open_dir_chain_pair(
+  w : World,
+  base_segs : Array[String],
+  base_id : Option[(Int64, Int64)],
+  rel_segs : Array[String],
+  check_base_tcc : Bool,
+  check_rel_tcc : Bool,
+  home_tcc_segs : Array[String],
+  rhome_tcc_segs : Array[String],
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> OpenVerifiedDir {
+  if is_cut() { return OpenVerifiedDir::Aborted }
+  let root_d = match fs::open_dir(w, "/") {
+    Ok(d) => d
+    Err(_) => return if is_cut() { OpenVerifiedDir::Aborted } else { OpenVerifiedDir::Changed }
+  }
+  if is_cut() { let _ = fs::dir_close(w, root_d); return OpenVerifiedDir::Aborted }
+  let (d1, h1, id1) = match vw_step_segs_nofollow(
+    w, root_d, false, (0L, 0L), base_segs, rel_segs, false, check_base_tcc, home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
+  ) {
+    Ok(v) => v
+    Err(e) => return e
+  }
+  let mut cur_d = d1
+  let mut have_id = h1
+  let mut cur_id = id1
+  match base_id {
+    Some(bid) => {
+      match vw_dir_id_of(w, cur_d, is_cut) {
+        Ok(cid) => {
+          if cid != bid { let _ = fs::dir_close(w, cur_d); return OpenVerifiedDir::Changed }
+          cur_id = cid
+          have_id = true
+        }
+        Err(e) => { let _ = fs::dir_close(w, cur_d); return e }
+      }
+    }
+    None => ()
+  }
+  if rel_segs.length() > 0 {
+    match vw_step_segs_nofollow(
+      w, cur_d, have_id, cur_id, base_segs, rel_segs, true, check_rel_tcc, home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
+    ) {
+      Ok((d2, h2, id2)) => { cur_d = d2; have_id = h2; cur_id = id2 }
+      Err(e) => return e
+    }
+  }
+  if !have_id {
+    match vw_dir_id_of(w, cur_d, is_cut) {
+      Ok(cid) => cur_id = cid
+      Err(e) => { let _ = fs::dir_close(w, cur_d); return e }
+    }
+  }
+  if is_cut() { let _ = fs::dir_close(w, cur_d); return OpenVerifiedDir::Aborted }
+  OpenVerifiedDir::Opened(cur_d, cur_id)
+}
+
+/// Walks `segs` strictly from `/` using `open_subdir` and `fs::dir_metadata`, rejecting symlinks,
+/// non-directories, and (when `check_tcc` is true) TCC-protected paths or children of `home_id`.
+fn open_dir_chain_from_root(
+  w : World,
+  segs : Array[String],
+  check_tcc : Bool,
+  priv_home : String,
+  resolved_priv : String,
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> OpenVerifiedDir {
+  let empty : Array[String] = []
+  let home_tcc_segs = if check_tcc { vw_lower_tcc_segs(priv_home, empty) } else { empty }
+  let rhome_tcc_segs = if check_tcc && resolved_priv != priv_home { vw_lower_tcc_segs(resolved_priv, empty) } else { empty }
+  vw_open_dir_chain_pair(w, segs, None, empty, check_tcc, false, home_tcc_segs, rhome_tcc_segs, home_id, is_cut)
+}
+
+enum VerifyAliasResult {
+  Ok
+  Changed
+  Aborted
+}
+
+fn verify_alias_links(
+  w : World,
+  alias_links : Array[TrustedAliasLink],
+  home_tcc_segs : Array[String],
+  rhome_tcc_segs : Array[String],
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> VerifyAliasResult {
+  let empty : Array[String] = []
+  for link in alias_links {
+    if is_cut() { return VerifyAliasResult::Aborted }
+    if link.name == ".." ||
+    vw_is_darwin_tcc_bundle_name_ci(link.name) ||
+    vw_segs_under_tcc(link.parent_segs, home_tcc_segs, rhome_tcc_segs) ||
+    (vw_is_darwin_tcc_top_name_ci(link.name) && (
+      vw_matches_home_tcc(link.parent_segs, empty, 0, home_tcc_segs) ||
+      vw_matches_home_tcc(link.parent_segs, empty, 0, rhome_tcc_segs)
+    )) {
+      return VerifyAliasResult::Changed
+    }
+    let parent_d = match vw_open_dir_chain_pair(
+      w, link.parent_segs, None, empty, true, false, home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
+    ) {
+      OpenVerifiedDir::Opened(d, pid) => {
+        if pid != link.parent_id || (pid == home_id && vw_is_darwin_tcc_top_name_ci(link.name)) {
+          let _ = fs::dir_close(w, d)
+          return VerifyAliasResult::Changed
+        }
+        d
+      }
+      OpenVerifiedDir::SkipProtected => return VerifyAliasResult::Changed
+      OpenVerifiedDir::Changed => return VerifyAliasResult::Changed
+      OpenVerifiedDir::Aborted => return VerifyAliasResult::Aborted
+    }
+    if is_cut() { let _ = fs::dir_close(w, parent_d); return VerifyAliasResult::Aborted }
+    let meta = fs::dir_try_symlink_metadata_at(w, parent_d, link.name)
+    let _ = fs::dir_close(w, parent_d)
+    if is_cut() { return VerifyAliasResult::Aborted }
+    match meta {
+      Ok(Some(m)) if m.kind is fs::FileKind::Symlink => ()
+      _ => return VerifyAliasResult::Changed
+    }
+    if is_cut() { return VerifyAliasResult::Aborted }
+    let link_path = vw_join_child(vw_join_segs(link.parent_segs), link.name)
+    let target_opt = station_sys::readlink(link_path)
+    if is_cut() { return VerifyAliasResult::Aborted }
+    match target_opt {
+      Some(t) if t == link.expected_target => ()
+      _ => return VerifyAliasResult::Changed
+    }
+  }
+  VerifyAliasResult::Ok
+}
+
+fn vw_open_verified_dir_nofollow_precomp(
+  w : World,
+  base_segs : Array[String],
+  base_id : Option[(Int64, Int64)],
+  alias_links : Array[TrustedAliasLink],
+  rel_segs : Array[String],
+  expected_id : Option[(Int64, Int64)],
+  home_tcc_segs : Array[String],
+  rhome_tcc_segs : Array[String],
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> OpenVerifiedDir {
+  if is_cut() { return OpenVerifiedDir::Aborted }
+  if vw_segs_under_tcc(base_segs, home_tcc_segs, rhome_tcc_segs) {
+    return OpenVerifiedDir::SkipProtected
+  }
+  if alias_links.length() > 0 {
+    match verify_alias_links(w, alias_links, home_tcc_segs, rhome_tcc_segs, home_id, is_cut) {
+      VerifyAliasResult::Ok => ()
+      VerifyAliasResult::Changed => return OpenVerifiedDir::Changed
+      VerifyAliasResult::Aborted => return OpenVerifiedDir::Aborted
+    }
+  }
+  let (cur_d, cur_id) = match vw_open_dir_chain_pair(
+    w, base_segs, base_id, rel_segs, false, true, home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
+  ) {
+    OpenVerifiedDir::Opened(d, cid) => (d, cid)
+    other => return other
+  }
+  match expected_id {
+    Some(eid) if cur_id != eid => {
+      let _ = fs::dir_close(w, cur_d)
+      return OpenVerifiedDir::Changed
+    }
+    _ => ()
+  }
+  if is_cut() { let _ = fs::dir_close(w, cur_d); return OpenVerifiedDir::Aborted }
+  OpenVerifiedDir::Opened(cur_d, cur_id)
+}
+
+/// Validates every `TrustedAliasLink`, opens `base_segs` from `/` verifying `base_id`, then
+/// traverses `rel_segs` strictly by handle without `real()`, verifying TCC, `open_subdir` nofollow,
+/// and optional `expected_id`. Closes every intermediate and rejected handle.
+fn open_verified_dir_nofollow(
+  w : World,
+  base_segs : Array[String],
+  base_id : Option[(Int64, Int64)],
+  alias_links : Array[TrustedAliasLink],
+  rel_segs : Array[String],
+  expected_id : Option[(Int64, Int64)],
+  priv_home : String,
+  resolved_priv : String,
+  home_id : (Int64, Int64),
+  is_cut : () -> Bool,
+) -> OpenVerifiedDir {
+  let empty : Array[String] = []
+  let home_tcc_segs = vw_lower_tcc_segs(priv_home, empty)
+  let rhome_tcc_segs = if resolved_priv != priv_home { vw_lower_tcc_segs(resolved_priv, empty) } else { empty }
+  vw_open_verified_dir_nofollow_precomp(
+    w, base_segs, base_id, alias_links, rel_segs, expected_id, home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
+  )
+}
+
+/// Reads a regular, non-surrogate file `<= max_bytes`, checking `is_cut()` at open, metadata, and
+/// before/after every `fs::read_at`. Reuses one bounded scratch buffer (`<= 65,536 B`) on short reads
+/// and always closes `f`.
+fn read_open_file_if_le(w : World, f : fs::File, max_bytes : Int64, is_cut : () -> Bool) -> ReadOpenFile {
+  if is_cut() { let _ = fs::close(w, f); return ReadOpenFile::Aborted }
+  let meta_res = fs::file_metadata(w, f)
+  if is_cut() { let _ = fs::close(w, f); return ReadOpenFile::Aborted }
+  let out : ReadOpenFile = match meta_res {
+    Ok(m) if m.kind is fs::FileKind::File => {
+      if fs::is_name_surrogate(m) || m.size > max_bytes {
+        ReadOpenFile::Skip
+      } else if m.size < 0L {
+        ReadOpenFile::ReadErr
+      } else {
+        let total = m.size.to_int()
+        if total == 0 {
+          ReadOpenFile::Ok(Bytes::new(0), m.size, m.mtime_ms)
+        } else {
+          let buf = Bytes::new(total)
+          let mut scratch : Option[Bytes] = None
+          let mut done = 0
+          let mut aborted = false
+          let mut ok = true
+          while done < total {
+            if is_cut() { aborted = true; break }
+            let rem = total - done
+            let dst = if done == 0 {
+              buf
+            } else {
+              let s = match scratch {
+                Some(v) => v
+                None => {
+                  let sz = if rem < VW_SCRATCH_BYTES { rem } else { VW_SCRATCH_BYTES }
+                  let nb = Bytes::new(sz)
+                  scratch = Some(nb)
+                  nb
+                }
+              }
+              if rem < s.length() { s.slice(0, rem) } else { s }
+            }
+            let rd = fs::read_at(w, f, done.to_int64(), dst)
+            if is_cut() { aborted = true; break }
+            match rd {
+              Ok(n) if n > 0 => {
+                if done > 0 { dst.blit_to(buf, 0, done, n) }
+                done += n
+              }
+              _ => { ok = false; break }
+            }
+          }
+          if aborted { ReadOpenFile::Aborted } else if !ok || done < total { ReadOpenFile::ReadErr } else { ReadOpenFile::Ok(buf, m.size, m.mtime_ms) }
+        }
+      }
+    }
+    _ => ReadOpenFile::ReadErr
+  }
+  let _ = fs::close(w, f)
+  out
+}

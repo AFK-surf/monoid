@@ -84,6 +84,7 @@ struct ChatJump {
 enum ChatStandAt {
   AtWindow(Double)
   UnderBar(Double)
+  SoughtUnderBar(Double)
 }
 
 ///|
@@ -92,6 +93,7 @@ fn chat_stand_offset(at : ChatStandAt, cover : Double) -> Double {
   match at {
     .AtWindow(kept) => sfbase::kept_place_under(kept, cover)
     .UnderBar(into) => into
+    .SoughtUnderBar(_) => 0.0
   }
 }
 
@@ -379,7 +381,10 @@ fn chat_stand(jump : ChatJump, place : view::ListPlace[String], k : String, at :
   }
   jump.landing = true
   jump.stood = (Option::None, "", 0.0)
-  place.bring(k, slice=slice, offset=chat_stand_offset(at, cover), glide=glide, sought=sought)
+  match at {
+    .SoughtUnderBar(lead) => place.bring_sought(k, slice=slice, under=lead)
+    _ => place.bring(k, slice=slice, offset=chat_stand_offset(at, cover), glide=glide, sought=sought)
+  }
 }
 
 ///|
@@ -404,6 +409,11 @@ fn chat_stand_again(jump : ChatJump, place : view::ListPlace[String], to : Doubl
       sfbase::kept_place_under(kept, now)
     }
     UnderBar(into) => into - (to - now)
+    SoughtUnderBar(lead) => {
+      jump.stand_cover = to
+      place.bring_sought(k, slice=slice, under=lead + (to - now))
+      return
+    }
   }
   jump.stand_cover = to
   place.bring(k, slice=slice, offset=offset, glide=gliding, sought=sought)
@@ -426,16 +436,24 @@ fn chat_stand_left(jump : ChatJump, chat : String) -> Unit {
 }
 
 ///|
+/// Whether jumping to message `m`'s pending ask (`card`) should target the card itself
+/// (the card carries its own title/context/quote, or the message body is blank) rather than the body's top.
+fn chat_should_seek_card(m : sfbase::Message, card : Bool) -> Bool {
+  guard card else { return false }
+  let has_ctx = match m.card { Some(c) => sfbase::card_has_context(c); None => false }
+  has_ctx || utf16::trim(m.text, chars=" \n\t\r") == ""
+}
+
+///|
 /// Which slice of message `m` in row `k` holds what a go-to brings before
-/// the eyes: its last where its ask is what is gone to (`card`); where it is drawn in slices, the one
-/// the passage a quote quoted is in (`passage`), else the one where the `at`th time of `words` is (markdown_piece_with);
-/// its first else.
+/// the eyes: its last where its ask is what is gone to (`card`) and the card itself is sought; where it is drawn in
+/// slices, the one the passage a quote quoted is in (`passage`), else the one where the `at`th time of `words` is
+/// (markdown_piece_with); its first else.
 fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase::Message, card : Bool, passage : String, words : Array[String], at : Int) -> Int {
   let n = rs.slices(k)
   guard n > 1 else { return 0 }
   if card {
-    let has_ctx = match m.card { Some(c) => sfbase::card_has_context(c); None => false }
-    return if has_ctx || utf16::trim(m.text, chars=" \n\t\r") == "" {
+    return if chat_should_seek_card(m, true) {
       n - 1
     } else {
       0
@@ -767,7 +785,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               }
             }
             match picked {
-              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx, g.opened_chats))))
+              Some((idx, m)) => Some((k, m, row, Some((g, idx))))
               Option::None => None
             }
           }
@@ -809,12 +827,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     match at {
       Some((k, m, row, group_hit)) => {
         // Jumping to a notice inside a collapsed NoticeGroup marks target sought; only groups with a collapse toggle
-        // (> notice_run_whole) persist open/window state so 2-3 item jumps never lock open when a 4th item arrives.
+        // (notice_run_folds) persist open/window state so a jump in one that has none never locks it open as more come.
         match group_hit {
-          Some((first_ts, count, idx, opened_chats)) => {
-            let gk = notice_group_state_key(chat, first_ts, opened_chats)
+          Some((g, idx)) => {
+            let count = g.count
+            let gk = notice_group_state_key(chat, g.first_ts, g.opened_chats)
             notice_group_sought.put(gk, m.ts)
-            if count > notice_run_whole {
+            if notice_run_folds(g) {
               let win_start = if idx + notice_group_page <= count {
                 idx - idx % notice_group_page
               } else if count > notice_group_page {
@@ -825,7 +844,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
               view::answering(fn() {
                 notice_group_windows.put(gk, (win_start, win_end))
-                notices_open.put(gk, true)
+                notice_run_put(chat, g, true)
               })
             }
           }
@@ -877,6 +896,11 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         let asked = came && cv.state_ask != Some(target) && asks_of(cv).contains(target)
         sfbase::go_to_asks.remove(chat)
         let card = jump.ask_to == target || asked
+        let card_ctx_or_blank = chat_should_seek_card(m, card)
+        // A standalone OS notification window (chat-notice) exists solely to show the asked decision,
+        // so it still targets bare cards via bring(..., sought=true) (keeping short questions visible when they fit).
+        let standalone_ask = came && v.lent(sfbase::standalone_chat_lent) is Some(_)
+        let seek_card = card_ctx_or_blank || (card && standalone_ask)
         jump.ask_to = -1.0
         jump.around = -1.0
         jump.beyond = -1.0
@@ -893,6 +917,9 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           0
         } else if finds {
           chat_piece_sought(rs, k, row, m, false, "", find_words_in(chat), find_k())
+        } else if card && standalone_ask {
+          let n = rs.slices(k)
+          if n > 1 { n - 1 } else { 0 }
         } else {
           chat_piece_sought(rs, k, row, m, card, passage, words, sf::found_all)
         }
@@ -904,14 +931,21 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           Some(off) => off
           Option::None => sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
         }
-        // (where the reader is: the message, where its first slice is the one brought)
-        jump.went = if pk == 0 { (target, off) } else { (-1.0, 0.0) }
+        // (where the reader is: the message, where its first slice is the one brought and the card itself is not sought)
+        jump.went = if pk == 0 && !seek_card { (target, off) } else { (-1.0, 0.0) }
         // (back where the reader was: where it was in the window, as kept (its piece's top, where that is brought),
-        // whatever covers its top; else under what covers it as a go-to puts it)
+        // whatever covers its top; when seeking a contextual/blank-body card itself, align its top under the bar via
+        // bring_sought so tall cards never get centered with their title clipped off; else under what covers it as a
+        // go-to puts it)
         let stand_at = match (back_at, back) {
           (Some((_, poff)), _) => AtWindow(poff)
           (None, Some(off)) => AtWindow(off)
-          (None, None) => UnderBar(sfbase::kept_place_under(off, c))
+          (None, None) =>
+          if card_ctx_or_blank && !finds && passage == "" && words.length() == 0 {
+            SoughtUnderBar(sf::dmax(0.0, signals::untracked(top) - c))
+          } else {
+            UnderBar(sfbase::kept_place_under(off, c))
+          }
         }
         // (what was meant in it before the eyes too, where it lies low in a long message: a search's words, a quote's
         // passage, the bell's ask; not back where the reader was: ListPlace::bring's `sought`, what its words mark:
@@ -929,7 +963,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // there: back where the reader was, nothing of it shown; ⌘F's, its words marked by the find, nothing flashing;
         // a search's, its words typed in ⌘F's bar, the reader at this message of what it finds, so the bar's marks are
         // the only ones and closing it lets them go (find_open_found), nothing flashing; else it flashes, from now)
-        jump.asked_card.set(if card { k } else { "" })
+        jump.asked_card.set(if seek_card { k } else { "" })
         if back is Option::None && !finds {
           if words.length() > 0 {
             jump.flashed_notice.set(("", "", -1.0))
@@ -940,7 +974,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
             if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
               match group_hit {
-                Some((_, _, _, true)) => {
+                Some((g, _)) if g.opened_chats => {
                   jump.flashed.set(("", -1.0, ""))
                   jump.flashed_notice.set((k, m.ts, at))
                 }

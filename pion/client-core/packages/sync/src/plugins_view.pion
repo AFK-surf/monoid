@@ -242,8 +242,10 @@ fn pv_shown_of(manifest : String) -> (String, String) {
   }
 }
 
-/// The sidebar applets a row names, at most (`ROW_VIEWS`).
+/// The sidebar applets and main pages a row names, at most (`ROW_VIEWS`).
 pub let PLUGIN_ROW_VIEWS : Int = 2
+/// The chat-list views a single plugin row may list, at most.
+pub let PLUGIN_CHAT_LIST_ROW_VIEWS : Int = 8
 
 /// The titles of the views of `slot` `granted` (an entry's `granted_caps`) gives (`viewsGranted`): `ui.view` of two
 /// words, the slot and the title (`plugin_proto` grants.pion `grant_key`).
@@ -326,8 +328,8 @@ fn pv_views_of(manifest : String, granted : String) -> Array[String] {
   out
 }
 
-/// The granted views of a titled slot (`main_page`, `chat_list`), `PLUGIN_ROW_VIEWS` at most.
-fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_codec::Json] {
+/// The granted views of a titled slot (`main_page`, `chat_list`), `max_views` at most.
+fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String, max_views : Int) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let m = match base_codec::json_parse(e.manifest_json) {
     base_codec::JsonParseResult::Ok(m) => m
@@ -350,7 +352,7 @@ fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_cod
   }
   let given = pv_views_granted(e.granted_caps, slot)
   for v in pages {
-    if out.length() >= PLUGIN_ROW_VIEWS {
+    if out.length() >= max_views {
       break
     }
     let title = match pv_view_title(v) {
@@ -382,12 +384,12 @@ fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_cod
 
 /// The granted full-width main-pane views (`contributes.views[]` of slot `main_page`), `PLUGIN_ROW_VIEWS` at most.
 fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
-  pv_slot_views_json(e, "main_page")
+  pv_slot_views_json(e, "main_page", PLUGIN_ROW_VIEWS)
 }
 
-/// The granted full-width chat-list views (`contributes.views[]` of slot `chat_list`), `PLUGIN_ROW_VIEWS` at most.
+/// The granted full-width chat-list views (`contributes.views[]` of slot `chat_list`), `PLUGIN_CHAT_LIST_ROW_VIEWS` at most.
 fn pv_chat_list_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
-  pv_slot_views_json(e, "chat_list")
+  pv_slot_views_json(e, "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS)
 }
 
 fn pv_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {

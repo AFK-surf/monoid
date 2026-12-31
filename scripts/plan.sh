@@ -195,6 +195,7 @@ decide() {
   # (the official site, website/, with the legal pages it serves from web/public)
   if has '^website/' || has '^(shared/legal\.ts$|web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
+  if has '^web/src/app/auth-hint\.ts$' && [[ " ${static[*]-} " != *" admin "* ]]; then static+=(admin); fi
   # (whether the web app goes out: only then do the static jobs need the app's page (app-web) and the browser's iroh)
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
@@ -337,7 +338,7 @@ decide() {
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$|^pion/tui/(packages/[^/]+/)?pion\.(toml|lock)$"
       # This shortcut must work without a base job. Only the probe below can delegate parser gates.
       local linux_safe="${pure_safe}|^pion/base/pion\.toml$|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
-      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests/"
+      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests?/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
     fi

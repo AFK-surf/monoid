@@ -104,7 +104,7 @@ fn StationUseDecision::_from_json_at(v : base_codec::Json, path : String) -> Res
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "signedGrant") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
@@ -370,7 +370,7 @@ fn StationUseRecord::_from_json_at(v : base_codec::Json, path : String) -> Resul
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "signed") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
@@ -379,7 +379,7 @@ fn StationUseRecord::_from_json_at(v : base_codec::Json, path : String) -> Resul
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "chain") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }

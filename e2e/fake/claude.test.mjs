@@ -116,6 +116,57 @@ test("a call moved to the background that no message answers: the turn fails, an
   assert.equal(ran.code, 1);
 });
 
+async function notice(t, text) {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-fake-"));
+  const calls = [];
+  let agent;
+  const station = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { id, method, params } = JSON.parse(body);
+    if (method === "tools/call") calls.push({ name: params.name, args: params.arguments });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Recorded." }] } }));
+  });
+  try {
+    await once(station.listen(0, "127.0.0.1"), "listening");
+    const mcp = { mcpServers: { stillfail: { url: `http://127.0.0.1:${station.address().port}/mcp` } } };
+    agent = spawn(process.execPath, [fileURLToPath(new URL("claude.mjs", import.meta.url)), "--session-id", "s", "--mcp-config", JSON.stringify(mcp)], {
+      cwd: dir,
+      env: { PATH: dirname(process.execPath), HOME: dir, STILLFAIL_MCP_TOKEN: "t", FAKE_DUMP: join(dir, "dump") },
+      stdio: ["pipe", "pipe", "inherit"],
+      signal: t.signal,
+    });
+    const exit = new Promise((done) => agent.on("exit", done).on("error", done));
+    agent.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n");
+    let result;
+    for await (const line of createInterface({ input: agent.stdout })) {
+      const frame = JSON.parse(line);
+      if (frame.type === "result") {
+        result = frame;
+        agent.stdin.end();
+      }
+    }
+    return { calls, result, code: await exit };
+  } finally {
+    agent?.kill("SIGKILL");
+    station.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [label, line] of [
+  ["ended with a signal", 'Job "drill-3a6958" (job_19b62cb5) ended with a signal.'],
+  ["ended with exit code 0", 'Job "drill-3a6958" (job_19b62cb5) ended with exit code 0.'],
+  ["is due", 'Job "reflect" (job_19b62cb5) is due: Run the check'],
+]) {
+  test(`a station job notice (${label}) calls chat_state`, LIMIT, async (t) => {
+    const ran = await notice(t, `<message via="station" from="station" ts="1.9">\n${line}\n</message>`);
+    assert.deepEqual(ran.calls, [{ name: "chat_state", args: { kind: "all_done", done: "noted the station notice" } }]);
+    assert.equal(ran.result?.is_error, false);
+    assert.equal(ran.code, 0);
+  });
+}
+
 test("the calls a message names, one after another: the second waits for the first's answer from the background", LIMIT, async (t) => {
   const asks = `calls:7|${JSON.stringify([["station_task", { action: "prepare" }], ["station_task", { action: "start" }]])}`;
   const ran = await rigtask(t, { asks, prepare: () => moved(3), waits: (n, { give }) => n === 1 && give(answered(3, PREPARED)) });

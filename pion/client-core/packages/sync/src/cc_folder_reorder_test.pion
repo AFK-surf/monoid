@@ -282,7 +282,7 @@ test "a folder of 200 chats in it, all put in order, takes no other chat in; one
 test "a chat filed elsewhere by chat.classify holds no place in its folder before, and the place is taken" {
   for to in ["b", ""] {
     let (core, _, _) = fr_full(effect::Runtime::new())
-    let _ = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: 1000 - 5, project: to, prev_project: "", restore: None }])
+    let _ = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: (1000 - 5).to_int64(), project: to, prev_project: "", restore: None }])
     gp_must(fr_n(core, "a") == 199 && !fr_order(core, "a").contains("a5,"), "out of a (" + to + ")")
     gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("at", fr_s("first"))])) == "{\"ok\":true}", "taken")
     gp_must(fr_n(core, "a") == 200 && fr_order(core, "a").starts_with("X,a0,a1,a2,a3,a4,a6,"), "a " + fr_order(core, "a").slice(0, 30))
@@ -396,7 +396,7 @@ test "what its station took stands though a folder's order cannot be read here a
   match store::put_workspace_pref(core.db, OPS_WS, FOLDER_ORDER_PREF, good) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
   core.db.verified_tables.remove("station_fit")
   shell.refuse.set("sql.all", "disk I/O error")
-  let prevs = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: 2, project: "b", prev_project: "a", restore: None }])
+  let prevs = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: 2L, project: "b", prev_project: "a", restore: None }])
   shell.refuse.remove("sql.all")
   gp_must(prevs.length() == 1 && prevs[0].is_none(), "answered, nothing said of it")
   gp_must(core.chats_folder_order_of(OPS_WS) == good, "as it was")
@@ -407,8 +407,8 @@ test "a tidy undone puts each chat back where it was by hand in its folder" {
   let (core, _) = ok_core(effect::Runtime::new(), rows)
   gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X"), fr_k("P"), fr_k("Q")])] })), "kept")
   let prevs = core.folder_order_filed_all(OPS_WS, [
-    FolderMoved::{ station: DL_ST, thread: 1, project: "b", prev_project: "a", restore: None },
-    FolderMoved::{ station: DL_ST, thread: 2, project: "b", prev_project: "a", restore: None },
+    FolderMoved::{ station: DL_ST, thread: 1L, project: "b", prev_project: "a", restore: None },
+    FolderMoved::{ station: DL_ST, thread: 2L, project: "b", prev_project: "a", restore: None },
   ])
   let text = fn(p : Option[base_codec::Json]) -> String { match p { Some(j) => base_codec::json_stringify(j); None => "<none>" } }
   gp_must(text(prevs[0]) == "{\"key\":\"" + fr_k("X") + "\",\"index\":0,\"at\":\"first\",\"before\":\"" + fr_k("P") + "\"}", "X: " + text(prevs[0]))
@@ -418,8 +418,8 @@ test "a tidy undone puts each chat back where it was by hand in its folder" {
   ok_snapshot(core, [fr_chat("X", "b", 1), fr_chat("P", "b", 2), fr_chat("Q", "a", 3)])
   let back = fn(p : Option[base_codec::Json]) -> Option[views::RestoreOrder] { match p { Some(j) => views::restore_order_of(j); None => None } }
   let _ = core.folder_order_filed_all(OPS_WS, [
-    FolderMoved::{ station: DL_ST, thread: 2, project: "a", prev_project: "b", restore: back(prevs[1]) },
-    FolderMoved::{ station: DL_ST, thread: 1, project: "a", prev_project: "b", restore: back(prevs[0]) },
+    FolderMoved::{ station: DL_ST, thread: 2L, project: "a", prev_project: "b", restore: back(prevs[1]) },
+    FolderMoved::{ station: DL_ST, thread: 1L, project: "a", prev_project: "b", restore: back(prevs[0]) },
   ])
   gp_must(fr_order(core, "a") == "X,P,Q", "a " + fr_order(core, "a"))
   gp_must(views::restore_order_of(base_codec::json_obj([("key", fr_s(""))])).is_none(), "a key of none refused")
@@ -532,8 +532,8 @@ test "a tidy undone puts chats moved together back as they were, whichever comes
     let (core, _) = ok_core(effect::Runtime::new(), rows)
     gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("o", [fr_k("a"), fr_k("b"), fr_k("c"), fr_k("d")])] })), "kept")
     let prevs = core.folder_order_filed_all(OPS_WS, [
-      FolderMoved::{ station: DL_ST, thread: 1, project: "B", prev_project: "o", restore: None },
-      FolderMoved::{ station: DL_ST, thread: 2, project: "B", prev_project: "o", restore: None },
+      FolderMoved::{ station: DL_ST, thread: 1L, project: "B", prev_project: "o", restore: None },
+      FolderMoved::{ station: DL_ST, thread: 2L, project: "B", prev_project: "o", restore: None },
     ])
     gp_must(fr_order(core, "o") == "c,d", "o " + fr_order(core, "o"))
     let next : Array[base_codec::Json] = []
@@ -547,8 +547,8 @@ test "a tidy undone puts chats moved together back as they were, whichever comes
     }
     let back = fn(p : Option[base_codec::Json]) -> Option[views::RestoreOrder] { match p { Some(j) => views::restore_order_of(j); None => None } }
     let _ = core.folder_order_filed_all(OPS_WS, [
-      FolderMoved::{ station: DL_ST, thread: 1, project: "o", prev_project: "B", restore: back(prevs[0]) },
-      FolderMoved::{ station: DL_ST, thread: 2, project: "o", prev_project: "B", restore: back(prevs[1]) },
+      FolderMoved::{ station: DL_ST, thread: 1L, project: "o", prev_project: "B", restore: back(prevs[0]) },
+      FolderMoved::{ station: DL_ST, thread: 2L, project: "o", prev_project: "B", restore: back(prevs[1]) },
     ])
     let want = if timing == "one put first meanwhile" { "z,a,b,c,d" } else { "a,b,c,d" }
     gp_must(fr_order(core, "o") == want, timing + ": " + fr_order(core, "o"))
@@ -1199,9 +1199,9 @@ test "restoreOrder indices above 32-bit Int::MAX keep strict ascending order in 
   // Pass C (2147483649) before B (2147483648) before A (1): if 32-bit truncation wraps or saturates,
   // stable insertion sort either places B/C before A or fails to swap C behind B.
   let _ = core.folder_order_filed_all(OPS_WS, [
-    FolderMoved::{ station: DL_ST, thread: 3, project: "a", prev_project: "b", restore: rc },
-    FolderMoved::{ station: DL_ST, thread: 2, project: "a", prev_project: "b", restore: rb },
-    FolderMoved::{ station: DL_ST, thread: 1, project: "a", prev_project: "b", restore: ra },
+    FolderMoved::{ station: DL_ST, thread: 3L, project: "a", prev_project: "b", restore: rc },
+    FolderMoved::{ station: DL_ST, thread: 2L, project: "a", prev_project: "b", restore: rb },
+    FolderMoved::{ station: DL_ST, thread: 1L, project: "a", prev_project: "b", restore: ra },
   ])
   gp_must(fr_order(core, "a") == "C,B,A", "expected A->B->C insertion at first yielding C,B,A, got: " + fr_order(core, "a"))
 }

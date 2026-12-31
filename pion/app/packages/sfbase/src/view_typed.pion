@@ -118,6 +118,18 @@ pub fn other_presets_of(v : Option[codec::Json]) -> Option[core_bus::TypedOtherP
   match view_said("otherPresets", v) { Some(core_bus::TypedView::OtherPresets(x)) => Some(x); _ => Option::None }
 }
 
+pub fn job_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJob] {
+  match view_said("job", v) { Some(core_bus::TypedView::Job(x)) => Some(x); _ => Option::None }
+}
+
+pub fn chat_jobs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatJobsView] {
+  match view_said("chatJobs", v) { Some(core_bus::TypedView::ChatJobs(x)) => Some(x); _ => Option::None }
+}
+
+pub fn long_jobs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLongJobsView] {
+  match view_said("longJobs", v) { Some(core_bus::TypedView::LongJobs(x)) => Some(x); _ => Option::None }
+}
+
 /// How this device reaches a station (`stationNet`), none while not answered or before a connection of its own is open.
 pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNet] {
   match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }
@@ -294,6 +306,11 @@ fn tags_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTagsView] {
 /// Every account's workspaces (`workspaces`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn workspaces_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView] {
   match view_said("workspaces", v) { Some(core_bus::TypedView::Workspaces(x)) => Some(x); _ => Option::None }
+}
+
+/// Signed-in accounts (`accounts`, sensitive: never enters `last_said`) from the native bus or JSON wire/fixture.
+pub fn accounts_view_of(v : Option[codec::Json]) -> Option[core_bus::Rows[core_bus::TypedWorkspaceAccountInfo]] {
+  match view_said("accounts", v) { Some(core_bus::TypedView::Accounts(x)) => Some(x); _ => Option::None }
 }
 
 /// A preview page's loading progress (`previewLoad`) as its struct, from the native bus, `last_said`, or JSON fixture.
@@ -519,7 +536,62 @@ pub fn notify_view(v : Option[codec::Json]) -> Option[core_bus::TypedNotifyView]
   match view_said("notify", v) { Some(core_bus::TypedView::Notify(x)) => Some(x); _ => Option::None }
 }
 
+/// A connect's Slack app (`slackApp`).
+pub fn slack_app_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppView] {
+  match view_said("slackApp", v) { Some(core_bus::TypedView::SlackApp(x)) => Some(x); _ => None }
+}
+
 /// What waits on this device from new devices (`lockPrompts`, sensitive, non-lasting) as its struct, from the native bus or JSON wire/fixture.
 pub fn lock_prompts_view(v : Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView] {
   match view_said("lockPrompts", v) { Some(core_bus::TypedView::LockPrompts(x)) => Some(x); _ => Option::None }
+}
+
+/// An agent's brief card (`agentCard`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn agent_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentCardView] {
+  match view_said("agentCard", v) { Some(core_bus::TypedView::AgentCard(x)) => Some(x); _ => Option::None }
+}
+
+/// An agent's brief card (`agentCard`), empty while not answered.
+pub fn agent_card_of(v : Option[codec::Json]) -> core_bus::TypedAgentCardView {
+  match agent_card_view_of(v) { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
+}
+
+/// Every workspace's marks (`workspaceMarks`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn marks_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceMarksView] {
+  match view_said("workspaceMarks", v) { Some(core_bus::TypedView::WorkspaceMarks(x)) => Some(x); _ => Option::None }
+}
+
+pub fn mark_count_i32(n : Int64) -> Int {
+  if n <= 0L { 0 } else if n >= 2147483647L { 2147483647 } else { n.to_int() }
+}
+
+pub fn mark_add_i32(acc : Int, n : Int64) -> Int {
+  let c = mark_count_i32(n)
+  if acc >= 2147483647 - c { 2147483647 } else { acc + c }
+}
+
+pub fn marks_badge_kind(bk : core_bus::TypedBadgeKinds, kind : String) -> Bool {
+  match kind {
+    "on" => bk.on
+    "wait" => bk.wait
+    "failed" => bk.failed
+    "done" => bk.done
+    "message" => bk.message
+    "services" => bk.services
+    _ => false
+  }
+}
+
+pub fn mark_item_empty() -> core_bus::TypedMarkItem {
+  core_bus::TypedMarkItem::{
+    kind: "", workspace: "", station: "", station_name: "", session: Option::None, thread: Option::None,
+    title: "", what: "", seq: Option::None, failure: Option::None, login: Option::None, login_ends: Option::None,
+    options: Option::None, option_details: Option::None, source: Option::None, dismiss_key: Option::None,
+    snoozed_until: Option::None, target: Option::None, at: 0L, read: Option::None, last_seq: Option::None,
+  }
+}
+
+/// The `passwords` topic (Bitwarden plugin state and history).
+pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPasswordsView] {
+  match view_said("passwords", v) { Some(core_bus::TypedView::Passwords(x)) => Some(x); _ => None }
 }

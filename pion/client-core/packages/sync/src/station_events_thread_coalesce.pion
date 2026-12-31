@@ -115,7 +115,7 @@ fn coalesce_burst_threads(
 // different event can carry older attachments than the current summary.
 fn revised_burst_message(
   prior : base_codec::Json, entries : Array[base_codec::Json], last : Int64,
-  ends : Array[Int], replaced : Array[(Int, Int)], first : Int,
+  ends : Array[Int], replaced : Array[(Int64, Int)], first : Int,
 ) -> base_codec::Json {
   if ends.length() <= 1 { return revised_last_message(prior, entries, last).0 }
   let mut view = prior

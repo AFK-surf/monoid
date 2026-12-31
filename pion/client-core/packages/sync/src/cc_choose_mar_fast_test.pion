@@ -1092,7 +1092,7 @@ test "mar fast: direct presetRecords create preserves single and multi profiles 
         // st2 intentionally has NO overview yet.
         let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Cross\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"mar\",\"model\":\"gpt-6.3-astra\"," + speed_bit + acct_bit + "}}},\"before\":[]}"
         let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
-        let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true,\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
+        let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true,\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
         let placed = cp_place(rt, core, oak, 2, "st3", "new:noov:" + tag, 200, reply)
         ch_must(cp_at(placed) == ch_st("st2"), "placed to st2")
         let _ = ch_call(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:noov:" + tag + "\"}")

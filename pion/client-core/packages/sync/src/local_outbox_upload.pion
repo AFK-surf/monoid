@@ -558,6 +558,23 @@ fn LocalOutbox::dispatch_inline_upload(
     if self.owns_thread_slot(fk, epoch, msg.station, attempt) { self.dispatch_message(rt, next) }
   }
   // Outer LocalOutbox owns retry scheduling; disable inner part retries.
+  let upload_trace = match self.send_reports {
+    Some(r) => {
+      let parent = match r.send_at(msg.station, Some(msg.thread), None, msg.client_key) {
+        Some(id) => match r.sends.get(id) {
+          Some(t) if t.span.generation == r.generation => Some(t.span.header().1)
+          _ => None
+        }
+        None => None
+      }
+      r.begin_upload_file(msg.station, "outbox", bytes.length(), parent=parent)
+    }
+    None => None
+  }
+  let transport_traced = match self.transport_entry(msg.station) {
+    Some(e) => e.1
+    None => false
+  }
   station_upload_k(rt, transport, "outbox-upload:" + msg.station + ":" + msg.client_key, key, name, upload_source_of(bytes), fn(_n : Int) -> Unit { () }, fn(out : UploadOut) -> Unit {
     if !self.owns_thread_slot(fk, epoch, msg.station, attempt) {
       return
@@ -574,7 +591,7 @@ fn LocalOutbox::dispatch_inline_upload(
       }
       UploadOut::Unreached => failed("network_error", network_error_hint(msg.station), None)
     }
-  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, request_wrote_k=(self.upload_writer_of)(msg.station), max_retries=0)
+  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, request_wrote_k=(self.upload_writer_of)(msg.station), max_retries=0, upload_trace=upload_trace, transport_traced=transport_traced)
 }
 
 /// How a file sent up to a station came out (`requests.ts` `uploadPart`): up, as the station keeps it; refused for what
@@ -714,6 +731,8 @@ fn station_upload_k(
   retry_delay_ms~ : Int = UPLOAD_PART_RETRY_DELAY_MS,
   may_retry~ : () -> Bool = fn() -> Bool { true },
   part_gate_k~ : Option[(() -> Bool, ((() -> Unit) -> Unit, () -> Unit) -> Unit, (Bool) -> Unit) -> Unit] = None,
+  upload_trace~ : Option[UploadFileTrace] = None,
+  transport_traced~ : Bool = true,
 ) -> Unit {
   let size = src.size
   let headers = upload_headers(false)
@@ -724,6 +743,10 @@ fn station_upload_k(
       return
     }
     finished[0] = true
+    match upload_trace {
+      Some(t) => t.finish(out, stands_ok=stands())
+      None => ()
+    }
     k(out)
   }
   let report_went = fn(n : Int) -> Unit {
@@ -745,9 +768,13 @@ fn station_upload_k(
       rk(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
       return
     }
+    let traced_headers = match upload_trace {
+      Some(t) if request_wrote_k.is_some() || transport_traced => t.child_headers(req_headers)
+      _ => req_headers
+    }
     match request_wrote_k {
-      Some(f) => f(method_name, path, req_headers, body, on_wrote, stands, rk)
-      None => (transport.request_k)(method_name, path, req_headers, body, rk)
+      Some(f) => f(method_name, path, traced_headers, body, on_wrote, stands, rk)
+      None => (transport.request_k)(method_name, path, traced_headers, body, rk)
     }
   }
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
@@ -766,6 +793,10 @@ fn station_upload_k(
   // A station from before parts: the file whole, read whole only for it, and only within what it takes
   // (`#wholeUpload`'s `UPLOAD_WHOLE_MAX`: past it refused before anything of it is read).
   let whole = fn() -> Unit {
+    match upload_trace {
+      Some(t) => t.note_mode("whole")
+      None => ()
+    }
     if size > UPLOAD_WHOLE_MAX {
       finish_out(UploadOut::Refused(413, UPLOAD_OLD_STATION.to_bytes()))
       return
@@ -786,6 +817,10 @@ fn station_upload_k(
           fk(effect::Exit::Succeeded(()))
           finish_out(UploadOut::Failed(0, "auth_stale".to_bytes()))
           return
+        }
+        match upload_trace {
+          Some(t) => t.note_part()
+          None => ()
         }
         send_req_k("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= mesh::speed_min_bytes), bytes, fn(n : Int) -> Unit {
           if n > 0 {
@@ -829,6 +864,7 @@ fn station_upload_k(
     retry_delay_ms,
     may_retry,
     part_gate_k,
+    upload_trace,
     part_bytes: UPLOAD_PART_INITIAL,
   }
   match src.hash_k {
@@ -866,6 +902,10 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
             base_codec::JsonParseResult::Ok(told) => match base_codec::json_get(told, "file") {
               Some(base_codec::Json::Null) | None => ()
               Some(file) => {
+                match u.upload_trace {
+                  Some(t) => t.note_mode("dedup")
+                  None => ()
+                }
                 (u.went)(size)
                 (u.k)(UploadOut::Up(file))
                 return
@@ -902,6 +942,7 @@ struct UploadParts {
   retry_delay_ms : Int
   may_retry : () -> Bool
   part_gate_k : Option[(() -> Bool, ((() -> Unit) -> Unit, () -> Unit) -> Unit, (Bool) -> Unit) -> Unit]
+  upload_trace : Option[UploadFileTrace]
   mut part_bytes : Int
 }
 
@@ -911,6 +952,10 @@ fn upload_part_transient(u : UploadParts, have : Int, retries : Int) -> Unit {
     return
   }
   if retries < u.max_retries && (u.may_retry)() {
+    match u.upload_trace {
+      Some(t) => t.note_retry()
+      None => ()
+    }
     let next_retry = retries + 1
     // Reset to the initial 512 KiB part size so recovery reads a small chunk from `have` instead of re-pouring 4 MiB.
     u.part_bytes = UPLOAD_PART_INITIAL
@@ -996,6 +1041,10 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes, retries~ : Int = 
         return
       }
       let part_started_ms = u.rt.now()
+      match u.upload_trace {
+        Some(t) => t.note_part()
+        None => ()
+      }
       (u.send_req_k)("POST", path, req_headers, part, fn(n : Int) -> Unit {
         if !attempt_done[0] && n > 0 {
           went(have + n)

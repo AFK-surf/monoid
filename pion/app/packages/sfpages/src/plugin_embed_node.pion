@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -70,22 +71,22 @@ fn plugin_service_elsewhere(st_addr : String, jid : String) -> Bool {
 
 ///|
 /// Find an active web service job on `st_addr` (`<ws>/<stationId>`) matching `job_name` from `longJobs`.
-fn plugin_find_service_job(v : Option[codec::Json], st_addr : String, job_name : String) -> Option[codec::Json] {
-  for field in ["groups", "otherGroups"] {
-    for g in settings::items(v, field) {
-      for j in settings::items(Some(g), "jobs") {
-        let st = settings::text(Some(j), "station")
-        let nm = settings::text(Some(j), "name")
-        let port = settings::number(Some(j), "port").to_int()
-        let open = settings::flag(Some(j), "open")
-        let state = settings::text(Some(j), "state")
-        if st == st_addr && nm == job_name && port > 0 && open && (state == "running" || state == "exited") {
+fn plugin_find_service_job(v : Option[codec::Json], st_addr : String, job_name : String) -> Option[core_bus::TypedJob] {
+  guard sfbase::long_jobs_view_of(v) is Some(lv) else { return Option::None }
+  let find = fn(gs : ImmArray[core_bus::TypedLongJobsGroup]) -> Option[core_bus::TypedJob] {
+    for g in gs {
+      for j in g.jobs.items {
+        if j.station == Some(st_addr) && j.name == job_name && j.port.unwrap_or(0L) > 0L && j.open == Some(true) && (j.state == "running" || j.state == "exited") {
           return Some(j)
         }
       }
     }
+    Option::None
   }
-  Option::None
+  match find(lv.groups.items) {
+    Some(j) => Some(j)
+    None => match lv.other_groups { Some(og) => find(og.items); None => Option::None }
+  }
 }
 
 ///|
@@ -101,7 +102,7 @@ fn plugin_embed_service_node(parent : view::View, src : sfbase::Source, ws : Str
   }
   parent.switch_by(fn() {
     let (st_loaded, jobs_loaded, st_addr, job) = found_job()
-    let jid = match job { Some(j) => settings::text(Some(j), "id"), Option::None => "" }
+    let jid = match job { Some(j) => j.id, Option::None => "" }
     (st_loaded, jobs_loaded, st_addr, jid)
   }, fn(b, now) {
     let (st_loaded, jobs_loaded, st_addr, jid) = now
@@ -125,12 +126,9 @@ fn plugin_embed_service_node(parent : view::View, src : sfbase::Source, ws : Str
     })
     service_view_node(b, src, st_addr, jid, fn() {
       let (_, _, _, j) = found_job()
-      ServiceNow::{
-        port: settings::number(j, "port").to_int(),
-        name: job_name,
-        restarting: settings::text(j, "state") == "exited",
-        restarts: settings::number(j, "restarts").to_int(),
-        session: settings::text(j, "session"),
+      match j {
+        Some(job) => ServiceNow::{ port: job.port.unwrap_or(0L).to_int(), name: job_name, restarting: job.state == "exited", restarts: job.restarts.to_int(), session: job.session }
+        None => ServiceNow::{ port: 0, name: job_name, restarting: false, restarts: 0, session: "" }
       }
     }, fn() { b.window_w() }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
   }, loc="src/sfpages/plugin_embed_node.pion@stillfail")

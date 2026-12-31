@@ -796,16 +796,24 @@ pub fn sql_chat_in_folder() -> String {
 }
 
 /// `sql_chat_in_folder`'s row: the chat's folder (none: None) and thread (none: None); None where none is listed.
-pub fn query_chat_in_folder(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[String], Option[Int])]] {
+pub fn query_chat_in_folder_i64(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[String], Option[Int64])]] {
   match db.all(sql_chat_in_folder(), params=[base_codec::json_str(station), base_codec::json_str(id)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       if rows.length() == 0 { return sql::SqlResult::Ok(None) }
       let r = rows[0]
       let project = match r[3] { base_codec::Json::Str(p) => Some(p); _ => None }
-      let thread = match sql::col_opt_int64(r, 4) { Some(t) => Some(t.to_int()); None => None }
+      let thread = sql::col_opt_int64(r, 4)
       sql::SqlResult::Ok(Some((project, thread)))
     }
+  }
+}
+
+pub fn query_chat_in_folder(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[String], Option[Int])]] {
+  match query_chat_in_folder_i64(db, station, id) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((project, thread))) => sql::SqlResult::Ok(Some((project, match thread { Some(t) => Some(t.to_int()); None => None })))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
   }
 }
 
@@ -1364,6 +1372,41 @@ pub fn query_chat_group_sums(db : sql::Sql, q : ChatWindowQuery, f : ChatListFil
 
 pub fn sql_chat_window_payloads() -> String {
   "SELECT c.station, c.id, c.json, c.unread FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')"
+}
+
+/// Candidate `c.archived = 0 AND c.unread IS NULL` rows matching `q` and `f`, so native `chats(unread=true)`
+/// applies the same persisted `shared_mark(kind='read')` / viewer-read fallback before sorting and limiting.
+pub fn query_chat_unread_null_cands(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[(ChatWindowRow, Option[Int64], String)]] {
+  if q.stations.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let tag_cond = match f.tag {
+    Some(_) => " AND EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.station = c.station AND t.archived = 0 AND t.id = c.id AND t.tag = ?9)"
+    None => ""
+  }
+  let stmt = "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.thread, c.json FROM chat AS c " +
+  "WHERE c.archived = 0 AND c.unread IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  chat_common_filters + "\n" + project_terms_c + tag_cond
+  let params : Array[sql::SqlParam] = [
+    sql::SqlParam::Text(in_order(q.stations)), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching),
+    sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project),
+    sql::SqlParam::Text(keyed_apart(q.apart_threads)), sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
+  ]
+  if let Some(tag) = f.tag { params.push(sql::SqlParam::Text(tag)) }
+  rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (ChatWindowRow, Option[Int64], String) {
+    (
+      ChatWindowRow::{
+        station: r.col_text(0),
+        archived: r.col_int(1),
+        id: r.col_text(2),
+        pinned_at: r.col_opt_int64(3),
+        last_active: r.col_int64(4),
+        ord: r.col_double(5),
+      },
+      r.col_opt_int64(6),
+      r.col_text(7),
+    )
+  })
 }
 
 /// Fetch only the window records that the row memo cannot supply.

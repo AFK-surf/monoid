@@ -72,6 +72,7 @@ fn remote_meta_invalidate(local : String) -> Unit {
     }
     for k in drop_em { let _ = em.remove(k) }
   })
+  remote_namebook_invalidate(local)
 }
 
 fn meta_person_key(place : String, user : String) -> String { "u:" + place + ":" + user }
@@ -139,11 +140,11 @@ fn RemoteMetaSurface::user_name(self : RemoteMetaSurface, user : String) -> Opti
   }
   let book = read_name_book_json(self.data, self.kind)
   let bname = field(prop(prop(book, meta_person_key(self.place(), user)), "person"), "name")
-  if bname != "" {
+  if remote_display_name(user, Some(bname)).is_some() {
     meta_cache_put(self.cache.user_names, user, bname)
     return Some(bname)
   }
-  match self.call_meta("userName", user) {
+  match remote_display_name(user, self.call_meta("userName", user)) {
     Some(got) => {
       meta_cache_put(self.cache.user_names, user, got)
       Some(got)
@@ -216,6 +217,7 @@ fn remote_connect_meta_lookup_with(
   arg : String,
   ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
   expected_gen : Option[Int64] = None,
+  persist_namebook~ : Bool = true,
 ) -> Option[String] {
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
@@ -247,9 +249,12 @@ fn remote_connect_meta_lookup_with(
   }
   match res {
     Some(v) if v != "" => {
-      match expected_gen {
-        Some(eg) => { let _ = remote_meta_cache_put_checked(local, eg, op, arg, v) }
-        None => remote_meta_cache_put(local, op, arg, v)
+      let stored = match expected_gen {
+        Some(eg) => remote_meta_cache_put_checked(local, eg, op, arg, v)
+        None => { remote_meta_cache_put(local, op, arg, v); true }
+      }
+      if persist_namebook && stored && remote_meta_persist_namebook(data, want_ws, local, expected_gen, arg, op, v, host_shim::wall_ms()) {
+        remote_meta_mark_namebook_dirty(data)
       }
     }
     _ => ()
@@ -437,6 +442,7 @@ fn remote_meta_unbind_runtime(data : String) -> Unit {
   REMOTE_META_KNOWN_ROUTES.with_lock(fn(k) {
     let _ = k.remove(data)
   })
+  remote_namebook_unbind(data)
 }
 
 fn remote_meta_runtime_of(data : String) -> Option[RemoteMetaRuntime] {
@@ -473,10 +479,12 @@ fn remote_meta_finish_inflight(data : String, connect : String, op : String, arg
 
 // What `job` looked up is `got`; `rpc_ok`: its station answered.
 fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : Bool, now_ms : Int64) -> Unit {
+  let mut nb_changed = false
   // Short miss TTL for `userEmail` only when the peer answered Ok(null), never on PeerGone / transport error.
   if job.op == "userEmail" {
     match got {
       Some(email) if email.trim() != "" => {
+        nb_changed = remote_meta_persist_namebook(job.data, job.ws, job.connect, Some(job.gen), job.arg, "userEmail", email, now_ms)
         if job.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
           ws: job.ws,
           connect: job.connect,
@@ -502,10 +510,16 @@ fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : 
         )
       }
     }
+  } else if job.op == "userName" {
+    nb_changed = remote_namebook_settle_name(job, got, rpc_ok, now_ms)
   }
   let is_user_name = job.op == "userName"
   let notify_box = if is_user_name { Some(job.box) } else { None }
   remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, is_user_name && got.is_none(), notify_box)
+  if nb_changed {
+    remote_meta_mark_namebook_dirty(job.data)
+    if job.box.try_send(Request::NameBookUpdated) { wake() }
+  }
 }
 
 // Looked up in what is kept here; what is not is asked of the connect's station, or the Hub for its connector, and goes
@@ -515,7 +529,7 @@ fn run_remote_meta_lookup_job(w : World, job : RemoteMetaLookupJob, forwards : P
   let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
     asked = Some((st, req))
     Err("")
-  }, expected_gen=Some(job.gen))
+  }, expected_gen=Some(job.gen), persist_namebook=false)
   let (station, req) = match asked {
     Some(a) if !host_runtime::cancelled(job.stop) => a
     _ => { remote_meta_settle(job, got, false, host_shim::wall_ms()); return }
@@ -533,7 +547,8 @@ fn run_remote_meta_lookup_job(w : World, job : RemoteMetaLookupJob, forwards : P
 
 fn remote_meta_told(job : RemoteMetaLookupJob, got : Result[host_mesh::PeerAnswer, String]) -> Unit {
   // PeerGone or any transient RPC error degrades to None and is never negatively cached.
-  let found = match got { Ok(a) => optional(field(a.json(), "result")); Err(_) => None }
+  let value = match got { Ok(a) => optional(field(a.json(), "result")); Err(_) => None }
+  let found = if job.op == "userName" { remote_display_name(job.arg, value) } else { value }
   match found { Some(v) => { let _ = remote_meta_cache_put_checked(job.connect, job.gen, job.op, job.arg, v) }; None => () }
   remote_meta_settle(job, found, got.is_ok(), host_shim::wall_ms())
 }

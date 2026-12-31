@@ -226,11 +226,18 @@ fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : 
   so_obj(fields)
 }
 
+fn so_jobs_typed(v : codec::Json) -> core_bus::TypedLongJobsView {
+  match sfbase::long_jobs_view_of(Some(v)) {
+    Some(tv) => tv
+    Option::None => panic("bad longJobs fixture: " + v.stringify())
+  }
+}
+
 ///|
 /// The jobs of a synthetic `longJobs`: at work and queued by machine (`st` an address's id), services and watches.
 fn so_jobs_view(running : Array[String], queued : Array[String], services : Int, watches : Int) -> codec::Json {
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
+  let job = fn(st : String) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
   so_obj([("groups", codec::Json::Array([group("jobs", collections::arr_map(running, job)), group("queued", collections::arr_map(queued, job)), group("services", collections::arr_makei(services, fn(_) { job("s") })), group("watches", collections::arr_makei(watches, fn(_) { job("w") }))]))])
 }
 
@@ -270,23 +277,23 @@ test "stations overview strip: machines online with every state not up, rigs by 
 test "stations overview jobs: counted from longJobs mine and others', by machine; jobs at work never said idle" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("station", codec::Json::String("ws1/" + st))]) })))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) })))]) }
   let view = so_obj([
     ("groups", codec::Json::Array([group("jobs", ["a", "a", "b"]), group("queued", ["b"]), group("services", ["a", "c"]), group("watches", ["c"])])),
     ("otherGroups", codec::Json::Array([group("jobs", ["c", "r1"])])),
   ])
-  let j = so_jobs(Some(view))
+  let j = so_jobs(Some(so_jobs_typed(view)))
   if !(j.said && j.running == 5 && j.queued == 1 && j.services == 2 && j.watches == 1) { panic("counts") }
   if !(so_jobs_on(j, "ws1/a") == (2, 0) && so_jobs_on(j, "ws1/b") == (1, 1) && so_jobs_on(j, "ws1/r1") == (1, 0) && so_jobs_on(j, "ws1/z") == (0, 0)) { panic("by machine") }
   if !(so_jobs_sub(j) == "1 个排队") { panic("sub queued") }
   if !(so_jobs_said(j) == "5 个运行、1 个排队、2 个服务、1 个定时") { panic("said: " + so_jobs_said(j)) }
   if so_jobs(Option::None).said || so_jobs_sub(so_jobs(Option::None)) != "" { panic("unanswered") }
   // (at work, nothing queued, no service or watch: how many run, never 当前空闲)
-  let busy = so_jobs(Some(so_jobs_view(["a", "b", "c"], [], 0, 0)))
+  let busy = so_jobs(Some(so_jobs_typed(so_jobs_view(["a", "b", "c"], [], 0, 0))))
   if !(so_jobs_sub(busy) == "3 个运行") { panic("running said idle: " + so_jobs_sub(busy)) }
-  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 2, 0)))) == "2 个服务") { panic("services") }
-  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 0, 3)))) == "3 个定时") { panic("watches") }
-  let none = so_jobs(Some(so_obj([("groups", codec::Json::Array([]))])))
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_typed(so_jobs_view([], [], 2, 0))))) == "2 个服务") { panic("services") }
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_typed(so_jobs_view([], [], 0, 3))))) == "3 个定时") { panic("watches") }
+  let none = so_jobs(Some(so_jobs_typed(so_obj([("groups", codec::Json::Array([]))]))))
   if !(so_jobs_sub(none) == "当前空闲" && so_jobs_said(none) == "当前空闲") { panic("idle") }
 }
 
@@ -302,9 +309,9 @@ test "stations overview board: every machine up a row, the rest by name; five so
     so_st("d", Some(true), Some(0), None),
   ]
   let rigs = [so_rig("r1", Some(true), Some(7)), so_rig("r2", Some(false), None)]
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
-  let j = so_jobs(Some(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))])))
+  let job = fn(st : String) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
+  let j = so_jobs(Some(so_jobs_typed(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))]))))
   let (rows, down) = so_board(stations, rigs, j, "ws1")
   let names = fn(rs : Array[SoBoardRow]) { collections::arr_map(rs, fn(r) { r.name }).join(",") }
   if !(names(rows) == "a,b,c,d,r1" && down == ["gone", "r2"]) { panic("rows: " + names(rows) + " down " + down.join(",")) }
@@ -379,7 +386,7 @@ test "stations overview needs-attention: requests first and answered in place, a
     Some(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of(items), offered: 0, label_text: label, title_text: "" })
   }
   let updates = said("2 台 station 有新版本", [update("ws1/a", "Ash", "offered", true), update("ws1/p", "Pine", "failed", true), update("ws1/c", "Cedar", "updating", false)])
-  let jobs = so_jobs(Some(so_jobs_view(["gpu", "gpu"], [], 0, 0)))
+  let jobs = so_jobs(Some(so_jobs_typed(so_jobs_view(["gpu", "gpu"], [], 0, 0))))
   let a = so_attention(stations, rigs, updates, "ws1", false, jobs)
   let names = collections::arr_map(a, fn(x) { x.name })
   if !(names == ["mine", "mine", "theirs", "held", "full", "paused", "tight", "gpu", "gone", "new", "win", "2 台 station 有新版本"]) { panic("order: " + names.join(",")) }

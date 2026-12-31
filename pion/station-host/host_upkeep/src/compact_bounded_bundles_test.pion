@@ -1,0 +1,639 @@
+// Zero-sleep regression tests for bounded CloudArchive compact dirty-bundle batching,
+// `mod_seq` early abort in `dcu_prelist_sweep` / `dcu_pre_compact_one`, `skip_sweep`
+// fallback after 2 consecutive `prelist_mod_changed` aborts, and immediate early exit
+// when `ensure_sweep_cursor_column` fails across multiple scopes.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn cbb_bundle_has_hash(cat : Catalog, raw : Bytes, target : String) -> Bool {
+  let ptr = raw.length() - 28
+  let toc_len = ((raw[ptr + 4].to_int() & 255) << 24) |
+  ((raw[ptr + 5].to_int() & 255) << 16) |
+  ((raw[ptr + 6].to_int() & 255) << 8) |
+  (raw[ptr + 7].to_int() & 255)
+  let toc_id = crypto::sha256_hex(raw.slice(ptr - toc_len, ptr))
+  let desc = station_replica::BundleRef::{ id: toc_id, size: raw.length(), toc_bytes: None }
+  let dir = live_ok(station_replica::open_bundle(cat.key, cat.ctx("bundles/v1"), desc, fn(off, len) { Ok(raw.slice(off, off + len)) }))
+  for e in dir.entries {
+    if e.hash == target { return true }
+  }
+  false
+}
+
+fn cbb_seed_dirty_bundles(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  count : Int,
+  tag : String,
+  set_swept : Bool,
+) -> (Array[String], Array[String], Array[String], Array[Bytes], Array[String]) {
+  let writer = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_keys : Array[String] = []
+  let old_paths : Array[String] = []
+  let keep_hashes : Array[String] = []
+  let keep_bytes_list : Array[Bytes] = []
+  let dead_hashes : Array[String] = []
+  for i in 0..<count {
+    let keep_bytes = (tag + "-keep-" + hf4_pad8_hex(i)).to_bytes()
+    let (keep_h, keep_it) = coc_item(keep_bytes)
+    let (dead_h, dead_it) = coc_item((tag + "-dead-" + hf4_pad8_hex(i)).to_bytes())
+    live_ok(writer.pack([keep_it, dead_it]))
+    live_ok(writer.set("c:" + keep_h, Some("b:s:" + keep_h)))
+    live_ok(writer.set("b:s:" + dead_h, None))
+    let loc = live_ok(writer.get("b:s:" + keep_h)).unwrap_or("")
+    let parts = loc.split(" ")
+    debug_assert(parts.length() == 4, "valid dirty bundle locator " + i.to_string())
+    let d_key = "d:" + parts[1]
+    live_ok(writer.set(d_key, Some(rig.now_ref[0].to_string() + " 1 " + loc)))
+    d_keys.push(d_key)
+    old_paths.push(writer.base + "/objects/bundle/" + parts[0] + ".enc")
+    keep_hashes.push(keep_h)
+    keep_bytes_list.push(keep_bytes)
+    dead_hashes.push(dead_h)
+  }
+  live_ok(writer.commit([], rig.now_ref[0]))
+  writer.release_caches()
+  let swept_sql = if set_swept { rig.now_ref[0].to_string() } else { "NULL" }
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + swept_sql)
+  (d_keys, old_paths, keep_hashes, keep_bytes_list, dead_hashes)
+}
+
+fn cbb_bundle_sizes_bytes(size : Int, seed : String) -> Bytes {
+  let head = (seed + ":").to_bytes()
+  let out = Bytes::new(size)
+  for i in 0..<head.length() {
+    if i < size { out[i] = head[i] }
+  }
+  out
+}
+
+test "compact_bounded: !force caps dirty batch at 8 bundles, keeps pending_compaction=1, force clears all" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (d_keys, old_paths, keep_hashes, keep_bytes_list, dead_hashes) = cbb_seed_dirty_bundles(rig, t, 10, "cbb10", true)
+  let old_sizes : Array[Int64] = []
+  for p in old_paths { old_sizes.push(rig.bucket.objects[p].length().to_int64()) }
+  let sorted_keys = station_replica::sort_strings(d_keys)
+  let key_to_idx : Map[String, Int] = Map::new()
+  for i in 0..<d_keys.length() { key_to_idx.set(d_keys[i], i) }
+
+  let base_send = rig.bucket.send("kept")
+  let mut locked_bundle_io = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && key.contains("/objects/bundle/") {
+      locked_bundle_io += 1
+    }
+    base_send(method, url, h, body)
+  }, fn() {})
+
+  // First !force compact processes strictly the first 8 sorted d: keys.
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_bundle_io == 0, "round 1 expected 0 locked bundle I/O, got " + locked_bundle_io.to_string())
+  let (_, pending_c1, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pending_c1 == 1L, "round 1 must keep pending_compaction=1, got " + pending_c1.to_string())
+  let v1 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let left1 = live_ok(v1.entries("d:"))
+  debug_assert(left1.length() == 2, "round 1 expected 2 remaining d: rows, got " + left1.length().to_string())
+  for i in 0..<8 {
+    let k = sorted_keys[i]
+    let idx = key_to_idx[k]
+    debug_assert(live_ok(v1.get(k)).is_none(), "round 1 cleared " + k)
+    debug_assert(!rig.bucket.objects.contains(old_paths[idx]), "round 1 retired old pack " + old_paths[idx])
+  }
+  for i in 8..<10 {
+    let k = sorted_keys[i]
+    let idx = key_to_idx[k]
+    debug_assert(live_ok(v1.get(k)).is_some(), "round 1 kept remaining " + k)
+    debug_assert(rig.bucket.objects.contains(old_paths[idx]), "round 1 left remaining pack " + old_paths[idx])
+  }
+  v1.release_caches()
+
+  // Second !force compact clears the remaining 2 and drops pending_compaction to 0.
+  locked_bundle_io = 0
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_bundle_io == 0, "round 2 expected 0 locked bundle I/O, got " + locked_bundle_io.to_string())
+  let (_, pending_c2, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pending_c2 == 0L, "round 2 must clear pending_compaction to 0, got " + pending_c2.to_string())
+  let v2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(v2.entries("d:")).length() == 0, "round 2 cleared all d: rows")
+  for i in 0..<10 {
+    debug_assert(!rig.bucket.objects.contains(old_paths[i]), "round 2 retired old pack " + i.to_string())
+    debug_assert(live_ok(v2.get("b:s:" + dead_hashes[i])).is_none(), "dead member dropped from catalog " + i.to_string())
+    let new_loc = live_ok(v2.get("b:s:" + keep_hashes[i])).unwrap_or("")
+    let new_parts = new_loc.split(" ")
+    let new_size = base_codec::parse_int64_str(new_parts[2]).unwrap_or(0L)
+    let new_path = v2.base + "/objects/bundle/" + new_parts[0] + ".enc"
+    debug_assert(new_size > 0L && new_size < old_sizes[i], "compacted pack shrunk " + i.to_string())
+    let raw = rig.bucket.objects[new_path]
+    debug_assert(cbb_bundle_has_hash(v2, raw, keep_hashes[i]) && !cbb_bundle_has_hash(v2, raw, dead_hashes[i]),
+      "new pack keeps live member and drops dead member " + i.to_string())
+    debug_assert(live_ok(v2.read_small("b:s:" + keep_hashes[i])) == keep_bytes_list[i], "surviving item intact " + i.to_string())
+  }
+  v2.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // force=true compacts all 10 due dirty bundles in a single call.
+  let rig_f = CaRig::new()
+  let t_f = rig_f.cloud().targets(true)[0]
+  let (_, old_f, keep_hf, keep_bf, _) = cbb_seed_dirty_bundles(rig_f, t_f, 10, "cbb10f", true)
+  live_ok(rig_f.cloud().compact(rig_f.db, rig_f.now_ref[0], true, workspace="ws"))
+  let vf = live_ok(rig_f.cloud().catalog(rig_f.db, t_f, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vf.entries("d:")).length() == 0, "force=true cleared all 10 d: rows")
+  for i in 0..<10 {
+    debug_assert(!rig_f.bucket.objects.contains(old_f[i]), "force=true retired old pack " + i.to_string())
+    debug_assert(live_ok(vf.read_small("b:s:" + keep_hf[i])) == keep_bf[i], "force=true item intact " + i.to_string())
+  }
+  vf.release_caches()
+  rig_f.db.close()
+  ca_cleanup(rig_f.root)
+}
+
+test "compact_bounded: byte cap splits >8 MiB, guarantees 1 oversized bundle, handles negative size" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let now = rig.now_ref[0]
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let h0 = crypto::sha256_hex("cbb-sz-0".to_bytes())
+  let h1 = crypto::sha256_hex("cbb-sz-1".to_bytes())
+  let h2 = crypto::sha256_hex("cbb-sz-2".to_bytes())
+  let h3 = crypto::sha256_hex("cbb-sz-3".to_bytes())
+  let keys = station_replica::sort_strings(["d:" + h0, "d:" + h1, "d:" + h2, "d:" + h3])
+
+  // Four 3 MiB dirty bundles -> !force selects 2 (6 MiB <= 8 MiB); force or unbounded selects all 4.
+  for k in keys {
+    let bid = k.slice(2, k.length())
+    live_ok(cat.set(k, Some(now.to_string() + " 1 " + bid + " " + bid + " 3145728 240")))
+  }
+  let b_cap = live_ok(cat.due_dirty_batch(now, false, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES))
+  debug_assert(b_cap.length() == 2 && b_cap[0].0 == keys[0] && b_cap[1].0 == keys[1],
+    "3 MiB x 4 must select first 2, got " + b_cap.length().to_string())
+  debug_assert(live_ok(cat.due_dirty_batch(now, true, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES)).length() == 4, "force returns all 4")
+  debug_assert(live_ok(cat.due_dirty_batch(now, false, 0, 0L)).length() == 4, "unbounded returns all 4")
+
+  // First bundle > 8 MiB (9 MiB) still selects 1 bundle (no starvation).
+  let b0_id = keys[0].slice(2, keys[0].length())
+  live_ok(cat.set(keys[0], Some(now.to_string() + " 1 " + b0_id + " " + b0_id + " 9437184 240")))
+  let b1_id = keys[1].slice(2, keys[1].length())
+  live_ok(cat.set(keys[1], Some(now.to_string() + " 1 " + b1_id + " " + b1_id + " 900 240")))
+  let b_over = live_ok(cat.due_dirty_batch(now, false, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES))
+  debug_assert(b_over.length() == 1 && b_over[0].0 == keys[0],
+    "oversized first bundle must still select 1, got " + b_over.length().to_string())
+
+  // Negative size (bypassing Catalog::set validation) is treated defensively as 0L.
+  cat.root_rows.set(keys[0], now.to_string() + " 1 " + b0_id + " " + b0_id + " -100 240")
+  cat.root_rows.set(keys[1], now.to_string() + " 1 " + b1_id + " " + b1_id + " -50 240")
+  let b_neg = live_ok(cat.due_dirty_batch(now, false, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES))
+  debug_assert(b_neg.length() == 4, "negative sizes treated as 0L, got " + b_neg.length().to_string())
+  cat.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // Real end-to-end compact with 3 bundles of ~3 MiB each (total ~9 MiB > 8 MiB), removing 5 dead members per bundle.
+  let rig_r = CaRig::new()
+  let t_r = rig_r.cloud().targets(true)[0]
+  let wr = live_ok(rig_r.cloud().catalog(rig_r.db, t_r, "ws", CA_ORIGIN))
+  let rd_keys : Array[String] = []
+  let rd_old : Array[String] = []
+  let rd_old_sizes : Array[Int64] = []
+  let rd_keep_hashes : Array[String] = []
+  let rd_dead_hashes : Array[Array[String]] = []
+  for b in 0..<3 {
+    let items : Array[station_replica::BundleItem] = []
+    let mut keep_h = ""
+    let dhs : Array[String] = []
+    for j in 0..<6 {
+      let raw = cbb_bundle_sizes_bytes(520000, "cbb-big-" + b.to_string() + "-" + j.to_string())
+      let (h, it) = coc_item(raw)
+      items.push(it)
+      if j == 0 { keep_h = h } else { dhs.push(h) }
+    }
+    live_ok(wr.pack(items))
+    live_ok(wr.set("c:" + keep_h, Some("b:s:" + keep_h)))
+    for dh in dhs { live_ok(wr.set("b:s:" + dh, None)) }
+    let loc = live_ok(wr.get("b:s:" + keep_h)).unwrap_or("")
+    let parts = loc.split(" ")
+    let d_key = "d:" + parts[1]
+    live_ok(wr.set(d_key, Some(rig_r.now_ref[0].to_string() + " 1 " + loc)))
+    rd_keys.push(d_key)
+    let old_path = wr.base + "/objects/bundle/" + parts[0] + ".enc"
+    rd_old.push(old_path)
+    rd_old_sizes.push(base_codec::parse_int64_str(parts[2]).unwrap_or(0L))
+    rd_keep_hashes.push(keep_h)
+    rd_dead_hashes.push(dhs)
+  }
+  live_ok(wr.commit([], rig_r.now_ref[0]))
+  wr.release_caches()
+  cb_run(rig_r.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig_r.now_ref[0].to_string())
+  live_ok(rig_r.cloud().compact(rig_r.db, rig_r.now_ref[0], false, workspace="ws"))
+  let vr1 = live_ok(rig_r.cloud().catalog(rig_r.db, t_r, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vr1.entries("d:")).length() == 1, "real >8 MiB compact must stop at 2 bundles leaving 1")
+  let (_, pc_r1, _) = cdr_upkeep_row(rig_r.db, t_r, "ws", CA_ORIGIN)
+  debug_assert(pc_r1 == 1L, "pending_compaction stays 1 after byte-capped batch")
+  vr1.release_caches()
+  live_ok(rig_r.cloud().compact(rig_r.db, rig_r.now_ref[0], false, workspace="ws"))
+  let vr2 = live_ok(rig_r.cloud().catalog(rig_r.db, t_r, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vr2.entries("d:")).length() == 0, "second batch cleared remaining oversized group")
+  let (_, pc_r2, _) = cdr_upkeep_row(rig_r.db, t_r, "ws", CA_ORIGIN)
+  debug_assert(pc_r2 == 0L, "pending_compaction cleared to 0")
+  for b in 0..<3 {
+    debug_assert(!rig_r.bucket.objects.contains(rd_old[b]), "old big pack retired " + b.to_string())
+    let loc = live_ok(vr2.get("b:s:" + rd_keep_hashes[b])).unwrap_or("")
+    let parts = loc.split(" ")
+    let new_size = base_codec::parse_int64_str(parts[2]).unwrap_or(0L)
+    let new_path = vr2.base + "/objects/bundle/" + parts[0] + ".enc"
+    debug_assert(new_size > 0L && new_size < rd_old_sizes[b], "real big bundle shrunk " + b.to_string())
+    let raw = rig_r.bucket.objects[new_path]
+    debug_assert(cbb_bundle_has_hash(vr2, raw, rd_keep_hashes[b]), "live member kept in " + b.to_string())
+    for dh in rd_dead_hashes[b] {
+      debug_assert(live_ok(vr2.get("b:s:" + dh)).is_none(), "dead member dropped from catalog")
+      debug_assert(!cbb_bundle_has_hash(vr2, raw, dh), "dead member absent from new bundle")
+    }
+  }
+  vr2.release_caches()
+  rig_r.db.close()
+  ca_cleanup(rig_r.root)
+}
+
+test "compact_bounded: dcu_prelist_sweep aborts on mod_seq after page 1 and on last single page" (w : World) {
+  station_sys::set_world(w)
+  // Part A: multi-page idx/ LIST aborts immediately after page 1 without requesting page 2 or objects/.
+  let rig_a = CaRig::new()
+  let (t_a, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_a, false, true)
+  let base_a = rig_a.bucket.send("kept")
+  rig_a.bucket.page_size = 1
+  let mut a_idx_lists = 0
+  let mut a_obj_lists = 0
+  let mut a_in_side = false
+  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
+    let (li, lo) = cmcp_is_counted_list(method, url)
+    if !a_in_side && li { a_idx_lists += 1 }
+    if !a_in_side && lo { a_obj_lists += 1 }
+    base_a(method, url, h, body)
+  }, fn() {})
+  let cat_a = live_ok(cloud_a.catalog(rig_a.db, t_a, "ws", CA_ORIGIN))
+  let mut a_checks = 0
+  let (pl_a, abort_a) = live_ok(dcu_prelist_sweep(cloud_a, cat_a, allow_yield=false, should_abort=fn() {
+    a_checks += 1
+    if a_checks == 2 {
+      a_in_side = true
+      let _ = cmcp_side_mutate_b0(rig_a, t_a, "cbb-pl-p1")
+      a_in_side = false
+      return true
+    }
+    false
+  }))
+  debug_assert(pl_a.is_none() && abort_a == "mod_changed", "part A expected mod_changed, got " + abort_a)
+  debug_assert(a_idx_lists == 1 && a_obj_lists == 0,
+    "part A must stop after 1 idx page and 0 objects LISTs, got idx=" + a_idx_lists.to_string() + " obj=" + a_obj_lists.to_string())
+  cat_a.release_caches()
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Part B: single-page IsTruncated=false callback bumping mod_seq still returns mod_changed.
+  let rig_b = CaRig::new()
+  let (t_b, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_b, false, false)
+  let cat_b = live_ok(rig_b.cloud().catalog(rig_b.db, t_b, "ws", CA_ORIGIN))
+  let mut b_cb = 0
+  let one_page_sink = station_replica::ReplicaSink::{
+    ..cat_b.sink,
+    list_prefix: fn(prefix, _, _) {
+      let key = prefix + "only-one.enc"
+      let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>" + key + "</Key></Contents></ListBucketResult>"
+      Ok(xml.to_bytes())
+    },
+  }
+  let cat_b_one = Catalog::{ ..cat_b, sink: one_page_sink }
+  let (pl_b, abort_b) = live_ok(dcu_prelist_sweep(rig_b.cloud(), cat_b_one, allow_yield=false, should_abort=fn() {
+    b_cb += 1
+    b_cb >= 2
+  }))
+  debug_assert(pl_b.is_none() && abort_b == "mod_changed", "part B single-page abort expected mod_changed, got " + abort_b)
+  cat_b.release_caches()
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
+
+  // Part C: end-to-end compact retries cleanly on prelist_mod_changed with 0 locked LIST/bundle I/O.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _, old_pack_c, orphan_c, _) = dcu_seed_split_fixture(rig_c, true, true)
+  cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let c_bundles_before = archive_bundle_keys(rig_c.bucket.objects)
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_in_side = false
+  let mut c_injected = false
+  let mut c_locked_lists = 0
+  let mut c_locked_bundle_io = 0
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if !c_in_side && locked {
+      let (li, lo) = cmcp_is_counted_list(method, url)
+      if li || lo { c_locked_lists += 1 }
+      if key.contains("/objects/bundle/") { c_locked_bundle_io += 1 }
+    }
+    let resp = base_c(method, url, h, body)
+    if !c_in_side && !locked && !c_injected {
+      let (li, _) = cmcp_is_counted_list(method, url)
+      if li {
+        c_injected = true
+        c_in_side = true
+        let _ = cmcp_side_mutate_b0(rig_c, t_c, "cbb-pl-e2e")
+        c_in_side = false
+      }
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(c_injected && c_locked_lists == 0 && c_locked_bundle_io == 0,
+    "part C expected 0 locked LIST/bundle I/O, got lists=" + c_locked_lists.to_string() + " bundle=" + c_locked_bundle_io.to_string())
+  debug_assert(!rig_c.bucket.objects.contains(old_pack_c) && !rig_c.bucket.objects.contains(orphan_c),
+    "part C finished compact and sweep on retry")
+  debug_assert(archive_bundle_keys(rig_c.bucket.objects).length() == c_bundles_before.length(),
+    "part C left 0 orphan bundles")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+test "compact_bounded: dcu_pre_compact_one aborts on mod_seq, cleans uploads, and yields silently" (w : World) {
+  station_sys::set_world(w)
+  // Part A: abort during read stops remaining 3 bundles without packing them.
+  let rig_a = CaRig::new()
+  let t_a = rig_a.cloud().targets(true)[0]
+  let _ = cbb_seed_dirty_bundles(rig_a, t_a, 4, "cbb-pc-a", true)
+  let base_a = rig_a.bucket.send("kept")
+  let mut a_in_side = false
+  let mut a_injected = false
+  let mut a_bundle_puts = 0
+  let a_read_paths : Map[String, Bool] = Map::new()
+  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if !a_in_side && method == "PUT" && key.contains("/objects/bundle/") { a_bundle_puts += 1 }
+    if !a_in_side && method == "GET" && key.contains("/objects/bundle/") {
+      a_read_paths.set(key, true)
+      if !a_injected {
+        a_injected = true
+        a_in_side = true
+        catalog_note_mod(t_a, "ws", CA_ORIGIN)
+        a_in_side = false
+      }
+    }
+    base_a(method, url, h, body)
+  }, fn() {})
+  let warm_a = live_ok(dcu_warm_compact(cloud_a, rig_a.db, t_a, "ws", CA_ORIGIN, rig_a.now_ref[0], false, Map::new(), catalog_mod_seq(t_a, "ws", CA_ORIGIN), allow_yield=false))
+  debug_assert(a_injected && warm_a.warm_roots_aborted && warm_a.abort_reason == "compact_mod_changed" && warm_a.abort_err == "",
+    "part A expected compact_mod_changed, got aborted=" + warm_a.warm_roots_aborted.to_string() + " reason=" + warm_a.abort_reason)
+  debug_assert(a_bundle_puts == 0 && a_read_paths.length() == 1,
+    "part A must stop after 1 bundle read with 0 PUTs, got puts=" + a_bundle_puts.to_string() + " reads=" + a_read_paths.length().to_string())
+  if let Some(wc) = warm_a.cat { wc.release_caches() }
+  dcu_delete_paths_best_effort(cloud_a, rig_a.db, t_a, "ws", CA_ORIGIN, warm_a.cat, warm_a.all_uploaded)
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Part B: end-to-end compact retries on attempt 0 PUT abort, cleans upload, commits with 0 locked bundle I/O.
+  let rig_b = CaRig::new()
+  let t_b = rig_b.cloud().targets(true)[0]
+  let (_, old_b, _, _, _) = cbb_seed_dirty_bundles(rig_b, t_b, 4, "cbb-pc-b", true)
+  let b_before = archive_bundle_keys(rig_b.bucket.objects)
+  let base_b = rig_b.bucket.send("kept")
+  let mut b_injected = false
+  let mut b_locked_bundle_io = 0
+  let mut b_first_put = ""
+  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && key.contains("/objects/bundle/") { b_locked_bundle_io += 1 }
+    let resp = base_b(method, url, h, body)
+    if !locked && method == "PUT" && key.contains("/objects/bundle/") && !b_injected {
+      b_injected = true
+      b_first_put = key
+      catalog_note_mod(t_b, "ws", CA_ORIGIN)
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
+  debug_assert(b_injected && b_locked_bundle_io == 0, "part B expected 0 locked bundle I/O, got " + b_locked_bundle_io.to_string())
+  debug_assert(!rig_b.bucket.objects.contains(b_first_put), "part B cleaned unadopted bundle upload")
+  for p in old_b { debug_assert(!rig_b.bucket.objects.contains(p), "part B retired old pack") }
+  debug_assert(archive_bundle_keys(rig_b.bucket.objects).length() == b_before.length(), "part B left 0 orphan bundles")
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
+
+  // Part C: 4 consecutive compact_mod_changed aborts silently yield on !force and return Err(catalog_busy) on force.
+  let rig_c = CaRig::new()
+  let t_c = rig_c.cloud().targets(true)[0]
+  let _ = cbb_seed_dirty_bundles(rig_c, t_c, 4, "cbb-pc-c", true)
+  let c_before = archive_bundle_keys(rig_c.bucket.objects)
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_puts = 0
+  let c_put_keys : Array[String] = []
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let resp = base_c(method, url, h, body)
+    if catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      c_puts += 1
+      c_put_keys.push(key)
+      catalog_note_mod(t_c, "ws", CA_ORIGIN)
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(c_puts == 4, "part C !force expected 4 aborted attempts, got " + c_puts.to_string())
+  for pk in c_put_keys { debug_assert(!rig_c.bucket.objects.contains(pk), "part C cleaned " + pk) }
+  debug_assert(archive_bundle_keys(rig_c.bucket.objects).length() == c_before.length(), "part C left 0 orphan bundles")
+  let force_res = cloud_c.compact(rig_c.db, rig_c.now_ref[0], true, workspace="ws")
+  debug_assert(force_res == Err(catalog_busy), "part C force=true must return catalog_busy")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+test "compact_bounded: 2 prelist_mod_changed aborts trigger skip_sweep without touching swept_at" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (_, old_paths, keep_hashes, keep_bytes_list, _) = cbb_seed_dirty_bundles(rig, t, 2, "cbb-skipsw", false)
+  let base_send = rig.bucket.send("kept")
+  let mut unlocked_idx_lists = 0
+  let mut locked_lists = 0
+  let mut locked_bundle_io = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    let (li, lo) = cmcp_is_counted_list(method, url)
+    if locked {
+      if li || lo { locked_lists += 1 }
+      if key.contains("/objects/bundle/") { locked_bundle_io += 1 }
+    } else if li {
+      unlocked_idx_lists += 1
+      if unlocked_idx_lists <= 2 { catalog_note_mod(t, "ws", CA_ORIGIN) }
+    }
+    base_send(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(unlocked_idx_lists == 2,
+    "attempt 2 must skip sweep after 2 prelist_mod_changed aborts, got idx_lists=" + unlocked_idx_lists.to_string())
+  debug_assert(locked_lists == 0 && locked_bundle_io == 0,
+    "expected 0 locked LIST/bundle I/O, got lists=" + locked_lists.to_string() + " bundle=" + locked_bundle_io.to_string())
+  let (_, pending_c, swept_at) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pending_c == 0L && swept_at.is_none(),
+    "skip_sweep must commit dirty batch without updating swept_at, got pending=" + pending_c.to_string())
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "skip_sweep leaves sweep_cursor empty")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "skip_sweep cleared due d: rows")
+  for i in 0..<2 {
+    debug_assert(!rig.bucket.objects.contains(old_paths[i]), "old pack retired " + i.to_string())
+    debug_assert(live_ok(vc.read_small("b:s:" + keep_hashes[i])) == keep_bytes_list[i], "item intact " + i.to_string())
+  }
+  vc.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_bounded: ensure_sweep_cursor_column failure early-exits before touching second scope" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let t = rig.cloud().targets(true)[0]
+  let target_scope = delete_target_scope(t)
+  // Seed two scopes (`ws` and `ws2`) both needing local compaction.
+  let c1 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c1.commit([], rig.now_ref[0]))
+  c1.release_caches()
+  let c2 = live_ok(rig.cloud().catalog(rig.db, t, "ws2", CA_ORIGIN))
+  live_ok(c2.commit([], rig.now_ref[0]))
+  c2.release_caches()
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=NULL")
+
+  // Recreate `cloud_catalog_upkeep` without `sweep_cursor` and set DB query_only so ALTER fails immediately.
+  cb_run(rig.db, "DROP TABLE cloud_catalog_upkeep")
+  cb_run(rig.db, "CREATE TABLE cloud_catalog_upkeep (target_scope TEXT NOT NULL, ws TEXT NOT NULL, origin TEXT NOT NULL, target_id TEXT NOT NULL, pending_legacy INTEGER NOT NULL DEFAULT 0, pending_compaction INTEGER NOT NULL DEFAULT 0, swept_at INTEGER, PRIMARY KEY(target_scope, ws, origin))")
+  cb_run(rig.db, "INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,pending_legacy,pending_compaction,swept_at) VALUES('" + target_scope + "','ws','" + CA_ORIGIN + "','" + t.id + "',0,1,NULL)")
+  cb_run(rig.db, "INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,pending_legacy,pending_compaction,swept_at) VALUES('" + target_scope + "','ws2','" + CA_ORIGIN + "','" + t.id + "',0,1,NULL)")
+  let _ = live_ok(catalog_sql(rig.db.run("PRAGMA query_only=ON", [])))
+
+  // Hold the write lock on ws2: without early return on ws, ws2 would overwrite `failure` with `catalog_busy`.
+  let got : Array[Result[Unit, String]] = [Ok(())]
+  live_ok(with_catalog_write_lock(t, "ws2", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    got[0] = rig.cloud().compact(rig.db, rig.now_ref[0], false)
+    Ok(())
+  }))
+  match got[0] {
+    Err(e) => debug_assert(e != catalog_busy, "ensure_sweep_cursor_column failure must exit immediately instead of hitting ws2 catalog_busy")
+    Ok(()) => panic("expected ensure_sweep_cursor_column error")
+  }
+  let _ = live_ok(catalog_sql(rig.db.run("PRAGMA query_only=OFF", [])))
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_bounded: due_dirty_batch sorts FIFO by (dirty_at, key) so old large bundle is not starved" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let now = 2000L
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let k_old = "d:zzz"
+  let k_new = "d:aaa"
+  let id_old = crypto::sha256_hex("cbb-fifo-old".to_bytes())
+  let id_new = crypto::sha256_hex("cbb-fifo-new".to_bytes())
+  cat.root_rows.set(k_old, (now - 1000L).to_string() + " 1 " + id_old + " " + id_old + " 6291456 240")
+  cat.root_rows.set(k_new, now.to_string() + " 1 " + id_new + " " + id_new + " 3145728 240")
+  let batch = live_ok(cat.due_dirty_batch(now, false, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES))
+  debug_assert(batch.length() == 1 && batch[0].0 == k_old,
+    "older 6 MiB d:zzz must be selected ahead of newer 3 MiB d:aaa, got " + batch.length().to_string())
+  cat.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_bounded: interleaved prelist/compact mod_changed resets consecutive skip_sweep counter" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let _ = cbb_seed_dirty_bundles(rig, t, 2, "cbb-interleave", false)
+  let base_send = rig.bucket.send("kept")
+  let mut unlocked_idx_lists = 0
+  let mut bundle_puts = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    let (li, _) = cmcp_is_counted_list(method, url)
+    if !locked && li {
+      unlocked_idx_lists += 1
+      // attempt 0 (list 1): prelist_mod_changed (count=1)
+      // attempt 2 (list 3): prelist_mod_changed (count=1 again after attempt 1 reset)
+      if unlocked_idx_lists == 1 || unlocked_idx_lists == 3 {
+        catalog_note_mod(t, "ws", CA_ORIGIN)
+      }
+    }
+    let resp = base_send(method, url, h, body)
+    if !locked && method == "PUT" && key.contains("/objects/bundle/") {
+      bundle_puts += 1
+      // attempt 1 (put 1): compact_mod_changed resets prelist_mod_aborts to 0
+      if bundle_puts == 1 { catalog_note_mod(t, "ws", CA_ORIGIN) }
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(unlocked_idx_lists == 4,
+    "attempt 3 must still run sweep (4 idx LISTs total), got " + unlocked_idx_lists.to_string())
+  let (_, pending_c, swept_at) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pending_c == 0L && swept_at.is_some(), "final attempt completed both compact and sweep")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_bounded: 8th/9th key swap before lock triggers unwarmed_dirty retry with 0 locked bundle I/O" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (d_keys, old_paths, _, _, _) = cbb_seed_dirty_bundles(rig, t, 9, "cbb-swap9", true)
+  let sorted_keys = station_replica::sort_strings(d_keys)
+  let side_cloud = rig.cloud()
+  let base_send = rig.bucket.send("kept")
+  let mut in_side = false
+  let mut injected = false
+  let mut staged_puts = 0
+  let mut locked_bundle_io = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if !in_side && locked && key.contains("/objects/bundle/") {
+      locked_bundle_io += 1
+    }
+    // Right after warm-up packed the first 8 sorted bundles, remove sorted_keys[0] via side write so
+    // the 9th sorted bundle enters the locked due_dirty_batch and triggers unwarmed_dirty retry.
+    if !injected && !in_side && staged_puts == 8 && locked && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(c.set(sorted_keys[0], None))
+      live_ok(c.commit([], rig.now_ref[0] + 1000L))
+      c.release_caches()
+      in_side = false
+    }
+    let resp = base_send(method, url, h, body)
+    if !in_side && !locked && method == "PUT" && key.contains("/objects/bundle/") {
+      staged_puts += 1
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected, "expected 8/9 swap side write to fire before locked fence GET")
+  debug_assert(locked_bundle_io == 0, "expected 0 locked bundle I/O, got " + locked_bundle_io.to_string())
+  let v = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(v.entries("d:")).length() == 0, "all remaining 8 bundles compacted on retry")
+  let (_, pending_c, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pending_c == 0L, "pending_compaction cleared to 0")
+  for i in 0..<d_keys.length() {
+    if d_keys[i] != sorted_keys[0] {
+      debug_assert(!rig.bucket.objects.contains(old_paths[i]), "remaining old pack retired " + d_keys[i])
+    }
+  }
+  v.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

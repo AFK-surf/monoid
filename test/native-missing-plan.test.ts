@@ -1284,6 +1284,8 @@ test("native.ts REST fallback ignores 0-byte starter assets and concurrent uploa
     let graphqlCalls = 0;
     const deleted: number[] = [];
     const srv = createServer((req, res) => {
+      // Avoid 127.0.0.1 keep-alive half-close races when spawnSync blocks native.ts past Node's 5s default.
+      res.setHeader("connection", "close");
       if (req.url === "/graphql") {
         graphqlCalls++;
         if (mode === "starter") {
@@ -1311,6 +1313,7 @@ test("native.ts REST fallback ignores 0-byte starter assets and concurrent uploa
       }
       res.writeHead(404); res.end("not found");
     });
+    srv.keepAliveTimeout = 0;
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
     const addr = srv.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;
@@ -3017,14 +3020,15 @@ test("Linux x64 skips only QBE jump tables whose entries and destinations fit in
 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "station-tables-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  function table(check: string, entries: string, next: string) {
+  function table(check: string, entries: string, next: string, idx = "%r10", moveToR10 = idx === "%r10") {
+    const idx32 = idx === "%rax" ? "%eax" : `${idx}d`;
     const input = `.file "pion"
       .section .text.pion_pkg_switch,"ax"
       pion_pkg_switch:
         ${check}
         lea 0f(%rip),%r11
-        mov %r10d,%r10d
-        movslq (%r11,%r10,4),%r10
+        ${moveToR10 ? `mov ${idx32},%r10d` : ""}
+        movslq (%r11,${moveToR10 ? "%r10" : idx},4),%r10
         add %r10,%r11
         jmp *%r11
         .balign 4,0
@@ -3041,20 +3045,38 @@ test("Linux x64 skips only QBE jump tables whose entries and destinations fit in
     chmodSync(join(dir, "pion0.o"), 0o644);
     return result;
   }
-  const compare = (n: number) => `cmp $${n},%r10d\njae 1f`;
+  const compare = (n: number, reg = "%r10d") => `cmp $${n},${reg}\njae 1f`;
   // The first two offsets look like vdivph to objdump. All four target this section.
   const valid = ".long 0x562,0x45e,0x30,0x10";
   const byteIndex = "movzbl (%rdi),%r10d";
-  for (const [check, count] of [[compare(4), 4], [compare(128), 128], [byteIndex, 256]] as const) {
-    const ok = table(check, `${valid}\n.fill ${count - 4},4,-4`, "nop");
-    assert.equal(ok.status, 0, ok.stderr);
+  for (const [check, count, idx, move] of [
+    [compare(4), 4, "%r10", true],
+    [compare(128), 128, "%r10", true],
+    [compare(4, "%r14d"), 4, "%r14", false],
+    [compare(253, "%r14d"), 253, "%r14", true],
+    [byteIndex, 256, "%r10", true],
+    ["movzbl (%r14),%r10d", 256, "%r10", false],
+    ["movzbl (%r14),%eax", 256, "%rax", true],
+    ["movzbl 8(%rsp,%rcx,2),%r10d", 256, "%r10", false],
+  ] as const) {
+    const ok = table(check, `${valid}\n.fill ${count - 4},4,-4`, "nop", idx, move);
+    assert.equal(ok.status, 0, `${check}: ${ok.stderr}`);
   }
+  // A byte index writing a different register than the table index must not mask the table.
+  // Keep `move=true` (0 pad bytes) so 0x562 starts at an instruction boundary for objdump.
+  const wrongReg = table("movzbl (%r14),%r9d", `${valid}\n.fill 252,4,-4`, "nop", "%r10", true);
+  assert.notEqual(wrongReg.status, 0);
+  assert.match(wrongReg.stderr, /VEX\/EVEX.*pion_pkg_switch/);
+  assert.match(table("movzbl (%r14),%r10d", `${valid}\n.fill 252,4,-4`, "vzeroupper", "%r10", false).stderr, /VEX\/EVEX.*pion_pkg_switch/);
   assert.match(table(compare(4), valid, "vzeroupper").stderr, /VEX\/EVEX.*pion_pkg_switch/);
 
   // All 255 offsets fit. CMP imm8 sign-extends 0xff, so this is not a table.
   const signed = table(compare(-1), `${valid}\n.fill 251,4,-4`, "nop");
   assert.notEqual(signed.status, 0);
   assert.match(signed.stderr, /VEX\/EVEX.*pion_pkg_switch/);
+  const signedR14 = table(compare(-1, "%r14d"), `${valid}\n.fill 251,4,-4`, "nop", "%r14", true);
+  assert.notEqual(signedR14.status, 0);
+  assert.match(signedR14.stderr, /VEX\/EVEX.*pion_pkg_switch/);
 
   const four = ".long 0,0,0,0";
   const adjacent = table(compare(64), four, '.section .text.fn_b,"ax"\nfn_b: vzeroupper');

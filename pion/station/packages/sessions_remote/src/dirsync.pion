@@ -38,6 +38,14 @@ pub fn mode_of_bits(mode : Double) -> String {
   }
 }
 
+fn bits_of_mode(mode : String) -> base_codec::Json {
+  sessions_core::jnum(if mode == EXEC_MODE { 493.0 } else { 420.0 })
+}
+
+fn enoent(call : String, path : String) -> effect::EffectError {
+  sessions_core::FsError::new("ENOENT: no such file or directory, " + call + " '" + path + "'").to_effect_error()
+}
+
 /// A content's id as Git has it, of a link's target (its text).
 pub fn text_blob_id(text : String) -> String {
   let sb = StringBuilder::new()
@@ -114,93 +122,43 @@ fn dirsync_rdirname(host : RemoteHost, path : String) -> String {
   sessions_core::rdirname(host.sep, path)
 }
 
-fn dirsync_fs_k(
+async fn dirsync_fs_k(
   host : RemoteHost,
   op : String,
   args : Array[(String, base_codec::Json)],
   bytes : Option[Bytes],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  (host.fs_k)(op, args, bytes, fn(ex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded((j, _)) => k(effect::Exit::Succeeded(j))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+) -> effect::Exit[base_codec::Json] {
+  let (answer, _) = host.fs(op, args, bytes).await?
+  effect::Exit::Succeeded(answer)
 }
 
-fn dirsync_proc_fs_k(
+async fn dirsync_proc_fs_k(
   host : RemoteHost,
   op : String,
   args : Array[(String, base_codec::Json)],
   bytes : Option[Bytes],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  (host.proc_shell_k)(op, base_codec::json_obj(args), bytes, fn(ex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded((j, _)) => k(effect::Exit::Succeeded(j))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+) -> effect::Exit[base_codec::Json] {
+  let (answer, _) = host.proc_shell(op, base_codec::json_obj(args), bytes).await?
+  effect::Exit::Succeeded(answer)
 }
 
-fn dirsync_proc_lstat_k(
-  host : RemoteHost,
-  path : String,
-  k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
-) -> Unit {
-  dirsync_proc_fs_k(host, "fs.lstat", [("path", sessions_core::jstr(path))], None, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(base_codec::Json::Null) => k(effect::Exit::Succeeded(None))
-      effect::Exit::Succeeded(st) => k(effect::Exit::Succeeded(Some(st)))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+async fn dirsync_proc_lstat_k(host : RemoteHost, path : String) -> effect::Exit[Option[base_codec::Json]] {
+  match dirsync_proc_fs_k(host, "fs.lstat", [("path", sessions_core::jstr(path))], None).await? {
+    base_codec::Json::Null => effect::Exit::Succeeded(None)
+    st => effect::Exit::Succeeded(Some(st))
+  }
 }
 
-fn dirsync_proc_remove_k(
-  host : RemoteHost,
-  path : String,
-  recursive : Bool,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  dirsync_proc_fs_k(
-    host,
-    "fs.remove",
-    [("path", sessions_core::jstr(path)), ("recursive", sessions_core::jbool(recursive))],
-    None,
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
+async fn dirsync_proc_remove_k(host : RemoteHost, path : String, recursive : Bool) -> effect::Exit[Unit] {
+  let args = [("path", sessions_core::jstr(path)), ("recursive", sessions_core::jbool(recursive))]
+  let _ = dirsync_proc_fs_k(host, "fs.remove", args, None).await?
+  effect::Exit::Succeeded(())
 }
 
-fn dirsync_proc_rename_k(
-  host : RemoteHost,
-  from : String,
-  to : String,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  dirsync_proc_fs_k(
-    host,
-    "fs.rename",
-    [("from", sessions_core::jstr(from)), ("to", sessions_core::jstr(to))],
-    None,
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
+async fn dirsync_proc_rename_k(host : RemoteHost, from : String, to : String) -> effect::Exit[Unit] {
+  let args = [("from", sessions_core::jstr(from)), ("to", sessions_core::jstr(to))]
+  let _ = dirsync_proc_fs_k(host, "fs.rename", args, None).await?
+  effect::Exit::Succeeded(())
 }
 
 /// Stat-less manifest entry written when `fs.lstat` fails after a mirror write succeeded,
@@ -216,93 +174,37 @@ fn entry_without_stat(hash : String, mode : String) -> base_codec::Json {
   ])
 }
 
-fn dirsync_there_k(host : RemoteHost, path : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
-  (host.lstat_k)(path, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(Some(_)) => k(effect::Exit::Succeeded(true))
-      effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(false))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+async fn dirsync_there_k(host : RemoteHost, path : String) -> effect::Exit[Bool] {
+  effect::Exit::Succeeded(host.lstat(path).await? is Some(_))
 }
 
-fn dirsync_file_id_k(
-  host : RemoteHost,
-  path : String,
-  size : Double,
-  k : (effect::Exit[String]) -> Unit,
-) -> Unit {
-  dirsync_fs_k(
-    host,
-    "fs.gitblob",
-    [("path", sessions_core::jstr(path)), ("size", sessions_core::jnum(size))],
-    None,
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(base_codec::Json::Str(s)) => k(effect::Exit::Succeeded(s))
-        effect::Exit::Succeeded(_) => {
-          k(effect::Exit::Failed(sessions_core::FsError::new(path + " changed while it was read").to_effect_error()))
-        }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
+async fn dirsync_file_id_k(host : RemoteHost, path : String, size : Double) -> effect::Exit[String] {
+  let args = [("path", sessions_core::jstr(path)), ("size", sessions_core::jnum(size))]
+  match dirsync_fs_k(host, "fs.gitblob", args, None).await? {
+    base_codec::Json::Str(s) => effect::Exit::Succeeded(s)
+    _ => effect::Exit::Failed(sessions_core::FsError::new(path + " changed while it was read").to_effect_error())
+  }
 }
 
-fn dirsync_read_link_k(
-  host : RemoteHost,
-  path : String,
-  k : (effect::Exit[String]) -> Unit,
-) -> Unit {
-  dirsync_fs_k(
-    host,
-    "fs.readlink",
-    [("path", sessions_core::jstr(path))],
-    None,
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(base_codec::Json::Str(s)) => k(effect::Exit::Succeeded(s))
-        effect::Exit::Succeeded(_) => {
-          k(
-            effect::Exit::Failed(
-              sessions_core::FsError::new("ENOENT: no such file or directory, readlink '" + path + "'").to_effect_error(),
-            ),
-          )
-        }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
+async fn dirsync_read_link_k(host : RemoteHost, path : String) -> effect::Exit[String] {
+  match dirsync_fs_k(host, "fs.readlink", [("path", sessions_core::jstr(path))], None).await? {
+    base_codec::Json::Str(s) => effect::Exit::Succeeded(s)
+    _ => effect::Exit::Failed(enoent("readlink", path))
+  }
 }
 
 /// A mirror's manifest: `{dir, name, version, files: {path: [id, mode, size, mtime, ino, ctime]}}`;
 /// `None` when there is none (or it does not read).
-pub fn dirsync_read_manifest_k(
-  host : RemoteHost,
-  path : String,
-  k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
-) -> Unit {
-  (host.read_text_k)(path, fn(ex : effect::Exit[Option[String]]) -> Unit {
-    match ex {
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(None))
-      effect::Exit::Succeeded(Some(text)) => {
-        match sessions_core::parse_json_strict(text) {
-          Ok(v) => {
-            match sessions_core::jget(v, "files") {
-              Some(base_codec::Json::Obj(_)) => k(effect::Exit::Succeeded(Some(v)))
-              _ => k(effect::Exit::Succeeded(None))
-            }
-          }
-          Err(_) => k(effect::Exit::Succeeded(None))
-        }
-      }
-    }
-  })
+pub async fn dirsync_read_manifest_k(host : RemoteHost, path : String) -> effect::Exit[Option[base_codec::Json]] {
+  let text = match host.read_text(path).await? { Some(text) => text; None => return effect::Exit::Succeeded(None) }
+  match sessions_core::parse_json_strict(text) {
+    Ok(v) if sessions_core::jget(v, "files") is Some(Obj(_)) => effect::Exit::Succeeded(Some(v))
+    _ => effect::Exit::Succeeded(None)
+  }
+}
+
+fn version_of(manifest : Option[base_codec::Json]) -> Double {
+  match manifest { Some(m) => sessions_core::num_of(sessions_core::jget(m, "version")).unwrap_or(0.0); None => 0.0 }
 }
 
 fn files_of(manifest : Option[base_codec::Json]) -> Map[String, base_codec::Json] {
@@ -391,81 +293,45 @@ fn same_content(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> B
 /// What the mirror has of the files it was given, now: one a command changed is hashed again,
 /// one it removed (or made something else) is no longer there; those in `verify` checked by content
 /// even where their stat matches.
-fn dirsync_actual_k(
+async fn dirsync_actual_k(
   host : RemoteHost,
   mirror : String,
   files : Map[String, base_codec::Json],
   verify : Map[String, Bool],
-  k : (effect::Exit[Map[String, base_codec::Json]]) -> Unit,
-) -> Unit {
+) -> effect::Exit[Map[String, base_codec::Json]] {
   let out : Map[String, base_codec::Json] = Map::new()
   let paths = files.keys()
   sort_strings_js(paths)
-  for_each_k(
-    paths,
-    fn(_i : Int, path : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      let e = match files.get(path) {
-        Some(v) => v
-        None => {
-          pk(effect::Exit::Succeeded(()))
-          return
-        }
-      }
-      let abs = dirsync_rjoin(host, [mirror, path])
-      (host.lstat_k)(abs, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-        match lex {
-          effect::Exit::Failed(err) => pk(effect::Exit::Failed(err))
-          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-          effect::Exit::Succeeded(None) => pk(effect::Exit::Succeeded(()))
-          effect::Exit::Succeeded(Some(st)) => {
-            let same = !verify.contains(path) &&
-            opt_json_eq(sessions_core::jget(st, "size"), entry_at(e, 2)) &&
-            opt_json_eq(sessions_core::jget(st, "mtimeMs"), entry_at(e, 3)) &&
-            opt_json_eq(sessions_core::jget(st, "ino"), entry_at(e, 4)) &&
-            opt_json_eq(sessions_core::jget(st, "ctimeMs"), entry_at(e, 5))
-            let kind = kind_of_stat(st)
-            if kind == "link" {
-              if json_equal(entry_at(e, 1), sessions_core::jstr(LINK_MODE)) && same {
-                out.set(path, e)
-                pk(effect::Exit::Succeeded(()))
-              } else {
-                dirsync_read_link_k(host, abs, fn(rex : effect::Exit[String]) -> Unit {
-                  bind_k(rex, pk, fn(target) {
-                    out.set(path, entry_of_stat(text_blob_id(target), LINK_MODE, st))
-                    pk(effect::Exit::Succeeded(()))
-                  })
-                })
-              }
-            } else if kind == "file" {
-              let mode_bits = (sessions_core::num_of(sessions_core::jget(st, "mode"))).unwrap_or(0.0)
-              let mode = mode_of_bits(mode_bits)
-              if json_equal(entry_at(e, 1), sessions_core::jstr(mode)) && same {
-                out.set(path, e)
-                pk(effect::Exit::Succeeded(()))
-              } else {
-                let sz = (sessions_core::num_of(sessions_core::jget(st, "size"))).unwrap_or(0.0)
-                dirsync_file_id_k(host, abs, sz, fn(fex : effect::Exit[String]) -> Unit {
-                  bind_k(fex, pk, fn(hash) {
-                    out.set(path, entry_of_stat(hash, mode, st))
-                    pk(effect::Exit::Succeeded(()))
-                  })
-                })
-              }
-            } else {
-              pk(effect::Exit::Succeeded(()))
-            }
-          }
-        }
-      })
-    },
-    fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(out))
-        effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
+  for path in paths {
+    let e = match files.get(path) { Some(e) => e; None => continue }
+    let abs = dirsync_rjoin(host, [mirror, path])
+    let st = match host.lstat(abs).await? { Some(st) => st; None => continue }
+    let kind = kind_of_stat(st)
+    let mode = if kind == "link" {
+      LINK_MODE
+    } else if kind == "file" {
+      mode_of_bits(sessions_core::num_of(sessions_core::jget(st, "mode")).unwrap_or(0.0))
+    } else {
+      continue
+    }
+    let same = json_equal(entry_at(e, 1), sessions_core::jstr(mode)) &&
+    !verify.contains(path) &&
+    opt_json_eq(sessions_core::jget(st, "size"), entry_at(e, 2)) &&
+    opt_json_eq(sessions_core::jget(st, "mtimeMs"), entry_at(e, 3)) &&
+    opt_json_eq(sessions_core::jget(st, "ino"), entry_at(e, 4)) &&
+    opt_json_eq(sessions_core::jget(st, "ctimeMs"), entry_at(e, 5))
+    if same {
+      out.set(path, e)
+    } else if kind == "link" {
+      let target = dirsync_read_link_k(host, abs).await?
+      out.set(path, entry_of_stat(text_blob_id(target), mode, st))
+    } else {
+      let size = sessions_core::num_of(sessions_core::jget(st, "size")).unwrap_or(0.0)
+      let hash = dirsync_file_id_k(host, abs, size).await?
+      out.set(path, entry_of_stat(hash, mode, st))
+    }
+  }
+  effect::Exit::Succeeded(out)
 }
 
 /// `sync.begin`: what the mirror has now of what its manifest says, and the conflict base,
@@ -480,49 +346,27 @@ pub fn dirsync_sync_begin_k(
   dirsync_sync_begin_ex_k(host, manifest_path, mirror_root, syncing, false, k)
 }
 
-pub fn dirsync_sync_begin_ex_k(
+pub async fn dirsync_sync_begin_ex_k(
   host : RemoteHost,
   manifest_path : String,
   mirror_root : String,
   syncing : String,
   handoff : Bool,
-  k : (effect::Exit[Double]) -> Unit,
-) -> Unit {
-  dirsync_read_manifest_k(host, manifest_path, fn(mex) {
-    bind_k(mex, k, fn(manifest) {
-      let kept = files_of(manifest)
-      let after_actual = fn(files : Map[String, base_codec::Json]) -> Unit {
-        let base = if handoff {
-          clone_json_map(files)
-        } else {
-          let b = clone_json_map(kept)
-          let fkeys = files.keys()
-          for i in 0..<fkeys.length() {
-            let path = fkeys[i]
-            match (files.get(path), b.get(path)) {
-              (Some(current), Some(before)) => if same_content(Some(before), Some(current)) { b.set(path, current) }
-              _ => ()
-            }
-          }
-          b
-        }
-        (host.write_json_k)(dirsync_rjoin(host, [syncing, "actual.json"]), sorted_json_obj(files), fn(w1) {
-          bind_k(w1, k, fn(_) {
-            (host.write_json_k)(dirsync_rjoin(host, [syncing, "base.json"]), sorted_json_obj(base), fn(w2) {
-              bind_k(w2, k, fn(_) {
-                let ver = match manifest { Some(m) => (sessions_core::num_of(sessions_core::jget(m, "version"))).unwrap_or(0.0); None => 0.0 }
-                k(effect::Exit::Succeeded(ver))
-              })
-            })
-          })
-        })
-      }
-      match manifest {
-        None => after_actual(Map::new())
-        Some(_) => dirsync_actual_k(host, mirror_root, kept, Map::new(), fn(aex) { bind_k(aex, k, after_actual) })
-      }
-    })
-  })
+) -> effect::Exit[Double] {
+  let manifest = dirsync_read_manifest_k(host, manifest_path).await?
+  let kept = files_of(manifest)
+  let files = dirsync_actual_k(host, mirror_root, kept, Map::new()).await?
+  // A mirror handed over: what is there now. Otherwise what the last sync left, with its newer stat where it is still that.
+  let base = clone_json_map(if handoff { files } else { kept })
+  for path in files.keys() {
+    let current = files.get(path)
+    if same_content(base.get(path), current) { match current { Some(e) => base.set(path, e); None => () } }
+  }
+  // (one with no stat was put but not seen: where it is not there now, it never was, so it is to be sent)
+  for path in kept.keys() { if !files.contains(path) && entry_at(kept[path], 2) is Null { let _ = base.remove(path) } }
+  host.write_json(dirsync_rjoin(host, [syncing, "actual.json"]), sorted_json_obj(files)).await?
+  host.write_json(dirsync_rjoin(host, [syncing, "base.json"]), sorted_json_obj(base)).await?
+  effect::Exit::Succeeded(version_of(manifest))
 }
 
 /// The manifest's entries as pages give them: `[path, id, mode]`, sorted by UTF-16 code units.
@@ -627,102 +471,73 @@ pub fn dirsync_plan_part(request : base_codec::Json) -> Result[base_codec::Json,
 }
 
 /// Removes the empty directories from `path`'s parent up to the mirror's root.
-fn dirsync_prune_empty_k(
-  host : RemoteHost,
-  mirror : String,
-  path : String,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  let mut d = dirsync_rdirname(host, path)
-  sessions_core::iter_sync_k(
-    fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-      if !(d.length() > mirror.length() && d.starts_with(mirror)) {
-        sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-        return
-      }
-      let cur = d
-      (host.lstat_k)(cur, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-        match lex {
-          effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-          effect::Exit::Failed(_) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          effect::Exit::Succeeded(Some(st)) => {
-            if kind_of_stat(st) != "dir" {
-              sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-              return
-            }
-            (host.remove_k)(cur, false, fn(rex : effect::Exit[Unit]) -> Unit {
-              match rex {
-                effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                effect::Exit::Failed(_) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                effect::Exit::Succeeded(_) => {
-                  d = dirsync_rdirname(host, cur)
-                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                }
-              }
-            })
-          }
-          effect::Exit::Succeeded(None) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-        }
-      })
-    },
-    k,
-  )
+async fn dirsync_prune_empty_k(host : RemoteHost, mirror : String, path : String) -> effect::Exit[Unit] {
+  let mut dir = dirsync_rdirname(host, path)
+  while dir.length() > mirror.length() && dir.starts_with(mirror) {
+    match attempt(host.lstat(dir).await)? {
+      Some(Some(st)) if kind_of_stat(st) == "dir" => ()
+      _ => break
+    }
+    if attempt(host.remove(dir, false).await)? is None { break }
+    dir = dirsync_rdirname(host, dir)
+  }
+  effect::Exit::Succeeded(())
 }
 
+/// The change of the mirror that is under way, if one is: what the manifest of a sync that stopped part way waits for.
 struct InflightMutation {
   mut pending : Option[effect::Deferred[Unit]]
 }
 
-/// Run a mirror-mutating I/O sequence inside an un-interrupted live-generation daemon so that
-/// caller interruption waits for the in-flight mutation to finish updating `files` before
-/// `sync_commit_k` writes the partial manifest. Runs in process scope (`proc_daemon_k`) so
-/// `rotate_hub_gen` cannot abandon an in-flight native mirror mutation before `files` is updated
-/// and `mut_done` is resolved; caller still receives `Exit::Interrupted` immediately.
-fn run_mutation_k(
+/// Runs a change of the mirror in the process's scope: one begun goes on to its end and says in `files` what it did, a
+/// new generation or not. Only the station's stop ends it early. Who waits here is told of an interruption at once.
+async fn run_mutation_k(
   host : RemoteHost,
   inflight : InflightMutation,
   label : String,
   body_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if (host.is_sealed)() {
-    k(effect::Exit::Interrupted)
-    return
-  }
+) -> effect::Exit[Unit] {
+  if (host.is_sealed)() { return effect::Exit::Interrupted }
   let mut_done : effect::Deferred[Unit] = effect::Deferred::new()
   let step_done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
   inflight.pending = Some(mut_done)
-  let spawned = (host.proc_daemon_k)(label, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    body_k(fn(ex : effect::Exit[Unit]) -> Unit {
-      inflight.pending = None
-      let _ = mut_done.succeed(())
-      let _ = step_done.succeed(ex)
-      match ex {
-        effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-        _ => dk(effect::Exit::Succeeded(()))
-      }
-    })
+  let spawned = (host.proc_daemon_k)(label, async fn() -> effect::Exit[Unit] {
+    // (no `?` in here: who waits is told of every end)
+    let ended = (fn(k) { body_k(k) }).await
+    inflight.pending = None
+    let _ = mut_done.succeed(())
+    let _ = step_done.succeed(ended)
+    if ended is Interrupted { effect::Exit::Interrupted } else { effect::Exit::Succeeded(()) }
   })
   if !spawned {
     inflight.pending = None
     let _ = mut_done.succeed(())
-    k(effect::Exit::Interrupted)
-    return
+    return effect::Exit::Interrupted
   }
-  step_done.wait_k(fn(sex : effect::Exit[effect::Exit[Unit]]) -> Unit {
-    match sex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(inner) => k(inner)
-    }
-  })
+  step_done.wait_k().await?
+}
+
+/// A content of a plan, ready to go to its path: `temp` is its file in the scratch directory,
+/// or none where the mirror has that content there already.
+struct Staged {
+  path : String
+  hash : String
+  mode : String
+  temp : Option[String]
+}
+
+/// A plan as it is carried out in the mirror at `root`. `files` is updated as it goes, also when it stops part way.
+struct Applying {
+  host : RemoteHost
+  root : String
+  files : Map[String, base_codec::Json]
+  inflight : InflightMutation
 }
 
 /// Carries out a plan in the mirror (`name` in `work`): every new content made beside it first
 /// (in `scratch`, from `blobs` or from a file of the mirror with the same id), then the files that
-/// left removed, then the new ones renamed into place. `files` is updated as it goes, also when it
-/// stops part way.
-fn dirsync_apply_plan_k(
+/// left removed, then the new ones renamed into place. Gives how many were written and removed.
+async fn dirsync_apply_plan_k(
   host : RemoteHost,
   work : String,
   name : String,
@@ -734,490 +549,397 @@ fn dirsync_apply_plan_k(
   removed_ok : Map[String, Bool],
   keep_blobs : Bool,
   inflight : InflightMutation,
-  k : (effect::Exit[(Int, Int)]) -> Unit,
-) -> Unit {
-  (host.file_path_k)(work, name, true, false, fn(mex : effect::Exit[String]) -> Unit {
-    bind_k(mex, k, fn(mirror) {
-      (host.mkdirs_k)(mirror, fn(m1 : effect::Exit[Unit]) -> Unit {
-        bind_k(m1, k, fn(_) {
-          (host.mkdirs_k)(scratch, fn(m2 : effect::Exit[Unit]) -> Unit {
-            bind_k(m2, k, fn(_) {
-              let by_hash : Map[String, String] = Map::new()
-              let fkeys = files.keys()
-              sort_strings_js(fkeys)
-              for i in 0..<fkeys.length() {
-                let p = fkeys[i]
-                match files.get(p) {
-                  Some(e) => {
-                    match (entry_at(e, 0), entry_at(e, 1)) {
-                      (base_codec::Json::Str(h), base_codec::Json::Str(m)) => by_hash.set(reuse_key(h, m), p)
-                      _ => ()
-                    }
-                  }
-                  None => ()
-                }
-              }
-              let uses : Map[String, Int] = Map::new()
-              for i in 0..<set.length() {
-                let (_, hash, _) = set[i]
-                let prev = match uses.get(hash) { Some(n) => n; None => 0 }
-                uses.set(hash, prev + 1)
-              }
-              let ready : Array[(String, String, String, Option[String])] = []
-              // Phase 1: stage every new content in `scratch`.
-              for_each_k(
-                set,
-                fn(i : Int, s : (String, String, String), sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                  let (path, hash, mode) = s
-                  let same_kind_and_hash = match files.get(path) {
-                    Some(now) => {
-                      json_equal(entry_at(now, 0), sessions_core::jstr(hash)) &&
-                      (json_equal(entry_at(now, 1), sessions_core::jstr(LINK_MODE)) == (mode == LINK_MODE))
-                    }
-                    None => false
-                  }
-                  if same_kind_and_hash {
-                    ready.push((path, hash, mode, None))
-                    sk(effect::Exit::Succeeded(()))
-                    return
-                  }
-                  let temp = dirsync_rjoin(host, [scratch, i.to_string()])
-                  (host.remove_k)(temp, false, fn(rem : effect::Exit[Unit]) -> Unit {
-                    bind_k(rem, sk, fn(_) {
-                      let blob = dirsync_rjoin(host, [blobs, hash])
-                      dirsync_there_k(host, blob, fn(tex : effect::Exit[Bool]) -> Unit {
-                        bind_k(tex, sk, fn(has_blob) {
-                          let from = if has_blob { None } else { by_hash.get(reuse_key(hash, mode)) }
-                          if !has_blob {
-                            match from {
-                              None => {
-                                sk(effect::Exit::Failed(refusal("the content of " + path + " was not sent")))
-                                return
-                              }
-                              Some(_) => ()
-                            }
-                          }
-                          if mode == LINK_MODE {
-                            let got_target = fn(target : String) -> Unit {
-                              if !link_inside(path, target) {
-                                sk(
-                                  effect::Exit::Failed(
-                                    refusal(path + " is a symbolic link leading out of the directory"),
-                                  ),
-                                )
-                                return
-                              }
-                              dirsync_fs_k(
-                                host,
-                                "fs.symlink",
-                                [("target", sessions_core::jstr(target)), ("path", sessions_core::jstr(temp))],
-                                None,
-                                fn(symex : effect::Exit[base_codec::Json]) -> Unit {
-                                  bind_k(symex, sk, fn(_) {
-                                    ready.push((path, hash, mode, Some(temp)))
-                                    sk(effect::Exit::Succeeded(()))
-                                  })
-                                },
-                              )
-                            }
-                            match from {
-                              Some(f) => {
-                                dirsync_read_link_k(host, dirsync_rjoin(host, [mirror, f]), fn(rlex : effect::Exit[String]) -> Unit {
-                                  bind_k(rlex, sk, fn(t) { got_target(t) })
-                                })
-                              }
-                              None => {
-                                (host.read_text_k)(blob, fn(rtex : effect::Exit[Option[String]]) -> Unit {
-                                  match rtex {
-                                    effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                    effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                    effect::Exit::Succeeded(Some(t)) => got_target(t)
-                                    effect::Exit::Succeeded(None) => got_target("")
-                                  }
-                                })
-                              }
-                            }
-                          } else {
-                            let left = (match uses.get(hash) { Some(n) => n; None => 1 }) - 1
-                            uses.set(hash, left)
-                            let after_stage = fn(stex : effect::Exit[Unit]) -> Unit {
-                              bind_k(stex, sk, fn(_) {
-                                let cmode = if mode == EXEC_MODE { 493.0 } else { 420.0 }
-                                dirsync_fs_k(
-                                  host,
-                                  "fs.chmod",
-                                  [("path", sessions_core::jstr(temp)), ("mode", sessions_core::jnum(cmode))],
-                                  None,
-                                  fn(chex : effect::Exit[base_codec::Json]) -> Unit {
-                                    bind_k(chex, sk, fn(_) {
-                                      ready.push((path, hash, mode, Some(temp)))
-                                      sk(effect::Exit::Succeeded(()))
-                                    })
-                                  },
-                                )
-                              })
-                            }
-                            match from {
-                              None => {
-                                if left == 0 && !keep_blobs {
-                                  (host.rename_k)(blob, temp, after_stage)
-                                } else {
-                                  dirsync_fs_k(
-                                    host,
-                                    "fs.clone",
-                                    [("from", sessions_core::jstr(blob)), ("to", sessions_core::jstr(temp))],
-                                    None,
-                                    fn(cpex : effect::Exit[base_codec::Json]) -> Unit {
-                                      match cpex {
-                                        effect::Exit::Succeeded(_) => after_stage(effect::Exit::Succeeded(()))
-                                        effect::Exit::Failed(e) => after_stage(effect::Exit::Failed(e))
-                                        effect::Exit::Interrupted => after_stage(effect::Exit::Interrupted)
-                                      }
-                                    },
-                                  )
-                                }
-                              }
-                              Some(f) => {
-                                dirsync_fs_k(
-                                  host,
-                                  "fs.clone",
-                                  [
-                                    ("from", sessions_core::jstr(dirsync_rjoin(host, [mirror, f]))),
-                                    ("to", sessions_core::jstr(temp)),
-                                  ],
-                                  None,
-                                  fn(cpex : effect::Exit[base_codec::Json]) -> Unit {
-                                    match cpex {
-                                      effect::Exit::Succeeded(_) => after_stage(effect::Exit::Succeeded(()))
-                                      effect::Exit::Failed(e) => after_stage(effect::Exit::Failed(e))
-                                      effect::Exit::Interrupted => after_stage(effect::Exit::Interrupted)
-                                    }
-                                  },
-                                )
-                              }
-                            }
-                          }
-                        })
-                      })
-                    })
-                  })
-                },
-                fn(p1ex : effect::Exit[Unit]) -> Unit {
-                  bind_k(p1ex, k, fn(_) {
-                    // Phase 2: remove deleted paths.
-                    let mut removed = 0
-                    for_each_k(
-                      remove,
-                      fn(_ri : Int, path : String, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                        (host.file_path_k)(mirror, path, false, true, fn(fpex : effect::Exit[String]) -> Unit {
-                          match fpex {
-                            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                            effect::Exit::Failed(e) => {
-                              rk(
-                                effect::Exit::Failed(
-                                  refusal(
-                                    "cannot remove " + path + " on the target: " + sessions_core::error_message(e) + "; clean the mirror or replace the symbolic link on the target",
-                                  ),
-                                ),
-                              )
-                            }
-                            effect::Exit::Succeeded(abs) => {
-                              let had_file = files.contains(path)
-                              let mark_removed = fn() -> Unit {
-                                removed_ok.set(path, true)
-                                if had_file {
-                                  let _ = files.remove(path)
-                                  removed = removed + 1
-                                }
-                              }
-                              let after_rm = fn() -> Unit {
-                                mark_removed()
-                                dirsync_prune_empty_k(host, mirror, abs, rk)
-                              }
-                              let do_unlink = fn() -> Unit {
-                                run_mutation_k(
-                                  host,
-                                  inflight,
-                                  "dirsync apply remove",
-                                  fn(mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                    dirsync_proc_remove_k(host, abs, false, fn(rmex : effect::Exit[Unit]) -> Unit {
-                                      match rmex {
-                                        effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
-                                        effect::Exit::Failed(e) => {
-                                          let msg = sessions_core::error_message(e)
-                                          if is_enoent_error(msg) {
-                                            mark_removed()
-                                            mk(effect::Exit::Succeeded(()))
-                                          } else {
-                                            mk(
-                                              effect::Exit::Failed(
-                                                refusal("cannot remove " + path + " on the target: " + msg + "; check permissions or clean the mirror"),
-                                              ),
-                                            )
-                                          }
-                                        }
-                                        effect::Exit::Succeeded(_) => {
-                                          mark_removed()
-                                          mk(effect::Exit::Succeeded(()))
-                                        }
-                                      }
-                                    })
-                                  },
-                                  fn(mex : effect::Exit[Unit]) -> Unit {
-                                    match mex {
-                                      effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                                      effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-                                      effect::Exit::Succeeded(_) => dirsync_prune_empty_k(host, mirror, abs, rk)
-                                    }
-                                  },
-                                )
-                              }
-                              (host.lstat_k)(abs, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                                match lex {
-                                  effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => {
-                                    let msg = sessions_core::error_message(e)
-                                    if is_enoent_error(msg) {
-                                      after_rm()
-                                    } else {
-                                      rk(
-                                        effect::Exit::Failed(
-                                          refusal("cannot remove " + path + " on the target: " + msg + "; check permissions or clean the mirror"),
-                                        ),
-                                      )
-                                    }
-                                  }
-                                  effect::Exit::Succeeded(Some(st)) => {
-                                    let kind = kind_of_stat(st)
-                                    if kind == "file" || kind == "link" {
-                                      do_unlink()
-                                    } else {
-                                      after_rm()
-                                    }
-                                  }
-                                  effect::Exit::Succeeded(None) => do_unlink()
-                                }
-                              })
-                            }
-                          }
-                        })
-                      },
-                      fn(p2ex : effect::Exit[Unit]) -> Unit {
-                        bind_k(p2ex, k, fn(_) {
-                          // Phase 3: rename/chmod ready entries into place.
-                          let mut written = 0
-                          for_each_k(
-                            ready,
-                            fn(_wi : Int, r : (String, String, String, Option[String]), wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                              let (path, hash, mode, temp) = r
-                              let allow_leaf = match temp {
-                                Some(_) => true
-                                None => mode == LINK_MODE
-                              }
-                              (host.file_path_k)(mirror, path, true, allow_leaf, fn(fpex : effect::Exit[String]) -> Unit {
-                                match fpex {
-                                  effect::Exit::Interrupted => wk(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => {
-                                    wk(
-                                      effect::Exit::Failed(
-                                        refusal("cannot write " + path + " on the target: " + sessions_core::error_message(e)),
-                                      ),
-                                    )
-                                  }
-                                  effect::Exit::Succeeded(abs) => {
-                                    match temp {
-                                      None => {
-                                        let need_chmod = mode != LINK_MODE && match files.get(path) {
-                                          Some(cur) => !json_equal(entry_at(cur, 1), sessions_core::jstr(mode))
-                                          None => true
-                                        }
-                                        run_mutation_k(
-                                          host,
-                                          inflight,
-                                          "dirsync apply chmod",
-                                          fn(mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                            let after_chmod = fn(chex : effect::Exit[Unit]) -> Unit {
-                                              bind_k(chex, mk, fn(_) {
-                                                dirsync_proc_lstat_k(host, abs, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                                                  match lex {
-                                                    effect::Exit::Failed(e) => {
-                                                      files.set(path, entry_without_stat(hash, mode))
-                                                      mk(effect::Exit::Failed(e))
-                                                    }
-                                                    effect::Exit::Interrupted => {
-                                                      files.set(path, entry_without_stat(hash, mode))
-                                                      mk(effect::Exit::Interrupted)
-                                                    }
-                                                    effect::Exit::Succeeded(Some(st)) => {
-                                                      files.set(path, entry_of_stat(hash, mode, st))
-                                                      mk(effect::Exit::Succeeded(()))
-                                                    }
-                                                    effect::Exit::Succeeded(None) => {
-                                                      files.set(path, entry_without_stat(hash, mode))
-                                                      mk(
-                                                        effect::Exit::Failed(
-                                                          sessions_core::FsError::new(
-                                                            "ENOENT: no such file or directory, lstat '" + abs + "'",
-                                                          ).to_effect_error(),
-                                                        ),
-                                                      )
-                                                    }
-                                                  }
-                                                })
-                                              })
-                                            }
-                                            if need_chmod {
-                                              let cmode = if mode == EXEC_MODE { 493.0 } else { 420.0 }
-                                              dirsync_proc_fs_k(
-                                                host,
-                                                "fs.chmod",
-                                                [("path", sessions_core::jstr(abs)), ("mode", sessions_core::jnum(cmode))],
-                                                None,
-                                                fn(cex : effect::Exit[base_codec::Json]) -> Unit {
-                                                  match cex {
-                                                    effect::Exit::Succeeded(_) => after_chmod(effect::Exit::Succeeded(()))
-                                                    effect::Exit::Failed(e) => after_chmod(effect::Exit::Failed(e))
-                                                    effect::Exit::Interrupted => after_chmod(effect::Exit::Interrupted)
-                                                  }
-                                                },
-                                              )
-                                            } else {
-                                              after_chmod(effect::Exit::Succeeded(()))
-                                            }
-                                          },
-                                          wk,
-                                        )
-                                      }
-                                      Some(t) => {
-                                        run_mutation_k(
-                                          host,
-                                          inflight,
-                                          "dirsync apply rename",
-                                          fn(mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                            let do_rename = fn(already_unlinked : Bool) -> Unit {
-                                              if !already_unlinked && (host.is_sealed)() {
-                                                mk(effect::Exit::Interrupted)
-                                                return
-                                              }
-                                              dirsync_proc_rename_k(host, t, abs, fn(rnex : effect::Exit[Unit]) -> Unit {
-                                                bind_k(rnex, mk, fn(_) {
-                                                  dirsync_proc_lstat_k(host, abs, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                                                    match lex {
-                                                      effect::Exit::Failed(e) => {
-                                                        files.set(path, entry_without_stat(hash, mode))
-                                                        written = written + 1
-                                                        mk(effect::Exit::Failed(e))
-                                                      }
-                                                      effect::Exit::Interrupted => {
-                                                        files.set(path, entry_without_stat(hash, mode))
-                                                        written = written + 1
-                                                        mk(effect::Exit::Interrupted)
-                                                      }
-                                                      effect::Exit::Succeeded(Some(st)) => {
-                                                        files.set(path, entry_of_stat(hash, mode, st))
-                                                        written = written + 1
-                                                        mk(effect::Exit::Succeeded(()))
-                                                      }
-                                                      effect::Exit::Succeeded(None) => {
-                                                        files.set(path, entry_without_stat(hash, mode))
-                                                        written = written + 1
-                                                        mk(
-                                                          effect::Exit::Failed(
-                                                            sessions_core::FsError::new(
-                                                              "ENOENT: no such file or directory, lstat '" + abs + "'",
-                                                            ).to_effect_error(),
-                                                          ),
-                                                        )
-                                                      }
-                                                    }
-                                                  })
-                                                })
-                                              })
-                                            }
-                                            dirsync_proc_lstat_k(host, abs, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                                              if (host.is_sealed)() {
-                                                mk(effect::Exit::Interrupted)
-                                                return
-                                              }
-                                              match lex {
-                                                effect::Exit::Failed(e) => mk(effect::Exit::Failed(e))
-                                                effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
-                                                effect::Exit::Succeeded(Some(st)) => {
-                                                  let kind = kind_of_stat(st)
-                                                  if kind == "dir" {
-                                                    dirsync_proc_remove_k(host, abs, false, fn(rmex : effect::Exit[Unit]) -> Unit {
-                                                      match rmex {
-                                                        effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
-                                                        effect::Exit::Failed(_) => {
-                                                          mk(
-                                                            effect::Exit::Failed(
-                                                              refusal("cannot write " + path + " on the target: a directory is there"),
-                                                            ),
-                                                          )
-                                                        }
-                                                        effect::Exit::Succeeded(_) => {
-                                                          let _ = files.remove(path)
-                                                          do_rename(true)
-                                                        }
-                                                      }
-                                                    })
-                                                  } else if kind == "link" {
-                                                    dirsync_proc_remove_k(host, abs, false, fn(rmex : effect::Exit[Unit]) -> Unit {
-                                                      match rmex {
-                                                        effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
-                                                        effect::Exit::Failed(e) => {
-                                                          mk(
-                                                            effect::Exit::Failed(
-                                                              refusal("cannot write " + path + " on the target: " + sessions_core::error_message(e)),
-                                                            ),
-                                                          )
-                                                        }
-                                                        effect::Exit::Succeeded(_) => {
-                                                          let _ = files.remove(path)
-                                                          do_rename(true)
-                                                        }
-                                                      }
-                                                    })
-                                                  } else {
-                                                    do_rename(false)
-                                                  }
-                                                }
-                                                effect::Exit::Succeeded(None) => do_rename(false)
-                                              }
-                                            })
-                                          },
-                                          wk,
-                                        )
-                                      }
-                                    }
-                                  }
-                                }
-                              })
-                            },
-                            fn(p3ex : effect::Exit[Unit]) -> Unit {
-                              match p3ex {
-                                effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded((written, removed)))
-                                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                              }
-                            },
-                          )
-                        })
-                      },
-                    )
-                  })
-                },
-              )
-            })
-          })
-        })
-      })
-    })
-  })
+) -> effect::Exit[(Int, Int)] {
+  let root = host.file_path(work, name, true, false).await?
+  host.mkdirs(root).await?
+  host.mkdirs(scratch).await?
+  let plan = Applying::{ host: host, root: root, files: files, inflight: inflight }
+  let ready = plan.stage_k(set, scratch, blobs, keep_blobs).await?
+  let mut removed = 0
+  for path in remove {
+    let was_file = files.contains(path)
+    plan.remove_k(path, removed_ok).await?
+    if was_file { removed += 1 }
+  }
+  let mut written = 0
+  for item in ready {
+    plan.put_k(item).await?
+    if item.temp is Some(_) { written += 1 }
+  }
+  effect::Exit::Succeeded((written, removed))
 }
 
-/// `sync.commit`, its last part: reads manifest first (NEVER inside `write_whole_k`), verifies
-/// version, checks conflicts, applies the plan, and writes the new manifest via `write_whole_k`.
+/// The mirror's files by content, for what was not sent.
+fn Applying::by_content(self : Applying) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let paths = self.files.keys()
+  sort_strings_js(paths)
+  for path in paths {
+    let e = match self.files.get(path) { Some(e) => e; None => continue }
+    match (entry_at(e, 0), entry_at(e, 1)) {
+      (Str(hash), Str(mode)) => out.set(reuse_key(hash, mode), path)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Whether the mirror has that content at `path`, as a link or as a file: at most its mode is to change.
+fn Applying::has(self : Applying, path : String, hash : String, mode : String) -> Bool {
+  let now = match self.files.get(path) { Some(now) => now; None => return false }
+  json_equal(entry_at(now, 0), sessions_core::jstr(hash)) &&
+  json_equal(entry_at(now, 1), sessions_core::jstr(LINK_MODE)) == (mode == LINK_MODE)
+}
+
+/// Makes every new content of `set` in `scratch`.
+async fn Applying::stage_k(
+  self : Applying,
+  set : Array[(String, String, String)],
+  scratch : String,
+  blobs : String,
+  keep_blobs : Bool,
+) -> effect::Exit[Array[Staged]] {
+  let host = self.host
+  let by_content = self.by_content()
+  // How many are still to come of each content: the last one takes the blob itself, unless the blobs are kept.
+  let uses : Map[String, Int] = Map::new()
+  for item in set { uses.set(item.1, uses.get(item.1).unwrap_or(0) + 1) }
+  let ready : Array[Staged] = []
+  for i in 0..<set.length() {
+    let (path, hash, mode) = set[i]
+    if self.has(path, hash, mode) {
+      ready.push(Staged::{ path: path, hash: hash, mode: mode, temp: None })
+      continue
+    }
+    let temp = dirsync_rjoin(host, [scratch, i.to_string()])
+    host.remove(temp, false).await?
+    let blob = dirsync_rjoin(host, [blobs, hash])
+    let sent = dirsync_there_k(host, blob).await?
+    let from = if sent {
+      blob
+    } else {
+      match by_content.get(reuse_key(hash, mode)) {
+        Some(same) => dirsync_rjoin(host, [self.root, same])
+        None => return refuse("the content of " + path + " was not sent")
+      }
+    }
+    if mode == LINK_MODE {
+      let target = if sent { host.read_text(blob).await?.unwrap_or("") } else { dirsync_read_link_k(host, from).await? }
+      if !link_inside(path, target) { return refuse(path + " is a symbolic link leading out of the directory") }
+      let link = [("target", sessions_core::jstr(target)), ("path", sessions_core::jstr(temp))]
+      let _ = dirsync_fs_k(host, "fs.symlink", link, None).await?
+    } else {
+      let left = uses.get(hash).unwrap_or(1) - 1
+      uses.set(hash, left)
+      if sent && left == 0 && !keep_blobs {
+        host.rename(blob, temp).await?
+      } else {
+        let _ = dirsync_fs_k(host, "fs.clone", [("from", sessions_core::jstr(from)), ("to", sessions_core::jstr(temp))], None).await?
+      }
+      let _ = dirsync_fs_k(host, "fs.chmod", [("path", sessions_core::jstr(temp)), ("mode", bits_of_mode(mode))], None).await?
+    }
+    ready.push(Staged::{ path: path, hash: hash, mode: mode, temp: Some(temp) })
+  }
+  effect::Exit::Succeeded(ready)
+}
+
+/// Removes `path`, and the directories that this leaves empty.
+async fn Applying::remove_k(self : Applying, path : String, removed_ok : Map[String, Bool]) -> effect::Exit[Unit] {
+  let host = self.host
+  let cannot = "cannot remove " + path + " on the target: "
+  let abs = match host.file_path(self.root, path, false, true).await {
+    Failed(e) => {
+      return refuse(cannot + sessions_core::error_message(e) + "; clean the mirror or replace the symbolic link on the target")
+    }
+    ex => ex?
+  }
+  let removed = fn() -> Unit {
+    removed_ok.set(path, true)
+    let _ = self.files.remove(path)
+  }
+  let to_unlink = match host.lstat(abs).await {
+    Failed(e) if is_enoent_error(sessions_core::error_message(e)) => false
+    Failed(e) => return refuse(cannot + sessions_core::error_message(e) + "; check permissions or clean the mirror")
+    ex => match ex? { Some(st) => kind_of_stat(st) == "file" || kind_of_stat(st) == "link"; None => true }
+  }
+  if to_unlink {
+    run_mutation_k(host, self.inflight, "dirsync apply remove", async fn() -> effect::Exit[Unit] {
+      match dirsync_proc_remove_k(host, abs, false).await {
+        Failed(e) if !is_enoent_error(sessions_core::error_message(e)) => {
+          return refuse(cannot + sessions_core::error_message(e) + "; check permissions or clean the mirror")
+        }
+        Interrupted => return effect::Exit::Interrupted
+        _ => ()
+      }
+      removed()
+      effect::Exit::Succeeded(())
+    }).await?
+  } else {
+    removed()
+  }
+  dirsync_prune_empty_k(host, self.root, abs).await
+}
+
+/// Puts a staged content at its path, or only the mode where the content is there already.
+async fn Applying::put_k(self : Applying, item : Staged) -> effect::Exit[Unit] {
+  let host = self.host
+  let cannot = "cannot write " + item.path + " on the target: "
+  let is_link = item.mode == LINK_MODE
+  let abs = match host.file_path(self.root, item.path, true, item.temp is Some(_) || is_link).await {
+    Failed(e) => return refuse(cannot + sessions_core::error_message(e))
+    ex => ex?
+  }
+  let temp = match item.temp {
+    Some(temp) => temp
+    None => {
+      let mode_now = match self.files.get(item.path) { Some(now) => entry_at(now, 1); None => base_codec::json_null() }
+      let other_mode = !is_link && !json_equal(mode_now, sessions_core::jstr(item.mode))
+      return run_mutation_k(host, self.inflight, "dirsync apply chmod", async fn() -> effect::Exit[Unit] {
+        if other_mode {
+          let args = [("path", sessions_core::jstr(abs)), ("mode", bits_of_mode(item.mode))]
+          let _ = dirsync_proc_fs_k(host, "fs.chmod", args, None).await?
+        }
+        self.note_k(item, abs).await
+      }).await
+    }
+  }
+  run_mutation_k(host, self.inflight, "dirsync apply rename", async fn() -> effect::Exit[Unit] {
+    let there = dirsync_proc_lstat_k(host, abs).await
+    if (host.is_sealed)() { return effect::Exit::Interrupted }
+    let kind = match there? { Some(st) => kind_of_stat(st); None => "" }
+    if kind == "dir" || kind == "link" {
+      match dirsync_proc_remove_k(host, abs, false).await {
+        Failed(e) => return refuse(cannot + (if kind == "dir" { "a directory is there" } else { sessions_core::error_message(e) }))
+        ex => ex?
+      }
+      // (what was there is gone: the new one takes its place even where this generation has ended by now)
+      let _ = self.files.remove(item.path)
+    }
+    dirsync_proc_rename_k(host, temp, abs).await?
+    self.note_k(item, abs).await
+  }).await
+}
+
+/// Says in `files` what was just put at `abs`.
+async fn Applying::note_k(self : Applying, item : Staged, abs : String) -> effect::Exit[Unit] {
+  let looked = dirsync_proc_lstat_k(self.host, abs).await
+  let entry = match looked {
+    Succeeded(Some(st)) => entry_of_stat(item.hash, item.mode, st)
+    _ => entry_without_stat(item.hash, item.mode)
+  }
+  self.files.set(item.path, entry)
+  if looked? is None { return effect::Exit::Failed(enoent("lstat", abs)) }
+  effect::Exit::Succeeded(())
+}
+
+/// The items of the list `name` of `v`: none where it is no list.
+fn items_of(v : base_codec::Json, name : String) -> Array[base_codec::Json] {
+  match sessions_core::field_of(v, name) { Arr(items) => items; _ => [] }
+}
+
+/// The first three texts of the list `item`.
+fn three_of(item : base_codec::Json) -> Option[(String, String, String)] {
+  match item {
+    Arr(s) if s.length() >= 3 => match (s[0], s[1], s[2]) { (Str(a), Str(b), Str(c)) => Some((a, b, c)); _ => None }
+    _ => None
+  }
+}
+
+/// What the lines of a sync's plan set (path, id, mode) and remove: `None` where a line does not read.
+fn plan_of(lines : Array[String]) -> Option[(Array[(String, String, String)], Array[String])] {
+  let set : Array[(String, String, String)] = []
+  let remove : Array[String] = []
+  for line in lines {
+    if line == "" { continue }
+    let part = match sessions_core::parse_json_strict(line) { Ok(part) => part; Err(_) => return None }
+    for item in items_of(part, "set") { if let Some(file) = three_of(item) { set.push(file) } }
+    for item in items_of(part, "remove") { if let Str(path) = item { remove.push(path) } }
+  }
+  Some((set, remove))
+}
+
+/// What a sync's plan sets and removes: the pages in the file `path`, then `last`.
+async fn dirsync_read_plan_k(
+  host : RemoteHost,
+  path : String,
+  last : Option[base_codec::Json],
+) -> effect::Exit[(Array[(String, String, String)], Array[String])] {
+  let sent = host.read_text(path).await?
+  let lines = split_char(sent.unwrap_or(""), 10 as Byte)
+  if let Some(part) = last { lines.push((host.js_text)(part)) }
+  match plan_of(lines) { Some(plan) => effect::Exit::Succeeded(plan); None => refuse("bad plan") }
+}
+
+fn wanted(hash : String, mode : String) -> Option[base_codec::Json] {
+  Some(base_codec::json_arr([sessions_core::jstr(hash), sessions_core::jstr(mode)]))
+}
+
+/// Whether `path` is one of `dirs` or in one.
+fn under_any(path : String, dirs : Array[String]) -> Bool {
+  for dir in dirs { if path == dir || path.starts_with(dir + "/") { return true } }
+  false
+}
+
+/// The checkouts of submodules that `manifest` names and `submodules` do not.
+fn submodules_gone(manifest : Option[base_codec::Json], submodules : Array[(String, String, String)]) -> Array[String] {
+  let kept : Map[String, Bool] = Map::new()
+  for sub in submodules { kept.set(sub.0, true) }
+  let gone : Array[String] = []
+  for path in submodules_of_manifest(manifest) { if !kept.contains(path) { gone.push(path) } }
+  gone
+}
+
+/// Whether the files that a plan sets and removes are still `as_before`.
+fn untouched(
+  files : Map[String, base_codec::Json],
+  as_before : Map[String, base_codec::Json],
+  set : Array[(String, String, String)],
+  remove : Array[String],
+) -> Bool {
+  for item in set {
+    let now = files.get(item.0).unwrap_or(base_codec::json_null())
+    if !json_equal(now, as_before.get(item.0).unwrap_or(base_codec::json_null())) { return false }
+  }
+  for path in remove { if files.contains(path) != as_before.contains(path) { return false } }
+  true
+}
+
+/// What stands in the way of a file at the path that goes through `names`, and its kind: the first thing there or above it
+/// that is no directory, or the directory there.
+async fn dirsync_in_the_way_k(
+  host : RemoteHost,
+  root : String,
+  names : Array[String],
+) -> effect::Exit[Option[(String, String)]] {
+  let mut at = ""
+  for i, name in names {
+    at = if i == 0 { name } else { at + "/" + name }
+    let kind = match host.lstat(dirsync_rjoin(host, [root, at])).await? { Some(st) => kind_of_stat(st); None => break }
+    if i == names.length() - 1 || kind != "dir" { return effect::Exit::Succeeded(Some((at, kind))) }
+  }
+  effect::Exit::Succeeded(None)
+}
+
+/// The files and links that a sync removes, to be asked whether one found by another path is among them. Many disks find a
+/// file by several names, as those that do not tell upper from lower case. Each has rules of its own, so the disk is asked.
+struct Going {
+  host : RemoteHost
+  root : String
+  paths : Map[String, Bool]
+  /// The directory that has an empty file at each of `paths`, once it is `made`.
+  twins : String
+  mut made : Bool
+}
+
+/// Whether the file or link found at `path` goes.
+async fn Going::has_k(self : Going, path : String) -> effect::Exit[Bool] {
+  if self.paths.contains(path) { return effect::Exit::Succeeded(true) }
+  let host = self.host
+  if !self.made {
+    let paths = self.paths.keys()
+    sort_strings_js(paths)
+    for each in paths {
+      let twin = dirsync_rjoin(host, [self.twins, each])
+      host.mkdirs(dirsync_rdirname(host, twin)).await?
+      let _ = dirsync_fs_k(host, "fs.put", [("path", sessions_core::jstr(twin))], None).await?
+    }
+    self.made = true
+  }
+  let twin = host.lstat(dirsync_rjoin(host, [self.twins, path])).await?
+  effect::Exit::Succeeded(match twin { Some(st) => kind_of_stat(st) == "file"; None => false })
+}
+
+/// Whether what stands at `at` goes: a file or link itself, a directory with all that is in it. One with an empty directory
+/// in it stays, as a sync takes out only those it empties.
+async fn Going::takes_k(self : Going, at : String, kind : String) -> effect::Exit[Bool] {
+  if kind != "dir" { return self.has_k(at).await }
+  let dirs = [at]
+  let mut next = 0
+  while next < dirs.length() {
+    let dir = dirs[next]
+    next += 1
+    let args = [("path", sessions_core::jstr(dirsync_rjoin(self.host, [self.root, dir]))), ("types", sessions_core::jbool(true))]
+    let entries = match attempt(dirsync_fs_k(self.host, "fs.readdir", args, None).await)? {
+      Some(Arr(entries)) if entries.length() > 0 => entries
+      _ => return effect::Exit::Succeeded(false)
+    }
+    for entry in entries {
+      let (name, kind) = match (entry_at(entry, 0), entry_at(entry, 1)) {
+        (Str(name), Str(kind)) => (name, kind)
+        _ => return effect::Exit::Succeeded(false)
+      }
+      let path = dir + "/" + name
+      if kind == "dir" { dirs.push(path) } else if !self.has_k(path).await? { return effect::Exit::Succeeded(false) }
+    }
+  }
+  effect::Exit::Succeeded(true)
+}
+
+/// What is in the mirror at `paths`, which no sync put there. What goes in this sync gives way, a file is given as changed
+/// there, and anything else is a conflict.
+async fn dirsync_unsynced_k(
+  host : RemoteHost,
+  root : String,
+  paths : Array[String],
+  going : Going,
+) -> effect::Exit[Map[String, base_codec::Json]] {
+  let there : Map[String, base_codec::Json] = Map::new()
+  for path in paths {
+    let names = names_below(host.sep, path).unwrap_or([])
+    let (at, kind) = match dirsync_in_the_way_k(host, root, names).await? { Some(found) => found; None => continue }
+    if going.takes_k(at, kind).await? { continue }
+    if at != names.join("/") || kind != "file" {
+      return refuse("sync conflict at " + path + ": an existing remote path would be overwritten")
+    }
+    there.set(path, entry_without_stat("", ""))
+  }
+  dirsync_actual_k(host, root, there, Map::new()).await
+}
+
+/// Takes the checkout of a submodule that the source no longer has out of the mirror. Where the sync can still be undone
+/// (`undo`) it is set aside.
+async fn dirsync_drop_submodule_k(
+  host : RemoteHost,
+  root : String,
+  path : String,
+  undo : Option[SyncUndo],
+) -> effect::Exit[Unit] {
+  let abs = match attempt(host.file_path(root, path, false, false).await)? {
+    Some(abs) => abs
+    None => return effect::Exit::Succeeded(())
+  }
+  match attempt(host.lstat(abs).await)? {
+    Some(Some(st)) if kind_of_stat(st) == "dir" => ()
+    _ => return effect::Exit::Succeeded(())
+  }
+  match undo {
+    Some(journal) => journal.remove_submodule_k(host, abs).await
+    None => host.remove(abs, true).await
+  }
+}
+
+/// The manifest's files after a sync whose plan was carried out as far as `files` says: `base`, with each file of `set`
+/// that is there as the source has it, and without the files that are gone.
+fn base_after(
+  base : Map[String, base_codec::Json],
+  files : Map[String, base_codec::Json],
+  set : Array[(String, String, String)],
+  removed_ok : Map[String, Bool],
+) -> Map[String, base_codec::Json] {
+  let next = clone_json_map(base)
+  for item in set {
+    let (path, hash, mode) = item
+    match files.get(path) {
+      Some(e) => if same_content(Some(e), wanted(hash, mode)) { next.set(path, e) }
+      None => { let _ = next.remove(path) }
+    }
+  }
+  for path in removed_ok.keys() { let _ = next.remove(path) }
+  next
+}
+
+/// `sync.commit`, its last part: checks the plan against what is in the mirror now, carries it out, then writes the
+/// new manifest. The old manifest is read before all of this, never as part of the write: a read waits for that write.
 pub fn dirsync_sync_commit_k(
   host : RemoteHost,
   work : String,
@@ -1235,7 +957,10 @@ pub fn dirsync_sync_commit_k(
   )
 }
 
-pub fn dirsync_sync_commit_ex_k(
+/// `before_mutate_k` runs once all is checked and the undo is kept, before the first change of the mirror: there the
+/// target takes back that a task may run in it. With `publish_task_k` the task's record is written after the files and
+/// before the manifest: where either fails, the files and the record (`restore_task_k`) go back to what they were.
+pub async fn dirsync_sync_commit_ex_k(
   host : RemoteHost,
   work : String,
   mirror : String,
@@ -1250,455 +975,215 @@ pub fn dirsync_sync_commit_ex_k(
   handoff : Bool,
   allowed_uploads : Map[String, Bool],
   before_mutate_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
   final_plan : Option[base_codec::Json] = None,
   publish_task_k : Option[(Double, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
   restore_task_k : ((effect::Exit[Unit]) -> Unit) -> Unit = fn(rk) { rk(effect::Exit::Succeeded(())) },
-) -> Unit {
-  dirsync_read_manifest_k(host, manifest_path, fn(mex) {
-    bind_k(mex, k, fn(manifest) {
-      let version = match manifest { Some(m) => (sessions_core::num_of(sessions_core::jget(m, "version"))).unwrap_or(0.0); None => 0.0 }
-      let ver_match = match sessions_core::num_of(Some(version0)) { Some(v0) => version == v0; None => false }
-      if !ver_match { k(effect::Exit::Failed(refusal("the mirror changed while this sync went on; start again"))); return }
-      (host.read_text_k)(dirsync_rjoin(host, [syncing, "plan.jsonl"]), fn(pex) {
-        bind_k(pex, k, fn(plan_opt) {
-          let set : Array[(String, String, String)] = []
-          let remove : Array[String] = []
-          let lines = split_char(plan_opt.unwrap_or(""), 10 as Byte)
-          match final_plan { Some(part) => lines.push((host.js_text)(part)); None => () }
-          for i in 0..<lines.length() {
-            let line = lines[i]
-            if line == "" { continue }
-            let p = match sessions_core::parse_json_strict(line) { Ok(v) => v; Err(_) => { k(effect::Exit::Failed(refusal("bad plan"))); return } }
-            match sessions_core::field_of(p, "set") {
-              base_codec::Json::Arr(a) => {
-                for j in 0..<a.length() {
-                  match a[j] {
-                    base_codec::Json::Arr(s) => {
-                      if s.length() >= 3 {
-                        match (s[0], s[1], s[2]) {
-                          (base_codec::Json::Str(path), base_codec::Json::Str(hash), base_codec::Json::Str(mode)) => set.push((path, hash, mode))
-                          _ => ()
-                        }
-                      }
-                    }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-            match sessions_core::field_of(p, "remove") {
-              base_codec::Json::Arr(a) => {
-                for j in 0..<a.length() {
-                  match a[j] { base_codec::Json::Str(path) => remove.push(path); _ => () }
-                }
-              }
-              _ => ()
-            }
-          }
-          (host.read_json_k)(dirsync_rjoin(host, [syncing, "base.json"]), fn(bex) {
-            bind_k(bex, k, fn(base_json) {
-              let base = match base_json { base_codec::Json::Obj(_) => json_obj_map(base_json); _ => Map::new() }
-              let root = dirsync_rjoin(host, [work, mirror])
-              dirsync_there_k(host, root, fn(rex) {
-                bind_k(rex, k, fn(root_exists) {
-                  let kept_subs : Map[String, Bool] = Map::new()
-                  for i in 0..<submodules.length() { kept_subs.set(submodules[i].0, true) }
-                  let old_subs_remove : Array[String] = []
-                  if root_exists {
-                    let old_subs = submodules_of_manifest(manifest)
-                    for i in 0..<old_subs.length() {
-                      if !kept_subs.contains(old_subs[i]) { old_subs_remove.push(old_subs[i]) }
-                    }
-                  }
-                  let after_handoff_check = fn() -> Unit {
-                    let verify : Map[String, Bool] = Map::new()
-                    for i in 0..<set.length() { verify.set(set[i].0, true) }
-                    for i in 0..<remove.length() { verify.set(remove[i], true) }
-                    dirsync_actual_k(host, root, base, verify, fn(aex) {
-                      bind_k(aex, k, fn(files) {
-                        let safe_remove : Array[String] = []
-                        let remove_set : Map[String, Bool] = Map::new()
-                        for i in 0..<remove.length() {
-                          let path = remove[i]
-                          if !base.contains(path) { continue }
-                          if files.contains(path) && !same_content(base.get(path), files.get(path)) {
-                            k(effect::Exit::Failed(refusal("sync conflict at " + path + ": the remote file changed before removal"))); return
-                          }
-                          safe_remove.push(path)
-                          remove_set.set(path, true)
-                        }
-                        let untracked : Map[String, base_codec::Json] = Map::new()
-                        let under_old_sub = fn(p : String) -> Bool {
-                          for oi in 0..<old_subs_remove.length() {
-                            let sub = old_subs_remove[oi]
-                            if p == sub || p.starts_with(sub + "/") { return true }
-                          }
-                          false
-                        }
-                        let check_untracked_k = fn(uk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          if !root_exists { uk(effect::Exit::Succeeded(())); return }
-                          for_each_k(set, fn(_si, s, sk) {
-                            let path = s.0
-                            if base.contains(path) || files.contains(path) || under_old_sub(path) { sk(effect::Exit::Succeeded(())); return }
-                            let conflict = "sync conflict at " + path + ": an existing remote path would be overwritten"
-                            (host.file_path_k)(root, path, false, false, fn(fpex) {
-                              match fpex {
-                                effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                effect::Exit::Failed(_) => sk(effect::Exit::Failed(refusal(conflict)))
-                                effect::Exit::Succeeded(abs) => {
-                                  (host.lstat_k)(abs, fn(lex) {
-                                    bind_k(lex, sk, fn(st_opt) {
-                                      match st_opt {
-                                        None => sk(effect::Exit::Succeeded(()))
-                                        Some(st) => {
-                                          let kind = kind_of_stat(st)
-                                          if kind == "dir" {
-                                            dirsync_dir_all_removed_k(host, root, path, remove_set, fn(dex) {
-                                              bind_k(dex, sk, fn(all_rm) {
-                                                if all_rm { sk(effect::Exit::Succeeded(())) } else { sk(effect::Exit::Failed(refusal(conflict))) }
-                                              })
-                                            })
-                                          } else if kind != "file" {
-                                            sk(effect::Exit::Failed(refusal(conflict)))
-                                          } else {
-                                            untracked.set(path, base_codec::json_arr([
-                                              sessions_core::jstr(""), sessions_core::jstr(""),
-                                              sessions_core::jnum(0.0), sessions_core::jnum(0.0), sessions_core::jnum(0.0),
-                                            ]))
-                                            sk(effect::Exit::Succeeded(()))
-                                          }
-                                        }
-                                      }
-                                    })
-                                  })
-                                }
-                              }
-                            })
-                          }, uk)
-                        }
-                        check_untracked_k(fn(uex) {
-                          bind_k(uex, k, fn(_) {
-                            dirsync_actual_k(host, root, untracked, Map::new(), fn(uaex) {
-                              bind_k(uaex, k, fn(untracked_files) {
-                                let ukeys = untracked_files.keys()
-                                for i in 0..<ukeys.length() {
-                                  match untracked_files.get(ukeys[i]) { Some(ue) => files.set(ukeys[i], ue); None => () }
-                                }
-                                let safe_set : Array[(String, String, String)] = []
-                                for i in 0..<set.length() {
-                                  let s = set[i]
-                                  let (path, hash, mode) = s
-                                  let before = base.get(path)
-                                  let current = files.get(path)
-                                  let wanted = Some(base_codec::json_arr([sessions_core::jstr(hash), sessions_core::jstr(mode)]))
-                                  if same_content(before, wanted) && !same_content(before, current) { continue }
-                                  if !same_content(before, current) && !same_content(current, wanted) {
-                                    k(effect::Exit::Failed(refusal("sync conflict at " + path + ": source and remote both changed; preserve the remote result and reconcile the files"))); return
-                                  }
-                                  safe_set.push(s)
-                                }
-                                let initial_files = clone_json_map(files)
-                                let unchanged = fn() -> Bool {
-                                  for item in safe_set {
-                                    let path = item.0
-                                    if !json_equal(files.get(path).unwrap_or(base_codec::json_null()), initial_files.get(path).unwrap_or(base_codec::json_null())) { return false }
-                                  }
-                                  for path in safe_remove {
-                                    if files.contains(path) != initial_files.contains(path) { return false }
-                                  }
-                                  old_subs_remove.length() == 0
-                                }
-                                let next_base = clone_json_map(base)
-                                let removed_ok : Map[String, Bool] = Map::new()
-                                let prev_dir = match manifest { Some(mj) => sessions_core::text_of(mj, "dir"); None => "" }
-                                let prev_pool = match manifest { Some(mj) => sessions_core::text_of(mj, "pool"); None => "" }
-                                let build_manifest = fn(failed : Bool) -> String {
-                                  for i in 0..<safe_set.length() {
-                                    let (sp, sh, sm) = safe_set[i]
-                                    let wanted = Some(base_codec::json_arr([sessions_core::jstr(sh), sessions_core::jstr(sm)]))
-                                    if !files.contains(sp) { let _ = next_base.remove(sp) }
-                                    else if same_content(files.get(sp), wanted) {
-                                      match files.get(sp) { Some(fe) => next_base.set(sp, fe); None => () }
-                                    }
-                                  }
-                                  for i in 0..<safe_remove.length() {
-                                    if removed_ok.contains(safe_remove[i]) { let _ = next_base.remove(safe_remove[i]) }
-                                  }
-                                  let out_dir = if failed && prev_dir != "" { prev_dir } else { dir }
-                                  let out_pool = if failed { prev_pool } else if pool != "" { pool } else { prev_pool }
-                                  let mfields : Array[(String, base_codec::Json)] = [
-                                    ("dir", sessions_core::jstr(out_dir)),
-                                    ("name", sessions_core::jstr(mirror)),
-                                    ("version", sessions_core::jnum(version + 1.0)),
-                                    ("files", sorted_json_obj(next_base)),
-                                  ]
-                                  if out_pool != "" { mfields.push(("pool", sessions_core::jstr(out_pool))) }
-                                  if !failed && owner_key != "" { mfields.push(("ownerKey", sessions_core::jstr(owner_key))) }
-                                  if !failed && owner_sync_id != "" { mfields.push(("ownerSyncId", sessions_core::jstr(owner_sync_id))) }
-                                  if submodules.length() > 0 {
-                                    let subs : Array[base_codec::Json] = []
-                                    for i in 0..<submodules.length() {
-                                      let (sp, sid, surl) = submodules[i]
-                                      subs.push(base_codec::json_arr([sessions_core::jstr(sp), sessions_core::jstr(sid), sessions_core::jstr(surl)]))
-                                    }
-                                    mfields.push(("submodules", base_codec::json_arr(subs)))
-                                  }
-                                  (host.js_text)(base_codec::json_obj(mfields))
-                                }
-                                let inflight = InflightMutation::{ pending: None }
-                                let finish_k = fn(failed : Bool, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                  (host.write_whole_after_k)(manifest_path, inflight.pending, fn() { build_manifest(failed) }, fk)
-                                }
-                                let undo = match publish_task_k {
-                                  Some(_) => {
-                                    let paths = safe_remove.copy()
-                                    for item in safe_set {
-                                      let (path,hash,mode) = item
-                                      let wanted = Some(base_codec::json_arr([sessions_core::jstr(hash),sessions_core::jstr(mode)]))
-                                      if !same_content(files.get(path),wanted) { paths.push(path) }
-                                    }
-                                    for path in old_subs_remove { paths.push(path) }
-                                    Some(SyncUndo::{
-                                      root:root,scratch:dirsync_rjoin(host,[syncing,"undo"]),
-                                      paths:sync_undo_paths(host,root,paths),originals:Map::new(),removed_submodules:[],
-                                      root_exists:root_exists,
-                                    })
-                                  }
-                                  None => None
-                                }
-                                let rollback = fn(failure : effect::Exit[base_codec::Json]) -> Unit {
-                                  match undo {
-                                    None => k(failure)
-                                    Some(journal) => {
-                                      restore_task_k(fn(mex) {
-                                        journal.restore_k(host,fn(rex) {
-                                          bind_k(mex,k,fn(_) { bind_k(rex,k,fn(_) { k(failure) }) })
-                                        })
-                                      })
-                                    }
-                                  }
-                                }
-                                let run_apply = fn() -> Unit {
-                                  dirsync_apply_plan_k(
-                                    host, work, mirror,
-                                    dirsync_rjoin(host, [syncing, "scratch"]), dirsync_rjoin(host, [syncing, "blobs"]),
-                                    files, safe_set, safe_remove, removed_ok, undo.is_some(), inflight,
-                                    fn(apex) {
-                                      match apex {
-                                        effect::Exit::Interrupted => {
-                                          let _ = (host.publish_manifest_after)(manifest_path, inflight.pending, fn() { build_manifest(true) })
-                                          k(effect::Exit::Interrupted)
-                                        }
-                                        effect::Exit::Failed(apply_err) => {
-                                          // No file was changed. Keep the previous manifest and owner.
-                                          if unchanged() {
-                                            k(effect::Exit::Failed(apply_err))
-                                            return
-                                          }
-                                          finish_k(true, fn(fex) {
-                                            match fex {
-                                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                              effect::Exit::Failed(fin_err) => k(effect::Exit::Failed(fin_err))
-                                              effect::Exit::Succeeded(_) => k(effect::Exit::Failed(apply_err))
-                                            }
-                                          })
-                                        }
-                                        effect::Exit::Succeeded((written, removed)) => {
-                                          let publish_manifest = fn() -> Unit {
-                                            finish_k(false, fn(fex) {
-                                              match fex {
-                                                effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(base_codec::json_obj([
-                                                  ("written", sessions_core::jnum(written.to_double())),
-                                                  ("removed", sessions_core::jnum(removed.to_double())),
-                                                  ("version", sessions_core::jnum(version + 1.0)),
-                                                ])))
-                                                effect::Exit::Failed(e) => rollback(effect::Exit::Failed(e))
-                                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                              }
-                                            })
-                                          }
-                                          match publish_task_k {
-                                            Some(publish) => publish(version + 1.0,fn(pex) {
-                                              match pex {
-                                                effect::Exit::Succeeded(_) => publish_manifest()
-                                                effect::Exit::Failed(e) => rollback(effect::Exit::Failed(e))
-                                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                              }
-                                            })
-                                            None => publish_manifest()
-                                          }
-                                        }
-                                      }
-                                    },
-                                  )
-                                }
-                                let do_remove_old_subs = fn() -> Unit {
-                                  if old_subs_remove.length() == 0 { run_apply(); return }
-                                  for_each_k(old_subs_remove, fn(_si, path, sk) {
-                                    (host.file_path_k)(root, path, false, false, fn(fpex) {
-                                      match fpex {
-                                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                        effect::Exit::Failed(_) => sk(effect::Exit::Succeeded(()))
-                                        effect::Exit::Succeeded(abs) => {
-                                          (host.lstat_k)(abs, fn(lex) {
-                                            match lex {
-                                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                              effect::Exit::Succeeded(Some(st)) => {
-                                                if kind_of_stat(st) == "dir" {
-                                                  match undo {
-                                                    Some(journal) => journal.remove_submodule_k(host,abs,sk)
-                                                    None => (host.remove_k)(abs,true,sk)
-                                                  }
-                                                } else { sk(effect::Exit::Succeeded(())) }
-                                              }
-                                              _ => sk(effect::Exit::Succeeded(()))
-                                            }
-                                          })
-                                        }
-                                      }
-                                    })
-                                  }, fn(smex) { bind_k(smex, k, fn(_) { run_apply() }) })
-                                }
-                                // All validations passed: persist pre-mutation launch revocation before first disk mutation.
-                                let begin = fn() -> Unit {
-                                  before_mutate_k(fn(bmex) { bind_k(bmex,k,fn(_) { do_remove_old_subs() }) })
-                                }
-                                match undo {
-                                  Some(journal) => journal.capture_k(host,old_subs_remove,fn(uex) { bind_k(uex,k,fn(_) { begin() }) })
-                                  None => begin()
-                                }
-                              })
-                            })
-                          })
-                        })
-                      })
-                    })
-                  }
-                  if handoff {
-                    if old_subs_remove.length() > 0 {
-                      k(effect::Exit::Failed(refusal("handoff refused: mirror contains old submodule checkouts; prepare a new key or clean the mirror"))); return
-                    }
-                    if root_exists {
-                      dirsync_mirror_handoff_clean_k(host, root, manifest, allowed_uploads, fn(hex) {
-                        bind_k(hex, k, fn(clean) {
-                          if !clean {
-                            k(effect::Exit::Failed(refusal("handoff refused: mirror contains unmanaged files; prepare a new key or clean the mirror"))); return
-                          }
-                          after_handoff_check()
-                        })
-                      })
-                      return
-                    }
-                  }
-                  after_handoff_check()
-                })
-              })
-            })
-          })
-        })
+) -> effect::Exit[base_codec::Json] {
+  let manifest = dirsync_read_manifest_k(host, manifest_path).await?
+  let version = version_of(manifest)
+  if sessions_core::num_of(Some(version0)) != Some(version) {
+    return refuse("the mirror changed while this sync went on; start again")
+  }
+  let (set, remove) = dirsync_read_plan_k(host, dirsync_rjoin(host, [syncing, "plan.jsonl"]), final_plan).await?
+  let base = json_obj_map(host.read_json(dirsync_rjoin(host, [syncing, "base.json"])).await?)
+  let root = dirsync_rjoin(host, [work, mirror])
+  let root_exists = dirsync_there_k(host, root).await?
+  let old_subs = if root_exists { submodules_gone(manifest, submodules) } else { [] }
+  if handoff && old_subs.length() > 0 {
+    return refuse("handoff refused: mirror contains old submodule checkouts; prepare a new key or clean the mirror")
+  }
+  if handoff && root_exists {
+    let clean = dirsync_mirror_handoff_clean_k(host, root, manifest, allowed_uploads).await?
+    if !clean { return refuse("handoff refused: mirror contains unmanaged files; prepare a new key or clean the mirror") }
+  }
+
+  // What the mirror has now of the files that the last sync left and of those that this one touches: kept true from here on.
+  let verify : Map[String, Bool] = Map::new()
+  for item in set {
+    if names_below(host.sep, item.0) is None { return refuse("cannot write " + item.0 + " on the target: " + NOT_BELOW) }
+    verify.set(item.0, true)
+  }
+  for path in remove { verify.set(path, true) }
+  let files = dirsync_actual_k(host, root, base, verify).await?
+  let to_remove : Array[String] = []
+  let going = Going::{ host: host, root: root, paths: Map::new(), twins: dirsync_rjoin(host, [syncing, "going"]), made: false }
+  for path in remove {
+    if !base.contains(path) { continue }
+    if files.contains(path) && !same_content(base.get(path), files.get(path)) {
+      return refuse("sync conflict at " + path + ": the remote file changed before removal")
+    }
+    to_remove.push(path)
+    if files.contains(path) { going.paths.set(path, true) }
+  }
+  if root_exists {
+    let unknown : Array[String] = []
+    for item in set {
+      let known = base.contains(item.0) || files.contains(item.0) || under_any(item.0, old_subs)
+      if !known { unknown.push(item.0) }
+    }
+    let found = dirsync_unsynced_k(host, root, unknown, going).await?
+    for path in found.keys() { if let Some(e) = found.get(path) { files.set(path, e) } }
+  }
+  let to_set : Array[(String, String, String)] = []
+  for item in set {
+    let (path, hash, mode) = item
+    let changed_here = !same_content(base.get(path), files.get(path))
+    if changed_here && same_content(base.get(path), wanted(hash, mode)) { continue }
+    if changed_here && !same_content(files.get(path), wanted(hash, mode)) {
+      return refuse("sync conflict at " + path + ": source and remote both changed; preserve the remote result and reconcile the files")
+    }
+    to_set.push(item)
+  }
+
+  let removed_ok : Map[String, Bool] = Map::new()
+  let inflight = InflightMutation::{ pending: None }
+  // A sync that failed part way keeps the directory and the pool of the last one, and names no owner.
+  let last_dir = match manifest { Some(m) => sessions_core::text_of(m, "dir"); None => "" }
+  let last_pool = match manifest { Some(m) => sessions_core::text_of(m, "pool"); None => "" }
+  let manifest_text = fn(failed : Bool) -> String {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("dir", sessions_core::jstr(if failed && last_dir != "" { last_dir } else { dir })),
+      ("name", sessions_core::jstr(mirror)),
+      ("version", sessions_core::jnum(version + 1.0)),
+      ("files", sorted_json_obj(base_after(base, files, to_set, removed_ok))),
+    ]
+    let texts = [
+      ("pool", if failed || pool == "" { last_pool } else { pool }),
+      ("ownerKey", if failed { "" } else { owner_key }),
+      ("ownerSyncId", if failed { "" } else { owner_sync_id }),
+    ]
+    for each in texts { if each.1 != "" { fields.push((each.0, sessions_core::jstr(each.1))) } }
+    let subs : Array[base_codec::Json] = []
+    for sub in submodules {
+      subs.push(base_codec::json_arr([sessions_core::jstr(sub.0), sessions_core::jstr(sub.1), sessions_core::jstr(sub.2)]))
+    }
+    if subs.length() > 0 { fields.push(("submodules", base_codec::json_arr(subs))) }
+    (host.js_text)(base_codec::json_obj(fields))
+  }
+  let undo = match publish_task_k {
+    Some(_) => {
+      let changing = to_remove.copy()
+      for item in to_set { if !same_content(files.get(item.0), wanted(item.1, item.2)) { changing.push(item.0) } }
+      for path in old_subs { changing.push(path) }
+      Some(SyncUndo::{
+        root: root, root_exists: root_exists, scratch: dirsync_rjoin(host, [syncing, "undo"]),
+        paths: sync_undo_paths(host, root, changing), originals: Map::new(), removed_submodules: [],
       })
-    })
-  })
+    }
+    None => None
+  }
+  if let Some(journal) = undo { journal.capture_k(host, old_subs).await? }
+  (fn(k) { before_mutate_k(k) }).await?
+
+  for path in old_subs { dirsync_drop_submodule_k(host, root, path, undo).await? }
+  let was = clone_json_map(files)
+  let scratch = dirsync_rjoin(host, [syncing, "scratch"])
+  let blobs = dirsync_rjoin(host, [syncing, "blobs"])
+  let applied = dirsync_apply_plan_k(host, work, mirror, scratch, blobs, files, to_set, to_remove, removed_ok, undo is Some(_), inflight).await
+  let (written, removed) = match applied {
+    Succeeded(counts) => counts
+    Interrupted => {
+      // (this generation is over: the manifest is written in the process's scope, once the change under way has ended)
+      let _ = (host.publish_manifest_after)(manifest_path, inflight.pending, fn() { manifest_text(true) })
+      return effect::Exit::Interrupted
+    }
+    Failed(why) => {
+      // Where no file was changed, the manifest and its owner stay.
+      if old_subs.length() > 0 || !untouched(files, was, to_set, to_remove) {
+        host.write_whole_after(manifest_path, inflight.pending, fn() { manifest_text(true) }).await?
+      }
+      return effect::Exit::Failed(why)
+    }
+  }
+
+  let published = match publish_task_k {
+    Some(publish) => (fn(k) { publish(version + 1.0, k) }).await
+    None => effect::Exit::Succeeded(())
+  }
+  let saved = match published {
+    Succeeded(_) => host.write_whole_after(manifest_path, inflight.pending, fn() { manifest_text(false) }).await
+    ex => ex
+  }
+  match (saved, undo) {
+    (Failed(_), Some(journal)) => {
+      // (both go back, whatever comes of the other)
+      let task_back = (fn(k) { restore_task_k(k) }).await
+      let files_back = journal.restore_k(host).await
+      task_back?
+      files_back?
+    }
+    _ => ()
+  }
+  saved?
+  effect::Exit::Succeeded(base_codec::json_obj([
+    ("written", sessions_core::jnum(written.to_double())),
+    ("removed", sessions_core::jnum(removed.to_double())),
+    ("version", sessions_core::jnum(version + 1.0)),
+  ]))
 }
 
 /// `sync.changes`: the synced files a finished task's command changed in its mirror (1000 at most).
-pub fn dirsync_sync_changes_k(
+pub async fn dirsync_sync_changes_k(
   host : RemoteHost,
   manifest_path : String,
   base : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  dirsync_read_manifest_k(host, manifest_path, fn(mex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-    bind_k(mex, k, fn(manifest) {
-      let kept = files_of(manifest)
-      let after_now = fn(now : Map[String, base_codec::Json]) -> Unit {
-        let paths = kept.keys()
-        sort_strings_js(paths)
-        let changes : Array[base_codec::Json] = []
-        let mut more = false
-        let mut idx = 0
-        sessions_core::iter_sync_k(
-          fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-            if idx >= paths.length() {
-              sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-              return
-            }
-            let path = paths[idx]
-            idx = idx + 1
-            let was = match kept.get(path) {
-              Some(w) => w
-              None => {
-                sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                return
-              }
-            }
-            let is_opt = now.get(path)
-            match is_opt {
-              Some(cur) => {
-                if same_content(Some(cur), Some(was)) {
-                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                  return
-                }
-              }
-              None => ()
-            }
-            if changes.length() == 1000 {
-              more = true
-              sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-              return
-            }
-            let hash_val = match is_opt { Some(cur) => entry_at(cur, 0); None => base_codec::json_null() }
-            let new_mode_val = match is_opt { Some(cur) => entry_at(cur, 1); None => base_codec::json_null() }
-            let fields : Array[(String, base_codec::Json)] = [
-              ("path", sessions_core::jstr(path)),
-              ("old", entry_at(was, 0)),
-              ("mode", entry_at(was, 1)),
-              ("hash", hash_val),
-              ("newMode", new_mode_val),
-            ]
-            let is_link = match is_opt {
-              Some(cur) => json_equal(entry_at(cur, 1), sessions_core::jstr(LINK_MODE))
-              None => false
-            }
-            if is_link {
-              dirsync_read_link_k(host, dirsync_rjoin(host, [base, path]), fn(rlex : effect::Exit[String]) -> Unit {
-                bind_k(rlex, sk, fn(target) {
-                  fields.push(("link", sessions_core::jstr(target)))
-                  changes.push(base_codec::json_obj(fields))
-                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                })
-              })
-            } else {
-              changes.push(base_codec::json_obj(fields))
-              sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-            }
-          },
-          fn(ex : effect::Exit[Unit]) -> Unit {
-            bind_k(ex, k, fn(_) {
-              k(
-                effect::Exit::Succeeded(
-                  base_codec::json_obj([
-                    ("changes", base_codec::json_arr(changes)),
-                    ("more", sessions_core::jbool(more)),
-                  ]),
-                ),
-              )
-            })
-          },
-        )
-      }
-      match manifest {
-        None => after_now(Map::new())
-        Some(_) => {
-          dirsync_actual_k(host, base, kept, Map::new(), fn(aex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
-            bind_k(aex, k, fn(now) { after_now(now) })
-          })
-        }
-      }
-    })
-  })
+) -> effect::Exit[base_codec::Json] {
+  let manifest = dirsync_read_manifest_k(host, manifest_path).await?
+  let kept = files_of(manifest)
+  let now = dirsync_actual_k(host, base, kept, Map::new()).await?
+  let paths = kept.keys()
+  sort_strings_js(paths)
+  let changes : Array[base_codec::Json] = []
+  let mut more = false
+  for path in paths {
+    let was = match kept.get(path) { Some(was) => was; None => continue }
+    let here = now.get(path)
+    if same_content(here, Some(was)) { continue }
+    if changes.length() == 1000 {
+      more = true
+      break
+    }
+    let (hash, mode) = match here {
+      Some(e) => (entry_at(e, 0), entry_at(e, 1))
+      None => (base_codec::json_null(), base_codec::json_null())
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("path", sessions_core::jstr(path)),
+      ("old", entry_at(was, 0)),
+      ("mode", entry_at(was, 1)),
+      ("hash", hash),
+      ("newMode", mode),
+    ]
+    if json_equal(mode, sessions_core::jstr(LINK_MODE)) {
+      let target = dirsync_read_link_k(host, dirsync_rjoin(host, [base, path])).await?
+      fields.push(("link", sessions_core::jstr(target)))
+    }
+    changes.push(base_codec::json_obj(fields))
+  }
+  effect::Exit::Succeeded(base_codec::json_obj([
+    ("changes", base_codec::json_arr(changes)),
+    ("more", sessions_core::jbool(more)),
+  ]))
+}
+
+/// A piece that `sync.put` brings: of which content, how large that is, and where in it the piece stands.
+struct BlobPiece {
+  hash : String
+  size : Double
+  offset : Double
+  length : Double
+}
+
+/// A piece as the request's `index` names it (`[id, size, offset, length]`): `None` where that is none.
+fn piece_of(item : base_codec::Json) -> Option[BlobPiece] {
+  let p = match item { Arr(p) if p.length() >= 4 => p; _ => return None }
+  let hash = match p[0] { Str(hash) if is_blob_id(hash) => hash; _ => return None }
+  match (as_u64(p[1]), as_u64(p[2]), as_u64(p[3])) {
+    (Some(size), Some(offset), Some(length)) if size <= MAX_FILE && offset + length <= size => {
+      Some(BlobPiece::{ hash: hash, size: size, offset: offset, length: length })
+    }
+    _ => None
+  }
 }
 
 fn dirsync_slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
@@ -1710,242 +1195,101 @@ fn dirsync_slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
 
 /// `sync.put`: pieces sent (`index`: `[id, size, offset, length]` each) unpacked into `blobs`,
 /// each content in its own file, complete when its last piece came and its id checked.
-pub fn dirsync_put_blobs_k(
+pub async fn dirsync_put_blobs_k(
   host : RemoteHost,
   blobs : String,
   index : base_codec::Json,
   packed : Option[String],
   data : base_codec::Json,
-  k : (effect::Exit[Int]) -> Unit,
-) -> Unit {
-  let arr = match index {
-    base_codec::Json::Arr(a) => {
-      if a.length() <= MAX_PIECES {
-        a
-      } else {
-        k(effect::Exit::Failed(refusal("bad pieces")))
-        return
-      }
-    }
-    _ => {
-      k(effect::Exit::Failed(refusal("bad pieces")))
-      return
-    }
-  }
-  let pieces : Array[(String, Double, Double, Int)] = []
+) -> effect::Exit[Int] {
+  let named = match index { Arr(named) if named.length() <= MAX_PIECES => named; _ => return refuse("bad pieces") }
+  let pieces : Array[BlobPiece] = []
   let mut total = 0.0
-  for i in 0..<arr.length() {
-    match arr[i] {
-      base_codec::Json::Arr(p) => {
-        if p.length() < 4 {
-          k(effect::Exit::Failed(refusal("bad piece")))
-          return
-        }
-        let hash = match p[0] {
-          base_codec::Json::Str(s) => s
-          _ => {
-            k(effect::Exit::Failed(refusal("bad piece")))
-            return
-          }
-        }
-        if !is_blob_id(hash) {
-          k(effect::Exit::Failed(refusal("bad piece")))
-          return
-        }
-        match (as_u64(p[1]), as_u64(p[2]), as_u64(p[3])) {
-          (Some(size), Some(offset), Some(length)) => {
-            if size > MAX_FILE || offset + length > size {
-              k(effect::Exit::Failed(refusal("bad piece")))
-              return
-            }
-            total = total + length
-            pieces.push((hash, size, offset, length.to_int()))
-          }
-          _ => {
-            k(effect::Exit::Failed(refusal("bad piece")))
-            return
-          }
-        }
-      }
-      _ => {
-        k(effect::Exit::Failed(refusal("bad piece")))
-        return
-      }
-    }
+  for item in named {
+    let piece = match piece_of(item) { Some(piece) => piece; None => return refuse("bad piece") }
+    total = total + piece.length
+    pieces.push(piece)
   }
-  if total > MAX_RAW.to_double() {
-    k(effect::Exit::Failed(refusal("too much in one request")))
-    return
-  }
-  let unpack_k = fn(
-    args : Array[(String, base_codec::Json)],
-    bytes : Option[Bytes],
-    uk : (effect::Exit[Bytes]) -> Unit,
-  ) -> Unit {
-    (host.fs_k)("zstd.unpack", args, bytes, fn(ex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => uk(effect::Exit::Failed(refusal(sessions_core::error_message(e))))
-        effect::Exit::Succeeded((_, out)) => {
-          let raw = match out { Some(b) => b; None => Bytes::new(0) }
-          uk(effect::Exit::Succeeded(raw))
-        }
-      }
-    })
-  }
-  let after_raw = fn(rex : effect::Exit[Bytes]) -> Unit {
-    bind_k(rex, k, fn(raw) {
-      if raw.length().to_double() != total {
-        k(effect::Exit::Failed(refusal("pieces do not match their data")))
-        return
-      }
-      (host.mkdirs_k)(blobs, fn(mex : effect::Exit[Unit]) -> Unit {
-        bind_k(mex, k, fn(_) {
-          let mut at = 0
-          for_each_k(
-            pieces,
-            fn(_pi : Int, p : (String, Double, Double, Int), pk : (effect::Exit[Unit]) -> Unit) -> Unit {
-              let (hash, size, offset, length) = p
-              let piece = dirsync_slice_bytes(raw, at, at + length)
-              at = at + length
-              let done = dirsync_rjoin(host, [blobs, hash])
-              dirsync_there_k(host, done, fn(tex : effect::Exit[Bool]) -> Unit {
-                match tex {
-                  effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-                  effect::Exit::Succeeded(true) => pk(effect::Exit::Succeeded(()))
-                  effect::Exit::Succeeded(false) => {
-                    let part = done + ".part"
-                    let drop_bad_part_k = fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      (host.remove_k)(part, false, fn(rmex : effect::Exit[Unit]) -> Unit {
-                        match rmex {
-                          effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => dk(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(_) => dk(effect::Exit::Failed(refusal("a content sent does not match its id")))
-                        }
-                      })
-                    }
-                    let verify_and_commit_k = fn(vk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      (host.lstat_k)(part, fn(vlex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                        match vlex {
-                          effect::Exit::Failed(e) => vk(effect::Exit::Failed(e))
-                          effect::Exit::Interrupted => vk(effect::Exit::Interrupted)
-                          effect::Exit::Succeeded(Some(vst)) => {
-                            let vsize = (sessions_core::num_of(sessions_core::jget(vst, "size"))).unwrap_or(-1.0)
-                            if kind_of_stat(vst) != "file" || vsize != size {
-                              drop_bad_part_k(vk)
-                              return
-                            }
-                            dirsync_file_id_k(host, part, size, fn(fidex : effect::Exit[String]) -> Unit {
-                              match fidex {
-                                effect::Exit::Interrupted => vk(effect::Exit::Interrupted)
-                                effect::Exit::Failed(e) => vk(effect::Exit::Failed(e))
-                                effect::Exit::Succeeded(got_id) => {
-                                  if got_id != hash {
-                                    drop_bad_part_k(vk)
-                                  } else {
-                                    (host.rename_k)(part, done, vk)
-                                  }
-                                }
-                              }
-                            })
-                          }
-                          effect::Exit::Succeeded(None) => {
-                            vk(effect::Exit::Failed(refusal("cannot verify staged blob on the target; check permissions or retry")))
-                          }
-                        }
-                      })
-                    }
-                    (host.lstat_k)(part, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                      bind_k(lex, pk, fn(st_opt) {
-                        let has = match st_opt {
-                          Some(st) => {
-                            if kind_of_stat(st) != "file" {
-                              drop_bad_part_k(pk)
-                              return
-                            }
-                            let sz = (sessions_core::num_of(sessions_core::jget(st, "size"))).unwrap_or(0.0)
-                            if sz > size {
-                              drop_bad_part_k(pk)
-                              return
-                            }
-                            if sz == size {
-                              verify_and_commit_k(pk)
-                              return
-                            }
-                            sz
-                          }
-                          None => 0.0
-                        }
-                        let end = offset + length.to_double()
-                        if end <= has && !(offset == 0.0 && has == 0.0) {
-                          pk(effect::Exit::Succeeded(()))
-                          return
-                        }
-                        if offset != has {
-                          pk(effect::Exit::Failed(refusal("a content's pieces came out of order")))
-                          return
-                        }
-                        dirsync_fs_k(
-                          host,
-                          "fs.put",
-                          [
-                            ("path", sessions_core::jstr(part)),
-                            ("offset", sessions_core::jnum(offset)),
-                            ("truncate", sessions_core::jbool(true)),
-                            ("nofollow", sessions_core::jbool(true)),
-                          ],
-                          Some(piece),
-                          fn(putex : effect::Exit[base_codec::Json]) -> Unit {
-                            bind_k(putex, pk, fn(_) {
-                              if end == size {
-                                verify_and_commit_k(pk)
-                              } else {
-                                pk(effect::Exit::Succeeded(()))
-                              }
-                            })
-                          },
-                        )
-                      })
-                    })
-                  }
-                }
-              })
-            },
-            fn(ex : effect::Exit[Unit]) -> Unit {
-              match ex {
-                effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(pieces.length()))
-                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              }
-            },
-          )
-        })
-      })
-    })
-  }
-  match packed {
+  if total > MAX_RAW.to_double() { return refuse("too much in one request") }
+
+  let args : Array[(String, base_codec::Json)] = []
+  let sent = match packed {
     Some(path) => {
-      unpack_k(
-        [("path", sessions_core::jstr(path)), ("most", sessions_core::jnum(MAX_RAW.to_double()))],
-        None,
-        after_raw,
-      )
+      args.push(("path", sessions_core::jstr(path)))
+      None
     }
     None => {
-      let text = match sessions_core::str_of(Some(data)) { Some(s) => s; None => "" }
-      if text.length() % 4 != 0 {
-        k(effect::Exit::Failed(refusal("Invalid input length or symbol")))
-        return
-      }
-      match base_codec::base64_decode_strict(text) {
-        Some(bytes) => {
-          unpack_k([("most", sessions_core::jnum(MAX_RAW.to_double()))], Some(bytes), after_raw)
-        }
-        None => k(effect::Exit::Failed(refusal("Invalid input length or symbol")))
-      }
+      let text = sessions_core::str_of(Some(data)).unwrap_or("")
+      let bytes = if text.length() % 4 == 0 { base_codec::base64_decode_strict(text) } else { None }
+      if bytes is None { return refuse("Invalid input length or symbol") }
+      bytes
     }
   }
+  args.push(("most", sessions_core::jnum(MAX_RAW.to_double())))
+  let (_, unpacked) = match host.fs("zstd.unpack", args, sent).await {
+    Failed(e) => return refuse(sessions_core::error_message(e))
+    ex => ex?
+  }
+  let raw = unpacked.unwrap_or(Bytes::new(0))
+  if raw.length().to_double() != total { return refuse("pieces do not match their data") }
+
+  host.mkdirs(blobs).await?
+  let mut at = 0
+  for piece in pieces {
+    let end = at + piece.length.to_int()
+    let bytes = dirsync_slice_bytes(raw, at, end)
+    at = end
+    dirsync_put_piece_k(host, dirsync_rjoin(host, [blobs, piece.hash]), piece, bytes).await?
+  }
+  effect::Exit::Succeeded(pieces.length())
+}
+
+/// Writes a piece to its place in `<done>.part`. Its last piece makes that file the content `done`.
+async fn dirsync_put_piece_k(host : RemoteHost, done : String, piece : BlobPiece, bytes : Bytes) -> effect::Exit[Unit] {
+  let there = dirsync_there_k(host, done).await?
+  if there { return effect::Exit::Succeeded(()) }
+  let part = done + ".part"
+  let has = match host.lstat(part).await? {
+    Some(st) => {
+      let has = sessions_core::num_of(sessions_core::jget(st, "size")).unwrap_or(0.0)
+      if kind_of_stat(st) != "file" || has > piece.size { return dirsync_drop_part_k(host, part).await }
+      if has == piece.size { return dirsync_finish_blob_k(host, part, done, piece).await }
+      has
+    }
+    None => 0.0
+  }
+  let end = piece.offset + piece.length
+  // It came before. (An empty content is one piece of no bytes, which is still to be written.)
+  if end <= has && !(piece.offset == 0.0 && has == 0.0) { return effect::Exit::Succeeded(()) }
+  if piece.offset != has { return refuse("a content's pieces came out of order") }
+  let args = [
+    ("path", sessions_core::jstr(part)),
+    ("offset", sessions_core::jnum(piece.offset)),
+    ("truncate", sessions_core::jbool(true)),
+    ("nofollow", sessions_core::jbool(true)),
+  ]
+  let _ = dirsync_fs_k(host, "fs.put", args, Some(bytes)).await?
+  if end != piece.size { return effect::Exit::Succeeded(()) }
+  dirsync_finish_blob_k(host, part, done, piece).await
+}
+
+/// Makes `part`, which has all its pieces, the content `done`, if it is that content.
+async fn dirsync_finish_blob_k(host : RemoteHost, part : String, done : String, piece : BlobPiece) -> effect::Exit[Unit] {
+  let st = match host.lstat(part).await? {
+    Some(st) => st
+    None => return refuse("cannot verify staged blob on the target; check permissions or retry")
+  }
+  let size = sessions_core::num_of(sessions_core::jget(st, "size")).unwrap_or(-1.0)
+  if kind_of_stat(st) != "file" || size != piece.size { return dirsync_drop_part_k(host, part).await }
+  let id = dirsync_file_id_k(host, part, piece.size).await?
+  if id != piece.hash { return dirsync_drop_part_k(host, part).await }
+  host.rename(part, done).await
+}
+
+/// Removes a `part` that is not the content its pieces name, and refuses it.
+async fn dirsync_drop_part_k(host : RemoteHost, part : String) -> effect::Exit[Unit] {
+  host.remove(part, false).await?
+  refuse("a content sent does not match its id")
 }
 
 /// Whether `path` names a place inside the mirror for a submodule.
@@ -2016,32 +1360,9 @@ pub fn dirsync_submodules_part(
 /// The submodules a mirror's manifest keeps: path, commit, URL.
 fn submodules_kept(manifest : Option[base_codec::Json]) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  match manifest {
-    Some(m) => {
-      match sessions_core::field_of(m, "submodules") {
-        base_codec::Json::Arr(a) => {
-          for i in 0..<a.length() {
-            match a[i] {
-              base_codec::Json::Arr(s) => {
-                if s.length() >= 3 {
-                  match (s[0], s[1], s[2]) {
-                    (base_codec::Json::Str(path), base_codec::Json::Str(id), base_codec::Json::Str(url)) => {
-                      if submodule_path_ok(path) && is_blob_id(id) {
-                        out.push((path, id, url))
-                      }
-                    }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
+  let m = match manifest { Some(m) => m; None => return out }
+  for item in items_of(m, "submodules") {
+    if let Some(sub) = three_of(item) { if submodule_path_ok(sub.0) && is_blob_id(sub.1) { out.push(sub) } }
   }
   out
 }
@@ -2154,36 +1475,26 @@ fn join_words(words : Array[String]) -> String {
 
 /// A task's command in a mirror with submodules (its manifest's): first their checkout (`submodule_fn`),
 /// then it as it was. `None` where the mirror has none.
-pub fn dirsync_with_submodules_k(
+pub async fn dirsync_with_submodules_k(
   host : RemoteHost,
   manifest_path : String,
   command : String,
-  k : (effect::Exit[Option[String]]) -> Unit,
-) -> Unit {
-  dirsync_read_manifest_k(host, manifest_path, fn(mex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-    bind_k(mex, k, fn(manifest) {
-      let kept = submodules_kept(manifest)
-      if kept.length() == 0 {
-        k(effect::Exit::Succeeded(None))
-        return
-      }
-      let lines : Array[String] = [
-        "# still.fail: the mirror's Git submodules first (station_task dir)",
-        "(",
-        submodule_fn_script(),
-      ]
-      for i in 0..<kept.length() {
-        let (p, id, url) = kept[i]
-        let words : Array[String] = [sh_word(p), sh_word(id), sh_word(url)]
-        let clones = dirsync_submodule_clones(host, url)
-        for j in 0..<clones.length() {
-          words.push(sh_word(clones[j]))
-        }
-        lines.push("sf_submodule " + join_words(words))
-      }
-      lines.push(")")
-      lines.push(command)
-      k(effect::Exit::Succeeded(Some(join_lines(lines))))
-    })
-  })
+) -> effect::Exit[Option[String]] {
+  let manifest = dirsync_read_manifest_k(host, manifest_path).await?
+  let kept = submodules_kept(manifest)
+  if kept.length() == 0 { return effect::Exit::Succeeded(None) }
+  let lines : Array[String] = [
+    "# still.fail: the mirror's Git submodules first (station_task dir)",
+    "(",
+    submodule_fn_script(),
+  ]
+  for sub in kept {
+    let (path, id, url) = sub
+    let words = [sh_word(path), sh_word(id), sh_word(url)]
+    for place in dirsync_submodule_clones(host, url) { words.push(sh_word(place)) }
+    lines.push("sf_submodule " + join_words(words))
+  }
+  lines.push(")")
+  lines.push(command)
+  effect::Exit::Succeeded(Some(join_lines(lines)))
 }

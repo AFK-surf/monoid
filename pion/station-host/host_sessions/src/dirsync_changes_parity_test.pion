@@ -2,6 +2,7 @@
 // - a listing's refusals (none there, a file, too deep, a directory that cannot be read) and a FIFO passed over
 // - a file or link changed between its listing and its packing: the start refused, no job made
 // - links changed, replaced and removed in the mirror, and never written through where the mirror has one in a directory's place
+// - each kind of thing made each other, under its name and under one in another case (one name on a disk that does not tell case)
 // - submodules: already at their commit, moved on, one that cannot be fetched (the task runs without it), one replaced by files
 // - blobs another mirror of the session has are taken from there, never another session's
 // - what a sync asks of the other station: contents alike once, a repository's changes over several requests, and bytes
@@ -329,6 +330,51 @@ test "dirsync: a mirror's links follow the directory's and are never written thr
   ds_must(removed.contains("sync conflict at escape/pwn.txt: the remote file changed before removal"), "removed: " + removed)
   ds_must(ds_read(outside + "/pwn.txt") == Some("outside\n"), "nothing removed through the link")
   dc_closed(h, "links")
+}
+
+/// Makes the directory `$0` with a name for each kind of thing that becomes each other: as it `was`, or as it `is` after
+/// (`$1`). A name in `a` stays, one in `B` is one in `b` after.
+fn dc_kinds() -> String {
+  [
+    "rm -rf \"$0\" && mkdir -p \"$0/kept\" && cd \"$0\" && printf kept > kept/file || exit 1",
+    "make() { case $1 in",
+    "file) printf one > $2;; other) printf two > $2;; program) printf one > $2; chmod +x $2;;",
+    "link) ln -s kept/file $2;; dirlink) ln -s kept $2;;",
+    "dir) mkdir $2; printf one > $2/x;; deep) mkdir -p $2/y; ln -s ../kept/file $2/x; printf two > $2/y/z;;",
+    "esac; }",
+    "kinds='none file other program link dirlink dir deep'",
+    "for was in $kinds; do for is in $kinds; do if [ $1 = was ]",
+    "then make $was a-$was-$is; make $was B-$was-$is; else make $is a-$was-$is; make $is b-$was-$is; fi; done; done",
+  ].join("\n")
+}
+
+/// What is in the directory `$0`, a line each: its kind and name, and what it holds or where it leads.
+fn dc_in() -> String {
+  [
+    "cd \"$0\" && find . | LC_ALL=C sort | while read -r p; do held=",
+    "if [ -L \"$p\" ]; then echo \"link $p $(readlink \"$p\")\"; elif [ -d \"$p\" ]; then echo \"directory $p\"",
+    "else read -r held < \"$p\"; if [ -x \"$p\" ]; then echo \"program $p $held\"; else echo \"file $p $held\"; fi; fi; done",
+  ].join("\n")
+}
+
+test "dirsync: each kind of thing becomes each other, under its name and under one in another case" (w : World) {
+  let (client, h, home) = dc_opened(w, "becomes")
+  let dir = home + "/each"
+  let m = ds_room_of(h.b, "s1") + "/work/each"
+  for when in ["was", "is"] {
+    let _ = dc_run(client, "sh", ["-c", dc_kinds(), dir, when])
+    let _ = dc_task(h, when, dir, "true")
+    let want = dc_run(client, "sh", ["-c", dc_in(), dir]).split("\n")
+    let got = dc_run(client, "sh", ["-c", dc_in(), m]).split("\n")
+    ds_must(want.length() > 170, when + ": the directory's own: " + want.join("\n"))
+    let wrong : Array[String] = []
+    for line in want { if !got.contains(line) { wrong.push("not there: " + line) } }
+    for line in got { if !want.contains(line) { wrong.push("there: " + line) } }
+    ds_must(wrong.length() == 0, when + ": the mirror is not the directory:\n" + wrong.join("\n"))
+    let brought = dc_get(ds_read_json(ds_outgoing_path(h.a, "s1", when)), ["brought", "changed"])
+    ds_must(brought is Null, when + ": told of changes that no command made: " + base_codec::json_stringify(brought))
+  }
+  dc_closed(h, "becomes")
 }
 
 test "dirsync: submodules kept, moved on, not fetched and replaced by files" (w : World) {

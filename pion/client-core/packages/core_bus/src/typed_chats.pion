@@ -65,6 +65,7 @@ pub enum TypedView {
   Handover(TypedHandoverView)
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
+  Accounts(Rows[TypedWorkspaceAccountInfo])
   Memberships(TypedMembershipsView)
   ChatGpus(TypedChatGpusView)
   PreviewLoad(TypedPreviewLoadView)
@@ -104,6 +105,13 @@ pub enum TypedView {
   Notify(TypedNotifyView)
   LockPrompts(TypedLockPromptsView)
   StationRates(TypedStationRatesView)
+  SlackApp(TypedSlackAppView)
+  AgentCard(TypedAgentCardView)
+  WorkspaceMarks(TypedWorkspaceMarksView)
+  Job(TypedJob)
+  ChatJobs(TypedChatJobsView)
+  LongJobs(TypedLongJobsView)
+  Passwords(TypedPasswordsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -617,6 +625,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
+    (TypedView::Accounts(x), TypedView::Accounts(y)) => x == y
     (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
@@ -656,6 +665,13 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Notify(x), TypedView::Notify(y)) => x == y
     (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
     (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
+    (TypedView::SlackApp(x), TypedView::SlackApp(y)) => x == y
+    (TypedView::AgentCard(x), TypedView::AgentCard(y)) => x == y
+    (TypedView::WorkspaceMarks(x), TypedView::WorkspaceMarks(y)) => physical_equal(x, y) || x == y
+    (TypedView::Job(x), TypedView::Job(y)) => x == y
+    (TypedView::ChatJobs(x), TypedView::ChatJobs(y)) => x == y
+    (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
+    (TypedView::Passwords(x), TypedView::Passwords(y)) => x == y
     _ => false
   }
 }

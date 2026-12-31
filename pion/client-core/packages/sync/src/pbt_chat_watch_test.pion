@@ -204,6 +204,12 @@ fn cw_topic(station : String, ch : Int) -> String {
   "{\"topic\":\"chatWatch\",\"station\":\"" + station + "\",\"session\":\"" + CW_CHATS[ch].1 + "\"}"
 }
 
+// The station can change while it has no link. It sends those rows when it returns.
+fn cw_publish(core : ClientCore, station : String, ch : Int, agents : Array[(Int, Bool)]) -> Unit {
+  guard core.station_events(station) is Some(ev) else { panic("no stream for " + station) }
+  let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: cw_row(ch, agents) }])
+}
+
 fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c : CwCmd) -> Unit {
   match c {
     CwCmd::Watch(slot, ch) => {
@@ -224,13 +230,15 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
         if !seen.contains(x.0) { seen.push(x.0); kept.push(x) }
       }
       kept.reverse()
-      let row = cw_row(ch, kept)
-      let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: row }])
+      if m.roster { cw_publish(core, station, ch, kept) }
       m.agents[ch] = kept
       m.listed[ch] = true
     }
     CwCmd::Remove(ch) => {
-      let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"" + CW_CHATS[ch].1 + "\"}" }])
+      if m.roster {
+        guard core.station_events(station) is Some(ev) else { panic("no stream for " + station) }
+        let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"" + CW_CHATS[ch].1 + "\"}" }])
+      }
       m.listed[ch] = false
     }
     CwCmd::Roster(on) => {
@@ -239,6 +247,11 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
         // (the station back on the roster is linked again, as the runtime's autodial links it)
         core.attach_station_transport(station, st.transport(), admitted_cred_epoch_getter=Some(fn() -> Int64 { m.admitted[0] }))
         core.note_station_link(station, ConnectionState::Connected)
+        if !m.roster {
+          for ch in 0..<m.listed.length() {
+            if m.listed[ch] { cw_publish(core, station, ch, m.agents[ch]) }
+          }
+        }
       }
       m.roster = on
       if !on {
@@ -282,6 +295,9 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
 fn cw_check(core : ClientCore, station : String, st : ChStation, m : CwModel, i : Int) -> Option[prop::PropFailure] {
   let fail = fn(id : String, what : String) -> Option[prop::PropFailure] {
     Some(prop::failure(id, what, step_index=i))
+  }
+  if core.station_events(station).is_some() != m.roster {
+    return fail("chat_watch_roster", "the stream must follow the station on and off the roster")
   }
   let union : Array[String] = []
   let held : Array[Int] = []

@@ -1,5 +1,5 @@
 // What a plugin's driver (`connect_driver.pion`) is told from other threads: its sockets' messages and ends, a member's
-// posts, a card's answer, a tool called from the chat it is bound to, a stop.
+// posts, a card's answer, v2 outbound ops, background async completions, a tool called from the chat it is bound to, a stop.
 
 import "host_mesh"
 
@@ -8,7 +8,8 @@ let INBOX_MOST : Int = 256
 pub enum InboxItem {
   // (a socket's message: its words, or a binary one's bytes in standard base64 and `true`)
   Frame(Int64, String, Bool)
-  Dropped(Int64, String)
+  // (`conn`, close `code` or 0 when absent, and `reason`)
+  Dropped(Int64, Int, String)
   // (channel, text, card JSON or "", the answer)
   Post(String, String, String, Channel[Result[String, String]])
   // (a card answered in a chat: its thread's channel, the card JSON, the choice)
@@ -17,6 +18,109 @@ pub enum InboxItem {
   Tool(ChatCall)
   // (asked by the app of the member who bound the chat)
   Ask(ChatQuestion)
+  // (v1alpha2 connect outbound operations and non-blocking async completions)
+  PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
+  PostV2WithMedia(ConnectPostReq, Channel[Result[ConnectPostResult, String]], String, ImmArray[String])
+  Edit(String, String, String, String, Channel[Result[Unit, String]])
+  Delete(String, String, String, Channel[Result[Unit, String]])
+  Typing(ConnectTypingReq, Channel[Result[Unit, String]])
+  CardV2(ConnectCardReq, Channel[Result[Unit, String]])
+  MediaDownload(String, String, Channel[Result[ConnectMediaResult, String]])
+  MediaDownloadOwned(String, String, MediaDownloadSlot)
+  // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`, `count` of requests returned)
+  AsyncDone(Int64, String, String, ImmArray[String], Int)
+}
+
+struct MediaDownloadSlotInner {
+  mut abandoned : Bool
+  mut result : Option[Result[ConnectMediaResult, String]]
+}
+
+/// Single-slot hand-off state machine for `media_download`.
+/// Stores both `abandoned` and `result` under one mutex so every interleaving (including `D->T->R->S`)
+/// releases staged handles strictly once (P1-10).
+pub struct MediaDownloadSlot {
+  inner : Mutex[MediaDownloadSlotInner]
+  media_dir : String
+  notify : Channel[Unit]
+}
+
+pub fn MediaDownloadSlot::new(media_dir : String) -> MediaDownloadSlot {
+  MediaDownloadSlot::{
+    inner: Mutex::new(MediaDownloadSlotInner::{ abandoned: false, result: None }),
+    media_dir,
+    notify: Channel::new(1),
+  }
+}
+
+pub fn MediaDownloadSlot::deliver(self : MediaDownloadSlot, res : Result[ConnectMediaResult, String]) -> Unit {
+  let drop_handle = self.inner.with_lock(fn(st) {
+    if st.abandoned || st.result.is_some() {
+      match res {
+        Ok(r) if r.media_handle != "" => Some(r.media_handle)
+        _ => None
+      }
+    } else {
+      st.result = Some(res)
+      None
+    }
+  })
+  match drop_handle {
+    Some(h) => release_staged_media(self.media_dir, [h].to_imm())
+    None => {
+      let _ = self.notify.try_send(())
+    }
+  }
+}
+
+pub fn MediaDownloadSlot::take_or_abandon(self : MediaDownloadSlot) -> Option[Result[ConnectMediaResult, String]] {
+  let (got, drop_handle) = self.inner.with_lock(fn(st) {
+    st.abandoned = true
+    match st.result {
+      Some(res) => {
+        st.result = None
+        let h = match res {
+          Ok(r) if r.media_handle != "" => Some(r.media_handle)
+          _ => None
+        }
+        (Some(res), h)
+      }
+      None => (None, None)
+    }
+  })
+  match drop_handle {
+    Some(h) => release_staged_media(self.media_dir, [h].to_imm())
+    None => ()
+  }
+  got
+}
+
+pub fn MediaDownloadSlot::abandon(self : MediaDownloadSlot) -> Unit {
+  let _ = self.take_or_abandon()
+}
+
+pub fn MediaDownloadSlot::recv_timeout(self : MediaDownloadSlot, timeout_ms : Int64) -> Result[ConnectMediaResult, String] {
+  match self.notify.recv_timeout(timeout_ms) {
+    Ok(Some(_)) => {
+      let got = self.inner.with_lock(fn(st) {
+        let out = st.result
+        st.result = None
+        st.abandoned = true
+        out
+      })
+      match got {
+        Some(res) => res
+        None => {
+          let _ = self.take_or_abandon()
+          Err("plugin media download failed or timed out")
+        }
+      }
+    }
+    _ => {
+      let _ = self.take_or_abandon()
+      Err("plugin media download failed or timed out")
+    }
+  }
 }
 
 /// What the app of the member who bound a chat asks of its plugin: `name` and `args` (JSON text) in the plugin's own words.
@@ -48,13 +152,25 @@ enum ChatSaid {
 pub struct ConnectInbox {
   items : Mutex[Array[InboxItem]]
   wake : host_mesh::RosterLatch
-  // (told as room was made: a chat's socket whose message found none waits for it)
+  // (told as room was made: a chat's or v1alpha2 connect's socket whose message found none waits for it)
   room : host_mesh::RosterLatch
   closed : AtomicInt
+  binary_ok : AtomicInt
 }
 
 pub fn ConnectInbox::new() -> ConnectInbox {
-  ConnectInbox::{ items: Mutex::new([]), wake: host_mesh::RosterLatch::new(), room: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0) }
+  ConnectInbox::{
+    items: Mutex::new([]),
+    wake: host_mesh::RosterLatch::new(),
+    room: host_mesh::RosterLatch::new(),
+    closed: AtomicInt::new(0),
+    binary_ok: AtomicInt::new(0),
+  }
+}
+
+/// Enables or disables binary WebSocket frames on `connect_sink()` (`true` for `v1alpha2` connects).
+pub fn ConnectInbox::allow_binary(self : ConnectInbox, yes : Bool) -> Unit {
+  self.binary_ok.store(if yes { 1 } else { 0 })
 }
 
 fn ConnectInbox::put(self : ConnectInbox, it : InboxItem) -> Bool {
@@ -75,25 +191,37 @@ pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> 
   let _ = self.put(InboxItem::Frame(conn, text, false))
 }
 
-/// What a connect socket's reader hands to: a binary message passed over (a connect reads none).
+fn ConnectInbox::put_blocking_frame(self : ConnectInbox, conn : Int64, text : String, binary : Bool) -> Unit {
+  while !self.put(InboxItem::Frame(conn, text, binary)) {
+    if self.closed.load() != 0 || !self.room.wait() {
+      return
+    }
+  }
+  // (another socket's reader may wait too)
+  self.room.notify()
+}
+
+/// What a connect socket's reader hands to: binary frames are ignored when `binary_ok == 0` (`v1alpha1`)
+/// and delivered with backpressure when `binary_ok != 0` (`v1alpha2`).
 pub fn ConnectInbox::connect_sink(self : ConnectInbox) -> LinkSink {
-  LinkSink::{ frame: fn(c, text, binary) { if !binary { self.frame(c, text) } }, dropped: fn(c, why) { self.dropped(c, why) } }
+  LinkSink::{
+    frame: fn(c, text, binary) {
+      if !binary {
+        self.frame(c, text)
+      } else if self.binary_ok.load() != 0 {
+        self.put_blocking_frame(c, text, true)
+      }
+    },
+    dropped: fn(c, code, why) { self.dropped(c, why, code=code) },
+  }
 }
 
 /// Where a chat's sockets hand what they read, binary messages too. None is lost: with no room the reader waits, and
 /// so does the server it reads from.
 pub fn ConnectInbox::sink(self : ConnectInbox) -> LinkSink {
   LinkSink::{
-    frame: fn(conn, text, binary) {
-      while !self.put(InboxItem::Frame(conn, text, binary)) {
-        if self.closed.load() != 0 || !self.room.wait() {
-          return
-        }
-      }
-      // (another socket's reader may wait too)
-      self.room.notify()
-    },
-    dropped: fn(conn, why) { self.dropped(conn, why) },
+    frame: fn(conn, text, binary) { self.put_blocking_frame(conn, text, binary) },
+    dropped: fn(conn, code, why) { self.dropped(conn, why, code=code) },
   }
 }
 
@@ -109,11 +237,21 @@ fn ConnectInbox::ask(self : ConnectInbox, q : ChatQuestion) -> Bool {
   self.put(InboxItem::Ask(q))
 }
 
-pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
+pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String, code~ : Int = 0) -> Unit {
   // (an end is never lost to a full inbox: the socket would stay held)
   self.items.with_lock(fn(q) {
     if self.closed.load() == 0 {
-      q.push(InboxItem::Dropped(conn, why))
+      q.push(InboxItem::Dropped(conn, code, why))
+    }
+  })
+  self.wake.notify()
+}
+
+/// Delivers a background async completion without dropping it on a full inbox so `inflight_async` never leaks.
+pub fn ConnectInbox::async_done(self : ConnectInbox, generation : Int64, state : String, results_json : String, added_given : ImmArray[String], count~ : Int = 0) -> Unit {
+  self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::AsyncDone(generation, state, results_json, added_given, count))
     }
   })
   self.wake.notify()
@@ -124,6 +262,71 @@ pub fn ConnectInbox::post(self : ConnectInbox, channel : String, text : String, 
   if !self.put(InboxItem::Post(channel, text, card, reply)) {
     let _ = reply.send(Err("the plugin's connect is not running here"))
   }
+}
+
+/// A v1alpha2 message send with threads/reply/attachments; answer arrives on `reply`.
+pub fn ConnectInbox::post_v2(self : ConnectInbox, req : ConnectPostReq, reply : Channel[Result[ConnectPostResult, String]]) -> Unit {
+  if !self.put(InboxItem::PostV2(req, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+/// Releases staged outbound media handles in `media_dir` (idempotent best-effort).
+pub fn release_staged_media(media_dir : String, handles : ImmArray[String]) -> Unit {
+  if media_dir == "" || handles.length() == 0 { return }
+  for h in handles {
+    if safe_media_id(h) { let _ = station_sys::unlink(media_dir + "/" + h) }
+  }
+}
+
+/// A v1alpha2 message send whose staged `handles` in `media_dir` are released once the driver finishes
+/// the send, rejects it on inbox full/closed, or drops it while closing (`reply_inbox_stopped`).
+/// Uses pure `Send` data (`String`, `ImmArray[String]`) so `ConnectInbox` stays strictly `Send`.
+pub fn ConnectInbox::post_v2_with_media(self : ConnectInbox, req : ConnectPostReq, reply : Channel[Result[ConnectPostResult, String]], media_dir : String, handles : ImmArray[String]) -> Unit {
+  if !self.put(InboxItem::PostV2WithMedia(req, reply, media_dir, handles)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+    release_staged_media(media_dir, handles)
+  }
+}
+
+pub fn ConnectInbox::edit(self : ConnectInbox, channel : String, message_id : String, text : String, reply : Channel[Result[Unit, String]], thread_id~ : String = "") -> Unit {
+  if !self.put(InboxItem::Edit(channel, message_id, text, thread_id, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+pub fn ConnectInbox::delete(self : ConnectInbox, channel : String, message_id : String, reply : Channel[Result[Unit, String]], thread_id~ : String = "") -> Unit {
+  if !self.put(InboxItem::Delete(channel, message_id, thread_id, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+pub fn ConnectInbox::typing(self : ConnectInbox, req : ConnectTypingReq, reply : Channel[Result[Unit, String]]) -> Unit {
+  if !self.put(InboxItem::Typing(req, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+pub fn ConnectInbox::card_v2(self : ConnectInbox, req : ConnectCardReq, reply : Channel[Result[Unit, String]]) -> Unit {
+  if !self.put(InboxItem::CardV2(req, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+pub fn ConnectInbox::media_download(self : ConnectInbox, file_json : String, max_bytes : String, reply : Channel[Result[ConnectMediaResult, String]]) -> Unit {
+  if !self.put(InboxItem::MediaDownload(file_json, max_bytes, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+/// Runs `media_download` with explicit ownership: if `timeout_ms` elapses before the driver completes,
+/// marks the slot abandoned so the driver immediately deletes the staged handle on completion (P1-10).
+pub fn media_download_owned(inbox : ConnectInbox, file_json : String, max_bytes : String, media_dir : String, timeout_ms : Int64) -> Result[ConnectMediaResult, String] {
+  let slot = MediaDownloadSlot::new(media_dir)
+  if !inbox.put(InboxItem::MediaDownloadOwned(file_json, max_bytes, slot)) {
+    return Err("the plugin's connect is not running here")
+  }
+  slot.recv_timeout(timeout_ms)
 }
 
 pub fn ConnectInbox::card(self : ConnectInbox, channel : String, card : String, choice : String) -> Bool {
@@ -141,6 +344,44 @@ pub fn ConnectInbox::rest(self : ConnectInbox, ms : Int64) -> Unit {
   let _ = self.wake.wait_timeout(ms)
 }
 
+fn reply_inbox_stopped(it : InboxItem) -> Unit {
+  match it {
+    InboxItem::Post(_, _, _, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::PostV2(_, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::PostV2WithMedia(_, reply, media_dir, handles) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+      release_staged_media(media_dir, handles)
+    }
+    InboxItem::Edit(_, _, _, _, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::Delete(_, _, _, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::Typing(_, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::CardV2(_, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::MediaDownload(_, _, reply) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::MediaDownloadOwned(_, _, slot) => {
+      slot.deliver(Err("the plugin's connect stopped"))
+    }
+    InboxItem::Tool(c) => {
+      let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
+    }
+    InboxItem::Ask(q) => chat_ask_refused(q)
+    _ => ()
+  }
+}
+
 /// Closes the inbox: what still waits in it is answered as not taken.
 pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
   let left : Array[InboxItem] = []
@@ -150,16 +391,7 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
     q.clear()
   })
   for it in left {
-    match it {
-      InboxItem::Post(_, _, _, reply) => {
-        let _ = reply.send(Err("the plugin's connect stopped"))
-      }
-      InboxItem::Tool(c) => {
-        let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
-      }
-      InboxItem::Ask(q) => chat_ask_refused(q)
-      _ => ()
-    }
+    reply_inbox_stopped(it)
   }
   self.wake.close()
   self.room.close()

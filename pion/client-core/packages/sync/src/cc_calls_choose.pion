@@ -352,18 +352,18 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         match req_target {
           Some(t) => {
             let skip = picked_pool && present::cj_get(params, "station").is_some() && present::station_target_single(t).is_some()
-            if !skip {
+            if skip {
+              match picked_now {
+                Some((p, _)) => self.choose_keep_target(scope_ws, present::preset_station_target(p))
+                None => ()
+              }
+            } else {
               self.choose_keep_target(scope_ws, t)
             }
           }
           None => if !changing_target && !any_field {
             match picked_now {
-              Some((p, _)) => {
-                if present::preset_station_target(p) is present::StationTarget::All {
-                  // Picking an All preset enters All mode directly; user can still pick single/multi/label afterward.
-                  self.choose_keep_target(scope_ws, present::StationTarget::All)
-                }
-              }
+              Some((p, _)) => self.choose_keep_target(scope_ws, present::preset_station_target(p))
               None => ()
             }
           }
@@ -1005,17 +1005,23 @@ fn ClientCore::choose_ask_on(
     }
     None => ()
   }
-  // (a new chat of a preset of several stations or labels: it may be handed among them alone; a board draft's stays put)
+  // (a new chat of a preset of several stations or labels: it may be handed among the effective target alone; a board draft's stays put)
   match picked {
-    Some((p, _)) if of_name == "new" => match present::preset_station_target(p) {
-      present::StationTarget::Stations(ss) if ss.length() >= 2 => ask.push(("stations", present::ch_str_arr(ss)))
-      present::StationTarget::Labels(ls) => {
-        ask.push(("stationLabels", views::station_labels_to_json(ls)))
-        let online = match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] }
-        let snap = target_matched_station_ids(present::StationTarget::Labels(ls), online)
-        if snap.length() > 0 { ask.push(("stations", present::ch_str_arr(snap))) }
+    Some((_, _)) if of_name == "new" => {
+      let wire_target = match target_override {
+        Some(Some(t)) => t
+        _ => self.choose_effective_target(scope_ws, picked)
       }
-      _ => ()
+      match wire_target {
+        present::StationTarget::Stations(ss) if ss.length() >= 2 => ask.push(("stations", present::ch_str_arr(ss)))
+        present::StationTarget::Labels(ls) => {
+          ask.push(("stationLabels", views::station_labels_to_json(ls)))
+          let online = match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] }
+          let snap = target_matched_station_ids(present::StationTarget::Labels(ls), online)
+          if snap.length() > 0 { ask.push(("stations", present::ch_str_arr(snap))) }
+        }
+        _ => ()
+      }
     }
     _ => ()
   }

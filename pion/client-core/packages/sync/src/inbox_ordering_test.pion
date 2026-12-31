@@ -62,7 +62,7 @@ fn io_marks_items(core : ClientCore) -> Array[base_codec::Json] {
     Ok(v) => v
     Err(e) => panic("inbox_ordering: marks: " + e)
   }
-  let ws = base_codec::json_get(base_codec::json_get(j, "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
+  let ws = base_codec::json_get(base_codec::json_get(wmt_json(j), "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
   match base_codec::json_get(ws, "items") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []

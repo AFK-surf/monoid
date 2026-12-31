@@ -266,12 +266,14 @@ fn Catalog::mark_pack(self : Catalog, locator : String, at : Int64) -> Result[Un
   res
 }
 
-fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool) -> Result[Unit,String] {
+fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool, only_keys : Option[Map[String, Bool]] = None) -> Result[Unit,String] {
   let dirty = self.entries("d:")?
   if (self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT) && dirty.length() > 0 {
-    self.ensure_warm_opened_capacity(dirty.length())
+    let cap_hint = match only_keys { Some(keys) => keys.length(); None => dirty.length() }
+    if cap_hint > 0 { self.ensure_warm_opened_capacity(cap_hint) }
   }
   for pair in dirty {
+    if let Some(keys) = only_keys { if !keys.contains(pair.0) { continue } }
     let fields = pair.1.split(" ")
     if fields.length() != 6 { return Err(catalog_bad) }
     let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)

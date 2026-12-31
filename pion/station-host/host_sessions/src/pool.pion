@@ -281,6 +281,7 @@ enum Job {
   LocalSlackLive(LocalSlackLiveJob)
   TelegramShow(TelegramShowJob)
   WeixinTyping(WeixinTypingJob)
+  PluginTyping(PluginTypingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -750,7 +751,7 @@ fn WaitPool::run_worker(
         Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
       }
       Some(Tier(job)) => job.run(w)
-      Some(JobUpkeepAsked(job)) => job.run()
+      Some(JobUpkeepAsked(job)) => job.run(stop=fn() -> Bool { host_runtime::cancelled(stop_tok) })
       Some(LocalUploadCopy(job)) => job.run()
       Some(RemoteBackTidy(job)) => job.run()
       Some(SyncPatch(job)) => job.run(w, stop_tok)
@@ -761,6 +762,7 @@ fn WaitPool::run_worker(
       Some(LocalSlackLive(job)) => job.run(w)
       Some(TelegramShow(job)) => job.run(w, stop_tok, forwards=Some(forwards))
       Some(WeixinTyping(job)) => job.run()
+      Some(PluginTyping(job)) => job.run()
       Some(ConnectRefused(job)) => job.run(w, stop_tok)
       Some(EmptyWorkspace(j)) => j.run(w)
       Some(JobLogRead(log_path, lines, rid, done)) => {
@@ -1041,6 +1043,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
     WeixinTyping(j) => j.refuse()
+    PluginTyping(_) => ()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }

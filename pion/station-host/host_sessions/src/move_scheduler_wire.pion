@@ -918,6 +918,7 @@ fn MoveHandle::resolve_scheduled_chat_keys(
   eff_mod : String,
   item : String,
   paused_connects : Map[String, String],
+  paused_op : String,
   lent : Array[String],
   wait_done : Option[host_runtime::WaitChan[String]],
   here_id~ : String = "",
@@ -926,7 +927,7 @@ fn MoveHandle::resolve_scheduled_chat_keys(
     match single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item) {
       Ok(ks) => return Some(ks)
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, [], failed_item("connects", item, e), lent, wait_done=wait_done, asked_module="connects")
         return None
       }
@@ -937,7 +938,7 @@ fn MoveHandle::resolve_scheduled_chat_keys(
   match chats_here(data, home, ws) {
     Ok(ks) => Some(ks)
     Err(e) => {
-      if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+      if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
       self.ended(w, data, ws, "move", to, by, item, [], failed_item("chats", ws, e), lent, wait_done=wait_done, asked_module=if eff_mod == "" { "chats" } else { eff_mod })
       None
     }
@@ -1714,13 +1715,13 @@ fn MoveHandle::run_scheduled_go(
   // Whole-move preflights before pausing connects or scheduling any item.
   let mut preflight_err = if whole && !skip_connects { whole_refusal(w, data, plane, ws) } else { base_codec::json_null() }
   if whole && !skip_chats && (preflight_err is Null) { preflight_err = self.whole_room_refusal(w, data, lang, plane, home, ws, to, name) }
-  let paused_connects = match preflight_err {
-    Null if whole && !skip_connects => match self.pause_connects(w, data, plane, box, ws) { Ok(ids) => ids; Err(e) => { preflight_err = e; Map::new() } }
-    _ => Map::new()
+  let (paused_op, paused_connects) = match preflight_err {
+    Null if whole && !skip_connects => match self.pause_connects(w, data, plane, box, ws) { Ok(pair) => pair; Err(e) => { preflight_err = e; ("", Map::new()) } }
+    _ => ("", Map::new())
   }
   if whole && !skip_chats && (preflight_err is Null) { preflight_err = platform_refusal(w, data, here_of(plane).0, home, ws, to, skip_connects=skip_connects) }
   if !(preflight_err is Null) {
-    if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+    if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
     self.ended(w, data, ws, "move", to, by, item, [], preflight_err, lent, wait_done=wait_done, asked_module=if eff_mod == "" { "chats" } else { eff_mod })
     return
   }
@@ -1729,7 +1730,7 @@ fn MoveHandle::run_scheduled_go(
   let chat_keys = if whole && skip_chats {
     []
   } else {
-    match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, lent, wait_done, here_id=here_id) {
+    match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, paused_op, lent, wait_done, here_id=here_id) {
       Some(ks) => ks
       None => return
     }
@@ -1743,7 +1744,7 @@ fn MoveHandle::run_scheduled_go(
     let (nr_err, acct_done) = self.move_non_routed_connects(w, data, plane, box, to, ws, paused_connects, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=extra_refused, handled_connects=handled_non_routed, moved_connects=moved_non_routed, with_accounts=!skip_accounts, skip_chats=skip_chats, handled_profiles=handled_nr_profiles)
     nr_accounts_done = acct_done
     if !(nr_err is Null) {
-      if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+      if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
       self.ended(w, data, ws, "move", to, by, item, extra_done, nr_err, lent, wait_done=wait_done, refused=extra_refused, asked_module="connects")
       return
     }
@@ -1755,7 +1756,7 @@ fn MoveHandle::run_scheduled_go(
     match build_whole_repos_items(data, home, ws, lang, ask_have, moved_state) {
       Ok(xs) => xs
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
         return
       }
@@ -1765,12 +1766,12 @@ fn MoveHandle::run_scheduled_go(
     match query_repo_have_map(data, home, ws, ask_have) {
       Ok((_, hm, false)) => Some(hm)
       Ok((_, _, true)) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, lang.tr("station.move.sched.unanswered", [])), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
         return
       }
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
         return
       }
@@ -1780,7 +1781,7 @@ fn MoveHandle::run_scheduled_go(
     match build_whole_vault_items(data, ws, moved_state, to=to) {
       Ok(xs) => xs
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("vault", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="vault")
         return
       }
@@ -1815,7 +1816,7 @@ fn MoveHandle::run_scheduled_go(
     let sched = match station_replica::MoveScheduler::new(mods) {
       Ok(s) => s
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item(if eff_mod == "" { "chats" } else { eff_mod }, item, e), lent, wait_done=wait_done, refused=extra_refused)
         return
       }
@@ -1833,7 +1834,7 @@ fn MoveHandle::run_scheduled_go(
     let outcome = match sched.move_forward(ws, to, sel, should_stop=fn() -> Bool { self.stopping() }) {
       Ok(o) => o
       Err(e) => {
-        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
         self.ended(w, data, ws, "move", to, by, item, extra_done, base_codec::json_obj([("item", base_codec::json_null()), ("error", base_codec::json_str(e))]), lent, wait_done=wait_done, refused=extra_refused, notes=extra_notes)
         return
       }
@@ -1885,7 +1886,7 @@ fn MoveHandle::run_scheduled_go(
       if failed is Null { failed = rest_err }
     }
   }
-  if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+  if paused_op != "" && box.send(Request::ConnectsResume(paused_op)) { wake() }
   // Persist single-chat failure in `<data>/move/chat-failures.json` (batch `all: true` moves are ignored).
   if !whole && eff_mod == "chats" {
     let err_msg = if !(failed is Null) {

@@ -128,34 +128,229 @@ fn bridge_first_words(input : RunnerInput, opened : String, text : String) -> Re
   Ok(acp_resume_lost_from_disk(input.data, input.key, already_has_long=text.contains("This chat is long")) + "\n\n" + text)
 }
 
-// The messages written into Cursor's or Copilot's running turn and not answered yet, by their request's id. Each is taken
-// only once its bridge says so (`delivered`: cursor.ts, copilot.ts `steer`); one it did not take is the next turn's.
-struct BridgeSteers { asked : Map[String, Int] }
+// A steer written to Cursor or Copilot whose RPC reply has not arrived yet.
+// `adopted`: taken up from the station before (already in `SteerQueue::written`, so only `Echo` or `Rejected` is sent).
+struct BridgeAsked {
+  seq : Int
+  text : String
+  adopted : Bool
+}
 
-fn BridgeSteers::new() -> BridgeSteers { BridgeSteers::{ asked: Map::new() } }
+// A Copilot steer accepted by `steer` RPC (delivered: true) whose `user.message` echo has not arrived yet.
+struct BridgeWaiting {
+  seq : Int
+  cid : String
+  text : String
+}
 
-fn BridgeSteers::wrote(self : BridgeSteers, frame : String, seq : Int) -> Unit {
-  match base_codec::json_parse(frame) { Ok(j) => self.asked.set(field(j, "id"), seq); Err(_) => () }
+let BRIDGE_STEER_SEEN_MAX : Int = 512
+
+// The messages written into Cursor's or Copilot's running turn and not answered/echoed yet.
+// Cursor confirms on `delivered: true` alone. Copilot waits for the `user.message` echo matched by `clientTurnId`,
+// `messageId`, or unique text hash (and tells its runner via `names.read` before the frame is acknowledged).
+struct BridgeSteers {
+  asked : Map[String, BridgeAsked]
+  waiting : Map[String, BridgeWaiting]
+  seen : Map[String, Bool]
+  echoed_early : Map[String, Bool]
+}
+
+fn BridgeSteers::new() -> BridgeSteers {
+  BridgeSteers::{ asked: Map::new(), waiting: Map::new(), seen: Map::new(), echoed_early: Map::new() }
+}
+
+fn BridgeSteers::wrote(self : BridgeSteers, frame : String, seq : Int, text_hash~ : String = "") -> Unit {
+  match base_codec::json_parse(frame) {
+    Ok(j) => {
+      let id = field(j, "id")
+      if id != "" { self.asked.set(id, BridgeAsked::{ seq, text: text_hash, adopted: false }) }
+    }
+    Err(_) => ()
+  }
+}
+
+fn BridgeSteers::take_marks(self : BridgeSteers, raw : String) -> Bool {
+  let marks = match taken_of(raw) { Some(xs) => xs; None => return false }
+  let counts : Map[String, Int] = Map::new()
+  for t in marks {
+    if t.seq > 0 && t.text != "" { counts.set(t.text, counts.get(t.text).unwrap_or(0) + 1) }
+  }
+  for i in 0..<marks.length() {
+    let t = marks[i]
+    if t.id == "" { continue }
+    if t.seq <= 0 {
+      let _ = self.asked.remove(t.id)
+      self.echoed_early.set(t.id, true)
+      continue
+    }
+    if self.echoed_early.get(t.id) is Some(true) { continue }
+    let mut earlier_settled = false
+    if t.text != "" {
+      for j in 0..<i { if marks[j].seq <= 0 && marks[j].text == t.text { earlier_settled = true } }
+    }
+    let text = if t.text != "" && !earlier_settled && counts.get(t.text).unwrap_or(0) == 1 { t.text } else { "" }
+    self.asked.set(t.id, BridgeAsked::{ seq: t.seq, text, adopted: true })
+  }
+  true
+}
+
+fn BridgeSteers::remember_seen(self : BridgeSteers, mid : String) -> Unit {
+  if self.seen.length() >= BRIDGE_STEER_SEEN_MAX {
+    for k in self.seen.keys() { let _ = self.seen.remove(k); break }
+  }
+  self.seen.set(mid, true)
+}
+
+fn BridgeSteers::remember_echoed_early(self : BridgeSteers, cid : String) -> Unit {
+  if self.echoed_early.length() >= BRIDGE_STEER_SEEN_MAX {
+    for k in self.echoed_early.keys() { let _ = self.echoed_early.remove(k); break }
+  }
+  self.echoed_early.set(cid, true)
 }
 
 // Whether `line` answers one of them, told as it was taken or not. Err: the station is stopping.
-fn BridgeSteers::answered(self : BridgeSteers, line : String, input : RunnerInput) -> Result[Bool, String] {
-  if self.asked.length() == 0 { return Ok(false) }
+fn BridgeSteers::answered(
+  self : BridgeSteers,
+  line : String,
+  input : RunnerInput,
+  is_copilot~ : Bool = false,
+  names~ : RunnerNames = RunnerNames::none(),
+) -> Result[Bool, String] {
+  if self.asked.length() == 0 && self.echoed_early.length() == 0 { return Ok(false) }
   let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return Ok(false) }
   let id = field(j, "id")
-  let seq = match self.asked.get(id) { Some(n) => n; None => return Ok(false) }
+  if id == "" { return Ok(false) }
+  if self.echoed_early.get(id) is Some(true) {
+    let _ = self.echoed_early.remove(id)
+    return Ok(true)
+  }
+  let entry = match self.asked.get(id) { Some(v) => v; None => return Ok(false) }
   let _ = self.asked.remove(id)
-  if !(prop(j, "delivered") is Bool(true)) { let _ = input.receipt(seq, BatchReceipt::Rejected); return Ok(true) }
-  if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
-  let _ = input.receipt(seq, BatchReceipt::Through)
+  if !(prop(j, "delivered") is Bool(true)) {
+    let _ = input.receipt(entry.seq, BatchReceipt::Rejected)
+    return Ok(true)
+  }
+  if !is_copilot {
+    if !input.receipt(entry.seq, BatchReceipt::Wrote) { return Err("station stopped") }
+    let _ = input.receipt(entry.seq, BatchReceipt::Through)
+    return Ok(true)
+  }
+  let mid = field(j, "messageId")
+  let was_seen = mid != "" && (self.seen.get(mid) is Some(true))
+  if was_seen { let _ = self.seen.remove(mid) }
+  if mid == "" || was_seen {
+    (names.read)(input.turn, id)
+    if !entry.adopted && !input.receipt(entry.seq, BatchReceipt::Took(id)) { return Err("station stopped") }
+    if !input.receipt(entry.seq, BatchReceipt::Echo) { return Err("station stopped") }
+    return Ok(true)
+  }
+  if !entry.adopted && !input.receipt(entry.seq, BatchReceipt::Took(id)) { return Err("station stopped") }
+  self.waiting.set(mid, BridgeWaiting::{ seq: entry.seq, cid: id, text: entry.text })
   Ok(true)
+}
+
+fn bridge_user_message_text(msg : base_codec::Json) -> String {
+  let content = prop(prop(msg, "message"), "content")
+  match content {
+    Arr(xs) => {
+      let parts : Array[String] = []
+      for x in xs {
+        let t = field(x, "text")
+        if t != "" { parts.push(t) }
+      }
+      parts.join("")
+    }
+    _ => ""
+  }
+}
+
+fn BridgeSteers::unique_text_match(self : BridgeSteers, text_hash : String) -> (String, String) {
+  if text_hash == "" { return ("", "") }
+  let mut hit_asked = ""
+  let mut hit_wait = ""
+  let mut count = 0
+  for cid in self.asked.keys() {
+    if self.asked[cid].text == text_hash { hit_asked = cid; count += 1 }
+  }
+  for mid in self.waiting.keys() {
+    if self.waiting[mid].text == text_hash { hit_wait = mid; count += 1 }
+  }
+  if count == 1 { (hit_asked, hit_wait) } else { ("", "") }
+}
+
+// Whether `line` is a Copilot `user.message` echo for an in-flight steer. Err: the station is stopping.
+fn BridgeSteers::heard(
+  self : BridgeSteers,
+  line : String,
+  input : RunnerInput,
+  names~ : RunnerNames = RunnerNames::none(),
+) -> Result[Bool, String] {
+  if self.asked.length() == 0 && self.waiting.length() == 0 { return Ok(false) }
+  let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return Ok(false) }
+  if field(j, "ev") != "message" { return Ok(false) }
+  let msg = prop(j, "message")
+  if field(msg, "type") != "user" { return Ok(false) }
+  let cid = field(msg, "clientTurnId")
+  let mid = field(msg, "messageId")
+  if cid != "" {
+    if let Some(entry) = self.asked.get(cid) {
+      let _ = self.asked.remove(cid)
+      self.remember_echoed_early(cid)
+      (names.read)(input.turn, cid)
+      if !entry.adopted && !input.receipt(entry.seq, BatchReceipt::Took(cid)) { return Err("station stopped") }
+      if !input.receipt(entry.seq, BatchReceipt::Echo) { return Err("station stopped") }
+      return Ok(true)
+    }
+    let mut hit_mid = ""
+    for k in self.waiting.keys() {
+      if self.waiting[k].cid == cid { hit_mid = k; break }
+    }
+    if hit_mid != "" {
+      let w = self.waiting[hit_mid]
+      let _ = self.waiting.remove(hit_mid)
+      (names.read)(input.turn, w.cid)
+      if !input.receipt(w.seq, BatchReceipt::Echo) { return Err("station stopped") }
+      return Ok(true)
+    }
+    return Ok(false)
+  }
+  if mid != "" {
+    if let Some(w) = self.waiting.get(mid) {
+      let _ = self.waiting.remove(mid)
+      (names.read)(input.turn, w.cid)
+      if !input.receipt(w.seq, BatchReceipt::Echo) { return Err("station stopped") }
+      return Ok(true)
+    }
+  }
+  let text = bridge_user_message_text(msg)
+  if text != "" {
+    let (hit_asked, hit_wait) = self.unique_text_match(codex_text_name(text))
+    if hit_asked != "" {
+      let entry = self.asked[hit_asked]
+      let _ = self.asked.remove(hit_asked)
+      self.remember_echoed_early(hit_asked)
+      (names.read)(input.turn, hit_asked)
+      if !entry.adopted && !input.receipt(entry.seq, BatchReceipt::Took(hit_asked)) { return Err("station stopped") }
+      if !input.receipt(entry.seq, BatchReceipt::Echo) { return Err("station stopped") }
+      return Ok(true)
+    }
+    if hit_wait != "" {
+      let w = self.waiting[hit_wait]
+      let _ = self.waiting.remove(hit_wait)
+      (names.read)(input.turn, w.cid)
+      if !input.receipt(w.seq, BatchReceipt::Echo) { return Err("station stopped") }
+      return Ok(true)
+    }
+  }
+  if mid != "" && self.asked.length() > 0 { self.remember_seen(mid) }
+  Ok(false)
 }
 
 // Whether an oversized bridge line answered one of them: drop it and reject so it waits for the next turn.
 fn BridgeSteers::skipped(self : BridgeSteers, id : String, input : RunnerInput) -> Bool {
   if id == "" || self.asked.length() == 0 { return false }
-  let seq = match self.asked.get(id) { Some(n) => n; None => return false }
+  let entry = match self.asked.get(id) { Some(v) => v; None => return false }
   let _ = self.asked.remove(id)
-  let _ = input.receipt(seq, BatchReceipt::Rejected)
+  let _ = input.receipt(entry.seq, BatchReceipt::Rejected)
   true
 }

@@ -1863,19 +1863,31 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       let own_sides = x.tall > 0.0 || flush
                       let float_plain = !own_sides && !footed && !x.grows
                       let float_held = pressed && float_plain
-                      let room = if x.tall > 0.0 || (flush && footed) {
-                        full_width
-                      } else if flush {
-                        if pressed { sheet_flush_held() } else { sheet_flush_panel() }
-                      } else if float_held {
-                        sheet_held().then(ui::style(px=room(sheet_panel_sides)))
-                      } else if pressed {
-                        if footed { sheet_held_sides() } else { sheet_held() }
-                      } else {
-                        sheet_panel()
+                      let footed_now = fn() -> Bool {
+                        match x.nodes.foot {
+                          Some(_) => match x.foot_visible {
+                            Some(visible) => visible()
+                            Option::None => true
+                          }
+                          Option::None => false
+                        }
+                      }
+                      let room = fn() -> ui::Style {
+                        let f_now = footed_now()
+                        if x.tall > 0.0 || (flush && f_now) {
+                          full_width
+                        } else if flush {
+                          if pressed { sheet_flush_held() } else { sheet_flush_panel() }
+                        } else if pressed && !own_sides && !f_now && !x.grows {
+                          sheet_held().then(ui::style(px=room(sheet_panel_sides)))
+                        } else if pressed {
+                          if f_now { sheet_held_sides() } else { sheet_held() }
+                        } else {
+                          sheet_panel()
+                        }
                       }
                       s.box(fn(col) {
-                        style_node(col, fn() { room }, loc="src/controls/sheet_node.pion@ui")
+                        style_node(col, room, loc="src/controls/sheet_node.pion@ui")
                         // (holding nothing laid out, none of its room: its title and what it says straight over its
                         // foot, as the old sheet's body's box gone_empty)
                         col.gone_empty(.Is(true), loc="src/controls/sheet_node.pion@ui") |> ignore

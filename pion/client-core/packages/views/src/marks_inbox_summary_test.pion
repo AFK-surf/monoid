@@ -2,6 +2,7 @@
 // once, said as the list says it), and a station's slice made again keeps every item whose row did not move.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 
 fn mist_must(cond : Bool, msg : String) -> Unit {
@@ -10,9 +11,17 @@ fn mist_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn mist_items(db : sql::Sql, memo : MarksMemo) -> Array[base_codec::Json] {
+fn mist_items_typed(db : sql::Sql, memo : MarksMemo) -> ImmArray[core_bus::TypedMarkItem] {
   let v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo)) {
     sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match v.workspaces.get("ws-main") { Some(m) => m.items; None => ImmArray::new() }
+}
+
+fn mist_items(db : sql::Sql, memo : MarksMemo) -> Array[base_codec::Json] {
+  let v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   j_arr(base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null), "items")
@@ -82,7 +91,7 @@ test "summary_inbox_items: exactly the full list's items its keys name, each onc
 test "a station's slice made again keeps the items of the rows that did not move, by reference" {
   let (fake, db) = make_marked_chats_db(60)
   let memo = MarksMemo::new()
-  let before = mist_items(db, memo)
+  let before = mist_items_typed(db, memo)
   // (one chat's record changes: c-2, unread and done)
   for i in 0..<fake.chats.length() {
     if fake.chats[i].id == "c-2" {
@@ -92,7 +101,7 @@ test "a station's slice made again keeps the items of the rows that did not move
     }
   }
   memo.changed("ws-main/st-1", ["c-2"])
-  let after = mist_items(db, memo)
+  let after = mist_items_typed(db, memo)
   mist_must(after.length() == before.length(), "the same list")
   let mut same = 0
   for i in 0..<after.length() {
@@ -119,7 +128,7 @@ test "system settlement: full, summary and named inbox rows drop the same wait" 
           sql::SqlResult::Ok(v) => v
           sql::SqlResult::Err(e) => panic(e.message)
         }
-        let ws = base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+        let ws = base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
         mist_must(j_opt_int(ws, "wait").unwrap_or(0) == count, base_codec::json_stringify(ws))
         mist_must(mist_found(memo, key, []).join("").contains("wait|") == (count == 1), "named inbox wait")
       }

@@ -521,6 +521,7 @@ test "telegram deliver: only the actor's own false is a refusal: a stop, a close
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(TG_TAKEN_MS > INBOUND_TAKEN_MS, "Telegram waits longer than Slack's envelope")
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
@@ -557,6 +558,7 @@ fn tgp_event() -> ConnectInboundEvent {
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 

@@ -187,7 +187,7 @@ pub fn make_slot_json(
 pub fn RemoteCtx::compute_pool_hint_k(
   self : RemoteCtx,
   dir : String,
-  k : (effect::Exit[Option[(String, String)]]) -> Unit,
+  async k : (effect::Exit[Option[(String, String)]]) -> Unit,
 ) -> Unit {
   let host = self.remote_host()
   dirsync_git_out_k(host, dir, ["rev-parse", "--is-inside-work-tree", "--show-prefix", "--path-format=absolute", "--git-common-dir"], fn(gex) {
@@ -236,7 +236,7 @@ pub fn RemoteCtx::slot_path(self : RemoteCtx, room : String, mirror : String) ->
   self.rjoin([room, "slots", mirror + ".json"])
 }
 
-pub fn RemoteCtx::read_slot_k(self : RemoteCtx, room : String, mirror : String, k : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
+pub fn RemoteCtx::read_slot_k(self : RemoteCtx, room : String, mirror : String, async k : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
   let path = self.slot_path(room, mirror)
   self.written_k(path, fn(wex) {
     bind_k(wex, k, fn(_) {
@@ -258,7 +258,7 @@ pub fn RemoteCtx::read_slot_k(self : RemoteCtx, room : String, mirror : String, 
   })
 }
 
-pub fn RemoteCtx::write_slot_k(self : RemoteCtx, room : String, mirror : String, slot : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+pub fn RemoteCtx::write_slot_k(self : RemoteCtx, room : String, mirror : String, slot : base_codec::Json, async k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.mkdirs_k(self.rjoin([room, "slots"]), fn(mex) {
     bind_k(mex, k, fn(_) {
       let path = self.slot_path(room, mirror)
@@ -271,7 +271,7 @@ pub fn RemoteCtx::jobs_ends_map_k(
   self : RemoteCtx,
   ids : Array[String],
   interactive : Bool,
-  k : (effect::Exit[Map[String, base_codec::Json]]) -> Unit,
+  async k : (effect::Exit[Map[String, base_codec::Json]]) -> Unit,
   with_notices : Bool = false,
 ) -> Unit {
   let unique : Array[String] = []
@@ -365,7 +365,7 @@ pub fn RemoteCtx::slot_busy_reason_with_k(
   for_prepare : Bool,
   tasks : Array[IncomingTask],
   ends : Map[String, base_codec::Json],
-  k : (effect::Exit[Option[String]]) -> Unit,
+  async k : (effect::Exit[Option[String]]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, room_peer, session)
   let tasks_by_key : Map[String, IncomingTask] = Map::new()
@@ -452,7 +452,7 @@ pub fn RemoteCtx::slot_busy_reason_k(
   requester_dir : String,
   now : Double,
   for_prepare : Bool,
-  k : (effect::Exit[Option[String]]) -> Unit,
+  async k : (effect::Exit[Option[String]]) -> Unit,
 ) -> Unit {
   self.tasks_of_k(workspace, room_peer, session, fn(tex) {
     bind_k(tex, k, fn(tasks) {
@@ -471,7 +471,7 @@ pub fn RemoteCtx::room_has_exclusive_lease_k(
   room_peer : String,
   session : String,
   now : Double,
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, room_peer, session)
   self.tasks_of_k(workspace, room_peer, session, fn(tex) {
@@ -546,7 +546,7 @@ pub fn dirsync_mirror_handoff_clean_k(
   mirror_root : String,
   manifest : Option[base_codec::Json],
   allowed_uploads : Map[String, Bool],
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   dirsync_there_k(host, mirror_root, fn(tex) {
     bind_k(tex, k, fn(exists) {
@@ -626,54 +626,6 @@ pub fn dirsync_mirror_handoff_clean_k(
   })
 }
 
-pub fn dirsync_dir_all_removed_k(
-  host : RemoteHost,
-  root : String,
-  dir_rel : String,
-  remove_set : Map[String, Bool],
-  k : (effect::Exit[Bool]) -> Unit,
-) -> Unit {
-  let queue : Array[String] = [dir_rel]
-  let mut head = 0
-  let mut visited = 0
-  let mut removed_count = 0
-  let mut ok = true
-  sessions_core::iter_sync_k(fn(ik) {
-    if !ok || head >= queue.length() { ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
-    let cur = queue[head]
-    head = head + 1
-    let abs = dirsync_rjoin(host, [root, cur])
-    dirsync_fs_k(host, "fs.readdir", [("path", sessions_core::jstr(abs)), ("types", sessions_core::jbool(true))], None, fn(rex) {
-      match rex {
-        effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
-        effect::Exit::Failed(_) => { ok = false; ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)) }
-        effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
-          for i in 0..<rows.length() {
-            match rows[i] {
-              base_codec::Json::Arr(r) => {
-                if r.length() < 2 { ok = false; break }
-                let (name, kind) = match (r[0], r[1]) {
-                  (base_codec::Json::Str(n), base_codec::Json::Str(kd)) => (n, kd)
-                  _ => { ok = false; break }
-                }
-                visited = visited + 1
-                if visited > HANDOFF_SCAN_BUDGET { ok = false; break }
-                let rel = cur + "/" + name
-                if kind == "dir" { queue.push(rel) }
-                else if !remove_set.contains(rel) { ok = false; break }
-                else { removed_count = removed_count + 1 }
-              }
-              _ => { ok = false; break }
-            }
-          }
-          ik(effect::Exit::Succeeded(if ok { sessions_core::IterStep::Continue } else { sessions_core::IterStep::Stop }))
-        }
-        _ => { ok = false; ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)) }
-      }
-    })
-  }, fn(iex) { bind_k(iex, k, fn(_) { k(effect::Exit::Succeeded(ok && removed_count > 0)) }) })
-}
-
 pub fn RemoteCtx::select_pool_mirror_k(
   self : RemoteCtx,
   workspace : String,
@@ -684,7 +636,7 @@ pub fn RemoteCtx::select_pool_mirror_k(
   pool_slug : String,
   key : String,
   now : Double,
-  k : (effect::Exit[(String, Int)]) -> Unit,
+  async k : (effect::Exit[(String, Int)]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, room_peer, session)
   let work = self.rjoin([room, "work"])
@@ -910,7 +862,7 @@ pub fn RemoteCtx::sweep_pool_idle_cap_k(
   session : String,
   mirrors : Array[MirrorUse],
   now : Double,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, peer, session)
   let by_pool : Map[String, Array[MirrorUse]] = Map::new()

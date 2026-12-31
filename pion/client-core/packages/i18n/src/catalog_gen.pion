@@ -430,7 +430,9 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.choose.stay.away_alone当前设置下能用的账号都来自别的机器，暂时连不上。仍可切换，连上后就能用。目前設定下能用的帳號都來自其他機器，暫時連不上。仍可切換，連上後就能用。The accounts available with the current settings are shared from another machine that can't be reached right now. You can still switch; it will work once the machine is back.現在の設定で使えるアカウントは別のマシンから共有されたもので、今は接続できません。切り替えはでき、復旧後に使えます。현재 설정에서 사용할 수 있는 계정은 다른 기기에서 공유된 것으로, 지금은 연결할 수 없습니다. 전환은 할 수 있으며 다시 연결되면 사용할 수 있습니다.
   #|core-logic.choose.stay.there该模型在此 station 的额度已用完，可选择其他 station 继续使用。此模型在這台 station 的額度已用完，可選擇其他 station 繼續使用。This model's quota is used up on this station. Choose another station to keep using it.このモデルはこの station の利用枠を使い切りました。別の station を選ぶと引き続き使えます。이 station에서 이 모델의 사용 한도를 모두 썼습니다. 다른 station을 선택하면 계속 사용할 수 있습니다.
   #|core-logic.choose.way_changed这个模型的使用方式刚刚变了，请重新选择。這個模型的使用方式剛剛變了，請重新選擇。How this model can be used has just changed. Pick it again.このモデルの利用方法が変わりました。もう一度選んでください。이 모델의 사용 방법이 방금 바뀌었습니다. 다시 선택하세요.
+  #|core-logic.decisions.answeredQuestionOne{name} 回答了 1 个问题{name} 回答了 1 個問題{name} answered 1 question{name}が1件の質問に回答しました{name}님이 질문 1개에 답변했습니다
   #|core-logic.decisions.answeredQuestions{name} 回答了 {count} 个问题{name} 回答了 {count} 個問題{name} answered {count} questions{name}が{count}件の質問に回答しました{name}님이 질문 {count}개에 답변했습니다
+  #|core-logic.decisions.answeredQuestionsPartial{name} 回答了 {answered}/{total} 个问题{name} 回答了 {answered}/{total} 個問題{name} answered {answered} of {total} questions{name}が{total}件中{answered}件の質問に回答しました{name}님이 질문 {total}개 중 {answered}개에 답변했습니다
   #|core-logic.decisions.assignee待{name}决策待{name}決策{name} to decide{name} の判断待ち{name} 결정 대기
   #|core-logic.decisions.assignee.none尚未指定决策人尚未指定決策人No decider yet判断者が未指定결정자 미지정
   #|core-logic.decisions.assignee.you待你决策待你決策Your callあなたの判断待ち내 결정 대기
@@ -442,6 +444,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.decisions.line.empty待处理待處理Needs attention要対応처리 필요
   #|core-logic.decisions.replaced已替换为新问题已替換為新問題Replaced by new question新しい質問に置き換えられました새 질문으로 대체됨
   #|core-logic.decisions.replied{name} 回复了{name} 回覆了{name} replied{name} が返信しました{name} 응답함
+  #|core-logic.decisions.skippedQuestion已跳过已略過Skippedスキップ건너뜀
   #|core-logic.decisions.you你你Youあなた본인
   #|core-logic.download.failed下载失败：{error}下載失敗：{error}Download failed: {error}ダウンロード失敗: {error}다운로드 실패: {error}
   #|core-logic.download.going正在下载 {percent}% · {total}正在下載 {percent}% · {total}Downloading {percent}% · {total}ダウンロード中 {percent}% · {total}다운로드 중 {percent}% · {total}
@@ -844,7 +847,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.mesh.lock_unconfirmed此设备尚未在 workspace 的安全模式中获批：{reason}此裝置尚未在 workspace 的安全模式中獲核准：{reason}This device isn't approved in the workspace's security mode yet: {reason}このデバイスはワークスペースのセキュリティモードでまだ承認されていません: {reason}이 기기는 아직 워크스페이스의 보안 모드에서 승인되지 않았습니다: {reason}
   #|core-logic.mesh.not_connected尚未连接此 station尚未連線至此 stationNot connected to this station yetこの station にはまだ接続されていません아직 이 station에 연결되지 않았습니다
   #|core-logic.mesh.timed_out连接超时連線逾時Timed out接続がタイムアウトしました연결 시간 초과
-  #|core-logic.notice.run.account账号：{change}帳號：{change}Account: {change}アカウント: {change}계정: {change}
   #|core-logic.notice.run.context上下文 {n}上下文 {n}context {n}コンテキスト {n}컨텍스트 {n}
   #|core-logic.notice.run.effort思考深度：{change}思考深度：{change}Effort: {change}思考の深さ: {change}사고 깊이: {change}
   #|core-logic.notice.run.now现在：{run}現在：{run}Now: {run}現在: {run}현재: {run}

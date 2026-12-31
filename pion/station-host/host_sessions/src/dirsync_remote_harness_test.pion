@@ -246,7 +246,7 @@ fn ds_open_station(
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, data: data, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db {
     Some(d) => d
     None => panic("db missing for " + id)
@@ -312,6 +312,23 @@ fn DsStation::register_session(self : DsStation, key : String, workspace : Strin
     [base_codec::json_str(key), base_codec::json_str(workspace), base_codec::json_int64(now), base_codec::json_str("tok-" + key)],
   )
   ds_must(r.is_ok(), "register_session failed")
+}
+
+/// A job of this station's own, started as an ask starts it, so `#jobs` knows its process: the process's event, and it.
+fn DsStation::started_job(self : DsStation, id : String, command : String, cwd : String) -> (Int64, TaskProc) {
+  let said : Array[Result[base_codec::Json, String]] = []
+  match self.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.start_id("s1", id, command, cwd, None, false, Some(id), false, None, None, fn(r : Result[base_codec::Json, String]) -> Unit { said.push(r) })
+    }
+    None => panic("hosts missing")
+  }
+  ds_must(said.length() == 1 && said[0] is Ok(_), "job not started: " + id)
+  for event in self.remoting.procs.keys() {
+    let p = self.remoting.procs[event]
+    if p.id == id { return (event, p) }
+  }
+  panic("no process of " + id)
 }
 
 fn DsStation::close(self : DsStation) -> Unit {

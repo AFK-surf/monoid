@@ -1351,12 +1351,12 @@ fn ClientCore::answer_collected_chat_jobs(
   }
 }
 
-fn ClientCore::chat_jobs_reply(self : ClientCore, id : Int64, value : base_codec::Json, next : Option[Double], clock : present::PresentClock) -> protocol::CoreEvent {
+fn ClientCore::chat_jobs_reply(self : ClientCore, id : Int64, value : core_bus::TypedChatJobsView, next : Option[Double], clock : present::PresentClock) -> protocol::CoreEvent {
   match next {
     Some(ms) => self.chat_jobs_again_in(ms, clock.now)
     None => ()
   }
-  protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
+  protocol::CoreEvent::View(id, core_bus::TypedView::ChatJobs(value))
 }
 
 /// `chatJobs`' `#againIn`: the chats' jobs shown made again `ms` from `now` (none where infinite), the earliest moment

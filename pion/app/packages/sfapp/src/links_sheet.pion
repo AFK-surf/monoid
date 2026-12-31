@@ -121,22 +121,22 @@ fn invite_sub(src : sfbase::Source) -> String {
   let list = invite_accounts(src)
   let chosen_sub = invite.chosen.get()
   for a in list {
-    if settings::text(Some(a), "sub") == chosen_sub {
-      return settings::text(Some(a), "sub")
+    if a.0 == chosen_sub {
+      return a.0
     }
   }
   match collections::arr_get(list, 0) {
-    Some(a) => settings::text(Some(a), "sub")
+    Some(a) => a.0
     Option::None => ""
   }
 }
 
 ///|
 /// The accounts signed in, as the core says them now.
-fn invite_accounts(src : sfbase::Source) -> Array[codec::Json] {
-  match src.topic("accounts", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+fn invite_accounts(src : sfbase::Source) -> Array[(String, String)] {
+  match sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) {
+    Some(a) => collections::arr_map(a.to_array(), fn(x) { (x.sub, x.email) })
+    None => []
   }
 }
 
@@ -153,7 +153,7 @@ fn invite_read(src : sfbase::Source) -> Option[Result[codec::Json, String]] {
 ///|
 /// Whether it is signed out (the core says no account signed in): nothing reads the invitation yet.
 fn invite_signed_out(src : sfbase::Source) -> Bool {
-  src.topic("accounts", collections::ordered_map_new()).get().value is Some(_) && invite_accounts(src).length() == 0
+  sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) is Some(a) && a.length() == 0
 }
 
 ///|
@@ -285,7 +285,7 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
           sfbase::fill(if email != "" { "android-misc.invite.invitedYouAsOnly" } else { "android-misc.invite.invitedYouAs" }, [("inviter", inviter), ("role", sfpages::role_words(settings::text(pv, "role"))), ("email", email)])
         })
         // (which account, where more than one is signed in)
-        p.pick(fn() { collections::arr_map(invite_accounts(src), fn(a) { (settings::text(Some(a), "sub"), settings::text(Some(a), "email")) }) }, fn(w, list) {
+        p.pick(fn() { invite_accounts(src) }, fn(w, list) {
           guard list.length() > 1 else { return }
           sf::words_node(w, fn() { sfbase::tr("android-misc.invite.whichAccount") }, fn() { invite_label }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           w.box(fn(rows) {
@@ -304,8 +304,8 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
           sf::button_node(b, fn() { sfbase::tr("common.cancel") }, lower_sheet, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           sf::button_node(b, fn() {
             let sub = invite_sub(src)
-            let email = match collections::arr_iter(invite_accounts(src)).find_first(fn(a) { settings::text(Some(a), "sub") == sub }) {
-              Some(a) => settings::text(Some(a), "email")
+            let email = match collections::arr_iter(invite_accounts(src)).find_first(fn(a) { a.0 == sub }) {
+              Some(a) => a.1
               None => ""
             }
             sfbase::fill("android-misc.invite.joinAs", [("email", email)])

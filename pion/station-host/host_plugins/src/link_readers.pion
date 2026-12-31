@@ -48,7 +48,7 @@ pub fn LinkReaders::hand(self : LinkReaders, conn : Int64, h : Int64, first : St
     return
   }
   close(h)
-  (self.inbox.sink().dropped)(conn, "the station has no reader for the connection")
+  (self.inbox.sink().dropped)(conn, 0, "the station has no reader for the connection")
 }
 
 // Starts each socket's reader in `s` until the sockets' channel closed and those left in it have one too (each ends at

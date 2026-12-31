@@ -207,12 +207,6 @@ fn ClientCore::choose_target_pool(
           pool.push(s)
         }
       }
-      if pool.length() == 0 && views::station_labels_equal(ls, present::whitelist_labels()) {
-        let enforced = self.choose_auto_pool(online, [], page=page)
-        if enforced.length() > 0 {
-          return (enforced, true)
-        }
-      }
       (pool, true)
     }
     present::StationTarget::Stations(ids) if ids.length() >= 2 => {
@@ -389,25 +383,28 @@ fn apply_session_target_wire(
   }
   match target {
     present::StationTarget::All => {
-      j_set_field(ask, "autoStation", base_codec::json_bool(true))
+      let clean = present::cj_without(present::cj_without(ask, "stationLabels"), "stations")
+      j_set_field(clean, "autoStation", base_codec::json_bool(true))
     }
     present::StationTarget::Labels(ls) if ls.length() > 0 => {
       let mut out = j_set_field(ask, "stationLabels", views::station_labels_to_json(ls))
       let snap = target_matched_station_ids(target, online)
       if snap.length() > 0 {
         out = j_set_field(out, "stations", present::ch_str_arr(snap))
+      } else {
+        out = present::cj_without(out, "stations")
       }
       j_set_field(out, "autoStation", base_codec::json_bool(false))
     }
     present::StationTarget::Stations(ids) if ids.length() >= 2 => {
-      let out = j_set_field(ask, "stations", present::ch_str_arr(ids))
+      let out = j_set_field(present::cj_without(ask, "stationLabels"), "stations", present::ch_str_arr(ids))
       j_set_field(out, "autoStation", base_codec::json_bool(false))
     }
     present::StationTarget::Stations(_) => {
       if present::cj_get(ask, "presetCopy").is_some() {
         j_set_field(present::cj_without(present::cj_without(ask, "stations"), "stationLabels"), "autoStation", base_codec::json_bool(false))
       } else {
-        ask
+        present::cj_without(present::cj_without(ask, "stations"), "stationLabels")
       }
     }
     _ => ask

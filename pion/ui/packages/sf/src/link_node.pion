@@ -10,9 +10,9 @@ import "view"
 /// blue), underlined under the hand while active (`on`), optional leading `icon` and trailing `chevron-right` in `ink`.
 /// `press` runs when pressed while `on`. `busy`: while what it does is under way, not pressed, a spinner where what it
 /// holds was (words_at_work_node). `in_turn`: all its words come to be while it stands there, what is after it where it
-/// was through each (words_in_turn_node). Returns the link node.
+/// was through each, what it holds at its start or `at` (words_in_turn_node). Returns the link node.
 
-pub fn link_node(parent : view::View, words : () -> String, press : () -> Unit, icon? : String, chevron? : Bool, style? : () -> ui::TextStyle, ink? : () -> Int64, on? : () -> Bool, busy? : () -> Bool, in_turn? : () -> Array[String], shrink? : Double, role? : view::Role, loc~ : String = "") -> view::View {
+pub fn link_node(parent : view::View, words : () -> String, press : () -> Unit, icon? : String, chevron? : Bool, style? : () -> ui::TextStyle, ink? : () -> Int64, on? : () -> Bool, busy? : () -> Bool, in_turn? : () -> Array[String], at? : view::Lies, shrink? : Double, role? : view::Role, loc~ : String = "") -> view::View {
   let icon = match icon { Some(v) => v, None => "" }
   let chevron = match chevron { Some(v) => v, None => false }
   let style = match style { Some(v) => v, None => fn() { link_words } }
@@ -24,7 +24,7 @@ pub fn link_node(parent : view::View, words : () -> String, press : () -> Unit, 
   let made = link_made(loc=loc, parent, words, fn(_) { press() }, icon, chevron, style, ink, on, busy, shrink, role)
   if in_turn is Some(says) {
     let mark = fn(there : Bool) { if there { link_icon + 2.0 } else { 0.0 } }
-    words_in_turn_node(made, says, style, beside=mark(icon != "") + mark(chevron), at=.Start, loc="src/controls/link_node.pion@ui") |> ignore
+    words_in_turn_node(made, says, style, beside=mark(icon != "") + mark(chevron), at=at.unwrap_or(.Start), loc="src/controls/link_node.pion@ui") |> ignore
   }
   made
 }

@@ -56,10 +56,10 @@ test "station target: 3-state newChat.pick, whitelist label synthesis, and 0-mat
     let ov = "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":" + (if auto_on { "true" } else { "false" }) + "},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}"
     ch_overview(core, st, ov)
   }
-  // st1: acceptAutoChats=true, no explicit whitelist label -> synthesized true
+  // st1: migrated station WITH explicit whitelist label, gpu=true, region=tokyo
   // st2: acceptAutoChats=true, explicit whitelist label false -> NOT matched
   // st3: acceptAutoChats=false, build=true
-  ov_labels("st1", true, "{\"gpu\":\"true\",\"region\":\"tokyo\"}")
+  ov_labels("st1", true, "{\"" + views::WHITELIST_LABEL + "\":\"true\",\"gpu\":\"true\",\"region\":\"tokyo\"}")
   ov_labels("st2", true, "{\"" + views::WHITELIST_LABEL + "\":\"false\",\"gpu\":\"true\"}")
   ov_labels("st3", false, "{\"build\":\"true\"}")
 
@@ -140,4 +140,90 @@ test "station target: single-register newer_record_json keeps rev -> gone -> upd
   ch_must(views::preset_records_canonical(views::newer_record_json(r2, r3)) == views::preset_records_canonical(r3), "higher rev wins")
   let g3 = search_decode("{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":10}")
   ch_must(present::cj_true(views::newer_record_json(r3, g3), "gone"), "gone beats live on equal rev")
+
+  // P1 #2: equal (rev, gone, updatedAt) tie-break prefers record with stationLabels over old-station stripped copy
+  let r2_stripped = mk(2, 20L, "")
+  ch_must(views::preset_records_canonical(views::newer_record_json(r2, r2_stripped)) == views::preset_records_canonical(r2), "labels beat stripped (a=labels)")
+  ch_must(views::preset_records_canonical(views::newer_record_json(r2_stripped, r2)) == views::preset_records_canonical(r2), "labels beat stripped (b=labels)")
+  // Explicit clear increments rev -> higher rev without stationLabels wins
+  let r3_clear = mk(3, 25L, "")
+  ch_must(present::cj_get(views::newer_record_json(r2, r3_clear), "stationLabels").is_none(), "rev+1 clears stationLabels")
+}
+
+test "station target: narrowing restricted label preset clears top-level stationLabels on create wire" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ov = fn(st : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}")
+  }
+  ov("st1")
+  ov("st2")
+  ov("st3")
+  let p_gpu = ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"GpuAll3\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let gpu_id = ch_s(p_gpu, "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + gpu_id + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  // Manually narrow to st1 + st2 (excluding st3)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  let (ask, auto_mode) = match core.choose_create_plan(ch_st("st1"), "new", None) {
+    Ok(x) => x
+    Err(e) => panic("choose_create_plan failed: " + e.message)
+  }
+  let final_ask = core.choose_create_finish(ch_st("st1"), "new", ask, auto_mode)
+  ch_must(present::cj_get(final_ask, "stationLabels").is_none(), "top-level stationLabels cleared when narrowed to stations: " + base_codec::json_stringify(final_ask))
+  ch_must(!present::cj_true(final_ask, "autoStation"), "autoStation false when narrowed to stations: " + base_codec::json_stringify(final_ask))
+  ch_must(base_codec::json_stringify(present::cj_at(final_ask, "stations")) == "[\"st1\",\"st2\"]", "stations narrowed to st1,st2: " + base_codec::json_stringify(final_ask))
+  ch_must(base_codec::json_stringify(present::cj_at(present::cj_at(final_ask, "presetCopy"), "stationLabels")) == "{\"gpu\":\"true\"}", "presetCopy keeps original gpu constraint")
+}
+
+test "station target: switching from offline single station A to A/B preset resets to full preset scope" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{\"gpu\":\"true\"}")
+  // Disconnect st1 so only st2 is online
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st1") }, fn() -> Int64 { 1000000L })
+  let p_labels = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st2") + "\",\"name\":\"GpuAB\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let p_many = ch_s(ch_ok(core, 2, "preset.add", "{\"station\":\"" + ch_st("st2") + "\",\"name\":\"ManyAB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  // User was previously on offline st1
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  // Switch to Labels preset -> must NOT stay locked on offline st1
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + p_labels + "\",\"presetStation\":\"" + ch_st("st2") + "\"}")
+  let v1 = ch_new_chat(core, 5)
+  ch_must(ch_s(v1, "stationMode") == "labels" && ch_text(v1, ["station", "id"]) == "st2", "Labels preset picks online st2: " + base_codec::json_stringify(v1))
+  // Back to offline st1, switch to Multi-station preset -> must NOT stay locked on offline st1
+  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + p_many + "\",\"presetStation\":\"" + ch_st("st2") + "\"}")
+  let v2 = ch_new_chat(core, 8)
+  ch_must(ch_s(v2, "stationMode") == "stations" && ch_text(v2, ["station", "id"]) == "st2", "Multi-station preset picks online st2: " + base_codec::json_stringify(v2))
+}
+
+test "station target: migrated station with empty labels never synthesizes whitelist; legacy station still does" {
+  // Migrated station with overview.scheduling.station.labels = {} and acceptAutoChats = true
+  let migrated = search_decode("{\"id\":\"st1\",\"acceptAutoChats\":true,\"overview\":{\"scheduling\":{\"station\":{\"labels\":{}}}}}")
+  ch_must(!present::station_labels_match_row(present::whitelist_labels(), migrated), "migrated empty labels must NOT match whitelist")
+  // Legacy station without labels / scheduling.station / shareSelector and acceptAutoChats = true
+  let legacy = search_decode("{\"id\":\"st2\",\"acceptAutoChats\":true,\"overview\":{\"counts\":{\"sessions\":0}}}")
+  ch_must(present::station_labels_match_row(present::whitelist_labels(), legacy), "legacy station synthesizes whitelist")
+  // Migrated station carrying explicit labels: {} on row itself
+  let migrated_row = search_decode("{\"id\":\"st3\",\"acceptAutoChats\":true,\"labels\":{}}")
+  ch_must(!present::station_labels_match_row(present::whitelist_labels(), migrated_row), "row labels:{} is authoritative")
+}
+
+test "station target: old-station same-rev stripped reply preserves local labels in presets_merged" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let with_labels = search_decode("{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Gpu\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let stripped_same = search_decode("{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Gpu\",\"instructions\":\"\",\"dirs\":[]}")
+  let held = search_decode("{\"records\":{\"pr1\":" + base_codec::json_stringify(with_labels) + "}}")
+  ch_must(core.presets_merged(held, [stripped_same]).is_none(), "same-rev stripped reply must not mutate local record with labels")
+  let clear_next = search_decode("{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":3,\"updatedAt\":25,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Gpu\",\"instructions\":\"\",\"dirs\":[]}")
+  match core.presets_merged(held, [clear_next]) {
+    Some(next) => ch_must(present::cj_get(present::cj_at(present::cj_at(next, "records"), "pr1"), "stationLabels").is_none(), "rev+1 clears stationLabels in presets_merged")
+    None => panic("expected rev+1 clear to update presets_merged")
+  }
 }

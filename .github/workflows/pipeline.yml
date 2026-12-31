@@ -489,7 +489,7 @@ jobs:
       - uses: ./.github/actions/setup-native-linux
         if: steps.mq-station-pion.outputs.all_hit != 'true'
         with: { parts: "${{ matrix.parts }}" }
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
@@ -497,7 +497,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -513,13 +513,13 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -722,13 +722,13 @@ jobs:
         with: { allow-preinstalled: 'true' }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name != 'merge_group'
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name == 'merge_group'
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -738,13 +738,13 @@ jobs:
         if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
-      - if: github.event_name != 'merge_group'
+      - if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
-      - if: github.event_name == 'merge_group'
+      - if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -1969,6 +1969,15 @@ jobs:
             /pion/tools/codecgen/pion.toml
             /pion/**/pion.toml
             /pion/**/tests/**
+            /pion/**/test/**/*.ts
+            /pion/**/test/**/*.mts
+            /pion/**/test/**/*.cts
+            /pion/**/test/**/*.js
+            /pion/**/test/**/*.mjs
+            /pion/**/test/**/*.cjs
+            /pion/**/test/**/*.rs
+            /pion/**/test/**/*.pion
+            /pion/**/test/**/*.c
             /pion/app/TOOLCHAIN*
             /pion/app/native
             /pion/client-core/packages/core_abi/native
@@ -2972,13 +2981,13 @@ jobs:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Record job start time
         run: |
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
@@ -3426,7 +3435,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -3980,7 +3989,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -4033,6 +4042,8 @@ jobs:
           rm -f "$pid_file" "$dir_file" "$name_file" "$dev_file" "$rc_file" "$rc_file.tmp" "$dev_file.tmp" "$elapsed_file" "$elapsed_file.tmp" "$log_file"
           # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
           # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          # A hosted Mac keeps its disk, ready or half made: GitHub deletes that Mac after the job, and macOS can take
+          # minutes over an unmount.
           if [ "$(uname -s)" != "Darwin" ] || ! command -v hdiutil >/dev/null 2>&1 || ! command -v diskutil >/dev/null 2>&1; then
             exit 0
           fi
@@ -4050,7 +4061,7 @@ jobs:
               ram_dev=
               cleanup_bg() {
                 trap "" INT TERM
-                if [ "$rc" -ne 0 ]; then
+                if [ "$rc" -ne 0 ] && [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
                   diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
                   diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
                   if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; fi
@@ -4422,6 +4433,8 @@ jobs:
             if [ -s "$ram_pid_file" ] && [ ! -f "$ram_rc_file" ]; then
               stop_tree "$(cat "$ram_pid_file")" || true
             fi
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4474,6 +4487,8 @@ jobs:
               echo "station-host-macos-sessions: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-sessions: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -4484,7 +4499,7 @@ jobs:
           export TMPDIR="$job_tmp"
           t_run0=$(date +%s)
           last_hb=$t_run0
-          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 2 --run-jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           while kill -0 "$test_pid" 2>/dev/null; do
             sleep 1
             now_s=$(date +%s)
@@ -4570,7 +4585,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -4594,7 +4609,7 @@ jobs:
           path: ~/.cache/pion-reach/host-sessions-darwin-arm64
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-sessions
         run: &hfs-ram-stop-run |
@@ -4903,6 +4918,8 @@ jobs:
               stop_tree "$ram_pid" || true
             fi
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4955,6 +4972,8 @@ jobs:
               echo "station-host-macos-build: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-build: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -5188,7 +5207,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-build
         run: *hfs-ram-stop-run

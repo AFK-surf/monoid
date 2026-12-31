@@ -776,7 +776,7 @@ test "with many stations a preset's stations are picked in the new chat's table,
   let dlg = t.get(view::Role::Dialog)
   if !(dlg.rect.2 >= 720.0) { panic("assertion failed at presets_wbtest.mbt:763: expected the wide table, got w=\{dmath::format_double_shortest(dlg.rect.2)}") }
   if !(shows(t, "运行中") && shows(t, "全部 (11)") && shows(t, "多选") && shows(t, "工作区白名单")) { panic("assertion failed at presets_wbtest.mbt:764: " + runs(t)) }
-  if shows(t, "不限 Station") || shows(t, "自动分配") { panic("no 不限 or 自动分配: " + runs(t)) }
+  if t.query(.Button, label="不限 Station") is Some(_) || t.query(.Button, label="自动分配 (11)") is Some(_) || t.query(.Button, label="自动分配") is Some(_) { panic("no 不限 or 自动分配 button in picker: " + t.semantics_dump()) }
   if !(t.focused() is Some(f) && f.role == view::Role::TextField) { panic("assertion failed at presets_wbtest.mbt:765: its search takes the keys") }
   // (↓ lights the keys' row; the hand come onto another row lights that one alone)
   t.key(ui::key_code_down)
@@ -1164,15 +1164,14 @@ test "preset edit dialog and station picker show localized English copy with no 
   new_run()
   let t = screen_in("newchat-preset-edit", ("wide", 1280.0, 800.0, 0, ""), "en", loc="src/sfapp/presets_wbtest.mbt:1185:11-1185:81@stillfail")
   if !(shows(t, "Station & model")) { panic("assertion failed at presets_wbtest.mbt:1186: " + runs(t)) }
-  if !(shows(t, "Any station")) { panic("assertion failed at presets_wbtest.mbt:1187: " + runs(t)) }
+  if !(shows(t, "All stations")) { panic("assertion failed at presets_wbtest.mbt:1187: " + runs(t)) }
   if !(shows(t, "Any model")) { panic("assertion failed at presets_wbtest.mbt:1188: " + runs(t)) }
   if !(shows(t, "Instructions")) { panic("assertion failed at presets_wbtest.mbt:1189: " + runs(t)) }
   if (shows(t, "Station 与模型（可选）") || shows(t, "不限 Station") || shows(t, "不限模型")) { panic("assertion failed at presets_wbtest.mbt:1190: " + runs(t)) }
-  (match press(t, "Any station") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  (match press(t, "All stations") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
-  if !(shows(t, "Auto station")) { panic("assertion failed at presets_wbtest.mbt:1193: " + runs(t)) }
-  if !(shows(t, "Keep the station picked in the new chat")) { panic("assertion failed at presets_wbtest.mbt:1194: " + runs(t)) }
-  if !(shows(t, "Balance by load across 2 allowlisted stations")) { panic("assertion failed at presets_wbtest.mbt:1195: " + runs(t)) }
+  if !(shows(t, "Balance by load across all 2 online stations")) { panic("assertion failed at presets_wbtest.mbt:1195: " + runs(t)) }
+  if shows(t, "Auto station") || shows(t, "Any station") { panic("no legacy Auto/Any station: " + runs(t)) }
   if (shows(t, "全选") || shows(t, "保持新对话当前选中的 station") || shows(t, "仅在工作区白名单")) { panic("assertion failed at presets_wbtest.mbt:1196: " + runs(t)) }
 }
 
@@ -1511,8 +1510,9 @@ test "a new preset offers every station up while the preset picked binds one, or
       t.run_for(ui::move_most_ms)
       if !(shows(t, "Willow") && shows(t, "Maple")) { panic("both stations, whatever the picked preset binds: " + runs(t)) }
       press_ok(t, "Maple")
-      t.frame()
-      if !(t.audit() == []) { panic("the list keeps every rule") }
+      t.run_for(ui::move_most_ms)
+      let faults = t.audit()
+      if !(faults == []) { panic("the list keeps every rule: " + faults.join("; ")) }
     }
   }
 }
@@ -1543,7 +1543,9 @@ test "a station that comes up while a new preset is open joins the end of its li
   // (gone again, and Maple too: both rows where they were, their choice kept)
   up.set([])
   t.run_for(ui::move_most_ms)
-  if !(station_row_at(t, "Maple") == before && station_row_at(t, "Willow") == willow) { panic("a station gone down keeps its row") }
+  let after_m = station_row_at(t, "Maple")
+  let after_w = station_row_at(t, "Willow")
+  if !(after_m == before && after_w == willow) { panic("a station gone down keeps its row: m=\{before.1}->\{after_m.1} w=\{willow.1}->\{after_w.1}") }
   if !(shows(t, "3 分钟前在线")) { panic("a station gone down says so: " + runs(t)) }
   press_ok(t, "完成")
   t.run_for(ui::move_most_ms)
@@ -1682,4 +1684,53 @@ test "on a phone a station that comes up under a preset's stations moves no row 
     if t.query(.Button, label="Willow") is Some(_) { panic("the sheet is closed: " + t.semantics_dump()) }
     if !(t.query(.Button, label=come) is Some(_)) { panic("the one come up is scrolled to and picked, many \{many}: " + t.semantics_dump()) }
   }
+}
+
+///|
+test "renaming a multi-station preset keeps its bound account profile" {
+  new_run()
+  let calls : Array[Made] = []
+  let base = sffixture::fixture("newchat")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    match got.value {
+      Some(codec::Json::Object(o)) if name == "preset" => {
+        let m = o.copy()
+        m.set("station", codec::Json::String(""))
+        m.set("stations", codec::Json::Array([codec::Json::String("st1"), codec::Json::String("st2")]))
+        m.set("model", codec::Json::Object(collections::ordered_map_from_array([
+          ("model", codec::Json::String("claude-opus-5-5")),
+          ("runtime", codec::Json::String("claude")),
+          ("profile", codec::Json::String("p-acct-1")),
+          ("profiles", codec::Json::Array([codec::Json::String("p-acct-1"), codec::Json::String("p-acct-2")])),
+        ])))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+      }
+      _ => got
+    }
+  }, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  } }
+  sffixture::new_fix.preset = "p-sf"
+  let t = (match preset_mode("newchat", wide=true, src=src) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  press_ok(t, "still.fail 开发")
+  t.run_for(ui::move_most_ms)
+  (match preset_more_edit(t, "still.fail 开发") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  match t.query(.TextField, label="比如：still.fail 开发") {
+    Some(_) => {
+      t.click(.TextField, label="比如：still.fail 开发")
+      t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+      t.type_text("Multi Renamed")
+    }
+    _ => panic("missing name field: " + t.semantics_dump())
+  }
+  press_ok(t, "保存")
+  t.frame()
+  let puts = named(calls, "preset.put")
+  if puts.is_empty() { panic("expected preset.put call") }
+  let model = settings::field(Some(puts[0].params), "model")
+  if settings::text(model, "profile") != "p-acct-1" { panic("multi-station rename dropped profile: " + puts[0].params.stringify()) }
+  if settings::items(model, "profiles").length() != 2 { panic("multi-station rename dropped profiles: " + puts[0].params.stringify()) }
 }

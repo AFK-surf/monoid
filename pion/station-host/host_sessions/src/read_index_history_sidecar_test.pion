@@ -16,6 +16,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_search"
+import "fs"
 import "host_native"
 import "host_runtime"
 import "host_shim"
@@ -24,11 +25,17 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+fn rhs_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 fn rhs_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
   let dir = root + "/sf-rhs-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
   let _ = host_upkeep::remove_tree_under_root(root, dir)
-  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  rhs_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }
 
@@ -38,9 +45,9 @@ fn rhs_cleanup(dir : String) -> Unit {
 }
 
 fn rhs_seed_real_v1_db(v1_db : String, main_db : String, w : World) -> Unit {
-  let wall = host_shim::wall_ms() + 10000L
   let tmp_fp = v1_db + ".seed.jsonl"
   rhs_write(tmp_fp, rhs_make_line("2026-10-18T08:00:00Z", "legacy_v1_seed_tok"))
+  let wall = rhs_stable_wall(w, [tmp_fp])
   let wr = match builders_search::HistorySidecarWriter::open(v1_db, main_db) { Ok(x) => x; Err(e) => panic(e) }
   let _ = match wr.index_file(tmp_fp, "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
   wr.close()
@@ -51,7 +58,57 @@ fn rhs_seed_real_v1_db(v1_db : String, main_db : String, w : World) -> Unit {
 }
 
 fn rhs_write(path : String, body : String) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  rhs_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+}
+
+// A write can finish long after a test starts. Backdating mtime also changes ctime.
+// Read both timestamps after the write and use the first stable millisecond.
+fn rhs_stable_wall(w : World, paths : Array[String], prior~ : Int64 = 0L) -> Int64 {
+  let mut wall = prior
+  for path in paths {
+    let meta = match fs::stat(w, path) {
+      Ok(m) => m
+      Err(e) => panic("stat " + path + ": " + e.message)
+    }
+    let changed = if meta.mtime_ms > meta.ctime_ms { meta.mtime_ms } else { meta.ctime_ms }
+    let stable = changed + builders_search::HISTORY_RACY_WINDOW_MS
+    if stable > wall { wall = stable }
+  }
+  wall
+}
+
+// Cold reads also check the database timestamps recorded in each segment seal.
+fn rhs_segment_wall(w : World, dir : String, prior : Int64) -> Int64 {
+  let manifest = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m
+    _ => panic("missing segment manifest in " + dir)
+  }
+  let paths : Array[String] = []
+  for segment in manifest.segments {
+    paths.push(builders_search::history_v3_seg_db_path(dir, segment.id))
+  }
+  rhs_stable_wall(w, paths, prior=prior)
+}
+
+test "history_sidecar: the test clock follows late writes and metadata changes" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("file-clock")
+  let a = dir + "/a.jsonl"
+  let b = dir + "/b.jsonl"
+  rhs_write(a, "a")
+  let initial = rhs_stable_wall(w, [a])
+  rhs_write(b, "b")
+  rhs_assert(fs::set_times(w, a, initial, initial).is_ok(), "simulate late write")
+  rhs_assert(fs::set_times(w, b, 1000L, 1000L).is_ok(), "backdate mtime")
+  let wall = rhs_stable_wall(w, [a, b], prior=initial)
+  rhs_assert(builders_search::history_file_time_is_stable(a, initial) == Ok(false), "old clock must reject late write")
+  rhs_assert(builders_search::history_file_time_is_stable(a, wall) == Ok(true), "late write stable")
+  let backdated = rhs_stable_wall(w, [b])
+  rhs_assert(builders_search::history_file_time_is_stable(b, backdated) == Ok(true), "ctime stable")
+  rhs_assert(builders_search::history_file_time_is_stable(b, backdated - 1L) == Ok(false), "inside the guard")
+  rhs_assert(rhs_stable_wall(w, [b], prior=wall) == wall, "an older file cannot rewind the clock")
+  rhs_cleanup(dir)
 }
 
 fn rhs_append_inplace(client : builders_core::ShellClient, path : String, suffix : String) -> Unit {
@@ -145,12 +202,12 @@ let RHS_DB_TEMPLATE : Mutex[Array[String]] = Mutex::new([])
 
 fn rhs_build_template(first : String) -> Unit {
   let db0 = match sql_db::Db::create(first) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db0.set_journal_wal().is_ok(), "wal")
-  debug_assert(db0.set_synchronous_normal().is_ok(), "sync")
-  debug_assert(station_store::init_schema(db0, 1).is_ok(), "init_schema")
-  debug_assert(station_store::install_session_list_index(db0).is_ok(), "install_session_list_index")
+  rhs_assert(db0.set_journal_wal().is_ok(), "wal")
+  rhs_assert(db0.set_synchronous_normal().is_ok(), "sync")
+  rhs_assert(station_store::init_schema(db0, 1).is_ok(), "init_schema")
+  rhs_assert(station_store::install_session_list_index(db0).is_ok(), "install_session_list_index")
   db0.close()
-  debug_assert(station_sys::lstat_raw(first + "-wal").is_none(), "rhs template in one file")
+  rhs_assert(station_sys::lstat_raw(first + "-wal").is_none(), "rhs template in one file")
 }
 
 fn rhs_open_db(dir : String) -> (String, sql_db::Db) {
@@ -163,15 +220,15 @@ fn rhs_open_db(dir : String) -> (String, sql_db::Db) {
         rhs_build_template(first)
         slot.push(first)
       }
-      debug_assert(station_sys::clone_file(slot[0], db_path, true).is_ok(), "clone rhs template")
+      rhs_assert(station_sys::clone_file(slot[0], db_path, true).is_ok(), "clone rhs template")
     })
   }
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.set_journal_wal().is_ok(), "wal")
-  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  rhs_assert(db.set_journal_wal().is_ok(), "wal")
+  rhs_assert(db.set_synchronous_normal().is_ok(), "sync")
   if existed {
-    debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-    debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+    rhs_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+    rhs_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
   }
   (db_path, db)
 }
@@ -381,16 +438,16 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   // Observe stillfail.db data_version across a full ReadIndexBuilder build via a second reader connection.
   let ro = match sql_db::Db::attach(db_path, wait_ms=100) { Ok(d) => d; Err(e) => panic(e.message) }
   let dv_before = match ro.data_version() { Ok(v) => v; Err(e) => panic(e.message) }
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, [prof + "/projects/-w-s/rs1.jsonl"])
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
   let dv_after = match ro.data_version() { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(dv_after == dv_before, "stillfail.db data_version must not change")
   debug_assert(st.writer.is_none(), "writer must be closed when idle")
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "history-current points to gen 1")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v2-1.db exists")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "history-v2-1.seal exists")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "history-v3-manifest.json published")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)).is_some(), "history-v3-seg-1.db exists")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_seal_path(dir, 1L)).is_some(), "history-v3-seg-1.seal exists")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db").is_none(), "legacy history-v1-1.db removed")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-wal").is_none(), "legacy history-v1-1.db-wal removed")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-shm").is_none(), "legacy history-v1-1.db-shm removed")
@@ -463,9 +520,9 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
-  let wall_stable = host_shim::wall_ms() + 10000L
+  let mut wall_stable = rhs_stable_wall(w, [rs1a_plain + ".zst", rs1b_path, rs_ovf_path])
   rhs_run_builder_to_idle(b, db, st, w, wall_stable, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
   for l in logs {
     debug_assert(!l.contains("skippedRacy=1"), "expected zero skippedRacy during build, got: " + l)
   }
@@ -510,6 +567,7 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   // Append active tail to rs1b.jsonl in-place (preserving inode!) crossing resident reader
   // without rescanning/decompressing sibling rs1a.zst.
   rhs_append_inplace(client, rs1b_path, rhs_make_line("2026-10-18T08:02:00Z", "fresh_tail_append_771"))
+  wall_stable = rhs_stable_wall(w, [rs1b_path], prior=wall_stable)
   let (base_app, _, _) = rhs_run_search(db, dir, "fresh_tail_append_771", None, wall_stable, w)
   let (got_app, status_app, hs_app) = rhs_run_search(db, dir, "fresh_tail_append_771", Some(rc), wall_stable, w)
   rhs_assert_parity("append_tail", got_app, base_app)
@@ -520,9 +578,9 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   debug_assert(rhs_hs_num(hs_app, "hsSrcBytes") > 0L, "append_tail must read appended tail bytes")
 
   // Resident reader survives ReadIndexBuilder urgent indexing + write_seal() with zero false errors.
-  rhs_run_builder_to_idle(b, db, st, w, wall_stable + 10000L, logs)
-  let (base_post, _, _) = rhs_run_search(db, dir, "fresh_tail_append_771", None, wall_stable + 10000L, w)
-  let (got_post, status_post, hs_post) = rhs_run_search(db, dir, "fresh_tail_append_771", Some(rc), wall_stable + 10000L, w)
+  rhs_run_builder_to_idle(b, db, st, w, wall_stable, logs)
+  let (base_post, _, _) = rhs_run_search(db, dir, "fresh_tail_append_771", None, wall_stable, w)
+  let (got_post, status_post, hs_post) = rhs_run_search(db, dir, "fresh_tail_append_771", Some(rc), wall_stable, w)
   rhs_assert_parity("post_seal", got_post, base_post)
   debug_assert(status_post == "ok", "post_seal resident reader status ok, got " + status_post)
   debug_assert(rhs_hs_num(hs_post, "hsHandled") >= 1L, "post_seal hsHandled >= 1")
@@ -531,6 +589,7 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   // verify rs1a.zst is NOT decompressed when searching for a token in rs1c!
   let rs1c_path = prof + "/projects/-w-s/rs1c.jsonl"
   rhs_write(rs1c_path, rhs_make_line("2026-10-18T08:03:00Z", "unindexed_active_only_553"))
+  wall_stable = rhs_stable_wall(w, [rs1c_path], prior=wall_stable)
   debug_assert(
     db.exec(
       "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs1c','cc',30,'claude');" +
@@ -539,8 +598,8 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
     "add rs1c",
   )
   builders_search::clear_history_sidecar_urgent_queue()
-  let (base_mix, _, _) = rhs_run_search(db, dir, "unindexed_active_only_553", None, wall_stable + 10000L, w)
-  let (got_mix, status_mix, hs_mix) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 10000L, w)
+  let (base_mix, _, _) = rhs_run_search(db, dir, "unindexed_active_only_553", None, wall_stable, w)
+  let (got_mix, status_mix, hs_mix) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable, w)
   rhs_assert_parity("mixed_unindexed", got_mix, base_mix)
   debug_assert(status_mix == "ok", "mixed_unindexed keeps sidecar ok, got " + status_mix)
   debug_assert(rhs_hs_num(hs_mix, "hsFallback") >= 1L, "mixed_unindexed falls back for single file")
@@ -548,23 +607,30 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   debug_assert(rhs_hs_num(hs_mix, "hsZstFrames") == 0L, "mixed_unindexed must NOT decompress rs1a.zst")
   debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "unindexed active file enqueued urgently")
 
-  // Corruption & generation rotation recovery: corrupt history-v2-1.db -> live search fails open
-  // (0-FN), invalidates reader, builder rotates to history-v2-2.db -> subsequent search hits gen 2.
-  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  // Corruption & segment rotation recovery: corrupt history-v3-seg-1.db -> live search fails open
+  // (0-FN), invalidates reader, builder rotates to history-v3-seg-2.db -> subsequent search hits seg 2.
+  let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
   rhs_write(gen1_path, "CORRUPTED_NOT_A_SQLITE_DATABASE_PAYLOAD")
-  let (got_corrupt, status_corrupt, _) = rhs_run_search(db, dir, "zstneedle42", Some(rc), wall_stable + 10000L, w)
-  let (base_zst, _, _) = rhs_run_search(db, dir, "zstneedle42", None, wall_stable + 10000L, w)
+  wall_stable = rhs_stable_wall(w, [gen1_path], prior=wall_stable)
+  let (got_corrupt, status_corrupt, _) = rhs_run_search(db, dir, "zstneedle42", Some(rc), wall_stable, w)
+  let (base_zst, _, _) = rhs_run_search(db, dir, "zstneedle42", None, wall_stable, w)
   rhs_assert_parity("corrupt_failopen", got_corrupt, base_zst)
   debug_assert(status_corrupt != "ok", "corrupt search must not report ok, got " + status_corrupt)
 
-  rhs_run_builder_to_idle(b, db, st, w, wall_stable + 20000L, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
-  // Unverified non-SQLite file at gen 1 cannot be proven history-owned and is preserved on rotation.
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "unverified gen 1 preserved")
-  let (got_gen2, status_gen2, hs_gen2) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 20000L, w)
+  rhs_run_builder_to_idle(b, db, st, w, wall_stable, logs)
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(dir) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id >= 2L
+      _ => false
+    },
+    "rotated to seg >= 2",
+  )
+  // Unverified non-SQLite file at seg 1 cannot be proven history-owned and is preserved on rotation.
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)).is_some(), "unverified seg 1 preserved")
+  let (got_gen2, status_gen2, hs_gen2) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable, w)
   rhs_assert_parity("gen2_hit", got_gen2, base_mix)
-  debug_assert(status_gen2 == "ok", "gen2 status ok, got " + status_gen2)
-  debug_assert(rhs_hs_num(hs_gen2, "hsHandled") >= 1L && rhs_hs_num(hs_gen2, "hsFallback") == 0L, "gen2 fully indexed")
+  debug_assert(status_gen2 == "ok", "seg2 status ok, got " + status_gen2)
+  debug_assert(rhs_hs_num(hs_gen2, "hsHandled") >= 1L && rhs_hs_num(hs_gen2, "hsFallback") == 0L, "seg2 fully indexed")
 
   rc.close()
   db.close()

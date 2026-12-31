@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -269,8 +270,8 @@ fn side_mark_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       m.box(fn(d) {
         sf::style_node(d, fn() { side_tab_mark() }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
         let st = sfbase::chat_live_station(src, r)
-        let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
-        jobs_pop_dot(d, fn() { settings::text(job_held.get(), "tone") })
+        let job_held = sfbase::topic_typed_held(src, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
+        jobs_pop_dot(d, fn() { match job_held.get() { Some(j) => j.tone.unwrap_or(""); None => "" } })
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }
@@ -396,13 +397,13 @@ fn side_tab_menu_icon(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
 /// support and edge fades, overflow switcher menu, context menu, and drag-to-reorder.
 fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tabs : () -> Array[String], front : () -> String, on_tape : Bool, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   let act = action_src.unwrap_or(src)
-  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
-  let job_of = fn(job : String) -> Option[codec::Json] {
+  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[core_bus::TypedJob]]] = collections::ordered_map_new()
+  let job_of = fn(job : String) -> Option[core_bus::TypedJob] {
     let held = match collections::ordered_map_get_mapkey(jobs_held, job) {
       Some(c) => c
       Option::None => {
         let st = sfbase::chat_live_station(src, r)
-        let c = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+        let c = sfbase::topic_typed_held(src, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
         jobs_held.set(job, c)
         c
       }
@@ -433,13 +434,13 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   }
   let menu_job_of = match action_src {
     Some(outer) => {
-      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
-      fn(job : String) -> Option[codec::Json] {
+      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[core_bus::TypedJob]]] = collections::ordered_map_new()
+      fn(job : String) -> Option[core_bus::TypedJob] {
         let held = match collections::ordered_map_get_mapkey(menu_jobs_held, job) {
           Some(c) => c
           Option::None => {
             let st = sfbase::chat_live_station(outer, r)
-            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+            let c = sfbase::topic_typed_held(outer, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
             menu_jobs_held.set(job, c)
             c
           }

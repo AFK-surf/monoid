@@ -524,3 +524,30 @@ test "session stations: empty string label value, 64-cap, presetless /sessions l
   let hand_args = sched_chat_named(base_codec::json_obj([("station", base_codec::json_str("st2")), ("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=true)
   debug_assert(prop(hand_args, "explicitStation") is Bool(true), "explicit station records explicitStation: true")
 }
+
+test "preset records: newer_record preserves stationLabels on equal rev/gone/updatedAt and clears on rev+1" {
+  let mk = fn(rev : Int, at : Int, with_lbl : Bool) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("p-tie")),
+      ("owner", base_codec::json_str("u-1")),
+      ("rev", base_codec::json_int(rev)),
+      ("updatedAt", base_codec::json_int(at)),
+      ("createdAt", base_codec::json_int(1)),
+      ("createdBy", base_codec::json_str("lin@example.com")),
+      ("home", base_codec::json_str("st1")),
+      ("name", base_codec::json_str("Pool")),
+      ("dirs", base_codec::json_arr([])),
+      ("instructions", base_codec::json_str("")),
+    ]
+    if with_lbl {
+      fs.push(("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])))
+    }
+    base_codec::json_obj(fs)
+  }
+  let r2_lbl = mk(2, 20, true)
+  let r2_old = mk(2, 20, false)
+  debug_assert(canonical_json(newer_record(r2_lbl, r2_old)) == canonical_json(r2_lbl), "labels win tie (a=labels)")
+  debug_assert(canonical_json(newer_record(r2_old, r2_lbl)) == canonical_json(r2_lbl), "labels win tie (b=labels)")
+  let r3_clr = mk(3, 25, false)
+  debug_assert(base_codec::json_get(newer_record(r2_lbl, r3_clr), "stationLabels").is_none(), "rev+1 clears stationLabels")
+}

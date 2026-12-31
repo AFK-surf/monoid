@@ -109,14 +109,21 @@ struct StationPickList {
 }
 
 ///|
-fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json]) -> Array[StationPickEntry] {
+fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json], net_cache : Map[String, SpNetRead]) -> Array[StationPickEntry] {
   let entries : Array[StationPickEntry] = []
   for i, s in stations {
     let st = Some(s)
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
     let name = settings::text(st, "name")
-    let net = sp_net_from(src, addr)
+    let net = match net_cache.get(addr) {
+      Some(cached) => cached
+      None => {
+        let made = sp_net_from(src, addr)
+        net_cache.set(addr, made)
+        made
+      }
+    }
     let key = if addr != "" { addr } else { id + "#" + i.to_string() }
     let disp_name = if name != "" { name } else { addr }
     entries.push(StationPickEntry::{
@@ -137,7 +144,8 @@ fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json]) -> 
 ///|
 /// The picker's list over `stations`, followed as they change.
 fn station_pick_list(src : sfbase::Source, stations : () -> Array[codec::Json], workspace? : String) -> StationPickList {
-  let entries = signals::computed_by(fn(_) { station_pick_entries(src, stations()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  let net_cache : Map[String, SpNetRead] = Map::new()
+  let entries = signals::computed_by(fn(_) { station_pick_entries(src, stations(), net_cache) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let entry_by_row = signals::computed_by(fn(_) {
     let by_row : collections::OrderedMap[String, Int] = collections::ordered_map_new()
     for e in entries.get() {
@@ -317,12 +325,43 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 /// Resolve the live workspace `stations` topic rows (falling back to `v.stations` only before the topic arrives).
 /// Never backfills deleted labels from a stale `newChat` snapshot onto live topic rows.
 fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Array[codec::Json] {
-  let fallback = settings::items(v, "stations")
-  if w.id == "" { return fallback }
-  match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
+  let base = settings::items(v, "stations")
+  if w.id == "" { return base }
+  let live = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
     Some(codec::Json::Array(xs)) => xs
-    _ => fallback
+    _ => return base
   }
+  if base.is_empty() { return live }
+  let by_id : Map[String, codec::Json] = Map::new()
+  for row in live {
+    let key = settings::text(Some(row), "station")
+    if key != "" { by_id.set(key, row) }
+    let id = settings::text(Some(row), "id")
+    if id != "" { by_id.set(id, row) }
+  }
+  collections::arr_map(base, fn(row) {
+    let key = settings::text(Some(row), "station")
+    let id = settings::text(Some(row), "id")
+    let found = match by_id.get(key) {
+      Some(lr) => Some(lr)
+      None => by_id.get(id)
+    }
+    match (row, found) {
+      (codec::Json::Object(om), Some(lr)) => {
+        let out = om.copy()
+        match settings::field(Some(lr), "labels") {
+          Some(lbls) => out.set("labels", lbls)
+          None => out.remove("labels")
+        }
+        match settings::field(Some(lr), "acceptAutoChats") {
+          Some(ac) => out.set("acceptAutoChats", ac)
+          None => ()
+        }
+        codec::Json::Object(out)
+      }
+      _ => row
+    }
+  })
 }
 
 /// Optional banner shown at the top of the station picker when a restricted preset governs New Chat,
@@ -359,6 +398,8 @@ fn sp_preset_constraint_bar(
   v : Option[codec::Json],
   close : () -> Unit,
   sides? : Double,
+  on_reset? : () -> Unit,
+  show_reset? : () -> Bool,
 ) -> Unit {
   if !(settings::flag(v, "presetStations") && settings::text(v, "preset") != "") { return }
   let pad_x = match sides { Some(s) => s, None => 0.0 }
@@ -367,6 +408,14 @@ fn sp_preset_constraint_bar(
     sf::words_node(bar, fn() { sf::t("web-main.newChat.presetConstraintNote", args=[("name", settings::text(v, "presetName"))]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
     .grow(.Is(1.0)).basis(.Is(Some(0.0))).shrink(.Is(1.0)).min_width(.Is(Some(0.0)))
     |> ignore
+    match (on_reset, show_reset) {
+      (Some(reset_fn), Some(show_fn)) => {
+        bar.show(at_once=true, show_fn, fn(rb) {
+          sf::button_node(rb, fn() { sf::t("web-main.newChat.resetPresetScope") }, reset_fn, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      }
+      _ => ()
+    }
     let is_own = match settings::field(v, "presetOwn") {
       Some(codec::Json::True) => true
       Some(codec::Json::False) => false
@@ -417,8 +466,10 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let labels_sig = signals::signal(init_labels)
   let ids_sig = signals::signal(init_ids)
   let multi_on = signals::signal(init_mode == "stations", same=fn(a, b) { a == b })
-  let init_stations = signals::untracked(fn() { sp_picker_stations_of(src, w, v) })
-  let list_fn = fn() { sp_picker_stations_of(src, w, v) }
+  let restricted = settings::flag(v, "presetStations") && settings::text(v, "preset") != ""
+  let list_fn = fn() { if restricted { settings::items(v, "stations") } else { sp_picker_stations_of(src, w, v) } }
+  let init_stations = signals::untracked(list_fn)
+  let narrowed = signals::signal(restricted && (init_mode == "station" || (init_mode == "stations" && init_ids.length() < init_stations.length())), same=fn(a, b) { a == b })
   let closing_foot : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let show_done = fn() {
     match closing_foot.v {
@@ -479,6 +530,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       mode_sig.set("station")
       labels_sig.set([])
       ids_sig.set([id])
+      narrowed.set(restricted)
       sp_pick_single(src, w.id, id, on_err=restore_state(prev))
       picked(close)()
     }
@@ -498,12 +550,43 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     labels_sig.set([])
     if next.is_empty() {
       mode_sig.set("all")
+      narrowed.set(false)
     } else if next.length() == 1 {
       mode_sig.set("station")
+      narrowed.set(restricted)
     } else {
       mode_sig.set("stations")
+      narrowed.set(restricted && next.length() < signals::untracked(list_fn).length())
     }
     sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
+  }
+  let on_toggle_multi = fn() {
+    let next_on = !multi_on.untracked()
+    multi_on.set(next_on)
+    if !next_on && mode_sig.untracked() == "stations" {
+      let cur = ids_sig.untracked()
+      if cur.length() >= 2 {
+        let prev = snap_state()
+        let first = cur[0]
+        mode_sig.set("station")
+        labels_sig.set([])
+        ids_sig.set([first])
+        narrowed.set(restricted)
+        sp_pick_single(src, w.id, first, on_err=restore_state(prev))
+      }
+    }
+  }
+  let on_reset_preset = fn(close : () -> Unit) {
+    fn() {
+      closing_foot.v = Some(signals::untracked(show_done))
+      narrowed.set(false)
+      multi_on.set(false)
+      sfbase::pick_new(src, w.id, collections::ordered_map_from_array([
+        ("preset", codec::Json::String(settings::text(v, "preset"))),
+        ("presetStation", codec::Json::String(settings::text(v, "presetStation"))),
+      ]))
+      close()
+    }
   }
   if init_stations.length() < station_table_from {
     let side : view::Side = match from {
@@ -511,7 +594,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       _ => .Bottom
     }
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_few_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, sides=8.0) })
+      station_few_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, sides=8.0, on_reset=on_reset_preset(close), show_reset=fn() { narrowed.get() }) })
     }, from=from, side=side, w=420.0, foot=footer, foot_visible=show_done)
   } else {
     let keys = (match from {
@@ -520,7 +603,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     }) ||
     ui::screen_reader_on()
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_many_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close) })
+      station_many_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, on_reset=on_reset_preset(close), show_reset=fn() { narrowed.get() }) })
     }, from=.Unanchored, opener?=if keys { Some(from) } else { Option::None }, w=740.0, wide=true, hugs_centred=true, foot=footer, foot_visible=show_done)
   }
 }
@@ -899,31 +982,56 @@ fn station_few_picker_node(
   on_single : (String) -> Unit,
   on_toggle_id : (String) -> Unit,
   banner? : (view::View) -> Unit,
+  restricted? : Bool,
+  on_toggle_multi? : () -> Unit,
 ) -> Unit {
+  let restricted = restricted.unwrap_or(false)
+  let toggle_multi = match on_toggle_multi { Some(f) => f, None => fn() { multi_on.set(!multi_on.untracked()) } }
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let is_all = fn() { mode_sig.get() == "all" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
   match banner { Some(b) => b(n); None => () }
-  sp_all_row_node(n, all_count, is_all, fn() { !stations_fn().is_empty() || !sp_collect_tags_with_selected(stations_fn(), labels_sig.get()).is_empty() }, on_all)
-  sp_tag_selector_node(n, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag, sides=8.0)
-  sp_multi_toggle_row_node(n, fn() { multi_on.get() }, fn() { multi_on.set(!multi_on.untracked()) }, sides=8.0)
-  n.each(stations_fn, fn(s) {
-    let addr = settings::text(Some(s), "station")
-    if addr != "" { addr } else { settings::text(Some(s), "id") }
-  }, fn(row_host, item) {
-    let st = signals::untracked(fn() { Some(item.get()) })
-    let id = settings::text(st, "id")
-    let addr = settings::text(st, "station")
-    let net = sp_net_from(src, addr)
-    let is_checked = fn() {
-      let m = mode_sig.get()
-      (m == "stations" || m == "station") && ids_sig.get().contains(id)
-    }
-    let here = fn() { mode_sig.get() == "station" && ids_sig.get().contains(id) }
-    sp_compact_station_row_node(row_host, st, settings::text(st, "name"), net, busy, here, fn() { false }, fn() {
-      if multi_on.untracked() { on_toggle_id(id) } else { on_single(id) }
-    }, show_checks=fn() { multi_on.get() }, checked=is_checked)
-  })
+  if !restricted {
+    sp_all_row_node(n, all_count, is_all, fn() { !stations_fn().is_empty() || !sp_collect_tags_with_selected(stations_fn(), labels_sig.get()).is_empty() }, on_all)
+    sp_tag_selector_node(n, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag, sides=8.0)
+  }
+  sp_multi_toggle_row_node(n, fn() { multi_on.get() }, toggle_multi, sides=8.0)
+  let rows_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let rows_most = station_rows_held(n, rows_ref, fn() { stations_fn().length() }, asked=fn() { "" }, when=fn(_) { true })
+  let scroll = view::Scroll::new()
+  n.box(fn(box) {
+    rows_ref.v = Some(box)
+    sf::style_node(box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    box.shrink(.Is(1.0)).min_height(.Is(Some(0.0))).max_height(.By(fn() { rows_most.get() })) |> ignore
+    box.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list_box) {
+      sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      list_box.gap(.Is(sf::lit_apart)) |> ignore
+      list_box.each(stations_fn, fn(s) {
+        let addr = settings::text(Some(s), "station")
+        if addr != "" { addr } else { settings::text(Some(s), "id") }
+      }, fn(row_host, item) {
+        let row_h = signals::ref_new(0.0)
+        row_host.reacts(fn() { settings::flag(Some(item.get()), "online") }, fn(on) {
+          if on { row_h.v = 58.0 }
+        })
+        row_host.min_height(.By(fn() { if row_h.v > 0.0 { Some(row_h.v) } else { Option::None } })) |> ignore
+        row_host.switch_by(fn() { item.get().stringify() }, contents=true, fn(slot, _) {
+          let st = signals::untracked(fn() { Some(item.get()) })
+          let id = settings::text(st, "id")
+          let addr = settings::text(st, "station")
+          let net = sp_net_from(src, addr)
+          let is_checked = fn() {
+            let m = mode_sig.get()
+            (m == "stations" || m == "station") && ids_sig.get().contains(id)
+          }
+          let here = fn() { mode_sig.get() == "station" && ids_sig.get().contains(id) }
+          sp_compact_station_row_node(slot, st, settings::text(st, "name"), net, busy, here, fn() { false }, fn() {
+            if multi_on.untracked() { on_toggle_id(id) } else { on_single(id) }
+          }, show_checks=fn() { multi_on.get() }, checked=is_checked)
+        })
+      })
+    }) |> ignore
+  }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -1049,7 +1157,11 @@ fn station_many_picker_node(
   on_single : (String) -> Unit,
   on_toggle_id : (String) -> Unit,
   banner? : (view::View) -> Unit,
+  restricted? : Bool,
+  on_toggle_multi? : () -> Unit,
 ) -> Unit {
+  let restricted = restricted.unwrap_or(false)
+  let toggle_multi = match on_toggle_multi { Some(f) => f, None => fn() { multi_on.set(!multi_on.untracked()) } }
   let list = station_pick_list(src, stations_fn, workspace=ws_id)
   let is_all = fn() { mode_sig.get() == "all" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
@@ -1074,17 +1186,23 @@ fn station_many_picker_node(
   if sf::in_dialog_node(n) {
     match banner { Some(b) => b(n); None => () }
     sp_wide_table_node(n, list, role, pill=fn(top) {
-      sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.allStationsCount", args=[("n", all_count().to_string())]) }, "agent", is_all, on_all)
-      sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.multiSelect") }, "", fn() { multi_on.get() }, fn() { multi_on.set(!multi_on.untracked()) }, show_check=false)
+      if !restricted {
+        sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.allStationsCount", args=[("n", all_count().to_string())]) }, "agent", is_all, on_all)
+      }
+      sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.multiSelect") }, "", fn() { multi_on.get() }, toggle_multi, show_check=false)
     }, tags=fn(b) {
-      sp_tag_selector_node(b, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
+      if !restricted {
+        sp_tag_selector_node(b, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
+      }
     })
   } else {
     sp_narrow_drawer_node(n, list, role, head=Some(fn(a) {
       match banner { Some(b) => b(a); None => () }
-      sp_all_row_node(a, all_count, is_all, fn() { list.visible_indices.get().length() > 0 }, on_all)
-      sp_tag_selector_node(a, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
-      sp_multi_toggle_row_node(a, fn() { multi_on.get() }, fn() { multi_on.set(!multi_on.untracked()) })
+      if !restricted {
+        sp_all_row_node(a, all_count, is_all, fn() { list.visible_indices.get().length() > 0 }, on_all)
+        sp_tag_selector_node(a, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
+      }
+      sp_multi_toggle_row_node(a, fn() { multi_on.get() }, toggle_multi)
     }))
   }
 }

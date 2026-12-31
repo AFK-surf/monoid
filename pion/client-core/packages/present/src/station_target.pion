@@ -86,12 +86,24 @@ pub fn preset_station_target(p : base_codec::Json) -> StationTarget {
 }
 
 /// Resolve the labels JSON object carried by a station row (`NewChatStation.labels` or `overview.scheduling.station.labels`).
-/// Synthesizes `WHITELIST_LABEL: "true"` ONLY when that key is absent and `acceptAutoChats == true`
-/// (matching `host_upkeep/src/share_selector.pion` `scheduling_with_whitelist`).
+/// Migrated stations (carrying `labels`, `overview.scheduling.station`, or `shareSelector`) are authoritative as-is;
+/// synthesizes `WHITELIST_LABEL: "true"` ONLY for legacy stations lacking label support when `acceptAutoChats == true`.
 pub fn row_station_labels_json(row : base_codec::Json) -> base_codec::Json {
+  let has_labels_field = match cj_get(row, "labels") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let has_ov_sched = match cj_get(cj_at(cj_at(row, "overview"), "scheduling"), "station") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let has_selector = cj_get(row, "shareSelector").is_some() || cj_get(cj_at(cj_at(row, "overview"), "scheduling"), "shareSelector").is_some()
   let raw = match cj_get(row, "labels") {
-    Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => base_codec::Json::Obj(fs)
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => station_labels_of(cj_at(row, "overview"))
+  }
+  if has_labels_field || has_ov_sched || has_selector {
+    return raw
   }
   if !cj_true(row, "acceptAutoChats") {
     return raw

@@ -21,6 +21,8 @@ int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_file_stamp_handle(int64_t db, const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_sync_main(int64_t db);
+int64_t stq_main_file_size(int64_t db);
+int32_t stq_preheat_main_chunk(int64_t db, int64_t offset, int32_t len, void *buf);
 int32_t stq_disable_memstatus(void);
 int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
@@ -145,6 +147,8 @@ const void *stq_column_text_borrowed(int64_t stmt, int32_t index, int64_t *out_l
 const void *stq_column_blob_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 
 int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns);
+int32_t stq_file_stat_kind(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns);
+int32_t stq_create_exclusive_file(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_unlink_file(const char *path);
 int32_t stq_fsync_file(const char *path);
 int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap);

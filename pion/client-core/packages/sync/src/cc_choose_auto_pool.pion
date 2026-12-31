@@ -136,35 +136,6 @@ fn auto_pool_has(pool : Array[base_codec::Json], station : String) -> Bool {
   false
 }
 
-// Avoid making station rows (and loading every fit) for an ordinary
-// single-station picker. A pending write may have changed the stored flags.
-fn ClientCore::choose_may_have_auto_pool(self : ClientCore, ws : String) -> Bool {
-  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return false }
-  let mut online_chat = 0
-  let mut any_auto = false
-  let is_online = self.link_online_of()
-  for s in self.choose_ws_stations(ws) {
-    if cj_string(s, "mode") == Some("tasks") { continue }
-    guard cj_string(s, "id") is Some(id) else { continue }
-    let addr = choose_address(ws, id)
-    let online = match is_online {
-      Some(f) => !self.station_link_shown(addr, f(addr)).down
-      None => {
-        let (st, last, cause) = self.station_link_of(addr)
-        !present::link_down(st, last, cause)
-      }
-    }
-    if !online || !self.can_read_station(addr) { continue }
-    online_chat += 1
-    if !any_auto {
-      any_auto = present::cj_true(s, "acceptAutoChats") || self.puts.shown.length() > 0 ||
-      (self.can_read_station_key(addr, "chats:" + addr) && (store::station_accepts_auto(self.db, addr) || store::station_scheduling_enforced(self.db, addr)))
-    }
-    if any_auto && online_chat > 1 { return true }
-  }
-  false
-}
-
 fn ClientCore::choose_auto_pool_active(
   self : ClientCore,
   ws : String,

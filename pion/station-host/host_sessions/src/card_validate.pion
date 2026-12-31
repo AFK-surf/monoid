@@ -340,19 +340,42 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
       return Err("questions card cannot mix with other card fields")
     }
     let qs = card.questions.unwrap_or([])
-    if qs.length() < 2 || qs.length() > 4 {
-      return Err("questions card must have 2 to 4 questions")
+    if qs.length() < 1 || qs.length() > 8 {
+      return Err("questions card must have 1 to 8 questions")
+    }
+    let raw_qs = match base_codec::json_get(value, "questions") {
+      Some(Arr(xs)) => xs
+      _ => []
     }
     let norm_qs : Array[CardQuestion] = []
-    for q in qs {
+    for qi in 0..<qs.length() {
+      let q = qs[qi]
+      if qi < raw_qs.length() {
+        let raw_qq = prop(raw_qs[qi], "quote")
+        if !card_quote_is_blank_default(raw_qq) {
+          let _ = parse_single_quote_ref(raw_qq, "card.questions[" + qi.to_string() + "].quote", true)?
+        }
+      }
       let q_text = q.question.trim()
       if q_text == "" || q.question.contains("\n") || q.question.contains("\r") {
         return Err("each question must have single-line non-empty text")
       }
+      let q_context = clean_question_context_opt(q.context)?
+      let q_optional : Option[Bool] = if q.optional == Some(true) { Some(true) } else { None }
+      if qs.length() == 1 && q_optional == Some(true) {
+        return Err("a single-question card cannot mark its only question optional")
+      }
+      let q_allow_text : Option[Bool] = if q.allow_text == Some(true) { Some(true) } else { None }
+      let q_placeholder = clean_question_placeholder_opt(q.placeholder, q_allow_text == Some(true))?
       let q_multi = q.multiple == Some(true)
       let opts = q.options
-      if opts.length() < 2 || opts.length() > 6 {
-        return Err("each question must have 2 to 6 options")
+      let min_opts = if !q_multi && (q_optional == Some(true) || q_allow_text == Some(true)) { 1 } else { 2 }
+      if opts.length() < min_opts || opts.length() > 6 {
+        return Err(if min_opts == 1 {
+          "each optional or allowText single-select question must have 1 to 6 options"
+        } else {
+          "each question must have 2 to 6 options"
+        })
       }
       let labels : Array[String] = []
       let mut rec_count = 0
@@ -398,7 +421,12 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
       }
       norm_qs.push(CardQuestion::{
         question: q_text,
+        context: q_context,
+        quote: None,
         multiple: if q_multi { Some(true) } else { None },
+        optional: q_optional,
+        allow_text: q_allow_text,
+        placeholder: q_placeholder,
         options: norm_opts,
       })
     }

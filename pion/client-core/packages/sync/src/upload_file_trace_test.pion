@@ -1,0 +1,600 @@
+// Deterministic unit tests for zero-PII parent span `upload.file` (`upload_file_trace.pion`).
+import "base_codec"
+import "effect"
+import "views"
+
+fn uft_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("upload_file_trace_test: " + msg)
+  }
+}
+
+fn uft_reports(rt : effect::Runtime, on : Bool) -> ClientReports {
+  let r = ClientReports::new(rt, SimAccountDb::new(rt).sh)
+  r.on = Some(on)
+  r.enabled = on
+  if on {
+    r.device.unread[0] = false
+    r.device.accounts_unread = false
+  }
+  r
+}
+
+fn uft_enable_reports(r : ClientReports) -> Unit {
+  r.on = Some(true)
+  r.enabled = true
+  r.device.unread[0] = false
+  r.device.accounts_unread = false
+}
+
+fn uft_find_spans(r : ClientReports, name : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for sp in r.spans {
+    if j_str(sp, "name") == name {
+      out.push(sp)
+    }
+  }
+  out
+}
+
+fn uft_find_by_prefix(r : ClientReports, prefix : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for sp in r.spans {
+    if j_str(sp, "name").starts_with(prefix) {
+      out.push(sp)
+    }
+  }
+  out
+}
+
+fn uft_is_failed(sp : base_codec::Json) -> Bool {
+  match base_codec::json_get(sp, "status_code") {
+    Some(base_codec::Json::Num(n, _)) => n == 2.0
+    _ => false
+  }
+}
+
+fn uft_int_attr(attrs : base_codec::Json, key : String) -> Option[Int] {
+  match base_codec::json_get(attrs, key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn uft_bool_attr(attrs : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(attrs, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn uft_raw_transport(
+  seen_headers : Array[Array[(String, String)]],
+  handler : (String, String, Array[(String, String)], Bytes, (effect::Exit[HttpReply]) -> Unit) -> Unit,
+) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      seen_headers.push(hs)
+      handler(m, p, hs, b, k)
+    },
+    stream_k: fn(_p : String, _hs : Array[(String, String)], _chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+fn uft_traced_transport(
+  st : String,
+  r : ClientReports,
+  seen_headers : Array[Array[(String, String)]],
+  handler : (String, String, Array[(String, String)], Bytes, (effect::Exit[HttpReply]) -> Unit) -> Unit,
+) -> StationTransport {
+  uft_raw_transport(seen_headers, handler).with_client_trace(st, r)
+}
+
+fn uft_src(size : Int, hash : Option[String] = None) -> UploadSource {
+  UploadSource::{
+    size,
+    beside: true,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      let from = if start < 0 { 0 } else if start > size { size } else { start }
+      let to = if end < from { from } else if end > size { size } else { end }
+      k(Ok(Bytes::new(to - from)))
+    },
+    hash_k: match hash {
+      Some(sha) => Some(fn(k : (Option[String]) -> Unit) -> Unit { k(Some(sha)) })
+      None => None
+    },
+    release: fn() -> Unit { () },
+  }
+}
+
+test "upload.file aggregates multi-part upload with one transient retry" {
+  let rt = effect::Runtime::new()
+  let r = uft_reports(rt, true)
+  let st = "ws1/st-alpha"
+  let seen : Array[Array[(String, String)]] = []
+  let calls = [0]
+  let size = UPLOAD_PART_INITIAL * 2
+  let tr = uft_traced_transport(st, r, seen, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    calls[0] += 1
+    if calls[0] == 1 {
+      k(effect::Exit::Failed(effect::EffectError::Custom("connection_cut")))
+    } else if calls[0] == 2 {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"have\":" + UPLOAD_PART_INITIAL.to_string() + "}").to_bytes() }))
+    } else {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"file\":{\"path\":\"/u/ok.bin\",\"name\":\"ok.bin\",\"size\":" + size.to_string() + "}}").to_bytes() }))
+    }
+  })
+  let out : Array[UploadOut] = []
+  let trace = r.begin_upload_file(st, "composer", size)
+  station_upload_k(rt, tr, "t-parts", "uk-1", "ok.bin", uft_src(size), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out.push(o) }, max_retries=2, retry_delay_ms=0, upload_trace=trace)
+  let _ = rt.run_ready()
+  uft_must(out.length() == 1 && out[0] is UploadOut::Up(_), "upload succeeds")
+  let parents = uft_find_spans(r, "upload.file")
+  uft_must(parents.length() == 1, "exactly one upload.file span")
+  let p = parents[0]
+  let attrs = span_attrs(p)
+  uft_must(!uft_is_failed(p), "parent span ok")
+  uft_must(j_str(attrs, "stillfail.station") == "st-alpha", "station id")
+  uft_must(j_str(attrs, "stillfail.upload.source") == "composer", "source composer")
+  uft_must(uft_int_attr(attrs, "stillfail.upload.bytes") == Some(size), "exact bytes")
+  uft_must(j_str(attrs, "stillfail.upload.mode") == "parts", "mode parts")
+  uft_must(uft_int_attr(attrs, "stillfail.upload.parts") == Some(3), "parts=3 (1 failed + 2 ok)")
+  uft_must(uft_int_attr(attrs, "stillfail.upload.retries") == Some(1), "retries=1")
+  uft_must(j_str(attrs, "stillfail.upload.outcome") == "ok", "outcome ok")
+  let children = uft_find_by_prefix(r, "POST /admin/api/uploads/parts")
+  uft_must(children.length() == 3, "three child POST /uploads/parts spans")
+  let pid = j_str(p, "spanId")
+  let tid = j_str(p, "traceId")
+  for c in children {
+    uft_must(j_str(c, "traceId") == tid, "child shares traceId")
+    uft_must(j_str(c, "parentSpanId") == pid, "child nests under upload.file")
+  }
+}
+
+test "upload.file records dedup hit with mode=dedup and parts=0" {
+  let rt = effect::Runtime::new()
+  let r = uft_reports(rt, true)
+  let st = "ws1/st-dedup"
+  let seen : Array[Array[(String, String)]] = []
+  let tr = uft_traced_transport(st, r, seen, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/u/hit.bin\",\"name\":\"hit.bin\",\"size\":1024}}".to_bytes() }))
+  })
+  let out : Array[UploadOut] = []
+  let trace = r.begin_upload_file(st, "composer", 1024)
+  station_upload_k(rt, tr, "t-dedup", "uk-d", "hit.bin", uft_src(1024, hash=Some("deadbeef")), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out.push(o) }, upload_trace=trace)
+  let _ = rt.run_ready()
+  uft_must(out.length() == 1 && out[0] is UploadOut::Up(_), "dedup succeeds")
+  let parents = uft_find_spans(r, "upload.file")
+  uft_must(parents.length() == 1, "one parent span")
+  let p = parents[0]
+  let attrs = span_attrs(p)
+  uft_must(j_str(attrs, "stillfail.upload.mode") == "dedup", "mode dedup")
+  uft_must(uft_int_attr(attrs, "stillfail.upload.parts") == Some(0), "parts=0 on dedup")
+  uft_must(uft_int_attr(attrs, "stillfail.upload.retries") == Some(0), "retries=0 on dedup")
+  uft_must(j_str(attrs, "stillfail.upload.outcome") == "ok", "outcome ok")
+  let children = uft_find_by_prefix(r, "POST /admin/api/uploads/parts")
+  uft_must(children.length() == 1, "dedup probe span emitted")
+  uft_must(j_str(children[0], "parentSpanId") == j_str(p, "spanId"), "dedup probe nests under upload.file")
+  uft_must(j_str(children[0], "traceId") == j_str(p, "traceId"), "dedup probe shares traceId")
+}
+
+test "upload.file records 404 whole-file fallback success and 413 oversize refusal" {
+  // Case A: 404 -> whole POST /uploads succeeds
+  let rt = effect::Runtime::new()
+  let r = uft_reports(rt, true)
+  let st = "ws1/st-old"
+  let seen : Array[Array[(String, String)]] = []
+  let tr = uft_traced_transport(st, r, seen, fn(_m : String, p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    if p.starts_with("/uploads/parts") {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+    } else {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"path\":\"/u/whole.bin\",\"name\":\"whole.bin\",\"size\":2048}".to_bytes() }))
+    }
+  })
+  let out : Array[UploadOut] = []
+  station_upload_k(rt, tr, "t-whole", "uk-w", "whole.bin", uft_src(2048), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out.push(o) }, upload_trace=r.begin_upload_file(st, "composer", 2048))
+  let _ = rt.run_ready()
+  uft_must(out.length() == 1 && out[0] is UploadOut::Up(_), "whole fallback succeeds")
+  let p = uft_find_spans(r, "upload.file")[0]
+  let a = span_attrs(p)
+  uft_must(!uft_is_failed(p), "whole ok not failed")
+  uft_must(j_str(a, "stillfail.upload.mode") == "whole", "mode whole")
+  uft_must(uft_int_attr(a, "stillfail.upload.parts") == Some(2), "parts counts 404 probe + POST /uploads")
+  uft_must(j_str(a, "stillfail.upload.outcome") == "ok", "outcome ok")
+  let part_children = uft_find_spans(r, "POST /admin/api/uploads/parts")
+  let whole_posts = uft_find_spans(r, "POST /admin/api/uploads")
+  uft_must(part_children.length() == 1, "exactly one POST /admin/api/uploads/parts child span")
+  uft_must(whole_posts.length() == 1, "exactly one POST /admin/api/uploads child span")
+  uft_must(j_str(part_children[0], "parentSpanId") == j_str(p, "spanId"), "404 part probe nested")
+  uft_must(j_str(whole_posts[0], "parentSpanId") == j_str(p, "spanId"), "whole POST nested")
+
+  // Case B: 404 -> size > UPLOAD_WHOLE_MAX -> Refused(413) with no POST /uploads dispatched
+  let r2 = uft_reports(rt, true)
+  let seen2 : Array[Array[(String, String)]] = []
+  let big = UPLOAD_WHOLE_MAX + 1
+  let tr2 = uft_traced_transport(st, r2, seen2, fn(_m : String, p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    uft_must(p.starts_with("/uploads/parts"), "must not send POST /uploads past UPLOAD_WHOLE_MAX")
+    k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+  })
+  let out2 : Array[UploadOut] = []
+  station_upload_k(rt, tr2, "t-413", "uk-413", "big.bin", uft_src(big), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out2.push(o) }, upload_trace=r2.begin_upload_file(st, "composer", big))
+  let _ = rt.run_ready()
+  uft_must(out2.length() == 1 && out2[0] is UploadOut::Refused(413, _), "413 refused")
+  let p2 = uft_find_spans(r2, "upload.file")[0]
+  let a2 = span_attrs(p2)
+  uft_must(uft_is_failed(p2), "413 marks failed")
+  uft_must(j_str(a2, "stillfail.upload.mode") == "whole", "mode whole on 413")
+  uft_must(uft_int_attr(a2, "stillfail.upload.parts") == Some(1), "no POST /uploads dispatched after 404 probe")
+  uft_must(j_str(a2, "stillfail.upload.outcome") == "refused", "outcome refused")
+  uft_must(uft_int_attr(a2, "http.response.status_code") == Some(413), "status_code=413")
+  uft_must(uft_find_spans(r2, "POST /admin/api/uploads/parts").length() == 1, "one 404 probe child span")
+  uft_must(uft_find_spans(r2, "POST /admin/api/uploads").length() == 0, "no POST /admin/api/uploads child span on 413")
+}
+
+test "upload.file records 500 failure and unreached outcome" {
+  let rt = effect::Runtime::new()
+  let r1 = uft_reports(rt, true)
+  let tr1 = uft_traced_transport("ws1/st-e", r1, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "boom".to_bytes() }))
+  })
+  station_upload_k(rt, tr1, "t-500", "uk-5", "e.bin", uft_src(64), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, upload_trace=r1.begin_upload_file("ws1/st-e", "composer", 64))
+  let _ = rt.run_ready()
+  let p1 = uft_find_spans(r1, "upload.file")[0]
+  let a1 = span_attrs(p1)
+  uft_must(uft_is_failed(p1), "500 failed")
+  uft_must(j_str(a1, "stillfail.upload.outcome") == "failed", "outcome failed")
+  uft_must(uft_int_attr(a1, "http.response.status_code") == Some(500), "status_code=500")
+
+  let r2 = uft_reports(rt, true)
+  let tr2 = uft_traced_transport("ws1/st-u", r2, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Failed(effect::EffectError::Custom("fatal_mesh_error")))
+  })
+  station_upload_k(rt, tr2, "t-unreach", "uk-u", "u.bin", uft_src(64), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, max_retries=0, upload_trace=r2.begin_upload_file("ws1/st-u", "composer", 64))
+  let _ = rt.run_ready()
+  let p2 = uft_find_spans(r2, "upload.file")[0]
+  let a2 = span_attrs(p2)
+  uft_must(uft_is_failed(p2), "unreached failed")
+  uft_must(j_str(a2, "stillfail.upload.outcome") == "unreached", "outcome unreached")
+  uft_must(uft_int_attr(a2, "http.response.status_code").is_none(), "no http status on unreached")
+}
+
+test "upload.file records stands() cancellation as cancelled and not failed" {
+  let rt = effect::Runtime::new()
+  let r = uft_reports(rt, true)
+  let alive = [true]
+  let tr = uft_traced_transport("ws1/st-c", r, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    panic("must not send when stands() is false")
+  })
+  alive[0] = false
+  let out : Array[UploadOut] = []
+  station_upload_k(rt, tr, "t-cancel", "uk-c", "c.bin", uft_src(64), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out.push(o) }, stands=fn() -> Bool { alive[0] }, upload_trace=r.begin_upload_file("ws1/st-c", "composer", 64))
+  let _ = rt.run_ready()
+  uft_must(out.length() == 1 && out[0] is UploadOut::Failed(0, _), "cancelled returns auth_stale failure")
+  let p = uft_find_spans(r, "upload.file")[0]
+  let a = span_attrs(p)
+  uft_must(!uft_is_failed(p), "cancelled span not marked failed")
+  uft_must(j_str(a, "stillfail.upload.outcome") == "cancelled", "outcome cancelled")
+  uft_must(uft_bool_attr(a, "stillfail.cancelled"), "stillfail.cancelled=true")
+  uft_must(uft_int_attr(a, "stillfail.upload.parts") == Some(0), "no parts sent")
+}
+
+test "upload.file covers part_gate cancel, offline abort, late callback, and read_k failures" {
+  let rt = effect::Runtime::new()
+  let bulk_size = HUB_SMALL_UPLOAD_BYTES + 16
+
+  // Queued part_gate cancellation (abort_part(false)) -> cancelled, parts=0
+  let r_gate_c = uft_reports(rt, true)
+  let tr_gate_c = uft_traced_transport("ws1/st-gc", r_gate_c, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    panic("must not send when part_gate cancels")
+  })
+  let gate_cancel = fn(_s : () -> Bool, _start : ((() -> Unit) -> Unit, () -> Unit) -> Unit, abort : (Bool) -> Unit) -> Unit {
+    abort(false)
+  }
+  let out_gc : Array[UploadOut] = []
+  station_upload_k(rt, tr_gate_c, "t-gc", "uk-gc", "gc.bin", uft_src(bulk_size), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out_gc.push(o) }, part_gate_k=Some(gate_cancel), upload_trace=r_gate_c.begin_upload_file("ws1/st-gc", "composer", bulk_size))
+  let _ = rt.run_ready()
+  uft_must(out_gc.length() == 1 && out_gc[0] is UploadOut::Failed(0, _), "part_gate cancel returns auth_stale")
+  let p_gc = uft_find_spans(r_gate_c, "upload.file")[0]
+  let a_gc = span_attrs(p_gc)
+  uft_must(!uft_is_failed(p_gc), "part_gate cancel not failed")
+  uft_must(j_str(a_gc, "stillfail.upload.outcome") == "cancelled", "part_gate cancel outcome")
+  uft_must(uft_bool_attr(a_gc, "stillfail.cancelled"), "part_gate cancel flag")
+  uft_must(uft_int_attr(a_gc, "stillfail.upload.parts") == Some(0), "part_gate cancel parts=0")
+
+  // Queued part_gate offline abort (abort_part(true)) -> unreached, parts=0
+  let r_gate_d = uft_reports(rt, true)
+  let tr_gate_d = uft_traced_transport("ws1/st-gd", r_gate_d, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    panic("must not send when part_gate aborts offline")
+  })
+  let gate_down = fn(_s : () -> Bool, _start : ((() -> Unit) -> Unit, () -> Unit) -> Unit, abort : (Bool) -> Unit) -> Unit {
+    abort(true)
+  }
+  let out_gd : Array[UploadOut] = []
+  station_upload_k(rt, tr_gate_d, "t-gd", "uk-gd", "gd.bin", uft_src(bulk_size), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out_gd.push(o) }, part_gate_k=Some(gate_down), upload_trace=r_gate_d.begin_upload_file("ws1/st-gd", "composer", bulk_size))
+  let _ = rt.run_ready()
+  uft_must(out_gd.length() == 1 && out_gd[0] is UploadOut::Unreached, "part_gate offline returns Unreached")
+  let p_gd = uft_find_spans(r_gate_d, "upload.file")[0]
+  let a_gd = span_attrs(p_gd)
+  uft_must(uft_is_failed(p_gd), "part_gate offline marked failed")
+  uft_must(j_str(a_gd, "stillfail.upload.outcome") == "unreached", "part_gate offline outcome")
+  uft_must(uft_int_attr(a_gd, "stillfail.upload.parts") == Some(0), "part_gate offline parts=0")
+
+  // Late HTTP callback after cancel via part_gate set_cancel -> upload.file ends exactly once
+  let r_late = uft_reports(rt, true)
+  let saved_reply : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let cancel_fn : Array[() -> Unit] = []
+  let tr_late = uft_traced_transport("ws1/st-late", r_late, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    saved_reply.push(k)
+  })
+  let gate_late = fn(_s : () -> Bool, start : ((() -> Unit) -> Unit, () -> Unit) -> Unit, _abort : (Bool) -> Unit) -> Unit {
+    start(fn(c : () -> Unit) -> Unit { cancel_fn.push(c) }, fn() -> Unit { () })
+  }
+  let out_late : Array[UploadOut] = []
+  station_upload_k(rt, tr_late, "t-late", "uk-late", "l.bin", uft_src(bulk_size), fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out_late.push(o) }, part_gate_k=Some(gate_late), upload_trace=r_late.begin_upload_file("ws1/st-late", "composer", bulk_size))
+  let _ = rt.run_ready()
+  uft_must(cancel_fn.length() == 1 && saved_reply.length() == 1, "in-flight cancel handle captured")
+  (cancel_fn[0])()
+  (saved_reply[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/u/l.bin\"}}".to_bytes() }))
+  let _ = rt.run_ready()
+  let parents_late = uft_find_spans(r_late, "upload.file")
+  uft_must(out_late.length() == 1 && parents_late.length() == 1, "late callback ends upload.file exactly once")
+  uft_must(j_str(span_attrs(parents_late[0]), "stillfail.upload.outcome") == "cancelled", "cancelled outcome preserved")
+  uft_must(!uft_is_failed(parents_late[0]), "cancelled not failed")
+
+  // read_k failure with stands() == true -> failed, parts=0
+  let r_rf = uft_reports(rt, true)
+  let bad_src_ok = UploadSource::{
+    size: 64,
+    beside: true,
+    read_k: fn(_s : Int, _e : Int, k : (Result[Bytes, String]) -> Unit) -> Unit { k(Err("disk_err")) },
+    hash_k: None,
+    release: fn() -> Unit { () },
+  }
+  let out_rf : Array[UploadOut] = []
+  station_upload_k(rt, uft_raw_transport([], fn(_m, _p, _hs, _b, _k) { panic("no http") }), "t-rf", "uk-rf", "rf.bin", bad_src_ok, fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out_rf.push(o) }, upload_trace=r_rf.begin_upload_file("ws1/st-rf", "composer", 64), transport_traced=false)
+  let _ = rt.run_ready()
+  uft_must(out_rf.length() == 1 && out_rf[0] is UploadOut::Failed(0, _), "read_k fail forwarded unchanged")
+  let p_rf = uft_find_spans(r_rf, "upload.file")[0]
+  let a_rf = span_attrs(p_rf)
+  uft_must(uft_is_failed(p_rf) && j_str(a_rf, "stillfail.upload.outcome") == "failed", "read_k fail with stands=true marked failed")
+  uft_must(uft_int_attr(a_rf, "stillfail.upload.parts") == Some(0), "read_k fail parts=0")
+
+  // read_k failure with stands() == false -> cancelled, not failed, parts=0, original out preserved
+  let r_rc = uft_reports(rt, true)
+  let alive_rc = [true]
+  let bad_src_stale = UploadSource::{
+    size: 64,
+    beside: true,
+    read_k: fn(_s : Int, _e : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      alive_rc[0] = false
+      k(Err("disk_err"))
+    },
+    hash_k: None,
+    release: fn() -> Unit { () },
+  }
+  let out_rc : Array[UploadOut] = []
+  station_upload_k(rt, uft_raw_transport([], fn(_m, _p, _hs, _b, _k) { panic("no http") }), "t-rc", "uk-rc", "rc.bin", bad_src_stale, fn(_n : Int) -> Unit { () }, fn(o : UploadOut) -> Unit { out_rc.push(o) }, stands=fn() -> Bool { alive_rc[0] }, upload_trace=r_rc.begin_upload_file("ws1/st-rc", "composer", 64), transport_traced=false)
+  let _ = rt.run_ready()
+  match out_rc[0] {
+    UploadOut::Failed(0, b) => uft_must(bytes_to_str(b) == "disk_err", "original UploadOut preserved for caller")
+    _ => panic("expected Failed(0, disk_err)")
+  }
+  let p_rc = uft_find_spans(r_rc, "upload.file")[0]
+  let a_rc = span_attrs(p_rc)
+  uft_must(!uft_is_failed(p_rc) && j_str(a_rc, "stillfail.upload.outcome") == "cancelled", "read_k fail with stands=false classified as cancelled")
+  uft_must(uft_bool_attr(a_rc, "stillfail.cancelled"), "stillfail.cancelled=true on stale read_k fail")
+  uft_must(uft_int_attr(a_rc, "stillfail.upload.parts") == Some(0), "stale read_k fail parts=0")
+}
+
+test "upload.file respects consent states, revoke/re-enable, account switch, and bare transport" {
+  let rt = effect::Runtime::new()
+  let base_headers = [("content-type", "application/octet-stream")]
+
+  // 1. Initial opt-out (enabled=false): no span, no traceparent
+  let r_off = uft_reports(rt, false)
+  let seen_off : Array[Array[(String, String)]] = []
+  let tr_off = uft_traced_transport("ws1/st-off", r_off, seen_off, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/p\"}}".to_bytes() }))
+  })
+  uft_must(r_off.begin_upload_file("ws1/st-off", "composer", 10).is_none(), "begin returns None when disabled")
+  station_upload_k(rt, tr_off, "t-off", "uk-off", "o.bin", uft_src(10), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, upload_trace=None)
+  let _ = rt.run_ready()
+  uft_must(r_off.spans.length() == 0, "no spans when disabled")
+  uft_must(seen_off.length() == 1 && header_said(seen_off[0], "traceparent").is_none(), "no traceparent when disabled")
+
+  // 2. enabled=true but consent=Some(false): begin returns None, no span, never sampled (-01)
+  let r_no = uft_reports(rt, true)
+  r_no.on = Some(false)
+  let seen_no : Array[Array[(String, String)]] = []
+  let tr_no = uft_traced_transport("ws1/st-no", r_no, seen_no, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/p\"}}".to_bytes() }))
+  })
+  uft_must(r_no.begin_upload_file("ws1/st-no", "composer", 10).is_none(), "begin returns None when consent=Some(false)")
+  station_upload_k(rt, tr_no, "t-no", "uk-no", "n.bin", uft_src(10), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, upload_trace=r_no.begin_upload_file("ws1/st-no", "composer", 10))
+  let _ = rt.run_ready()
+  uft_must(r_no.spans.length() == 0, "no spans when consent=Some(false)")
+  uft_must(seen_no.length() == 1, "one request sent when consent=Some(false)")
+  match header_said(seen_no[0], "traceparent") {
+    None => ()
+    Some(tp) => uft_must(tp.ends_with("-00") && !tp.ends_with("-01"), "with_client_trace sends unsampled -00 when consent=Some(false): " + tp)
+  }
+
+  // 3. enabled=true and consent=None (undecided): emits unsampled -00, never -01
+  let r_und = uft_reports(rt, true)
+  r_und.on = None
+  let t_und = match r_und.begin_upload_file("ws1/st-und", "composer", 20) {
+    Some(x) => x
+    None => panic("expected trace when consent=None")
+  }
+  let h_und = t_und.child_headers(base_headers)
+  match header_said(h_und, "traceparent") {
+    Some(tp) => uft_must(tp.ends_with("-00") && !tp.ends_with("-01"), "consent=None emits -00: " + tp)
+    None => panic("expected unsampled traceparent when consent=None")
+  }
+  t_und.finish(UploadOut::Unreached)
+
+  // 4. Mid-upload revoke then re-enable with generation bump: old trace never injects or emits
+  let r_rev = uft_reports(rt, true)
+  let t_rev = match r_rev.begin_upload_file("ws1/st-rev", "composer", 100) {
+    Some(x) => x
+    None => panic("expected trace")
+  }
+  let orig = base_headers.copy()
+  let h1 = t_rev.child_headers(orig)
+  uft_must(header_said(orig, "traceparent").is_none(), "caller headers not mutated")
+  match header_said(h1, "traceparent") {
+    Some(tp) => uft_must(tp.ends_with("-01"), "active traceparent sampled -01: " + tp)
+    None => panic("expected active traceparent")
+  }
+  let h_dup = t_rev.child_headers([("TRACEPARENT", "00-11111111111111111111111111111111-2222222222222222-01"), ("x-keep", "1")])
+  let mut tp_count = 0
+  for pair in h_dup {
+    if ascii_lower(pair.0) == "traceparent" { tp_count += 1 }
+  }
+  uft_must(tp_count == 1 && header_said(h_dup, "x-keep") == Some("1"), "replaces existing traceparent case-insensitively")
+  r_rev.on = Some(false)
+  uft_must(header_said(t_rev.child_headers(orig), "traceparent").is_none(), "no traceparent after revoke")
+  r_rev.on = Some(true)
+  r_rev.generation += 1L
+  uft_must(header_said(t_rev.child_headers(orig), "traceparent").is_none(), "old trace stays dead after re-enable + generation bump")
+  t_rev.finish(UploadOut::Failed(500, "err".to_bytes()))
+  uft_must(r_rev.spans.length() == 0 && t_rev.span.ended, "revoked old trace dropped silently")
+  let t_new = match r_rev.begin_upload_file("ws1/st-rev", "composer", 100) {
+    Some(x) => x
+    None => panic("expected new trace after re-enable")
+  }
+  match header_said(t_new.child_headers(orig), "traceparent") {
+    Some(tp) => uft_must(tp.ends_with("-01"), "new generation emits -01")
+    None => panic("expected new generation traceparent")
+  }
+  t_new.finish(UploadOut::Unreached)
+  uft_must(uft_find_spans(r_rev, "upload.file").length() == 1, "only new generation span recorded")
+
+  // 5. Account switch (generation bump with consent staying true): old trace does not emit -01
+  let r_sw = uft_reports(rt, true)
+  let t_sw = match r_sw.begin_upload_file("ws1/st-sw", "composer", 100) {
+    Some(x) => x
+    None => panic("expected trace")
+  }
+  r_sw.generation += 1L
+  uft_must(header_said(t_sw.child_headers(orig), "traceparent").is_none(), "old generation after account switch emits no traceparent")
+  t_sw.finish(UploadOut::Unreached)
+  uft_must(r_sw.spans.length() == 0 && t_sw.span.ended, "old account span dropped silently")
+
+  // 6. Bare transport (transport_traced=false, request_wrote_k=None): no traceparent leaked onto wire
+  let r_bare = uft_reports(rt, true)
+  let seen_bare : Array[Array[(String, String)]] = []
+  let tr_bare = uft_raw_transport(seen_bare, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/p\"}}".to_bytes() }))
+  })
+  station_upload_k(rt, tr_bare, "t-bare", "uk-bare", "b.bin", uft_src(16), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, upload_trace=r_bare.begin_upload_file("ws1/st-bare", "composer", 16), transport_traced=false)
+  let _ = rt.run_ready()
+  uft_must(seen_bare.length() == 1 && header_said(seen_bare[0], "traceparent").is_none(), "bare transport must not receive traceparent")
+  uft_must(uft_find_spans(r_bare, "upload.file").length() == 1, "bare transport still records upload.file locally")
+}
+
+test "upload.file never leaks filenames, digests, upload keys, or error bodies" {
+  let rt = effect::Runtime::new()
+  let r = uft_reports(rt, true)
+  let secret_name = "secret-roadmap-2026.pdf"
+  let secret_sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  let secret_key = "secret-upload-key-99"
+  let secret_body = "secret-token-xyz"
+  let calls = [0]
+  let size = UPLOAD_PART_INITIAL * 2
+  let tr = uft_traced_transport("ws1/st-pii", r, [], fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    calls[0] += 1
+    if calls[0] == 1 {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"have\":" + UPLOAD_PART_INITIAL.to_string() + "}").to_bytes() }))
+    } else {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: secret_body.to_bytes() }))
+    }
+  })
+  station_upload_k(rt, tr, "t-pii", secret_key, secret_name, uft_src(size, hash=Some(secret_sha)), fn(_n : Int) -> Unit { () }, fn(_o : UploadOut) -> Unit { () }, upload_trace=r.begin_upload_file("ws1/st-pii", "composer", size))
+  let _ = rt.run_ready()
+  uft_must(uft_find_spans(r, "upload.file").length() == 1, "must record 1 upload.file parent span before PII check")
+  uft_must(uft_find_by_prefix(r, "POST /admin/api/uploads/parts").length() == 2, "must record 2 child HTTP spans before PII check")
+  let all_json = base_codec::json_stringify(base_codec::json_arr(r.spans))
+  uft_must(!all_json.contains(secret_name), "no filename leaked")
+  uft_must(!all_json.contains(secret_sha), "no sha256 leaked")
+  uft_must(!all_json.contains(secret_key), "no upload key leaked")
+  uft_must(!all_json.contains(secret_body), "no error body leaked")
+}
+
+test "outbox inline upload nests under chat.send.e2e and real composer/board callers record their source" {
+  let rt = effect::Runtime::new()
+  let st = "ws1/st-ob"
+  let station = FileStation::new()
+  let core = dl_core(rt, station, KeptSim::new(rt))
+  uft_enable_reports(core.client_reports)
+  let seen : Array[Array[(String, String)]] = []
+  let raw_tr = uft_traced_transport(st, core.client_reports, seen, fn(_m : String, _p : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/u/inline.txt\",\"name\":\"inline.txt\",\"size\":11}}".to_bytes() }))
+  })
+  let outbox = core.local_outbox
+  outbox.register_traced_station_transport(st, raw_tr)
+  // Simulate an open chat.send.e2e parent span for thread 7 with client_key "ck-inline"
+  let send_span = core.client_reports.start_span("chat.send.e2e", 1)
+  core.client_reports.send_seq += 1
+  let sid = core.client_reports.send_seq
+  let st_trace = ChatSendTrace::{ key: "ck-inline", station: st, session: None, thread: Some(7), began: rt.now(), span: send_span, ack: None, deadline: None }
+  core.client_reports.sends.set(sid, st_trace)
+  core.client_reports.index_send(sid, st_trace)
+  outbox.send_reports = Some(core.client_reports)
+  let msg = OutboxMessage::{
+    station: st,
+    id: "m-inline",
+    client_key: "ck-inline",
+    thread: 7,
+    author: "a@example.com",
+    text: "hello world",
+    created_at: rt.now(),
+    state: "sending",
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: base_codec::json_obj([]),
+  }
+  let fk = thread_flight_key(st, 7)
+  let attempt = OutboxAttempt::{ key: "ck-inline" }
+  outbox.in_flight_threads.set(fk, attempt)
+  outbox.dispatch_inline_upload(rt, msg, raw_tr, "up-1", "inline.txt", attempt)
+  let _ = rt.run_ready()
+  let uploads = uft_find_spans(core.client_reports, "upload.file")
+  uft_must(uploads.length() == 1, "one outbox upload.file span")
+  let up = uploads[0]
+  let ua = span_attrs(up)
+  uft_must(j_str(ua, "stillfail.upload.source") == "outbox", "source=outbox")
+  uft_must(j_str(up, "parentSpanId") == send_span.span_id, "upload.file nests under chat.send.e2e")
+  uft_must(j_str(up, "traceId") == send_span.trace_id, "upload.file shares chat.send.e2e traceId")
+  let part_spans = uft_find_by_prefix(core.client_reports, "POST /admin/api/uploads/parts")
+  uft_must(part_spans.length() == 1, "one child part span")
+  uft_must(j_str(part_spans[0], "parentSpanId") == j_str(up, "spanId"), "child part nests under upload.file")
+  core.stop()
+
+  // Real composer_upload and board_put_file entry points
+  let (cp_core, ag_st, cp_station, _cp_key) = cp_setup(rt)
+  uft_enable_reports(cp_core.client_reports)
+  let _ = cp_core.composer_upload(cp_station, "u-real-1", "c.bin", uft_src(16))
+  let _ = rt.run_ready()
+  ag_st.answer("POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/u/c.bin\",\"name\":\"c.bin\",\"size\":16}}")
+  let _ = rt.run_ready()
+  let cp_uploads = uft_find_spans(cp_core.client_reports, "upload.file")
+  uft_must(cp_uploads.length() == 1, "composer_upload emitted 1 upload.file span")
+  uft_must(j_str(span_attrs(cp_uploads[0]), "stillfail.upload.source") == "composer", "composer_upload source=composer")
+
+  cp_core.client_reports.spans.clear()
+  cp_core.board_put_file(CH_WS, cp_station, "d-real-1", views::DraftAttachment::{ id: "f-real-1", name: "b.bin", size: 24L }, uft_src(24), fn() -> Bool { true })
+  let _ = rt.run_ready()
+  ag_st.answer("POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/u/b.bin\",\"name\":\"b.bin\",\"size\":24}}")
+  let _ = rt.run_ready()
+  ag_st.answer("POST", "/board/files", 200, "{\"files\":[]}")
+  let _ = rt.run_ready()
+  let bd_uploads = uft_find_spans(cp_core.client_reports, "upload.file")
+  uft_must(bd_uploads.length() == 1, "board_put_file emitted 1 upload.file span")
+  uft_must(j_str(span_attrs(bd_uploads[0]), "stillfail.upload.source") == "board", "board_put_file source=board")
+  cp_core.stop()
+}

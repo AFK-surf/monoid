@@ -1,0 +1,34 @@
+// What still.fail itself said in a chat, for the find to look in as its page says it (`sync`'s `notices_said`): its
+// messages, and how far anyone else has spoken.
+
+import "sql"
+
+/// Who still.fail speaks as (`is_system_author`), in SQL.
+let OWN_AUTHORS : String = "('system', 'station', 'ember', 'stillfail')"
+
+/// Still.fail's own messages of one thread, oldest first: each one's seq and JSON, and the number and JSON of the edit
+/// its latest text is of ("" where it is its own).
+pub fn own_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String, Int, String)]] {
+  // (each message is looked at before its edit is: most are someone else's)
+  let q = "SELECT s.seq, m.json, s.n, CASE WHEN s.n = s.seq THEN '' ELSE e.json END FROM said s " +
+  "CROSS JOIN entry m ON m.station = s.station AND m.thread = s.thread AND m.n = s.seq " +
+  "CROSS JOIN entry e ON e.station = s.station AND e.thread = s.thread AND e.n = s.n " +
+  "WHERE s.station = ? AND s.thread = ? AND json_extract(m.json, '$.authorKind') IN " + OWN_AUTHORS + " ORDER BY s.seq"
+  rows_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, Int, String) { (r.col_int(0), r.col_text(1), r.col_int(2), r.col_text(3)) })
+}
+
+/// The JSON of the edit that still.fail's message `seq` of one thread now says, None where it says its own.
+pub fn own_edit_said(db : sql::Sql, station : String, thread : Int, seq : Int) -> sql::SqlResult[Option[String]] {
+  let q = "SELECT e.json FROM said s CROSS JOIN entry e ON e.station = s.station AND e.thread = s.thread AND e.n = s.n WHERE s.station = ? AND s.thread = ? AND s.seq = ? AND s.n > s.seq"
+  row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(seq)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
+}
+
+/// The last message anyone else said in one thread, `before` that number where one is given: its number and JSON, and its
+/// words as it was last edited, None where it never was. Not one deleted since, nor a letter its station marks as one.
+pub fn others_last_in_thread(db : sql::Sql, station : String, thread : Int, before : Option[Int] = None) -> sql::SqlResult[Option[(Int, String, Option[String])]] {
+  let q = "SELECT e.n, e.json, (SELECT s.text FROM said s WHERE s.station = e.station AND s.thread = e.thread AND s.seq = e.n AND s.n > e.n) FROM entry e WHERE e.station = ?1 AND e.thread = ?2 AND e.n < coalesce(?3, e.n + 1) AND json_extract(e.json, '$.kind') = 'message' " +
+  "AND coalesce(json_extract(e.json, '$.authorKind'), '') NOT IN " + OWN_AUTHORS + " AND json_type(e.json, '$.letter') IS NOT 'object' " +
+  "AND NOT EXISTS (SELECT 1 FROM entry d WHERE d.station = e.station AND d.thread = e.thread AND d.n > e.n AND json_extract(d.json, '$.kind') = 'delete' AND json_extract(d.json, '$.target') = e.n) " +
+  "ORDER BY e.n DESC LIMIT 1"
+  row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), match before { Some(n) => sql::SqlParam::Int(n); None => sql::SqlParam::Null }], fn(r : sql::SqlRow) -> (Int, String, Option[String]) { (r.col_int(0), r.col_text(1), r.col_opt_text(2)) })
+}

@@ -297,6 +297,7 @@ test "words pressed that say another thing once that is done (a small panel's bu
     { name: "quiet words", begins: true, make: fn(row, label, _, in_turn) { quiet_action_node(row, label, fn() { }, in_turn?=in_turn) } },
     { name: "a link", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, in_turn?=in_turn) } },
     { name: "a link between marks", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, icon="copy", chevron=true, in_turn?=in_turn) } },
+    { name: "a link in the middle of its width", begins: false, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, icon="copy", in_turn?=in_turn, at=.Middle) } },
     { name: "a row", begins: false, make: fn(row, label, _, in_turn) {
       row.box(fn(b) {
         b.row(.Is(true)).gap(.Is(4.0)).padding(.Is((5.0, 2.0, 5.0, 2.0))) |> ignore

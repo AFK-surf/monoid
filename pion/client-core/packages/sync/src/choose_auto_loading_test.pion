@@ -87,7 +87,7 @@ test "auto pool loading: an opted-in row can precede its model overview" {
 
 test "auto pool loading: an enforced pool counts an unknown station once with or without profiles" {
   let (core, dbs) = pool_open(3)
-  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  core.choose_keep_target(OPS_WS, present::StationTarget::All)
   for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", ce_snapshot(true, "")) }
   for empty in [false, true] {
     if empty {

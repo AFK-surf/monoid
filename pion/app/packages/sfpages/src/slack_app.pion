@@ -186,33 +186,16 @@ fn slack_app_node(b : view::View, core : settings::Core, station : String, id : 
 /// in Slack under it where Slack gives one.
 fn slack_app_open_node(i : view::View, core : settings::Core, station : String, id : String, page_w : () -> Double, tips : sf::TipLayer) -> Unit {
   let topic = fn() { (core.topic)("slackApp", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(pairs) })).get() }
-  let view = fn() { topic().value }
-  let links = fn() { settings::field(view(), "links") }
-  let sections = fn() {
-    let out : Array[core_bus::TypedSlackSection] = []
-    for s in settings::items(view(), "sections") {
-      let one : Option[core_bus::TypedSlackSection] = sfbase::part_of(Some(s))
-      if one is Some(x) { out.push(x) }
-    }
-    core_bus::Rows::of(out)
-  }
-  let error = fn() {
-    match topic().error {
-      Some(e) => settings::error_text(e)
-      None => ""
-    }
-  }
+  let view = fn() { sfbase::slack_app_view_of(topic().value) }
+  let err_msg = fn() { collections::opt_bind(view(), fn(v) { v.error }) }
+  let error = fn() { collections::opt_map(topic().error, settings::error_text).unwrap_or("") }
   i.pick(fn() {
     if topic().error is Some(_) {
       "failed"
-    } else if view() is None {
-      "reading"
     } else {
-      match settings::text(view(), "state") {
-        "no_app" => "no_app"
-        "no_config_token" => "no_config_token"
-        "error" => "error"
-        _ => "form"
+      match view() {
+        None => "reading"
+        Some(v) => match v.state { "no_app" | "no_config_token" | "error" => v.state; _ => "form" }
       }
     }
   }, fn(p, k) {
@@ -221,19 +204,19 @@ fn slack_app_open_node(i : view::View, core : settings::Core, station : String, 
       "reading" => sf::page_note_node(p, fn() { sf::t("web-pages.slackApp.loading") }, loc="src/sfpages/slack_app.pion@stillfail")
       "no_app" =>
       sf::page_note_node(p, fn() {
-        match settings::opt_text(view(), "error") {
+        match err_msg() {
           Some(e) => sf::t("web-pages.slackApp.noApp", args=[("error", e)])
-          Option::None => sf::t("web-pages.slackApp.notConnected")
+          None => sf::t("web-pages.slackApp.notConnected")
         }
       }, loc="src/sfpages/slack_app.pion@stillfail")
       "no_config_token" =>
       sa_token_card_node(p, core, station, fn() { sf::t("web-pages.slackApp.needsToken") }, fn() { sf::t("web-pages.slackApp.needsTokenNote") }, fn() { sf::t("web-pages.slackApp.addToken") }, false)
       "error" =>
-      sa_token_card_node(p, core, station, fn() { sf::t("web-pages.slackApp.readFailed", args=[("error", settings::text(view(), "error"))]) }, fn() { "" }, fn() { sf::t("web-pages.slackApp.replaceToken") }, true)
-      _ => sa_form_node(p, core, station, id, fn() { settings::field(view(), "settings") }, links, sections, page_w, tips)
+      sa_token_card_node(p, core, station, fn() { sf::t("web-pages.slackApp.readFailed", args=[("error", err_msg().unwrap_or(""))]) }, fn() { "" }, fn() { sf::t("web-pages.slackApp.replaceToken") }, true)
+      _ => sa_form_node(p, core, station, id, view, page_w, tips)
     }
   }, loc="src/sfpages/slack_app.pion@stillfail")
-  let settings_url = fn() { settings::opt_text(links(), "settings").unwrap_or("") }
+  let settings_url = fn() { if view() is Some(v) && v.links is Some(l) { l.settings } else { "" } }
   i.show(fn() { settings_url() != "" }, fn(o) {
     sf::group_node(o, fn(g) {
       sf::link_row_node(g, fn() { sf::t("web-pages.slackApp.openInSlack") }, fn() { (core.open_link)(signals::untracked(settings_url)) }, out=true, loc="src/sfpages/slack_app.pion@stillfail")
@@ -363,20 +346,12 @@ fn sa_guide_step_node(g : view::View, n : Int, title : String, note : () -> Stri
 /// The app's form (AppForm, a card) as nodes in `p`: Slack asking for changed permissions to be approved (its page
 /// opened from it); its look and permissions; why its icon could not be made; 还原 while changed, 应用 writing what
 /// changed (the core compares it with what the form started from). Started again when Slack's settings change.
-fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, settings : () -> Option[codec::Json], links : () -> Option[codec::Json], sections : () -> core_bus::Rows[core_bus::TypedSlackSection], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
+fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, app : () -> Option[core_bus::TypedSlackAppView], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
+  let settings = fn() { collections::opt_bind(app(), fn(v) { v.settings }) }
   let me = station + "/" + id
   let key = "slack-app/" + me
-  let start = fn() {
-    match settings() {
-      Some(s) => s.stringify()
-      Option::None => ""
-    }
-  }
-  let started = signals::untracked(start)
-  let read = fn() {
-    let said : Option[core_bus::TypedSlackAppSettings] = sfbase::part_of(settings())
-    said.unwrap_or(core_bus::TypedSlackAppSettings::of(""))
-  }
+  let started = signals::untracked(settings)
+  let read = fn() { settings().unwrap_or(core_bus::TypedSlackAppSettings::of("")) }
   let d = match collections::ordered_map_get_mapkey(sa_drafts, key) {
     Some(d) if collections::ordered_map_get_mapkey(sa_started, key) == Some(started) => d
     _ => {
@@ -387,7 +362,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
     }
   }
   // (Slack's settings changed: the form started again from them)
-  p.reacts(start, fn(now) {
+  p.reacts(settings, fn(now) {
     if collections::ordered_map_get_mapkey(sa_started, key) != Some(now) {
       sa_started.set(key, now)
       sa_draft_reset(d, signals::untracked(read))
@@ -416,7 +391,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
       }, tone=.Primary, loc="src/sfpages/slack_app.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/slack_app.pion@stillfail")
-    app_fields_node(k, core, d, sections, fn() { sa_column(page_w()) - 2.0 * sa_card_in }, tips)
+    app_fields_node(k, core, d, fn() { if app() is Some(v) { v.sections } else { core_bus::Rows::of([]) } }, fn() { sa_column(page_w()) - 2.0 * sa_card_in }, tips)
     k.show(fn() { d.icon_error.get() != "" }, fn(e) { sf::card_lines_node(e, fn() { "" }, bad=fn() { d.icon_error.get() }, loc="src/sfpages/slack_app.pion@stillfail") }, loc="src/sfpages/slack_app.pion@stillfail")
     sf::card_foot_node(k, at_end=true, fn(f) {
       f.show(dirty, fn(r) {
@@ -424,7 +399,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
         |> ignore
       }, loc="src/sfpages/slack_app.pion@stillfail")
       sf::button_node(f, fn() { sf::t("web-pages.slackApp.apply") }, fn() {
-        let (input0, from, links_now) = signals::untracked(fn() { (now(), settings(), links()) })
+        let (input0, from, links_now) = signals::untracked(fn() { (now(), settings(), collections::opt_bind(app(), fn(v) { v.links })) })
         let input = slack_app_settings_json(input0)
         let icon = d.icon.untracked()
         if icon != "" && input is codec::Json::Object(m) {
@@ -432,7 +407,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
         }
         (core.call)(
           "connect.putSlackApp",
-          settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("input", input), ("from", from.unwrap_or(codec::Json::Null))]),
+          settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("input", input), ("from", if from is Some(s) { slack_app_settings_json(s) } else { codec::Json::Null })]),
           fn(r) {
             match r {
               Ok(v) => {
@@ -442,7 +417,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
                 d.icon_error.set(settings::opt_text(rv, "iconError").unwrap_or(""))
                 let install = settings::text(settings::field(rv, "links"), "install")
                 if approve {
-                  sa_approve.put(me, if install != "" { install } else { settings::text(links_now, "install") })
+                  sa_approve.put(me, if install != "" { install } else if links_now is Some(l) { l.install } else { "" })
                   // (the desktop opens Slack's page in the system's browser, at any time)
                   (core.open_link)(sa_approve.get(me).unwrap_or(""))
                 }

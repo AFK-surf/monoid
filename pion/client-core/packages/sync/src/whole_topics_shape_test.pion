@@ -2786,3 +2786,33 @@ test "stationRates evaluates directly to TypedView::StationRates with byte-exact
     _ => panic("expected CoreEvent::View(TypedView::StationRates) when online")
   }
 }
+
+test "agentCard matches AgentCardView shape when empty and full" {
+  let empty = core_bus::TypedAgentCardView::{
+    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None,
+    latest: core_bus::Rows::of([]), attention: core_bus::Rows::of([]), tasks: core_bus::Rows::of([]), plan: core_bus::Rows::of([]),
+    plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
+  }
+  ans_is("AgentCardView", "agentCard", core_bus::TypedView::AgentCard(empty), "empty", full=false)
+  let full = core_bus::TypedAgentCardView::{
+    work: Some("1h"), cost: Some("$4.20"), tokens: Some("1M"),
+    cache: Some(core_bus::TypedCardMeter::{
+      percent: 91.0, text: "91%", level: "ok", unknown: None,
+      compacted: None, compactions: None, compactions_recent: None,
+      compaction_level: None, compaction_text: None, compaction_tip: None,
+    }),
+    context: Some(core_bus::TypedCardMeter::{
+      percent: 64.0, text: "64K / 100K", level: "amber", unknown: Some(false),
+      compacted: Some("3x"), compactions: Some(3L), compactions_recent: Some(1L),
+      compaction_level: Some("amber"), compaction_text: Some("3x"), compaction_tip: Some("tip"),
+    }),
+    jobs: Some("web"),
+    latest: core_bus::Rows::of([core_bus::TypedCardLine::{ key: "now", text: "Running", now: Some(true) }]),
+    attention: core_bus::Rows::of([core_bus::TypedCardNote::{ text: "fail", level: "red", kind: Some("account"), more: Some("offline") }]),
+    tasks: core_bus::Rows::of([core_bus::TypedCardTask::{ id: "t1", kind: "agent", text: "review", kind_text: "Sub", since: 1750000000000L }]),
+    plan: core_bus::Rows::of([core_bus::TypedCardStep::{ text: "step 1", status: "completed" }]),
+    plan_text: Some("1/1"), work_line: Some("line"),
+    work_mark: Some("mark"), work_mark_short: Some("short"), work_mark_count: Some("1"),
+  }
+  ans_is("AgentCardView", "agentCard", core_bus::TypedView::AgentCard(full), "full", full=true)
+}

@@ -1130,11 +1130,13 @@ test "row_box_node: after_baseline aligns bare row_tag_node on baseline while de
         let name = collections::arr_filter(runs, fn(r) { r.text == "Claude 主账号" })[0]
         let tag = collections::arr_filter(runs, fn(r) { r.text == "Ultra" })[0]
         if !((name.base - tag.base).abs() < 0.05) { panic("assertion failed at page_node_wbtest.mbt:1263: web=\{web} \{cfg.0} scale=\{dmath::format_double_shortest(scale)}: base \{dmath::format_double_shortest(name.base)} vs \{dmath::format_double_shortest(tag.base)}") }
-        let mcp = collections::arr_filter(runs, fn(r) { r.text == "MCP 服务" })[0]
-        let badge = collections::arr_filter(runs, fn(r) { r.text == "共享" })[0]
-        // (filled pill stays vertically centred with title rather than sinking onto text baseline)
-        let mcp_mid = (mcp.top + mcp.bottom) / 2.0
-        let badge_mid = (badge.top + badge.bottom) / 2.0
+        // (filled pill stays vertically centred with title rather than sinking onto text baseline; compare layout boxes
+        // because Tester::text_runs now includes words_optical_ink's glyph-ink shift inside badge_node)
+        let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+        let mcp_box = collections::arr_filter(drawn, fn(d) { d.words == "MCP 服务" })[0]
+        let badge_box = collections::arr_filter(drawn, fn(d) { d.words == "共享" })[0]
+        let mcp_mid = mcp_box.y + mcp_box.h / 2.0
+        let badge_mid = badge_box.y + badge_box.h / 2.0
         if !((mcp_mid - badge_mid).abs() < 0.25) { panic("assertion failed at page_node_wbtest.mbt:1272: web=\{web} \{cfg.0} scale=\{dmath::format_double_shortest(scale)}: badge mid \{dmath::format_double_shortest(badge_mid)} vs title mid \{dmath::format_double_shortest(mcp_mid)}") }
       }
     }
