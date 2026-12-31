@@ -62,6 +62,12 @@ fn install_web_assets() -> Unit {
       None => ()
     }
   })
+  ui::on_message("asset:color_icons_cold.gz", fn(_, b) {
+    match b {
+      Some(bytes) => store.provide_color_icons_cold(bytes)
+      None => ()
+    }
+  })
   let carried = CarriedFaces::{ inter: "".to_bytes(), regular: "".to_bytes(), semibold: "".to_bytes() }
   sfbase::register_share_files(fn() { share_files_of(carried) })
   // (the web's own Inter, WOFF2 as the page fetched it: sfbase gives it to the host's UI face the frame it comes)

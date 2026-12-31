@@ -6,101 +6,105 @@ import "view"
 // of `invar_logos::linux_logo()` and `invar_logos::chrome_logo()` in `color_logo_shapes.pion`).
 // Every colour icon renders on a single `view::View` node with zero monochrome tint, zero extra wrapper nodes,
 // and zero `host_image_bytes_known` cache overhead.
+//
+// `is_color_icon`, `is_color_hot_icon`, and `is_color_picker_icon` are pure string checks so startup callers
+// never touch cold icon data. `color_icon_hot_of` holds only the 10 automatic device icons compiled into `sf`;
+// the 79 picker-only icons are registered via `register_color_icons_cold` (Native) or lazy-loaded from
+// `color_icons_cold.gz` via `register_color_icons_cold_gz` (Web).
 
 ///|
-/// The `invar_icons_color` drawing for explicit colour icon key `name` (`"color:<name>"`), if any.
-pub fn color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+/// Whether `name` names one of the 10 automatic device colour icons kept on the hot path.
+fn is_color_hot_icon(name : String) -> Bool {
   match name {
-    "color:mail" => Some(invar_icons_color::mail())
-    "color:chat" => Some(invar_icons_color::chat())
-    "color:bell" => Some(invar_icons_color::bell())
-    "color:inbox" => Some(invar_icons_color::inbox())
-    "color:phone" => Some(invar_icons_color::phone())
-    "color:mic" => Some(invar_icons_color::mic())
-    "color:headphones" => Some(invar_icons_color::headphones())
-    "color:megaphone" => Some(invar_icons_color::megaphone())
-    "color:folder" => Some(invar_icons_color::folder())
-    "color:package" => Some(invar_icons_color::package())
-    "color:file" => Some(invar_icons_color::file())
-    "color:book" => Some(invar_icons_color::book())
-    "color:bookmark" => Some(invar_icons_color::bookmark())
-    "color:clipboard" => Some(invar_icons_color::clipboard())
-    "color:archive" => Some(invar_icons_color::archive())
-    "color:printer" => Some(invar_icons_color::printer())
-    "color:calendar" => Some(invar_icons_color::calendar())
-    "color:clock" => Some(invar_icons_color::clock())
-    "color:alarm-clock" => Some(invar_icons_color::alarm_clock())
-    "color:hourglass" => Some(invar_icons_color::hourglass())
-    "color:image" => Some(invar_icons_color::image())
-    "color:camera" => Some(invar_icons_color::camera())
-    "color:music" => Some(invar_icons_color::music())
-    "color:music-album" => Some(invar_icons_color::music_album())
-    "color:palette" => Some(invar_icons_color::palette())
-    "color:brush" => Some(invar_icons_color::brush())
-    "color:lock" => Some(invar_icons_color::lock())
-    "color:shield-check" => Some(invar_icons_color::shield_check())
-    "color:credit-card" => Some(invar_icons_color::credit_card())
-    "color:key" => Some(invar_icons_color::key())
-    "color:wallet" => Some(invar_icons_color::wallet())
-    "color:shopping-bag" => Some(invar_icons_color::shopping_bag())
-    "color:gift" => Some(invar_icons_color::gift())
-    "color:tag" => Some(invar_icons_color::tag())
-    "color:receipt" => Some(invar_icons_color::receipt())
-    "color:coin" => Some(invar_icons_color::coin())
-    "color:terminal" => Some(invar_icons_color::terminal())
-    "color:cpu" => Some(invar_icons_color::cpu())
-    "color:database" => Some(invar_icons_color::database())
-    "color:server" => Some(invar_icons_color::server())
-    "color:hard-drive" => Some(invar_icons_color::hard_drive())
-    "color:battery" => Some(invar_icons_color::battery())
-    "color:laptop" => Some(invar_icons_color::laptop())
-    "color:monitor" => Some(invar_icons_color::monitor())
-    "color:smartphone" => Some(invar_icons_color::smartphone())
-    "color:mini-pc" => Some(invar_icons_color::mini_pc())
-    "color:mini-pc-studio" => Some(invar_icons_color::mini_pc_studio())
-    "color:monitor-windows" => Some(invar_icons_color::monitor_windows())
-    "color:laptop-pro" => Some(invar_icons_color::laptop_pro())
-    "color:smartphone-island" => Some(invar_icons_color::smartphone_island())
-    "color:smartphone-android" => Some(invar_icons_color::smartphone_android())
-    "color:calculator" => Some(invar_icons_color::calculator())
-    "color:foldable-phone" => Some(invar_icons_color::foldable_phone())
-    "color:foldable-phone-back" => Some(invar_icons_color::foldable_phone_back())
-    "color:foldable-phone-half" => Some(invar_icons_color::foldable_phone_half())
-    "color:foldable-phone-open" => Some(invar_icons_color::foldable_phone_open())
-    "color:foldable-phone-open-back" => Some(invar_icons_color::foldable_phone_open_back())
-    "color:foldable-phone-laptop" => Some(invar_icons_color::foldable_phone_laptop())
-    "color:foldable-phone-tent" => Some(invar_icons_color::foldable_phone_tent())
-    "color:search" => Some(invar_icons_color::search())
-    "color:settings" => Some(invar_icons_color::settings())
-    "color:wrench" => Some(invar_icons_color::wrench())
-    "color:hammer" => Some(invar_icons_color::hammer())
-    "color:flask" => Some(invar_icons_color::flask())
-    "color:magnet" => Some(invar_icons_color::magnet())
-    "color:map-pin" => Some(invar_icons_color::map_pin())
-    "color:home" => Some(invar_icons_color::home())
-    "color:building" => Some(invar_icons_color::building())
-    "color:globe" => Some(invar_icons_color::globe())
-    "color:compass" => Some(invar_icons_color::compass())
-    "color:car" => Some(invar_icons_color::car())
-    "color:rocket" => Some(invar_icons_color::rocket())
-    "color:sun" => Some(invar_icons_color::sun())
-    "color:moon" => Some(invar_icons_color::moon())
-    "color:cloud" => Some(invar_icons_color::cloud())
-    "color:cloud-sun" => Some(invar_icons_color::cloud_sun())
-    "color:flame" => Some(invar_icons_color::flame())
-    "color:leaf" => Some(invar_icons_color::leaf())
-    "color:heart" => Some(invar_icons_color::heart())
-    "color:star" => Some(invar_icons_color::star())
-    "color:trophy" => Some(invar_icons_color::trophy())
-    "color:medal" => Some(invar_icons_color::medal())
-    "color:crown" => Some(invar_icons_color::crown())
-    "color:light-bulb" => Some(invar_icons_color::light_bulb())
-    "color:puzzle" => Some(invar_icons_color::puzzle())
-    "color:trash" => Some(invar_icons_color::trash())
-    "color:user" => Some(invar_icons_color::user())
-    "color:comma-logo" => Some(invar_icons_color::comma_logo())
-    "color:comma-logo-tile" => Some(invar_icons_color::comma_logo_tile())
-    _ => Option::None
+    "color:server" | "color:monitor" | "color:mini-pc" | "color:mini-pc-studio" | "color:monitor-windows" | "color:laptop-pro" | "color:smartphone-island" | "color:smartphone-android" | "color:foldable-phone" | "color:foldable-phone-open" => true
+    _ => false
+  }
+}
+
+///|
+/// Whether `name` names one of the 79 picker-only colour icons kept off the hot path.
+fn is_color_picker_icon(name : String) -> Bool {
+  match name {
+    "color:mail"
+    | "color:chat"
+    | "color:bell"
+    | "color:inbox"
+    | "color:phone"
+    | "color:mic"
+    | "color:headphones"
+    | "color:megaphone"
+    | "color:folder"
+    | "color:package"
+    | "color:file"
+    | "color:book"
+    | "color:bookmark"
+    | "color:clipboard"
+    | "color:archive"
+    | "color:printer"
+    | "color:calendar"
+    | "color:clock"
+    | "color:alarm-clock"
+    | "color:hourglass"
+    | "color:image"
+    | "color:camera"
+    | "color:music"
+    | "color:music-album"
+    | "color:palette"
+    | "color:brush"
+    | "color:lock"
+    | "color:shield-check"
+    | "color:credit-card"
+    | "color:key"
+    | "color:wallet"
+    | "color:shopping-bag"
+    | "color:gift"
+    | "color:tag"
+    | "color:receipt"
+    | "color:coin"
+    | "color:terminal"
+    | "color:cpu"
+    | "color:database"
+    | "color:hard-drive"
+    | "color:battery"
+    | "color:laptop"
+    | "color:smartphone"
+    | "color:calculator"
+    | "color:foldable-phone-back"
+    | "color:foldable-phone-half"
+    | "color:foldable-phone-open-back"
+    | "color:foldable-phone-laptop"
+    | "color:foldable-phone-tent"
+    | "color:search"
+    | "color:settings"
+    | "color:wrench"
+    | "color:hammer"
+    | "color:flask"
+    | "color:magnet"
+    | "color:map-pin"
+    | "color:home"
+    | "color:building"
+    | "color:globe"
+    | "color:compass"
+    | "color:car"
+    | "color:rocket"
+    | "color:sun"
+    | "color:moon"
+    | "color:cloud"
+    | "color:cloud-sun"
+    | "color:flame"
+    | "color:leaf"
+    | "color:heart"
+    | "color:star"
+    | "color:trophy"
+    | "color:medal"
+    | "color:crown"
+    | "color:light-bulb"
+    | "color:puzzle"
+    | "color:trash"
+    | "color:user"
+    | "color:comma-logo"
+    | "color:comma-logo-tile" => true
+    _ => false
   }
 }
 
@@ -111,23 +115,51 @@ fn is_color_logo(name : String) -> Bool {
 }
 
 ///|
+/// The `invar_icons_color` drawing for the 10 hot automatic device icons, if `name` matches one.
+fn color_icon_hot_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+  match name {
+    "color:server" => Some(invar_icons_color::server())
+    "color:monitor" => Some(invar_icons_color::monitor())
+    "color:mini-pc" => Some(invar_icons_color::mini_pc())
+    "color:mini-pc-studio" => Some(invar_icons_color::mini_pc_studio())
+    "color:monitor-windows" => Some(invar_icons_color::monitor_windows())
+    "color:laptop-pro" => Some(invar_icons_color::laptop_pro())
+    "color:smartphone-island" => Some(invar_icons_color::smartphone_island())
+    "color:smartphone-android" => Some(invar_icons_color::smartphone_android())
+    "color:foldable-phone" => Some(invar_icons_color::foldable_phone())
+    "color:foldable-phone-open" => Some(invar_icons_color::foldable_phone_open())
+    _ => Option::None
+  }
+}
+
+///|
+/// The `invar_icons_color` drawing for hot automatic device icon key `name` (`"color:<name>"`), if any.
+/// Returns `None` for the 79 cold picker icons, brand logos, monochrome keys, and unknown keys.
+pub fn color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+  color_icon_hot_of(name)
+}
+
+///|
 /// Whether `name` names a colour device/brand icon (`"color:<name>"`, rendered without monochrome tint).
 pub fn is_color_icon(name : String) -> Bool {
-  color_icon_of(name) is Some(_) || is_color_logo(name)
+  is_color_hot_icon(name) || is_color_logo(name) || is_color_picker_icon(name)
 }
 
 ///|
 /// Shapes for colour device or brand icon `name` at `size` points square (`dark`: on a dark ground).
 pub fn color_icon_shapes(name : String, size : Double, dark~ : Bool = false) -> Array[paint::Shape] {
-  match color_icon_of(name) {
-    Some(c) => invar_icons_color::color_shapes(c, size, dark=dark)
-    Option::None =>
-    match name {
-      "color:linux" => color_linux_shapes(size)
-      "color:chrome" => color_chrome_shapes(size)
-      _ => []
-    }
+  match name {
+    "color:linux" => return color_linux_shapes(size)
+    "color:chrome" => return color_chrome_shapes(size)
+    _ => ()
   }
+  if color_icon_hot_of(name) is Some(c) {
+    return invar_icons_color::color_shapes(c, size, dark=dark)
+  }
+  if is_color_picker_icon(name) {
+    return cold_color_icon_shapes(name, size, dark)
+  }
+  []
 }
 
 ///|

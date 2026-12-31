@@ -5,6 +5,7 @@
 //   4. Graceful fallback on disconnect and on corrupt gzip payload
 
 import "sf"
+import "sf_assets_data"
 import "signals"
 
 fn check_web_assets(cond : Bool, msg : String) -> Unit {
@@ -119,4 +120,50 @@ test "sf_assets_web late math_glyphs arrival invalidates signals::computed readi
   check_web_assets(has_math.get(), "computed recomputes to true when math_glyphs arrives late")
   store.clear_on_disconnect()
   check_web_assets(!has_math.get(), "computed recomputes back to false on disconnect")
+}
+
+test "sf_assets_web cold color icons lifecycle: absent -> corrupt/invalid rejected -> decompress + drop -> signal invalidation -> disconnect" {
+  sf::reset_assets()
+  let store = WebAssetStore::new()
+  let host_redraws = signals::ref_new(0)
+  store.on_redraw(fn() { host_redraws.v = host_redraws.v + 1 })
+  store.install()
+
+  let has_rocket = signals::computed(fn(_) {
+    sf::color_icon_shapes("color:rocket", 16.0).length() > 0
+  })
+
+  // 1. Initial absent state: hot icons still render, cold icons return empty
+  check_web_assets(sf::color_icon_shapes("color:mini-pc", 16.0).length() > 0, "hot device icon renders without cold asset")
+  check_web_assets(!has_rocket.get(), "cold icon starts empty before arrival")
+  check_web_assets(!store.has_compressed_color_icons_cold_cache(), "cold icon cache initially empty")
+
+  // 2. Corrupt payload rejected cleanly without drop
+  store.provide_color_icons_cold("not-a-gzip".to_bytes())
+  check_web_assets(host_redraws.v == 1, "corrupt cold icon arrival triggered redraw")
+  check_web_assets(sf::cold_color_icon_table() is None, "corrupt gzip stays in fallback")
+  check_web_assets(store.color_icons_cold_drops() == 0, "corrupt cold icon gzip not dropped")
+
+  // 3. Valid gzip of plain text "OK" rejected by CICO header validation without drop
+  store.provide_color_icons_cold(sample_gzip_text_ok())
+  check_web_assets(host_redraws.v == 2, "invalid CICO gzip triggered redraw")
+  check_web_assets(sf::cold_color_icon_table() is None, "plain text OK gzip rejected as invalid cold color table")
+  check_web_assets(store.color_icons_cold_drops() == 0, "invalid CICO gzip must not trigger drop")
+
+  // 4. Real color_icons_cold.gz decompresses once, invalidates computed, and releases compressed cache
+  store.provide_color_icons_cold(sf_assets_data::color_icons_cold_gz())
+  check_web_assets(host_redraws.v == 3, "valid cold icon arrival triggered redraw")
+  check_web_assets(store.has_compressed_color_icons_cold_cache(), "compressed cache held before decompress")
+  check_web_assets(has_rocket.get(), "computed recomputes to true when cold icons arrive late")
+  check_web_assets(store.color_icons_cold_drops() == 1, "compressed cold icon cache dropped once after decompress")
+  check_web_assets(!store.has_compressed_color_icons_cold_cache(), "compressed cold icon cache released")
+  check_web_assets(sf::color_icon_shapes("color:rocket", 16.0).length() > 0, "cached cold icon renders")
+  check_web_assets(store.color_icons_cold_drops() == 1, "no duplicate drop on cached cold icon read")
+
+  // 5. Disconnect clears cold icon table back to empty while hot icon stays rendered
+  store.clear_on_disconnect()
+  check_web_assets(host_redraws.v == 4, "disconnect triggered redraw")
+  check_web_assets(!has_rocket.get(), "computed recomputes back to false on disconnect")
+  check_web_assets(!store.has_compressed_color_icons_cold_cache(), "compressed cold icon cache cleared on disconnect")
+  check_web_assets(sf::color_icon_shapes("color:mini-pc", 16.0).length() > 0, "hot device icon unaffected by disconnect")
 }

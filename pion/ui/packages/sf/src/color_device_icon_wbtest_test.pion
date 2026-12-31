@@ -117,3 +117,185 @@ test "glyph_drawn_node preserves filled dot layers for fallback monochrome icons
     panic("dice-5 lost dot shapes: got \{shape_count}, expected at least \{lines.length() + dots.length()}")
   }
 }
+
+///|
+test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux and chrome without overlap" {
+  let hot_keys = [
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:laptop-pro",
+    "color:monitor-windows",
+    "color:monitor",
+    "color:server",
+    "color:smartphone-island",
+    "color:smartphone-android",
+    "color:foldable-phone",
+    "color:foldable-phone-open",
+  ]
+  let cold_keys = [
+    "color:mail",
+    "color:chat",
+    "color:bell",
+    "color:inbox",
+    "color:phone",
+    "color:mic",
+    "color:headphones",
+    "color:megaphone",
+    "color:folder",
+    "color:package",
+    "color:file",
+    "color:book",
+    "color:bookmark",
+    "color:clipboard",
+    "color:archive",
+    "color:printer",
+    "color:calendar",
+    "color:clock",
+    "color:alarm-clock",
+    "color:hourglass",
+    "color:image",
+    "color:camera",
+    "color:music",
+    "color:music-album",
+    "color:palette",
+    "color:brush",
+    "color:lock",
+    "color:shield-check",
+    "color:credit-card",
+    "color:key",
+    "color:wallet",
+    "color:shopping-bag",
+    "color:gift",
+    "color:tag",
+    "color:receipt",
+    "color:coin",
+    "color:terminal",
+    "color:cpu",
+    "color:database",
+    "color:hard-drive",
+    "color:battery",
+    "color:laptop",
+    "color:smartphone",
+    "color:calculator",
+    "color:foldable-phone-back",
+    "color:foldable-phone-half",
+    "color:foldable-phone-open-back",
+    "color:foldable-phone-laptop",
+    "color:foldable-phone-tent",
+    "color:search",
+    "color:settings",
+    "color:wrench",
+    "color:hammer",
+    "color:flask",
+    "color:magnet",
+    "color:map-pin",
+    "color:home",
+    "color:building",
+    "color:globe",
+    "color:compass",
+    "color:car",
+    "color:rocket",
+    "color:sun",
+    "color:moon",
+    "color:cloud",
+    "color:cloud-sun",
+    "color:flame",
+    "color:leaf",
+    "color:heart",
+    "color:star",
+    "color:trophy",
+    "color:medal",
+    "color:crown",
+    "color:light-bulb",
+    "color:puzzle",
+    "color:trash",
+    "color:user",
+    "color:comma-logo",
+    "color:comma-logo-tile",
+  ]
+  if hot_keys.length() != 10 {
+    panic("expected 10 hot keys, got \{hot_keys.length()}")
+  }
+  if cold_keys.length() != 79 {
+    panic("expected 79 cold keys, got \{cold_keys.length()}")
+  }
+  for k in hot_keys {
+    if !is_color_hot_icon(k) {
+      panic("is_color_hot_icon(\{k}) must be true")
+    }
+    if is_color_picker_icon(k) {
+      panic("hot key \{k} must not match is_color_picker_icon")
+    }
+    if is_color_logo(k) {
+      panic("hot key \{k} must not match is_color_logo")
+    }
+    if !is_color_icon(k) {
+      panic("is_color_icon(\{k}) must be true")
+    }
+    if !(color_icon_hot_of(k) is Some(_)) {
+      panic("color_icon_hot_of(\{k}) must return Some")
+    }
+    if !(color_icon_of(k) is Some(_)) {
+      panic("color_icon_of(\{k}) must return Some")
+    }
+    if color_icon_shapes(k, 16.0).length() == 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
+    }
+  }
+  match cold_color_icon_table() {
+    Some(tbl) => if cold_color_table_count(tbl) != 79 {
+      panic("expected 79 cold icons in cold_color_icon_table, got \{cold_color_table_count(tbl)}")
+    }
+    None => panic("expected cold_color_icon_table to decode")
+  }
+  for k in cold_keys {
+    if is_color_hot_icon(k) {
+      panic("cold key \{k} must not match is_color_hot_icon")
+    }
+    if !is_color_picker_icon(k) {
+      panic("is_color_picker_icon(\{k}) must be true")
+    }
+    if is_color_logo(k) {
+      panic("cold key \{k} must not match is_color_logo")
+    }
+    if !is_color_icon(k) {
+      panic("is_color_icon(\{k}) must be true")
+    }
+    if color_icon_hot_of(k) is Some(_) {
+      panic("color_icon_hot_of(\{k}) must return None for cold key")
+    }
+    if color_icon_of(k) is Some(_) {
+      panic("color_icon_of(\{k}) must return None for cold key in sf")
+    }
+    if color_icon_shapes(k, 16.0).length() == 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
+    }
+  }
+  let logos = ["color:linux", "color:chrome"]
+  for k in logos {
+    if !is_color_logo(k) || !is_color_icon(k) {
+      panic("logo \{k} must be recognized as color logo and color icon")
+    }
+    if is_color_hot_icon(k) || is_color_picker_icon(k) {
+      panic("logo \{k} must not be classified as hot or picker icon")
+    }
+    if color_icon_of(k) is Some(_) || color_icon_hot_of(k) is Some(_) {
+      panic("logo \{k} must not resolve through color_icon_of")
+    }
+    if color_icon_shapes(k, 16.0).length() == 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
+    }
+  }
+  let unknowns = ["color:does-not-exist", "laptop", ""]
+  for k in unknowns {
+    if is_color_icon(k) || is_color_hot_icon(k) || is_color_picker_icon(k) || is_color_logo(k) {
+      panic("unknown key \{k} must not match any color icon predicate")
+    }
+    if color_icon_of(k) is Some(_) || color_icon_hot_of(k) is Some(_) {
+      panic("unknown key \{k} must return None from color_icon_of")
+    }
+    if color_icon_shapes(k, 16.0).length() != 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be empty")
+    }
+  }
+}
