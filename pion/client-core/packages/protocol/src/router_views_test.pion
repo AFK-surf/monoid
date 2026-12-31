@@ -2942,3 +2942,39 @@ test "view_as_json_from reuses unchanged Rigs, RigRequestRow, and Devices Json p
   guard base_codec::json_get(dj0, "devices") is Some(base_codec::Json::Arr(da0)) && base_codec::json_get(dj1, "devices") is Some(base_codec::Json::Arr(da1)) else { panic("devs arr") }
   rv_must(physical_equal(da0[1], da1[1]) && !physical_equal(da0[0], da1[0]), "unchanged device reuses Json pointer")
 }
+
+test "view_as_json_from reuses unchanged Vaults row pointers and enables wire_delta_view" {
+  rv_must(wire_delta_view("vaults", false), "vaults must enable wire_delta_view")
+  let mk_row = fn(id : String, items : Int64) {
+    core_bus::TypedVaultRow::{
+      id, name: id, owner: "u1", owner_name: "Alice", mine: true, vault_scope: Some("personal"), manages: Some(true),
+      members: core_bus::Rows::of([]), station: "s1", station_name: "S1", items, devices: 1L,
+      open: true, keyed: true, missing: 0L, recoverable: false, lasts: None, waits: None,
+      authorized_devices: None, pending_devices: None, join_requests: None, unjoined_count: None,
+      asked_to: None, ask_fallback: None,
+    }
+  }
+  let mk_view = fn(rows : Array[core_bus::TypedVaultRow]) {
+    core_bus::TypedView::Vaults(core_bus::TypedVaultsView::{
+      own_device_count: Some(1L), available: true, locked: false, can_sign: true, state_text: None, confirm_text: None,
+      set_up: true, vaults: core_bus::Rows::of(rows), requests: core_bus::Rows::of([]), refused: core_bus::Rows::of([]),
+      plain: None, plain_left: None, status_text: "3 条", status_bad: false, can_create_workspace: None,
+      has_recovery: None, available_workspace_vaults: None, this_device_code: None, this_device_text: None,
+      this_device_tofu_code: None, this_lock_code: None, security_notice_text: None, locked_reason: None,
+      tofu_candidate: None, setup_pending: None, recovery_lost: None, can_recover_replaced: None, state: None,
+      tombstone_only: None, old_device_recent: None, blocked_stations: None, legacy_stations: None,
+      archived_vault_count: None, reset_notice_text: None, can_revert_reset: None, latest_reset_gen: None,
+      latest_reset_from: None, latest_reset_to: None, latest_reset_at: None, latest_reset_at_text: None,
+      latest_reset_device_text: None, reset_step: None,
+    })
+  }
+  let r0 = mk_row("v0", 1L)
+  let r1 = mk_row("v1", 2L)
+  let vv0 = mk_view([r0, r1])
+  let vj0 = view_as_json(vv0)
+  let vv1 = mk_view([mk_row("v0", 9L), r1])
+  let vj1 = view_as_json_from(Some((vv0, vj0)), vv1)
+  rv_must(json_equal(vj1, view_as_json(vv1)), "patched vaults equals fresh")
+  guard base_codec::json_get(vj0, "vaults") is Some(base_codec::Json::Arr(va0)) && base_codec::json_get(vj1, "vaults") is Some(base_codec::Json::Arr(va1)) else { panic("vaults arr") }
+  rv_must(physical_equal(va0[1], va1[1]) && !physical_equal(va0[0], va1[0]), "unchanged vault row reuses Json pointer")
+}

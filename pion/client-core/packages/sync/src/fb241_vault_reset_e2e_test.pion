@@ -1,3 +1,4 @@
+import "core_bus"
 // FB-241 R2 Client Core E2E regression tests.
 // Every test uses DISTINCT seeds for device log `key` vs vault `sign_key` (P0-3).
 // Covers:
@@ -2625,14 +2626,22 @@ test "FB-241 R9 Client Core: partial create picks acked station, uncovered safeR
   // --- R9 Item 6 [Opus R8 P2-1]: While safe mode is ON, active resetWal does not show state=="resetting";
   // once safe mode turns OFF, state resumes "resetting" with resetStep.
   let lk4 = w4.core.vault_lock_of(LW_WS)
-  let base_safe : Array[(String, base_codec::Json)] = []
-  w4.core.vault_apply_reset_view_fields(LW_WS, base_safe, w2_held(w4.core), lk4, None, [], true, "en")
-  let safe_view = base_codec::json_obj(base_safe)
-  vt_must(vj_text(safe_view, "state") != "resetting" && vault_reset_wal_of(w2_held(w4.core), W2_SUB).is_some(), "R9 Item 6: safe mode view must not show resetting: " + base_codec::json_stringify(safe_view))
-  let base_off : Array[(String, base_codec::Json)] = []
-  w4.core.vault_apply_reset_view_fields(LW_WS, base_off, w2_held(w4.core), lk4, None, [], false, "en")
-  let off_view = base_codec::json_obj(base_off)
-  vt_must(vj_text(off_view, "state") == "resetting" && vj_text(off_view, "resetStep") == "put_reset", "R9 Item 6: safe mode off must restore resetting view: " + base_codec::json_stringify(off_view))
+  let base_v = core_bus::TypedVaultsView::{
+    own_device_count: None, available: true, locked: false, can_sign: false, state_text: None, confirm_text: None,
+    set_up: false, vaults: core_bus::Rows::of([]), requests: core_bus::Rows::of([]), refused: core_bus::Rows::of([]),
+    plain: None, plain_left: None, status_text: "", status_bad: false, can_create_workspace: None,
+    has_recovery: None, available_workspace_vaults: None, this_device_code: None, this_device_text: None,
+    this_device_tofu_code: None, this_lock_code: None, security_notice_text: None, locked_reason: None,
+    tofu_candidate: None, setup_pending: None, recovery_lost: None, can_recover_replaced: None, state: None,
+    tombstone_only: None, old_device_recent: None, blocked_stations: None, legacy_stations: None,
+    archived_vault_count: None, reset_notice_text: None, can_revert_reset: None, latest_reset_gen: None,
+    latest_reset_from: None, latest_reset_to: None, latest_reset_at: None, latest_reset_at_text: None,
+    latest_reset_device_text: None, reset_step: None,
+  }
+  let safe_view = w4.core.vault_apply_reset_view_fields(LW_WS, base_v, w2_held(w4.core), lk4, None, [].take_imm(), true, "en")
+  vt_must(safe_view.state != Some("resetting") && vault_reset_wal_of(w2_held(w4.core), W2_SUB).is_some(), "R9 Item 6: safe mode view must not show resetting: " + safe_view.state.unwrap_or(""))
+  let off_view = w4.core.vault_apply_reset_view_fields(LW_WS, base_v, w2_held(w4.core), lk4, None, [], false, "en")
+  vt_must(off_view.state == Some("resetting") && off_view.reset_step == Some("put_reset"), "R9 Item 6: safe mode off must restore resetting view: " + off_view.state.unwrap_or(""))
 }
 
 test "FB-241 R10: real vault_take_chains ordering, fail-closed missing safeRoot, and S1 write/read after unlock" {

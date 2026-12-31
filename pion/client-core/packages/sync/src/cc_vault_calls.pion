@@ -165,7 +165,7 @@ fn ClientCore::vault_run(
   match call_name {
     "vault.state" =>
     match self.vaults_view(ws) {
-      Ok(j) => ok(j)
+      Ok(v) => ok(protocol::view_as_json(core_bus::TypedView::Vaults(v)))
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
     }
     "vault.lock" => {
