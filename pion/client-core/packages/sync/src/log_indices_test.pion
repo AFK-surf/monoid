@@ -1,7 +1,45 @@
+import "base_codec"
 import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
+
+fn li_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("log_indices_test: " + q + ": " + e.message)
+  }
+}
+
+fn li_count_entry_scan(ran : Array[String]) -> Int {
+  let mut n = 0
+  for q in ran {
+    if q.starts_with("SELECT n FROM entry ") { n += 1 }
+  }
+  n
+}
+
+fn li_count_cov(ran : Array[String]) -> Int {
+  let mut n = 0
+  for q in ran {
+    if q == store::ENTRY_SPAN_COVERAGE { n += 1 }
+  }
+  n
+}
+
+fn li_range(lo : Int, hi : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in lo..=hi { out.push(x) }
+  out
+}
+
+fn li_seed_range(db : sql::Sql, st : String, th : Int, lo : Int, hi : Int) -> Unit {
+  li_exec(
+    db,
+    "WITH RECURSIVE r(n) AS (VALUES(" + lo.to_string() + ") UNION ALL SELECT n + 1 FROM r WHERE n < " + hi.to_string() +
+    ") INSERT INTO entry (station, thread, n, json) SELECT '" + st + "', " + th.to_string() + ", n, '{}' FROM r",
+  )
+}
 
 fn sample_log(db : sql::Sql, numbers : Array[Int]) -> LogIndex {
   let guard_ = store::DbGuard::new(["entry"], require_trusted=false)
@@ -71,6 +109,101 @@ test "incremental log numbers and binary hole search match a set through 2000 ch
     for n in sorted { if n >= from && n <= to { count += 1 } }
     b5a_must(index.between(from, to).length() == count, "count")
   }
+  db.close()
+  sh.dispose()
+}
+
+test "log_numbers_between_checked short-circuits via entry_span for empty, contiguous, disjoint, and null-bound threads and falls back on holes or unready state" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "log-idx-span", 0)
+  let db = core.db
+  b5a_must(db.verified_tables.contains(store::ENTRY_SPAN_READY), "entry_span must be ready on fresh db")
+  // th=2 contiguous [1..100], th=3 contiguous [-2..2], th=4 hole [10..20] + [25..30]
+  li_exec(db, "BEGIN IMMEDIATE")
+  li_seed_range(db, CO_ST, 2, 1, 100)
+  li_seed_range(db, CO_ST, 3, -2, 2)
+  li_seed_range(db, CO_ST, 4, 10, 20)
+  li_seed_range(db, CO_ST, 4, 25, 30)
+  li_exec(db, "COMMIT")
+  core.log_indices.clear()
+
+  // 1) Empty thread (th=1): 0 entry scans, 1 coverage lookup.
+  sh.ran.clear()
+  let empty = core.entry_window_numbers(CO_ST, 1, 1, 50, false)
+  b5a_must(empty == [], "empty thread")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 1, "empty thread uses entry_span only")
+
+  // 2) Contiguous thread (th=2): window, disjoint left/right, full, and deleted edge bounds (NULL min_n/max_n).
+  sh.ran.clear()
+  let win = core.entry_window_numbers(CO_ST, 2, 50, 80, false)
+  b5a_must(win == li_range(50, 80), "contiguous window")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 1, "contiguous window uses entry_span only")
+
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 0, 0, false) == [], "disjoint left")
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 101, 150, false) == [], "disjoint right")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 2, "disjoint ranges skip entry")
+
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, -1, 2147483647, false) == li_range(1, 100), "full contiguous")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 1, "full contiguous uses entry_span only")
+
+  // Delete lowest & highest so entry_span.min_n and max_n become NULL; COALESCE recovers via PK seek.
+  li_exec(db, "DELETE FROM entry WHERE station = '" + CO_ST + "' AND thread = 2 AND n IN (1, 100)")
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 1, 10, false) == li_range(2, 10), "null min_n recovered")
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 95, 100, false) == li_range(95, 99), "null max_n recovered")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 2, "null bounds skip entry scan")
+  // Restore 1 and 100 for later suffix concat test.
+  li_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 2, 1, '{}'), ('" + CO_ST + "', 2, 100, '{}')")
+
+  // 3) Negative range contiguous thread (th=3: [-2..2]): unbounded vs bounded from < 0.
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 3, -1, 2147483647, false) == [-2, -1, 0, 1, 2], "unbounded includes negative n")
+  b5a_must(core.entry_window_numbers(CO_ST, 3, -1, 1, false) == [-1, 0, 1], "bounded clamps negative from")
+  b5a_must(core.entry_window_numbers(CO_ST, 3, -10, -3, false) == [], "disjoint negative")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 3, "negative thread uses entry_span only")
+
+  // 4) Thread with internal hole (th=4: [10..20] + [25..30]).
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 4, 1, 9, false) == [], "hole disjoint left")
+  b5a_must(core.entry_window_numbers(CO_ST, 4, 31, 50, false) == [], "hole disjoint right")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 2, "hole disjoint skips entry")
+
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 4, 18, 27, false) == [18, 19, 20, 25, 26, 27], "hole intersecting fallback")
+  b5a_must(li_count_entry_scan(sh.ran) == 1 && li_count_cov(sh.ran) == 1, "hole intersecting falls back to entry")
+
+  // 5) ENTRY_SPAN_READY absent: must fall back cleanly without querying entry_span.
+  db.verified_tables.remove(store::ENTRY_SPAN_READY)
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 50, 60, false) == li_range(50, 60), "unready fallback")
+  b5a_must(li_count_entry_scan(sh.ran) == 1 && li_count_cov(sh.ran) == 0, "unready skips entry_span")
+  db.verified_tables.set(store::ENTRY_SPAN_READY, true)
+
+  // 6) Held suffix concatenation via entry_span keeps and extends the cached suffix.
+  core.log_indices.clear()
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 80, 100, true) == li_range(80, 100), "seed held suffix")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 1, "seed suffix via entry_span")
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 50, 100, false) == li_range(50, 100), "extend held suffix")
+  b5a_must(li_count_entry_scan(sh.ran) == 0 && li_count_cov(sh.ran) == 1, "extend suffix via entry_span")
+  sh.ran.clear()
+  b5a_must(core.entry_window_numbers(CO_ST, 2, 55, 65, false) == li_range(55, 65), "serve from extended cache")
+  b5a_must(sh.ran.length() == 0, "extended cache serves zero SQL")
+
+  // 7) Invalidated extra DbGuard returns None and never caches.
+  core.log_indices.clear()
+  let bad_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = bad_guard.settle(db)
+  li_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 2, 101, '{}')")
+  let res = core.log_numbers_between_checked(CO_ST, base_codec::json_int(2), true, 1, 101, true, extra=Some((db, bad_guard, false)))
+  b5a_must(res.is_none(), "stale extra guard must return None")
+  let k = log_index_key(CO_ST, base_codec::json_stringify(base_codec::json_int(2)), true)
+  b5a_must(core.log_indices.get(db, k, db.write_generation()).is_none(), "stale extra guard must not cache")
+
   db.close()
   sh.dispose()
 }

@@ -75,7 +75,7 @@ fn ow_open(name : String, last : Int, read : Int, held : Array[Int], rows : Opti
   for i in from..<s.ran.length() {
     let q = s.ran[i]
     if q == store::SQL_EDITS_PAST { past += 1 } else if q.contains("SELECT n, json FROM entry") { items += 1 }
-    if q.contains("SELECT n FROM entry") && !q.contains("LIMIT 1") { numbers += 1 }
+    if q == store::ENTRY_SPAN_COVERAGE || (q.contains("SELECT n FROM entry") && !q.contains("LIMIT 1")) { numbers += 1 }
   }
   OwOpen::{ core, s, items, numbers, past, out }
 }
