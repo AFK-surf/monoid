@@ -7,12 +7,14 @@ base_codec = { workspace = true }
 effect = { workspace = true }
 host_shim = { workspace = true }
 js_json = { workspace = true }
+jscase = { workspace = true }
 nodepath = { workspace = true }
 sessions_core = { workspace = true }
 transcript_io = { workspace = true }
 
 [dev-dependencies]
 fs = { workspace = true }
+station_fs_ops = { workspace = true }
 
 [link.test.linux]
 c_sources = ["../host_shim/native/station_host.c", "native/no_shell_test.c"]

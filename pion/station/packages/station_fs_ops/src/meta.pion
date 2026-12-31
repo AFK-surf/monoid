@@ -67,7 +67,7 @@ fn mode_of(m : fs::Metadata) -> Int64 {
   }
 }
 
-/// lstat's (`follow`: stat's) kind, size, mode, inode, mtime and ctime in ms; null when nothing is there.
+/// lstat's (`follow`: stat's) kind, size, mode, inode, hard links, mtime and ctime in ms; null when nothing is there.
 pub fn op_lstat(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let follow = optional_bool(a, "follow", false)?
   let path = str_of(a, "path")?
@@ -87,6 +87,7 @@ pub fn op_lstat(w : World, a : base_codec::Json) -> Result[base_codec::Json, Str
       ("size", jint(m.size)),
       ("mode", jint(mode_of(m))),
       ("ino", jint(ino)),
+      ("nlink", jint(m.nlink)),
       ("mtimeMs", base_codec::json_num(mtime)),
       // std/fs floors negative times too. For nonnegative times sec * 1000 + nsec / 1000000
       // equals JS mtimeNs / 1000000n, even when Node's double rounds up.

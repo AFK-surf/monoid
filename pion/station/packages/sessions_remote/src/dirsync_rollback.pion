@@ -19,6 +19,8 @@ struct SyncUndo {
   removed_submodules : Array[(String, String)]
 }
 
+/// `paths` and all that they are in, each after what it is in: by depth, as a disk that does not tell upper from lower
+/// case may have it under another spelling.
 fn sync_undo_paths(host : RemoteHost, root : String, paths : Array[String]) -> Array[String] {
   let ordered : Map[String, Bool] = Map::new()
   for path in paths {
@@ -30,6 +32,8 @@ fn sync_undo_paths(host : RemoteHost, root : String, paths : Array[String]) -> A
   }
   let out = ordered.keys()
   sort_strings_js(out)
+  let depth = fn(abs : String) -> Int { split_char(abs, host.sep.to_bytes()[0]).length() }
+  merge_sort_by(out, fn(a, b) { depth(a) - depth(b) })
   out
 }
 

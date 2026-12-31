@@ -230,7 +230,7 @@ test "links, modes, hard links, Git blob ids and lstat" (w : World) {
   check(js(ok(w, "fs.stat", args([("path", jstr(dir))]))) == "\"dir\"", "stat dir")
   check(js(ok(w, "fs.stat", args([("path", jstr(p(dir, "none")))]))) == "null", "stat none")
   let st = ok(w, "fs.lstat", args([("path", jstr(p(dir, "plain.txt")))]))
-  check(js(field(st, "kind")) == "\"file\"" && js(field(st, "size")) == "4", "lstat kind size")
+  check(js(field(st, "kind")) == "\"file\"" && js(field(st, "size")) == "4" && js(field(st, "nlink")) == "1", "lstat kind size links")
   match (field(st, "ino"), field(st, "mtimeMs"), field(st, "ctimeMs")) {
     (base_codec::Json::Num(i, _), base_codec::Json::Num(m, _), base_codec::Json::Num(c, _)) => check(i > 0.0 && m > 0.0 && c > 0.0, "times")
     _ => check(false, "lstat numbers")
@@ -246,6 +246,7 @@ test "links, modes, hard links, Git blob ids and lstat" (w : World) {
   check(contains(err_of(w, "fs.chmod", args([("path", jstr(p(dir, "plain.txt")))])), "mode is required"), "chmod mode")
   check(js(ok(w, "fs.link", args([("from", jstr(p(dir, "plain.txt"))), ("to", jstr(p(dir, "hard")))]))) == "true", "link")
   check(js(ok(w, "fs.link", args([("from", jstr(p(dir, "plain.txt"))), ("to", jstr(p(dir, "hard")))]))) == "false", "link again")
+  check(js(field(ok(w, "fs.lstat", args([("path", jstr(p(dir, "hard")))])), "nlink")) == "2", "lstat hard links")
   // `printf '中\n' | git hash-object --stdin`
   check(js(ok(w, "fs.gitblob", args([("path", jstr(p(dir, "plain.txt"))), ("size", jint(4L))]))) == "\"74088efd486cfe7ecada1b668aa911b8f767b99a\"", "gitblob")
   check(contains(err_of(w, "fs.gitblob", args([("path", jstr(p(dir, "plain.txt"))), ("size", jint(5L))])), "changed while it was read"), "gitblob size")
