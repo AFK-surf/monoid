@@ -222,6 +222,45 @@ pub fn builtin_fs_files_json_from_event(payload : proto::Json) -> String {
   if arr.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(arr)) }
 }
 
+pub fn builtin_fs_parse_i64(s : String) -> Int64 {
+  let t = s.trim()
+  if t == "" { return 0L }
+  let mut out = 0L
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i) & 0xFF
+    if c >= 48 && c <= 57 { out = out * 10L + (c - 48).to_int64() } else { return 0L }
+  }
+  out
+}
+
+pub fn builtin_fs_eff_base(w : World, domain : String) -> String {
+  match builtin_fs_api_override() {
+    Some(o) => o
+    None => host_connects::feishu_base_url(w, domain)
+  }
+}
+
+pub fn builtin_fs_cached_host_token(
+  w : World,
+  stop : host_runtime::CancelToken,
+  cache : Mutex[(String, Int64)],
+  base : String,
+  app_id : String,
+  app_secret : String,
+) -> String {
+  if app_id == "" || app_secret == "" { return "" }
+  let now = clock_monotonic_us() / 1000L
+  let cur = cache.with_lock(fn(p) { p })
+  if cur.0 != "" && now < cur.1 { return cur.0 }
+  match host_connects::feishu_tenant_token_cancel(w, stop, base, app_id, app_secret) {
+    Ok(tok) => {
+      cache.with_lock(fn(_) { cache.set((tok, now + 3000000L)) })
+      tok
+    }
+    Err(_) => ""
+  }
+}
+
 /// Converts a `plugin_proto::Json` value to `base_codec::Json` (used for card callback bridge).
 pub fn proto_to_base_json(j : proto::Json) -> base_codec::Json {
   match base_codec::json_parse(proto::json_text(j)) {

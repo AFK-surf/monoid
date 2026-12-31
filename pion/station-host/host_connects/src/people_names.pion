@@ -827,7 +827,7 @@ pub fn feishu_user_email(u : base_codec::Json) -> String {
   http::ascii_lower(raw)
 }
 
-fn feishu_learn_person(
+pub fn feishu_learn_person(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,

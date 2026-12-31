@@ -444,7 +444,7 @@ pub fn prepare_connect_http_ask(
         Some(b) => b.to_string()
         None => ""
       }
-      let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value)?
+      let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value, json_field=plan.json_field)?
       final_body = Some(sub_body.to_bytes())
     } else {
       headers.push((plan.header, plan.prefix + s.value))
@@ -631,7 +631,7 @@ fn connect_http_inner(
           Some(b) => b.to_string()
           None => ""
         }
-        let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value)?
+        let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value, json_field=plan.json_field)?
         req_body = Some(sub_body.to_bytes())
       } else {
         headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })

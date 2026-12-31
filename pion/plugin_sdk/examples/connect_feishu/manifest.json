@@ -6,7 +6,7 @@
   "summary": "Bridges chats to Feishu / Lark bots over outbound binary WebSocket long connections.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "connect": "v1alpha2" },
-  "wasm": { "file": "plugin.wasm", "sha256": "62f2185931da45a957b4d0e26260884d2aa8dbb766aa583fb7eafd106a77084a", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "b6739be4d030d262fb3c4d831a7f86906c50185df6a06c97bb209a42690897cd", "profile": "core1+bulk+signext" },
   "contributes": {
     "connect": {
       "kind": "feishu",
@@ -42,7 +42,20 @@
         "mode": "inject",
         "inject": {
           "hosts": ["open.feishu.cn", "open.larksuite.com"],
-          "location": "json_body"
+          "location": "json_body",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "jsonField": "app_secret"
+        }
+      },
+      {
+        "key": "app_secret_ws",
+        "label": "Feishu WS app secret",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["open.feishu.cn", "open.larksuite.com"],
+          "location": "json_body",
+          "path": "/callback/ws/endpoint",
+          "jsonField": "AppSecret"
         }
       }
     ]

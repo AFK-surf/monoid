@@ -33,16 +33,22 @@ pub fn fs_lower(s : String) -> String {
 
 pub fn fs_replace_all(s : String, old : String, repl : String) -> String {
   if old == "" { return s }
-  let mut out = s
+  let first = s.index_of(old)
+  if first < 0 { return s }
+  let sb = StringBuilder::new()
   let mut at = 0
-  while at <= out.length() - old.length() {
-    let idx = out.slice(at, out.length()).index_of(old)
+  let slen = s.length()
+  let olen = old.length()
+  while at <= slen - olen {
+    let idx = s.slice(at, slen).index_of(old)
     if idx < 0 { break }
     let p = at + idx
-    out = out.slice(0, p) + repl + out.slice(p + old.length(), out.length())
-    at = p + repl.length()
+    sb.write_string(s.slice(at, p))
+    sb.write_string(repl)
+    at = p + olen
   }
-  out
+  sb.write_string(s.slice(at, slen))
+  sb.to_string()
 }
 
 pub fn fs_base_url(cfg : proto::Json) -> String {
@@ -73,16 +79,69 @@ pub fn fs_json_code(body : String) -> Int64 {
   }
 }
 
-pub fn fs_dedup_check_and_mark(ring : Array[String], id : String) -> Bool {
+pub fn fs_dedup_has(ring : Array[String], id : String) -> Bool {
   if id == "" { return false }
   for x in ring {
     if x == id { return true }
   }
+  false
+}
+
+pub fn fs_dedup_mark(ring : Array[String], id : String) -> Unit {
+  if id == "" || fs_dedup_has(ring, id) { return }
   ring.push(id)
   if ring.length() > FS_DEDUP_CAP {
     let _ = ring.remove(0)
   }
+}
+
+pub fn fs_dedup_check_and_mark(ring : Array[String], id : String) -> Bool {
+  if fs_dedup_has(ring, id) { return true }
+  fs_dedup_mark(ring, id)
   false
+}
+
+pub fn fs_is_post_json(s : String) -> Bool {
+  if !s.starts_with("{\"zh_cn\":") { return false }
+  match proto::parse_json_limited(s, 64) {
+    Ok(j) => match proto::jget(j, "zh_cn") {
+      Some(z) => match proto::jget(z, "content") {
+        Some(proto::Json::Arr(_)) => true
+        _ => false
+      }
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
+pub fn fs_sanitize_att_name(raw : String, fallback : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let b = raw.code_unit_at(i) & 0xFF
+    let bad = b < 32 || b == 127 || b == 47 || b == 92 || b == 60 || b == 62 || b == 58 || b == 34 || b == 124 || b == 63 || b == 42
+    sb.write_byte((if bad { 95 } else { b }) as Byte)
+  }
+  let mut cleaned = fs_trim(sb.to_string())
+  while cleaned.length() > 0 {
+    let last = cleaned.code_unit_at(cleaned.length() - 1) & 0xFF
+    if last == 46 || last == 32 { cleaned = cleaned.slice(0, cleaned.length() - 1) } else { break }
+  }
+  cleaned = fs_trim(cleaned)
+  if cleaned == "" || cleaned == "." || cleaned == ".." { return fallback }
+  let mut dot = -1
+  for i in 0..<cleaned.length() {
+    if (cleaned.code_unit_at(i) & 0xFF) == 46 { dot = i }
+  }
+  let (stem, ext) = if dot > 0 {
+    (cleaned.slice(0, dot), fs_utf8_prefix(cleaned.slice(dot, cleaned.length()), 16))
+  } else {
+    (cleaned, "")
+  }
+  let max_stem = 120 - ext.length()
+  let safe_stem = fs_utf8_prefix(if stem != "" { stem } else { "file" }, max_stem)
+  let out = safe_stem + ext
+  if out == "" || out == "." || out == ".." { fallback } else { out }
 }
 
 pub fn fs_url_encode_seg(s : String) -> String {
@@ -151,18 +210,25 @@ fn unwrap_post(content : proto::Json) -> proto::Json {
 }
 
 fn mention_text(name : String, open_id : String, bot_open_id : String) -> String {
-  if open_id != "" && open_id == bot_open_id { "" }
-  else if name != "" { "@" + name }
-  else if open_id != "" { "@" + open_id }
-  else { "" }
+  if open_id != "" && open_id != bot_open_id && open_id != "all" {
+    if name != "" {
+      "@" + name + " (<at id=" + open_id + "></at>)"
+    } else {
+      "<at id=" + open_id + "></at>"
+    }
+  } else {
+    "@" + (if name != "" { name } else { open_id })
+  }
 }
 
 fn strip_at_tokens(s : String) -> String {
   let out = StringBuilder::new()
+  let mut wrote = false
   for tok in s.split(" ") {
     if tok != "" && !tok.starts_with("@") {
-      if out.to_string().length() > 0 { out.write_string(" ") }
+      if wrote { out.write_string(" ") }
       out.write_string(tok)
+      wrote = true
     }
   }
   fs_trim(out.to_string())
@@ -170,7 +236,7 @@ fn strip_at_tokens(s : String) -> String {
 
 fn is_fresh_cmd(s : String) -> Bool {
   let l = fs_lower(fs_trim(s))
-  l == "/new" || l == "-new" || l == "/reset" || l == "-reset"
+  l == "\u{65B0}\u{4F1A}\u{8BDD}" || l == "\u{65B0}\u{5BF9}\u{8BDD}" || l == "new session" || l == "/new"
 }
 
 fn att_json(id : String, name : String, ref_str : String, content_type : String) -> proto::Json {
@@ -213,7 +279,7 @@ pub fn fs_parse_im_event(
   let chat_id = proto::jstr_or(m, "chat_id", "")
   if user == "" || msg_id == "" || chat_id == "" { return None }
   let content_raw = proto::jstr_or(m, "content", "{}")
-  let content = match proto::parse_json_limited(if content_raw != "" { content_raw } else { "{}" }, 2048) {
+  let content = match proto::parse_json(if content_raw != "" { content_raw } else { "{}" }) {
     Ok(j) => j
     Err(_) => proto::obj([])
   }
@@ -222,6 +288,13 @@ pub fn fs_parse_im_event(
   let atts : Array[proto::Json] = []
   let had_keys : Array[String] = []
   let mut files_missed = 0
+  let push_att = fn(id : String, name : String, fallback : String, ref_str : String, ct : String) -> Unit {
+    if atts.length() < proto::MAX_CONNECT_EVENT_ATTACHMENTS {
+      atts.push(att_json(id, fs_sanitize_att_name(name, fallback), ref_str, ct))
+    } else {
+      files_missed = files_missed + 1
+    }
+  }
   let mut has_non_text = false
   let mut addressed = false
   let mut said = ""
@@ -279,14 +352,14 @@ pub fn fs_parse_im_event(
           let k = proto::jstr_or(el, "image_key", "")
           if k != "" {
             had_keys.push(k)
-            atts.push(att_json(k, k + ".png", fs_resource_ref(msg_id, k, "image"), "image/png"))
+            push_att(k, k + ".png", "image.png", fs_resource_ref(msg_id, k, "image"), "image/png")
           }
         } else if tag == "media" {
           let k = proto::jstr_or(el, "file_key", "")
           if k != "" {
             had_keys.push(k)
             let fn_ = proto::jstr_or(el, "file_name", k + ".mp4")
-            atts.push(att_json(k, fn_, fs_resource_ref(msg_id, k, "file"), "video/mp4"))
+            push_att(k, fn_, k + ".mp4", fs_resource_ref(msg_id, k, "file"), "video/mp4")
           }
         } else if tag == "code_block" {
           let lang = fs_lower(proto::jstr_or(el, "language", ""))
@@ -310,13 +383,13 @@ pub fn fs_parse_im_event(
         if had_keys.contains(fk) { continue }
         had_keys.push(fk)
         let fn_ = proto::jstr_or(fi, "file_name", fk)
-        atts.push(att_json(fk, fn_, fs_resource_ref(msg_id, fk, "file"), "application/octet-stream"))
+        push_att(fk, fn_, fk, fs_resource_ref(msg_id, fk, "file"), "application/octet-stream")
       }
     }
   } else if msg_type == "image" {
     let k = proto::jstr_or(content, "image_key", "")
     if k != "" {
-      atts.push(att_json(k, k + ".png", fs_resource_ref(msg_id, k, "image"), "image/png"))
+      push_att(k, k + ".png", "image.png", fs_resource_ref(msg_id, k, "image"), "image/png")
     }
   } else if msg_type == "file" || msg_type == "audio" || msg_type == "media" {
     let k = proto::jstr_or(content, "file_key", "")
@@ -324,7 +397,7 @@ pub fn fs_parse_im_event(
       let fn_ = proto::jstr_or(content, "file_name", "")
       let dflt = if msg_type == "audio" { k + ".opus" } else if msg_type == "media" { k + ".mp4" } else { k }
       let ct = if msg_type == "audio" { "audio/opus" } else if msg_type == "media" { "video/mp4" } else { "application/octet-stream" }
-      atts.push(att_json(k, if fn_ != "" { fn_ } else { dflt }, fs_resource_ref(msg_id, k, "file"), ct))
+      push_att(k, if fn_ != "" { fn_ } else { dflt }, dflt, fs_resource_ref(msg_id, k, "file"), ct)
     }
   } else {
     said = "[" + (if msg_type != "" { msg_type } else { "message" }) + "]"

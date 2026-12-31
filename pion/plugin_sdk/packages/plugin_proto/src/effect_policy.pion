@@ -583,9 +583,10 @@ fn check_http_request(
         if enc != BODY_UTF8 {
           return Err(policy_err("http_body", "a `json_body` secret requires `utf8` bodyEncoding"))
         }
-        if count_ws_secret_placeholder(body) != 1 {
-          return Err(policy_err("secret_placeholder", "a `json_body` secret body must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once"))
+        if plan.path.length() == 0 || u.path != plan.path {
+          return Err(policy_err("secret_path", "a `json_body` secret may only be sent to `" + plan.path + "`"))
         }
+        validate_json_body_secret_shape(body, plan.json_field)?
       }
     }
     None => ()
@@ -1117,14 +1118,48 @@ pub fn apply_ws_send_secret(payload : String, secret_value : String) -> Result[(
   Ok((out, escaped))
 }
 
-/// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in a UTF-8 JSON HTTP
-/// request body with its JSON-string-escaped form, failing closed if the resulting UTF-8 byte length exceeds
-/// `MAX_HTTP_BODY`. Returns `(substituted_body, escaped_secret)`.
-pub fn apply_json_body_secret(body : String, secret_value : String) -> Result[(String, String), PolicyError] {
-  check_secret_value(secret_value)?
+/// Validates that `body` is a JSON object containing `json_field` whose exact string value is
+/// `WS_SECRET_PLACEHOLDER`, with no second occurrence of the placeholder anywhere in `body`.
+pub fn validate_json_body_secret_shape(body : String, json_field : String) -> Result[Unit, PolicyError] {
+  if json_field.length() == 0 {
+    return Err(policy_err("secret_field", "a `json_body` secret requires a non-empty `jsonField`"))
+  }
   if count_ws_secret_placeholder(body) != 1 {
     return Err(policy_err("secret_placeholder", "a `json_body` secret body must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once"))
   }
+  let parsed = match parse_json_limited(body, 256) {
+    Ok(v) => v
+    Err(_) => return Err(policy_err("http_body", "a `json_body` secret body must be a valid JSON object"))
+  }
+  match parsed {
+    Json::Obj(fs) => {
+      let mut found = false
+      for f in fs {
+        if f.0 == json_field {
+          if found {
+            return Err(policy_err("secret_field", "duplicate `" + json_field + "` field in `json_body` request"))
+          }
+          match f.1 {
+            Json::Str(v) if v == WS_SECRET_PLACEHOLDER => found = true
+            _ => return Err(policy_err("secret_field", "field `" + json_field + "` must be the exact string `" + WS_SECRET_PLACEHOLDER + "`"))
+          }
+        }
+      }
+      if !found {
+        return Err(policy_err("secret_field", "a `json_body` secret body must contain top-level field `" + json_field + "`"))
+      }
+      Ok(())
+    }
+    _ => Err(policy_err("http_body", "a `json_body` secret body must be a JSON object"))
+  }
+}
+
+/// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in a UTF-8 JSON HTTP
+/// request body (verified as the exact top-level `json_field` string value) with its JSON-string-escaped form,
+/// failing closed if the resulting UTF-8 byte length exceeds `MAX_HTTP_BODY`. Returns `(substituted_body, escaped_secret)`.
+pub fn apply_json_body_secret(body : String, secret_value : String, json_field~ : String = "") -> Result[(String, String), PolicyError] {
+  check_secret_value(secret_value)?
+  validate_json_body_secret_shape(body, json_field)?
   let idx = body.index_of(WS_SECRET_PLACEHOLDER)
   let escaped = escape_json_string_content(secret_value)
   let out = body.slice(0, idx) + escaped + body.slice(idx + WS_SECRET_PLACEHOLDER.length(), body.length())

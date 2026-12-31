@@ -222,8 +222,11 @@ pub struct InjectSpec {
   pub hosts : Array[String]
   pub header : String
   pub prefix : String
-  /// `header` (default) or `url_path` (single `{{MONOID_SECRET}}` placeholder in HTTPS URL path).
+  /// `header` (default), `url_path` (single `{{MONOID_SECRET}}` placeholder in HTTPS URL path),
+  /// or `json_body` (single `{{MONOID_SECRET}}` placeholder as exact top-level `json_field` at exact `path`).
   pub location : String
+  pub path : String
+  pub json_field : String
 }
 
 /// How a person signs in with their own account for a `signin` secret (OAuth 2.0 device flow, RFC 8628): the host
@@ -1360,7 +1363,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         if mode == "inject" || mode == "signin" {
           match jget(x, "inject") {
             Some(ij) =>
-            if check_keys(v, ij, p + ".inject", ["hosts", "header", "prefix", "location"]) {
+            if check_keys(v, ij, p + ".inject", ["hosts", "header", "prefix", "location", "path", "jsonField"]) {
               let location = opt_str(v, ij, "location", p + ".inject", "header")
               if location != "header" && location != "url_path" && location != "json_body" {
                 v.add(p + ".inject.location", "invalid", "must be `header`, `url_path`, or `json_body`")
@@ -1407,7 +1410,40 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
                 }
                 (h, pre)
               }
-              inject = Some(InjectSpec::{ hosts, header, prefix, location })
+              let (inj_path, json_field) = if location == "json_body" {
+                let sp = opt_str(v, ij, "path", p + ".inject", "")
+                let mut path_ok = sp.length() > 0 && sp.length() <= 256 && sp.starts_with("/") && !sp.contains("*") &&
+                !sp.contains("?") && !sp.contains("#") && !sp.contains("..") && !sp.contains("\\")
+                for i in 0..<sp.length() {
+                  let b = sp.code_unit_at(i) & 0xFF
+                  if b <= 32 || b >= 127 { path_ok = false }
+                }
+                if !path_ok {
+                  v.add(p + ".inject.path", "invalid", "a `json_body` secret requires an exact ASCII path starting with `/` (no wildcards, query, fragment, or `..`)")
+                }
+                let jf = opt_str(v, ij, "jsonField", p + ".inject", "")
+                let mut jf_ok = jf.length() > 0 && jf.length() <= 64
+                for i in 0..<jf.length() {
+                  let b = jf.code_unit_at(i) & 0xFF
+                  let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+                  if !ok { jf_ok = false }
+                }
+                if !jf_ok {
+                  v.add(p + ".inject.jsonField", "invalid", "a `json_body` secret requires a top-level `jsonField` matching `[A-Za-z0-9_-]{1,64}`")
+                }
+                (sp, jf)
+              } else {
+                let sp = opt_str(v, ij, "path", p + ".inject", "")
+                if sp.length() > 0 {
+                  v.add(p + ".inject.path", "invalid", "only a `json_body` secret sets `path`")
+                }
+                let jf = opt_str(v, ij, "jsonField", p + ".inject", "")
+                if jf.length() > 0 {
+                  v.add(p + ".inject.jsonField", "invalid", "only a `json_body` secret sets `jsonField`")
+                }
+                ("", "")
+              }
+              inject = Some(InjectSpec::{ hosts, header, prefix, location, path: inj_path, json_field })
             }
             None => v.add(p + ".inject", "missing", "an injected secret names its hosts and header")
           }

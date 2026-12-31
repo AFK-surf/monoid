@@ -1173,7 +1173,7 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
           return self.fail_redacted(id, pe)
         }
         is_url_path_secret = true
-        match proto::apply_json_body_secret(body, sv) {
+        match proto::apply_json_body_secret(body, sv, json_field=plan.json_field) {
           Ok((sub, _)) => wire_body = sub
           Err(pe) => {
             self.violate(pe.code, pe.message)

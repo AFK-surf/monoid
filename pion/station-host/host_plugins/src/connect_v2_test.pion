@@ -568,7 +568,7 @@ test "connect v2 (4b): json_body secret injects escaped JSON, forbids redirects,
   "\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
   "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"}," +
   "\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"JB\",\"transports\":[\"ws\"],\"capabilities\":[\"attachments_in\",\"attachments_out\"]}}," +
-  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]},\"identityClaim\":true,\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\"}}]}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]},\"identityClaim\":true,\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}}]}," +
   "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
   let m = cv2_parse_manifest(raw_m)
   let secret_val = "s3cr\"et\\tok123"

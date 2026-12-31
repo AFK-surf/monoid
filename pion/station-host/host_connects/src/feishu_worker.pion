@@ -302,10 +302,71 @@ fn feishu_list_messages(w : World, link : FeishuLink, chat : String, since_ms : 
 
 // Where a chat's catch-up left off reading (`surface.ts` `catchUps`): from `since`, kept through `through`, the page
 // token to go on from. Kept for the worker's life, so a run cut at its pages goes on from there the next time.
-struct FeishuCatchUpAt {
+pub struct FeishuCatchUpAt {
   since : Int64
   through : Int64
   token : String
+}
+
+/// Resolves whether `chat_id` is a Feishu topic group using `feishu_chat_topic_cached` and
+/// returns `(is_topic_group, learned_chat_name)`.
+pub fn feishu_is_topic_group_cached(
+  w : World,
+  stop : host_runtime::CancelToken,
+  cache : Map[String, Bool],
+  data_dir : String,
+  base : String,
+  tenant_token : String,
+  connect_id : String,
+  chat_id : String,
+  msg_thread_id : String,
+  root_id : String,
+  p2p : Bool,
+  feishu_threads : Bool,
+) -> (Bool, Option[Option[String]]) {
+  let mut learned_chat_name : Option[Option[String]] = if p2p { Some(None) } else { None }
+  let is_topic = if msg_thread_id != "" && !p2p {
+    let fallback = !feishu_threads && feishu_threads_topic_root(data_dir, connect_id, root_id).is_none()
+    feishu_chat_topic_cached(cache, chat_id, fn() -> Option[base_codec::Json] {
+      if tenant_token == "" { return None }
+      match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+        Ok((st, body, _)) if st >= 200 && st < 300 => match feishu_parse_chat_info_ok(body) {
+          Some(info) => {
+            let nm = j_str(info, "name").trim()
+            if nm != "" { learned_chat_name = Some(Some(nm)) }
+            Some(info)
+          }
+          None => None
+        }
+        _ => None
+      }
+    }, fallback)
+  } else {
+    false
+  }
+  (is_topic, learned_chat_name)
+}
+
+/// Runs one native `feishu_catch_up` pass for the built-in Feishu plugin bridge, reusing
+/// `FeishuSeenTracker`, `feishu_heard`, `feishu_chat_topic_cached`, and `feishu_learn_person/channel`.
+pub fn feishu_catch_up_once(
+  w : World,
+  data_dir : String,
+  base : String,
+  tenant_token : String,
+  cfg : LiveConnectConfig,
+  bot_open_id : String,
+  people : PeopleNames,
+  inbound : Channel[ConnectInboundEvent],
+  seen : FeishuSeenTracker,
+  reads : Mutex[Map[String, FeishuCatchUpAt]],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  if tenant_token == "" || host_runtime::cancelled(stop) { return }
+  let oid = if bot_open_id != "" { bot_open_id } else { feishu_fetch_bot_open_id(w, stop, base, tenant_token) }
+  if host_runtime::cancelled(stop) { return }
+  let link = FeishuLink::{ data_dir, base, tenant_token, people, inbound, seen, stop }
+  feishu_catch_up(w, link, cfg, oid, reads)
 }
 
 // What was said in the chats with a conversation while the station was not connected (`surface.ts` `catchingUp`),

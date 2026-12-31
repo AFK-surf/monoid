@@ -45,7 +45,7 @@ test "connect_feishu: im.message.receive_v1 text, post, mention, image, file, ca
     "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"},{\"key\":\"@_user_2\",\"id\":{\"open_id\":\"ou_bob\"},\"name\":\"Bob\"}]}}}",
   ) { Ok(j) => j; Err(e) => panic(e) }
   let pev = match fs_parse_im_event(text_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("expected parsed") }
-  ck(proto::jstr_or(pev, "text", "") == " hello @Bob", "mentions resolved: " + proto::jstr_or(pev, "text", ""))
+  ck(proto::jstr_or(pev, "text", "") == "@Bot hello @Bob (<at id=ou_bob></at>)", "mentions resolved: " + proto::jstr_or(pev, "text", ""))
   ck(proto::jstr_or(pev, "threadId", "") == "omt_1" && proto::jstr_or(pev, "replyTo", "") == "om_parent", "thread/reply resolved")
   let meta = proto::jget(pev, "meta").unwrap_or(proto::Json::Null)
   ck(proto::jbool(meta, "addressed") == Some(true) && proto::jstr_or(meta, "tenant", "") == "t1", "addressed and tenant preserved")
@@ -133,4 +133,71 @@ test "connect_feishu: hardening (utf8 prefix, varint/chunk overflow, conflicting
   ck(POST.uploaded[POST.sent_idx].2 == "k1", "first attachment preserved before send ack")
   POST.sent_idx = 1
   ck(POST.uploaded[POST.sent_idx].2 == "k2", "second attachment reachable after increment")
+}
+
+test "connect_feishu: R3 regressions (dedup mark, post json, fresh cmds, 500-line post, 17 atts, sanitize, 100KB strip)" {
+  // P1-1: dedup check without marking
+  let ring : Array[String] = []
+  ck(!fs_dedup_has(ring, "ev-fail"), "not marked initially")
+  ck(!fs_dedup_has(ring, "ev-fail"), "still not marked after failed delivery")
+  fs_dedup_mark(ring, "ev-fail")
+  ck(fs_dedup_has(ring, "ev-fail"), "marked after durable ack")
+
+  // P1-5: fs_is_post_json
+  ck(fs_is_post_json("{\"zh_cn\":{\"content\":[[{\"tag\":\"md\",\"text\":\"**hi**\"}]]}}"), "post JSON detected")
+  ck(!fs_is_post_json("{\"schema\":\"2.0\",\"body\":{\"elements\":[]}}"), "card JSON not mistaken for post")
+  ck(!fs_is_post_json("plain text"), "plain text not mistaken for post")
+
+  // P1-6: exact native fresh command vocabulary
+  ck(is_fresh_cmd("\u{65B0}\u{4F1A}\u{8BDD}") && is_fresh_cmd("\u{65B0}\u{5BF9}\u{8BDD}") && is_fresh_cmd("new session") && is_fresh_cmd("/new"), "native fresh cmds accepted")
+  ck(!is_fresh_cmd("/reset") && !is_fresh_cmd("-new") && !is_fresh_cmd("-reset"), "non-native fresh cmds rejected")
+
+  // P1-7: 500-line post parses completely (no 2048-node cap loss)
+  let ps = StringBuilder::new()
+  ps.write_string("{\"title\":\"\",\"content\":[")
+  for i in 0..<500 {
+    if i > 0 { ps.write_string(",") }
+    ps.write_string("[{\"tag\":\"text\",\"text\":\"line " + (i + 1).to_string() + "\",\"style\":[]}]")
+  }
+  ps.write_string("]}")
+  let post500_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev500\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_500\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(ps.to_string())) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe500 = match fs_parse_im_event(post500_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("post500 missing") }
+  ck(proto::jstr_or(pe500, "text", "").contains("line 500"), "500-line post parsed to line 500")
+
+  // P1-7: 17 attachments -> 16 kept, filesMissed == 1
+  let isb = StringBuilder::new()
+  isb.write_string("{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"imgs\"}]")
+  for i in 0..<17 {
+    isb.write_string(",[{\"tag\":\"img\",\"image_key\":\"img_" + (i + 1).to_string() + "\"}]")
+  }
+  isb.write_string("]}")
+  let img17_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev17\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_17\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(isb.to_string())) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe17 = match fs_parse_im_event(img17_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("img17 missing") }
+  ck(proto::jarr(pe17, "attachments").length() == 16, "17 attachments capped at 16")
+  ck(proto::jint_or(proto::jget(pe17, "meta").unwrap_or(proto::Json::Null), "filesMissed", 0L) == 1L, "overflow counted in filesMissed")
+
+  // P1-7: filename sanitization (slashes & long UTF-8 names preserving extension)
+  let sn = fs_sanitize_att_name("Q1/Q2:report*.pdf", "f")
+  ck(!sn.contains("/") && !sn.contains(":") && !sn.contains("*") && sn.ends_with(".pdf"), "sanitized slash/meta chars: " + sn)
+  let lsb = StringBuilder::new()
+  for _ in 0..<40 { lsb.write_string("预算") }
+  let long_sn = fs_sanitize_att_name(lsb.to_string() + ".pdf", "f")
+  ck(long_sn.length() <= 120 && long_sn.ends_with(".pdf"), "long UTF-8 name truncated keeping extension: len=" + long_sn.length().to_string())
+
+  // P1-7: 100KB strip_at_tokens completes cleanly without quadratic copying
+  let big = StringBuilder::new()
+  big.write_string("@bot ")
+  for _ in 0..<6000 { big.write_string("lorem ipsum dolor ") }
+  let stripped = strip_at_tokens(big.to_string())
+  ck(stripped.length() > 100000 && !stripped.starts_with("@bot"), "100KB strip_at_tokens ok: len=" + stripped.length().to_string())
 }

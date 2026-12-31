@@ -12,7 +12,7 @@ import "plugin_sdk" as sdk
 
 let FS_DEFAULT_PING_MS : Int64 = 15000L
 let FS_TOKEN_REFRESH_SLACK_MS : Int64 = 300000L
-let FS_MAX_OUTBOUND_ATTS : Int = 8
+let FS_MAX_OUTBOUND_ATTS : Int = 6
 let FS_RECONNECT_BASE_MS : Int64 = 1000L
 let FS_RECONNECT_MAX_MS : Int64 = 60000L
 
@@ -35,6 +35,7 @@ struct FsRuntime {
   mut dedup : Array[String]
   mut pending_ack : Option[FsFrame]
   mut pending_cack_id : String
+  mut pending_dedup_id : String
 }
 
 let ST : FsRuntime = FsRuntime::{
@@ -56,6 +57,7 @@ let ST : FsRuntime = FsRuntime::{
   dedup: [],
   pending_ack: None,
   pending_cack_id: "",
+  pending_dedup_id: "",
 }
 
 struct FsPost {
@@ -204,7 +206,7 @@ fn ask_ws_endpoint(fx : sdk::Effects) -> Int64 {
     url: ST.base_url + "/callback/ws/endpoint",
     headers: json_headers(),
     body,
-    secret_ref: "app_secret",
+    secret_ref: "app_secret_ws",
     body_encoding: proto::BODY_UTF8,
     timeout_ms: 15000L,
     body_file: None,
@@ -270,7 +272,9 @@ fn send_message_step(fx : sdk::Effects) -> proto::InvokeResult {
   let has_body = POST.card != "" || fs_trim(POST.text) != ""
   let (msg_type, content) = if has_body {
     if POST.card != "" {
-      ("interactive", POST.card)
+      if fs_is_post_json(POST.card) { ("post", POST.card) } else { ("interactive", POST.card) }
+    } else if fs_is_post_json(POST.text) {
+      ("post", POST.text)
     } else {
       ("text", proto::json_text(proto::obj([("text", proto::js(POST.text))])))
     }
@@ -321,6 +325,7 @@ fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.parts = []
   ST.pending_ack = None
   ST.pending_cack_id = ""
+  ST.pending_dedup_id = ""
   if ST.app_id == "" {
     ST.auth_stopped = true
     let fx = sdk::effects()
@@ -366,12 +371,13 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
     return sdk::done(proto::Json::Null)
   }
   let whole = match fs_parts_add(ST.parts, frame, ctx.now_ms) { Some(w) => w; None => return sdk::done(proto::Json::Null) }
-  let env = match proto::parse_json_limited(whole, 4096) { Ok(j) => j; Err(_) => return sdk::done(proto::Json::Null) }
+  let env = match proto::parse_json(whole) { Ok(j) => j; Err(_) => return sdk::done(proto::Json::Null) }
   let hdr = proto::jget(env, "header").unwrap_or(proto::Json::Null)
   let ev_type = proto::jstr_or(hdr, "event_type", "")
   let ev_id = proto::jstr_or(hdr, "event_id", "")
   if ev_type == "card.action.trigger" {
-    if fs_dedup_check_and_mark(ST.dedup, "card:" + ev_id) {
+    let cdedup = "card:" + ev_id
+    if fs_dedup_has(ST.dedup, cdedup) {
       let fx = sdk::effects()
       let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
       return fx.finish()
@@ -379,6 +385,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
     match fs_parse_card_event(env) {
       Some(cev) => {
         ST.pending_ack = Some(frame)
+        ST.pending_dedup_id = cdedup
         ST.pending_cack_id = if ev_id != "" { ev_id } else { proto::jstr_or(cev, "messageId", "") }
         let fx = sdk::effects()
         let _ = fx.connect_event(cev)
@@ -398,7 +405,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
   }
   let m = proto::jget(proto::jget(env, "event").unwrap_or(proto::Json::Null), "message").unwrap_or(proto::Json::Null)
   let dedup_id = if ev_id != "" { ev_id } else { proto::jstr_or(m, "message_id", "") }
-  if fs_dedup_check_and_mark(ST.dedup, dedup_id) {
+  if fs_dedup_has(ST.dedup, dedup_id) {
     let fx = sdk::effects()
     let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
     return fx.finish()
@@ -406,6 +413,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
   match fs_parse_im_event(env, ST.bot_open_id, ST.app_id) {
     Some(mev) => {
       ST.pending_ack = Some(frame)
+      ST.pending_dedup_id = dedup_id
       let fx = sdk::effects()
       let _ = fx.connect_event(mev)
       fx.then("ack_ev")
@@ -467,6 +475,10 @@ fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> pro
 
 fn post(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   if ST.auth_stopped { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  let atts = proto::jarr(req, "attachments")
+  if atts.length() > FS_MAX_OUTBOUND_ATTS {
+    return sdk::fail("too_many_attachments", "at most " + FS_MAX_OUTBOUND_ATTS.to_string() + " attachments per post batch")
+  }
   POST.channel = req_channel(req)
   POST.reply_to = proto::jstr_or(req, "replyTo", "")
   let th = proto::jstr_or(req, "threadId", "")
@@ -474,7 +486,7 @@ fn post(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   if POST.reply_to == "" && th != "" { POST.reply_to = th }
   POST.text = proto::jstr_or(req, "text", "")
   POST.card = req_card(req)
-  POST.atts = proto::jarr(req, "attachments")
+  POST.atts = atts
   POST.att_idx = 0
   POST.sent_idx = 0
   POST.uploaded = []
@@ -493,6 +505,8 @@ fn run_op_step(fx : sdk::Effects) -> proto::InvokeResult {
   if OP.kind == "edit" {
     let (method, body) = if OP.card != "" {
       ("PATCH", proto::json_text(proto::obj([("content", proto::js(OP.card))])))
+    } else if fs_is_post_json(OP.text) {
+      ("PUT", proto::json_text(proto::obj([("msg_type", proto::js("post")), ("content", proto::js(OP.text))])))
     } else {
       ("PUT", proto::json_text(proto::obj([("msg_type", proto::js("text")), ("content", proto::js(proto::json_text(proto::obj([("text", proto::js(OP.text))]))))])))
     }
@@ -568,21 +582,9 @@ fn delete(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   run_op_step(fx)
 }
 
-fn typing(_ctx : sdk::Ctx, _channel : String, message_id : String, status : String) -> proto::InvokeResult {
-  if message_id == "" || status != "typing" || ST.tenant_token == "" { return sdk::done(proto::Json::Null) }
-  let fx = sdk::effects()
-  let _ = fx.connect_http(proto::ConnectHttpReq::{
-    method: "POST",
-    url: ST.base_url + "/open-apis/im/v1/messages/" + fs_url_encode_seg(message_id) + "/reactions",
-    headers: auth_json_headers(),
-    body: "{\"reaction_type\":{\"emoji_type\":\"Typing\"}}",
-    secret_ref: "",
-    body_encoding: proto::BODY_UTF8,
-    timeout_ms: 10000L,
-    body_file: None,
-    response_mode: "text",
-  })
-  fx.then("typing_done")
+fn typing(_ctx : sdk::Ctx, _channel : String, _message_id : String, _status : String) -> proto::InvokeResult {
+  // Native Feishu uses CardKit status cards, not permanent Typing reactions.
+  sdk::done(proto::Json::Null)
 }
 
 fn card(_ctx : sdk::Ctx, _req : proto::Json) -> proto::InvokeResult {
@@ -773,26 +775,34 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
   if state == "ack_ev" {
     let ok = sdk::failure(results, 1L).is_none()
     let frame = ST.pending_ack
+    let did = ST.pending_dedup_id
     ST.pending_ack = None
-    if ok && ST.ws_conn > 0L {
-      match frame {
-        Some(f) => {
-          let fx = sdk::effects()
-          let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(f, ""))
-          return fx.finish()
+    ST.pending_dedup_id = ""
+    if ok {
+      fs_dedup_mark(ST.dedup, did)
+      if ST.ws_conn > 0L {
+        match frame {
+          Some(f) => {
+            let fx = sdk::effects()
+            let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(f, ""))
+            return fx.finish()
+          }
+          None => ()
         }
-        None => ()
       }
     }
     return sdk::done(proto::Json::Null)
   }
   if state == "ack_card" {
     let ok = sdk::failure(results, 1L).is_none()
+    let did = ST.pending_dedup_id
+    ST.pending_dedup_id = ""
     if !ok {
       ST.pending_ack = None
       ST.pending_cack_id = ""
       return sdk::done(proto::Json::Null)
     }
+    fs_dedup_mark(ST.dedup, did)
     let cid = ST.pending_cack_id
     ST.pending_cack_id = ""
     let fx = sdk::effects()

@@ -146,7 +146,7 @@ fn file_basename(path : String) -> String {
 
 /// Uploads a Feishu attachment: images `<= 10 MiB` go to `/open-apis/im/v1/images` (`msg_type="image"`, `image_key`);
 /// other files go to `/open-apis/im/v1/files` (`file_key`). Returns a `FeishuUploadedAttachment`.
-fn feishu_upload_attachment(
+pub fn feishu_upload_attachment(
   base : String,
   auth : String,
   fpath : String,
@@ -173,7 +173,7 @@ fn feishu_upload_attachment(
   Ok(FeishuUploadedAttachment::{ path: fpath, name: fname, msg_type, key_field: "file_key", key: fkey })
 }
 
-fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "", words : Option[host_upkeep::Words] = None) -> String {
+pub fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "", words : Option[host_upkeep::Words] = None) -> String {
   let elems : Array[base_codec::Json] = []
   if text.trim() != "" {
     elems.push(base_codec::json_obj([
@@ -576,7 +576,7 @@ pub fn feishu_card_delivery_done(msg_ts : String, ok : Bool) -> Unit {
   match ch_opt { Some(ch) => { let _ = ch.send(ok) }; None => () }
 }
 
-fn feishu_remember_asked_card(msg_id : String, text : String, thread_ts : String) -> Unit {
+pub fn feishu_remember_asked_card(msg_id : String, text : String, thread_ts : String) -> Unit {
   if msg_id == "" { return }
   FEISHU_ASKED_CARDS.with_lock(fn(m) {
     if !m.contains(msg_id) && m.length() >= 500 {
