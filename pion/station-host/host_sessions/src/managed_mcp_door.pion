@@ -720,6 +720,7 @@ struct McpCallJob {
   managed : host_upkeep::ManagedMcp
   ws : String
   session : String
+  display_name : String
   // "" = merged `/mcp` (`exported` name), non-empty = `/mcp/x/<server>` (bare tool name within `server`).
   server : String
   name : String
@@ -734,7 +735,7 @@ struct McpCallJob {
 fn McpCallJob::run(self : McpCallJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let caller = Some(match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop })
   let args = match base_codec::json_parse(self.args) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let extra_headers = host_upkeep::garden_social_headers(self.session)
+  let extra_headers = host_upkeep::garden_social_headers(self.session, display_name=self.display_name)
   let call_res = if self.server != "" {
     self.managed.call_server(w, self.ws, self.server, self.name, args, caller=caller, extra_headers=extra_headers)
   } else {
@@ -774,8 +775,8 @@ fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runt
   waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, fold_tools: fold, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, hide_managed, session, rid: base_codec::json_stringify(id), done: done }))
 }
 
-fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "", indirect : Bool = false, session : String = "") -> Bool {
-  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, session: session, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done, indirect: indirect }))
+fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "", indirect : Bool = false, session : String = "", display_name : String = "") -> Bool {
+  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, session: session, display_name: display_name, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done, indirect: indirect }))
 }
 
 enum PostMcpCardTx {
