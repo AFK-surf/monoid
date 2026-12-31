@@ -62,6 +62,7 @@ fn nt_msg(
   again~ : Bool = false,
   cont~ : Bool = false,
   compact~ : Bool = false,
+  afresh~ : Bool = false,
   reassign~ : Bool = false,
   lines~ : Array[String] = [],
   sides~ : codec::Json = codec::Json::Null,
@@ -84,7 +85,7 @@ fn nt_msg(
     n.push(("said", settings::str(said)))
     n.push(("saidMd", nt_paragraph(said)))
   }
-  for offer in [("retrySession", retry), ("againSession", again), ("continueSession", cont), ("compactSession", compact), ("reassignSession", reassign)] {
+  for offer in [("retrySession", retry), ("againSession", again), ("continueSession", cont), ("compactSession", compact), ("afreshSession", afresh), ("reassignSession", reassign)] {
     if offer.1 { n.push((offer.0, settings::str("s-c1"))) }
   }
   if state != "" {
@@ -1605,5 +1606,19 @@ test "a folded plain fact notice renders ×3, has no layout faults, and opens it
     nt_click(t, words + " ×3")
     if opened.get(m.ts) != Some(true) { panic("not opened at \{w}, \{scale}, comma \{comma}") }
     if !nt_says(t, "Error: request timed out after 600s") { panic("missing detail when opened at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+  }
+}
+
+///|
+test "afresh standing action sends session.clear with readBack and continue" {
+  let calls : Array[(String, codec::Json)] = []
+  let m = fn() { nt_msg(words="上下文已满", failed=true, note="先换新上下文，再继续", state="stopped", afresh=true, seq=9) }
+  let t = nt_new(760.0, nt_src(calls=calls), m)
+  t.click(.Button, label=sf::t("web-main.chat.afresh"))
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.clear" { panic("expected session.clear call") }
+  let p = Some(calls[0].1)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "key") != "s-c1" || !settings::flag(p, "readBack") || !settings::flag(p, "continue") || settings::number(p, "thread") != 7.0 || settings::number(p, "seq") != 9.0 {
+    panic("unexpected session.clear payload: station=" + settings::text(p, "station") + " key=" + settings::text(p, "key"))
   }
 }

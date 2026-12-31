@@ -24,6 +24,7 @@ enum RetryCountKind {
   SilentRetries
   NetStarts
   ExitedRetries
+  ContextAfresh
   BorrowRetries
   BorrowStarts
   BorrowAutoResumes
@@ -41,6 +42,7 @@ struct SessionRetryState {
   mut net_starts : Int
   mut exited_retries : Int
   mut exited_exhausted : Bool
+  mut context_afresh : Int
   // The last turn whose program ended by itself with a word of why on stderr, and that word (exit_words.pion).
   mut exit_words : Option[(String, String)]
   // Its last turn or start did not reach its model, or was ended for silence, and is tried again by the chat's one timer
@@ -74,6 +76,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     net_starts: 0,
     exited_retries: 0,
     exited_exhausted: false,
+    context_afresh: 0,
     exit_words: None,
     net_wait: None,
     net_off: false,
@@ -96,6 +99,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.net_starts == 0 &&
   self.exited_retries == 0 &&
   !self.exited_exhausted &&
+  self.context_afresh == 0 &&
   self.exit_words.is_none() &&
   self.net_wait.is_none() &&
   !self.net_off &&
@@ -164,6 +168,7 @@ fn SessionRetries::count_of(self : SessionRetries, kind : RetryCountKind, key : 
       RetryCountKind::SilentRetries => s.silent_retries
       RetryCountKind::NetStarts => s.net_starts
       RetryCountKind::ExitedRetries => s.exited_retries
+      RetryCountKind::ContextAfresh => s.context_afresh
       RetryCountKind::BorrowRetries => s.borrow_retries
       RetryCountKind::BorrowStarts => s.borrow_starts
       RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes
@@ -181,6 +186,7 @@ fn SessionRetries::set_count(self : SessionRetries, kind : RetryCountKind, key :
           RetryCountKind::SilentRetries => s.silent_retries = 0
           RetryCountKind::NetStarts => s.net_starts = 0
           RetryCountKind::ExitedRetries => s.exited_retries = 0
+          RetryCountKind::ContextAfresh => s.context_afresh = 0
           RetryCountKind::BorrowRetries => s.borrow_retries = 0
           RetryCountKind::BorrowStarts => s.borrow_starts = 0
           RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = 0
@@ -196,6 +202,7 @@ fn SessionRetries::set_count(self : SessionRetries, kind : RetryCountKind, key :
     RetryCountKind::SilentRetries => s.silent_retries = value
     RetryCountKind::NetStarts => s.net_starts = value
     RetryCountKind::ExitedRetries => s.exited_retries = value
+    RetryCountKind::ContextAfresh => s.context_afresh = value
     RetryCountKind::BorrowRetries => s.borrow_retries = value
     RetryCountKind::BorrowStarts => s.borrow_starts = value
     RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = value
@@ -379,6 +386,7 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.net_starts = 0
       s.exited_retries = 0
       s.exited_exhausted = false
+      s.context_afresh = 0
       s.exit_words = None
       s.net_wait = None
       s.net_off = false

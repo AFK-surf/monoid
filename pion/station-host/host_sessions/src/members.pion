@@ -453,12 +453,32 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       warm_ahead(w,s,db,owner,key)
       reply(202,"{\"ok\":true}")
     }
-    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask),fn() -> Result[Unit,(Int,String)] { stop_session(w,db,owner,key,jobs,clears=true) }) {
-      Ok(_) => {
-        match lengths { Some(l) => { let _ = l.request_refresh(key) }; None => () }
-        reply(200,"{\"ok\":true}")
+    ("POST",4) if key != "" && parts[3] == "clear" => {
+      let (read_back, cont) = clear_body_flags(ask.body)
+      if read_back && cont {
+        match retry_failed_preflight_checked(db, owner, key, ask.body) {
+          Err(err) => {
+            let (code, e) = err.to_pair()
+            return said_refusal(code, e)
+          }
+          Ok(_) => ()
+        }
       }
-      Err((code,e)) => said_refusal(code,e)
+      let notice_override = if read_back && cont { "station.notice.afreshContinuing" } else { "" }
+      match clear_session(w,db,owner,key,ask.body,ask_lang(ask),fn() -> Result[Unit,(Int,String)] { stop_session(w,db,owner,key,jobs,clears=true) },notice_override~) {
+        Ok(_) => {
+          match lengths { Some(l) => { let _ = l.request_refresh(key) }; None => () }
+          if read_back && cont && !owner.active.contains(key) {
+            match retry_failed_checked(w,s,engine,db,owner,key,ask.body) {
+              Ok(_) => reply(200,"{\"ok\":true}")
+              Err(err) => { let (code, e) = err.to_pair(); said_refusal(code, e) }
+            }
+          } else {
+            reply(200,"{\"ok\":true}")
+          }
+        }
+        Err((code,e)) => said_refusal(code,e)
+      }
     }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said_refusal(409,e.text()) }

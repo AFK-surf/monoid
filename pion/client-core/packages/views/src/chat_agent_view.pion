@@ -428,6 +428,11 @@ fn context_compacts(raw : base_codec::Json) -> Bool {
   context_between(raw) && context_action(raw, "compact")
 }
 
+/// Whether session `raw`'s context can be rotated to a fresh conversation by hand now.
+fn context_afreshes(raw : base_codec::Json) -> Bool {
+  context_between(raw) && context_action(raw, "afresh")
+}
+
 /// Whether session `raw`'s own context was compacted since `at` (`compactionTimes`). A station from before keeps no times:
 /// then `told`, what its chat says of it.
 fn context_compacted_since(raw : base_codec::Json, at : Option[Int64], told : Bool) -> Bool {

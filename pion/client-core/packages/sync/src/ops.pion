@@ -485,7 +485,11 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     "session.evict" => make_station_op_at(params, "key", "POST", "/sessions/", "/evict", None, OpEffect::Process(key_raw))
     "session.compact" => make_station_op_at(params, "key", "POST", "/sessions/", "/compact", None, OpEffect::Session(p_word(params, "key")))
     "session.clear" => {
-      let body = if p_has(params, "readBack") { Some(p_pick(params, ["readBack"])) } else { None }
+      let body = if p_has(params, "readBack") || p_has(params, "continue") || p_has(params, "thread") || p_has(params, "seq") {
+        Some(p_pick(params, ["readBack", "continue", "thread", "seq"]))
+      } else {
+        None
+      }
       make_station_op_at(params, "key", "POST", "/sessions/", "/clear", body, OpEffect::Session(p_word(params, "key")))
     }
     "session.delete" => {

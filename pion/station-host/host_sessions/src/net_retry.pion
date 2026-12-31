@@ -296,6 +296,10 @@ fn net_turn_ended(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key
     owner.retries.set_count(RetryCountKind::ExitedRetries, key, 0)
     owner.retries.set_exit_words(key, "", "")
   }
+  let is_context = match reason { Some(station_drivers::FailureReason::Context) => true; _ => false }
+  if !is_context {
+    owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+  }
   if !lost {
     match owner.retries.sessions.get(key) { Some(s) => s.net_woken = false; None => () }
     owner.retries.set_count(RetryCountKind::NetRetries, key, 0)

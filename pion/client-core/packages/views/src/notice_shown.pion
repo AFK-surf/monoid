@@ -279,6 +279,7 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     again_session: None,
     continue_session: None,
     compact_session: None,
+    afresh_session: None,
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
     proxy_action: tv_str(j, "proxyAction"),
@@ -465,7 +466,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.afresh_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false
@@ -581,6 +582,7 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
     "againSession" => core_bus::TypedNoticeShown::{ ..n, again_session: Some(key) }
     "continueSession" => core_bus::TypedNoticeShown::{ ..n, continue_session: Some(key) }
     "compactSession" => core_bus::TypedNoticeShown::{ ..n, compact_session: Some(key) }
+    "afreshSession" => core_bus::TypedNoticeShown::{ ..n, afresh_session: Some(key) }
     "reassignSession" => core_bus::TypedNoticeShown::{ ..n, reassign_session: Some(key) }
     _ => n
   }
@@ -648,6 +650,30 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
 /// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
 /// `settle_notices` (`left`).
+fn is_request_body_too_large_detail(detail : String) -> Bool {
+  let lower = af_lower(detail)
+  let words : Array[String] = [
+    "request body too large", // non-ui: provider error detail matcher
+    "payload too large", // non-ui: provider error detail matcher
+    "request entity too large", // non-ui: provider error detail matcher
+    "request too large", // non-ui: provider error detail matcher
+    "body too large", // non-ui: provider error detail matcher
+    "content too large", // non-ui: provider error detail matcher
+    "http 413", // non-ui: provider error detail matcher
+    "status 413", // non-ui: provider error detail matcher
+    "status: 413", // non-ui: provider error detail matcher
+    "api error: 413", // non-ui: provider error detail matcher
+    "error: 413", // non-ui: provider error detail matcher
+    "413 payload", // non-ui: provider error detail matcher
+    "413 request", // non-ui: provider error detail matcher
+    "413 content", // non-ui: provider error detail matcher
+  ]
+  for w in words {
+    if lower.contains(w) { return true }
+  }
+  false
+}
+
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -660,6 +686,7 @@ pub fn mark_turn_notices(
   manual_quota : Array[Int64] = [],
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
+  afreshed_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
   slots : Array[Int64] = [],
   held : Array[Int] = [],
@@ -716,7 +743,9 @@ pub fn mark_turn_notices(
     if state == "" {
       left.push(about_seq)
     } else {
+      let body_too_large = failed && any_of(["context"]) && is_request_body_too_large_detail(detail)
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
+      let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq
       let marks : Array[String] = match state {
         "retry" => if !any_of(["overloaded", "network", "exited_retry"]) {
           []
@@ -737,9 +766,12 @@ pub fn mark_turn_notices(
           ["againSession"]
         } else if detail.starts_with("limit:") {
           ["reassignSession"]
-        } else if any_of(["context"]) && !compacted && context_compacts(session) {
+        } else if any_of(["context"]) && !body_too_large && !compacted && context_compacts(session) {
           // (it fits no better tried again: made shorter first, then gone on from)
           ["compactSession"]
+        } else if any_of(["context"]) && (body_too_large || !context_compacts(session)) && !afreshed && context_afreshes(session) {
+          // (in-place compaction is unavailable or the request body itself is too large: rotate to a fresh context)
+          ["afreshSession"]
         } else {
           let out : Array[String] = []
           if continue_failed && any_of(NOTICE_CONTINUE) { out.push("continueSession") }
@@ -757,8 +789,14 @@ pub fn mark_turn_notices(
       }
       notice = core_bus::TypedNoticeShown::{
         ..notice,
-        // (what it said to do first is done)
-        note: if compacted { None } else { notice.note },
+        // (what it said to do first is done, or replaced by rotating to a fresh context)
+        note: if marks.contains("afreshSession") {
+          Some(i18n::tr(lang, "core-views.notice.contextAfreshNote"))
+        } else if compacted || afreshed {
+          None
+        } else {
+          notice.note
+        },
         standing: Some(core_bus::TypedNoticeStanding::{
           session: key,
           state,

@@ -260,12 +260,34 @@ fn noted_prompt(prompt : String, note : String) -> String {
 // (`clear_after_stopped`). `readBack`: to go on afresh, never a stop (sessions_actors `actor_run_afresh.pion`): between
 // turns its context is rotated at once, what it waits on kept; a turn under way is stopped quietly (`stop_for_afresh`)
 // and rotated as it ends, going on in the new conversation (`afresh_ended`).
-fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String, lang : String, stop : () -> Result[Unit,(Int,String)]) -> Result[Unit,(Int,String)] {
+fn clear_body_flags(body : String) -> (Bool, Bool) {
+  match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+    Ok(j) => (prop(j, "readBack") is Bool(true), prop(j, "continue") is Bool(true))
+    Err(_) => (false, false)
+  }
+}
+
+fn clear_session(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  body : String,
+  lang : String,
+  stop : () -> Result[Unit,(Int,String)],
+  notice_override~ : String = "",
+) -> Result[Unit,(Int,String)] {
   let words = host_upkeep::config_lang(w,owner.data).in_lang(lang)
-  let read_back = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(j) => prop(j,"readBack") is Bool(true); Err(_) => false }
-  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
+  let (read_back, _) = clear_body_flags(body)
+  let notice = if notice_override != "" {
+    notice_override
+  } else if read_back {
+    afresh_notice(waits_between_turns(db, owner, key))
+  } else {
+    cleared_notice(false)
+  }
   let said = host_upkeep::config_lang(w,owner.data).tr(notice,[])
-  clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop)
+  clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop,notice_override~)
 }
 
 fn cleared_notice(read_back : Bool) -> String {
@@ -292,6 +314,7 @@ fn clear_session_at(
   empty : String,
   said : String,
   stop : () -> Result[Unit,(Int,String)],
+  notice_override~ : String = "",
 ) -> Result[Unit,(Int,String)] {
   let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -305,13 +328,17 @@ fn clear_session_at(
     Some(_) if read_back => {
       // (a turn under way, at work or said to wait: stopped quietly, rotated as it ends, `afresh_ended`)
       if owner.clearing.contains(key) || !stop_for_afresh(db, owner, key) { return Err((409,busy)) }
+      owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
       return Ok(())
     }
     Some(run) => {
       if !turn_waits(db,key,run.turn) { return Err((409,busy)) }
       owner.clearing.set(key,(run.turn,read_back))
       match stop() {
-        Ok(_) => return Ok(())
+        Ok(_) => {
+          owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+          return Ok(())
+        }
         Err(e) => {
           let _ = owner.clearing.remove(key)
           return Err(e)
@@ -321,8 +348,16 @@ fn clear_session_at(
     None => ()
   }
   // (afresh between turns: what it waits on kept for the new conversation)
-  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
-  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)
+  let notice = if notice_override != "" {
+    notice_override
+  } else if read_back {
+    afresh_notice(waits_between_turns(db, owner, key))
+  } else {
+    cleared_notice(false)
+  }
+  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)?
+  owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+  Ok(())
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).

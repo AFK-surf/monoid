@@ -1026,6 +1026,7 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_again_session: match n { Some(x) => x.again_session.unwrap_or(""); _ => "" },
     notice_continue_session: match n { Some(x) => x.continue_session.unwrap_or(""); _ => "" },
     notice_compact_session: match n { Some(x) => x.compact_session.unwrap_or(""); _ => "" },
+    notice_afresh_session: match n { Some(x) => x.afresh_session.unwrap_or(""); _ => "" },
     notice_reassign_session: match n { Some(x) => x.reassign_session.unwrap_or(""); _ => "" },
     notice_detail: match n { Some(x) => x.detail.unwrap_or(""); _ => "" },
     notice_count: match n { Some(x) => match x.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }; _ => 1 },

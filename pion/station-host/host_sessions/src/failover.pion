@@ -1254,10 +1254,87 @@ fn handle_turn_ended_failover_with(
       }
     }
     station_drivers::FailureReason::Auth => handle_auth_failure_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start, fail_kind)
+    station_drivers::FailureReason::Context => handle_context_afresh_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start)
     // (its model not reached: tried again by itself as `transient_step` says, net_retry.pion)
     station_drivers::FailureReason::Network => net_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     station_drivers::FailureReason::Exited => exited_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => false
+  }
+}
+
+fn session_has_prior_work_turns(db : sql_db::Db, key : String, current_turn : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM turns WHERE session_key=?1 AND id!=?2 AND COALESCE(kind,'')!='title' LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(current_turn)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn turn_is_title(db : sql_db::Db, key : String, turn : String) -> Bool {
+  match db.first(
+    "SELECT kind FROM turns WHERE session_key=?1 AND id=?2 LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(turn)],
+  ) {
+    Ok(Some(r)) => text_column(r, "kind") == "title"
+    _ => false
+  }
+}
+
+// When a turn fails because its request body is too large, or on a runtime without in-place compaction
+// (not claude/codex), rotate once to a fresh conversation with read-back and continue automatically.
+// Skips first-turn oversized inputs, title turns, external plugin sessions without read-back tools,
+// and any session that already auto-rotated for a context failure in this turn chain.
+fn handle_context_afresh_ended(
+  w_opt : Option[World],
+  group_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  error_msg : String,
+  now_ms : Int64,
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+) -> Bool {
+  if owner.retries.count_of(RetryCountKind::ContextAfresh, key) >= 1 { return false }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let rt = text_column(row, "runtime")
+  let body_too_large = station_drivers::is_request_body_too_large(error_msg)
+  if !body_too_large && (rt == "claude" || rt == "codex") { return false }
+  let left = text_column(row, "runtime_session_id")
+  if left == "" { return false }
+  if turn_is_title(db, key, run.turn) { return false }
+  if !session_has_prior_work_turns(db, key, run.turn) { return false }
+  if is_external_plugin_session(db, key) { return false }
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w, owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
+  let notice = "station.notice.afreshContinuing"
+  match clear_now_at(db, owner, key, left, true, words.tr(notice, []), "", now_ms, notice=notice) {
+    Ok(_) => ()
+    Err(_) => return false
+  }
+  row.set("runtime_session_id", base_codec::json_null())
+  row.set("compactions", base_codec::json_null())
+  owner.retries.set_count(RetryCountKind::ContextAfresh, key, 1)
+  let base_launch = failover_launch(row, run, run.tried, on_start, fallback=station_drivers::GO_ON_AFTER_CONTEXT_AFRESH)
+  let launch = if turn_produced_output_or_tools(db, owner, key, run.turn, error_msg) {
+    PendingFailover::{ ..base_launch, prompt: user_line(station_drivers::GO_ON_AFTER_CONTEXT_AFRESH) }
+  } else {
+    base_launch
+  }
+  match begin_failover_result(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
+    Ok(_) => {
+      requeue_steered_on_switch(db, owner, key, run.turn, error_msg, run.prompt.trim() != "")
+      true
+    }
+    Err(_) => false
   }
 }
 

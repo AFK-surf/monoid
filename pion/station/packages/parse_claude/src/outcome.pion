@@ -146,6 +146,20 @@ fn failure_rest(text : String, lower : String) -> String {
     "maximum context",
     "too many tokens",
     "input is too long",
+    "request body too large",
+    "payload too large",
+    "request entity too large",
+    "request too large",
+    "body too large",
+    "content too large",
+    "http 413",
+    "status 413",
+    "status: 413",
+    "api error: 413",
+    "error: 413",
+    "413 payload",
+    "413 request",
+    "413 content",
   ]
   if any_contains(lower, context) {
     return "context"

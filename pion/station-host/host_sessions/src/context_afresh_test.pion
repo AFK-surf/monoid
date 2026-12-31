@@ -1,0 +1,118 @@
+// Context-overflow automatic afresh recovery (failover.pion `handle_context_afresh_ended`) and
+// one-click clear+continue body parsing (session_context.pion `clear_body_flags`).
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn ca_setup(name : String) -> (String, sql_db::Db, TurnOwner, SessionEngine) {
+  let dir = station_sys::tmpdir() + "/context-afresh-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"cp1\",\"name\":\"CP 1\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cp1\",\"models\":[\"gemini-4-neon\"]},{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  (dir, store.db, owner, engine)
+}
+
+fn ca_seed_with_history(db : sql_db::Db, key : String, rt : String, prof : String, model : String, rs_id : String, now : Int64) -> Unit {
+  fo_seed_session(db, key, rt, prof, 0, "NULL", model)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id=?1 WHERE key=?2", [base_codec::json_str(rs_id), base_codec::json_str(key)]).is_ok(), "set runtime_session_id")
+  r2_seed_turn(db, key, "t-prev-" + key, prof, "message", now - 10_000L)
+  debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='completed' WHERE id=?2", [base_codec::json_num((now - 5_000L).to_double()), base_codec::json_str("t-prev-" + key)]).is_ok(), "finish prior turn")
+}
+
+fn ca_afresh_notices(db : sql_db::Db, key : String) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = ?1 AND e.notice LIKE '%station.notice.afreshContinuing%'", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+test "context afresh: non-compacting runtime and request-body-too-large rotate once, guard loops, and preserve claude token compact" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("guard")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1. Copilot with prior turns failing on 400 request body too large rotates to a fresh context and relaunches.
+  ca_seed_with_history(db, "s-cp", "copilot", "cp1", "gemini-4-neon", "rs-old-1", now)
+  r2_seed_turn(db, "s-cp", "t-cp-1", "cp1", "message", now)
+  let run1 = Running::{ ..r2_make_run("cp1", "t-cp-1", ["cp1"]), prompt: "continue rendering" }
+  owner.active.set("s-cp", run1)
+  let launched : Array[(String, String)] = []
+  let on_start = Some(fn(row : Map[String, base_codec::Json], turn : String, prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    launched.push((text_column(row, "runtime_session_id"), turn + ":" + prompt))
+    Ok(())
+  })
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-1", Some("400 request body too large"), dir, now, mono, on_start~),
+    "copilot 400 request body too large auto-rotates",
+  )
+  debug_assert(launched.length() == 1 && launched[0].0 == "" && launched[0].1 == "t-cp-1:continue rendering", "relaunched with cleared runtime_session_id and opening prompt")
+  debug_assert(owner.read_back.get("s-cp") == Some(true), "read_back armed for new conversation")
+  debug_assert(ca_afresh_notices(db, "s-cp") == 1, "afreshContinuing notice posted")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-cp") == 1, "ContextAfresh guard armed")
+
+  // 2. A second consecutive context failure in the same turn chain must NOT loop, even if a new runtime_session_id opened.
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-new-2' WHERE key='s-cp'").is_ok(), "seed rs-new-2")
+  r2_seed_turn(db, "s-cp", "t-cp-2", "cp1", "message", now + 1000L)
+  owner.active.set("s-cp", r2_make_run("cp1", "t-cp-2", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-2", Some("400 request body too large"), dir, now + 1000L, mono + 1000L, on_start~),
+    "second consecutive context failure stops auto-rotating",
+  )
+  debug_assert(launched.length() == 1, "no second launch")
+
+  // 3. A succeeding turn resets ContextAfresh so a later turn can recover again.
+  r2_seed_turn(db, "s-cp", "t-cp-3", "cp1", "message", now + 2000L)
+  owner.active.set("s-cp", r2_make_run("cp1", "t-cp-3", ["cp1"]))
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-3", None, dir, now + 2000L, mono + 2000L)
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-cp") == 0, "success resets ContextAfresh")
+
+  // 4. Claude hitting request body too large auto-rotates (compacting would also fail with 413/400).
+  ca_seed_with_history(db, "s-cc-body", "claude", "cc1", "opus", "rs-cc-1", now)
+  r2_seed_turn(db, "s-cc-body", "t-cc-1", "cc1", "message", now)
+  owner.active.set("s-cc-body", r2_make_run("cc1", "t-cc-1", ["cc1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-cc-body", "t-cc-1", Some("HTTP 413 Payload Too Large"), dir, now, mono, on_start~),
+    "claude 413 Payload Too Large auto-rotates",
+  )
+  debug_assert(launched.length() == 2, "claude body-too-large relaunched")
+
+  // 5. Claude hitting normal token-limit error is left for the person (can compact in place).
+  ca_seed_with_history(db, "s-cc-tok", "claude", "cc1", "opus", "rs-cc-2", now)
+  r2_seed_turn(db, "s-cc-tok", "t-cc-2", "cc1", "message", now)
+  owner.active.set("s-cc-tok", r2_make_run("cc1", "t-cc-2", ["cc1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cc-tok", "t-cc-2", Some("prompt is too long for the context window"), dir, now, mono, on_start~),
+    "claude normal token overflow stays for compact",
+  )
+  debug_assert(launched.length() == 2, "no auto-rotate for claude token overflow")
+
+  // 6. First-turn oversized prompt (no prior turns) does NOT auto-rotate.
+  fo_seed_session(db, "s-first", "copilot", "cp1", 0, "NULL", "gemini-4-neon")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-first' WHERE key='s-first'").is_ok(), "seed rs-first")
+  r2_seed_turn(db, "s-first", "t-first", "cp1", "message", now)
+  owner.active.set("s-first", r2_make_run("cp1", "t-first", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-first", "t-first", Some("400 request body too large"), dir, now, mono, on_start~),
+    "first turn oversized message does not auto-rotate",
+  )
+
+  // 7. clear_body_flags parses readBack and continue cleanly.
+  debug_assert(clear_body_flags("") == (false, false), "empty body")
+  debug_assert(clear_body_flags("{\"readBack\":true}") == (true, false), "readBack only")
+  debug_assert(clear_body_flags("{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":2}") == (true, true), "readBack + continue")
+  let _ = station_drivers::GO_ON_AFTER_CONTEXT_AFRESH
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
