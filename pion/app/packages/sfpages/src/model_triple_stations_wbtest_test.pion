@@ -161,7 +161,7 @@ test "model_triple_stations: desktop edit scope, switch without bleed-through, a
   t.click(.Button, label="Station Alpha")
   t.run_for(ui::move_most_ms)
   if !calls.is_empty() { panic("clicking current station must not send session.stations") }
-  // Uncheck Station Gamma from All -> subset [st-a, st-b, st-f]
+  // Uncheck Station Gamma from All -> subset [st-a, st-b, st-e, st-f] (st-e is offline)
   t.click(.Button, label="Station Gamma")
   t.run_for(ui::move_most_ms)
   let mut saw_calls = ""
@@ -348,6 +348,142 @@ test "model_triple_stations: mobile sheet includes Station in run settings and o
   t.run_for(ui::move_most_ms)
   if t.find("工作区白名单").is_none() || t.find("Station Alpha").is_none() || t.find("Station Beta").is_none() {
     panic("mobile secondary Station sheet must render tags and station rows")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: offline station included in all-state matching and toggle" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let calls : Array[(String, String)] = []
+  let pick_sig = signals::signal(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[]},\"stationScopeWritable\":true"))
+  let stations_val = mts_stations_topic([
+    mts_station_json("st-a", "Station Alpha", true, "chat", "{}"),
+    mts_station_json("st-b", "Station Beta", true, "chat", "{}"),
+    mts_station_json("st-c", "Station Gamma", false, "chat", "{}"),
+  ])
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_sig.get() } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method != "pick.set" { calls.push((method, params.stringify())) }
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station Alpha")
+  t.run_for(ui::move_most_ms)
+  // 1) Selecting both online stations while st-c is offline must save fixed ["st-a","st-b"], NOT allStations
+  calls.clear()
+  t.click(.Button, label="Station Beta")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || calls[0].1.contains("\"allStations\":true") || !calls[0].1.contains("\"st-a\"") || !calls[0].1.contains("\"st-b\"") || calls[0].1.contains("\"st-c\"") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("selecting all online stations with an offline row must send fixed [st-a, st-b], got: " + s)
+  }
+  // 2) Server confirms ["st-a","st-b"]; now checking offline st-c completes all 3 -> must send allStations:true
+  pick_sig.set(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true"))
+  t.run_for(ui::move_most_ms)
+  calls.clear()
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || !calls[0].1.contains("\"allStations\":true") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("checking the last offline station must send allStations:true, got: " + s)
+  }
+  // 3) Server confirms allStations:true -> offline st-c is checked; unchecking it must send fixed ["st-a","st-b"]
+  pick_sig.set(mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":true"))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Station Gamma", checked=.On).is_none() {
+    panic("offline station must appear checked under all-state scope")
+  }
+  calls.clear()
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || calls[0].1.contains("\"allStations\":true") || !calls[0].1.contains("\"st-a\"") || !calls[0].1.contains("\"st-b\"") || calls[0].1.contains("\"st-c\"") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("unchecking offline station from all-state must send fixed [st-a, st-b], got: " + s)
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: touch press on row hit lights outer row ground" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let pick_val = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+  let stations_val = mts_sample_stations()
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_val } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(20.0, 740.0, 200.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="运行设置")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station 2 台")
+  t.run_for(ui::move_most_ms)
+  let (bx, by) = match t.find("Station Beta") {
+    Some(pt) => pt
+    None => panic("Station Beta row not found")
+  }
+  let hover_c = sf::theme().p.hover
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let rgba_of = fn(a : Array[Double]) { (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]) }
+  let count_row_ground = fn() {
+    let mut n = 0
+    for a in t.drawn_instances() {
+      let rx = a[0]
+      let ry = a[1]
+      let rw = a[2]
+      let rh = a[3]
+      if rw > 200.0 && rh >= 30.0 && rh <= 60.0 && bx >= rx && bx <= rx + rw && by >= ry && by <= ry + rh && rgba_of(a) == hover_c {
+        n = n + 1
+      }
+    }
+    n
+  }
+  if count_row_ground() != 0 {
+    panic("row ground must start transparent before press")
+  }
+  t.press_at(bx, by)
+  t.run_for(ui::tap_indication_ms)
+  if count_row_ground() == 0 {
+    panic("pressing Station Beta hit must light outer row ground via sf::lit_node")
+  }
+  t.touch(3, bx, by)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if count_row_ground() != 0 {
+    panic("cancelling press must clear outer row ground")
   }
   sf::close_all_presented()
   t.run_for(ui::move_most_ms)
