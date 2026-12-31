@@ -107,21 +107,6 @@ fn percent_fuv(part : Double, whole : Double) -> String {
   }
 }
 
-/// `jobs.ts` `span`: 12 sec, 4 min, 3 hr, 2 days.
-fn span_fuv(ms : Int64, lang : String) -> String {
-  let s0 = (ms + 500.to_int64()) / 1000.to_int64()
-  let s = if s0 < 0.to_int64() { 0.to_int64() } else { s0 }
-  if s < 60.to_int64() {
-    i18n::tr(lang, "core-logic.jobs.span.seconds", [("n", s.to_string())])
-  } else if s < 3600.to_int64() {
-    i18n::tr(lang, "core-logic.jobs.span.minutes", [("n", (s / 60.to_int64()).to_string())])
-  } else if s < 86400.to_int64() {
-    i18n::tr(lang, "core-logic.jobs.span.hours", [("n", (s / 3600.to_int64()).to_string())])
-  } else {
-    i18n::tr(lang, "core-logic.jobs.span.days", [("n", (s / 86400.to_int64()).to_string())])
-  }
-}
-
 struct UsageAggFuv {
   key : String
   title : String

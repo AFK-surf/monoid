@@ -105,13 +105,7 @@ test "counts are said as the TypeScript core says them" {
   assert_eq(format_count_fuv(17150000L, "zh"), "1715 万")
 }
 
-test "spans and plural counts follow the catalog" {
-  assert_eq(span_fuv(7200000L, "en"), "2 hr")
-  assert_eq(span_fuv(7200000L, "zh"), "2 小时")
-  assert_eq(span_fuv(7200000L, "zh-TW"), "2 小時")
-  assert_eq(span_fuv(7200000L, "ja"), "2 時間")
-  assert_eq(span_fuv(7200000L, "ko"), "2시간")
-  assert_eq(span_fuv(172800000L, "en"), "2 days")
+test "plural counts follow the catalog" {
   assert_eq(i18n::tr("en", "core-views.usage.tile.calls_value", [("n", "1")]), "1 call")
   assert_eq(i18n::tr("en", "core-views.usage.tile.calls_value", [("n", "12")]), "12 calls")
 }
