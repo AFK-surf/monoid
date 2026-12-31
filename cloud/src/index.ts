@@ -38,6 +38,7 @@ import { privacyPage } from "./privacy";
 import { passwordAccounts, passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, errorMessage, header, onceMore, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
+import { isLoginRegionBlocked, REGION_UNAVAILABLE_MESSAGE } from "./ofac.ts";
 import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
@@ -165,6 +166,28 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
   if (minute % 60 === MODELS_MINUTE) ctx.waitUntil(runCron("checkModels", undefined, () => checkModels(env)));
 }
 
+const LOGIN_CHOICE_PATH = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})$/;
+const DEVICE_LOGIN_PATH = /^\/v1\/auth\/device\/([A-Za-z0-9_-]{43})$/;
+const BROWSER_LOGIN_GET = new Set([
+  "/v1/auth/google/start", "/v1/auth/afk/start", "/v1/auth/apple/start",
+  "/v1/auth/google/callback", "/v1/auth/afk/callback", "/v1/auth/apple/callback",
+]);
+const API_LOGIN_POST = new Set([
+  "/v1/auth/device", "/v1/auth/device/token", "/v1/auth/device/approve",
+  "/v1/auth/token", "/v1/auth/password",
+]);
+
+function loginRegionRefusal(request: Request, path: string): Response | undefined {
+  const { method } = request;
+  const browser = (method === "GET" && BROWSER_LOGIN_GET.has(path)) ||
+    (method === "POST" && path === "/v1/auth/apple/callback") ||
+    ((method === "GET" || method === "POST") && (LOGIN_CHOICE_PATH.test(path) || DEVICE_LOGIN_PATH.test(path)));
+  const api = method === "POST" && API_LOGIN_POST.has(path);
+  if ((!browser && !api) || !isLoginRegionBlocked(request)) return;
+  if (api) return reply({ error: "region_unavailable", message: REGION_UNAVAILABLE_MESSAGE }, 451);
+  return devicePage(requestLang(request), "Service unavailable in your region", `<p>${REGION_UNAVAILABLE_MESSAGE}</p>`, undefined, undefined, 451);
+}
+
 async function handle(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -253,6 +276,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       path === "/v1/auth/apple/start";
     const adminTokenPath = path.startsWith("/v1/admin/relays/") || isMoveCall(path) || adminAuthPath;
     if (!onPublic && !onBeta && !(onAdmin && adminTokenPath)) return reply({ error: "invalid_origin" }, 421);
+    const refusal = loginRegionRefusal(request, path);
+    if (refusal) return refusal;
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
     if (env.MOVING && !path.startsWith("/v1/icons/")) return moving();
@@ -275,7 +300,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (ofBeta && !path.startsWith("/v1/auth/") && (await notBeta(request, env))) return notBetaReply(env, request);
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || DEVICE_LOGIN_PATH.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
   }
@@ -306,9 +331,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
   // The sign-in page's forms and same-origin reload path (Google, or a code sent to an email: login.ts `choose`).
-  const choice = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})$/.exec(path);
+  const choice = LOGIN_CHOICE_PATH.exec(path);
   if (choice && (request.method === "GET" || request.method === "POST")) return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
-  const device = /^\/v1\/auth\/device\/([A-Za-z0-9_-]{43})$/.exec(path);
+  const device = DEVICE_LOGIN_PATH.exec(path);
   if (device && (request.method === "GET" || request.method === "POST")) {
     return env.LOGINS.getByName(device[1]).authorizeDevice(device[1], request);
   }
