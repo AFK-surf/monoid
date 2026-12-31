@@ -66,6 +66,7 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
   "chat_find_set",
   "chat_find_drop",
   "chat_opened_named_drop_upd_v2",
+  "chat_marks_row",
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM main.sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
@@ -459,7 +460,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if !db.verified_tables.contains(WS_CHAT_REF_TABLE) {
     let _ = install_optional_table(db, WS_CHAT_REF_TABLE, WS_CHAT_REF_DDL)
   }
-  if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
+  if marks_row_ready(names) {
+    if !db.is_read_only() && sql_has_without_rowid(station_triggers.get(CHAT_MARKS_ROW).unwrap_or("")) {
+      rebuild_chat_marks_row(db)
+    } else {
+      db.verified_tables.set(CHAT_MARKS_ROW, true)
+    }
+  } else {
+    ensure_chat_marks_row(db)
+  }
   if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }
   if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {
     // Best-effort like `core-ts` `openDetail`: if disk is full, fall back to inline `session.detail`.

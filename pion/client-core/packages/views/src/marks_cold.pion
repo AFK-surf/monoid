@@ -270,7 +270,7 @@ pub let MARKS_POINTS : String = "SELECT j.key, m.last_active, m.json, m.unread, 
 "chat AS c INDEXED BY chat_marks ON c.station IS (j.value ->> 0) AND c.archived = 0 AND c.id IS (j.value ->> 1) AND " + MARKS_FILTER +
 " LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
 
-/// Wait-only Stage 1 of `read_sums`: point reads from the compact `WITHOUT ROWID` `chat_marks_row` table alone.
+/// Wait-only Stage 1 of `read_sums`: point reads from the compact rowid `chat_marks_row` table alone.
 pub let MARKS_POINTS_ROW : String = "SELECT j.key, m.last_active, m.json, m.unread FROM json_each(?) AS j CROSS JOIN chat_marks_row AS m ON m.station IS (j.value ->> 0) AND m.id IS (j.value ->> 1)"
 
 /// Wait-only Stage 2 of `read_sums`: fallback only for wait keys absent from `chat_marks_row`, probing `chat_marks` without `LEFT JOIN`.

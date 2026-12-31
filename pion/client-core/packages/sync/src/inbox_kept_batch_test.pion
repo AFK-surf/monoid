@@ -194,7 +194,7 @@ fn ikb_count(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int 
 /// where `chat_row` stands (`views::sql_marks_kept_by_*`).
 fn ikb_count_by(s : sqlite_shell::SqliteShell, from : Int, by : String) -> Int {
   match by {
-    "keys" => ikb_count(s, from, store::sql_chats_by_keys()) + ikb_count(s, from, views::sql_marks_kept_by_keys())
+    "keys" => ikb_count(s, from, store::sql_chats_by_keys()) + ikb_count(s, from, views::sql_marks_kept_by_keys()) + ikb_count(s, from, views::sql_marks_kept_by_keys_state())
     "threads" => ikb_count(s, from, store::sql_chats_by_threads()) + ikb_count(s, from, views::sql_marks_kept_by_threads())
     _ => ikb_count(s, from, store::sql_chats_by_sessions()) + ikb_count(s, from, views::sql_marks_kept_by_sessions())
   }
