@@ -46,6 +46,11 @@ fn pci_seed_matrix(db : sql::Sql) -> Unit {
   pic_seed_station(db, "other/s1", 2, rev=1)
 }
 
+fn pci_str(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> String {
+  let rows = pic_ok(db.all(q, params=params))
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
 fn pci_has_index(db : sql::Sql, name : String) -> Bool {
   pic_int(db, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(name)]) == 1
 }
@@ -186,5 +191,135 @@ test "profiles covering indexes: legacy upgrade defers on open, upgrades in plac
   pic_must(pic_ran(sh, at_ro, "INDEXED BY station_part_brief") == 0, "ro bad ddl skips brief INDEXED BY")
   pic_must(pic_ran(sh, at_ro, "INDEXED BY station_overview_addr_made") == 0, "ro bad ddl skips made INDEXED BY")
   ro_bad.close()
+  sh.dispose()
+}
+
+test "profiles covering indexes: drift rejection, maint no-op guard, forced-read error classes, and non-empty warm open" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pci-drift")
+  pci_seed_matrix(db)
+  let baseline = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  // Verify exact error predicate rejects real I/O, readonly, and corrupt errors.
+  pic_must(is_index_unavailable_err("no such index: station_overview_addr_made"), "no such index")
+  pic_must(is_index_unavailable_err("no query solution"), "no query solution")
+  pic_must(is_index_unavailable_err("cannot use index: station_part_brief"), "cannot use index")
+  pic_must(!is_index_unavailable_err("disk I/O error"), "io error must propagate")
+  pic_must(!is_index_unavailable_err("attempt to write a readonly database"), "readonly error must propagate")
+  pic_must(!is_index_unavailable_err("database disk image is malformed"), "corrupt error must propagate")
+
+  // Runtime swap to same-table same-name drifted predicates (handle still assumes indexes valid).
+  let made_drift = "CREATE INDEX station_overview_addr_made ON station (address, made) WHERE kind='overview' AND made IN (-2,2)"
+  let brief_drift = "CREATE INDEX station_part_brief ON station_part (address, brief_rev, brief) WHERE brief_rev>0"
+  pic_exec(db, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(db, "DROP INDEX " + store::STATION_PART_BRIEF_NAME)
+  pic_exec(db, made_drift)
+  pic_exec(db, brief_drift)
+  let made_sql_before = pci_str(db, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_MADE_NAME)])
+  let brief_sql_before = pci_str(db, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_PART_BRIEF_NAME)])
+  // Verify `brief_drift` triggers `no query solution` or `cannot use index:` directly on real SQLite.
+  let kp_err = match db.all(
+    kept_profiles_stmt(db, true, true, false, slim=true, brief_indexed=true),
+    params=[base_codec::json_str(profile_rows_key("en")), base_codec::json_str("ws/"), base_codec::json_str("ws0")],
+  ) {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => ""
+  }
+  pic_must(kp_err.contains("no query solution") || kp_err.contains("cannot use index:"), "expected SQLite index-unusable error on drifted brief, got: " + kp_err)
+  let swap_out = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(swap_out == baseline, "runtime swapped brief index fallback matches baseline")
+  // Also trigger `items_made_scan` fallback when `station_overview_addr_made` has unusable predicate.
+  pic_exec(db, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(db, "CREATE INDEX station_overview_addr_made ON station (address, made) WHERE kind='overview' AND made=99")
+  let im_err = match db.all(
+    items_made_sql(true, true),
+    params=[base_codec::json_str(profile_rows_key("en")), base_codec::json_str("[\"ws/s2\"]")],
+  ) {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => ""
+  }
+  pic_must(im_err.contains("no query solution") || im_err.contains("cannot use index:"), "expected SQLite index-unusable error on drifted made, got: " + im_err)
+  let swap_im_out = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(swap_im_out == baseline, "runtime swapped made index fallback matches baseline")
+  // Restore predicate-reordered drifted index (`IN (-2,2)`) for writable reopen + maint no-op checks.
+  pic_exec(db, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(db, made_drift)
+  let made_reordered = pci_str(db, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_MADE_NAME)])
+  let _ = made_sql_before
+  db.close()
+
+  // Writable open sees drifted same-name indexes: marks deferred, NEVER drops them, and skips INDEXED BY.
+  let reopened = pic_open(sh, "pci-drift")
+  pic_must(reopened.indexes_later.contains(store::STATION_MADE_NAME), "writable open defers drifted made")
+  pic_must(reopened.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "writable open defers drifted brief")
+  pic_must(pci_str(reopened, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_MADE_NAME)]) == made_reordered, "drifted made never dropped")
+  pic_must(pci_str(reopened, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_PART_BRIEF_NAME)]) == brief_sql_before, "drifted brief never dropped")
+  let left = store::maint_log_indexes_left(reopened)
+  pic_must(left.contains(store::STATION_MADE_NAME) && left.contains(store::STATION_PART_BRIEF_NAME), "maint lists drifted indexes")
+  // Maintenance no-op MUST keep disabled flags set and preserve drifted DDL.
+  let _ = store::maint_log_index(reopened, None, store::STATION_MADE_NAME)
+  let _ = store::maint_log_index(reopened, None, store::STATION_PART_BRIEF_NAME)
+  pic_must(reopened.indexes_later.contains(store::STATION_MADE_NAME), "maint no-op must not clear drifted made flag")
+  pic_must(reopened.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "maint no-op must not clear drifted brief flag")
+  pic_must(pci_str(reopened, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_MADE_NAME)]) == made_reordered, "maint never drops drifted made")
+  pic_must(pci_str(reopened, "SELECT sql FROM main.sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(store::STATION_PART_BRIEF_NAME)]) == brief_sql_before, "maint never drops drifted brief")
+  let at_re = sh.ran.length()
+  pic_must(pci_parts(reopened, "ws", memo=Some(ProfilePartsMemo::new())) == baseline, "drifted reopen parity")
+  pic_must(pic_ran(sh, at_re, "INDEXED BY station_part_brief") == 0, "drifted reopen skips brief INDEXED BY")
+  pic_must(pic_ran(sh, at_re, "INDEXED BY station_overview_addr_made") == 0, "drifted reopen skips made INDEXED BY")
+
+  // Real non-index SQL errors must bubble up unchanged (never swallowed).
+  reopened.indexes_later.remove(store::STATION_MADE_NAME)
+  reopened.indexes_later.remove(store::STATION_PART_BRIEF_NAME)
+  reopened.close()
+  let closed_err = items_made_scan(reopened, true, profile_rows_key("en"), "[\"ws/s2\"]", Map::new(), Map::new())
+  match closed_err {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => pic_must(false, "closed db error must propagate from items_made_scan")
+  }
+  let warm_err = profile_station_parts(reopened, "ws", pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=true, memo=Some(ProfilePartsMemo::new()))
+  match warm_err {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => pic_must(false, "closed db error must propagate from profile_station_parts")
+  }
+
+  // Non-empty legacy DB: first and second cold opens perform zero writes for missing indexes.
+  let leg = pic_open(sh, "pci-warm-nonempty")
+  pci_seed_matrix(leg)
+  pic_exec(leg, "DROP INDEX " + store::STATION_CONFIRMED_NAME)
+  pic_exec(leg, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(leg, "DROP INDEX " + store::STATION_PART_BRIEF_NAME)
+  leg.close()
+  let o1 = pic_open(sh, "pci-warm-nonempty")
+  o1.close()
+  let at_o2 = sh.ran.length()
+  let o2 = pic_open(sh, "pci-warm-nonempty")
+  pic_must(o2.indexes_later.contains(store::STATION_MADE_NAME), "non-empty second open defers made")
+  pic_must(o2.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "non-empty second open defers brief")
+  let mut writes = 0
+  for i in at_o2..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("CREATE ") || q.starts_with("INSERT ") || q.starts_with("UPDATE ") || q.starts_with("DELETE ") || q.starts_with("ALTER ") || q.starts_with("DROP ") {
+      writes += 1
+    }
+  }
+  pic_must(writes == 0, "non-empty second cold open performed writes=" + writes.to_string())
+  o2.close()
+  // Wrong-case existing drifted index caught on empty DB too (never cleared, never dropped).
+  let mc = pic_open(sh, "pci-mixedcase")
+  pic_exec(mc, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(mc, "DROP INDEX " + store::STATION_PART_BRIEF_NAME)
+  pic_exec(mc, "CREATE INDEX STATION_OVERVIEW_ADDR_MADE ON station (address, made) WHERE kind='overview' AND made IN (-2,2)")
+  pic_exec(mc, "CREATE INDEX STATION_PART_BRIEF ON station_part (address, brief_rev, brief) WHERE brief_rev>0")
+  mc.close()
+  let mc2 = pic_open(sh, "pci-mixedcase")
+  pic_must(mc2.indexes_later.contains(store::STATION_MADE_NAME), "mixed-case drifted made deferred")
+  pic_must(mc2.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "mixed-case drifted brief deferred")
+  pic_must(store::maint_log_indexes_left(mc2).contains(store::STATION_MADE_NAME), "mixed-case drifted made listed")
+  pic_must(store::maint_log_indexes_left(mc2).contains(store::STATION_PART_BRIEF_NAME), "mixed-case drifted brief listed")
+  let _ = store::maint_log_index(mc2, None, store::STATION_MADE_NAME)
+  let _ = store::maint_log_index(mc2, None, store::STATION_PART_BRIEF_NAME)
+  pic_must(mc2.indexes_later.contains(store::STATION_MADE_NAME), "mixed-case maint no-op keeps made flag")
+  pic_must(mc2.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "mixed-case maint no-op keeps brief flag")
+  mc2.close()
   sh.dispose()
 }

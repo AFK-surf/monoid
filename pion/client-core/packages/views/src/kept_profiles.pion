@@ -752,7 +752,7 @@ fn kept_stations_for_profiles(
       // (a part kept slim of rows not kept, its brief kept: none of its overview read, its profiles of `station_profile`)
       let brief_indexed = briefed && !db.indexes_later.contains(store::STATION_PART_BRIEF_NAME)
       let res = match db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim, brief_indexed=brief_indexed), params=params) {
-        sql::SqlResult::Err(e) => if brief_indexed && e.message.contains("no such index: " + store::STATION_PART_BRIEF_NAME) {
+        sql::SqlResult::Err(e) => if brief_indexed && is_index_unavailable_err(e.message) {
           db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim, brief_indexed=false), params=params)
         } else {
           sql::SqlResult::Err(e)

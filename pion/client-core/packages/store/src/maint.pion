@@ -391,7 +391,10 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
       if name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
       if name == SESSION_CONNECT_ACTIVE { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
       if name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
-      if name == STATION_MADE_NAME || name == STATION_PART_BRIEF_NAME { db.indexes_later.remove(name) }
+      if name == STATION_MADE_NAME || name == STATION_PART_BRIEF_NAME {
+        let owner = if name == STATION_MADE_NAME { "station" } else { "station_part" }
+        if index_matches_canonical_ok(db, name, owner) { db.indexes_later.remove(name) } else { db.indexes_later.set(name, true) }
+      }
     }
     _ => ()
   }
@@ -481,9 +484,11 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     return db.exec_index(STATION_CONFIRMED)
   }
   if name == STATION_MADE_NAME {
+    if index_matches_canonical_ok(db, STATION_MADE_NAME, "station") { return sql::SqlResult::Ok(()) }
     return db.exec_index(STATION_MADE)
   }
   if name == STATION_PART_BRIEF_NAME {
+    if index_matches_canonical_ok(db, STATION_PART_BRIEF_NAME, "station_part") { return sql::SqlResult::Ok(()) }
     return db.exec_index(STATION_PART_BRIEF)
   }
   for k in kept_key_indexes() {
@@ -546,7 +551,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let mut entry_edit_sql : Option[String] = None
   let mut entry_person_sql : Option[String] = None
   let kept_sql : Map[String, String] = Map::new()
-  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host', 'file_kept_size') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+  let mut made_ok = false
+  let mut brief_ok = false
+  match db.all("SELECT type, name, CASE WHEN type = 'index' AND (name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host', 'file_kept_size') OR name COLLATE NOCASE IN ('station_overview_addr_made', 'station_part_brief')) THEN sql END, tbl_name FROM main.sqlite_master WHERE type IN ('table', 'index')") {
     sql::SqlResult::Err(_) => return out
     sql::SqlResult::Ok(rows) => {
       for r in rows {
@@ -556,10 +563,15 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
           tables.set(name, true)
         } else {
           indexes.set(name, true)
+          let lower = ascii_lower_preserve(name)
           if name == "entry_edit" {
             entry_edit_sql = Some(sql::col_text(r, 2))
           } else if name == "entry_person" {
             entry_person_sql = Some(sql::col_text(r, 2))
+          } else if lower == STATION_MADE_NAME {
+            made_ok = ascii_lower_preserve(sql::col_text(r, 3)) == "station" && ro_index_ddl_compatible(STATION_MADE_NAME, sql::col_text(r, 2))
+          } else if lower == STATION_PART_BRIEF_NAME {
+            brief_ok = ascii_lower_preserve(sql::col_text(r, 3)) == "station_part" && ro_index_ddl_compatible(STATION_PART_BRIEF_NAME, sql::col_text(r, 2))
           } else {
             kept_sql.set(name, sql::col_text(r, 2))
           }
@@ -578,10 +590,10 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   if tables.contains("station") && !indexes.contains(STATION_CONFIRMED_NAME) {
     out.push(STATION_CONFIRMED_NAME)
   }
-  if tables.contains("station") && !indexes.contains(STATION_MADE_NAME) {
+  if tables.contains("station") && !made_ok {
     out.push(STATION_MADE_NAME)
   }
-  if tables.contains("station_part") && !indexes.contains(STATION_PART_BRIEF_NAME) {
+  if tables.contains("station_part") && !brief_ok {
     out.push(STATION_PART_BRIEF_NAME)
   }
   for l in log_numbers() {
