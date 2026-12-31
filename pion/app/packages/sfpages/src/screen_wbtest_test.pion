@@ -1488,6 +1488,87 @@ test "set_turnable skips in_tab and native_able and releases on dual-holder hand
 }
 
 ///|
+test "set_turnable coordinates concurrent distinct screens without clearing active peer" {
+  // Path A: closing Screen A via unmount (screen_lease_release) keeps Screen B turnable
+  sfbase::reset(); reset(); settings::reset(); sf::presenters_reset(); sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, _, _, _, _) { if name == "screen.view" { 1 } else { 0 } }, cancel: fn(_) { } }
+  let at_a : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "desktop-a", title: "A", until_gone: false }
+  let at_b : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "desktop-b", title: "B", until_gone: false }
+  let show_a = signals::signal(false)
+  let show_b = signals::signal(false)
+  let calls : Array[Bool] = []
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.show(at_once=true, fn() { show_a.get() }, fn(b) {
+      b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+      screen_pane_node(b, src, at_a, fn() { sf::no_frame }, in_tab=false, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    }) |> ignore
+    root.show(at_once=true, fn() { show_b.get() }, fn(b) {
+      b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+      screen_pane_node(b, src, at_b, fn() { sf::no_frame }, in_tab=false, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    })
+  }, w=375.0, h=812.0, platform=1, begun=fn() {
+    sfbase::accounts_subs_sync(["acct-m"]); sfbase::workspace_owner_set("ws-1", "acct-m")
+    hostapi::host().set_turnable = fn(on) { calls.push(on); true }
+  }, loc="src/sfpages/screen_wbtest_test.pion:1510@stillfail")
+  let key_a = screen_key("ws-1/st-1", "desktop-a")
+  let key_b = screen_key("ws-1/st-1", "desktop-b")
+  show_a.set(true); t.run_for(ui::move_most_ms)
+  if !screen_ui(key_a).turnable || !calls.contains(true) { panic("Screen A must claim turnable") }
+  calls.clear()
+  show_b.set(true); t.run_for(ui::move_most_ms)
+  if !screen_ui(key_a).turnable || !screen_ui(key_b).turnable { panic("both Screen A and B must have u.turnable=true") }
+  if calls.contains(true) || calls.contains(false) { panic("opening Screen B while A holds turnable must not toggle hostapi") }
+  calls.clear()
+  show_a.set(false); t.run_for(ui::move_most_ms)
+  if screen_ui(key_a).turnable { panic("closed Screen A must clear u.turnable") }
+  if !screen_ui(key_b).turnable { panic("Screen B must remain u.turnable=true after A closes") }
+  if calls.contains(false) { panic("closing Screen A must not call set_turnable(false) while B is active") }
+  calls.clear()
+  show_b.set(false); t.run_for(ui::move_most_ms)
+  if screen_ui(key_b).turnable || !calls.contains(false) { panic("closing last Screen B must call set_turnable(false)") }
+  // Path B: closing Screen A via screen_left_key (screen_left_force) keeps Screen B turnable
+  calls.clear()
+  show_a.set(true); show_b.set(true); t.run_for(ui::move_most_ms)
+  if !screen_ui(key_a).turnable || !screen_ui(key_b).turnable || !calls.contains(true) { panic("reopen A+B must claim turnable") }
+  calls.clear()
+  screen_left_key(src, key_a, "ws-1/st-1", "desktop-a")
+  if !screen_ui(key_b).turnable { panic("screen_left_key on A must keep B turnable") }
+  if calls.contains(false) { panic("screen_left_key on A must not call set_turnable(false) while B is active") }
+  calls.clear()
+  screen_left_key(src, key_b, "ws-1/st-1", "desktop-b")
+  if !calls.contains(false) { panic("screen_left_key on last B must call set_turnable(false)") }
+  screen_done(t)
+  // Path C: screen_revoke_keys emits a single false with no false->true->false flicker
+  let rcalls : Array[Bool] = []
+  let rr = screen_rig(w=375.0, h=812.0, platform=1, nav_able=false, turnable_log=rcalls)
+  rr.live()
+  if !rr.ui().turnable || !rcalls.contains(true) { panic("Path C screen must claim turnable before revoke") }
+  rcalls.clear()
+  screen_revoke_keys([screen_key("ws-1/st-1", "browser:tab-1")])
+  if rcalls != [false] { panic("screen_revoke_keys must emit a single false without flicker") }
+  screen_done(rr.t)
+}
+
+///|
+test "set_turnable reacts to isolated nav_able flip automatically without resize" {
+  let calls : Array[Bool] = []
+  let r = screen_rig(w=375.0, h=812.0, platform=1, nav_able=false, turnable_log=calls)
+  r.live()
+  if !r.ui().turnable || !calls.contains(true) { panic("standalone phone must claim turnable") }
+  calls.clear()
+  r.t.set_nav_able(true)
+  r.t.run_for(ui::move_most_ms)
+  if r.ui().turnable || !calls.contains(false) { panic("isolated nav_able=true must release turnable automatically") }
+  calls.clear()
+  r.t.set_nav_able(false)
+  r.t.run_for(ui::move_most_ms)
+  if !r.ui().turnable || !calls.contains(true) { panic("isolated nav_able=false must reclaim turnable automatically") }
+  screen_done(r.t)
+}
+
+///|
 test "a login field in focus while driving a tab: 用 1Password 填入; its logins for the site picked from, the one picked filled; none on a host without one" {
   let r = screen_rig()
   r.live(others=[])

@@ -976,9 +976,10 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
     }
   })
   |> ignore
+  sf::bind_native_able(root)
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
-  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), s.wants_chroma444(src), s.browser_desktop(), u.full.get(), sf::native_on()) }, fn(_) { schedule_apply() })
+  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), s.wants_chroma444(src), s.browser_desktop(), u.full.get(), sf::native_able()) }, fn(_) { schedule_apply() })
   // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
   screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
@@ -1349,12 +1350,11 @@ fn screen_lease_apply_hidden(src : sfbase::Source, key : String) -> Unit {
     hostapi::perf_line("app: screen hidden " + key)
   }
   if u.turnable {
-    u.turnable = false
     match collections::ordered_map_get_mapkey(screen_leases, key) {
       Some(lease) => lease.turnable_holders.clear()
       Option::None => ()
     }
-    hostapi::set_turnable(false)
+    screen_lease_sync_turnable(key)
   }
 }
 
@@ -1432,16 +1432,27 @@ fn screen_leases_settle() -> Unit {
 }
 
 ///|
-/// Sync `u.turnable` and `hostapi::set_turnable` from the lease's active `turnable_holders`.
+/// Sync `u.turnable` for `key` from its lease's active `turnable_holders`, and call
+/// `hostapi::set_turnable` only when the aggregate state across all open screens crosses 0 <-> 1.
 fn screen_lease_sync_turnable(key : String) -> Unit {
   guard collections::ordered_map_get_mapkey(screen_uis, key) is Some(u) else { return }
-  let any = match collections::ordered_map_get_mapkey(screen_leases, key) {
+  let any_for_key = match collections::ordered_map_get_mapkey(screen_leases, key) {
     Some(l) => !l.turnable_holders.is_empty()
     Option::None => false
   }
-  if u.turnable != any {
-    u.turnable = any
-    hostapi::set_turnable(any)
+  if u.turnable == any_for_key {
+    return
+  }
+  let mut other_on = false
+  { let it = collections::ordered_map_iter_lazy(screen_uis); while true { match (it.next)() { Some((k, su)) => {
+    if k != key && su.turnable {
+      other_on = true
+      break
+    }
+  }, None => break } } }
+  u.turnable = any_for_key
+  if !other_on {
+    hostapi::set_turnable(any_for_key)
   }
 }
 
@@ -1542,7 +1553,6 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
     return
   }
   for key in drop_keys {
-    screen_leases.remove(key)
     match collections::ordered_map_get_mapkey(screens_open, key) {
       Some(s) => {
         s.revoked = true
@@ -1581,13 +1591,15 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
           u.awake = false
           sfbase::keep_awake_by("screen:" + key, false)
         }
-        if u.turnable {
-          u.turnable = false
-          hostapi::set_turnable(false)
-        }
       }
       Option::None => ()
     }
+    match collections::ordered_map_get_mapkey(screen_leases, key) {
+      Some(lease) => lease.turnable_holders.clear()
+      Option::None => ()
+    }
+    screen_lease_sync_turnable(key)
+    screen_leases.remove(key)
     screens_open.remove(key)
     screen_uis.remove(key)
   }
@@ -1723,13 +1735,14 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
         sfbase::keep_awake_by("screen:" + key, false)
         hostapi::perf_line("app: screen closed " + key)
       }
-      if u.turnable {
-        u.turnable = false
-        hostapi::set_turnable(false)
-      }
     }
     Option::None => ()
   }
+  match collections::ordered_map_get_mapkey(screen_leases, key) {
+    Some(lease) => lease.turnable_holders.clear()
+    Option::None => ()
+  }
+  screen_lease_sync_turnable(key)
   screen_leases.remove(key)
   screens_open.remove(key)
   screen_uis.remove(key)

@@ -1161,8 +1161,8 @@ pub fn layout(width : Double) -> Layout {
     }
     return screen_layout(width)
   }
-  let (ww, wh) = signals::untracked(ui::window_size_now)
-  let full_h = wh + dmax(0.0, signals::untracked(fn() { ui::current().ime_inset() }))
+  let (ww, wh) = ui::window_size_now()
+  let full_h = wh + dmax(0.0, ui::current().ime_inset())
   let held = match layout_held.v {
     Some(h) if h.win_id == wid =>
     if h.layout is Layout::Small && ww >= medium_from && full_h >= medium_from {

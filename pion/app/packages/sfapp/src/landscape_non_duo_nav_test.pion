@@ -217,3 +217,127 @@ test "landscape_non_duo: foldable unfold enters taped_shell and iPhone Duo remot
   }
   td.dispose()
 }
+
+///|
+test "landscape_non_duo: mounted shell updates on height-only and ime_inset changes while sideways" {
+  let screen_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }
+  let (t, _s, _h, _turns) = turnable_phone("place-remote", 375.0, 812.0, 2, false)
+  t.post(hostapi::system_channel, safe_port_bars())
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(.Screen(screen_at))
+  t.run_for(ui::move_most_ms)
+  if !hostapi::sideways() { panic("expected sideways active on open screen") }
+  t.resize(812.0, 375.0)
+  t.post(hostapi::system_channel, safe_land_bars())
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.tape.get() || !(sf::layout(812.0) is sf::Layout::Small) { panic("812x375 must stay Small while sideways") }
+  // Height-only change with width fixed at 812 while screen stays open
+  t.resize(812.0, 673.0)
+  t.run_for(ui::move_most_ms)
+  if !(sf::layout(812.0) is sf::Layout::Medium) { panic("expected sf::layout(812.0) Medium after height-only change") }
+  if !sfdesk::wide.tape.get() { panic("mounted shell stayed narrow after height-only change while sideways") }
+  if !sfdesk::is_wide(t.ctx()) { panic("is_wide stayed narrow after height-only change while sideways") }
+  t.dispose()
+  // Height fixed at 375, ime_inset crosses medium_from threshold (375 + 250 = 625 >= 600)
+  let (ti, _si, _hi, _ti_turns) = turnable_phone("place-remote", 375.0, 812.0, 2, false)
+  ti.post(hostapi::system_channel, safe_port_bars())
+  ti.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(.Screen(screen_at))
+  ti.run_for(ui::move_most_ms)
+  ti.resize(812.0, 375.0)
+  ti.post(hostapi::system_channel, safe_land_bars())
+  ti.run_for(ui::move_most_ms)
+  if sfdesk::wide.tape.get() { panic("ime test: 812x375 must stay narrow before ime_inset") }
+  // Phone landscape soft keyboard up/down keeps full_h=375 and never switches shell
+  ti.resize(812.0, 125.0)
+  ti.set_ime_inset(250.0)
+  ti.run_for(ui::move_most_ms)
+  if sfdesk::wide.tape.get() || !(sf::layout(812.0) is sf::Layout::Small) { panic("ime test: phone landscape keyboard up must stay narrow") }
+  ti.set_ime_inset(0.0)
+  ti.resize(812.0, 375.0)
+  ti.run_for(ui::move_most_ms)
+  if sfdesk::wide.tape.get() || !(sf::layout(812.0) is sf::Layout::Small) { panic("ime test: phone landscape keyboard down must stay narrow") }
+  // Foldable unfold with keyboard open (full_h = 423 + 250 = 673 >= 600) switches immediately to Medium
+  ti.resize(812.0, 423.0)
+  ti.set_ime_inset(250.0)
+  ti.run_for(ui::move_most_ms)
+  if !(sf::layout(812.0) is sf::Layout::Medium) { panic("ime test: expected sf::layout(812.0) Medium after unfold with keyboard") }
+  if !sfdesk::wide.tape.get() { panic("ime test: mounted shell stayed narrow after unfold with keyboard") }
+  if !sfdesk::is_wide(ti.ctx()) { panic("ime test: is_wide stayed narrow after unfold with keyboard") }
+  ti.dispose()
+}
+
+///|
+test "landscape_non_duo: isolated nav_able flip without resize updates turnable" {
+  let screen_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }
+  // Pass 1: strict default frame_watch with Screen open, zero resize, and native_on kept false
+  new_run()
+  let turns : Array[Bool] = []
+  let src = sffixture::fixture("place-remote")
+  open_fixture_over("place-remote", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=375.0, h=812.0, platform=1, nav_able=false, begun=fn() {
+    let host = hostapi::host()
+    host.set_turnable = fn(on) { turns.push(on); true }
+    host.nv_bar = fn(_) { 0 }
+  }, loc="src/sfapp/landscape_non_duo_nav_test.pion:278@stillfail")
+  t.post(hostapi::system_channel, safe_port_bars())
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(.Screen(screen_at))
+  t.run_for(ui::move_most_ms)
+  if !hostapi::sideways() || !turns.contains(true) { panic("non-Duo standalone screen must claim turnable") }
+  if sf::native_on() { panic("expected native_on false before nav_able flip") }
+  turns.clear()
+  t.set_nav_able(true)
+  t.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("expected native_on to stay false when host refuses native bars") }
+  if hostapi::sideways() || !turns.contains(false) { panic("isolated nav_able=true flip must release turnable") }
+  turns.clear()
+  t.set_nav_able(false)
+  t.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("expected native_on to stay false after nav_able=false") }
+  if !hostapi::sideways() || !turns.contains(true) { panic("isolated nav_able=false flip must reclaim turnable") }
+  t.dispose()
+  // Pass 2: device mode (check_looks(false), no reference full rebuild) with Screen open
+  new_run()
+  let dturns : Array[Bool] = []
+  let dsrc = sffixture::fixture("place-remote")
+  open_fixture_over("place-remote", dsrc)
+  let td = ui::Tester::new(fn(c) { view(c, dsrc) }, tree=app_tree(dsrc), w=375.0, h=812.0, platform=1, nav_able=false, begun=fn() {
+    let host = hostapi::host()
+    host.set_turnable = fn(on) { dturns.push(on); true }
+    host.nv_bar = fn(_) { 0 }
+  }, loc="src/sfapp/landscape_non_duo_nav_test.pion:305@stillfail")
+  td.check_looks(false)
+  td.post(hostapi::system_channel, safe_port_bars())
+  td.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(.Screen(screen_at))
+  td.run_for(ui::move_most_ms)
+  if !hostapi::sideways() || !dturns.contains(true) { panic("device mode: screen must claim turnable") }
+  dturns.clear()
+  td.set_nav_able(true)
+  td.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("device mode: expected native_on false") }
+  if hostapi::sideways() || !dturns.contains(false) { panic("device mode: nav_able=true must release turnable") }
+  dturns.clear()
+  td.set_nav_able(false)
+  td.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("device mode: expected native_on false after restore") }
+  if !hostapi::sideways() || !dturns.contains(true) { panic("device mode: nav_able=false must reclaim turnable") }
+  td.dispose()
+  // Pass 3: strict default frame_watch on place-remote without opening Screen
+  new_run()
+  let psrc = sffixture::fixture("place-remote")
+  open_fixture_over("place-remote", psrc)
+  let tp = ui::Tester::new(fn(c) { view(c, psrc) }, tree=app_tree(psrc), w=375.0, h=812.0, platform=1, nav_able=false, begun=fn() {
+    hostapi::host().nv_bar = fn(_) { 0 }
+  }, loc="src/sfapp/landscape_non_duo_nav_test.pion:331@stillfail")
+  tp.post(hostapi::system_channel, safe_port_bars())
+  tp.run_for(ui::move_most_ms)
+  tp.set_nav_able(true)
+  tp.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("place-remote: expected native_on false when host refuses bars") }
+  tp.set_nav_able(false)
+  tp.run_for(ui::move_most_ms)
+  if sf::native_on() { panic("place-remote: expected native_on false after restore") }
+  tp.dispose()
+}

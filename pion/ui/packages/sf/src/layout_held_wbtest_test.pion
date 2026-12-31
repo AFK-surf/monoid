@@ -1,4 +1,5 @@
 import "hostapi"
+import "signals"
 import "ui"
 
 fn lh_tester(w : Double, h : Double, platform : Int, nav_able : Bool) -> ui::Tester {
@@ -103,4 +104,57 @@ test "layout_held: release boundaries (keyboard unfold, freeform, landscape star
   hostapi::set_turnable(true); let _ = layout(466.0); run_begin()
   if layout_held.v is Some(_) { panic("run_begin must clear layout_held") }
   hostapi::set_turnable(false); td.dispose()
+}
+
+///|
+test "layout_held: mounted pick reacts to height-only and ime_inset changes while sideways" {
+  let mounted : signals::Ref[Layout] = signals::ref_new(Layout::Small)
+  let t = ui::Tester::tree(fn(root) {
+    root.pick(at_once=true, fn() { layout(root.window_w()) }, fn(_, l) { mounted.v = l }, loc="src/sf/layout_held_wbtest_test.pion@stillfail")
+  }, w=375.0, h=812.0, platform=2, nav_able=false, begun=fn() {
+    hostapi::host().set_turnable = fn(_) { true }
+  }, loc="src/sf/layout_held_wbtest_test.pion:111@stillfail")
+  hostapi::set_turnable(true)
+  t.run_for(ui::move_most_ms)
+  eq_l(mounted.v, Layout::Small, "mounted portrait start")
+  eq_l(layout(375.0), Layout::Small, "direct portrait start")
+  t.resize(812.0, 375.0)
+  t.run_for(ui::move_most_ms)
+  eq_l(mounted.v, Layout::Small, "mounted landscape held Small")
+  eq_l(layout(812.0), Layout::Small, "direct landscape held Small")
+  t.resize(812.0, 673.0)
+  t.run_for(ui::move_most_ms)
+  eq_l(mounted.v, Layout::Medium, "mounted pick must switch to Medium on height-only change")
+  eq_l(layout(812.0), Layout::Medium, "direct layout matches mounted pick")
+  hostapi::set_turnable(false)
+  t.dispose()
+  let mounted_ime : signals::Ref[Layout] = signals::ref_new(Layout::Small)
+  let ti = ui::Tester::tree(fn(root) {
+    root.pick(at_once=true, fn() { layout(root.window_w()) }, fn(_, l) { mounted_ime.v = l }, loc="src/sf/layout_held_wbtest_test.pion@stillfail")
+  }, w=375.0, h=812.0, platform=2, nav_able=false, begun=fn() {
+    hostapi::host().set_turnable = fn(_) { true }
+  }, loc="src/sf/layout_held_wbtest_test.pion:131@stillfail")
+  hostapi::set_turnable(true)
+  ti.run_for(ui::move_most_ms)
+  ti.resize(812.0, 375.0)
+  ti.run_for(ui::move_most_ms)
+  eq_l(mounted_ime.v, Layout::Small, "mounted ime test starts Small")
+  // Soft keyboard up and down in phone landscape keeps total height 375 and stays Small
+  ti.resize(812.0, 125.0)
+  ti.set_ime_inset(250.0)
+  ti.run_for(ui::move_most_ms)
+  eq_l(mounted_ime.v, Layout::Small, "phone landscape keyboard up stays Small")
+  eq_l(layout(812.0), Layout::Small, "direct layout matches phone keyboard up")
+  ti.set_ime_inset(0.0)
+  ti.resize(812.0, 375.0)
+  ti.run_for(ui::move_most_ms)
+  eq_l(mounted_ime.v, Layout::Small, "phone landscape keyboard down stays Small")
+  // Foldable unfold with keyboard open (full_h = 423 + 250 = 673 >= 600) switches to Medium
+  ti.resize(812.0, 423.0)
+  ti.set_ime_inset(250.0)
+  ti.run_for(ui::move_most_ms)
+  eq_l(mounted_ime.v, Layout::Medium, "mounted pick must switch to Medium on unfold with keyboard open")
+  eq_l(layout(812.0), Layout::Medium, "direct layout matches unfold with keyboard open")
+  hostapi::set_turnable(false)
+  ti.dispose()
 }
