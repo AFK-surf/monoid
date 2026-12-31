@@ -249,3 +249,244 @@ test "cached chat hole: online chat.older timeout falls back below hole and reco
   cch_must(page.first == Some(1), "window now shows 1..16 + 20")
   cch_must(slot.pending_range == Some((17, 19, false)), "recorded skipped hole in pending_range")
 }
+
+test "cached chat hole: app startup connecting treats link as offline without set_online(false)" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  core.note_station_link(station, ConnectionState::Connecting)
+  cw_seed(sim_db, station, 7, 1, 16)
+  cw_seed(sim_db, station, 7, 20, 20)
+  let page = core.open_chat_page(station, 7, false)
+  let slot = core.chat_open_slot_for(station, 7)
+  let _ = core.page_entries(page, station, 7, 30, rt.now())
+  let reply = cw_now(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(reply.contains("\"more\":false"), "connecting returns cached 1..16: " + reply)
+  cch_must(!(page.older is ChatOlder::Reading), "no spinner while connecting")
+  cch_must(st.seen.length() == 0, "zero network requests while connecting")
+  cch_must(page.first == Some(1), "window shows 1..16 + 20")
+  cch_must(slot.pending_range == Some((17, 19, false)), "pending_range recorded")
+}
+
+test "cached chat hole: online chat.older host error falls back below hole and records pending_range" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  cw_seed(sim_db, station, 7, 1, 16)
+  cw_seed(sim_db, station, 7, 20, 20)
+  let page = core.open_chat_page(station, 7, false)
+  let slot = core.chat_open_slot_for(station, 7)
+  let _ = core.page_entries(page, station, 7, 30, rt.now())
+  cch_must(cw_call(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none(), "online older read started")
+  let _ = rt.run_ready()
+  st.fail("mesh_dial_failed")
+  let _ = rt.run_ready()
+  match ok_value(cgl_answer(core, 1)) {
+    Some(v) => cch_must(base_codec::json_stringify(v) == "{\"more\":false}", "host error falls back to cached 1..16: " + base_codec::json_stringify(v))
+    None => cch_must(false, "expected fallback ok response on host error")
+  }
+  cch_must(page.older is ChatOlder::Ready(0), "reset to Ready(0) after host error fallback")
+  cch_must(page.first == Some(1), "window shows 1..16 + 20")
+  cch_must(slot.pending_range == Some((17, 19, false)), "recorded skipped hole in pending_range")
+}
+
+test "cached chat hole: offline unread open chat.newer jumps hole 17..19 to 20 and reconnect projects full 1..20" {
+  let rt = effect::Runtime::new_at(None, 1700000000000L)
+  let station = "ws/s1"
+  let ranges : Array[String] = []
+  let offline = [true]
+  let chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let summary = b6c2a_cor_thread_summary_json(7, 20, 15, 5)
+  let (inner, inner_es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 15, chunk, top=20)
+  let tr = StationTransport::{
+    request_k: fn(m, path, h, b, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner.request_k)(m, path, h, b, k)
+    },
+    stream_k: fn(p, h, on, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner.stream_k)(p, h, on, k)
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, h, on_h, on_c, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner_es.open_k)(p, h, on_h, on_c, k)
+    },
+  }
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-unread-newer", station, tr, es=Some(es))
+  b6c2a_cor_seed_entries(db, station, 7, 1, 16)
+  b6c2a_cor_seed_entries(db, station, 7, 20, 20)
+  let _ = core.events.put_threads_listed([summary])
+  core.choose.online = Some(fn(_ : String) -> Bool { !offline[0] })
+  core.note_station_link(station, ConnectionState::Disconnected("offline"))
+  core.start()
+  emitted.push(b6c2a_cor_sub_chat(core, 1, station, 7))
+  cgl_pump(core, rt, 100)
+  let page_dbg = core.open_chat_page(station, 7, false)
+  let before_first = page_dbg.first
+  let before_last = page_dbg.last
+  let before_shown = page_dbg.shown_last()
+  cch_must(before_shown == 16, "offline unread open stopped at 16 (before=" + before_first.unwrap_or(-1).to_string() + "," + before_last.unwrap_or(-1).to_string() + " shown=" + before_shown.to_string() + ")")
+  let before_reqs = ranges.length()
+  let reply = cw_now(core, 2, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(reply.contains("\"more\":false"), "chat.newer jumps hole to 20 with more=false: " + reply)
+  cch_must(ranges.length() == before_reqs, "zero network requests while offline")
+  let slot = core.chat_open_slot_for(station, 7)
+  cch_must(slot.pending_range.is_some(), "pending_range recorded for skipped hole")
+  offline[0] = false
+  core.choose.online = None
+  core.note_station_link(station, ConnectionState::Connected)
+  core.retry_open_chats_on_stream_open(station)
+  cgl_pump(core, rt, 5000)
+  let view = ChaosPagesView::{ cur: None, upto: 0 }
+  let (seqs, newer) = cgl_shown(view, emitted)
+  cch_must(newer == "false", "at end after reconnect: " + newer)
+  let mut n = 1
+  while n <= 20 {
+    cch_must(seqs.contains(n), "projected ChatView contains entry " + n.to_string())
+    n += 1
+  }
+  cch_must(slot.pending_range.is_none(), "pending_range cleared after reconnect fill")
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
+
+test "cached chat hole: offline chat.latest jumps immediately to cached latest page" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(false)
+  let station = OPS_WS + "/st1"
+  cw_seed(sim_db, station, 7, 1, 16)
+  cw_seed(sim_db, station, 7, 20, 20)
+  let page = core.open_chat_page(station, 7, false)
+  core.chat_page_moved(station, 7, 1, Some(16))
+  let res = cw_now(core, 1, "chat.latest", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(res.contains("\"ok\":null"), "offline chat.latest answered ok null: " + res)
+  cch_must(st.seen.length() == 0, "zero network requests on offline chat.latest")
+  cch_must(page.first == Some(20) && page.last.is_none(), "moved to cached latest page 20")
+}
+
+test "cached chat hole: huge pending_range chunks strictly within CHAT_PAGE" {
+  let rt = effect::Runtime::new_at(None, 1700000000000L)
+  let station = "ws/s1"
+  let ranges : Array[String] = []
+  let chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let summary = b6c2a_cor_thread_summary_json(7, 130, 130, 0)
+  let (tr, es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 130, chunk, top=130)
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-huge-pr", station, tr, es=Some(es))
+  b6c2a_cor_seed_entries(db, station, 7, 1, 10)
+  b6c2a_cor_seed_entries(db, station, 7, 121, 130)
+  let _ = core.events.put_threads_listed([summary])
+  core.start()
+  cgl_pump(core, rt, 100)
+  emitted.push(b6c2a_cor_sub_chat(core, 1, station, 7))
+  cgl_pump(core, rt, 100)
+  let slot = core.chat_open_slot_for(station, 7)
+  slot.pending_range = Some((11, 120, false))
+  ranges.clear()
+  core.retry_open_chats_on_stream_open(station)
+  cgl_pump(core, rt, 5000)
+  cch_must(ranges.length() >= 3, "split 11..120 across >= 3 requests: " + ranges.join(", "))
+  for p in ranges {
+    let lo = cch_param(p, "from")
+    let hi = cch_param(p, "to")
+    cch_must(hi >= lo && hi - lo + 1 <= CHAT_PAGE, "request span <= CHAT_PAGE: " + p)
+  }
+  cch_must(slot.pending_range.is_none(), "huge pending_range drained cleanly")
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
+
+test "cached chat hole: fetch_thread_k prioritizes newer summary tail before healing huge hole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("cch-tail-first")
+  let db = match store::open_account_db(s.sh, "cch-tail-first") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let st = "ws-1/st-1"
+  cch_seed_sql(db, st, 7, 1, 10)
+  cch_seed_sql(db, st, 7, 200, 200)
+  let summary = base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(201)), ("read", base_codec::json_int(200)), ("unread", base_codec::json_int(1))])
+  let asked : Array[String] = []
+  let transport = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      asked.push(path)
+      if path.contains("after=200") {
+        k(effect::Exit::Succeeded(cch_entries_reply(7, 201, 201, 201)))
+      } else {
+        let lo = cch_param(path, "from")
+        let hi = cch_param(path, "to")
+        k(effect::Exit::Succeeded(cch_entries_reply(7, lo, hi, 201)))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let frame_ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let evs = StationEvents::new("ws-1", st, db, frame_ob, transport)
+  let _ = evs.put_threads_listed([summary])
+  let sched = SyncScheduler::new("ws-1", st, evs, transport)
+  let _ = rt.fork_quiet_named("cch-tail-first", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sched.fetch_thread_k(7, effect::priority_shown(), false, fn(_ex : effect::Exit[Int]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  rt.advance(100)
+  cch_must(asked.length() >= 2, "fetches tail then hole: " + asked.join(" "))
+  cch_must(asked[0] == "/threads/7/entries?after=200&limit=50", "1st request fetches newer tail first: " + asked[0])
+  cch_must(asked[1].contains("from="), "2nd request starts healing hole: " + asked[1])
+  s.dispose()
+}
+
+test "cached chat hole: older_chat_entries_below_hole skips edit-only runs offline" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(false)
+  let station = OPS_WS + "/st1"
+  cw_seed(sim_db, station, 7, 1, 10)
+  let mut en = 12
+  while en <= 14 {
+    let edit = base_codec::json_obj([
+      ("thread", base_codec::json_int(7)),
+      ("n", base_codec::json_int(en)),
+      ("kind", base_codec::json_str("edit")),
+      ("target", base_codec::json_int(1)),
+      ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("bot")),
+      ("text", base_codec::json_str("edited " + en.to_string())),
+    ])
+    sim_db.put_entry_row(station, 7, en, base_codec::json_stringify(edit))
+    en += 1
+  }
+  cw_seed(sim_db, station, 7, 20, 20)
+  let page = core.open_chat_page(station, 7, false)
+  let slot = core.chat_open_slot_for(station, 7)
+  let _ = core.page_entries(page, station, 7, 30, rt.now())
+  let reply = cw_now(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(reply.contains("\"more\":false"), "skipped edit-only run and returned 1..10: " + reply)
+  cch_must(page.first == Some(1), "window shows 1..10 past edit-only run")
+  cch_must(slot.pending_range == Some((11, 19, false)), "pending_range covers skipped range 11..19")
+  cch_must(st.seen.length() == 0, "zero network requests")
+}

@@ -458,6 +458,12 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   v
 }
 
+/// A row of a chat's entries as GET /threads/:id/entries has it before names are read (rows.ts `toEntry`):
+/// what a store change tells members' streams as a station notice is kept.
+pub fn thread_entry_view(r : Map[String, base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj(entry_json(r, false))
+}
+
 /// A row of a chat's letters' own log as GET /threads/:id/letters has it before names are read (rows.ts `letterEntry`):
 /// what a store change tells members' streams as the letter is kept.
 pub fn letter_entry_view(r : Map[String, base_codec::Json]) -> base_codec::Json {

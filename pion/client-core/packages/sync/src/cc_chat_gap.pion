@@ -429,10 +429,7 @@ fn ClientCore::station_stream_no(self : ClientCore, st : String) -> Int {
   }
 }
 
-/// A stream of `st` opened, a seamless handover too (`live-rates-opened`), once a stream: each open chat's reads of the
-/// stream before let go of and what it misses asked again on this one (its range, its catch-up read, its gap); what
-/// the stream before answered without forgotten. Nothing else of a connect is done again here (no read said again).
-/// `connected`: from the stream's connect (`retry_open_chats_on_stream_open`), done whatever was done on its number.
+/// Reset any failed `chat.older` state on `st`'s open chat pages when its stream opens or resumes.
 fn ClientCore::wake_failed_chat_older_on_stream_open(self : ClientCore, st : String) -> Unit {
   let pref = st + "\u{01}"
   let ks = self.chat_pages.keys()
@@ -452,6 +449,121 @@ fn ClientCore::wake_failed_chat_older_on_stream_open(self : ClientCore, st : Str
   }
 }
 
+/// Record a skipped hole `[hole_from, hole_to]` on the thread's open-chat slot (merging min/max bounds).
+fn ClientCore::record_skipped_hole_range(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  hole_from : Int,
+  hole_to : Int,
+  weighted : Bool,
+) -> Unit {
+  if hole_from > hole_to { return }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(slot) => match slot.pending_range {
+      Some((pf, pt, pw)) => {
+        let nf = if hole_from < pf { hole_from } else { pf }
+        let nt = if hole_to > pt { hole_to } else { pt }
+        slot.pending_range = Some((nf, nt, pw || weighted))
+      }
+      None => slot.pending_range = Some((hole_from, hole_to, weighted))
+    }
+    None => ()
+  }
+}
+
+/// Drive one bounded (`<= CHAT_PAGE`) missing chunk of `slot.pending_range`, skipping already-held blocks
+/// and never issuing a single request larger than `CHAT_PAGE`.
+fn ClientCore::chat_pending_range_again(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  slot : ChatOpenSlot,
+  held : Option[ChatOpenHeld] = None,
+) -> Unit {
+  let (pf0, pt, pw) = match slot.pending_range {
+    Some(r) => r
+    None => return
+  }
+  let mut pf = pf0
+  while pf <= pt {
+    let chunk_hi = if pf + CHAT_PAGE - 1 < pt { pf + CHAT_PAGE - 1 } else { pt }
+    let window_numbers = self.entry_window_numbers(st, th, pf, chunk_hi, false)
+    let mut miss = pf
+    let mut wi = 0
+    while wi < window_numbers.length() {
+      let n = window_numbers[wi]
+      if n == miss {
+        miss += 1
+        wi += 1
+      } else if n > miss {
+        break
+      } else {
+        wi += 1
+      }
+    }
+    if miss > chunk_hi {
+      pf = chunk_hi + 1
+      slot.pending_range = if pf <= pt { Some((pf, pt, pw)) } else { None }
+      continue
+    }
+    slot.pending_range = Some((miss, pt, pw))
+    let req_to = if wi < window_numbers.length() && window_numbers[wi] - 1 < chunk_hi {
+      window_numbers[wi] - 1
+    } else {
+      chunk_hi
+    }
+    if slot.gap_tried != Some((miss, req_to, self.chat_latest(st, th, held~), self.station_stream_no(st))) {
+      self.schedule_chat_open_range(st, th, miss, req_to, pw, None, None, false, held~)
+    }
+    return
+  }
+  slot.pending_range = None
+}
+
+/// Advance `cur.pending_range` after a range reply `[from, to]` is applied, and catch up any newer tail
+/// advertised in `body.last` when the open chat follows its end.
+fn ClientCore::chat_pending_range_applied(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  cur : ChatOpenSlot,
+  from : Int,
+  to : Int,
+  jump_to_latest : Bool,
+  body : base_codec::Json,
+) -> Unit {
+  match cur.pending_range {
+    Some((pf, pt, pw)) if from <= pf && to >= pf => {
+      let check_hi = if to < pt { to } else { pt }
+      if self.entry_window_numbers(st, th, pf, check_hi, false).length() >= check_hi - pf + 1 {
+        cur.pending_range = if check_hi < pt { Some((check_hi + 1, pt, pw)) } else { None }
+      }
+    }
+    _ => ()
+  }
+  if !jump_to_latest && cur.opened && !cur.capped_offline {
+    let at_end = match self.chat_pages.get(chat_page_key(st, th)) {
+      Some(p) => p.last.is_none()
+      None => false
+    }
+    if at_end {
+      let body_last = match base_codec::json_get(body, "last") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 0
+      }
+      let held_max = self.held_entry_max_n(st, th)
+      if body_last > held_max && cur.after_in_flight.is_none() {
+        self.schedule_chat_open_after(st, th, held_max, min_target=body_last)
+      }
+    }
+  }
+}
+
+/// A stream of `st` opened, a seamless handover too (`live-rates-opened`), once a stream: each open chat's reads of the
+/// stream before let go of and what it misses asked again on this one (its range, its catch-up read, its gap); what
+/// the stream before answered without forgotten. Nothing else of a connect is done again here (no read said again).
+/// `connected`: from the stream's connect (`retry_open_chats_on_stream_open`), done whatever was done on its number.
 fn ClientCore::chat_gaps_stream_opened(self : ClientCore, st : String, connected : Bool = false) -> Unit {
   let no = self.station_stream_no(st)
   let pref = st + "\u{01}"

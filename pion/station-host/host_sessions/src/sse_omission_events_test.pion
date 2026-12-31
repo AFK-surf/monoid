@@ -244,6 +244,31 @@ test "sse omissions: station_said_rows groups by thread in first-seen order, sor
   db.close()
 }
 
+test "sse omissions: station notice change matches readops_views::thread_entry_view including change and noticeCode" (w : World) {
+  station_sys::set_world(w)
+  let (_, db, key, tid) = tc_chat(["first"])
+  let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str("a")), ("now", base_codec::json_str("b"))])
+  let change_json = "{\"was\":{\"model\":\"a\"},\"now\":{\"model\":\"b\"}}"
+  let n_chg = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, key, tid, "model changed", 2500L, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = t.run("UPDATE entries SET change=?1 WHERE thread=?2 AND n=?3", [base_codec::json_str(change_json), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)])?
+    Ok(n)
+  }) { Ok(n) => n; Err(e) => panic(e.message) }
+  let pushed = station_thread_entry_change(db, tid, n_chg)
+  let raw_row = match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_chg)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing inserted row")
+  }
+  let want_entry = base_codec::json_stringify(readops_views::thread_entry_view(raw_row))
+  let got_entries = match base_codec::json_get(pushed, "entries") { Some(Arr(xs)) => xs; _ => panic("missing entries") }
+  tc_must(got_entries.length() == 1, "one pushed entry")
+  let got_entry = base_codec::json_stringify(got_entries[0])
+  tc_must(got_entry == want_entry, "matches readops_views::thread_entry_view exactly: " + got_entry)
+  tc_must(got_entry.contains("\"change\":{\"was\":{\"model\":\"a\"},\"now\":{\"model\":\"b\"}}"), "includes change field: " + got_entry)
+  tc_must(got_entry.contains("\"noticeCode\"") && got_entry.contains("station.notice.runAccountChanged"), "includes noticeCode field: " + got_entry)
+  db.close()
+}
+
 test "sse omissions: non-mirrored hourly_calls and cap_queue notices emit thread entries with noticeCode" (w : World) {
   station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["first"])

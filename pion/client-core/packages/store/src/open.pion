@@ -519,7 +519,8 @@ pub fn older_chat_entries(
 }
 
 /// Find cached entries immediately below a hole ending before `before` without changing
-/// `older_chat_entries`' contiguous window contract. Returns `Some((max_below, prior, enough))`.
+/// `older_chat_entries`' contiguous window contract. Skips up to 8 edit-only/hidden runs to reach
+/// a visible message. Returns `Some((max_below, prior, enough))` where `max_below` is the final run's last `n`.
 pub fn older_chat_entries_below_hole(
   store : MdStore,
   thread : Int,
@@ -527,19 +528,69 @@ pub fn older_chat_entries_below_hole(
   rows : Option[Int],
   preload_md~ : Bool = true,
 ) -> sql::SqlResult[Option[(Int, Array[(Int, base_codec::Json)], Bool)]] {
-  let max_below = match row_typed(
+  let mut cursor = before
+  let mut hops = 0
+  while hops < 8 {
+    let max_below = match row_typed(
+      store.db,
+      "SELECT max(n) FROM entry WHERE station = ? AND thread = ? AND n < ?",
+      [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(cursor)],
+      fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(n)) if n > 0 => n
+      sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(None)
+    }
+    match older_chat_entries(store, thread, max_below + 1, rows, preload_md=preload_md) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok((prior, enough)) => {
+        if prior.length() == 0 {
+          return sql::SqlResult::Ok(None)
+        }
+        let mut shown = false
+        for pair in prior {
+          if entry_json_shown(pair.1) { shown = true; break }
+        }
+        if enough || shown {
+          return sql::SqlResult::Ok(Some((prior[prior.length() - 1].0, prior, enough)))
+        }
+        let head_n = prior[0].0
+        if head_n <= 1 || head_n >= cursor {
+          return sql::SqlResult::Ok(Some((prior[prior.length() - 1].0, prior, false)))
+        }
+        cursor = head_n
+        hops += 1
+      }
+    }
+  }
+  sql::SqlResult::Ok(None)
+}
+
+/// Find the contiguous run of cached entries immediately above a hole starting after `after`,
+/// capped at `limit` entries. Returns `Some((min_above, rows))`.
+pub fn newer_chat_entries_above_hole(
+  store : MdStore,
+  thread : Int,
+  after : Int,
+  limit : Int,
+) -> sql::SqlResult[Option[(Int, Array[(Int, base_codec::Json)])]] {
+  if limit <= 0 {
+    return sql::SqlResult::Ok(None)
+  }
+  let min_above = match row_typed(
     store.db,
-    "SELECT max(n) FROM entry WHERE station = ? AND thread = ? AND n < ?",
-    [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(before)],
+    "SELECT min(n) FROM entry WHERE station = ? AND thread = ? AND n > ?",
+    [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(after)],
     fn(r : sql::SqlRow) -> Int { r.col_int(0) },
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(n)) if n > 0 => n
+    sql::SqlResult::Ok(Some(n)) if n > after => n
     sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(None)
   }
-  match older_chat_entries(store, thread, max_below + 1, rows, preload_md=preload_md) {
+  match chat_entry_range(store, thread, min_above, min_above + limit - 1) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((prior, enough)) => sql::SqlResult::Ok(Some((max_below, prior, enough)))
+    sql::SqlResult::Ok((rows, _)) if rows.length() > 0 => sql::SqlResult::Ok(Some((min_above, rows)))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
   }
 }
 

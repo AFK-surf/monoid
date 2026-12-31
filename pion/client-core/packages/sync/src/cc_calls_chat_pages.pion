@@ -792,6 +792,20 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
   }
 }
 
+fn is_page_unreachable_err(e : protocol::CoreError) -> Bool {
+  e.code == "offline" || e.code == "timeout" || e.code == "host" || e.code == "mesh"
+}
+
+/// Whether `st` should be treated as unreachable for chat page loads, including an initial
+/// `connecting` link before the stream has spoken (`seen.told == false`).
+fn ClientCore::chat_page_offline(self : ClientCore, st : String) -> Bool {
+  if !self.local_outbox.online || !self.link_online(st) { return true }
+  match self.station_links.get(st) {
+    Some(seen) => !link_usable(seen)
+    None => false
+  }
+}
+
 fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
   let size = self.chat_window_for(st, Some(th), None)
@@ -830,27 +844,13 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
   let try_local_below_hole = fn() -> Option[protocol::CoreEvent] {
     match store::older_chat_entries_below_hole(md, th, before, asked, preload_md=false) {
       sql::SqlResult::Ok(Some((max_below, prior, enough))) if prior.length() > 0 && (enough || raw_has_shown(prior)) => {
-        let hole_from = max_below + 1
-        let hole_to = before - 1
-        if hole_from <= hole_to {
-          match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-            Some(slot) => match slot.pending_range {
-              Some((pf, pt, pw)) => {
-                let nf = if hole_from < pf { hole_from } else { pf }
-                let nt = if hole_to > pt { hole_to } else { pt }
-                slot.pending_range = Some((nf, nt, pw))
-              }
-              None => slot.pending_range = Some((hole_from, hole_to, false))
-            }
-            None => ()
-          }
-        }
+        self.record_skipped_hole_range(st, th, max_below + 1, before - 1, p.weighted)
         Some(finish(prior))
       }
       _ => None
     }
   }
-  if !self.local_outbox.online || self.station_down(st) {
+  if self.chat_page_offline(st) {
     if let Some(ev) = try_local_below_hole() {
       return Some(ev)
     }
@@ -890,7 +890,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
       return
     }
     let result = match r {
-      Err(e) if e.code == "offline" || e.code == "timeout" => match try_local_below_hole() {
+      Err(e) if is_page_unreachable_err(e) => match try_local_below_hole() {
         Some(ev) => {
           p.older = ChatOlder::Ready(0)
           self.refresh_open_chat_subs(st, th)
@@ -909,7 +909,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     match result {
       protocol::CoreEvent::Err(_, error) => {
         p.older = ChatOlder::Failed(error.message)
-        if self.local_outbox.online && !self.station_down(st) {
+        if !self.chat_page_offline(st) {
           let _ = self.rt.fork_quiet_named("chat-older-backoff:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             // timer: let the page ask again after the same failed-read backoff as history.
             effect::sleep_k(retry_after_ms(misses), fn(ex : effect::Exit[Unit]) -> Unit {
@@ -1032,8 +1032,45 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let mut k = 0
   while k + 1 < held_after.length() && held_after[k + 1] == held_after[k] + 1 { k += 1 }
   let local_to = if held_after.length() > 0 && held_after[0] == after + 1 { Some(held_after[k]) } else { None }
-  if local_to is Some(lt) && (!self.link_online(st) || (self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(slot) && slot.capped_offline)) {
-    return Some(finish(lt))
+  let try_local_above_hole = fn() -> Option[protocol::CoreEvent] {
+    match store::newer_chat_entries_above_hole(self.md_store_for(st), th, after, CHAT_PAGE) {
+      sql::SqlResult::Ok(Some((min_above, next))) if next.length() > 0 && min_above <= latest => {
+        if self.chat_page_jumped(st, th, p, jump) || p.first != first || p.last != last {
+          return Some(page_more(id, p.last.is_some() || p.has_gap))
+        }
+        self.record_skipped_hole_range(st, th, after + 1, min_above - 1, p.weighted)
+        match self.page_entries(p, st, th, size, self.rt.now()) {
+          sql::SqlResult::Ok(current) => {
+            let joined : Array[(Int, base_codec::Json)] = []
+            for row in current { if row.0 > after { break }; joined.push(row) }
+            for row in next { joined.push(row) }
+            let end = next[next.length() - 1].0
+            p.last = if end < self.chat_latest(st, th) { Some(end) } else { None }
+            p.has_gap = false
+            cap_chat_window(p, joined, false)
+            self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
+            Some(page_more(id, p.last.is_some()))
+          }
+          sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      _ => None
+    }
+  }
+  let offline_or_down = self.chat_page_offline(st)
+  if offline_or_down || (self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(slot) && slot.capped_offline) {
+    if local_to is Some(lt) {
+      return Some(finish(lt))
+    }
+    if let Some(ev) = try_local_above_hole() {
+      return Some(ev)
+    }
+    if offline_or_down {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+        code: "offline",
+        message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+      }))
+    }
   }
   held_before[0] = match store::chat_entry_range(self.md_store_for(st), th, after + 1, to) {
     sql::SqlResult::Ok((rows, _)) => rows.length()
@@ -1056,7 +1093,11 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + (after + 1).to_string() + "&to=" + to.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {
     match (r, local_to) {
-      (Err(e), Some(lt)) if e.code == "offline" => self.chat_page_answer(c, finish(lt))
+      (Err(e), Some(lt)) if is_page_unreachable_err(e) => self.chat_page_answer(c, finish(lt))
+      (Err(e), None) if is_page_unreachable_err(e) => match try_local_above_hole() {
+        Some(ev) => self.chat_page_answer(c, ev)
+        None => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
+      }
       (Err(e), _) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
       (Ok(_), _) => self.chat_page_answer(c, finish(to))
     }
@@ -1093,8 +1134,36 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
     self.chat_page_moved(st, th, from, None)
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
+  let move_to_cached_latest = fn() -> Bool {
+    let span_max = self.held_entry_max_n(st, th)
+    if span_max <= 0 { return false }
+    let lo = if span_max - CHAT_PAGE + 1 < 1 { 1 } else { span_max - CHAT_PAGE + 1 }
+    let held = self.entry_window_numbers(st, th, lo, span_max, false)
+    if held.length() == 0 { return false }
+    let mut first = span_max
+    let mut i = held.length() - 1
+    while i >= 0 && held[i] == first {
+      if i == 0 || held[i - 1] != first - 1 { break }
+      first -= 1
+      i -= 1
+    }
+    self.chat_page_moved(st, th, first, if span_max < latest { Some(span_max) } else { None })
+    true
+  }
+  if self.chat_page_offline(st) {
+    if move_to_cached_latest() {
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "offline",
+      message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+    }))
+  }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + latest.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
+      Err(e) if is_page_unreachable_err(e) && !self.chat_page_jumped(st, th, page, jump) && move_to_cached_latest() => {
+        self.chat_page_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
       Err(e) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
       // (a jump asked after it, let go of, or opened again: the later wins, nothing made again for it)
       Ok(_) if self.chat_page_jumped(st, th, page, jump) => self.chat_page_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "readops_views"
 import "sql_db"
 import "station_store"
 
@@ -908,102 +909,13 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, mode : St
   }
 }
 
-let STATION_ENTRY_SELECT : String = "SELECT thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, at, client, profile, runtime, options, card, notice, proposal, agent_identity, from_bot, agy_text FROM entries WHERE thread=?1 AND n=?2"
-
-fn station_notice_code_of(v : base_codec::Json) -> Option[base_codec::Json] {
-  match v {
-    Str(raw) if raw != "" => match base_codec::json_parse(raw) {
-      Ok(j) => match j {
-        Obj(_) => match base_codec::json_get(j, "key") {
-          Some(Str(_)) => Some(j)
-          _ => None
-        }
-        _ => None
-      }
-      Err(_) => None
-    }
-    _ => None
-  }
-}
-
-fn station_parsed_opt(v : base_codec::Json) -> Option[base_codec::Json] {
-  match v {
-    Str(raw) if raw != "" => match base_codec::json_parse(raw) {
-      Ok(j) => Some(j)
-      Err(_) => None
-    }
-    _ => None
-  }
-}
-
-// Formats a row of `entries` to match GET /threads/:id/entries (`readops_views::entry_json`).
-fn station_entry_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  match station_parsed_opt(sql_db::row_val(r, "agent_identity")) {
-    Some(id) => fields.push(("agentIdentity", id))
-    None => ()
-  }
-  fields.push(("thread", sql_db::row_val(r, "thread")))
-  fields.push(("n", sql_db::row_val(r, "n")))
-  let is_edit = text_column(r, "kind") == "edit"
-  fields.push(("kind", base_codec::json_str(if is_edit { "edit" } else { "message" })))
-  fields.push(("target", sql_db::row_val(r, "target")))
-  fields.push(("ts", sql_db::row_val(r, "ts")))
-  fields.push(("authorKind", sql_db::row_val(r, "author_kind")))
-  fields.push(("author", sql_db::row_val(r, "author")))
-  fields.push(("text", sql_db::row_val(r, "text")))
-  let arr_or_empty = fn(v : base_codec::Json) -> base_codec::Json {
-    match station_parsed_opt(v) {
-      Some(Arr(xs)) => base_codec::json_arr(xs)
-      _ => base_codec::json_arr([])
-    }
-  }
-  fields.push(("attachments", arr_or_empty(sql_db::row_val(r, "attachments"))))
-  fields.push(("quotes", arr_or_empty(sql_db::row_val(r, "quotes"))))
-  fields.push(("declared", sql_db::row_val(r, "declared")))
-  for k in ["client", "profile", "runtime"] {
-    let fv = sql_db::row_val(r, k)
-    match fv {
-      Null => ()
-      _ => fields.push((k, fv))
-    }
-  }
-  match station_parsed_opt(sql_db::row_val(r, "options")) {
-    Some(o) => fields.push(("options", o))
-    None => ()
-  }
-  match station_parsed_opt(sql_db::row_val(r, "card")) {
-    Some(c) => fields.push(("card", c))
-    None => ()
-  }
-  fields.push(("at", sql_db::row_val(r, "at")))
-  match station_notice_code_of(sql_db::row_val(r, "notice")) {
-    Some(c) => fields.push(("noticeCode", c))
-    None => ()
-  }
-  match station_parsed_opt(sql_db::row_val(r, "proposal")) {
-    Some(p) => fields.push(("proposal", p))
-    None => ()
-  }
-  match sql_db::row_val(r, "from_bot") {
-    Num(n, _) if n != 0.0 => fields.push(("fromBot", base_codec::json_bool(true)))
-    Bool(true) => fields.push(("fromBot", base_codec::json_bool(true)))
-    _ => ()
-  }
-  match sql_db::row_val(r, "agy_text") {
-    Str(s) if s != "" => fields.push(("agyText", base_codec::json_str(s)))
-    _ => ()
-  }
-  base_codec::json_obj(fields)
-}
-
 fn station_thread_entry_change(db : sql_db::Db, thread : Int64, n : Int64) -> base_codec::Json {
   let tid_json = sql_db::int64_to_json(thread)
-  match db.first(STATION_ENTRY_SELECT, [tid_json, sql_db::int64_to_json(n)]) {
+  match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [tid_json, sql_db::int64_to_json(n)]) {
     Ok(Some(r)) => base_codec::json_obj([
       ("type", base_codec::json_str("thread")),
       ("id", tid_json),
-      ("entries", base_codec::json_arr([station_entry_json(r)])),
+      ("entries", base_codec::json_arr([readops_views::thread_entry_view(r)])),
     ])
     _ => comma_thread_row(tid_json)
   }
@@ -1046,8 +958,8 @@ fn station_said_rows(db : sql_db::Db, said : Array[(Int64, Int64, String)]) -> A
     let entries : Array[base_codec::Json] = []
     for n in ns {
       if n <= 0L { continue }
-      match db.first(STATION_ENTRY_SELECT, [tid_json, sql_db::int64_to_json(n)]) {
-        Ok(Some(r)) => entries.push(station_entry_json(r))
+      match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [tid_json, sql_db::int64_to_json(n)]) {
+        Ok(Some(r)) => entries.push(readops_views::thread_entry_view(r))
         _ => ()
       }
     }

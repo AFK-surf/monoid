@@ -903,6 +903,28 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     } else {
       rows.push(base_codec::json_arr([base_codec::json_null()]))
     }
+  } else if stmt_id == queries.q_select_min_entry_above {
+    let k = p_str(p, 0) + " " + p_str(p, 1)
+    let after = p_int(p, 2)
+    let mut best = 0
+    let mut found = false
+    match self.entries.get(k) {
+      Some(all) => {
+        for i in 0..<all.length() {
+          let n = all[i].0
+          if n > after && (!found || n < best) {
+            best = n
+            found = true
+          }
+        }
+      }
+      None => ()
+    }
+    if found {
+      rows.push(base_codec::json_arr([base_codec::json_int(best)]))
+    } else {
+      rows.push(base_codec::json_arr([base_codec::json_null()]))
+    }
   } else if stmt_id == queries.q_select_n_from_entry_where_station_and_thread {
     let want = p_str(p, 2)
     let mut best = -1
@@ -8285,6 +8307,7 @@ struct SimAnswerQueries {
   q_select_n_from_entry_where_station_and_thread_4 : Int
   q_select_n_from_entry_desc_limit : Int
   q_select_max_entry_below : Int
+  q_select_min_entry_above : Int
   q_sql_entry_between_any : Int
   q_select_n_json_from_entry_where_station_and : Int
   q_sql_entry_by_seq : Int
@@ -8622,6 +8645,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_n_from_entry_where_station_and_thread_4: add("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"),
       q_select_n_from_entry_desc_limit: add("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?"),
       q_select_max_entry_below: add("SELECT max(n) FROM entry WHERE station = ? AND thread = ? AND n < ?"),
+      q_select_min_entry_above: add("SELECT min(n) FROM entry WHERE station = ? AND thread = ? AND n > ?"),
       q_sql_entry_between_any: add(store::sql_entry_between_any()),
       q_select_n_json_from_entry_where_station_and: add("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"),
       q_sql_entry_by_seq: add(store::sql_entry_by_seq()),

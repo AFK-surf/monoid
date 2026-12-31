@@ -504,6 +504,13 @@ fn SyncScheduler::thread_entries_next_i64(
   if held <= 0 {
     return (entries_path_i64(thread, TRead::Latest), 0, None, None)
   }
+  let summary_last = match store::get_thread(self.events.db, self.events.station, thread.to_int()) {
+    sql::SqlResult::Ok(Some(rec)) => rec.last.unwrap_or(0)
+    _ => 0
+  }
+  if summary_last > held {
+    return (entries_path_i64(thread, TRead::After(held)), held, None, None)
+  }
   let mut expected = held - 1
   let mut i = 1
   while i < rows.length() {
@@ -707,7 +714,18 @@ fn SyncScheduler::fetch_thread_step_i64(
                     more_box[0] = true
                   }
                 }
-                None => { more_box[0] = thread_entries_more(j) }
+                None => {
+                  more_box[0] = thread_entries_more(j)
+                  if !more_box[0] && applied > 0 {
+                    match self.thread_entries_next_i64(thread) {
+                      (_, _, Some(_), _) => {
+                        next_hole_box[0] = None
+                        more_box[0] = true
+                      }
+                      _ => ()
+                    }
+                  }
+                }
               }
             }
             Err(_) => ()
