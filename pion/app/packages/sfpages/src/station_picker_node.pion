@@ -930,7 +930,17 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
   let is_checked = match checked { Some(f) => f; None => chosen }
   let is_lit_sel = fn() { if checks_on() { is_checked() } else { chosen() } }
   sf::action_box_node(parent, fn() { name }, fn(_) { press() }, check=fn() { if is_lit_sel() { view::Check::On } else { .Off } }, fn(row) {
-    sf::style_node(row, fn() { sp_compact_row().then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(row, fn() {
+      let base = sp_compact_row().then(sf::panel_row_in_node(row))
+      // Keep `S2` inner horizontal padding when `panel_row_in_node` zeroes `px` on a rounded sheet row
+      // (`!in_small_panel_node && panel_words_at_node <= 0 && panel_row_in_corner > 0`), so row icons and trailing text
+      // never kiss the highlight edge.
+      if !sf::in_small_panel_node(row) && sf::panel_words_at_node(row) <= 0.0 && sf::panel_row_in_corner(row) > 0.0 {
+        base.then(ui::style(px=.S2))
+      } else {
+        base
+      }
+    }, loc="src/sfpages/station_picker_node.pion@stillfail")
     row.ground(.By(fn() {
       if is_lit_sel() {
         sp_neutral_on_bg()

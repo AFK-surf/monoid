@@ -3391,6 +3391,9 @@ pub let media_strip_fade : Double = 44.0
 // origin: panel_node.mbt:13:1:49:68
 let presented_popovers : ui::WindowSlot[collections::OrderedMap[Int, view::View]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
+// Active non-Comma LiquidMorph close recoils keyed by `trig.pill.id().at`: `(owner, start_at_ms, trig_pill)`.
+let popover_close_recoils : ui::WindowSlot[collections::OrderedMap[Int, (Int, Double, view::View)]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
+
 // origin: panel_node.mbt:514:1:55:55
 let floating_sheet_lent : view::Lent[FloatingSheet] = view::Lent::new()
 

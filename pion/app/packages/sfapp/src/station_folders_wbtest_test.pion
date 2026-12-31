@@ -560,3 +560,66 @@ test "station folders: all of those listed picked, then none, by the words at th
     }
   }
 }
+
+test "sheet_node dynamic foot_visible keeps concentric corners and zero horizontal jump on small station sheets" {
+  let cases : Array[(String, String)] = [
+    ("newchat-stations-folders", "exec-01"),
+    ("newchat-station", "Willow"),
+  ]
+  for look in ["", "comma"] {
+    for c in cases {
+      let (mode, row_part) = c
+      new_run()
+      let src = fixture_app(mode)
+      let env : Array[(String, String)] = if look == "" {
+        [("STILLFAIL_LOCALE", "zh")]
+      } else {
+        [("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", look)]
+      }
+      let look_tag = if look == "" { "default" } else { look }
+      let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=env)
+      t.host_says_finger(Some(true))
+      t.run_for(first_page_ms + ui::move_most_ms)
+      let faults0 = t.corner_faults()
+      if !(faults0 == []) { panic("\{look_tag} \{mode} foot_visible=false corner_faults: " + faults0.join(" | ")) }
+      let row_rect = fn() {
+        match collections::arr_find_first(t.all(.Button), fn(n) { n.label.contains(row_part) && n.rect.2 > 100.0 }) {
+          Some(n) => n.rect
+          None => {
+            let labels = collections::arr_map(t.all(.Button), fn(n) { n.label })
+            panic("\{look_tag} \{mode}: missing station row containing \{row_part}; buttons=" + labels.join(" | "))
+          }
+        }
+      }
+      let sheet_rect = match t.query(.Dialog, label=sf::t("android-chat.new.station.pick")) {
+        Some(d) => d.rect
+        None => panic("\{look_tag} \{mode}: missing station picker dialog")
+      }
+      let r0 = row_rect()
+      let want_side = sf::card_pad_now()
+      let left_gap = r0.0 - sheet_rect.0
+      let right_gap = (sheet_rect.0 + sheet_rect.2) - (r0.0 + r0.2)
+      if (left_gap - want_side).abs() > 0.5 || (right_gap - want_side).abs() > 0.5 {
+        panic("\{look_tag} \{mode}: expected \{want_side}pt concentric side margins, got left=\{left_gap} right=\{right_gap}")
+      }
+      // Toggle 多选 on (foot_visible: false -> true) and back off (true -> false), verifying no horizontal jump or corner fault.
+      for step in ["on", "off"] {
+        let multi = match t.query(.Button, label=sf::t("web-main.newChat.multiSelect")) {
+          Some(b) => b.rect
+          None => panic("\{look_tag} \{mode}: missing multi-select toggle before \{step}")
+        }
+        t.tap(multi.0 + multi.2 / 2.0, multi.1 + multi.3 / 2.0)
+        let end = t.time() + ui::move_most_ms
+        while t.time() < end {
+          t.frame()
+          let cur = row_rect()
+          if (cur.0 - r0.0).abs() > 0.5 || (cur.2 - r0.2).abs() > 0.5 {
+            panic("\{look_tag} \{mode} (\{step}): row jumped horizontally from x=\{r0.0} w=\{r0.2} to x=\{cur.0} w=\{cur.2}")
+          }
+        }
+        let faults = t.corner_faults()
+        if !(faults == []) { panic("\{look_tag} \{mode} (\{step}) corner_faults: " + faults.join(" | ")) }
+      }
+    }
+  }
+}
