@@ -211,8 +211,28 @@ fn rv_workspace_marks_as_json_from(
   guard wi >= 0 && pfields[wi].1 is base_codec::Json::Obj(pwf) && pwf.length() == pv.workspaces.items.length() else { return fresh() }
   let out = pfields.copy()
   if !ws_same {
+    // Align previous workspace JSON entries by key: `collections_share` treats objects as unordered
+    // and can keep `last_value`'s older key order while `sub.wire_from` holds the reordered view.
     let pvals : Array[base_codec::Json] = []
-    for p in pwf { pvals.push(p.1) }
+    let prev_map : Map[String, base_codec::Json] = Map::new()
+    let mut mapped = false
+    for i in 0..<pv.workspaces.items.length() {
+      let pk = pv.workspaces.items[i].0
+      if i < pwf.length() && pwf[i].0 == pk {
+        pvals.push(pwf[i].1)
+        continue
+      }
+      if !mapped {
+        for p in pwf {
+          if prev_map.get(p.0).is_none() { prev_map.set(p.0, p.1) }
+        }
+        mapped = true
+      }
+      match prev_map.get(pk) {
+        Some(pjw) => pvals.push(pjw)
+        None => return fresh()
+      }
+    }
     let vals = rv_share_by_key(
       pv.workspaces.items, pvals, nv.workspaces.items, fn(e) { e.0 },
       fn(o, j, n) { if o.0 == n.0 { Some(rv_ws_mark_from(o.1, j, n.1)) } else { None } },

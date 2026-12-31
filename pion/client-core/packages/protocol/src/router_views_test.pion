@@ -2625,3 +2625,115 @@ test "router views: off-bus Chats single-row rename reuses unchanged row pointer
   }
   rv_must(r.refresh_sub(1L).is_none(), "post-rename unchanged is silent")
 }
+
+fn rv_order_mark(ws : String, count : Int, txt : String) -> String {
+  let row = "{\"kind\":\"done\",\"workspace\":\"" + ws + "\",\"station\":\"" + ws + "/test\",\"stationName\":\"Desk\",\"session\":\"" + ws + "-session\",\"title\":\"" + txt + "\",\"what\":\"ok\",\"at\":10}"
+  "{\"alert\":0,\"unread\":" + count.to_string() + ",\"badge\":" + count.to_string() + ",\"workspaceName\":\"" + ws + "\",\"items\":[" + row + "]}"
+}
+
+fn rv_order_root(first : String, p : String, second : String, q : String, badge : Int) -> String {
+  "{\"workspaces\":{\"" + first + "\":" + p + ",\"" + second + "\":" + q + "},\"badge\":" + badge.to_string() + ",\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+}
+
+fn rv_order_view(raw : String) -> core_bus::TypedWorkspaceMarksView {
+  guard core_bus::view_read("workspaceMarks", raw) is Some(core_bus::TypedView::WorkspaceMarks(v)) else {
+    panic("bad marks")
+  }
+  v
+}
+
+test "router views: WorkspaceMarks reorder then edit keeps keyed and unkeyed entries aligned" {
+  for keyed in [false, true] {
+    for reorder in [false, true] {
+      for fresh in [false, true] {
+        let fake = ProtoFakeDb::new()
+        let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+        let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="A")
+        let a = rv_order_mark("A", 1, "first")
+        let b = rv_order_mark("B", 2, "second")
+        let c = rv_order_mark("A", 3, "edit")
+        let first = rv_order_root("A", a, "B", b, 3)
+        let second = if reorder { rv_order_root("B", b, "A", a, 3) } else { first }
+        let third = if reorder { rv_order_root("B", b, "A", c, 5) } else { rv_order_root("A", c, "B", b, 5) }
+        let raw = [first, second, third, third, third]
+        let v0 = rv_order_view(first)
+        let v1 = rv_order_view(second)
+        let v2 = rv_order_view(third)
+        let b1 = match v1.workspaces.get("B") { Some(j) => j; None => panic("B") }
+        let a2 = match v2.workspaces.get("A") { Some(j) => j; None => panic("A") }
+        let parts = if reorder { [("B", b1), ("A", a2)] } else { [("A", a2), ("B", b1)] }
+        let v3 = if fresh {
+          v2
+        } else {
+          core_bus::TypedWorkspaceMarksView::{ ..v2, workspaces: core_bus::TypedWorkspaceMarksMap::{ items: parts.take_imm() } }
+        }
+        let data = [v0, v1, v3, v3, v3]
+        let step = [0]
+        r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+          Some(CoreEvent::View(id, core_bus::TypedView::WorkspaceMarks(data[step[0]])))
+        })
+        r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+        let topic = Topic::{ name: "workspaceMarks", params: [] }
+        let mut prev = base_codec::Json::Null
+        for i in 0..<5 {
+          step[0] = i
+          let ev = if i == 0 {
+            r.handle(CoreRequest::Subscribe(99L, topic, keyed, None, None, SubGen::none()))
+          } else if i == 4 {
+            match r.refresh_sub_force(99L) { Some((_, e)) => Some(e); None => None }
+          } else {
+            r.refresh_sub(99L)
+          }
+          match ev {
+            Some(CoreEvent::Value(_, v, _)) => prev = v
+            Some(CoreEvent::Delta(_, ops, _, _)) => prev = if keyed { apply_keyed(prev, ops) } else { apply(prev, ops) }
+            None => ()
+            _ => panic("unexpected frame")
+          }
+          let want = rv_parse_json(raw[i])
+          let held = rv_sub_last_value(r, 99L)
+          let ctx = "keyed=" + keyed.to_string() + " reorder=" + reorder.to_string() + " fresh=" + fresh.to_string() + " step=" + i.to_string()
+          rv_must(json_equal(held, want), "held mismatch " + ctx)
+          rv_must(json_equal(prev, want), "wire mismatch " + ctx)
+        }
+      }
+    }
+  }
+}
+
+test "view_as_json_from reuses unchanged WorkspaceMarks items across item reorder and single-row edit" {
+  let i0 = rv_mark_item(0, "zero")
+  let i1 = rv_mark_item(1, "one")
+  let i0_ed = rv_mark_item(0, "zero-edited")
+  let mk = fn(items : ImmArray[core_bus::TypedMarkItem], badge : Int64) {
+    core_bus::TypedWorkspaceMark::{
+      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some(badge.to_string() + " unread"), chat: None, badge,
+      workspace_name: Some("Home"), workspace_emoji: None, workspace_icon: None, items,
+      item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+      watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+    }
+  }
+  let v0 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i0, i1].take_imm(), 2L))].take_imm() },
+    badge: Some(2L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j0 = view_as_json(v0)
+  let v1 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i1, i0].take_imm(), 2L))].take_imm() },
+    badge: Some(2L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rv_must(json_equal(j1, view_as_json(v1)), "reordered items equal fresh")
+  let v2 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i1, i0_ed].take_imm(), 3L))].take_imm() },
+    badge: Some(3L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  rv_must(json_equal(j2, view_as_json(v2)), "reordered then edited items equal fresh")
+  let arr1 = rv_ws_items(j1, "ws1")
+  let arr2 = rv_ws_items(j2, "ws1")
+  rv_must(physical_equal(arr1[0], arr2[0]) && !physical_equal(arr1[1], arr2[1]), "unchanged moved item reuses Json pointer")
+}
