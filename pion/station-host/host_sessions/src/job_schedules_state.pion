@@ -199,7 +199,6 @@ fn schedule_wakes_retold_for_session(
       return
     }
   }
-  job_failures_told(db, jobs, notices, log_err~)
   for f in job_runs::schedule_wakes_untold_for_session(db, session, log_err~) {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
   }
@@ -213,7 +212,6 @@ fn schedule_wakes_retold(
   notices : InboxNotices,
   log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Unit {
-  job_failures_told(db, jobs, notices, log_err~)
   let states : Map[String, job_runs::ScheduleSessionState] = Map::new()
   let stale : Array[(String, String, String)] = []
   for f in job_runs::schedule_wakes_untold(db, log_err~) {
