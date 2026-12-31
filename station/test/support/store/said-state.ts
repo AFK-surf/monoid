@@ -10,7 +10,7 @@ export const SAID_STATE = `SELECT s.said_n, s.said_other_n, s.said_other_known,
 export const SAID_SCAN = `SELECT n, author_kind, author FROM entries INDEXED BY entries_said
   WHERE thread = ?1 AND kind = 'message' AND letter IS NULL AND n < ?2 ORDER BY n DESC LIMIT ?3`;
 export const SAID_BATCH_SIZE = 64;
-/// The station notices no chat shows any more, by what each says now (`builders_core::notice_gone_sql`).
+/// The station notices no chat shows any more, by what each says now (`builders_core::NOTICE_GONE_SQL`).
 const GONE_KEYS = "'station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'";
 const goneCode = (notice: string) => `CASE WHEN json_valid(${notice}) THEN COALESCE(json_extract(${notice}, '$.key') IN (${GONE_KEYS}), 0) ELSE 0 END`;
 export const NOTICE_GONE = `CASE WHEN entries.author_kind IN ('station','ember','stillfail') THEN COALESCE((SELECT ${goneCode("said.notice")}`

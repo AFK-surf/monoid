@@ -754,7 +754,7 @@ fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[M
   )
 }
 
-let NOTICE_GONE_AT : String = "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND " + builders_core::notice_gone_sql("entries")
+let NOTICE_GONE_AT : String = "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND " + builders_core::NOTICE_GONE_SQL
 
 fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
   for i in 0..<matched.length() {
