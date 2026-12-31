@@ -428,3 +428,71 @@ test "files of a message taken back are put back as the station keeps them" {
   let _ = cg_call(core, "{\"id\":2,\"call\":\"composer.attach\",\"params\":{\"key\":\"" + key + "\",\"files\":[" + kept + "]}}")
   cg_must(core.composers.state_for(key).files.length() == 1, "held already: not twice")
 }
+
+test "P1-2 SQLite draft with malformed done duration survives text edit, reopen, and take as attachment" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-raw"
+  let raw_draft = "{\"text\":\"hello\",\"quotes\":[],\"files\":[{\"name\":\"clip.mp4\",\"path\":\"/u/clip.mp4\",\"size\":120,\"duration\":2.5}]}"
+  match store::put_draft(core.db, station, "c-raw", raw_draft) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_draft failed: " + e.to_string())
+  }
+  let v0 = core.composers.value(key)
+  cg_must(v0.files.length() == 1 && !v0.uploading && v0.ready, "initial raw done loaded as ready file")
+  let _ = core.composers.text(key, "hello edited")
+  core.composers.flush_draft_saves()
+  let reopened = ag_core(rt, sim_db, st, "codex", false)
+  let v1 = reopened.composers.value(key)
+  cg_must(v1.text == "hello edited" && v1.files.length() == 1 && !v1.uploading, "raw done persisted across reopen")
+  let taken = cs_take(reopened, 1, key, station)
+  let atts = cs_field(taken, "attachments")
+  let ups = cs_field(taken, "uploads")
+  cg_must(atts.contains("\"/u/clip.mp4\"") && ups == "[]", "take emits raw done in attachments, not uploads: " + atts + " / " + ups)
+}
+
+test "P1-2 stage POST 200 with undecodable done fails cleanly without marking done or uploading" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-bad-stage"
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_ref_add(core, 1, key, station, "d1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"clip.mp4\"}")
+  let _ = rt.run_ready()
+  st.answer("POST", "/drive/stage", 200, "{\"path\":\"/srv/w/uploads/clip.mp4\",\"name\":\"clip.mp4\",\"size\":12,\"duration\":2.5}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "d1")
+  let v = core.composers.value(key)
+  cg_must(f.error.is_some() && f.done.is_none() && f.done_raw.is_none() && !v.uploading && !v.ready, "bad stage 200 surfaces error and clears uploading")
+}
+
+test "P1-2 upload POST 200 with undecodable done surfaces error and keeps source held" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-bad-up"
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_add_bytes(core, 1, key, station, "u1", "0123456789".to_bytes())
+  let _ = rt.run_ready()
+  // Answer legacy POST /uploads (after parts fallback if asked)
+  if st.count("POST", "/uploads/parts") > 0 {
+    st.answer("POST", "/uploads/parts", 404, "{\"error\":\"no route POST /uploads/parts\"}")
+    let _ = rt.run_ready()
+  }
+  st.answer("POST", "/uploads", 200, "{\"path\":\"/srv/w/uploads/u1.gif\",\"name\":\"u1.gif\",\"size\":10,\"duration\":2.5}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "u1")
+  let v = core.composers.value(key)
+  let kept_src = match core.composer_uploads.uploads.get("u1") {
+    Some(up) => up.source.is_some()
+    None => false
+  }
+  cg_must(f.error.is_some() && f.done.is_none() && f.done_raw.is_none() && !v.uploading && kept_src, "bad upload 200 surfaces error and keeps upload source")
+}

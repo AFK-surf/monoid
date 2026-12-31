@@ -171,21 +171,21 @@ test "marks and the inbox read prefs held over SQLite as they read SQLite's, nev
     }
     fst_ok(store::put_device_prefs_doc(core.db, doc), "prefs written")
     let kept = match core.own_workspace_marks() {
-      Ok(j) => base_codec::json_stringify(j)
+      Ok(j) => base_codec::json_stringify(wmt_json(j))
       Err(e) => panic("prefs_view_memo_test: marks: " + e)
     }
     let kept_sum = match core.own_workspace_marks(summary=true) {
-      Ok(j) => base_codec::json_stringify(j)
+      Ok(j) => base_codec::json_stringify(wmt_json(j))
       Err(e) => panic("prefs_view_memo_test: summary: " + e)
     }
     let kept_inbox = core.inbox_feature_enabled()
     core.set_prefs_override(Some(doc))
     let held = match core.own_workspace_marks() {
-      Ok(j) => base_codec::json_stringify(j)
+      Ok(j) => base_codec::json_stringify(wmt_json(j))
       Err(e) => panic("prefs_view_memo_test: marks held: " + e)
     }
     let held_sum = match core.own_workspace_marks(summary=true) {
-      Ok(j) => base_codec::json_stringify(j)
+      Ok(j) => base_codec::json_stringify(wmt_json(j))
       Err(e) => panic("prefs_view_memo_test: summary held: " + e)
     }
     pvs_must(held == kept, spec + ": marks of prefs held\n" + held + "\n" + kept)

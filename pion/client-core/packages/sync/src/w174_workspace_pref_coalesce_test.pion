@@ -293,7 +293,7 @@ fn w174_scene(bench : Bool) -> Unit {
   let state = c.inbox_state_shown(CH_WS)
   wpk_must(state.kept.length() == 54 && state.dismissed.length() == 47, "all edits " + state.kept.length().to_string())
   wpk_must(c.inbox_handled_kept(CH_WS).length() == 1 && bp_pref(c, "presetRecords") == preset, "handled and preset")
-  let marks = match c.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => panic(e) }
+  let marks = match c.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => panic(e) }
   let all = w174_all(db)
   db.close()
   let d = css_real_db(sh, "w174")

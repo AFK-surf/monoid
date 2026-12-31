@@ -44,7 +44,7 @@ fn wmr2_cold_oracle(core : ClientCore, st : String) -> String {
     summary=true,
     muted=core.notify_muted,
   ) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, true, sparse=true))
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(core.apply_inbox_phase2_marks(v, None, true, sparse=true)))
     sql::SqlResult::Err(e) => panic("wmr2 oracle: " + e.message)
   }
   core.workspace_marks.clear()

@@ -80,6 +80,15 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
   }
 }
 
+/// Whether `text` has every one of `words` (`find_terms`), case aside.
+fn has_terms(text : String, words : Array[String]) -> Bool {
+  let lower = vault_core::js_lower(text)
+  for w in words {
+    if !lower.contains(w) { return false }
+  }
+  true
+}
+
 /// Unicode case-folding filter for search terms that cannot rely on SQLite's ASCII `lower`/`LIKE` alone
 /// (non-ASCII cased characters, and ASCII `i`/`k` which can match `İ` U+0130 or `K` U+212A).
 fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
@@ -101,28 +110,95 @@ fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
   })
 }
 
-/// `found` without the notices no chat shows (`views::notice_hidden`): its page has no row of theirs to go to.
-fn ClientCore::found_shown(self : ClientCore, st : String, th : Int, found : Array[(Int, String)]) -> Array[(Int, String)] {
-  let seqs : Array[Int] = []
-  for f in found { seqs.push(f.0) }
-  let hidden : Map[Int, Bool] = Map::new()
-  match store::entry_rows_at(self.db, st, th, seqs, coded=true) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(r.1) {
-          base_codec::JsonParseResult::Ok(raw) if views::notice_hidden(raw) => hidden.set(r.0, true)
-          _ => ()
-        }
-      }
+/// Up to which seq anyone but still.fail has spoken on thread `th`'s page, which has no letters: 0 where nobody has.
+fn ClientCore::others_said_to(self : ClientCore, st : String, th : Int) -> Int {
+  let keys = present::thread_members(match self.page_summary(st, th) { Some((summary, _)) => summary; None => base_codec::json_null() })
+  let mut before : Option[Int] = None
+  while true {
+    let (n, json, now) = match store::others_last_in_thread(self.db, st, th, before~) { sql::SqlResult::Ok(Some(m)) => m; _ => return 0 }
+    // (a letter by its words as they are now, as its page has them)
+    match (base_codec::json_parse(json), now) {
+      (base_codec::JsonParseResult::Ok(m), Some(text)) if present::is_letter(j_set_field(m, "text", base_codec::json_str(text)), keys) => before = Some(n)
+      (base_codec::JsonParseResult::Ok(m), None) if present::is_letter(m, keys) => before = Some(n)
+      _ => return n
     }
-    sql::SqlResult::Err(_) => ()
   }
-  if hidden.length() == 0 { return found }
-  let shown : Array[(Int, String)] = []
-  for f in found {
-    if !hidden.contains(f.0) { shown.push(f) }
+  0
+}
+
+/// Thread `th`'s notices as its page has them (`project_chat`, `chat` its record), oldest first: each one's seq and all
+/// it says in the reader's language (`views::notice_says`), "" for one the page has no more (a wait in a queue that is
+/// over). An older station's, in no code, is one too: the page knows its words.
+fn ClientCore::notices_said(self : ClientCore, st : String, th : Int, chat : Option[base_codec::Json]) -> Array[(Int, String)] {
+  let given : Array[(Int, base_codec::Json)] = []
+  let edits : Array[(Int, base_codec::Json)] = []
+  let own = match store::own_entries_in_thread(self.db, st, th) { sql::SqlResult::Ok(rows) => rows; sql::SqlResult::Err(_) => [] }
+  for r in own {
+    let (seq, json, n, edit) = r
+    match (base_codec::json_parse(json), if edit == "" { None } else { Some(base_codec::json_parse(edit)) }) {
+      (base_codec::JsonParseResult::Ok(m), None) => given.push((seq, m))
+      (base_codec::JsonParseResult::Ok(m), Some(base_codec::JsonParseResult::Ok(e))) => {
+        given.push((seq, m))
+        edits.push((n, e))
+      }
+      _ => ()
+    }
   }
-  shown
+  if given.length() == 0 { return [] }
+  let host = self.own_topic_host()
+  let part = self.chat_overview(st)
+  let shown = match views::project_chat(
+    self.db,
+    self.md_store_for(st),
+    st,
+    th,
+    host.viewer_email,
+    host.now_ms,
+    edits_past=edits,
+    utc_offset_min=host.utc_offset_min,
+    lang=host.lang,
+    chat_meta=chat,
+    notices=Some(self.notice_context(st, part, self.chat_profile_reader(st, part))),
+    given=Some(given),
+    apart=Some(self.others_said_to(st, th).to_int64()),
+  ) {
+    sql::SqlResult::Ok(v) => v.messages.items
+    sql::SqlResult::Err(_) => return []
+  }
+  let said : Map[Int, String] = Map::new()
+  for m in shown {
+    if let Some(n) = m.notice { said.set(m.seq.to_int(), views::notice_says(n)) }
+  }
+  let out : Array[(Int, String)] = []
+  for g in given { out.push((g.0, said.get(g.0).unwrap_or(""))) }
+  out
+}
+
+/// `found`, by the messages' texts as they came, with still.fail's own looked in as the page has them (`notices`,
+/// `notices_said`): one whose words there have all looked for is found by those, any other by its text as before (what a
+/// station wrote with it may be looked for too), one the page has no more not at all.
+fn found_with_notices(found : Array[(Int, String)], notices : Array[(Int, String)], words : Array[String]) -> Array[(Int, String)] {
+  if notices.length() == 0 { return found }
+  let out : Array[(Int, String)] = []
+  let mut i = 0
+  for n in notices {
+    while i < found.length() && found[i].0 < n.0 {
+      out.push(found[i])
+      i += 1
+    }
+    let by_text = i < found.length() && found[i].0 == n.0
+    if n.1 != "" && has_terms(n.1, words) {
+      out.push(n)
+    } else if n.1 != "" && by_text {
+      out.push(found[i])
+    }
+    if by_text { i += 1 }
+  }
+  while i < found.length() {
+    out.push(found[i])
+    i += 1
+  }
+  out
 }
 
 /// What a search in a chat answers of what is held now (`found`): `find`'s `{words, held, of, whole, hits}`, or the
@@ -135,18 +211,19 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
     post_filter=unicode_terms_filter(words),
     char_groups=views::unicode_search_char_groups(words),
   ) {
-    sql::SqlResult::Ok(rows) => self.found_shown(st, th, rows)
+    sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
-  let agy_agents = if words.length() > 0 || outline {
+  let chat = if words.length() > 0 || outline {
     match store::get_chat_by_thread_any(self.db, st, th) {
       sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "agents")
-        _ => []
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        _ => None
       }
-      _ => []
+      _ => None
     }
-  } else { [] }
+  } else { None }
+  let agy_agents = match chat { Some(j) => present::cj_arr(j, "agents"); None => [] }
   let found = if words.length() == 0 {
     found
   } else {
@@ -154,7 +231,6 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
       sql::SqlResult::Ok(agy_rows) if agy_rows.length() > 0 => {
         let seen : Map[Int, Bool] = Map::new()
         for f in found { seen.set(f.0, true) }
-        let ufilter = unicode_terms_filter(words)
         let mut added = false
         for r in agy_rows {
           if seen.contains(r.0) { continue }
@@ -164,17 +240,7 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
               if pending { continue }
               let text = present::cj_string(expanded, "text").unwrap_or("")
               if text.length() == 0 { continue }
-              let ok = match ufilter {
-                Some(f) => f(text)
-                None => {
-                  let mut all_ok = true
-                  for w in words {
-                    if find_count(text, [w]) <= 0 { all_ok = false; break }
-                  }
-                  all_ok
-                }
-              }
-              if ok {
+              if has_terms(text, words) {
                 let seq = match present::cj_num(expanded, "seq") {
                   Some(s) if s >= 1.0 && s == s.floor() => s.to_int()
                   _ => r.0
@@ -205,6 +271,7 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
       _ => found
     }
   }
+  let found = if words.length() == 0 { found } else { found_with_notices(found, self.notices_said(st, th, chat), words) }
   let words_json : Array[base_codec::Json] = []
   for w in words {
     words_json.push(base_codec::json_str(w))
@@ -295,7 +362,8 @@ fn ClientCore::outline_found(
         fs.push(("agent", base_codec::json_bool(present::cj_text(m, "authorKind") == Some("agent"))))
         fs.push(("system", base_codec::json_bool(present::cj_true(m, "system"))))
         fs.push(("clock", base_codec::json_str(match at { Some(t) => views::format_clock(t, offset); None => "" })))
-        let text = match present::cj_text(m, "text") { Some(t) => t; None => "" }
+        // (still.fail's own in the words it was found by: its row's, `found_with_notices`)
+        let text = if present::cj_true(m, "system") { f.1 } else { present::cj_text(m, "text").unwrap_or("") }
         let (line, _) = present::excerpt(text, words, lead=SNIPPET_LEAD, max=OUTLINE_WORDS + 1)
         fs.push(("snippet", base_codec::json_str(cut_words(line, OUTLINE_WORDS))))
         all_hits.push((at.unwrap_or(0L), at, base_codec::json_obj(fs)))
@@ -315,16 +383,7 @@ fn ClientCore::outline_found(
         let s = e.said
         let (raw_words, _) = present::heard_files(s.text)
         let text = present::mentions(raw_words, people.bots, people.members)
-        let mut all_match = true
-        for w in words {
-          if find_count(text, [w]) <= 0 {
-            all_match = false
-            break
-          }
-        }
-        if !all_match {
-          continue
-        }
+        if !has_terms(text, words) { continue }
         has_ext_hits = true
         let source = source_of(e.agent_key)
         let sender_name = source.sender_name(s, people.bots, people.members)

@@ -293,7 +293,8 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
   match held.hits {
     Some(shown) =>
     match held.fallback.unwrap_or(spec).recheck(self.db, shown) {
-      sql::SqlResult::Ok(now) => {
+      sql::SqlResult::Ok(rows) => {
+        let now = search_said_shown(self.db, rows)
         held.chat_gen = self.station_searches.chat_table_gen.gen
         if listed_same(shown, now) {
           false
@@ -312,11 +313,15 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
   }
 }
 
-/// `rows` without the notices no chat shows (`views::notice_hidden`): its page has no row of theirs to go to.
-fn search_said_shown(rows : Array[store::ListedMessage]) -> Array[store::ListedMessage] {
+/// `rows` without the notices no chat shows (`views::notice_hidden`), by what each says now: its page has no row of
+/// theirs to go to.
+fn search_said_shown(db : sql::Sql, rows : Array[store::ListedMessage]) -> Array[store::ListedMessage] {
   let shown : Array[store::ListedMessage] = []
   for m in rows {
-    if m.entry_json.contains("\"noticeCode\"") && views::notice_hidden(search_decode(m.entry_json)) { continue }
+    if m.entry_json.contains("\"noticeCode\"") {
+      let now = match store::own_edit_said(db, m.station, m.thread, m.seq) { sql::SqlResult::Ok(Some(edit)) => edit; _ => m.entry_json }
+      if views::notice_hidden(search_decode(now)) { continue }
+    }
     shown.push(m)
   }
   shown
@@ -370,7 +375,7 @@ pub fn ClientCore::search_said_turn(self : ClientCore, yield_now : () -> Bool = 
     }
     let found = match found {
       Some(rows) => {
-        let shown = search_said_shown(rows)
+        let shown = search_said_shown(self.db, rows)
         let gone = rows.length() - shown.length()
         // (they took the places of messages said before them: walked again with room for those)
         if gone > 0 && shown.length() <= held.page_limit && walk.full() {
@@ -857,7 +862,7 @@ fn ClientCore::local_search_messages(
     Some(shown) if held.chat_gen != chat_gen =>
     match held.fallback.unwrap_or(spec).recheck(self.db, shown) {
       sql::SqlResult::Ok(now) => {
-        held.hits = Some(now)
+        held.hits = Some(search_said_shown(self.db, now))
         held.chat_gen = chat_gen
       }
       sql::SqlResult::Err(_) => {

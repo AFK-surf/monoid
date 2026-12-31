@@ -376,8 +376,12 @@ fn ClientCore::upload_slot_key(self : ClientCore, st : String) -> String {
 }
 
 /// `f` with what is said of it changed (`#patch`'s `{ ...x, ...patch }`).
+fn ClientCore::composer_err(self : ClientCore, code : String) -> protocol::CoreError {
+  protocol::CoreError::{ code, message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+}
+
 fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[core_bus::TypedChatAttachment], error : Option[String], waits : Bool) -> ComposerFile {
-  ComposerFile::{ ..f, sent, done, error, waits }
+  ComposerFile::{ ..f, sent, done, done_raw: if done.is_some() { None } else { f.done_raw }, error, waits }
 }
 
 /// What is said of file `id`, in whichever composer it is in by then and in what was taken of it to be put back
@@ -955,7 +959,7 @@ fn ClientCore::composer_upload(
       let go_parts = fn() -> Unit {
         if !stands() {
           stale()
-          let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+          let e = self.composer_err("auth_stale")
           upload.error = Some(e)
           finish(Err(e))
           return
@@ -973,7 +977,7 @@ fn ClientCore::composer_upload(
           match out {
             UploadOut::Up(raw_file) => {
               if !stands() {
-                failed(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
+                failed(self.composer_err("auth_stale"), false)
                 return
               }
               let sz_opt = match self.composer_uploads.sizes.get(id) {
@@ -983,6 +987,13 @@ fn ClientCore::composer_upload(
               let file = match sz_opt {
                 Some((w, h)) => j_set_field(j_set_field(raw_file, "width", base_codec::json_int(w)), "height", base_codec::json_int(h))
                 None => raw_file
+              }
+              let done_att = match done_of_json(file, name, size) {
+                Some(d) => d
+                None => {
+                  failed(self.composer_err("upload_failed"), false)
+                  return
+                }
               }
               match self.drive_kept.upload_noted(id) {
                 Some(noted) => self.drive_kept.note_upload(id, j_set_field(j_set_field(noted, "done", file), "station", base_codec::json_str(st)))
@@ -1004,7 +1015,7 @@ fn ClientCore::composer_upload(
               }
               let finalize_up = fn() -> Unit {
                 if !stands() {
-                  failed(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
+                  failed(self.composer_err("auth_stale"), false)
                   return
                 }
                 upload.source = None
@@ -1012,7 +1023,7 @@ fn ClientCore::composer_upload(
                 self.composer_uploads.sources.remove(id)
                 self.composer_uploads.held.remove(id)
                 (src.release)()
-                change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, done_of_json(file, f.name, f.size), None, false) })
+                change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(done_att), None, false) })
                 finish(Ok(file))
               }
               match sent_path {
@@ -1047,7 +1058,7 @@ fn ClientCore::composer_upload(
               } else if why_s.starts_with("msg:") {
                 protocol::CoreError::{ code: "upload", message: why_s.slice(4, why_s.length()) }
               } else if why_s == "auth_stale" {
-                protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+                self.composer_err("auth_stale")
               } else if why_s.length() > 0 {
                 protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_missing", [("name", name)]) }
               } else {

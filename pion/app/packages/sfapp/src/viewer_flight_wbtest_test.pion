@@ -12,10 +12,10 @@ import "ui"
 // screen changes in one frame (the user, 2026-10-31: 视频和图片展开收起有不少东西是瞬间变化的).
 
 ///|
-/// Whether the words of the first text node holding `s` show at all in the last frame (a glyph of their line drawn,
-/// not wholly see-through).
-fn words_show(t : ui::Tester, s : String) -> Bool {
-  match t.find(s) {
+/// Whether the words of the first text node holding `s` (`over`: of the last, what lies over the page) show at all in the
+/// last frame (a glyph of their line drawn, not wholly see-through).
+fn words_show(t : ui::Tester, s : String, over? : Bool) -> Bool {
+  match if over == Some(true) { t.find_last(s) } else { t.find(s) } {
     Some((x, y)) =>
     collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && y <= g.3 && (g.0 + g.2) / 2.0 > x - 150.0 && (g.0 + g.2) / 2.0 < x + 150.0 })
     Option::None => false

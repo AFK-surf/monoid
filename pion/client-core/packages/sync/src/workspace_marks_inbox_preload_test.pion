@@ -209,7 +209,7 @@ fn wmip_reset_cold(core : ClientCore, log : WmipLog) -> Unit {
 
 fn wmip_marks_str(core : ClientCore, summary : Bool, dense~ : Bool = false) -> String {
   match core.own_workspace_marks(summary=summary, dense=dense) {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("wmip: own_workspace_marks failed: " + e)
   }
 }
@@ -581,32 +581,57 @@ test "wmip 6: inbox_system_items im_first priority, non-string skip, and fallbac
   let env = wmip_open("wmip-sys", ws_ids)
   let joined : Map[String, Bool] = Map::new()
   joined.set("w0", true)
+  let mk_pair = fn(device : String, code : String, device_code : String, device_text : String, label : String, name : String, email : String, created_at : Int64) {
+    core_bus::TypedLockPairing::{
+      device, name, email, kind: "", label, code, device_text,
+      device_code: if device_code.length() > 0 { Some(device_code) } else { None },
+      build: None, own_request: None, will_sign: None, handover_vaults: None, role_text: None,
+      workspaces: core_bus::Rows::of([]), created_at, time: None, until: 0L, until_text: "",
+    }
+  }
+  let mk_pend = fn(id : String, device : String, device_text : String, label : String, name : String, email : String, device_code : String, created_at : Int64) {
+    core_bus::TypedLockPendingApproval::{
+      id, device, name, email, kind: "", label, device_text,
+      device_code: if device_code.length() > 0 { Some(device_code) } else { None },
+      own_request: None, will_sign: None, handover_vaults: None, role_text: None,
+      workspaces: core_bus::Rows::of([]), created_at, expires_at: 0L, until_text: "",
+    }
+  }
+  let mk_ask = fn(workspace : String, vault : String, vault_name : String, device : String, device_text : String, owner_name : String, owner_email : String, at : Int64) {
+    core_bus::TypedVaultKeyAsk::{
+      workspace, workspace_name: "", vault, vault_name, device, sub: None, box: None,
+      device_text, device_code: None,
+      owner_name: if owner_name.length() > 0 { Some(owner_name) } else { None },
+      owner_email: if owner_email.length() > 0 { Some(owner_email) } else { None },
+      is_own_device: None, vault_scope: None, vault_items: None, safe_mode: None, at, at_text: "",
+    }
+  }
   let inputs = InboxSystemInputs::{
     pairing: [
-      nr_json("{\"device\":\"dev1\",\"code\":\"111\",\"deviceCode\":\"222\",\"deviceText\":\"DT\",\"label\":\"LB\",\"name\":\"NM\",\"email\":\"lin@example.com\",\"created_at\":10}"),
-      nr_json("{\"device\":\"\",\"code\":\"333\",\"deviceCode\":\"444\",\"deviceText\":\"\",\"label\":\"LB\",\"name\":\"NM\",\"email\":\"lin@example.com\",\"created_at\":20}"),
-      nr_json("{\"code\":\"\",\"deviceCode\":\"555\",\"name\":\"NM\",\"email\":\"lin@example.com\",\"created_at\":30}"),
-      nr_json("{\"email\":\"lin@example.com\",\"created_at\":40}"),
-      nr_json("{\"device\":123,\"code\":456,\"deviceCode\":false,\"deviceText\":true,\"label\":99,\"name\":\"NonStrPair\",\"email\":77,\"created_at\":45}"),
+      mk_pair("dev1", "111", "222", "DT", "LB", "NM", "lin@example.com", 10L),
+      mk_pair("", "333", "444", "", "LB", "NM", "lin@example.com", 20L),
+      mk_pair("", "", "555", "", "", "NM", "lin@example.com", 30L),
+      mk_pair("", "", "", "", "", "", "lin@example.com", 40L),
+      mk_pair("", "", "", "", "", "NonStrPair", "", 45L),
     ],
     pending: [
-      nr_json("{\"id\":\"pa1\",\"device\":\"d1\",\"deviceText\":\"PDT\",\"label\":\"PLB\",\"name\":\"PNM\",\"email\":\"lin@example.com\",\"deviceCode\":\"999\",\"created_at\":50}"),
-      nr_json("{\"id\":\"\",\"device\":\"d2\",\"label\":\"PLB\",\"name\":\"PNM\",\"email\":\"\",\"deviceCode\":\"888\",\"created_at\":60}"),
-      nr_json("{\"name\":\"PNM\",\"created_at\":70}"),
-      nr_json("{\"created_at\":80}"),
-      nr_json("{\"id\":true,\"device\":42,\"deviceText\":12,\"label\":false,\"name\":\"NonStrPending\",\"email\":11,\"deviceCode\":true,\"created_at\":85}"),
+      mk_pend("pa1", "d1", "PDT", "PLB", "PNM", "lin@example.com", "999", 50L),
+      mk_pend("", "d2", "", "PLB", "PNM", "", "888", 60L),
+      mk_pend("", "", "", "", "PNM", "", "", 70L),
+      mk_pend("", "", "", "", "", "", "", 80L),
+      mk_pend("", "", "", "", "NonStrPending", "", "", 85L),
     ],
     asks: [
-      nr_json("{\"workspace\":\"w0\",\"vault\":\"v1\",\"vaultName\":\"VN\",\"device\":\"dv1\",\"deviceText\":\"ADT\",\"ownerName\":\"ON\",\"ownerEmail\":\"lin@example.com\",\"at\":9}"),
-      nr_json("{\"workspace\":\"w0\",\"vault\":\"v2\",\"vaultName\":\"\",\"device\":\"dv2\",\"ownerName\":\"ON\",\"ownerEmail\":\"lin@example.com\",\"at\":10}"),
-      nr_json("{\"workspace\":\"w0\",\"vault\":\"\",\"device\":\"dv3\",\"ownerEmail\":\"lin@example.com\",\"at\":11}"),
-      nr_json("{\"workspace\":\"w0\",\"vault\":\"v4\",\"vaultName\":42,\"device\":\"dv4\",\"deviceText\":false,\"ownerName\":99,\"ownerEmail\":\"lin@example.com\",\"at\":12}"),
+      mk_ask("w0", "v1", "VN", "dv1", "ADT", "ON", "lin@example.com", 9L),
+      mk_ask("w0", "v2", "", "dv2", "", "ON", "lin@example.com", 10L),
+      mk_ask("w0", "", "", "dv3", "", "", "lin@example.com", 11L),
+      mk_ask("w0", "v4", "", "dv4", "", "", "lin@example.com", 12L),
     ],
   }
   let items = env.core.inbox_system_items("w0", WMIP_NOW, joined, true, shared=Some(inputs))
   wmip_must(items.length() == 14, "expected 14 system items, got " + items.length().to_string())
   let check = fn(idx : Int, src : String, dk : String, title : String, what : String, tid : String, at_ms : String) -> Unit {
-    let it = items[idx]
+    let it = wmt_item_json(items[idx])
     wmip_must(im_str(it, "kind") == "wait", "kind[" + idx.to_string() + "]")
     wmip_must(base_codec::json_get(it, "workspace") is Some(base_codec::Json::Str("w0")), "workspace[" + idx.to_string() + "]")
     wmip_must(base_codec::json_get(it, "station") is Some(base_codec::Json::Str("")), "station[" + idx.to_string() + "]")

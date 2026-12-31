@@ -146,7 +146,7 @@ test "inbox profile alerts: no account to sign in again and no station down is a
       Ok(j) => j
       Err(e) => panic("inbox profile alerts: marks: " + e)
     }
-    let text = base_codec::json_stringify(marks)
+    let text = base_codec::json_stringify(wmt_json(marks))
     for src in ["profile", "station_trouble", "connect"] {
       ipa_must(!text.contains("\"source\":\"" + src + "\""), "no " + src + " item: " + text)
     }

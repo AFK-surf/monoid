@@ -224,25 +224,28 @@ fn sent_quote_json(q : ComposerQuote, files : Array[ComposerFile], strip_mark : 
   base_codec::json_obj(fs)
 }
 
-fn up_push_once(
-  out : Array[base_codec::Json],
-  seen : Map[String, Bool],
-  id : String,
-  done : core_bus::TypedChatAttachment,
-) -> Unit {
-  let p = if done.path.length() > 0 { done.path } else { id }
+fn cf_has_done(f : ComposerFile) -> Bool {
+  f.done.is_some() || f.done_raw.is_some()
+}
+
+fn up_push_once(out : Array[base_codec::Json], seen : Map[String, Bool], f : ComposerFile) -> Unit {
+  let (p, j) = match f.done {
+    Some(d) => (if d.path.length() > 0 { d.path } else { f.id }, present::tmj_attachment(d))
+    None => match f.done_raw {
+      Some(raw) => (cm_nonempty_str(raw, "path").unwrap_or(f.id), raw)
+      None => return
+    }
+  }
   if seen.get(p).is_none() {
     seen.set(p, true)
-    out.push(present::tmj_attachment(done))
+    out.push(j)
   }
 }
 
 fn up_once_files(files : Array[ComposerFile]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
-  for f in files {
-    if f.done is Some(d) { up_push_once(out, seen, f.id, d) }
-  }
+  for f in files { up_push_once(out, seen, f) }
   out
 }
 
@@ -281,7 +284,7 @@ fn state_evictable(s : ComposerState) -> Bool {
   }
   for i in 0..<s.files.length() {
     let f = s.files[i]
-    if f.done.is_none() && f.error.is_none() && !f.waits && !is_named_file(f) {
+    if !cf_has_done(f) && f.error.is_none() && !f.waits && !is_named_file(f) {
       return false
     }
   }
@@ -614,7 +617,9 @@ pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Arr
   for i in 0..<s.files.length() {
     match s.files[i].done {
       Some(d) => if d.path.length() > 0 { held.set(d.path, true) }
-      None => ()
+      None => if s.files[i].done_raw is Some(raw) {
+        if cm_nonempty_str(raw, "path") is Some(p) { held.set(p, true) }
+      }
     }
   }
   let mut put = false

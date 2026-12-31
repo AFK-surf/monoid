@@ -487,7 +487,7 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   guard composer_view_of(v) is Some(cv) else { return Option::None }
   let d_id = cv.draft_id.unwrap_or("")
   if w.core_sync != .Synced || w.pending.get() > 0 || cv.version.to_double() < w.acked ||
-  (d_id != "" && d_id == w.acked_draft_id && (match cv.content_rev { Some(cr) => cr.to_double() < w.acked_content_rev; Option::None => false })) ||
+  (d_id != "" && d_id == w.acked_draft_id && cv.content_rev.unwrap_or(0L).to_double() < w.acked_content_rev) ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
     return Option::None
   }

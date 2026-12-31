@@ -74,12 +74,12 @@ fn run_maker(run : base_codec::Json, lang : String) -> String {
   }
 }
 
-fn run_change_named(part : RunPart, lang : String, change : String) -> Option[String] {
+fn run_change_named(part : RunPart, lang : String, change : String, now : String) -> Option[String] {
   let args = [("change", change)]
   match part {
     Effort => Some(i18n::tr(lang, "core-logic.notice.run.effort", args))
     Speed => Some(i18n::tr(lang, "core-logic.notice.run.speed", args))
-    Account => Some(i18n::tr(lang, "core-logic.notice.run.account", args))
+    Account => Some(i18n::tr(lang, "core-views.notice.accountNow", [("now", now)]))
     _ => None
   }
 }
@@ -122,7 +122,7 @@ pub fn run_change_fields(change : base_codec::Json, lang : String) -> Array[(Str
   let was = was_parts.join(" · ")
   let now = now_parts.join(" · ")
   let arrow = was + " → " + now
-  let words = if changes.length() == 1 { run_change_named(changes[0].0, lang, arrow).unwrap_or(arrow) } else { arrow }
+  let words = if changes.length() == 1 { run_change_named(changes[0].0, lang, arrow, now).unwrap_or(arrow) } else { arrow }
   let fields : Array[(String, base_codec::Json)] = [("words", base_codec::json_str(words)), ("lines", lines)]
   if split {
     fields.push(("sides", base_codec::json_obj([

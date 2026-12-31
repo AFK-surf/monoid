@@ -48,6 +48,7 @@ pub struct ComposerFile {
   pub width : Option[Int]
   pub height : Option[Int]
   pub done : Option[core_bus::TypedChatAttachment]
+  pub done_raw : Option[base_codec::Json]
   pub error : Option[String]
   pub waits : Bool
   pub pasted : Option[core_bus::TypedPastedInfo]
@@ -237,7 +238,7 @@ fn ComposerManager::canonical_key(self : ComposerManager, key : String) -> Strin
 }
 
 fn empty_composer_file(id : String, name : String, size : Int64) -> ComposerFile {
-  ComposerFile::{ id, name, size, sent: None, width: None, height: None, done: None, error: None, waits: false, pasted: None, ref_: None, drive: None, link: None, quote: None }
+  ComposerFile::{ id, name, size, sent: None, width: None, height: None, done: None, done_raw: None, error: None, waits: false, pasted: None, ref_: None, drive: None, link: None, quote: None }
 }
 
 fn is_blank_draft(s : ComposerState) -> Bool {
@@ -290,7 +291,9 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
           base_codec::Json::Obj(_) => {
             let fname = cm_str(f, "name")
             let fsize = cm_int64(f, "size")
-            s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), fname, fsize), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height"), done: done_of_json(f, fname, fsize) })
+            let done = done_of_json(f, fname, fsize)
+            let done_raw = if done.is_none() { Some(f) } else { None }
+            s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), fname, fsize), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height"), done, done_raw })
           }
           _ => ()
         }
@@ -384,7 +387,10 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
                 }
                 let pname = cm_str(pj, "name")
                 let psize = cm_int64(pj, "size")
-                s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), pname, psize), done: opt_done_of_json(base_codec::json_get(pj, "done"), pname, psize), ref_: Some(r) })
+                let raw_done = base_codec::json_get(pj, "done")
+                let done = opt_done_of_json(raw_done, pname, psize)
+                let done_raw = if done.is_none() { raw_done } else { None }
+                s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), pname, psize), done, done_raw, ref_: Some(r) })
               }
               _ => ()
             }
@@ -428,7 +434,10 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storag
             ("ref", ref_to_json(r)),
             ("station", base_codec::json_str(pstation)),
           ]
-          if f.done is Some(d) { pf.push(("done", present::tmj_attachment(d))) }
+          match f.done {
+            Some(d) => pf.push(("done", present::tmj_attachment(d)))
+            None => if f.done_raw is Some(raw) { pf.push(("done", raw)) }
+          }
           // (its drive location kept too: switched to a file after a restart, it still goes up, `#sources`)
           if r.drive is Some(d) { pf.push(("drive", composer_drive_json(d))) }
           paths_j.push(base_codec::json_obj(pf))
@@ -571,7 +580,7 @@ fn ComposerManager::project_value(self : ComposerManager, key : String, s : Comp
   let mut has_failed = false
   let shown_files : Array[core_bus::TypedComposerFile] = []
   for f in s.files {
-    if f.done.is_none() && f.error.is_none() && !f.waits && !is_named_file(f) { uploading = true }
+    if !cf_has_done(f) && f.error.is_none() && !f.waits && !is_named_file(f) { uploading = true }
     if f.error.is_some() { has_failed = true }
     if f.quote.is_none() {
       shown_files.push(shown_composer_file(f, retryable=f.error.is_some() && (self.retryable_of)(f.id)))
@@ -1238,7 +1247,7 @@ pub fn ComposerManager::take(
     }
     if !is_named_file(f) {
       sent.push(f)
-      if f.done.is_some() { has_ready = true }
+      if cf_has_done(f) { has_ready = true }
     }
   }
   let sb = StringBuilder::new()
@@ -1254,8 +1263,8 @@ pub fn ComposerManager::take(
   let seen : Map[String, Bool] = Map::new()
   let uploads_j : Array[base_codec::Json] = []
   for f in sent {
-    if f.done is Some(d) {
-      up_push_once(attachments, seen, f.id, d)
+    if cf_has_done(f) {
+      up_push_once(attachments, seen, f)
     } else if f.error.is_none() {
       let uf : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(f.id)),

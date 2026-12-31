@@ -131,6 +131,15 @@ pub fn typed_composer_strip_pv(v : TypedComposerView) -> TypedComposerView {
   TypedComposerView::{ ..v, quotes: Rows::of(quotes), files: Rows::of(files) }
 }
 
+pub fn composer_file_to_json(f : TypedComposerFile) -> String {
+  strip_null_fields(json::to_string(cf_strip_pv(f)))
+}
+
+pub fn composer_quote_to_json(q : TypedComposerQuote) -> String {
+  let own = match q.own { Some(o) => Some(cf_strip_pv(o)); None => None }
+  strip_null_fields(json::to_string(TypedComposerQuote::{ ..q, own }))
+}
+
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedOutgoing {
