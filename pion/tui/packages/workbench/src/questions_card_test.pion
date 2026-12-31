@@ -443,3 +443,95 @@ test "questions card: 1-8 questions, optional skip, allowText note editing, dese
   let cleaned_esc = clean_card_images("![改后](shot_\\(2\\).png) ![](shot_\\(2\\).png) ![远端](\\/\\/cdn.example.org/a.png)")
   qct_need(cleaned_esc == "[图: 改后] [图: shot_(2).png] [图: 远端]", "R10 escaped dest in TUI: " + cleaned_esc)
 }
+
+test "Step 3 P1: top-level card.quote and wrapped long card.context in chat_view and options/questions/text modals" {
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  let make_ui = fn(cols : Int, rows : Int) -> Workbench {
+    let ui = Workbench::new("cli")
+    ui.mode = Mode::Ready
+    ui.viewer = "lin@example.com"
+    ui.cols = cols
+    ui.rows = rows
+    ui.target = Some(ChatTarget::{ station: "team/maple", thread: 42L, session: "s-s3" })
+    ui
+  }
+  let quote_only_cases = [
+    ("options", "{\"seq\":31,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"options\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"options\":[{\"label\":\"继续\"},{\"label\":\"暂缓\"}]},\"decision\":{\"resolved\":false}}"),
+    ("questions", "{\"seq\":32,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"questions\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"questions\":[{\"question\":\"是否上线？\",\"options\":[{\"label\":\"继续\"},{\"label\":\"暂缓\"}]}]},\"decision\":{\"resolved\":false}}"),
+    ("text", "{\"seq\":33,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"text\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"placeholder\":\"说明\"},\"decision\":{\"resolved\":false}}"),
+  ]
+  for pair in quote_only_cases {
+    let (kind, raw) = pair
+    let msg = qct_json(raw)
+    let ui = make_ui(76, 20)
+    ui.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + raw + "]}")
+    ui.history_dirty = true
+    let s_chat = cellbuf::ScreenBuf::new(76, 20)
+    let t_chat = tuitest::Terminal::new(76, 20)
+    ui.draw_chat(s_chat, cellbuf::Rect::new(0, 0, 76, 20))
+    let _ = t_chat.apply(s_chat.diff(true, 3))
+    let snap_chat = t_chat.snapshot()
+    qct_need(snap_chat.contains("发布确认") && snap_chat.contains("只在预发启用"), kind + " chat_view renders top-level title and quote: " + snap_chat)
+
+    let _ = ui.open_card(msg)
+    let s_mod = cellbuf::ScreenBuf::new(76, 20)
+    let t_mod = tuitest::Terminal::new(76, 20)
+    ui.draw_card(s_mod, cellbuf::Rect::new(0, 0, 76, 20), msg)
+    let _ = t_mod.apply(s_mod.diff(true, 3))
+    let snap_mod = t_mod.snapshot()
+    qct_need(snap_mod.contains("只在预发启用"), kind + " modal renders top-level card.quote: " + snap_mod)
+    if kind == "text" {
+      qct_need(snap_mod.contains("请确认发布范围"), "text modal keeps body text alongside top-level quote: " + snap_mod)
+    }
+  }
+
+  // Long 100+ char top-level card.context ending with "仅限金丝雀" readable via PgDn in both 44 and 76 columns.
+  let ctx_sb = StringBuilder::new()
+  for _ in 0..<12 { ctx_sb.write_string("发布影响面与回滚检查说明") }
+  ctx_sb.write_string("仅限金丝雀")
+  let long_ctx = ctx_sb.to_string()
+  let long_cases = [
+    ("options", "{\"seq\":41,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"options\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"options\":[{\"label\":\"执行\"},{\"label\":\"暂停\"}]},\"decision\":{\"resolved\":false}}"),
+    ("questions", "{\"seq\":42,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"questions\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"questions\":[{\"question\":\"是否灰度？\",\"options\":[{\"label\":\"执行\"},{\"label\":\"暂停\"}]}]},\"decision\":{\"resolved\":false}}"),
+    ("text", "{\"seq\":43,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"text\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"placeholder\":\"备注\"},\"decision\":{\"resolved\":false}}"),
+  ]
+  for pair in long_cases {
+    let (kind, raw) = pair
+    let msg = qct_json(raw)
+    for w in [44, 76] {
+      let h = 16
+      let ui = make_ui(w, h)
+      ui.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + raw + "]}")
+      let _ = ui.open_card(msg)
+      let mut found_tail = false
+      for page in 0..<12 {
+        let s = cellbuf::ScreenBuf::new(w, h)
+        let t = tuitest::Terminal::new(w, h)
+        ui.draw_card(s, cellbuf::Rect::new(0, 0, w, h), msg)
+        let _ = t.apply(s.diff(true, 3))
+        if t.snapshot().contains("仅限金丝雀") {
+          found_tail = true
+          break
+        }
+        if page == 0 {
+          qct_need(t.snapshot().contains("↓"), kind + " @" + w.to_string() + " shows scroll indicator: " + t.snapshot())
+        }
+        let _ = ui.handle(input::Event::Key(57355, 0, 1)) // PgDn
+      }
+      qct_need(found_tail, kind + " @" + w.to_string() + " PgDn reveals tail 仅限金丝雀")
+      // Card remains interactive and submittable after scrolling.
+      if kind == "options" {
+        let acts = ui.handle(input::Event::Key(49, 0, 1))
+        qct_need(acts.length() == 1, "options @" + w.to_string() + " submits after scrolling")
+      } else if kind == "questions" {
+        let _ = ui.handle(input::Event::Key(49, 0, 1))
+        let acts = ui.handle(input::Event::Key(13, 0, 1))
+        qct_need(acts.length() == 1, "questions @" + w.to_string() + " submits after scrolling")
+      } else {
+        let _ = ui.handle(input::Event::Paste("ok".to_bytes()))
+        let acts = ui.handle(input::Event::Key(13, 0, 1))
+        qct_need(acts.length() == 1, "text @" + w.to_string() + " submits after scrolling")
+      }
+    }
+  }
+}

@@ -162,14 +162,17 @@ fn parse_agent_quote_refs(raw : base_codec::Json) -> Result[Array[(String, Optio
         return Err("at most " + AGENT_QUOTES_MAX.to_string() + " quotes per message")
       }
       let out : Array[(String, Option[String])] = []
-      let seen : Map[String, Bool] = Map::new()
+      let seen_ts : Map[String, Bool] = Map::new()
       for x in xs {
         match parse_single_quote_ref(x, "quotes", false)? {
           Some((ts, text_opt)) => {
-            if !seen.contains(ts) {
-              seen.set(ts, true)
-              out.push((ts, text_opt))
+            // Preserve legacy bare-ts deduplication (e.g. [{ts, text}, ts] or [ts, ts]),
+            // while allowing multiple explicit excerpts of the same ts to resolve separately.
+            if text_opt is None && seen_ts.contains(ts) {
+              continue
             }
+            seen_ts.set(ts, true)
+            out.push((ts, text_opt))
           }
           None => return Err("quotes entries must include non-empty ts")
         }
@@ -449,9 +452,14 @@ fn resolve_agent_quotes_in_tx(
     return Ok(None)
   }
   let items : Array[base_codec::Json] = []
+  let seen_resolved : Map[String, Bool] = Map::new()
   for pair in refs {
     let q = resolve_entry_quote_in_tx(t, thread_id, pair.0, pair.1, data=data, people=people)?
-    items.push(resolved_quote_to_entry_json(q))
+    let dedup_key = q.ts.trim() + "\u{1}" + normalize_quote_excerpt(q.text)
+    if !seen_resolved.contains(dedup_key) {
+      seen_resolved.set(dedup_key, true)
+      items.push(resolved_quote_to_entry_json(q))
+    }
   }
   Ok(Some(base_codec::json_stringify(base_codec::json_arr(items))))
 }
@@ -690,14 +698,31 @@ fn format_external_quote_line(q : base_codec::Json) -> String {
   }
 }
 
-fn quotes_raw_contains_ts(quotes_raw : Option[String], target_ts : String) -> Bool {
-  let want = target_ts.trim()
-  if want == "" { return false }
+fn normalize_quote_excerpt(text : String) -> String {
+  let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+  let parts : Array[String] = []
+  for line in clean.split("\n") {
+    for tok in line.split(" ") {
+      let t = tok.trim()
+      if t != "" { parts.push(t) }
+    }
+  }
+  parts.join(" ")
+}
+
+fn quote_dedup_key(q : base_codec::Json) -> Option[String] {
+  let qts = field(q, "ts").trim()
+  if qts == "" { return None }
+  Some(qts + "\u{1}" + normalize_quote_excerpt(field(q, "text")))
+}
+
+fn quotes_raw_contains_quote(quotes_raw : Option[String], target : base_codec::Json) -> Bool {
+  let want = match quote_dedup_key(target) { Some(k) => k; None => return false }
   let raw = match quotes_raw { Some(s) => s; None => return false }
   match base_codec::json_parse(raw) {
     Ok(Arr(xs)) => {
       for q in xs {
-        if field(q, "ts").trim() == want { return true }
+        if quote_dedup_key(q) == Some(want) { return true }
       }
       false
     }
@@ -708,8 +733,7 @@ fn quotes_raw_contains_ts(quotes_raw : Option[String], target_ts : String) -> Bo
 fn card_quote_fallback_line(card : base_codec::Json, quotes_raw : Option[String]) -> String {
   let q = prop(card, "quote")
   if !(q is Obj(_)) { return "" }
-  let qts = field(q, "ts").trim()
-  if qts != "" && quotes_raw_contains_ts(quotes_raw, qts) { return "" }
+  if quotes_raw_contains_quote(quotes_raw, q) { return "" }
   format_external_quote_line(q)
 }
 

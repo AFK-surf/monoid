@@ -3009,3 +3009,242 @@ test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded vi
   sf::set_language(Option::None)
   sf::set_comma_look(saved_look)
 }
+
+///|
+test "Step 3 P1: go_to_asks and bell jump land on prose top for bare cards and card top for tall/short contextual cards (480/600/760pt + cover_to)" {
+  let saved_look = sf::comma_look_now()
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-jump-s3", title: "发布", station_name: "st1" }
+  let chat_key = r.station + "\u{1}" + r.session
+  let filler_msgs = fn(start : Int, count : Int) -> Array[sfbase::Entry] {
+    let out : Array[sfbase::Entry] = []
+    for i in 0..<count {
+      let s = (start + i).to_double()
+      out.push(sfbase::Entry::Said(sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+        ("seq", codec::Json::Number(s, Option::None)),
+        ("thread", codec::Json::Number(7.0, Option::None)),
+        ("ts", codec::Json::String("ts" + (start + i).to_string())),
+        ("authorKind", codec::Json::String("person")),
+        ("author", codec::Json::String("lin@example.com")),
+        ("text", codec::Json::String("Earlier line " + (start + i).to_string() + " keeping scroll room before and after the target message.")),
+        ("attachments", codec::Json::Array([])),
+        ("quotes", codec::Json::Array([])),
+        ("createdAt", codec::Json::Number(s, Option::None)),
+        ("mine", codec::Json::True),
+        ("system", codec::Json::False),
+        ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Lin"))]))),
+      ])))))
+    }
+    out
+  }
+  let make_single_long = fn() -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("BODY_SINGLE_START ")
+    for i in 0..<75 {
+      sb.write_string("word" + i.to_string() + " explanatory prose without paragraph break ")
+    }
+    sb.to_string()
+  }
+  let make_multi_long_msg = fn(seq : Double, card : codec::Json) -> sfbase::Message {
+    let paras : Array[String] = ["BODY_MULTI_START opening paragraph before three images."]
+    for p in 1..<7 {
+      paras.push("Paragraph " + p.to_string() + " explaining details of the release plan and rollback steps.")
+    }
+    paras.push("![a](a.png) ![b](b.png) ![c](c.png)")
+    paras.push("Final summary paragraph before options.")
+    let md_nodes : Array[codec::Json] = []
+    for pa in paras {
+      md_nodes.push(body_para(pa))
+    }
+    let atts : Array[codec::Json] = [
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("a.png")),
+        ("path", codec::Json::String("mem:s3/a.png")),
+        ("type", codec::Json::String("image/png")),
+        ("width", codec::Json::Number(640.0, Option::None)),
+        ("height", codec::Json::Number(420.0, Option::None)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("b.png")),
+        ("path", codec::Json::String("mem:s3/b.png")),
+        ("type", codec::Json::String("image/png")),
+        ("width", codec::Json::Number(640.0, Option::None)),
+        ("height", codec::Json::Number(420.0, Option::None)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("c.png")),
+        ("path", codec::Json::String("mem:s3/c.png")),
+        ("type", codec::Json::String("image/png")),
+        ("width", codec::Json::Number(640.0, Option::None)),
+        ("height", codec::Json::Number(420.0, Option::None)),
+      ])),
+    ]
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String(paras.join("\n\n"))),
+      ("md", codec::Json::Array(md_nodes)),
+      ("attachments", codec::Json::Array(atts)),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("Claude")),
+        ("agent", codec::Json::String("s-c1")),
+        ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+        ("runtime", codec::Json::String("claude")),
+      ]))),
+      ("card", card),
+      ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+  let make_tall_q_card = fn() -> codec::Json {
+    let qs : Array[codec::Json] = []
+    for i in 0..<8 {
+      qs.push(codec::Json::Object(collections::ordered_map_from_array([
+        ("question", codec::Json::String("Decision item " + (i + 1).to_string() + ": approve rollout step?")),
+        ("context", codec::Json::String("Detailed background for item " + (i + 1).to_string() + " covering staging verification, metrics, and rollback path.")),
+        ("options", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Approve " + (i + 1).to_string())), ("detail", codec::Json::String("Proceed with step"))])),
+          codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold " + (i + 1).to_string())), ("detail", codec::Json::String("Wait for follow-up"))])),
+          codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Revise " + (i + 1).to_string())), ("detail", codec::Json::String("Update plan first"))])),
+        ])),
+      ])))
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("questions")),
+      ("title", codec::Json::String("TALL_CARD_TITLE")),
+      ("context", codec::Json::String("Summary context for the 8-item decision card.")),
+      ("questions", codec::Json::Array(qs)),
+    ]))
+  }
+  let bare_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("options", ccn_options()),
+  ]))
+  let short_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("SHORT_CARD_TITLE")),
+    ("context", codec::Json::String("Short contextual confirmation.")),
+    ("options", ccn_options()),
+  ]))
+  let find_rect = fn(t : ui::Tester, needle : String) -> Option[(Double, Double, Double, Double)] {
+    for w in t.words() {
+      if w.5 > 0.5 && w.0.contains(needle) {
+        return Some((w.1, w.2, w.3, w.4))
+      }
+    }
+    for s in t.semantics() {
+      if !s.hidden && s.label.contains(needle) {
+        return Some(s.rect)
+      }
+    }
+    Option::None
+  }
+
+  for vh in [480.0, 600.0, 760.0] {
+    for mode in ["pending", "bell"] {
+      let cases = [
+        (1, "BODY_SINGLE_START", ccn_msg(31.0, make_single_long(), bare_card)),
+        (2, "BODY_MULTI_START", make_multi_long_msg(31.0, bare_card)),
+        (3, "TALL_CARD_TITLE", ccn_msg(31.0, "Intro before tall card.", make_tall_q_card())),
+        (4, "SHORT_CARD_TITLE", ccn_msg(31.0, "Short intro before compact card.", short_card)),
+        (5, "TALL_CARD_TITLE", ccn_msg(31.0, "Intro before tall card with growing bar.", make_tall_q_card())),
+      ]
+      for tc in cases {
+        let (cid, needle, target_msg) = tc
+        if cid == 2 {
+          match sf::markdown_pieces(target_msg.text, target_msg.md) {
+            Some(pcs) => ccn_must(pcs.length() > 1, "Step3 case 2 must split into multiple slices, got " + pcs.length().to_string())
+            Option::None => ccn_must(false, "Step3 case 2 must produce real md slices > 1")
+          }
+          ccn_must(target_msg.attachments.length() == 3, "Step3 case 2 must carry 3 image attachments")
+        }
+        sf::set_words(sfbase::fill)
+        sf::presenters_reset()
+        rows_reset()
+        decision_reply_reset()
+        ask_turns.clear()
+        sfbase::go_tos.remove(chat_key)
+        sfbase::go_to_asks.remove(chat_key)
+        let list_entries : Array[sfbase::Entry] = []
+        for e in filler_msgs(1, 30) { list_entries.push(e) }
+        list_entries.push(sfbase::Entry::Said(target_msg))
+        for e in filler_msgs(32, 30) { list_entries.push(e) }
+        let entries_sig = signals::signal(list_entries)
+        let base_cv = dec_view()
+        let cv_sig = signals::signal(sfbase::ChatView::{ ..base_cv, asks: [31.0] })
+        let cov_sig = signals::signal(56.0)
+        let cov_to_sig = signals::signal(56.0)
+        let place : view::ListPlace[String] = view::ListPlace::new()
+        let t = ui::Tester::new(fn(c) {
+          sf::begin(c) |> ignore
+          sf::set_comma_look(true)
+          sf::set_language(Some("zh"))
+          c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+        }, tree=fn(root) {
+          ui::set_tree_theme(sf::ui_theme_now)
+          let tips = sf::TipLayer::new(fn() { Some(root) })
+          let here : MessageNodeHere = MessageNodeHere::{
+            station: r.station,
+            session: r.session,
+            view: fn() { cv_sig.get() },
+            width: fn() { 420.0 },
+            tips: tips,
+            stint: fn() { 0 },
+            jump: Option::None,
+            picture: Option::None,
+          }
+          root.box(fn(f) {
+            f.grow(.Is(1.0), loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail") |> ignore
+            chat_body_node(f, dec_src(signals::signal(Option::None), []), here, fn() { entries_sig.get() }, sending=fn() { [] }, cover=fn() { cov_sig.get() }, cover_to=fn() { cov_to_sig.get() }, room=8.0, foot=fn() { 80.0 }, place=place, to=r)
+            |> ignore
+          }, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+          |> ignore
+          sf::presented_nodes(root, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+        }, w=420.0, h=vh, platform=0, scale=2.0, images=[("mem:s3/a.png", 640, 420), ("mem:s3/b.png", 640, 420), ("mem:s3/c.png", 640, 420)], loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+        t.set_rows_on_pixels(true)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        if mode == "pending" {
+          sfbase::go_to(r, 31.0, ask=true)
+        } else {
+          // Stay at the newest rows (far below msg 31) so the floating bell button is visible, then click it.
+          t.click(.Button, label=sf::t("web-main.chat.asks.go"))
+        }
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        if cid == 5 {
+          cov_to_sig.set(104.0)
+          t.draw()
+          cov_sig.set(104.0)
+          t.draw()
+          t.run_for(ui::move_most_ms)
+        }
+        let want_cover = if cid == 5 { 104.0 } else { 56.0 }
+        match find_rect(t, needle) {
+          Some(rect) => {
+            ccn_must(
+              rect.1 >= want_cover - 0.5 && rect.1 < vh - 80.0,
+              "Step3 case " + cid.to_string() + " (" + mode + " @" + vh.to_int().to_string() + "pt): '" + needle + "' top y=" + rect.1.to_string() + " outside [" + want_cover.to_string() + ", " + (vh - 80.0).to_string() + ")",
+            )
+            if cid == 4 {
+              match find_rect(t, "Hold") {
+                Some(h_rect) => ccn_must(h_rect.1 + h_rect.3 <= vh - 80.0 + 1.0, "Step3 short card bottom clipped @" + vh.to_int().to_string() + "pt: bottom=" + (h_rect.1 + h_rect.3).to_string())
+                Option::None => ccn_must(false, "Step3 short card Hold option missing @" + vh.to_int().to_string() + "pt")
+              }
+            }
+          }
+          Option::None => ccn_must(false, "Step3 case " + cid.to_string() + " (" + mode + " @" + vh.to_int().to_string() + "pt): '" + needle + "' not found in semantics")
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
