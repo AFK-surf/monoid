@@ -433,6 +433,25 @@ fn ClientCore::station_stream_no(self : ClientCore, st : String) -> Int {
 /// stream before let go of and what it misses asked again on this one (its range, its catch-up read, its gap); what
 /// the stream before answered without forgotten. Nothing else of a connect is done again here (no read said again).
 /// `connected`: from the stream's connect (`retry_open_chats_on_stream_open`), done whatever was done on its number.
+fn ClientCore::wake_failed_chat_older_on_stream_open(self : ClientCore, st : String) -> Unit {
+  let pref = st + "\u{01}"
+  let ks = self.chat_pages.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    if !k.starts_with(pref) { continue }
+    match self.chat_pages.get(k) {
+      Some(p) if p.older is ChatOlder::Failed(_) => {
+        p.older = ChatOlder::Ready(0)
+        match base_codec::parse_int64_str(k.slice(pref.length(), k.length())) {
+          Some(th) => self.refresh_open_chat_subs(st, th.to_int())
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
 fn ClientCore::chat_gaps_stream_opened(self : ClientCore, st : String, connected : Bool = false) -> Unit {
   let no = self.station_stream_no(st)
   let pref = st + "\u{01}"

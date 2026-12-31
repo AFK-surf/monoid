@@ -751,6 +751,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
   self.send_parked_reads(st)
+  self.wake_failed_chat_older_on_stream_open(st)
   let ks = match self.chat_open_sync.slots_by_station.get(st) {
     Some(bucket) => bucket.keys()
     None => return

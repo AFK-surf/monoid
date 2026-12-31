@@ -827,6 +827,41 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     _ => ()
   }
+  let try_local_below_hole = fn() -> Option[protocol::CoreEvent] {
+    match store::older_chat_entries_below_hole(md, th, before, asked, preload_md=false) {
+      sql::SqlResult::Ok(Some((max_below, prior, enough))) if prior.length() > 0 && (enough || raw_has_shown(prior)) => {
+        let hole_from = max_below + 1
+        let hole_to = before - 1
+        if hole_from <= hole_to {
+          match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+            Some(slot) => match slot.pending_range {
+              Some((pf, pt, pw)) => {
+                let nf = if hole_from < pf { hole_from } else { pf }
+                let nt = if hole_to > pt { hole_to } else { pt }
+                slot.pending_range = Some((nf, nt, pw))
+              }
+              None => slot.pending_range = Some((hole_from, hole_to, false))
+            }
+            None => ()
+          }
+        }
+        Some(finish(prior))
+      }
+      _ => None
+    }
+  }
+  if !self.local_outbox.online || self.station_down(st) {
+    if let Some(ev) = try_local_below_hole() {
+      return Some(ev)
+    }
+    let offline = protocol::CoreError::{
+      code: "offline",
+      message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+    }
+    p.older = ChatOlder::Failed(offline.message)
+    self.refresh_open_chat_subs(st, th)
+    return Some(protocol::CoreEvent::Err(id, offline))
+  }
   let epoch = self.account_epoch
   // (this read's own: one asked after it, or the window moved, makes what it says and its backoff nothing)
   p.older_gen = p.older_gen + 1
@@ -855,6 +890,15 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
       return
     }
     let result = match r {
+      Err(e) if e.code == "offline" || e.code == "timeout" => match try_local_below_hole() {
+        Some(ev) => {
+          p.older = ChatOlder::Ready(0)
+          self.refresh_open_chat_subs(st, th)
+          self.chat_page_answer(c, ev)
+          return
+        }
+        None => protocol::CoreEvent::Err(id, e)
+      }
       Err(e) => protocol::CoreEvent::Err(id, e)
       Ok(_) => match store::older_chat_entries(md, th, before, asked, preload_md=false) {
         sql::SqlResult::Ok((prior, _)) => finish(prior)
@@ -865,16 +909,18 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     match result {
       protocol::CoreEvent::Err(_, error) => {
         p.older = ChatOlder::Failed(error.message)
-        let _ = self.rt.fork_quiet_named("chat-older-backoff:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // timer: let the page ask again after the same failed-read backoff as history.
-          effect::sleep_k(retry_after_ms(misses), fn(ex : effect::Exit[Unit]) -> Unit {
-            if ex is effect::Exit::Succeeded(_) && current() {
-              p.older = ChatOlder::Ready(misses + 1)
-              self.refresh_open_chat_subs(st, th)
-            }
-            done(ex)
+        if self.local_outbox.online && !self.station_down(st) {
+          let _ = self.rt.fork_quiet_named("chat-older-backoff:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // timer: let the page ask again after the same failed-read backoff as history.
+            effect::sleep_k(retry_after_ms(misses), fn(ex : effect::Exit[Unit]) -> Unit {
+              if ex is effect::Exit::Succeeded(_) && current() {
+                p.older = ChatOlder::Ready(misses + 1)
+                self.refresh_open_chat_subs(st, th)
+              }
+              done(ex)
+            })
           })
-        })
+        }
       }
       _ => {
         p.older = ChatOlder::Ready(0)

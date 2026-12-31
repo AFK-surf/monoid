@@ -287,9 +287,8 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   // (said once, with its record, for people in the opener's chat: a retry finds the record and says nothing again)
   if stored is Ok(n) && n > 0 {
     let words = host_upkeep::words_at(call.data)
-    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
-      Ok(Some((tid,n))) => {
-        thread_told(call.box,tid,[])
+    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64,Bool)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
+      Ok(Some((tid,n,_))) => {
         match call.box { Some(b) => if b.try_send(Request::StationSaid(tid,n,call.session)) { wake() }; None => () }
       }
       _ => ()

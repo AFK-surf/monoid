@@ -704,7 +704,14 @@ fn cap_pause(
         told_rows(owner, [comma_session_row(key)])
       } else {
         // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
-        told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+        let change = match db.first("SELECT about_n FROM turns WHERE id=?1", [base_codec::json_str(info.turn)]) {
+          Ok(Some(r)) => {
+            let n = int_column(r, "about_n")
+            if n > 0L { station_thread_entry_change(db, thread_id, n) } else { comma_thread_row(sql_db::int64_to_json(thread_id)) }
+          }
+          _ => comma_thread_row(sql_db::int64_to_json(thread_id))
+        }
+        told_rows(owner, [comma_session_row(key), change])
       }
       Ok(CapEnqueueOutcome::ReusedNotice) => told_rows(owner, [comma_session_row(key)])
       _ => ()

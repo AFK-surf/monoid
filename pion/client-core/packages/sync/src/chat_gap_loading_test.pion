@@ -328,7 +328,11 @@ fn cgl_stream_case(has_39 : Bool) -> Unit {
     None => cgl_must(false, "stream open")
   }
   cgl_pump(core, rt, 500)
-  cgl_must(cgl_asked(ranges, "from=39&to=40") == 1, "the gap asked by itself: " + ranges.join(","))
+  if has_39 {
+    cgl_must(cgl_asked(ranges, "from=39&to=39") == 1, "the exact hole healed by itself: " + ranges.join(","))
+  } else {
+    cgl_must(cgl_asked(ranges, "from=39&to=40") == 1, "the gap asked by itself: " + ranges.join(","))
+  }
   let (seqs, newer) = cgl_shown(view, emitted)
   if has_39 {
     cgl_must(seqs.contains(39) && seqs.contains(40) && newer == "false", "mended: " + newer)
@@ -1028,7 +1032,7 @@ test "chat gap: a gap read on the stream before is let go of as the stream opens
   let tr = StationTransport::{
     request_k: fn(m, path, h, b, k) -> Unit {
       // (the first gap read held: the stream before)
-      if path.contains("from=39&to=40") && held.length() == 0 {
+      if (path.contains("from=39&to=40") || path.contains("from=39&to=39")) && held.length() == 0 {
         ranges.push(path)
         held.push(k)
         return
@@ -1052,7 +1056,7 @@ test "chat gap: a gap read on the stream before is let go of as the stream opens
   cgl_must(held.length() == 1, "the gap read on its way: " + ranges.join(","))
   core.retry_open_chats_on_stream_open(st)
   cgl_pump(core, rt, 500)
-  cgl_must(cgl_asked(ranges, "from=39&to=40") == 2, "asked again on the stream opened again: " + ranges.join(","))
+  cgl_must(cgl_asked(ranges, "from=39&to=39") + cgl_asked(ranges, "from=39&to=40") == 2, "asked again on the stream opened again: " + ranges.join(","))
   // (the one before answers late, empty)
   held[0](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"last\":40,\"entries\":[]}".to_bytes() }))
   cgl_pump(core, rt, 500)

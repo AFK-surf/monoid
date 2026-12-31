@@ -518,6 +518,31 @@ pub fn older_chat_entries(
   }
 }
 
+/// Find cached entries immediately below a hole ending before `before` without changing
+/// `older_chat_entries`' contiguous window contract. Returns `Some((max_below, prior, enough))`.
+pub fn older_chat_entries_below_hole(
+  store : MdStore,
+  thread : Int,
+  before : Int,
+  rows : Option[Int],
+  preload_md~ : Bool = true,
+) -> sql::SqlResult[Option[(Int, Array[(Int, base_codec::Json)], Bool)]] {
+  let max_below = match row_typed(
+    store.db,
+    "SELECT max(n) FROM entry WHERE station = ? AND thread = ? AND n < ?",
+    [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(before)],
+    fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(n)) if n > 0 => n
+    sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(None)
+  }
+  match older_chat_entries(store, thread, max_below + 1, rows, preload_md=preload_md) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((prior, enough)) => sql::SqlResult::Ok(Some((max_below, prior, enough)))
+  }
+}
+
 pub fn read_chat_entries(
   store : MdStore,
   thread : Int,
