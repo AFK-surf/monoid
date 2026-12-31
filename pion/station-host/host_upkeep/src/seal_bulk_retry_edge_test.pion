@@ -49,6 +49,7 @@ test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
+    if !in_side && injected && !in_round2 && (method == "DELETE" || (method == "POST" && url.contains("delete"))) { in_round2 = true }
     if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
@@ -256,6 +257,7 @@ test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
+    if !in_side && injected && !in_round2 && (method == "DELETE" || (method == "POST" && url.contains("delete"))) { in_round2 = true }
     if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
@@ -330,6 +332,7 @@ test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retr
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
+    if !in_side && injected && !in_round2 && (method == "DELETE" || (method == "POST" && url.contains("delete"))) { in_round2 = true }
     if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") {

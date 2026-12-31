@@ -182,6 +182,9 @@ struct CloudArchive {
   /// Cancel-aware backoff sleep for idempotent S3 retries outside catalog write locks (`worker_archive` wires
   /// `s3_pace_sleep`). `None` (default in unit tests) keeps `retry_max=0` to avoid 0ms spin-retry loops.
   mut retry_sleep : Option[(Int) -> Bool]
+  /// Bounded concurrent HTTP sender for batch prewrite PUTs (`worker_archive` wires `s3_send_batch` with
+  /// `s3_effective_stop`). `None` (default in unit tests) falls back to serial `cfg.send`.
+  mut send_batch : Option[(Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[station_replica::S3HttpResponse, String]]]
   /// Bounded immutable native `LiveHead` cache shared across warm compacts/deletes (never legacy heads).
   head_cache : CloudArchiveHeadCache
 }
@@ -211,6 +214,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     thread: "",
     recode: false,
     retry_sleep: None,
+    send_batch: None,
     head_cache: CloudArchiveHeadCache::new(),
   }
 }
@@ -256,7 +260,8 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
       if old.kind == t.kind && old.endpoint == t.endpoint && old.region == t.region && old.bucket == t.bucket &&
       old.broker_domain == t.broker_domain && old.broker_token == t.broker_token && old.prefix == t.prefix &&
       old.force_path_style == t.force_path_style && old.access_key_id == t.access_key_id && old.secret_access_key == t.secret_access_key &&
-      old.encryption_key == t.encryption_key && old.include_attachments == t.include_attachments && old.include_transcripts == t.include_transcripts { return c }
+      old.encryption_key == t.encryption_key && old.include_attachments == t.include_attachments && old.include_transcripts == t.include_transcripts &&
+      c.send_batch.is_some() == self.send_batch.is_some() { return c }
     }
     None => ()
   }
@@ -272,6 +277,7 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
     retry_max=retry_max,
     retry_sleep=self.retry_sleep,
     can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 && stopping.load() == 0 && !cfg_is_stopping() }),
+    send_batch=self.send_batch,
   )
   self.clients.set(t.id,c)
   c
@@ -285,6 +291,7 @@ fn CloudArchive::sink_of(self : CloudArchive, t : station_replica::NormalizedS3T
     self.cfg.send,
     abort_send=Some(fn() { match self.store_stop { Some(s) if s.is_held() => host_runtime::cancelled(s.late); _ => self.is_stopping() } }),
     pace=(self.cfg.pace)(),
+    send_batch=self.send_batch,
   )
 }
 

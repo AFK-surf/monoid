@@ -1,0 +1,324 @@
+// Deterministic zero-wait unit tests for CloudArchive send_batch wiring,
+// seal_batch_taking off-lock incremental prewrite rebase, fail-closed boundaries,
+// and contended write-lock exhaustion guards.
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn spr_assert_no_orphan_idx(
+  cat : Catalog,
+  objs : Map[String, Bytes],
+  pw_puts : Array[String],
+  label : String,
+) -> Unit {
+  w8d_assert_no_orphan_idx(cat, objs, pw_puts, label)
+}
+
+fn spr_test_headers(hdrs : ImmArray[(String, String)]) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for pair in hdrs {
+    m.set(pair.0, pair.1)
+  }
+  m
+}
+
+test "seal_prewrite_rebase: CloudArchive send_batch dispatches multi-leaf prewrite in bounded batches" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let base_cloud = rig.cloud()
+  // Caching refreshes when send_batch changes from None to Some.
+  let c_serial = base_cloud.client_of(t)
+  debug_assert(c_serial.send_batch.is_none(), "default CloudArchive client has send_batch=None")
+
+  let base_send = rig.bucket.send("kept")
+  let batch_sizes : Array[Int] = []
+  let mut serial_idx_puts = 0
+  let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
+    let key = sbu_key_from_url("kept", url)
+    if method == "PUT" && w8b_is_idx_enc(key) {
+      serial_idx_puts += 1
+    }
+    base_send(method, url, hdrs, body)
+  })
+  cloud.send_batch = Some(fn(reqs) {
+    batch_sizes.push(reqs.length())
+    let out : Array[Result[station_replica::S3HttpResponse, String]] = []
+    for req in reqs {
+      out.push(base_send(req.0, req.1, spr_test_headers(req.2), req.3))
+    }
+    out
+  })
+  let c_batched = cloud.client_of(t)
+  debug_assert(c_batched.send_batch.is_some(), "client_of exposes wired send_batch")
+  let sink = live_ok(cloud.sink_of(t))
+  debug_assert(sink.put_immutable_batch.is_some(), "sink_of exposes put_immutable_batch")
+
+  // Seed multi-leaf catalog, then dirty 8 distinct buckets so prewrite_dirty_leaves batches PUTs.
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let _ = anchors
+  let cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let snap = cat.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  for bp in ["B0", "B1", "B2", "B3", "B4", "B5", "B6", "B7"] {
+    let k = "x:" + w7a_marker_in_bucket(bp, "spr-batch-" + bp)
+    live_ok(snap.set(k, Some("1111111111111111111111111111111111111111111111111111111111111111")))
+  }
+  let tracked : Array[String] = []
+  let leaves = live_ok(snap.prewrite_dirty_leaves(fn(p) { tracked.push(p) }, fn() { false }))
+  snap.release_caches()
+  debug_assert(leaves.length() >= 8, "expected >=8 prewritten leaves, got " + leaves.length().to_string())
+  let mut saw_multi = false
+  for sz in batch_sizes {
+    debug_assert(sz >= 1 && sz <= CATALOG_PREWRITE_PUT_CONCURRENCY,
+      "batch size must be in 1.." + CATALOG_PREWRITE_PUT_CONCURRENCY.to_string() + ", got " + sz.to_string())
+    if sz > 1 { saw_multi = true }
+  }
+  debug_assert(saw_multi, "expected at least one batch with len > 1")
+  debug_assert(serial_idx_puts == 0, "expected 0 serial /idx/ PUTs when send_batch is wired, got " + serial_idx_puts.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_prewrite_rebase: off-lock rebase reuses unchanged leaves, bounds loaded cache, commits with 0 locked idx IO, zero orphans" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let mut locked_leaf_gets = 0
+  let mut locked_idx_puts = 0
+  let mut last_root_id = ""
+  let idx_put_counts : Map[String, Int] = Map::new()
+  let all_pw_puts : Array[String] = []
+  let mut r1_puts = 0
+  let mut r2_puts = 0
+  let mut in_rebase = false
+  let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && catalog_write_locks_held() > 0 {
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != last_root_id {
+        locked_leaf_gets += 1
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) {
+        locked_idx_puts += 1
+      }
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      all_pw_puts.push(key)
+      idx_put_counts.set(key, idx_put_counts.get(key).unwrap_or(0) + 1)
+      if in_rebase { r2_puts += 1 } else { r1_puts += 1 }
+      let resp = base_send(method, url, hdrs, body)
+      // Trigger a single concurrent commit touching only B0 after 2 prewritten leaves land.
+      if !injected && r1_puts == 2 {
+        injected = true
+        in_side = true
+        let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          let _ = w8d_mutate_buckets(side, ["B0"], "spr-b0-only", rig.now_ref[0])
+          last_root_id = match side.state { Some(st) => st.root.unwrap_or(""); None => "" }
+          Ok(())
+        }, try_only=true, op="spr_side_b0")
+        in_side = false
+        debug_assert(r.is_ok(), "side B0 commit ok")
+        in_rebase = true
+      }
+      return resp
+    }
+    base_send(method, url, hdrs, body)
+  })
+  let cat0 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan0 = SealPlan::{ cat: cat0, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [Some(cat0)]
+  let stager = live_ok(seal_run_stage(cloud, plan0, rig.db, t, "ws", anchors, carry, None, last_cat))
+  debug_assert(injected && stager.prewrite_aborted, "initial prewrite aborted early on B0 mod_seq change")
+  let r1_leaves_saved : Map[String, String] = Map::new()
+  for p in stager.prewritten_leaves.keys() {
+    if stager.prewritten_leaves[p].paths.length() > 0 {
+      r1_leaves_saved.set(p, stager.prewritten_leaves[p].paths[0])
+    }
+  }
+  debug_assert(r1_leaves_saved.length() >= 1, "expected at least one prewritten leaf saved before abort")
+
+  // Rebase directly and assert reused leaves, bounded loaded limit, and zero duplicate PUTs.
+  let rebased_plan = match live_ok(seal_rebase_prewrite_loop(cloud, rig.db, t, "ws", plan0, stager, carry, None, last_cat)) {
+    SealRebaseOutcome::SealRebaseConverged(p, used) => {
+      debug_assert(used == 1, "expected single rebase round, got " + used.to_string())
+      p
+    }
+    SealRebaseOutcome::SealRebaseFallback(_) => panic("unexpected fallback on clean B0-only mutation")
+    SealRebaseOutcome::SealRebaseExhausted(_) => panic("unexpected exhaustion on clean B0-only mutation")
+  }
+  debug_assert(rebased_plan.cat.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT,
+    "rebased loaded cache exceeded limit: " + rebased_plan.cat.loaded.length().to_string())
+  let mut reused_count = 0
+  for p in r1_leaves_saved.keys() {
+    if p != "B0" {
+      match stager.prewritten_leaves.get(p) {
+        Some(pw) if pw.paths.length() > 0 && pw.paths[0] == r1_leaves_saved[p] => {
+          reused_count += 1
+          debug_assert(idx_put_counts.get(pw.paths[0]).unwrap_or(0) == 1,
+            "reused leaf must not be re-PUT: " + pw.paths[0])
+        }
+        _ => ()
+      }
+    }
+  }
+  debug_assert(reused_count >= 1, "expected >=1 unchanged prewritten leaf reused across rebase")
+  debug_assert(r2_puts >= 1, "expected rebase to write updated leaf/root")
+
+  // Commit under write lock: 0 remote leaf GETs and 0 locked /idx/ PUTs.
+  let stats_cat : Array[Option[Catalog]] = [None]
+  let commit_res = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", rebased_plan, stager, carry,
+      stats_cat=Some(stats_cat), allow_contended_retry=true)
+  }, op="spr_rebase_commit"))
+  let unused = match commit_res {
+    SealCommitOutcome::SealCommitted(rs, _, u) => {
+      debug_assert(rs.length() == 12, "committed all 12 anchors")
+      u
+    }
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry after converged rebase")
+  }
+  debug_assert(locked_leaf_gets == 0 && locked_idx_puts == 0,
+    "expected 0 locked leaf GETs and 0 locked /idx/ PUTs, got leaf=" + locked_leaf_gets.to_string() + " put=" + locked_idx_puts.to_string())
+  let _ = seal_delete_paths_best_effort(cloud, rig.db, t, "ws", last_cat[0], unused)
+  let verify = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  // Reused leaves must still exist in S3 and not have been deleted by unused cleanup.
+  for p in r1_leaves_saved.keys() {
+    if p != "B0" {
+      let leaf_path = r1_leaves_saved[p]
+      if stager.prewritten_leaves.contains(p) && stager.prewritten_leaves[p].paths[0] == leaf_path {
+        debug_assert(rig.bucket.objects.contains(leaf_path), "reused committed leaf was deleted: " + leaf_path)
+      }
+    }
+  }
+  spr_assert_no_orphan_idx(verify, rig.bucket.objects, all_pw_puts, "spr rebase")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_prewrite_rebase: fail-closed fallback on sweep_seq change, broken_priors, and reused verify failure" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let cloud = rig.cloud()
+
+  // 1) sweep_seq change -> SealRebaseFallback + zero orphans after cleanup.
+  let cat1 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan1 = SealPlan::{ cat: cat1, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry1 = SealCarry::new()
+  let last1 : Array[Option[Catalog]] = [Some(cat1)]
+  let stager1 = live_ok(seal_run_stage(cloud, plan1, rig.db, t, "ws", anchors, carry1, None, last1))
+  let pw1_paths : Array[String] = []
+  for p in stager1.prewrite_paths { pw1_paths.push(p) }
+  catalog_note_sweep(t, "ws", CA_ORIGIN)
+  match live_ok(seal_rebase_prewrite_loop(cloud, rig.db, t, "ws", plan1, stager1, carry1, None, last1)) {
+    SealRebaseOutcome::SealRebaseFallback(_) => ()
+    _ => panic("sweep_seq change must fail closed to SealRebaseFallback")
+  }
+  seal_cleanup_stale_prewritten(cloud, rig.db, t, "ws", last1[0], stager1, carry1)
+  for p in pw1_paths {
+    debug_assert(!rig.bucket.objects.contains(p), "sweep fallback leaked prewritten path: " + p)
+  }
+
+  // 2) broken_priors non-empty -> SealRebaseFallback + zero orphans after cleanup.
+  let cat2 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan2 = SealPlan::{ cat: cat2, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry2 = SealCarry::new()
+  let last2 : Array[Option[Catalog]] = [Some(cat2)]
+  let stager2 = live_ok(seal_run_stage(cloud, plan2, rig.db, t, "ws", anchors, carry2, None, last2))
+  let pw2_paths : Array[String] = []
+  for p in stager2.prewrite_paths { pw2_paths.push(p) }
+  stager2.broken_priors.set("c:dead", SealBrokenPrior::{
+    id: "c:dead", expected_val: "missing", is_small_cas: false, is_pack_item: false,
+  })
+  match live_ok(seal_rebase_prewrite_loop(cloud, rig.db, t, "ws", plan2, stager2, carry2, None, last2)) {
+    SealRebaseOutcome::SealRebaseFallback(_) => ()
+    _ => panic("broken_priors must fail closed to SealRebaseFallback")
+  }
+  seal_cleanup_stale_prewritten(cloud, rig.db, t, "ws", last2[0], stager2, carry2)
+  for p in pw2_paths {
+    debug_assert(!rig.bucket.objects.contains(p), "broken_priors fallback leaked prewritten path: " + p)
+  }
+
+  // 3) reused entry missing from fresh snapshot -> SealRebaseFallback + zero orphans after cleanup.
+  let cat3 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan3 = SealPlan::{ cat: cat3, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry3 = SealCarry::new()
+  let last3 : Array[Option[Catalog]] = [Some(cat3)]
+  let stager3 = live_ok(seal_run_stage(cloud, plan3, rig.db, t, "ws", anchors, carry3, None, last3))
+  let pw3_paths : Array[String] = []
+  for p in stager3.prewrite_paths { pw3_paths.push(p) }
+  stager3.record_reused("c:0000000000000000000000000000000000000000000000000000000000000000", "nonexistent")
+  match live_ok(seal_rebase_prewrite_loop(cloud, rig.db, t, "ws", plan3, stager3, carry3, None, last3)) {
+    SealRebaseOutcome::SealRebaseFallback(_) => ()
+    _ => panic("invalid reused entry must fail closed to SealRebaseFallback")
+  }
+  seal_cleanup_stale_prewritten(cloud, rig.db, t, "ws", last3[0], stager3, carry3)
+  for p in pw3_paths {
+    debug_assert(!rig.bucket.objects.contains(p), "reused verify fallback leaked prewritten path: " + p)
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_prewrite_rebase: continuous contention exhausts retries with catalog_busy, 0 locked idx IO, zero orphans" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let base_send = rig.bucket.send("kept")
+  let mut in_side = false
+  let mut muts = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_idx_puts = 0
+  let mut last_root_id = ""
+  let all_pw_puts : Array[String] = []
+  let buckets = ["B0", "B1", "B2", "B3"]
+  let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && catalog_write_locks_held() > 0 {
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != last_root_id {
+        locked_leaf_gets += 1
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) {
+        locked_idx_puts += 1
+      }
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      all_pw_puts.push(key)
+      let resp = base_send(method, url, hdrs, body)
+      muts += 1
+      in_side = true
+      let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+        let _ = w8d_mutate_buckets(side, buckets, "spr-busy-" + muts.to_string(), rig.now_ref[0])
+        last_root_id = match side.state { Some(st) => st.root.unwrap_or(""); None => "" }
+        Ok(())
+      }, try_only=true, op="spr_busy_mut")
+      in_side = false
+      debug_assert(r.is_ok(), "busy side mut ok")
+      return resp
+    }
+    base_send(method, url, hdrs, body)
+  })
+  match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Err(e) => debug_assert(e == catalog_busy, "expected catalog_busy under continuous contention, got " + e)
+    Ok(_) => panic("continuous contention must not commit under lock")
+  }
+  debug_assert(muts == SEAL_MAX_PREWRITE_REBASES + 1,
+    "expected exactly SEAL_MAX_PREWRITE_REBASES+1 rounds, got " + muts.to_string())
+  debug_assert(locked_leaf_gets == 0 && locked_idx_puts == 0,
+    "expected 0 locked leaf GETs and 0 locked /idx/ PUTs, got leaf=" + locked_leaf_gets.to_string() + " put=" + locked_idx_puts.to_string())
+  spr_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "spr busy")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
