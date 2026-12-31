@@ -1002,12 +1002,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.restore_connected()
           }
           if another {
+            self.handoff.last_open_cause = "another"
             snapshotted[0] = true
             let on_conn = self.on_connected
             on_conn()
           }
         } else {
           self.handoff.opening_missed_pending = sent_since && !stream_resumed[0]
+          self.handoff.last_open_cause = if another { "another" } else if !sent_since { "no_since" } else if !stream_resumed[0] { "no_resumed_hdr" } else { "other" }
           self.last_stream_resumed = stream_resumed[0] && !another
           snapshotted[0] = !self.last_stream_resumed
           if !was_online {

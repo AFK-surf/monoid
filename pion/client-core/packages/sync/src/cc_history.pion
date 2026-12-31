@@ -302,8 +302,8 @@ fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
 
 /// `#catchingFrom`: the station's stream opened after the device was away from it: what changed meanwhile is being
 /// caught up on, not yet known.
-fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : Bool) -> Unit {
-  self.client_reports.first_round_begins(st, resumed)
+fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : Bool, cause : String = "other") -> Unit {
+  self.client_reports.first_round_begins(st, resumed, cause=cause)
   let link = self.history_link(st)
   link.first_batch_bytes = 0L
   link.catching_epoch += 1
@@ -403,7 +403,7 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
 pub fn ClientCore::history_stream_resumed(
   self : ClientCore,
   st : String,
-  restored : Bool = false,
+  restored : Bool = false, cause : String = "other",
 ) -> Unit {
   if !self.history_can_start(st) {
     return
@@ -413,7 +413,7 @@ pub fn ClientCore::history_stream_resumed(
     None => return
   }
   self.resume_revisions(st)
-  self.history_catching_from(st, true)
+  self.history_catching_from(st, true, cause=cause)
   if restored {
     self.history_start(st)
     self.check_legacy_attachment_list(st)
@@ -423,7 +423,7 @@ pub fn ClientCore::history_stream_resumed(
 
 /// A station's stream opened (`snapshot`): caught up on from now, its threads and sessions listed, and once either
 /// came, its history swept (`#historyStart`) and what is behind tallied (`#tally`). Its lane's lull ends the catching up.
-pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit {
+pub fn ClientCore::history_stream_opened(self : ClientCore, st : String, cause : String = "other") -> Unit {
   if !self.history_can_start(st) {
     return
   }
@@ -432,7 +432,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     None => return
   }
   self.resume_revisions(st)
-  self.history_catching_from(st, false)
+  self.history_catching_from(st, false, cause=cause)
   let link = self.history_link(st)
   link.lists_turn += 1
   let turn = link.lists_turn

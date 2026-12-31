@@ -405,7 +405,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
     if !self.station_confirm_pending(self.station) &&
     self.events.link.state == "online" &&
     (self.events.heard_owes("threads") || self.events.heard_owes("sessions")) {
-      self.history_stream_opened(self.station)
+      self.history_stream_opened(self.station, cause="owes")
     }
   }
   let ks = self.extra_events.keys()
@@ -417,7 +417,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
         if !self.station_confirm_pending(st) &&
         ev.link.state == "online" &&
         (ev.heard_owes("threads") || ev.heard_owes("sessions")) {
-          self.history_stream_opened(st)
+          self.history_stream_opened(st, cause="owes")
         }
       }
       None => ()
