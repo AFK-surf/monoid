@@ -1,10 +1,15 @@
 import "base_codec"
 import "host_upkeep"
 
-// Bounded backoff retry helpers for transient 503 (`lane_busy` / `lane_attach_failed`)
-// responses on internal event stream reads (`shared_read_done`, `sessions_read_done`).
-// Keeps existing event logs and clients connected while preserving fail-closed resets
-// for stopping lanes, baseline reads, handover drains, and non-503 or bad-JSON errors.
+// Bounded monotonic-clock backoff retry helpers for transient 503 (`lane_busy` / `lane_attach_failed`)
+// responses and full reserved event queues on internal event stream reads (`shared_read_done`,
+// `sessions_read_done`, `flush_shared`, `flush_sessions`). Keeps existing event logs and clients
+// connected while bounding `SharedFlushWaiter` waits and preserving fail-closed resets for stopping
+// lanes, baseline reads, handover drains, and non-503 or bad-JSON errors.
+
+let SHARED_WAITER_TIMEOUT_MS : Int64 = 5000L
+
+fn event_retry_now() -> Int64 { clock_monotonic_us() / 1000L }
 
 fn clear_shared_inflight(shared : SharedEventsState) -> Unit {
   shared.inflight_whole = false
@@ -32,13 +37,37 @@ fn merge_shared_inflight_back(shared : SharedEventsState) -> Unit {
   if shared.inflight_whole {
     shared.pending_whole = true
   }
+  let existing_sessions : Array[String] = []
+  for s in shared.pending_sessions {
+    existing_sessions.push(s)
+  }
+  shared.pending_sessions.clear()
+  shared.pending_session_set.clear()
   for s in shared.inflight_sessions {
     if !shared.pending_session_set.contains(s) {
       shared.pending_session_set.set(s, true)
       shared.pending_sessions.push(s)
     }
   }
+  for s in existing_sessions {
+    if !shared.pending_session_set.contains(s) {
+      shared.pending_session_set.set(s, true)
+      shared.pending_sessions.push(s)
+    }
+  }
+  let existing_threads : Array[Int64] = []
+  for t in shared.pending_threads {
+    existing_threads.push(t)
+  }
+  shared.pending_threads.clear()
+  shared.pending_thread_set.clear()
   for t in shared.inflight_threads {
+    if !shared.pending_thread_set.contains(t) {
+      shared.pending_thread_set.set(t, true)
+      shared.pending_threads.push(t)
+    }
+  }
+  for t in existing_threads {
     if !shared.pending_thread_set.contains(t) {
       shared.pending_thread_set.set(t, true)
       shared.pending_threads.push(t)
@@ -97,41 +126,66 @@ fn transient_read_503_log_fields(
   fields
 }
 
-fn retry_due_delay(due : Int64, now : Int64, best : Int64) -> Int64 {
-  if due < 0L {
+fn retry_wait_delay(waiting : Bool, retry : StoreAttachRetry, now_mono : Int64, best : Int64) -> Int64 {
+  if !waiting {
     return best
   }
-  let d = if due <= now { 0L } else { due - now }
+  let d = retry.wait_ms(now_mono)
   if best < 0L || d < best { d } else { best }
 }
 
-fn MemberEvents::event_retry_delay(self : MemberEvents, now : Int64, best : Int64) -> Int64 {
-  let b1 = retry_due_delay(self.shared.shared_retry_due, now, best)
-  retry_due_delay(self.shared.sessions.retry_due, now, b1)
+fn MemberEvents::event_retry_delay_at(self : MemberEvents, now_mono : Int64) -> Int64 {
+  let mut best = retry_wait_delay(self.shared.shared_retry_waiting, self.shared.shared_retry, now_mono, -1L)
+  best = retry_wait_delay(self.shared.sessions.retry_waiting, self.shared.sessions.retry, now_mono, best)
+  for w in self.shared.shared_waiters {
+    let d = if w.deadline_mono <= now_mono { 0L } else { w.deadline_mono - now_mono }
+    if best < 0L || d < best { best = d }
+  }
+  best
 }
 
-fn MemberEvents::tick_event_retries(self : MemberEvents, now : Int64) -> Unit {
-  if self.shared.shared_retry_due >= 0L && now >= self.shared.shared_retry_due {
-    self.shared.shared_retry_due = -1L
+fn MemberEvents::expire_shared_waiters_at(self : MemberEvents, now_mono : Int64) -> Unit {
+  if self.shared.shared_waiters.length() == 0 {
+    return
+  }
+  let waiting = self.shared.shared_waiters
+  self.shared.shared_waiters = []
+  let expired : Array[SharedFlushWaiter] = []
+  for w in waiting {
+    if now_mono >= w.deadline_mono {
+      expired.push(w)
+    } else {
+      self.shared.shared_waiters.push(w)
+    }
+  }
+  for w in expired {
+    (w.on_done)(None)
+  }
+}
+
+fn MemberEvents::tick_event_retries_at(self : MemberEvents, now_mono : Int64) -> Unit {
+  self.expire_shared_waiters_at(now_mono)
+  if self.shared.shared_retry_waiting && self.shared.shared_retry.should_try(now_mono) {
+    self.shared.shared_retry_waiting = false
     self.flush_shared()
   }
-  if self.shared.sessions.retry_due >= 0L && now >= self.shared.sessions.retry_due {
-    self.shared.sessions.retry_due = -1L
+  if self.shared.sessions.retry_waiting && self.shared.sessions.retry.should_try(now_mono) {
+    self.shared.sessions.retry_waiting = false
     self.flush_sessions()
   }
 }
 
 fn MemberEvents::handle_shared_transient_503(
   self : MemberEvents,
-  now : Int64,
+  now_mono : Int64,
   status : Int,
   detail : String,
 ) -> Unit {
   merge_shared_inflight_back(self.shared)
-  let delay = self.shared.shared_retry.record_failure(now, detail)
-  self.shared.shared_retry_due = now + delay
+  let delay = self.shared.shared_retry.record_failure(now_mono, detail)
+  self.shared.shared_retry_waiting = true
   host_upkeep::station_log_emit_ms(
-    now,
+    events_now(),
     host_upkeep::LogLevel::Warn,
     "events",
     "shared read transient 503; backing off",
@@ -148,16 +202,16 @@ fn MemberEvents::handle_shared_transient_503(
 
 fn MemberEvents::handle_sessions_transient_503(
   self : MemberEvents,
-  now : Int64,
+  now_mono : Int64,
   status : Int,
   detail : String,
 ) -> Unit {
   let st = self.shared.sessions
   merge_sessions_inflight_back(st)
-  let delay = st.retry.record_failure(now, detail)
-  st.retry_due = now + delay
+  let delay = st.retry.record_failure(now_mono, detail)
+  st.retry_waiting = true
   host_upkeep::station_log_emit_ms(
-    now,
+    events_now(),
     host_upkeep::LogLevel::Warn,
     "events",
     "sessions read transient 503; backing off",
@@ -174,13 +228,13 @@ fn MemberEvents::handle_sessions_transient_503(
 
 fn reset_shared_retry_state(shared : SharedEventsState) -> Unit {
   shared.shared_retry.record_success()
-  shared.shared_retry_due = -1L
+  shared.shared_retry_waiting = false
   clear_shared_inflight(shared)
   shared.draining_handover = false
 }
 
 fn reset_sessions_retry_state(st : SessionEventsState) -> Unit {
   st.retry.record_success()
-  st.retry_due = -1L
+  st.retry_waiting = false
   st.inflight_keys.clear()
 }

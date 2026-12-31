@@ -463,9 +463,16 @@ fn MemberReadLane::close(self : MemberReadLane) -> Unit {
   })
 }
 
-/// Whether `job` was taken; refused (answered busy) when its queue is full or the lane stopping, or, `quiet`, left to
-/// the caller (a wait pool's way: the events' reads say so themselves).
-fn MemberReadLane::submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = false) -> Bool {
+enum LaneSubmit {
+  LaneAccepted
+  LaneBusy
+  LaneStopped
+}
+
+/// Submits `job` to its lane queue, reporting whether it was accepted, refused for capacity (`LaneBusy`),
+/// or rejected because the lane is stopping (`LaneStopped`). When `quiet` is false, refused jobs are
+/// answered inline; when `quiet` is true, the caller handles the outcome.
+fn MemberReadLane::try_submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = false) -> LaneSubmit {
   let q = if job.wait().is_fast() { self.fast } else { self.slow }
   // (under the gate the queue is open, `close` waiting on it, and has room: user reads count in `held` against `most`
   // and internal event reads count in `events_held` against `reserved` when `reserved > 0`, within capacity
@@ -474,7 +481,7 @@ fn MemberReadLane::submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = 
   if self.stopped.load() != 0 {
     self.gate.unlock()
     if !quiet { job.refuse(lane_stopping()) }
-    return false
+    return LaneSubmit::LaneStopped
   }
   if job.is_events_internal() && q.reserved > 0 {
     if q.events_held.fetch_add(1) >= q.reserved {
@@ -482,26 +489,41 @@ fn MemberReadLane::submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = 
       let _ = q.refused.fetch_add(1)
       self.gate.unlock()
       if !quiet { job.refuse(lane_busy()) }
-      return false
+      return LaneSubmit::LaneBusy
     }
     let sent = q.queue.send(move job)
     self.gate.unlock()
-    if !sent { let _ = q.events_held.fetch_add(-1) }
-    return sent
+    if !sent {
+      let _ = q.events_held.fetch_add(-1)
+      return LaneSubmit::LaneStopped
+    }
+    return LaneSubmit::LaneAccepted
   }
   if q.held.fetch_add(1) >= q.most {
     let _ = q.held.fetch_add(-1)
     let _ = q.refused.fetch_add(1)
     self.gate.unlock()
     if !quiet { job.refuse(lane_busy()) }
-    return false
+    return LaneSubmit::LaneBusy
   }
   let sent = q.queue.send(move job)
   self.gate.unlock()
   // (never taken: under the gate the queue is open and has room, as said above. Were it, `job` is moved into the failed
   // send and gone unanswered, and callers that drop this result (`lane_hand`) would not refuse it: so the gate stays)
-  if !sent { let _ = q.held.fetch_add(-1) }
-  sent
+  if !sent {
+    let _ = q.held.fetch_add(-1)
+    return LaneSubmit::LaneStopped
+  }
+  LaneSubmit::LaneAccepted
+}
+
+/// Whether `job` was taken; refused (answered busy) when its queue is full or the lane stopping, or, `quiet`, left to
+/// the caller (a wait pool's way: the events' reads say so themselves).
+fn MemberReadLane::submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = false) -> Bool {
+  match self.try_submit(job, quiet=quiet) {
+    LaneAccepted => true
+    _ => false
+  }
 }
 
 fn lane_busy() -> host_http::Reply {

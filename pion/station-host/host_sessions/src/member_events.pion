@@ -209,9 +209,12 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
   }
   self.shared.pending_opens.push(ask)
   if !self.shared.reading {
-    if !self.submit_shared_job([], [], true, true) {
-      let _ = self.shared.pending_opens.pop()
-      ask.answer(503, "application/json", "{\"error\":\"the chat list could not be read; try again shortly\"}")
+    match self.submit_shared_job([], [], true, true) {
+      LaneAccepted => ()
+      _ => {
+        let _ = self.shared.pending_opens.pop()
+        ask.answer(503, "application/json", "{\"error\":\"the chat list could not be read; try again shortly\"}")
+      }
     }
   }
 }
@@ -825,6 +828,8 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
   if deltas >= 0L && (best < 0L || deltas < best) { best = deltas }
   let throttled = self.throttled_delay(now)
   if throttled >= 0L && (best < 0L || throttled < best) { best = throttled }
+  let retry = self.event_retry_delay_at(event_retry_now())
+  if retry >= 0L && (best < 0L || retry < best) { best = retry }
   let overview = self.overviews.delay(overview_now())
   if overview >= 0L && (best < 0L || overview < best) { overview } else { best }
 }
@@ -855,6 +860,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
     return
   }
   self.prune_stale_overviews(now)
+  self.tick_event_retries_at(event_retry_now())
   self.flush_shared()
   if !self.wants_ping() || now < self.next_ping { return }
   self.next_ping = now + PING_MS
@@ -1047,7 +1053,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   // A second handover may precede the reader pool. Never stamp unchecked rows with the current version.
   let shared_pending = self.shared.told.is_some() && self.shared_has_pending()
   let sessions_reading = self.shared.sessions.reading
-  let sessions_pending = self.shared.sessions.pending.length()
+  let sessions_pending = self.shared.sessions.pending_at.length()
   let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0
   let no_listeners = self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS)
   if dirty_shared || no_listeners {
