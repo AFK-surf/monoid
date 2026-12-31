@@ -778,6 +778,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   // (whether it opened, read where it ended: `link.ts` `opened`)
   let opened_box : Array[Bool] = [false]
+  let (sleeping_seq_before, open_bi_seq_before) = (self.woke.sleeping_seq, self.woke.open_bi_sleeping_seq)
   let opened_at : Array[Int64] = [-1L]
   let snapshotted : Array[Bool] = [false]
   let since_before = self.cursor.since()
@@ -949,11 +950,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       let contact = self.on_contact
       contact()
       let cur_uid = self.current_serving_link_uid()
-      if stream_link_uid_box[0] == 0 && cur_uid != 0 {
-        stream_link_uid_box[0] = cur_uid
-      }
+      if stream_link_uid_box[0] == 0 && cur_uid != 0 { stream_link_uid_box[0] = cur_uid }
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
-        ended[0] = ENDED_REPLACED
+        ended[0] = if cur_uid == 0 { ENDED_PLAIN } else { ENDED_REPLACED }
         aborted[0] = true
         if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
@@ -983,7 +982,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
         emit_open_span(1, false, None)
-        self.woke.hub_sleeping = false
+        self.woke.hub_sleeping = false; self.woke.sleeping_link_uid = 0
         self.attempts = 0
         self.stream_numbered(handover=self.handing_over)
         self.live_rates.clear()
@@ -1090,12 +1089,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             let admitted = self.is_admitted_for_current_auth()
-            let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
+            let cur_now = self.current_serving_link_uid()
+            let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_now != 0 && cur_now != stream_link_uid_box[0]
+            let link_gone = !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_now == 0
             if !admitted {
               self.paused_for_admission = true
               self.clear_handover()
             } else if !self.woke.sql_failed_in_stream {
-              ended[0] = if link_swapped { ENDED_REPLACED } else { ENDED_AUTH_ROTATED }
+              ended[0] = if link_swapped { ENDED_REPLACED } else if link_gone { ENDED_PLAIN } else { ENDED_AUTH_ROTATED }
             }
             aborted[0] = true
             self.cancel_active_stream()
@@ -1338,7 +1339,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {
-        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
@@ -1439,7 +1440,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
-        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
         self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1
