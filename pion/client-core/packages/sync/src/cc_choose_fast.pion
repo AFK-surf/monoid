@@ -231,8 +231,7 @@ fn ClientCore::choose_ov_index_cached(self : ClientCore, station : String, overv
     _ => ()
   }
   let ix = choose_ov_index(overview)
-  if cache.length() >= 64 { cache.clear() }
-  cache.set(station, (overview, ix))
+  map_fifo_put(cache, self.overview_cache.ov_index_order, 128, station, (overview, ix))
   ix
 }
 

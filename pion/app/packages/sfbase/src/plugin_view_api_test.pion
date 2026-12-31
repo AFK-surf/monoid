@@ -331,23 +331,25 @@ test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and 
       ("title", proto::js("A longish chat title padding item " + i.to_string() + " xxxxxxxxxxxxxxxx")),
     ])
   }
-  // 1. Trimming adjusts page.cursor cleanly (20 -> trimmed to N, cursor offset matches N, <= 16,384 B).
+  // 1. Trimming selects page.cursor from row_cursors[kept - 1] (<= 16,384 B).
   let rows : Array[proto::Json] = []
+  let big_row_cursors : Array[String] = []
   for i in 0..<200 {
     rows.push(make_chat(i))
+    big_row_cursors.push("k2:deadbeef:a:0:-:" + (2000 - i).to_string() + ":" + (-2000 + i).to_string() + ":777331:63" + i.to_string())
   }
   let big_fields : Array[(String, proto::Json)] = [
     ("rev", proto::ji(1L)),
     ("nowMs", proto::ji(1700000000000L)),
-    ("stations", proto::Json::Arr([])),
+    ("stations", proto::Json::Arr([proto::obj([("id", proto::js("st1")), ("name", proto::js("W"))])])),
     ("people", proto::Json::Arr([])),
     ("tags", proto::Json::Arr([])),
     ("folders", proto::Json::Arr([])),
     ("chats", proto::Json::Arr(rows)),
-    ("page", proto::obj([("total", proto::ji(200L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js("c1:deadbeef:7:200"))])),
+    ("page", proto::obj([("total", proto::ji(200L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js(big_row_cursors[199]))])),
     ("policy", proto::obj([("mineOnly", proto::Json::Bool(false)), ("canWrite", proto::Json::Bool(true))])),
   ]
-  match pv_fit_ui_data(big_fields) {
+  match pv_fit_ui_data(big_fields, row_cursors=big_row_cursors) {
     Ok(out) => {
       let bytes = proto::json_text(proto::obj(out)).to_bytes().length()
       pvt_must(bytes <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "fitted <= 16384 B, got " + bytes.to_string())
@@ -368,7 +370,7 @@ test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and 
       }
       pvt_must(trunc, "truncated true after trim")
       pvt_must(kept > 0 && kept < 200, "trimmed some rows: " + kept.to_string())
-      pvt_must(cur == "c1:deadbeef:7:" + kept.to_string(), "cursor adjusted to kept count " + kept.to_string() + ", got " + cur)
+      pvt_must(cur == big_row_cursors[kept - 1], "cursor adjusted to kept row " + kept.to_string() + ", got " + cur)
     }
     Err(e) => panic("expected fit Ok, got Err: " + e)
   }
@@ -388,10 +390,12 @@ test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and 
     Ok(_) => panic("huge state must fail fit check")
     Err(_) => ()
   }
-  // 3. Trimming a non-zero-offset last page (cursor=None) emits canonical c1:<qfp>:<snapVer>:<startOffset+kept>, NEVER bare decimal.
+  // 3. Trimming a page selects exact k2 keyset cursor from row_cursors[kept - 1], NEVER bare decimal or c1:.
   let last_rows : Array[proto::Json] = []
+  let row_cursors : Array[String] = []
   for i in 0..<20 {
     last_rows.push(make_chat(i))
+    row_cursors.push("k2:aabbccdd:a:0:-:" + (10000 - i).to_string() + ":" + (-10000 + i).to_string() + ":777331:63" + i.to_string())
   }
   let pad14k = StringBuilder()
   for _i in 0..<14500 {
@@ -404,7 +408,7 @@ test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and 
     ("page", proto::obj([("total", proto::ji(30L)), ("truncated", proto::Json::Bool(false))])),
     ("state", proto::obj([("blob", proto::js(pad14k.to_string()))])),
   ]
-  match pv_fit_ui_data(last_page_fields, qfp="aabbccdd", snap_ver=11L, start_offset=10) {
+  match pv_fit_ui_data(last_page_fields, row_cursors=row_cursors) {
     Ok(out) => {
       let mut kept = -1
       let mut cur = ""
@@ -417,27 +421,185 @@ test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and 
         }
       }
       pvt_must(kept > 0 && kept < 20, "last page trimmed: " + kept.to_string())
-      pvt_must(cur == "c1:aabbccdd:11:" + (10 + kept).to_string(), "expected canonical c1 cursor with startOffset+kept, got " + cur)
+      pvt_must(cur == row_cursors[kept - 1], "expected exact k2 row cursor, got " + cur)
     }
     Err(e) => panic("expected last page fit Ok, got Err: " + e)
   }
-  // 4. Without qfp metadata and no old cursor, pv_adjust_trimmed_cursor returns None (no bare decimal).
-  pvt_must(pv_adjust_trimmed_cursor(Option::None, 5, 5, "", 0L, 0) is Option::None, "no bare decimal cursor")
-  // 5. pv_clp_decode strips hostRows/qfp/snapVer/startOffset from Wasm fields while returning host metadata.
-  let raw_with_host = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"snapVer\":9,\"startOffset\":10,\"hostRows\":[{\"key\":\"ws1/st1/s-arc\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"id\":\"arc\",\"session\":\"s-arc\",\"title\":\"Archived Row\",\"state\":\"done\",\"stateLead\":\"\",\"tone\":\"\",\"unread\":false,\"pinned\":false,\"archived\":true,\"tags\":[\"rel\"],\"peopleText\":\"\",\"ago\":\"2h\",\"lastActiveAt\":5000,\"lastSeq\":12}]}") {
+  // 4. Without row_cursors, pv_adjust_trimmed_cursor returns None (no bare decimal or legacy c1 cursor).
+  pvt_must(pv_adjust_trimmed_cursor(Option::None, 5, 5, []) is Option::None, "no bare decimal cursor")
+  // 5. pv_clp_decode strips hostRows/qfp/rowCursors/startOffset from Wasm fields while returning TypedChatItem host rows.
+  let raw_with_host = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/s-arc\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1000,\"at\":5000,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"rowCursors\":[\"k2:abcd1234:a:0:-:5000:-5000:ws1/st1:arc\"],\"startOffset\":0,\"hostRows\":[{\"id\":\"arc\",\"session\":\"s-arc\",\"title\":\"Archived Row\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"state\":\"done\",\"tone\":\"\",\"pinned\":false,\"archived\":true,\"tags\":[\"rel\"],\"last\":{\"seq\":12,\"preview\":\"hi\"}}]}") {
     Ok(j) => j
     Err(_) => panic("parse raw_with_host")
   }
   match pv_clp_decode(raw_with_host) {
     Ok(dec) => {
       for f in dec.fields {
-        pvt_must(f.0 != "hostRows" && f.0 != "qfp" && f.0 != "snapVer" && f.0 != "startOffset", "host-only leaked into Wasm fields: " + f.0)
+        pvt_must(f.0 != "hostRows" && f.0 != "qfp" && f.0 != "rowCursors" && f.0 != "startOffset", "host-only leaked into Wasm fields: " + f.0)
       }
       pvt_must(dec.host_rows.length() == 1 && dec.host_rows[0].title == "Archived Row", "host_rows parsed")
-      pvt_must(dec.qfp == "abcd1234" && dec.snap_ver == 9L && dec.start_offset == 10, "meta parsed")
+      pvt_must(dec.host_rows[0].last_seq == Some(12.0), "host_rows last_seq parsed from TypedChatItem")
+      pvt_must(dec.qfp == "abcd1234" && dec.row_cursors.length() == 1 && dec.start_offset == 0, "meta parsed")
     }
     Err(e) => panic("pv_clp_decode failed: " + e)
   }
+  // 5b. P2-3 & P2-4: fallback strips unknown top-level & nested keys (`snapVer`, `chats[].privateExtra`),
+  // rejects malformed hostRows, missing page, null/bad/mismatched rowCursors, and trim without valid k2 cursor.
+  let valid_rc = "k2:abcd1234:a:0:-:5000:-5000:ws1/st1:arc"
+  let raw_extra_key = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"W\",\"secret\":\"x\"}],\"people\":[{\"id\":\"p1\",\"name\":\"Lin\",\"email\":\"leak@example.com\"}],\"tags\":[\"ui\"],\"folders\":[{\"id\":\"f1\",\"name\":\"F\",\"extra\":1}],\"chats\":[{\"k\":\"ws1/st1/arc\",\"s\":0,\"st\":\"done\",\"p\":[0],\"t\":[0],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false,\"privateExtra\":\"nope\"}],\"page\":{\"total\":1,\"truncated\":false,\"cursor\":\"" + valid_rc + "\",\"leak\":true},\"policy\":{\"mineOnly\":false,\"canWrite\":true,\"extra\":1},\"qfp\":\"abcd1234\",\"rowCursors\":[\"" + valid_rc + "\"],\"snapVer\":\"secret-v9\",\"extraPrivate\":123}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_extra_key")
+  }
+  match pv_clp_decode(raw_extra_key) {
+    Ok(dec) => {
+      for f in dec.fields {
+        pvt_must(f.0 != "snapVer" && f.0 != "extraPrivate", "unknown key leaked into Wasm fields: " + f.0)
+      }
+      let enc = proto::json_text(proto::obj(dec.fields))
+      pvt_must(!enc.contains("privateExtra") && !enc.contains("leak@example.com") && !enc.contains("\"secret\""), "nested private fields leaked: " + enc)
+    }
+    Err(e) => panic("unexpected decode err for extra key: " + e)
+  }
+  let raw_bad_hr = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"broken\":true}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_bad_hr")
+  }
+  match pv_clp_decode(raw_bad_hr) {
+    Ok(_) => panic("malformed hostRows item must return Err")
+    Err(_) => ()
+  }
+  let raw_no_page = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true}}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_no_page")
+  }
+  match pv_clp_decode(raw_no_page) {
+    Ok(_) => panic("missing page must return Err")
+    Err(_) => ()
+  }
+  let raw_null_rc = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"rowCursors\":[null]}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_null_rc")
+  }
+  match pv_clp_decode(raw_null_rc) {
+    Ok(_) => panic("null rowCursors element must return Err")
+    Err(_) => ()
+  }
+  let raw_wrong_qfp = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"deadbeef\",\"rowCursors\":[\"" + valid_rc + "\"]}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_wrong_qfp")
+  }
+  match pv_clp_decode(raw_wrong_qfp) {
+    Ok(_) => panic("mismatched qfp in rowCursors must return Err")
+    Err(_) => ()
+  }
+  match pv_fit_ui_data(last_page_fields, row_cursors=[]) {
+    Ok(_) => panic("trimming without valid k2 cursor must return Err")
+    Err(_) => ()
+  }
+  // P1-3 & P1-5: hidden in either host_rows or live_chats removes entry and blocks fallback.
+  plugin_views_clear()
+  let hv = plugin_view_of("ws1", "st1", "example.hide", "board")
+  let base_h = chat_item(codec::Json::Null)
+  hv.host_rows.set("ws1/st1/c-hid", ChatItem::{ ..base_h, station: "ws1/st1", id: "c-hid", session: "c-hid", title: "Shown" })
+  hv.live_chats.set("ws1/st1/c-hid", ChatItem::{ ..base_h, station: "ws1/st1", id: "c-hid", session: "c-hid", title: "Hidden", hidden: Some(true) })
+  hv.host_rows.set("ws1/st1/c-honly", ChatItem::{ ..base_h, station: "ws1/st1", id: "c-honly", session: "c-honly", title: "HostHidden", hidden: Some(true) })
+  plugin_view_rebuild_authorized_chats(hv)
+  pvt_must(collections::ordered_map_get_mapkey(hv.authorized_chats, "ws1/st1/c-hid") is Option::None, "hidden live chat must be removed from authorized_chats")
+  pvt_must(collections::ordered_map_get_mapkey(hv.authorized_chats, "ws1/st1/c-honly") is Option::None, "hidden hostRow must be removed from authorized_chats")
+  pvt_must(pv_resolve_authorized_chat(hv, "ws1/st1/c-hid") is Option::None, "hidden chat must not fall back")
+  pvt_must(pv_resolve_authorized_chat(hv, "ws1/st1/c-honly") is Option::None, "hidden hostRow must not fall back")
+  plugin_views_clear()
+  // P2-3 & P2-4: reject 1e999/9e308 cursor, empty page, truncated without cursor, duplicate rowCursors,
+  // non-string name, OOB p index, OOB station index `s`, page.total < chats.length(), bad qfp, and page-only object.
+  let bad_payloads = [
+    "{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{}}",
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":true}}",
+    "{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":false,\"cursor\":\"k2:abcd1234:a:0:-:1e999:0:ws1/st1:a\"}}",
+    "{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":false,\"cursor\":\"k2:abcd1234:a:0:-:9e308:0:ws1/st1:a\"}}",
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false},{\"k\":\"ws1/st1/b\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":2,\"truncated\":false},\"qfp\":\"abcd1234\",\"rowCursors\":[\"k2:abcd1234:a:0:-:5:0:ws1/st1:a\",\"k2:abcd1234:a:0:-:5:0:ws1/st1:a\"]}",
+    "{\"stations\":[],\"people\":[{\"id\":\"p1\",\"name\":{\"bad\":1}}],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":0,\"truncated\":false}}",
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[{\"id\":\"p1\",\"name\":\"Lin\"}],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[1],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":false}}",
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false,\"title\":123}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":false}}",
+    "{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":1,\"truncated\":false}}",
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":0,\"truncated\":false}}",
+    "{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"page\":{\"total\":0,\"truncated\":false},\"qfp\":\"BAD!\"}",
+    "{\"page\":{\"total\":0,\"truncated\":false}}",
+  ]
+  for bp in bad_payloads {
+    let bj = match codec::parse_json(bp) { Ok(j) => j; Err(_) => panic("parse bp") }
+    match pv_clp_decode(bj) {
+      Ok(_) => panic("expected Err for malformed payload: " + bp)
+      Err(_) => ()
+    }
+  }
+  // R5 P2-2: valid subnormal cursor number accepted by pv_is_valid_cur_num.
+  pvt_must(pv_is_valid_cur_num("5e-310"), "5e-310 must be accepted")
+  pvt_must(!pv_is_valid_cur_num("9e308"), "9e308 must be rejected")
+  pvt_must(!pv_is_valid_cur_num("1e999"), "1e999 must be rejected")
+  // R5 P2-1 + R6 P2-1: reversed/truncated host_rows and cross-aliased (a,b)/(b,a) rowCursors rejected.
+  let trim_chats = [
+    proto::obj([("k", proto::js("ws1/st1/a"))]),
+    proto::obj([("k", proto::js("ws1/st1/b"))]),
+  ]
+  let trim_rcs = [
+    "k2:abcd1234:a:0:-:5:0:ws1/st1:a",
+    "k2:abcd1234:a:0:-:4:0:ws1/st1:b",
+  ]
+  let base_tr = chat_item(codec::Json::Null)
+  let trim_hr_rev = [
+    ChatItem::{ ..base_tr, station: "ws1/st1", id: "b", session: "b" },
+    ChatItem::{ ..base_tr, station: "ws1/st1", id: "a", session: "a" },
+  ]
+  pvt_must(pv_validate_trim_alignment(trim_chats, trim_rcs, trim_hr_rev, "abcd1234", true) is Err(_), "reversed hostRows must fail trim alignment")
+  pvt_must(pv_validate_trim_alignment(trim_chats, trim_rcs, [trim_hr_rev[1]], "abcd1234", true) is Err(_), "truncated hostRows must fail trim alignment")
+  // Cross-aliased (id="a", session="b") and (id="b", session="a") must reject swapped rowCursors (only hr.id matches).
+  let alias_hr = [
+    ChatItem::{ ..base_tr, station: "ws1/st1", id: "a", session: "b" },
+    ChatItem::{ ..base_tr, station: "ws1/st1", id: "b", session: "a" },
+  ]
+  let alias_chats = [
+    proto::obj([("k", proto::js("ws1/st1/b"))]),
+    proto::obj([("k", proto::js("ws1/st1/a"))]),
+  ]
+  let swapped_rcs = [
+    "k2:abcd1234:a:0:-:5:0:ws1/st1:b",
+    "k2:abcd1234:a:0:-:4:0:ws1/st1:a",
+  ]
+  pvt_must(pv_validate_trim_alignment(alias_chats, swapped_rcs, alias_hr, "abcd1234", true) is Err(_), "swapped alias rowCursors must fail trim alignment")
+  let alias_decode_bad = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/b\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false},{\"k\":\"ws1/st1/a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":2,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"rowCursors\":[\"k2:abcd1234:a:0:-:5:0:ws1/st1:b\",\"k2:abcd1234:a:0:-:4:0:ws1/st1:a\"],\"hostRows\":[{\"id\":\"a\",\"session\":\"b\",\"title\":\"A\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"W\",\"state\":\"done\",\"pinned\":false,\"archived\":false,\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}},{\"id\":\"b\",\"session\":\"a\",\"title\":\"B\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"W\",\"state\":\"done\",\"pinned\":false,\"archived\":false,\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse alias_decode_bad")
+  }
+  pvt_must(pv_clp_decode(alias_decode_bad) is Err(_), "swapped alias rowCursors must fail pv_clp_decode")
+  // R6 P1-1: minimal-scope chats.meta (stations=[], s=-1) succeeds for 2 rows while s=-2/s=0 fail.
+  let min_ok = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":-1,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false},{\"k\":\"ws1/st1/b\",\"s\":-1,\"st\":\"working\",\"p\":[],\"t\":[],\"ca\":1,\"at\":3,\"u\":true,\"m\":true,\"pin\":false}],\"page\":{\"total\":2,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true}}") {
+    Ok(j) => j
+    Err(_) => panic("parse min_ok")
+  }
+  match pv_clp_decode(min_ok) {
+    Ok(dec) => {
+      let mut cnt = 0
+      for f in dec.fields { if f.0 == "chats" && f.1 is proto::Json::Arr(xs) { cnt = xs.length() } }
+      pvt_must(cnt == 2, "minimal-scope s=-1 with stations=[] must decode 2 rows")
+    }
+    Err(e) => panic("minimal-scope s=-1 must succeed, got: " + e)
+  }
+  for bad_s in ["-2", "0"] {
+    let bad_min = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/a\",\"s\":" + bad_s + ",\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true}}") {
+      Ok(j) => j
+      Err(_) => panic("parse bad_min")
+    }
+    pvt_must(pv_clp_decode(bad_min) is Err(_), "stations=[] with s=" + bad_s + " must be rejected")
+  }
+  // 5c. P2-2: tag signature separates ["a,b"] from ["a","b"].
+  let base_sig = chat_item(codec::Json::Null)
+  let sig_a = pv_authorized_chats_sig(collections::ordered_map_from_array([
+    ("ws/st/c1", ChatItem::{ ..base_sig, id: "c1", session: "c1", tags: ["a,b"] }),
+  ]))
+  let sig_b = pv_authorized_chats_sig(collections::ordered_map_from_array([
+    ("ws/st/c1", ChatItem::{ ..base_sig, id: "c1", session: "c1", tags: ["a", "b"] }),
+  ]))
+  pvt_must(sig_a != sig_b, "tag signature must not collide on comma")
   // 6. plugin_chat_list_data_budget shrinks for large state and fails when envelope leaves < 256 B.
   plugin_views_clear()
   let bv = plugin_view_of("ws1", "st1", "example.budget", "board")
@@ -611,6 +773,11 @@ test "chat_list: UiAction RPC contracts, tag queue merging, capabilities, and OP
   // chat.mark_read sends station + thread + seq
   pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js("ws1/st1/s-c1"))]))
   pvt_must(calls.length() == 2 && calls[1].0 == "chat.read" && calls[1].1.contains("\"thread\":7") && calls[1].1.contains("\"seq\":20"), "mark_read contract: " + calls[1].1)
+  // R7 P1-2: 64-bit thread ID (> 2^32) must not truncate in chat.mark_read -> chat.read
+  let item_big_th = ChatItem::{ ..item, id: "c-big", session: "s-big", thread: Some(4294967297.0), thread_i64: Some(4294967297L), last_seq: Some(4.0) }
+  v.authorized_chats.set("ws1/st1/s-big", item_big_th)
+  pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js("ws1/st1/s-big"))]))
+  pvt_must(calls.length() == 3 && calls[2].0 == "chat.read" && calls[2].1.contains("\"thread\":4294967297") && calls[2].1.contains("\"seq\":4"), "mark_read 64-bit thread: " + calls[2].1)
   // chat.new calls on_new_chat
   pv_run_ui_action(v, "chat.new", proto::obj([]))
   pvt_must(new_chat_hits[0] == 1, "chat.new invoked on_new_chat")
@@ -821,7 +988,7 @@ test "plugin_view: cross-slot point lookup resolves rows beyond 50-item chats wi
   // Backing store has 85 active (0..84) + 10 archived (100..109) + 1 foreign station row
   let lookup_keys : Array[String] = []
   let make_host_row = fn(st : String, id : String, sess : String, title : String, archived : Bool) -> String {
-    "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"key\":\"" + st + "/" + sess + "\",\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"title\":\"" + title + "\",\"state\":\"done\",\"stateLead\":\"\",\"tone\":\"\",\"unread\":false,\"pinned\":false,\"archived\":" + (if archived { "true" } else { "false" }) + ",\"tags\":[],\"peopleText\":\"\",\"ago\":\"1m\",\"lastActiveAt\":1000,\"lastSeq\":1}]}"
+    "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"title\":\"" + title + "\",\"agents\":[],\"unread\":false,\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"state\":\"done\",\"pinned\":false,\"archived\":" + (if archived { "true" } else { "false" }) + ",\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}}]}"
   }
   let calls : Array[(String, String)] = []
   let base_src = made_source(call=fn(name, params, reply) {
@@ -1004,9 +1171,8 @@ test "plugin_view: async cold cross-slot point lookup resumes first action once 
   let st_ws1 = ws + "/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let st_ws2 = ws + "/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let make_lookup_payload = fn(st : String, id : String, sess : String, archived : Bool) -> codec::Json {
-    let key = st + "/" + sess
     pva_node(
-      "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"key\":\"" + key + "\",\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"thread\":85,\"title\":\"Example " + id + "\",\"state\":\"done\",\"stateLead\":\"\",\"tone\":\"\",\"unread\":false,\"pinned\":false,\"archived\":" + (if archived { "true" } else { "false" }) + ",\"tags\":[],\"peopleText\":\"\",\"ago\":\"1m\",\"lastActiveAt\":1798558500000,\"lastSeq\":1}]}",
+      "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"thread\":85,\"title\":\"Example " + id + "\",\"agents\":[],\"unread\":false,\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"state\":\"done\",\"pinned\":false,\"archived\":" + (if archived { "true" } else { "false" }) + ",\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}}]}",
     )
   }
   let empty_lookup = pva_node("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":0,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[]}")
@@ -1127,5 +1293,232 @@ test "plugin_view: async cold cross-slot point lookup resumes first action once 
     plugin_views_clear()
     late_sig.set(Topic::{ value: Some(make_lookup_payload(st_ws1, "late", "chat:late", false)), error: Option::None, version: 1 })
     pvt_must(opened.length() == 2 && v.refused.length() == 3, slot + " cleared view must ignore late reply")
+  }
+}
+
+test "plugin_view r5 P1-2: hidden chats never fall back to query.key and old-session lookup rechecks hidden id/new-session" {
+  plugin_views_clear()
+  let st = "ws1/st1"
+  let mut lookups = 0
+  let stale_t1 = pva_node(
+    "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"id\":\"t1\",\"session\":\"s-t1\",\"title\":\"Stale T1\",\"agents\":[],\"unread\":false,\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"state\":\"done\",\"pinned\":false,\"archived\":false,\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}}]}",
+  )
+  let old_sess_row = pva_node(
+    "{\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"id\":\"shared-id\",\"session\":\"old-session\",\"title\":\"Old Sess\",\"agents\":[],\"unread\":false,\"station\":\"" + st + "\",\"stationName\":\"Willow\",\"state\":\"done\",\"pinned\":false,\"archived\":false,\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"\"}}]}",
+  )
+  let chats_all = pva_node(
+    "{\"days\":[{\"day\":\"2026-12-29\",\"items\":[{\"id\":\"t1\",\"session\":\"s-t1\",\"hidden\":true,\"station\":\"" + st + "\",\"title\":\"T1\"},{\"id\":\"shared-id\",\"session\":\"new-session\",\"hidden\":true,\"station\":\"" + st + "\",\"title\":\"Hidden New\"}]}]}",
+  )
+  let v = plugin_view_of("ws1", st, "example.r5-hidden", "main")
+  let base_src = made_source()
+  let src = Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "stations" {
+        return Topic::{ value: Some(pva_node("{\"stations\":[{\"address\":\"" + st + "\",\"workspace\":\"ws1\",\"online\":true}]}")), error: Option::None, version: 1 }
+      }
+      if name == "chats" {
+        return Topic::{ value: Some(chats_all), error: Option::None, version: 1 }
+      }
+      if name == "chatListPluginData" {
+        lookups += 1
+        let k = match collections::ordered_map_get_mapkey(params, "query") {
+          Some(codec::Json::Object(qo)) => match collections::ordered_map_get_mapkey(qo, "key") {
+            Some(codec::Json::String(s)) => s
+            _ => ""
+          }
+          _ => ""
+        }
+        if k == st + "/s-t1" { return Topic::{ value: Some(stale_t1), error: Option::None, version: 1 } }
+        if k == st + "/old-session" { return Topic::{ value: Some(old_sess_row), error: Option::None, version: 1 } }
+      }
+      Topic::{ value: Option::None, error: Option::None, version: 0 }
+    },
+  }
+  v.src = Some(src)
+  let mut opened = 0
+  v.on_chat_open = Some(fn(_ : ChatRef, _ : Bool) { opened += 1 })
+  // Hidden in chats(all): sync and async must both refuse without calling query.key.
+  pvt_must(pv_resolve_authorized_chat(v, st + "/s-t1") is Option::None, "sync hidden must return None")
+  pv_run_ui_action(v, "chat.open", proto::obj([("key", proto::js(st + "/s-t1"))]))
+  pvt_must(lookups == 0 && opened == 0 && v.refused.length() == 1, "hidden chat must NOT issue query.key lookup")
+  // Old session lookup returning row whose id is hidden under new-session must be rejected sync and async.
+  pvt_must(pv_resolve_authorized_chat(v, st + "/old-session") is Option::None, "sync old-session lookup must reject hidden id")
+  pv_run_ui_action(v, "chat.open", proto::obj([("key", proto::js(st + "/old-session"))]))
+  pvt_must(opened == 0 && v.refused.length() == 2, "async old-session lookup must reject hidden id")
+  plugin_views_clear()
+}
+
+test "plugin_view r8: wide Int64 thread_i64 preserved in chat.mark_read and isolated in chat.set_tags" {
+  plugin_views_clear()
+  let v = plugin_view_of("ws1", "st1", "example.r8", "board")
+  v.slot = "chat_list"
+  v.slot_sig.set("chat_list")
+  let calls : Array[String] = []
+  v.src = Some(made_source(call=fn(name, params, reply) {
+    calls.push(name + " " + params.stringify())
+    reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }))
+  let st = "ws1/st1"
+  for tid in [2147483647L, 2147483648L, 4294967297L, 6442450944L, 9007199254740993L, 9223372036854775807L] {
+    let id = "s" + tid.to_string()
+    let h = core_bus::TypedChatItem::empty(id, id, st, "willow", "Title", true)
+    let row = chat_item_from_typed(core_bus::TypedChatItem::{ ..h, thread: Some(tid) })
+    let item = ChatItem::{ ..row, last_seq: Some(3.0), tags: ["base"] }
+    v.authorized_chats.set(st + "/" + id, item)
+    pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js(st + "/" + id))]))
+    let body = calls[calls.length() - 1]
+    pvt_must(body.contains("\"thread\":" + tid.to_string()), "wide mark_read lost precision: " + body)
+  }
+  calls.clear()
+  pv_run_ui_action(v, "chat.set_tags", proto::obj([("key", proto::js(st + "/s2147483648")), ("add", proto::Json::Arr([proto::js("red")]))]))
+  pv_run_ui_action(v, "chat.set_tags", proto::obj([("key", proto::js(st + "/s6442450944")), ("add", proto::Json::Arr([proto::js("blue")]))]))
+  pvt_must(calls.length() == 2 && !calls[1].contains("\"red\"") && calls[1].contains("\"blue\""), "wide tag queue must isolate colliding threads")
+  plugin_views_clear()
+}
+
+test "tags r9 P1-9: wide Int64 visit leave/reopen and live reconcile drop removed tags" {
+  for tid in [7.0, 2147483647.0, 2147483648.0, 4294967297.0, 6442450944.0] {
+    let calls : Array[String] = []
+    let src = made_source(call=fn(_name, params, reply) {
+      calls.push(params.stringify())
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    })
+    let st = "ws1/st1"
+    let v = classify_enter_chat(st, tid)
+    chat_toggle_tag(src, st, tid, ["base"], "red")
+    classify_leave_chat(st, tid, v)
+    let v2 = classify_enter_chat(st, tid)
+    chat_toggle_tag(src, st, tid, ["base"], "blue")
+    classify_leave_chat(st, tid, v2)
+    pvt_must(calls.length() == 2 && !calls[1].contains("\"red\"") && calls[1].contains("\"blue\""), "reopen dropped red for " + tid.to_int64().to_string() + ": " + calls.join(" / "))
+    calls.clear()
+    let st2 = "ws1/st2"
+    let v3 = classify_enter_chat(st2, tid)
+    chat_toggle_tag(src, st2, tid, ["base"], "red")
+    classify_reconcile_tags(st2, tid, ["base", "red"])
+    classify_reconcile_tags(st2, tid, ["base"])
+    chat_toggle_tag(src, st2, tid, ["base"], "blue")
+    classify_leave_chat(st2, tid, v3)
+    pvt_must(calls.length() == 2 && !calls[1].contains("\"red\"") && calls[1].contains("\"blue\""), "live reconcile dropped red for " + tid.to_int64().to_string() + ": " + calls.join(" / "))
+    calls.clear()
+    let st3 = "ws1/st3"
+    let v4 = classify_enter_chat(st3, tid)
+    chat_toggle_tag(src, st3, tid, ["base"], "red")
+    chat_toggle_tag(src, st3, tid, ["base"], "blue")
+    classify_leave_chat(st3, tid, v4)
+    pvt_must(calls.length() == 2 && calls[1].contains("\"red\"") && calls[1].contains("\"blue\""), "same stay kept red and blue for " + tid.to_int64().to_string())
+  }
+}
+
+test "tags r10: lossless Int64 queue keys prevent >2^53 collision and preserve sibling desired tags" {
+  for mode in ["pair", "reject", "sibling"] {
+    for pair in [(9007199254740992L, 9007199254740993L), (9223372036854775806L, 9223372036854775807L)] {
+      plugin_views_clear()
+      let name = "r10" + mode + pair.1.to_string()
+      let st = "ws1/" + name
+      let v = plugin_view_of("ws1", name, "example.r10", "board")
+      v.slot = "chat_list"
+      v.slot_sig.set("chat_list")
+      let calls : Array[String] = []
+      let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+      v.src = Some(made_source(call=fn(_name, params, reply) {
+        calls.push(params.stringify())
+        held.push(reply)
+      }))
+      for tid in [pair.0, pair.1] {
+        let id = "s" + tid.to_string()
+        let h = core_bus::TypedChatItem::empty(id, id, st, "willow", "Title", true)
+        let row = chat_item_from_typed(core_bus::TypedChatItem::{ ..h, thread: Some(tid) })
+        let item = ChatItem::{ ..row, last_seq: Some(3.0), tags: ["base"] }
+        v.authorized_chats.set(st + "/" + id, item)
+      }
+      let set = fn(tid : Int64, tag : String) -> Unit {
+        pv_run_ui_action(v, "chat.set_tags", proto::obj([("key", proto::js(st + "/s" + tid.to_string())), ("add", proto::Json::Arr([proto::js(tag)]))]))
+      }
+      let respond = fn(ok : Bool) -> Unit {
+        if held.length() > 0 {
+          let cb = collections::arr_remove(held, 0)
+          if ok { cb(Ok(codec::Json::Object(collections::ordered_map_new()))) }
+          else { cb(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("denied"))])))) }
+        }
+      }
+      if mode == "sibling" { set(pair.0, "green"); respond(true) }
+      set(pair.1, "red")
+      if mode == "pair" { set(pair.0, "blue") }
+      let before = calls.length()
+      let hi_busy = classify_is_busy(st + "\u{1}" + pair.1.to_string())
+      let lo_busy = classify_is_busy(st + "\u{1}" + pair.0.to_string())
+      if mode == "pair" {
+        pvt_must(before == 2 && hi_busy && lo_busy, "pair must dispatch both threads concurrently without key collision")
+      } else {
+        pvt_must(hi_busy && !lo_busy, mode + " must only mark hi thread busy")
+      }
+      respond(mode == "pair")
+      if mode == "reject" { set(pair.1, "blue") }
+      if mode == "sibling" { set(pair.0, "blue") }
+      respond(true)
+      respond(true)
+      if mode == "reject" {
+        pvt_must(calls.length() == 2 && calls[1].contains("\"thread\":" + pair.1.to_string()) && !calls[1].contains("\"red\"") && calls[1].contains("\"blue\""), "reject cleared only hi desired tags")
+      } else if mode == "sibling" {
+        pvt_must(calls.length() == 3 && calls[2].contains("\"thread\":" + pair.0.to_string()) && calls[2].contains("\"green\"") && calls[2].contains("\"blue\"") && !calls[2].contains("\"red\""), "sibling failure preserved lo green desired tag")
+      }
+      plugin_views_clear()
+    }
+  }
+}
+
+test "plugin_view r18: P1-2 chat.mark_read preserves exact Int64 last.seq across typed, json, and hostRows" {
+  let seqs : Array[String] = ["2147483648", "9007199254740992", "9007199254740993", "9007199254740995", "9223372036854775807"]
+  for seq_s in seqs {
+    let seq_i64 = match sf_parse_i64(seq_s) { Some(v) => v; Option::None => panic("parse seq") }
+    let seq_d = seq_i64.to_double()
+    // 1) JSON decode path (`chat_item`)
+    let j_raw = match codec::parse_json("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"T\",\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"W\",\"state\":\"done\",\"tone\":\"\",\"last\":{\"seq\":" + seq_s + ",\"preview\":\"hi\"}}") {
+      Ok(j) => j
+      Err(_) => panic("parse json chat item")
+    }
+    let from_json = chat_item(j_raw)
+    pvt_must(from_json.last_seq_i64 == Some(seq_i64), "json last_seq_i64 mismatch for " + seq_s)
+    // 2) Typed decode path (`chat_item_from_typed`)
+    let base_typed = core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "W", "T", true)
+    let from_typed = chat_item_from_typed(core_bus::TypedChatItem::{
+      ..base_typed,
+      thread: Some(7L),
+      last: Some(core_bus::TypedRowMessage::{ seq: seq_i64, by: Option::None, preview: "hi" }),
+    })
+    pvt_must(from_typed.last_seq_i64 == Some(seq_i64), "typed last_seq_i64 mismatch for " + seq_s)
+    // 3) Plugin hostRows decode path (`pv_clp_decode`)
+    let clp_raw = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"W\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/s1\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":true,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"rowCursors\":[\"k2:abcd1234:a:0:-:2:-2:ws1/st1:c1\"],\"startOffset\":0,\"hostRows\":[{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"T\",\"agents\":[],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"W\",\"state\":\"done\",\"tone\":\"\",\"last\":{\"seq\":" + seq_s + ",\"preview\":\"hi\"}}]}") {
+      Ok(j) => j
+      Err(_) => panic("parse clp raw")
+    }
+    let from_host = match pv_clp_decode(clp_raw) {
+      Ok(dec) => {
+        pvt_must(dec.host_rows.length() == 1, "host_rows len")
+        dec.host_rows[0]
+      }
+      Err(e) => panic("pv_clp_decode err: " + e)
+    }
+    pvt_must(from_host.last_seq_i64 == Some(seq_i64), "hostRows last_seq_i64 mismatch for " + seq_s)
+    // All 3 paths must emit exact decimal `seq` in `pv_run_ui_action("chat.mark_read")`.
+    let items : Array[(String, ChatItem)] = [("json", from_json), ("typed", from_typed), ("host", from_host)]
+    for pair in items {
+      let calls : Array[(String, String)] = []
+      let src = made_source(call=fn(name, params, reply) {
+        calls.push((name, params.stringify()))
+        reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+      })
+      let v = plugin_view_of("ws1", "st1", "example.r18-p12", "board")
+      v.slot = "chat_list"
+      v.slot_sig.set("chat_list")
+      v.src = Some(src)
+      v.authorized_chats.set("ws1/st1/s1", ChatItem::{ ..pair.1, last_seq: Some(seq_d) })
+      pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js("ws1/st1/s1"))]))
+      pvt_must(calls.length() == 1 && calls[0].0 == "chat.read", pair.0 + " expected chat.read call for " + seq_s)
+      pvt_must(calls[0].1.contains("\"seq\":" + seq_s), pair.0 + " truncated seq for " + seq_s + " got " + calls[0].1)
+      plugin_views_clear()
+    }
   }
 }

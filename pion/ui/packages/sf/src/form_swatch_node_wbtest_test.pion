@@ -45,11 +45,16 @@ test "permissions folded: counted on their line, opened by it, ticked, all turne
   t.click(.Checkbox, label="文件")
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("权限 3/4") is Some(_)) { panic("assertion failed at form_swatch_node_wbtest.mbt:58: expected true") }
+  let end = fn(words : String) { collections::opt_map(t.rect_of(words), fn(r) { r.0 + r.2 }).unwrap_or(0.0) }
+  let (all, all_end) = (t.get(.Button, label="全选").rect, end("全选"))
   t.click(.Button, label="全部开启")
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("权限 4/4") is Some(_)) { panic("assertion failed at form_swatch_node_wbtest.mbt:61: expected true") }
   // (all on: its line's way to turn all on gone, the section's toggle turns them off but the fixed one)
   if !(t.rect_of("全部开启") is Option::None) { panic("assertion failed at form_swatch_node_wbtest.mbt:63: expected true") }
+  // (its words to the line's end through both)
+  let (none, none_end) = (t.get(.Button, label="全不选").rect, end("全不选"))
+  if none != all || (none_end - all_end).abs() > 1.0 { panic("全选 \{all.2} wide at \{all.0}, its words to \{all_end}, then 全不选 \{none.2} at \{none.0}, to \{none_end}") }
   t.click(.Button, label="全不选")
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("权限 1/4") is Some(_)) { panic("assertion failed at form_swatch_node_wbtest.mbt:66: expected true") }

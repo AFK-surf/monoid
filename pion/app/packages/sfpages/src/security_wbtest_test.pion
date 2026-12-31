@@ -2217,3 +2217,34 @@ test "安全, at each width and with either hand: a return's stations dialog, on
     sfbase::reset()
   }
 }
+
+test "trusted devices: native typed rigs frame reports pending and offline on return" (world : World) {
+  let run = tbt_start(true)
+  let r = trust_return("rig")
+  let sub = core::subscribe("rigs", params=collections::ordered_map_from_array([("workspace", settings::str(r.ws))]))
+  let stations = Some(codec::Json::Array([settings::obj([("station", settings::str(r.station)), ("online", codec::Json::True)])]))
+  let row = settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str("pending"))])
+  for reachable in [true, false] {
+    let v = settings::obj([("rigs", codec::Json::Array([settings::obj([("requests", codec::Json::Array([row])), ("reached", if reachable { codec::Json::True } else { codec::Json::False })])]))])
+    let want = if reachable { "Pending" } else { "Offline" }
+    guard core_bus::view_read("rigs", v.stringify()) is Some(view) else { panic("view_read") }
+    let kind = core_bus::CoreFrameKind::Typed(sub.id.to_int64(), view)
+    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    guard core::receive_said(mark, Option::None) && sub.value is Some(head) else { panic("no frame") }
+    guard sfbase::rigs_view_of(Some(head)) is Some(vv) else { panic("lookup") }
+    guard vv.rigs.items[0].requests.items[0].id == r.request && vv.rigs.items[0].reached == Some(reachable) else { panic("wrong typed row") }
+    let got = match request_state(r, Some(head), stations) {
+      .ReturnPending => "Pending"
+      .ReturnOffline => "Offline"
+      .ReturnChecking => "Checking"
+      .ReturnMissing => "Missing"
+      .ReturnGone => "Gone"
+    }
+    if got != want {
+      tbt_end(run)
+      panic("typed rigs return mismatch: want " + want + " got " + got)
+    }
+    let _ = world
+  }
+  tbt_end(run)
+}

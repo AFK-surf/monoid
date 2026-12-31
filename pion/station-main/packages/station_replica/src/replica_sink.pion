@@ -1172,6 +1172,48 @@ fn parse_broker_delete_result(keys : Array[String], body : Bytes) -> Result[S3De
   Ok(S3DeleteResult::{ deleted: deleted, errors: errors })
 }
 
+let broker_gc_batch_max_keys : Int = 1000
+let broker_gc_batch_max_bytes : Int = 524288
+
+fn broker_gc_payload(domain : String, req : FenceDeleteRequest, keys : Array[String]) -> Bytes {
+  let root_j = match req.root {
+    Some(r) => base_codec::json_str(r)
+    None => base_codec::json_null()
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("domain", base_codec::json_str(domain)),
+    ("source", base_codec::json_str(req.domain)),
+    ("base", base_codec::json_str(req.base)),
+    ("keys", station_common::json_str_arr(keys)),
+    ("etag", base_codec::json_str(req.etag)),
+    ("pin", pin_to_json(req.pin)),
+    ("root", root_j),
+  ])).to_bytes()
+}
+
+fn split_broker_gc_batches(domain : String, req : FenceDeleteRequest) -> Array[Array[String]] {
+  let batches : Array[Array[String]] = []
+  let base_bytes = broker_gc_payload(domain, req, []).length()
+  let mut cur : Array[String] = []
+  let mut cur_bytes = base_bytes
+  for k in req.keys {
+    let encoded_len = base_codec::json_stringify(base_codec::json_str(k)).to_bytes().length()
+    let sep = if cur.length() == 0 { 0 } else { 1 }
+    if cur.length() > 0 && (cur.length() >= broker_gc_batch_max_keys || cur_bytes + sep + encoded_len > broker_gc_batch_max_bytes) {
+      batches.push(cur)
+      cur = []
+      cur_bytes = base_bytes
+    }
+    let add_sep = if cur.length() == 0 { 0 } else { 1 }
+    cur.push(k)
+    cur_bytes = cur_bytes + add_sep + encoded_len
+  }
+  if cur.length() > 0 {
+    batches.push(cur)
+  }
+  batches
+}
+
 pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] {
   self.check_base(req.base)?
   for k in req.keys {
@@ -1181,19 +1223,6 @@ pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteReques
   if req.keys.length() == 0 {
     return Ok(S3DeleteResult::{ deleted: [], errors: [] })
   }
-  let root_j = match req.root {
-    Some(r) => base_codec::json_str(r)
-    None => base_codec::json_null()
-  }
-  let payload = base_codec::json_stringify(base_codec::json_obj([
-    ("domain", base_codec::json_str(self.config.domain)),
-    ("source", base_codec::json_str(req.domain)),
-    ("base", base_codec::json_str(req.base)),
-    ("keys", station_common::json_str_arr(req.keys)),
-    ("etag", base_codec::json_str(req.etag)),
-    ("pin", pin_to_json(req.pin)),
-    ("root", root_j),
-  ]))
   let headers : Map[String, String] = Map::new()
   headers.set("content-type", "application/json")
   headers.set("accept-encoding", "identity")
@@ -1203,11 +1232,23 @@ pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteReques
   headers.set("x-sf-base", req.base)
   headers.set("x-sf-pin", format_fence_pin_header(req.pin))
   headers.set("x-sf-root", req.root.unwrap_or("-"))
-  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes())?
-  if res.status != 200 {
-    return Err(s3_status_error(res.status, res.body))
+  let all_deleted : Array[String] = []
+  let all_errors : Array[S3DeleteError] = []
+  for batch in split_broker_gc_batches(self.config.domain, req) {
+    let payload = broker_gc_payload(self.config.domain, req, batch)
+    let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload)?
+    if res.status != 200 {
+      return Err(s3_status_error(res.status, res.body))
+    }
+    let parsed = parse_broker_delete_result(batch, res.body)?
+    for k in parsed.deleted {
+      all_deleted.push(k)
+    }
+    for err in parsed.errors {
+      all_errors.push(err)
+    }
   }
-  parse_broker_delete_result(req.keys, res.body)
+  Ok(S3DeleteResult::{ deleted: all_deleted, errors: all_errors })
 }
 
 pub fn BrokerClient::to_sink(self : BrokerClient) -> ReplicaSink {

@@ -93,7 +93,7 @@ const RESETTABLE_API_BINDINGS = [
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
   "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "TEST_SSO_ENABLED", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
   "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
-  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
+  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON",
   "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
   "GRANT_SIGNING_JWK", "RELAY_URL", "STATUS_PAGES", "STATUS_REPO_ID",
   "CI_NATIVE_R2_ACCOUNT_ID", "CI_NATIVE_R2_SIGNER",
@@ -294,7 +294,11 @@ export async function harness(
     forwardSecret?: string;
     /** A stand-in L4ES service at `origin` (L4ES_ORIGIN, https://l4es.afk.surf by default). */
     /** Its client there (L4ES_CLIENT_ID, L4ES_CLIENT_SECRET): `L4ES_CLIENT` unless said, none with `client: null`. */
-    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => Promise<{ status: number; body?: string; headers?: Record<string, string> }> | { status: number; body?: string; headers?: Record<string, string> } };
+    /** Platform-managed L4ES pool JSON (`L4ES_PLATFORM_JSON`). */
+    l4esPlatform?: string;
+    /** Encrypted replica broker R2 config JSON (`REPLICA_R2_JSON`). */
+    replicaR2?: string;
     /** A stand-in Monoid Garden service at `origin` (GARDEN_ORIGIN, https://monoid.garden by default). */
     garden?: { origin?: string; respond: (request: OutboundRequest) => Promise<{ status: number; body?: string; headers?: Record<string, string> }> | { status: number; body?: string; headers?: Record<string, string> } };
     hubIdentity?: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
@@ -408,6 +412,8 @@ export async function harness(
             : {}),
         ...(options.l4es?.origin !== undefined ? { L4ES_ORIGIN: options.l4es.origin } : {}),
         ...(options.l4es && options.l4es.client !== null ? { L4ES_CLIENT_ID: (options.l4es.client ?? L4ES_CLIENT).id, L4ES_CLIENT_SECRET: (options.l4es.client ?? L4ES_CLIENT).secret } : {}),
+        ...(options.l4esPlatform !== undefined ? { L4ES_PLATFORM_JSON: options.l4esPlatform } : {}),
+        ...(options.replicaR2 !== undefined ? { REPLICA_R2_JSON: options.replicaR2 } : {}),
         ...(options.garden?.origin !== undefined ? { GARDEN_ORIGIN: options.garden.origin } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
         ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
@@ -448,7 +454,7 @@ export async function harness(
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
         if (options.l4es && (options.l4es.origin ?? "https://l4es.afk.surf") === url.origin) {
-          const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          const answer = await options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }
         if (options.garden && (options.garden.origin ?? "https://monoid.garden") === url.origin) {

@@ -432,7 +432,7 @@ test "outflowChats and member event joins move only for the columns they read of
     ("UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", false, false, false),
     ("UPDATE sessions SET runtime_session_id=?1, shown_at=?2, told_notes=?3, compactions=?4 WHERE key=?5", false, false, false),
     ("UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7", false, false, false),
-    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", false, false, false),
+    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", true, false, false),
     ("UPDATE sessions SET original_runtime=?1 WHERE key=?2", false, false, false),
     ("UPDATE threads SET project=?1, tags=?2 WHERE id=?3", false, false, false),
     ("UPDATE threads SET archived_at=?1, default_hidden=0 WHERE id=?2", false, false, false),
@@ -3972,4 +3972,127 @@ test "package release_all_memory increments LET_GO without a Db receiver" {
   expect(LET_GO.load() == before + 1, "first release_all_memory increments LET_GO")
   release_all_memory()
   expect(LET_GO.load() == before + 2, "second release_all_memory increments LET_GO")
+}
+
+test "file_open_conns_end_close late_no_ckpt marks risk without unbalancing closing_conns" {
+  clear_file_stamp_cache()
+  let key = "test:late-no-ckpt-stop"
+  file_open_conns_inc(key)
+  file_open_conns_inc(key)
+  let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=false)
+  expect(!lost_dms, "peer still open and no_ckpt_on_close=false => lost_dms=false")
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    m.set(
+      schema_own_str(key),
+      FileStampState::{
+        seq: FILE_STAMPS_SEQ.fetch_add(1),
+        ext_gen: next_file_stamp_ext_gen(),
+        has_stamp: true,
+        w0: 1L, w1: 2L, w2: 3L, w3: 4L,
+        in_flight: 1,
+        wave_has_pre: false,
+        wave_pre: file_stamp_zero(),
+        wave_pre_cause: MWAVE_CAUSE_NONE,
+        wave_pre_delta: 0,
+        wave_pre_non_main: false,
+        wave_expected_steps: 0,
+        wave_dirty: false,
+        wave_dirty_reason: EXT_REASON_NONE,
+        wave_had_overlap: false,
+        wave_had_truncate: false,
+        wave_hard_fail: false,
+        wave_untracked: false,
+        post_truncate_salt_fresh: true,
+        verify_pre_on_next_wave: false,
+        wal_dms_lost: false,
+        closing_conns: 2,
+        paths_packed: "",
+      },
+    )
+    FILE_STAMPS_ACTIVE.store(m.length())
+  })
+  file_open_conns_end_close(key, false, drop_isolated=false, late_no_ckpt=true)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    let st = m[key]
+    expect(st.closing_conns == 2, "late_no_ckpt does not decrement closing_conns when lost_dms=false")
+    expect(st.wal_dms_lost && st.wave_dirty && !st.post_truncate_salt_fresh, "late_no_ckpt marks DMS risk and wave_dirty")
+    expect(st.wave_pre_cause == MWAVE_CAUSE_DMS, "late_no_ckpt records MWAVE_CAUSE_DMS cause")
+  })
+  let _ = file_open_conns_begin_close(key, no_ckpt_on_close=false)
+  file_open_conns_end_close(key, true, drop_isolated=true)
+  clear_file_stamp_cache()
+}
+
+test "wal_checkpoint_truncate_nowait and truncate abort before native call when stop_word fires after timeout switch and stamp read" {
+  // Case 1: nowait enters UNSAID -> switches busy_timeout=0 -> pre-stamp step sets stopped=true
+  // -> native checkpoint is NEVER called, returns (SQLITE_INTERRUPT, -1, -1), AND restores busy_timeout + stop handler!
+  let events : Array[String] = []
+  let stopped : Array[Bool] = [false]
+  let cur_bt : Array[Int] = [1234]
+  let stop_armed : Array[Bool] = [true]
+  let native_calls : Array[Int] = [0]
+  let (rc_nw, log_nw, ckpt_nw) = run_wal_checkpoint_truncate_nowait_steps(
+    false,
+    stopped[0],
+    false,
+    1234,
+    true,
+    fn() -> Bool { stopped[0] },
+    fn() -> Bool {
+      cur_bt[0] = 0
+      stop_armed[0] = false
+      events.push("busy:0")
+      true
+    },
+    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
+      expect(cur_bt[0] == 0 && !stop_armed[0], "busy_timeout=0 before pre-stamp read")
+      stopped[0] = true
+      events.push("stamp:pre_set_stop")
+      let r = body()
+      events.push("stamp:post")
+      r
+    },
+    fn() -> sqlite_ffi::CheckpointResult {
+      native_calls[0] = native_calls[0] + 1
+      sqlite_ffi::CheckpointResult::{ rc: 0, log_frames: 0, checkpointed_frames: 0 }
+    },
+    fn() -> Unit {
+      cur_bt[0] = 1234
+      events.push("busy:1234")
+    },
+    fn() -> Unit {
+      stop_armed[0] = true
+      events.push("stop:rearm")
+    },
+  )
+  expect(rc_nw == sqlite_ffi::SQLITE_INTERRUPT && log_nw == -1 && ckpt_nw == -1, "nowait mid-stop returns SQLITE_INTERRUPT")
+  expect(native_calls[0] == 0, "nowait mid-stop must never invoke native wal_checkpoint")
+  expect(cur_bt[0] == 1234 && stop_armed[0], "nowait mid-stop restores busy_timeout and stop handler immediately")
+  expect(
+    events.length() == 5 &&
+    events[0] == "busy:0" &&
+    events[1] == "stamp:pre_set_stop" &&
+    events[2] == "stamp:post" &&
+    events[3] == "busy:1234" &&
+    events[4] == "stop:rearm",
+    "exact mid-stop step sequence",
+  )
+
+  // Case 2: regular truncate enters UNSAID -> pre-stamp step sets stopped=true -> skips native checkpoint.
+  let stopped2 : Array[Bool] = [false]
+  let native_calls2 : Array[Int] = [0]
+  let (rc_tr, _, _) = run_wal_checkpoint_truncate_steps(
+    false,
+    stopped2[0],
+    fn() -> Bool { stopped2[0] },
+    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
+      stopped2[0] = true
+      body()
+    },
+    fn() -> sqlite_ffi::CheckpointResult {
+      native_calls2[0] = native_calls2[0] + 1
+      sqlite_ffi::CheckpointResult::{ rc: 0, log_frames: 0, checkpointed_frames: 0 }
+    },
+  )
+  expect(rc_tr == sqlite_ffi::SQLITE_INTERRUPT && native_calls2[0] == 0, "truncate mid-stop skips native checkpoint")
 }

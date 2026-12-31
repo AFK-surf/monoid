@@ -86,12 +86,35 @@ let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
 /// starts (`bus_on`).
 let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The typed views that came on the bus: newest last; those of a value a subscription holds kept, the others let go of
-/// past `typed_kept_most`.
+/// The typed views that came on the bus: stored in a compact array with O(1) swap-remove; arrival order is `typed_seqs`.
 let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
 
-/// O(1) index from view_mark string text to its newest typed view entry (always verified by `physical_equal`).
-let typed_by_mark : Map[String, (codec::Json, core_bus::TypedView)] = Map::new()
+/// Parallel to `typed_heads`: monotonically increasing arrival sequence number for each slot.
+let typed_seqs : Array[Int] = []
+
+/// Next arrival sequence number for `typed_seqs`.
+let typed_seq_next : signals::Ref[Int] = signals::ref_new(1)
+
+/// O(1) index from view_mark string text to its newest `typed_heads` slot (always verified by `physical_equal`).
+let typed_by_mark : Map[String, Int] = Map::new()
+
+/// O(1) index from arrival `seq` to its current `typed_heads` slot.
+let typed_seq_to_slot : Map[Int, Int] = Map::new()
+
+/// Flat O(1) indexed set of unheld arrival `seq` values on the fast path (1:1 with `typed_loose_pos`).
+let typed_loose_seqs : Array[Int] = []
+
+/// O(1) index from unheld arrival `seq` to its position in `typed_loose_seqs`.
+let typed_loose_pos : Map[Int, Int] = Map::new()
+
+/// Exact count of unheld entries in `typed_heads` on the fast path (`typed_other.is_empty()`).
+let typed_loose_count : signals::Ref[Int] = signals::ref_new(0)
+
+/// Unheld sensitive/unsanitized arrival `seq` values on the fast path (1:1 with `typed_loose_sensitive_pos`).
+let typed_loose_sensitive : Array[Int] = []
+
+/// O(1) index from unheld sensitive arrival `seq` to its position in `typed_loose_sensitive`.
+let typed_loose_sensitive_pos : Map[Int, Int] = Map::new()
 
 /// Non-String heads or rare string-text collision entries kept in insertion order (searched newest-first).
 let typed_other : Array[(codec::Json, core_bus::TypedView)] = []
@@ -114,6 +137,12 @@ let view_marks : signals::Ref[Int] = signals::ref_new(0)
 /// What a page read typed of a `station` or `stationPart` value said as JSON (the web's), by the value and what it was
 /// read as (`json_read_once`): held no longer than a subscription holds the value.
 let json_reads : Array[(codec::Json, String, core_bus::TypedView)] = []
+
+/// `client.non_str_release_gen` at the last `json_reads_prune()` pass.
+let json_reads_pruned_gen : signals::Ref[Int] = signals::ref_new(-1)
+
+/// Whether any entry in `json_reads` currently holds a `codec::Json::String` key.
+let json_reads_has_str : signals::Ref[Bool] = signals::ref_new(false)
 
 /// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
 /// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
@@ -232,6 +261,9 @@ let drag_flush_top_topic : signals::Ref[String] = signals::ref_new("")
 
 // drag_defer.pion: drag_fx_worst
 let drag_fx_worst : signals::Ref[Option[DragFxWorst]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_fx_page_reader
+let drag_fx_page_reader : signals::Ref[Option[() -> String]] = signals::ref_new(Option::None)
 
 // drag_defer.pion: drag_fx_ru_before
 let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(4, 0.0)

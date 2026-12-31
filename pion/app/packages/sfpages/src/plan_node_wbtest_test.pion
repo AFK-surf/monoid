@@ -1,5 +1,5 @@
-import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "ui"
@@ -18,7 +18,7 @@ test "a checklist's long item wraps within its column, never wider than it, at t
     if scale != 1.0 {
       t.set_font_scale(scale)
     }
-    let list : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("读 claude.ts 里的 task 帧")), ("status", codec::Json::String("completed"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long)), ("status", codec::Json::String("in_progress"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("截图")), ("status", codec::Json::String("pending"))]))]
+    let list : Array[core_bus::TypedCardStep] = [core_bus::TypedCardStep::{ text: "读 claude.ts 里的 task 帧", status: "completed" }, core_bus::TypedCardStep::{ text: long, status: "in_progress" }, core_bus::TypedCardStep::{ text: "截图", status: "pending" }]
     ui::set_view_app(fn(root) {
       ui::set_tree_theme(sf::ui_theme_now)
       root.box(fn(b) {

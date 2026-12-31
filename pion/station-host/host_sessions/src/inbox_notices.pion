@@ -63,10 +63,12 @@ struct InboxNotices {
   unsaved_stops : Map[String, Bool]
   mut stops_void : Bool
   stops_again : TryAgain
+  // Shared sleep commit gate (set by the sessions actor when a Plane is attached).
+  mut sleep_plane : Option[host_mesh::PlaneInbox]
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new(),sleep_plane:None}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -77,8 +79,9 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 // `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
 // at `at`.
 fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
-  let live = notices_live(db,key)?
   let had = self.ahead
+  // (one kept by its own write is for a chat that is here, as that found: no other look says more, and one may fail)
+  let live = match had { Some((k,said,ahead)) if k == key && said == text && !ahead.call => true; _ => notices_live(db,key)? }
   self.ahead = None
   if !live || self.waits_already(key,owes) { if had is Some((_,_,k)) { self.drop_kept(k); self.save_kept() }; return Ok(live) }
   let batch = self.pending.get(key).unwrap_or([])

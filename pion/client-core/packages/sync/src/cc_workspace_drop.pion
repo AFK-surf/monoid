@@ -99,6 +99,17 @@ fn purge_map_by_station_colon[V](m : Map[String, V], station_set : Map[String, B
   }
 }
 
+fn purge_map_by_station_nul[V](m : Map[String, V], station_set : Map[String, Bool]) -> Unit {
+  let ks = m.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    let idx = k.index_of("\u{0}")
+    if idx > 0 && station_set.contains(k.slice(0, idx)) {
+      m.remove(k)
+    }
+  }
+}
+
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
@@ -270,6 +281,14 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   if station_set.length() > 0 {
     purge_map_by_station_colon(self.viewer_marks.reads, station_set, colon_prefixes)
+    purge_map_by_station_nul(self.viewer_marks.db_reads, station_set)
+    purge_map_by_station_nul(self.viewer_marks.db_reads_i64, station_set)
+    purge_map_by_station_nul(self.viewer_marks.db_reads_mirror, station_set)
+    purge_map_by_station_nul(self.viewer_marks.pending_reads_i64, station_set)
+    for st in stations { self.viewer_marks.pending_reads_i64_by_st.remove(st) }
+    purge_map_by_station_nul(self.viewer_marks.extra_db_reads, station_set)
+    purge_map_by_station_nul(self.viewer_marks.db_hidden, station_set)
+    purge_map_by_station_nul(self.viewer_marks.db_pins, station_set)
     purge_map_by_station_colon(self.viewer_marks.pins, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.kept, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.hidden, station_set, colon_prefixes)

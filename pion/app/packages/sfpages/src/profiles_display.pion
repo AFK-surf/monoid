@@ -123,6 +123,8 @@ fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : ()
     }) |> ignore
   }
   let parts = fn() { pm_filter_parts(f_now()) }
+  // (what a press on it makes of its words: each part as wide from the first as it is then)
+  let turned = fn() { let f = f_now(); pm_filter_parts(PmFilter::{ ..f, exclude: !f.exclude }) }
   let seg_style = fn() { ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=false) }
   let key_style = fn() { ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=false) }
   parent.box(fn(pill) {
@@ -151,7 +153,7 @@ fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : ()
         btn.row(.Is(true)).height(.Is(Some(pill_h))).padding(.Is((8.0, 0.0, 8.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
         btn.radius(.By(pill_r)) |> ignore
         sf::hover_ground_node(btn)
-        sf::words_node(btn, fn() { parts().1 }, key_style) |> ignore
+        sf::words_in_turn_node(sf::words_node(btn, fn() { parts().1 }, key_style), fn() { [parts().1, turned().1] }, key_style) |> ignore
       }) |> ignore
       sep(opw)
     })
@@ -172,7 +174,7 @@ fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : ()
       }, fn(db) {
         pb_label_dot_node(db, fn() { pm_label_dot_key(f_now().title) }, size=6.0)
       })
-      sf::words_node(btn, fn() { parts().2 }, seg_style) |> ignore
+      sf::words_in_turn_node(sf::words_node(btn, fn() { parts().2 }, seg_style), fn() { [parts().2, turned().2] }, seg_style) |> ignore
     }) |> ignore
     sep(pill)
     // Segment 4: remove button (tight optical end inset)

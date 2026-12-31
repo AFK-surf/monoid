@@ -67,7 +67,7 @@ enum PluginStanding {
 /// admin), and whether this device approves one (`canWrite` of the station's `plugins`: in safe mode an owner's own
 /// trusted device alone). Fails closed: nothing approves while either is unread or could not be read.
 fn plugin_viewer(core : Core, ws : String, station : String) -> PluginStanding {
-  let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
+  let w = (core.topic)("workspace", ws_params(ws)).get()
   match w.value {
     Some(_) if text(w.value, "role") == "owner" || text(w.value, "role") == "admin" => ()
     Some(_) => return PluginStanding::NotManager

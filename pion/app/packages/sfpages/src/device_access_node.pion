@@ -32,6 +32,36 @@ let device_reason_most : Int = 500
 let device_off_network : String = "device_off_network_blocked"
 
 ///|
+/// The code of a workspace waiting for organization OIDC SSO verification: never calls `org.device_request.mine`.
+let device_sso_required : String = "sso_required"
+
+fn sso_is_raw_error_code(s : String) -> Bool {
+  if s == "" { return false }
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i]
+    let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-' || b == b':'
+    if !ok { return false }
+  }
+  true
+}
+
+fn sso_error_words(raw : String) -> String {
+  match raw {
+    "sso_denied" => sf::t("web-pages.cloud.ssoComplete.sso_denied")
+    "sso_refused" => sf::t("web-pages.cloud.ssoComplete.sso_unavailable")
+    "sso_expired" => sf::t("web-pages.cloud.ssoComplete.sso_expired")
+    "sso_identity_mismatch" => sf::t("web-pages.cloud.ssoComplete.sso_identity_mismatch")
+    "sso_identity_taken" => sf::t("web-pages.cloud.ssoComplete.sso_identity_taken")
+    "sso_unavailable" => sf::t("web-pages.cloud.ssoComplete.sso_unavailable")
+    "forbidden" => sf::t("web-pages.cloud.ssoComplete.forbidden")
+    "org_not_found" => sf::t("web-pages.cloud.ssoComplete.org_not_found")
+    "" => sf::t("web-pages.deviceAccess.ssoFailed")
+    other => if sso_is_raw_error_code(other) { sf::t("web-pages.deviceAccess.ssoFailed") } else { other }
+  }
+}
+
+///|
 /// What this device's last request says: none to speak of, one an administrator has yet to answer (why, for how many
 /// hours), or one turned down.
 #derive(Eq)
@@ -113,6 +143,50 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
   let block = fn() { sfbase::workspace_device_block(ws) }
   let code = fn() { match block() { Some(b) => b.code, None => "" } }
   let of_org = fn() { match signals::untracked(block) { Some(b) => b.org, None => "" } }
+  let sso_label = fn() { match block() { Some(b) if b.code == device_sso_required => b.label, _ => "" } }
+  let sso_busy = signals::signal(false)
+  let sso_waiting = signals::signal(false)
+  let sso_failed = signals::signal("")
+  let sso_turn = signals::ref_new(0)
+  let start_sso = fn() {
+    if signals::untracked(fn() { sso_busy.get() || sso_waiting.get() }) { return }
+    let org = signals::untracked(of_org)
+    if org == "" { return }
+    sso_turn.v += 1
+    let turn = sso_turn.v
+    sso_busy.set(true)
+    sso_failed.set("")
+    (core.org_sso)(ws, org, fn(r) {
+      if turn != sso_turn.v { return }
+      sso_busy.set(false)
+      match r {
+        Ok("waiting") => {
+          sso_waiting.set(true)
+        }
+        Ok("cancelled") => {
+          sso_waiting.set(false)
+        }
+        Ok(_) => {
+          sso_waiting.set(false)
+          (core.say)(sf::t("web-pages.deviceAccess.ssoDone"))
+        }
+        Err("cancelled") => {
+          sso_waiting.set(false)
+        }
+        Err(msg) => {
+          sso_waiting.set(false)
+          sso_failed.set(sso_error_words(msg))
+        }
+      }
+    })
+  }
+  let cancel_sso = fn() {
+    sso_turn.v += 1
+    (sfbase::org_sso_cancel_of.v)()
+    sso_busy.set(false)
+    sso_waiting.set(false)
+    sso_failed.set("")
+  }
   let mine : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   // (this device's request as it was just taken, by the key it was asked for: what stands till the requests are read
   // again, so what waits shows whether that read comes through or not)
@@ -180,7 +254,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
     if signals::untracked(fn() { checking.get() }) { return }
     checking.set(true)
     let before = signals::untracked(checks)
-    settings::act(core, what, "workspace.deviceCheck", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])), then=fn(v) {
+    settings::act(core, what, "workspace.deviceCheck", codec::Json::Object(settings::ws_params(ws)), then=fn(v) {
       checking.set(false)
       if !settings::flag(Some(v), "blocked") { return }
       if signals::untracked(code) == device_off_network {
@@ -195,7 +269,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
   parent.box(fn(room) {
     room.reacts(fn() {
       match block() {
-        Some(b) if b.code != device_off_network => Some((b.device_key, b.checks))
+        Some(b) if b.code != device_off_network && b.code != device_sso_required => Some((b.device_key, b.checks))
         _ => Option::None
       }
     }, fn(of) { if of is Some(_) { read_mine(fn(_) { }) } })
@@ -217,18 +291,23 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
         col.padding(.Is((24.0, 0.0, 24.0, 0.0)), loc="src/sfpages/device_access_node.pion@stillfail").gap(.Is(24.0), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
         // (nothing said of how the device stands till its requests are known: a form that turned into a wait as they
         // came would be a page shown and taken back)
-        col.show(at_once=true, fn() { code() != "" && code() != device_off_network && known() is None && !unread.get() }, fn(w) {
+        col.show(at_once=true, fn() { code() != "" && code() != device_off_network && code() != device_sso_required && known() is None && !unread.get() }, fn(w) {
           w.lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
           sf::spinner_node(w, size=20.0, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/device_access_node.pion@stillfail")
         col.pick(fn() {
           match code() {
             "" => 0
+            c if c == device_sso_required => 5
             c if c == device_off_network => 1
             _ => match known() { Some(.Waits(_, _)) => 2, Some(_) => 3, None => if unread.get() { 4 } else { 0 } }
           }
         }, fn(p, step) {
           if step == 0 { return }
+          if step == 5 {
+            device_sso_node(p, here, sso_label, sso_busy, sso_waiting, sso_failed, start_sso, cancel_sso)
+            return
+          }
           p.gap(.Is(24.0), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
           device_head_node(p, here, step, code)
           match step {
@@ -398,6 +477,100 @@ fn device_form_node(parent : view::View, core : settings::Core, ws : String, of_
       sf::seg_fill_node(b, fn() { collections::arr_map(device_spans(), device_span_words) }, fn() { span.get() }, fn(i) { if !signals::untracked(fn() { sending.get() }) { span.set(i) } }, said=signals::untracked(fn() { sf::t("web-pages.deviceAccess.duration") }), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
     }, hint=fn() { sf::t("web-pages.deviceAccess.viewOnly") }, loc="src/sfpages/device_access_node.pion@stillfail")
     sf::button_node(f, fn() { sf::t("web-pages.deviceAccess.submit") }, submit, tone=.Primary, across=true, busy=fn() { sending.get() }, disabled=fn() { len() == 0 || too_long() }, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/device_access_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// SSO step-up card rendered inside `device_access_node` when a workspace requires organization verification:
+/// calm solid card surface with tinted `shield-check` badge, workspace label, centered heading, one-line lead,
+/// steady-width primary button (`busy=`, `in_turn=`), waiting status and quiet cancel control.
+fn device_sso_node(
+  parent : view::View,
+  here : settings::Here,
+  label : () -> String,
+  busy : signals::Signal[Bool],
+  waiting : signals::Signal[Bool],
+  failed : signals::Signal[String],
+  start : () -> Unit,
+  cancel : () -> Unit,
+) -> Unit {
+  let action_text = fn() {
+    let l = label()
+    if l != "" {
+      sf::t("web-pages.deviceAccess.ssoActionNamed", args=[("label", l)])
+    } else {
+      sf::t("web-pages.deviceAccess.ssoAction")
+    }
+  }
+  let title_text = fn() {
+    let l = label()
+    if l != "" {
+      sf::t("web-pages.deviceAccess.ssoTitleNamed", args=[("label", l)])
+    } else {
+      sf::t("web-pages.deviceAccess.ssoTitle")
+    }
+  }
+  parent.box(fn(card) {
+    card
+    .width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail")
+    .padding(.Is((24.0, 28.0, 24.0, 24.0)), loc="src/sfpages/device_access_node.pion@stillfail")
+    .gap(.Is(20.0), loc="src/sfpages/device_access_node.pion@stillfail")
+    .radius(.Is(sf::row_corner), loc="src/sfpages/device_access_node.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.card }), loc="src/sfpages/device_access_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail")
+    |> ignore
+    card.reacts(fn() { sf::theme().p.line }, fn(col) {
+      card.border(col, 1.0, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    })
+    card.box(fn(h) {
+      h.width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      h.box(fn(badge) {
+        badge
+        .width(.Is(Some(48.0)), loc="src/sfpages/device_access_node.pion@stillfail")
+        .height(.Is(Some(48.0)), loc="src/sfpages/device_access_node.pion@stillfail")
+        .radius(.Is(sf::row_corner), loc="src/sfpages/device_access_node.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.hover }), loc="src/sfpages/device_access_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/device_access_node.pion@stillfail")
+        |> ignore
+        sf::icon_node(badge, "shield-check", 24.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/device_access_node.pion@stillfail")
+      |> ignore
+      sf::words_node(h, fn() { here.name }, fn() { device_note }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      sf::words_node(h, title_text, fn() { device_title }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      sf::words_node(h, fn() { sf::t("web-pages.deviceAccess.ssoLead", args=[("name", here.name)]) }, fn() { device_lead }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/device_access_node.pion@stillfail")
+    |> ignore
+    card.show(at_once=true, fn() { waiting.get() }, fn(w) {
+      w.width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      sf::words_node(w, fn() { sf::t("web-pages.deviceAccess.ssoWaiting") }, fn() { device_note }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/device_access_node.pion@stillfail")
+    card.show(at_once=true, fn() { failed.get() != "" }, fn(e) {
+      e.width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      sf::words_node(e, fn() { failed.get() }, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Danger, center=true) }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/device_access_node.pion@stillfail")
+    card.box(fn(acts) {
+      acts.width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      sf::button_node(
+        acts,
+        action_text,
+        start,
+        tone=.Primary,
+        across=true,
+        wrap=true,
+        busy=fn() { busy.get() },
+        disabled=fn() { waiting.get() },
+        in_turn=fn() { [action_text()] },
+        loc="src/sfpages/device_access_node.pion@stillfail",
+      )
+      |> ignore
+      acts.show(at_once=true, fn() { waiting.get() }, fn(c) {
+        c.width_share(.Is(1.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+        sf::button_node(c, fn() { sf::t("web-pages.deviceAccess.ssoCancel") }, cancel, tone=.Ghost, compact=true, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/device_access_node.pion@stillfail")
+    }, loc="src/sfpages/device_access_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/device_access_node.pion@stillfail")
   |> ignore
 }

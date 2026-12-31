@@ -956,8 +956,12 @@ fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, blo
       Some(_) => signals::untracked(fn() { (md.tracks_of)(md.block_at) })
       Option::None => Option::None
     }, cell_images?=if md.places { Some(fn(cell) { md_cell_images(md, cell) }) } else { Option::None }, cell_runs=fn(cell, head) {
-      md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
-    }, cell_marks=fn(row_idx, col_idx, runs) {
+      if cell.length() == 1 && cell[0] is MdInline::Text(_) {
+        md_inlines_runs(md, cell, 0)
+      } else {
+        md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
+      }
+    }, cell_env=fn() { (md.paths, (md.found)(), (md.text_face)(), (md.code_face)(), (md.serif)()) }, cell_with_screens=md.screens is Some(_), cell_marks=fn(row_idx, col_idx, runs) {
       match (md.found_at)() {
         Some(at) => {
           let words = (md.found)()
@@ -1090,73 +1094,143 @@ fn md_inlines_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink? 
   // (in the faces tried, where it is told them: Md::words')
   let text_face = (md.text_face)()
   let code_face = (md.code_face)()
-  let runs = if (md.serif)() { collections::arr_map(runs, fn(x) { if x.mono || x.code { x } else { text::Run::{ ..x, serif: true } } }) } else { runs }
-  if text_face is Option::None && code_face is Option::None {
-    runs
-  } else {
-    collections::arr_map(runs, fn(run) {
-      let face = if run.code || run.mono { code_face } else { text_face }
-      match face {
-        Some(_) => text::Run::{ ..run, face }
-        Option::None => run
+  let serif = (md.serif)()
+  if (serif || text_face is Some(_) || code_face is Some(_)) && !runs.is_empty() {
+    let n = runs.length()
+    for let mut i = 0; i < n; i = i + 1 {
+      let run = runs[i]
+      let is_code = run.code || run.mono
+      let new_serif = if serif && !is_code { true } else { run.serif }
+      let face = if is_code { code_face } else { text_face }
+      let new_face = match face {
+        Some(_) => face
+        Option::None => run.face
       }
-    })
+      if new_serif != run.serif || new_face != run.face {
+        runs[i] = text::Run::{ ..run, serif: new_serif, face: new_face }
+      }
+    }
   }
+  runs
 }
 
 ///|
 fn md_rich_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink : Option[Int64]) -> Array[text::Run] {
-  let titles : collections::OrderedMap[String, String] = collections::ordered_map_new()
-  let services : collections::OrderedMap[String, ServiceInline] = collections::ordered_map_new()
-  // (a bare link to a screen reads as its title, a chat's too where the message says it: Md::words')
-  match md.screens {
-    Some(sc) => {
-      let bare = []
-      bare_screens(now, bare)
-      for b in bare {
-        titles.set(b.0, (sc.title)(b.0, b.1))
-      }
-      let svcs = []
-      inline_services(now, svcs)
-      for s in svcs {
-        match (sc.service)(s.0, s.1) {
-          Some(info) => services.set(s.0, info)
+  let with_screens = md.screens is Some(_)
+  let mut titles : Option[collections::OrderedMap[String, String]] = Option::None
+  let mut services : Option[collections::OrderedMap[String, ServiceInline]] = Option::None
+  let mut agents : Option[collections::OrderedMap[String, Array[(String, String)]]] = Option::None
+  let mut stations : Option[collections::OrderedMap[String, (String, String, Bool)]] = Option::None
+  if md_link_kinds(now, with_screens) != 0 {
+    let scan = MdLinkScan::{
+      with_screens,
+      bare_screens: Option::None,
+      bare_screens_seen: Option::None,
+      services: Option::None,
+      services_seen: Option::None,
+      bare_chats: Option::None,
+      bare_chats_seen: Option::None,
+      chat_links: Option::None,
+      chat_links_seen: Option::None,
+      station_links: Option::None,
+      station_links_seen: Option::None,
+    }
+    md_collect_links(now, scan)
+    // (a bare link to a screen reads as its title, a chat's too where the message says it: Md::words')
+    match md.screens {
+      Some(sc) => {
+        match scan.bare_screens {
+          Some(bare) => {
+            let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
+            for b in bare {
+              m.set(b.0, (sc.title)(b.0, b.1))
+            }
+            titles = Some(m)
+          }
+          Option::None => ()
+        }
+        match scan.services {
+          Some(svcs) => {
+            for s in svcs {
+              match (sc.service)(s.0, s.1) {
+                Some(info) => {
+                  let m = match services {
+                    Some(x) => x
+                    Option::None => {
+                      let x : collections::OrderedMap[String, ServiceInline] = collections::ordered_map_new()
+                      services = Some(x)
+                      x
+                    }
+                  }
+                  m.set(s.0, info)
+                }
+                Option::None => ()
+              }
+            }
+          }
           Option::None => ()
         }
       }
-    }
-    Option::None => ()
-  }
-  let chats = []
-  bare_chats(now, chats)
-  for href in chats {
-    match (md.chat_title)(href) {
-      Some(title) => titles.set(href, title)
       Option::None => ()
     }
-  }
-  // (every link to a chat, with words of its own too, led by its agents' marks)
-  let agents : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
-  let linked = []
-  chat_links(now, linked)
-  for href in linked {
-    let of = (md.chat_agents)(href)
-    if !of.is_empty() {
-      agents.set(href, of)
+    match scan.bare_chats {
+      Some(chats) => {
+        for href in chats {
+          match (md.chat_title)(href) {
+            Some(title) => {
+              let m = match titles {
+                Some(x) => x
+                Option::None => {
+                  let x : collections::OrderedMap[String, String] = collections::ordered_map_new()
+                  titles = Some(x)
+                  x
+                }
+              }
+              m.set(href, title)
+            }
+            Option::None => ()
+          }
+        }
+      }
+      Option::None => ()
     }
-  }
-  let stations : collections::OrderedMap[String, (String, String, Bool)] = collections::ordered_map_new()
-  let st_linked = []
-  station_links(now, st_linked)
-  for st in st_linked {
-    stations.set(st, (md.station_mark)(st))
+    // (every link to a chat, with words of its own too, led by its agents' marks)
+    match scan.chat_links {
+      Some(linked) => {
+        for href in linked {
+          let of = (md.chat_agents)(href)
+          if !of.is_empty() {
+            let m = match agents {
+              Some(x) => x
+              Option::None => {
+                let x : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
+                agents = Some(x)
+                x
+              }
+            }
+            m.set(href, of)
+          }
+        }
+      }
+      Option::None => ()
+    }
+    match scan.station_links {
+      Some(st_linked) => {
+        let m : collections::OrderedMap[String, (String, String, Bool)] = collections::ordered_map_new()
+        for st in st_linked {
+          m.set(st, (md.station_mark)(st))
+        }
+        stations = Some(m)
+      }
+      Option::None => ()
+    }
   }
   let out = []
   let ink = match block_ink {
     Some(c) => c
     Option::None => (md.ink)()
   }
-  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths, agents=agents, stations=stations)
+  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths, agents?=agents, stations?=stations)
   out
 }
 
@@ -1774,6 +1848,16 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       copied_off.v = at.at_moment(at.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
     })
   }
+  // (a key's ground, and its width as words_in_turn_node's from the first: that of the widest of all it `says`, what it
+  // says now in the middle of it; one binding for the two, a chat holding many of these)
+  let key_box = fn(k : view::View, says : () -> Array[String], beside : Double) {
+    k
+    .lies_along(.Is(view::Lies::Middle), loc="src/controls/markdown_node.pion@ui")
+    .sets_together(fn() { (alpha(theme().p.canvas, 0.8), words_widest(k, says, fn() { ui::style_words(md_key_words()) }) + beside) }, fn(s) {
+      k.ground(.Is(s.0), loc="src/controls/markdown_node.pion@ui").min_width(.Is(Some(s.1)), loc="src/controls/markdown_node.pion@ui") |> ignore
+    })
+    |> ignore
+  }
   // (its copy key: copies the code and says so copied_ms)
   let copy_key = fn(b : view::View) {
     b.box(fn(k) {
@@ -1784,8 +1868,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .gap(.Is(4.0), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
       .radius(.Is(key_corner), loc="src/controls/markdown_node.pion@ui")
-      .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
+      key_box(k, md_copy_says, 30.0)
       // (pressed again while it says so: from then)
       pressed_node(k, fn() { copy_code(k) }, .Is(key_corner), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
@@ -1848,8 +1932,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
       .radius(.Is(key_corner), loc="src/controls/markdown_node.pion@ui")
-      .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
+      key_box(k, fn() { [md_wrap_words(false), md_wrap_words(true)] }, 14.0)
       pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(key_corner), .Button, fn() {
         md_wrap_words(wrapped.get())
       }, loc="src/controls/markdown_node.pion@ui")
@@ -1934,6 +2018,18 @@ fn md_wrap_words(wrapped : Bool) -> String {
 /// The copy key's words (common.copied).
 fn md_copy_words(copied : Bool) -> String {
   t(if copied { "common.copied" } else { "common.copy" })
+}
+
+///|
+/// All the copy key says while it stands there (words_in_turn_node): what is before it stays as it says it copied.
+fn md_copy_says() -> Array[String] {
+  [md_copy_words(false), md_copy_words(true)]
+}
+
+///|
+/// How a code block's keys' words are set (md_plain_look's of the caption).
+fn md_key_words() -> ui::TextStyle {
+  ui::text_style(size=.Caption, wrap=false)
 }
 
 ///|
@@ -2240,6 +2336,7 @@ pub fn command_tabs_node(
         icon_node(k, "copy", if mark_alone { 16.0 } else { 12.0 }, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
         // (on a phone's head line, beside the tabs, its mark alone)
         if mark_alone { return }
+        words_in_turn_node(k, md_copy_says, fn() { ui::text_style(size=.Caption, weight=.Medium, wrap=false) }, beside=36.0, loc=l) |> ignore
         k.box(fn(cl) {
           cl
           .words(.By(fn() { md_copy_words(copied.get()) }), loc=l)
@@ -2477,6 +2574,20 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
       MdInline::Image(_, _) => return true
       MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_image(ys) { return true }
       MdInline::Link(_, ys, _) => if md_inlines_image(ys) { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// Whether `xs` holds a formula anywhere (in a link, in emphasis).
+fn md_inlines_formula(xs : Array[MdInline]) -> Bool {
+  for x in xs {
+    match x {
+      MdInline::Formula(_, _) => return true
+      MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_formula(ys) { return true }
+      MdInline::Link(_, ys, _) => if md_inlines_formula(ys) { return true }
       _ => ()
     }
   }

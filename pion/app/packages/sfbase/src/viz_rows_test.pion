@@ -122,11 +122,13 @@ test "viz patch: a long one is drawn a part at a time" {
   let tree = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("patch")), ("patch", codec::Json::String(sb.join("\n")))]))
   let t = vrt_tester(tree.stringify(), 390.0, [])
   vrt_must(t.find("再显示 300 行") is Some(_), "asks for more: " + utf16::clamped_view(vrt_words(t), end=300))
+  let wide = t.get(.Button, label="再显示 300 行").rect.2
   t.tap_text("再显示 300 行")
   t.run_for(ui::move_most_ms)
   t.tap_text("再显示 300 行")
   t.run_for(ui::move_most_ms)
   vrt_must(t.find("再显示 1 行") is Some(_), "what is left, counted")
+  vrt_must(t.get(.Button, label="再显示 1 行").rect.2 == wide, "its button as wide to the last")
   t.tap_text("再显示 1 行")
   t.run_for(ui::move_most_ms)
   vrt_must(!vrt_words(t).contains("再显示"), "all of it")

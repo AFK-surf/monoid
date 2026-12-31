@@ -216,7 +216,7 @@ test "a chat link in Markdown, bare or with its own words, leads with its agents
     MdInline::Link(c, [MdInline::Text(c)], LinkTo::{ ..no_link_to, chat: true, bare: true }),
   ]
   let out : Array[text::Run] = []
-  runs_of(xs, out, false, false, false, "", 0x2563EBFFL, 0L, titles, collections::ordered_map_new(), false, agents=agents)
+  runs_of(xs, out, false, false, false, "", 0x2563EBFFL, 0L, Some(titles), Option::None, false, agents=agents)
   let of = fn(link : String) { mm_lead_shape(collections::arr_filter(out, fn(r) { r.link == link })) }
   mm_must(of(a) == (1, "排查 @ 引用胶囊未居中"), "labeled: its maker's mark, its words, no @: " + of(a).1)
   mm_must(of(b) == (3, "+1 发布"), "three marks, +1, its words: " + of(b).1)

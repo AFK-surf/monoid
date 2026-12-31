@@ -608,6 +608,8 @@
   "station.session.adoptedByAgent": "已由「{from}」收歸為子對話管理",
   "station.session.modelOff": "「{profile}」無法執行 {model}：請改用其他模型",
   "station.session.allProfilesDisabled": "能執行 {runtime} 的帳號都已停用，請先啟用一個帳號再試。",
+  "station.session.pinnedProfileUnavailable": "此對話固定使用的 {runtime} 帳號已不可用，請為對話重新選擇帳號後再試",
+  "station.session.profileUnavailable": "此對話原使用的 {runtime} 帳號已不可用，且目前未能自動切換到其他帳號，請稍後重試、重新選擇帳號或切換 station",
   "station.session.noProfile": "沒有可執行 {runtime} 的 Profile",
   "station.session.noProfileHere": "此 workspace 的對話沒有可執行 {runtime} 的 Profile：請 station 所屬 workspace 的管理員為某個 Profile 勾選此 workspace",
   "station.session.noProfileLent": "此 workspace 的對話沒有可執行 {runtime} 的 Profile：{profiles} 是從其他 station 借來的，該台 station 不在此 workspace，無法借給這裡的對話。請將該台 station 加入此 workspace 後再分享一次，或在此 workspace 的 station 上為此帳號新建 Profile",
@@ -989,6 +991,7 @@
   "station.notice.accountCapChoice": "⏳ 排隊中，帳號「{profile}」已達並行上限（{active}/{cap}）。有空位後自動繼續。補充訊息會一起排隊，點「重試」可在原帳號插隊。換帳號會重新啟動模型工作階段，並保留聊天記錄。",
   "station.notice.accountCapProtectionChoice": "⏳ 排隊中，帳號「{profile}」處於新帳號保護期（{active}/{cap}）。有空位後自動繼續。補充訊息會一起排隊，點「重試」可在原帳號插隊。換帳號會重新啟動模型工作階段，並保留聊天記錄。",
   "station.notice.accountCapChoiceUnavailable": "暫時沒有其他帳號能接手，仍在原帳號排隊。有空位後會自動繼續。",
+  "station.notice.accountChosen": "已切換帳號：{was} → {now}",
   "station.notice.accountRateCapPaused": "RATE_CAP_REACHED：帳號「{profile}」近 60 分鐘已入帳呼叫 {active}/{cap}，已在原帳號排隊且不自動換號。待回落至上限以下後繼續，或直接回覆單次重試。",
   "station.notice.accountRateCapStopped": "RATE_CAP_REACHED：帳號「{profile}」近 60 分鐘已入帳呼叫 {active}/{cap}，已中斷目前回合且不自動換號或重放。待回落至上限以下後繼續，或回覆單次重試。",
   "station.notice.accountRateCapUnavailable": "RATE_CAP_PROTECTION_UNAVAILABLE：無法核對帳號「{profile}」近 60 分鐘呼叫數（{why}），已暫停在原帳號且不自動換號，待計數恢復後繼續。",
@@ -1548,5 +1551,7 @@
   "station.questions.recommended": "推薦",
   "station.questions.replyHint": "請在同一則訊息中按題號回覆您的選擇（例如：1. 選項A / 2. 選項B、選項C）。",
   "station.move.vaultOldDest": "目標站點版本過舊，不支援安全金鑰搬遷，請先更新目標站點後重試",
-  "station.move.vaultLegacyKept": "有 {count} 條金鑰因升級前搬入、無法判斷來源站而暫留目標站；如確需刪除可再搬回一次（或再搬一次再搬回）。若其他站點搬入的聊天仍在使用這些金鑰，刪除後將失去存取。"
+  "station.move.vaultLegacyKept": "有 {count} 條金鑰因升級前搬入、無法判斷來源站而暫留目標站；如確需刪除可再搬回一次（或再搬一次再搬回）。若其他站點搬入的聊天仍在使用這些金鑰，刪除後將失去存取。",
+  "station.questions.allowText": "可補充說明",
+  "station.questions.optional": "可略過"
 }

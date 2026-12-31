@@ -101,7 +101,7 @@ test "share tell backoff: offline peer backs off across unrelated passes, double
   // Multiple share failures in the same pass must NOT multiply the peer's backoff beyond one SHARE_TELL_RETRY_MS step.
   debug_assert(s.retry_at >= t0 + SHARE_TELL_RETRY_MS - 1000L && s.retry_at <= t0 + SHARE_TELL_RETRY_MS + 2000L, "first failure arms retry_at to SHARE_TELL_RETRY_MS")
   match s.tell_retry.get("st-off") {
-    Some((_, next_delay)) => debug_assert(next_delay == SHARE_TELL_RETRY_MS * 2L, "next delay doubles once to 2x")
+    Some((_, next_delay, refused)) => debug_assert(next_delay == SHARE_TELL_RETRY_MS * 2L && !refused, "next delay doubles once to 2x")
     None => debug_assert(false, "st-off recorded in tell_retry")
   }
 
@@ -115,7 +115,7 @@ test "share tell backoff: offline peer backs off across unrelated passes, double
   debug_assert(s.retry_at >= t0 + SHARE_TELL_RETRY_MS - 1000L, "pass 2 keeps retry_at armed for deferred st-off")
 
   // Pass 3: once backoff expires, st-off is retried; failing again doubles backoff to 2 * SHARE_TELL_RETRY_MS (capped at SHARE_RETRY_MAX_MS).
-  s.tell_retry.set("st-off", (sh_now(None) - 1L, SHARE_TELL_RETRY_MS * 2L))
+  s.tell_retry.set("st-off", (sh_now(None) - 1L, SHARE_TELL_RETRY_MS * 2L, false))
   tb_start_pass(s, ["st-off", "st-on"])
   let off_retry = tb_tell_tokens_for(s, "st-off")
   let off_auto2 = tb_auto_tokens_for(s, "st-off")

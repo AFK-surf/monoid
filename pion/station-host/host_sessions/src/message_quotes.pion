@@ -114,7 +114,7 @@ fn prepare_card_posts_off_actor(
   match active_read_index_builder() {
     Some(b) => b.prepare_card_posts([thread], tok)
     None => {
-      let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+      let db = match attach_host_db(data + "/stillfail.db") {
         Ok(d) => d
         Err(e) => return Err(e.message)
       }

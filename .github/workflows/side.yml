@@ -32,6 +32,7 @@ on:
           - cloud
           - side-mac-pion
           - x11
+          - win-signed-drill
       move_only:
         description: "Space-separated e2e/move.ts parts for E2E_MOVE_ONLY (default 1 2 7)"
         type: string
@@ -48,14 +49,14 @@ env:
   GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
 jobs:
   side:
-    if: github.event_name != 'workflow_dispatch' || (inputs.part != 'side-mac-pion' && inputs.part != 'x11')
+    if: github.event_name != 'workflow_dispatch' || (inputs.part != 'side-mac-pion' && inputs.part != 'x11' && inputs.part != 'win-signed-drill')
     strategy:
       fail-fast: false
       # Each part has a runner to itself, so none slows another's round trips, clouds, relays or stations. Six at once end
       # a round in some 15 minutes and leave the runners a branch's own checks wait for.
       max-parallel: 6
       matrix:
-        part: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.part != '' && inputs.part != 'all' && inputs.part != 'side-mac-pion' && inputs.part != 'x11') && format('["{0}"]', inputs.part) || '["core-abi","rust","station","station-pion","pion-scale","locks","locks-moved","locks-as-moved","rigs","rigs-as-moved","pair","move","tasks","cloud"]') }}
+        part: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.part != '' && inputs.part != 'all' && inputs.part != 'side-mac-pion' && inputs.part != 'x11' && inputs.part != 'win-signed-drill') && format('["{0}"]', inputs.part) || '["core-abi","rust","station","station-pion","pion-scale","locks","locks-moved","locks-as-moved","rigs","rigs-as-moved","pair","move","tasks","cloud"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -219,3 +220,48 @@ jobs:
         run: |
           STILLFAIL_MB_STATION_BIN="$(node scripts/native.ts file station-pion)" \
             node scripts/native.ts run mesh screen-linux -- node --test pion/station-host/tests/e2e/x11-screen-lifecycle.test.ts
+
+  # Manual-only drill exercising real signed win32-x64 station packages (old -> new, new -> old, missing node exit 75)
+  # on an isolated GitHub-hosted windows-2025 runner.
+  win-signed-drill:
+    if: github.event_name == 'workflow_dispatch' && inputs.part == 'win-signed-drill'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Disable Defender real-time scan on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: pion/updater/scripts/signed-drill-win.ps1
+          sparse-checkout-cone-mode: false
+      - name: Run signed win32-x64 bidirectional update drill
+        shell: pwsh
+        run: pwsh -NoProfile -File pion/updater/scripts/signed-drill-win.ps1

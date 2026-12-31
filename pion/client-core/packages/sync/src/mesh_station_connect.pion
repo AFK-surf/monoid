@@ -221,6 +221,51 @@ fn MeshStationTransport::dial_pending_k(
   })
 }
 
+fn is_non_refused_mesh_loss(e : effect::EffectError) -> Bool {
+  match mesh::mesh_error_of(e) {
+    Some(me) => me.code == "mesh" && !me.refused
+    None => false
+  }
+}
+
+fn retired_mesh_error() -> effect::EffectError {
+  mesh::MeshError::new("mesh", mesh::say("closed"), cause="retired", kind="closed").to_effect_error()
+}
+
+/// Race `link.admitted_k` against `link.retiring_k` (never `link.gone`, so explicit admission
+/// refusals such as `lock_unconfirmed`, `credential_refused`, `client_upgrade_required`, and
+/// `upgrade` are returned verbatim). Resolves `Succeeded(None)` when retiring begins first.
+fn admit_candidate_or_retire_k(
+  link : mesh::Link,
+  k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
+) -> Unit {
+  if link.is_retiring() {
+    k(effect::Exit::Succeeded(None))
+    return
+  }
+  effect::race_first_k(
+    fn(rk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
+      link.admitted_k(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(ans) => rk(effect::Exit::Succeeded(Some(ans)))
+          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+        }
+      })
+    },
+    fn(rk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
+      link.retiring_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(None))
+          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+        }
+      })
+    },
+    k,
+  )
+}
+
 /// One dial of `p` on mesh `m`: its link and the station's admission. A refusal of the credential this device kept
 /// (`credential_refused`, not presented fresh) is dialled once more where `allow_fresh_retry`, in the same fiber, the
 /// mesh then asking its source for a fresh one (`Mesh::link_k`: a link refused for no named reason); only the last
@@ -236,6 +281,7 @@ fn MeshStationTransport::dial_attempt_k(
   asker : String,
   allow_fresh_retry : Bool,
   done : (effect::Exit[mesh::Link]) -> Unit,
+  retire_hops : Int = 0,
 ) -> Unit {
   let closed = fn() -> effect::Exit[mesh::Link] { effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")) }
   // Capture `cred_epoch` BEFORE fetching each credential; `admitted_cred_epoch` advances
@@ -267,17 +313,38 @@ fn MeshStationTransport::dial_attempt_k(
             return
           }
           self.watch_station_removed(link)
-          link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+          admit_candidate_or_retire_k(link, fn(aex : effect::Exit[Option[base_codec::Json]]) -> Unit {
             match aex {
               effect::Exit::Interrupted => {
-                link.close(reason=if self.closed { "closed" } else { "interrupted" })
+                if self.closed {
+                  link.close(reason="closed")
+                }
                 done(effect::Exit::Interrupted)
               }
+              effect::Exit::Succeeded(None) => {
+                if self.closed {
+                  done(closed())
+                  return
+                }
+                if p.cancelled {
+                  done(effect::Exit::Interrupted)
+                  return
+                }
+                if retire_hops < STATION_LOST_TRIES {
+                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, allow_fresh_retry, done, retire_hops=retire_hops + 1)
+                  return
+                }
+                done(effect::Exit::Failed(retired_mesh_error()))
+              }
               effect::Exit::Failed(e) => {
+                if !p.cancelled && !self.closed && retire_hops < STATION_LOST_TRIES && is_non_refused_mesh_loss(e) && !m.is_current(link) {
+                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, allow_fresh_retry, done, retire_hops=retire_hops + 1)
+                  return
+                }
                 link.close(reason="admission_refused")
                 if allow_fresh_retry && !presented_fresh_box[0] && !p.cancelled && !self.closed &&
                 mesh::code_of(e) == "credential_refused" {
-                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, false, done)
+                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, false, done, retire_hops=retire_hops)
                   return
                 }
                 if !p.cancelled && !self.closed {
@@ -285,7 +352,7 @@ fn MeshStationTransport::dial_attempt_k(
                 }
                 done(effect::Exit::Failed(e))
               }
-              effect::Exit::Succeeded(ans) => {
+              effect::Exit::Succeeded(Some(ans)) => {
                 if self.closed {
                   link.close(reason="closed")
                   done(closed())
@@ -293,6 +360,14 @@ fn MeshStationTransport::dial_attempt_k(
                 }
                 if p.cancelled {
                   done(effect::Exit::Interrupted)
+                  return
+                }
+                if link.is_retiring() {
+                  if retire_hops < STATION_LOST_TRIES {
+                    self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, allow_fresh_retry, done, retire_hops=retire_hops + 1)
+                  } else {
+                    done(effect::Exit::Failed(retired_mesh_error()))
+                  }
                   return
                 }
                 self.note_admitted(link, ans, presented_epoch_box[0])

@@ -14,7 +14,6 @@ import "host_runtime"
 import "host_shim"
 import "js_json"
 import "nodepath"
-import "sessions_actors"
 import "sessions_core"
 import "sql_db"
 import "station_jobs"
@@ -236,14 +235,13 @@ fn ds_open_station(
     ..live,
     now_ms: fn() -> Int64 { clock_ref0[0] },
     attach_db: fn(path : String, _ : Int) -> Result[sql_db::Db, sql_db::SqlError] { attach_host_db(path) },
-    exit_process: fn(_ : Int) -> Unit { () },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       last_op[0] = op + "#" + id.to_string()
       pending_shell.set(id, op)
       host_shim::shell_call(id + off, op, json, bytes)
     },
   }
-  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(base.now_ms), base, "/", sessions_actors::default_sql_store_db, js_json::num_text)
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(base.now_ms), base, "/", js_json::num_text)
   tr.start()
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
@@ -314,6 +312,23 @@ fn DsStation::register_session(self : DsStation, key : String, workspace : Strin
     [base_codec::json_str(key), base_codec::json_str(workspace), base_codec::json_int64(now), base_codec::json_str("tok-" + key)],
   )
   ds_must(r.is_ok(), "register_session failed")
+}
+
+/// A job of this station's own, started as an ask starts it, so `#jobs` knows its process: the process's event, and it.
+fn DsStation::started_job(self : DsStation, id : String, command : String, cwd : String) -> (Int64, TaskProc) {
+  let said : Array[Result[base_codec::Json, String]] = []
+  match self.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.start_id("s1", id, command, cwd, None, false, Some(id), false, None, None, fn(r : Result[base_codec::Json, String]) -> Unit { said.push(r) })
+    }
+    None => panic("hosts missing")
+  }
+  ds_must(said.length() == 1 && said[0] is Ok(_), "job not started: " + id)
+  for event in self.remoting.procs.keys() {
+    let p = self.remoting.procs[event]
+    if p.id == id { return (event, p) }
+  }
+  panic("no process of " + id)
 }
 
 fn DsStation::close(self : DsStation) -> Unit {

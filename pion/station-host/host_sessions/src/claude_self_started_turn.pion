@@ -242,7 +242,20 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let steer = match made { Ok(m) => m; Err(_) => return None }
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::int64_to_json(thread))])
+  let gated = match owner.notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        steer.release(w)
+        return None
+      }
+      true
+    }
+    None => false
+  }
   if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by).is_err() {
+    if gated {
+      match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+    }
     steer.release(w)
     return None
   }
@@ -255,6 +268,15 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let profile = text_column(row,"profile")
   // `self_started` requires `r.signature != ""`, so it never matches pre-upgrade TUI runners lacking STILLFAIL_TUI_STEER=1.
   owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  if gated {
+    match owner.notices.sleep_plane {
+      Some(p) => {
+        p.note_turn_running()
+        p.end_begin_work()
+      }
+      None => ()
+    }
+  }
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)

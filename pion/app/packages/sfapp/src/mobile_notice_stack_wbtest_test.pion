@@ -1887,11 +1887,7 @@ test "mobile: job_press opening an up service from notice drawer records history
   t.run_for(ui::move_most_ms)
 
   mns_tap_notice(t, "mns-job-press", "服务按钮", "/o/ws1/st1/s-c2\n2")
-  let j = codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String("j-up")),
-    ("service", codec::Json::True),
-    ("tone", codec::Json::String("up")),
-  ]))
+  let j = core_bus::TypedJob::{ ..core_bus::empty_typed_job("j-up", "j-up", "running"), service: Some(true), tone: Some("up") }
   job_press(src, sfbase::chat_ref("ws1/st1", "s-c2"), Some(j), fn() { })
   t.run_for(ui::move_most_ms)
 

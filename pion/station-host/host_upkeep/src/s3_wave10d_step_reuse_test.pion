@@ -124,7 +124,7 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Step 1: cold scan + upload 1 new file + yield at step boundary (not mid-inventory).
   let ss1 = S3StepStats::new()
@@ -222,7 +222,7 @@ test "s3_wave10d: single-bucket pin change hits hit:partial and adopts newly rep
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -290,7 +290,7 @@ test "s3_wave10d: pure CAS sweep_seq change invalidates vp.step in prepare" (w :
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -339,7 +339,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let t0 = 1000L
 
   in_step = 1; saw_put = false
@@ -352,7 +352,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
   known_roots.set(w10d_root_id(plain_level.client), true)
 
   // Step 2 near TTL - 1 reuses and MUST NOT slide verified_at_mono_ms forward.
-  let t1 = t0 + LIVE_VERIFIED_PACKS_TTL_MS - 1L
+  let t1 = t0 + LIVE_STEP_REUSE_TTL_MS - 1L
   in_step = 2; saw_put = false
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { t1 }) {
@@ -365,7 +365,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
 
   // Step 3 at exact t0 + TTL expires, clears vp.step, and performs full cold rescan.
   let ss3 = S3StepStats::new()
-  let t2 = t0 + LIVE_VERIFIED_PACKS_TTL_MS
+  let t2 = t0 + LIVE_STEP_REUSE_TTL_MS
   in_step = 3; saw_put = false
   debug_assert(live_ok(live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { t2 },
@@ -441,7 +441,7 @@ test "s3_wave10d: step.absent reuse skips leaf GET and P0-2 catches concurrent r
     resp
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -531,6 +531,7 @@ test "s3_wave10d: P2-2 catalog_is_write_locked prefetches cold z: leaf before mo
     cat: cat0, view: view0,
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(target, "w1", ORIGIN),
   }
   let plan0 = match live_ok(live_build_plan(
     plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },

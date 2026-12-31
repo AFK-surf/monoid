@@ -1,0 +1,54 @@
+// A rig's vouch asked of the plane. The plane writes it on its own thread, which carries every station's and member's
+// traffic, so it waits for the store's one write lock 250 ms at most. A store another writer has for longer (an index
+// being built, a slow disk) is tried again from here, on the thread of whoever asks. Why: a person's vouch was refused
+// with "database is locked" for what was over a moment later.
+
+import "host_shim"
+
+/// The plane's answer for a vouch the store had no room for (`take_rig_add_in_store`): heard by `rig_add_asked` alone.
+let RIG_ADD_STORE_BUSY : Int = 423
+/// How long a busy store is tried again.
+let RIG_ADD_BUSY_MS : Int64 = 10000L
+/// The pause before the next try, twice as long each time up to the most: never shorter than a try holds the plane up.
+let RIG_ADD_PAUSE_MS : Int64 = 250L
+let RIG_ADD_PAUSE_MOST_MS : Int64 = 1000L
+
+pub fn PlaneInbox::take_rig_add(
+  self : PlaneInbox,
+  ws : String,
+  rig_id : String,
+  rig_owner : String,
+  signed_json : String,
+  pin_json : Option[String] = None,
+) -> Result[Option[String], (Int, String)] {
+  let never : Channel[Unit] = Channel::new(1)
+  rig_add_asked(fn() -> Result[Option[String], (Int, String)] {
+    let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
+    let msg = PlaneMessage::TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply)
+    if !self.input.send(move msg) { return Err((503, "plane actor stopped")) }
+    match reply.recv_timeout(10000L) {
+      Ok(Some(r)) => r
+      Ok(None) => Err((503, "plane actor stopped"))
+      Err(_) => Err((504, "take_rig_add timed out"))
+    }
+  }, fn() -> Int64 { host_shim::now_ms() }, fn(ms : Int64) -> Unit { let _ = never.recv_timeout(ms) })
+}
+
+// What `ask` says, asked again after each `pause` while the store is busy.
+fn rig_add_asked(
+  ask : () -> Result[Option[String], (Int, String)],
+  now : () -> Int64,
+  pause : (Int64) -> Unit,
+) -> Result[Option[String], (Int, String)] {
+  let until = now() + RIG_ADD_BUSY_MS
+  let mut wait = RIG_ADD_PAUSE_MS
+  let mut said = ask()
+  while (match said { Err((code, _)) => code == RIG_ADD_STORE_BUSY; Ok(_) => false }) {
+    if now() + wait > until { return Err((503, "the station is busy; try again shortly")) }
+    // timer: a retry after a failure, with a backoff
+    pause(wait)
+    wait = if wait * 2L > RIG_ADD_PAUSE_MOST_MS { RIG_ADD_PAUSE_MOST_MS } else { wait * 2L }
+    said = ask()
+  }
+  said
+}

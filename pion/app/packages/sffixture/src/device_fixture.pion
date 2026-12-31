@@ -60,6 +60,7 @@ pub fn fix_device_reads_said(on : Bool) -> Unit {
 fn fix_device_code(mode : String) -> String {
   if fix_device_let_in.v { return "" }
   match mode {
+    "device-access-sso" | "device-access-sso-unnamed" => "sso_required"
     "device-off-network" => "device_off_network_blocked"
     "device-request" | "device-rejected" | "device-pending" | "device-unread" => "device_not_approved"
     "device-expired" => "device_exception_expired"
@@ -89,10 +90,17 @@ fn fix_device_into(w : collections::OrderedMap[String, codec::Json], mode : Stri
   }
   let code = fix_device_code(mode)
   if code != "" {
-    w.set("device_blocked", settings::obj([
-      ("code", settings::str(code)), ("org", settings::str("org-acme")), ("device_key", settings::str(fix_device_key)), ("key_kind", settings::str("base")),
+    let fields = [
+      ("code", settings::str(code)),
+      ("org", settings::str("org-acme")),
+      ("device_key", settings::str(if code == "sso_required" { "" } else { fix_device_key })),
+      ("key_kind", settings::str(if code == "sso_required" { "" } else { "base" })),
       ("checks", codec::Json::Number(fix_device_checks.v.to_double(), Option::None)),
-    ]))
+    ]
+    if mode == "device-access-sso" {
+      fields.push(("label", settings::str("Acme SSO")))
+    }
+    w.set("device_blocked", settings::obj(fields))
   }
 }
 
@@ -136,6 +144,23 @@ fn fix_device_call(f : Fixture, name : String, params : codec::Json, done : (Res
         fix_device_checks.v += 1
         f.changed()
         done(Ok(settings::obj([("blocked", if fix_device_code(f.mode) != "" { codec::Json::True } else { codec::Json::False })])))
+      })
+      true
+    }
+    "org.sso.start" => {
+      fix_later(240.0, fn() {
+        done(Ok(settings::obj([
+          ("authorize_url", settings::str("https://sso.example/authorize?org=org-acme&state=st-1")),
+          ("state", settings::str("st-1")),
+        ])))
+      })
+      true
+    }
+    "org.sso.finish" => {
+      fix_later(240.0, fn() {
+        fix_device_let_in.v = true
+        f.changed()
+        done(Ok(settings::obj([("ok", codec::Json::True)])))
       })
       true
     }

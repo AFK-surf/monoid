@@ -65,6 +65,11 @@ pub fn sql_chat_job_fallback_many() -> String {
   "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (1, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
+/// Listed chats by `(station, 0, id)` via covering index `chat_named_id`, columns alone (always unique best under `named_before`, always cacheable).
+pub fn sql_chat_opened_active_columns_many() -> String {
+  "SELECT c.station, c.id, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived IN (0, 0) AND c.id = k.value"
+}
+
 /// Listed chats by `(station, 0, id)` PK with record in one pass (always unique best under `named_before`, always cacheable).
 pub fn sql_chat_opened_active_many() -> String {
   "SELECT c.station, c.id, c.title, c.thread, c.archived_mark, c.mine, c.json FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
@@ -1004,14 +1009,14 @@ fn read_opened_named(
   let mut rest = missing
   let active_hits : Map[String, ChatNamed] = Map::new()
   let prefetched : Map[String, String] = Map::new()
-  if !columns_only && missing.length() > 0 {
-    match db.query_each(sql_chat_opened_active_many(), [sql::SqlParam::Text(grouped_station_keys_json(missing))], fn(r : sql::SqlRow) -> Bool {
+  if missing.length() > 0 {
+    let active_sql = if columns_only { job_creator_sql(db, sql_chat_opened_active_columns_many(), false) } else { sql_chat_opened_active_many() }
+    match db.query_each(active_sql, [sql::SqlParam::Text(grouped_station_keys_json(missing))], fn(r : sql::SqlRow) -> Bool {
       let (st, id) = (r.col_text(0), r.col_text(1))
       let k = st + "\u{1}" + id
       if !active_hits.contains(k) {
-        let slim = chat_opened_slim_json(r.col_text(6))
-        active_hits.set(k, ChatNamed::{ id, marked: r.col_int(4) != 0, json: Some(slim), title: r.col_opt_text(2), thread: named_thread(r, 3), archived: false, mine: r.col_int(5) != 0, creator: None })
-        prefetched.set(named_record_key(st, false, id), slim)
+        let json = if columns_only { None } else { let slim = chat_opened_slim_json(r.col_text(6)); prefetched.set(named_record_key(st, false, id), slim); Some(slim) }
+        active_hits.set(k, ChatNamed::{ id, marked: r.col_int(4) != 0, json, title: r.col_opt_text(2), thread: named_thread(r, 3), archived: false, mine: r.col_int(5) != 0, creator: None })
       }
       true
     }) {
@@ -1024,12 +1029,12 @@ fn read_opened_named(
   let read = if rest.length() == 0 && need_record.length() == 0 {
     NamedRead::{ chosen: [], cands: Map::new(), listed: Map::new(), records: Map::new(), record_rows: 0 }
   } else {
-    match named_read(db, rest, archived_records, columns_only, false, !columns_only, archived_slim=true, need_record~, opened_fallback=!columns_only, prefetched~) {
+    match named_read(db, rest, archived_records, columns_only, false, !columns_only, archived_slim=true, need_record~, opened_fallback=true, prefetched~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(r) => r
     }
   }
-  pending.misses += active_hits.length() + read.record_rows
+  pending.misses += (if columns_only { 0 } else { active_hits.length() }) + read.record_rows
   let best : Map[String, NamedCandidate] = Map::new()
   for kf in read.chosen { best.set(kf.0, kf.1) }
   for item in need_record {
@@ -1153,7 +1158,7 @@ pub fn chat_named_of_agents_many(db : sql::Sql, station : String, sessions : Arr
 /// holds the led rows it is true of: a change here is a change of that index.
 let SUMMARY_PLAIN : String = "@state IS NULL AND @made IN (8,-8) AND substr(ltrim(@json, ' \t\r\n'),1,1)='{' AND NOT instr(@json,'\\u') AND (NOT (instr(@json,'\"card\"') OR instr(@json,'\"decision\"') OR instr(@json,'\"need\"')) OR (NOT instr(@json,'\"statusLead\"') AND json_valid(@json) AND json_extract(@json,'$.card','$.decision','$.need') = '[null,null,null]'))"
 
-fn summary_plain(alias : String) -> String { SUMMARY_PLAIN.replace("@", alias) }
+pub fn summary_plain(alias : String) -> String { SUMMARY_PLAIN.replace("@", alias) }
 
 /// The listed led chats whose record a parent's summary need not read. The cheap columns stand first, so writing an
 /// ordinary or a running chat scans no JSON.
@@ -1165,13 +1170,13 @@ fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
   db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
 }
 
-/// A child's record, or NULL where its summary needs none. The index answers without the row's overflow pages. What it
-/// lacks (a chat not led, or one to read) is tested on the row itself, so the answer is the same without it.
+/// A child's record, or NULL where its summary needs none. With `chat_summary_plain` ready, skip `summary_plain(c.)`
+/// on index misses so SQLite never reads `c.made` (after `c.json`) through pager cache then re-reads `c.json` directly.
 fn summary_record_sql(db : sql::Sql) -> String {
-  let held = if chat_summary_plain_ready(db) {
-    "WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL "
-  } else { "" }
-  "CASE " + held + "WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
+  if chat_summary_plain_ready(db) {
+    return "CASE WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL ELSE c.json END"
+  }
+  "CASE WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
 }
 
 /// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older

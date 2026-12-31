@@ -35,6 +35,7 @@ const STRIPPED_PNPM_SECRETS = [
   "CLOUD_FORWARD_SECRET",
   "VAPID_JSON",
   "L4ES_OAUTH_JSON",
+  "L4ES_PLATFORM_JSON",
   "RELAY_TURN_SECRET",
   "CLOUDFLARE_TURN_TOKEN",
   "R2_ACCESS_KEY_ID",
@@ -554,13 +555,14 @@ test("fails closed before git clone on non-dry-run api without DEPLOY_KEYS_JSON"
   const ok = f.run(["api"], {
     PION_TOKEN: "tok",
     DEPLOY_KEYS_JSON: '{"a":1}',
+    L4ES_PLATFORM_JSON: '{"url":"https://l4es.example.test","org_id":1,"token":"tok"}',
     CLOUDFLARE_API_TOKEN: "",
   });
   assert.equal(ok.status, 0, ok.stderr);
   const py = f.readTrace().find((c) => c.tool === "python3");
   assert.equal(py.keysMode, "600");
   assert.equal(py.cfTokenSet, false);
-  assert.deepEqual(py.deployFiles, ["keys.json"]);
+  assert.deepEqual(py.deployFiles, ["keys.json", "l4es-platform.json"]);
 });
 
 test("strips production secrets from pnpm install and unsets GitHub job command files for all tools", (t) => {

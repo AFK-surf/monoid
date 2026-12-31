@@ -6,6 +6,7 @@
 // full list keeps each item it made while its chat did not move, so a page's change walk stops at it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -122,21 +123,26 @@ fn mis_next_until(core : ClientCore) -> String {
   }
 }
 
-fn mis_view(core : ClientCore, summary : Bool, dense~ : Bool = false) -> base_codec::Json {
+fn mis_view_typed(core : ClientCore, summary : Bool, dense~ : Bool = false) -> core_bus::TypedWorkspaceMarksView {
   match core.own_workspace_marks(summary=summary, dense=dense) {
-    Ok(j) => j
+    Ok(v) => v
     Err(e) => panic(e)
   }
+}
+
+fn mis_view(core : ClientCore, summary : Bool, dense~ : Bool = false) -> base_codec::Json {
+  wmt_json(mis_view_typed(core, summary, dense=dense))
 }
 
 /// The summary made sparse and the one made of every item, byte for byte, with the same next snooze's end; the sparse
 /// one putting no station's rows in order. Its mark.
 fn mis_same(core : ClientCore, label : String) -> base_codec::Json {
   let rebuilds = core.workspace_marks.ordered_rebuilds
-  let sparse = mis_view(core, true)
+  let sparse_t = mis_view_typed(core, true)
+  let sparse = wmt_json(sparse_t)
   let sparse_until = mis_next_until(core)
   mis_must(core.workspace_marks.ordered_rebuilds == rebuilds, label + ": the sparse summary put rows in order")
-  mis_must(physical_equal(sparse, mis_view(core, true)), label + ": the sparse summary asked again is the same object")
+  mis_must(physical_equal(sparse_t, mis_view_typed(core, true)), label + ": the sparse summary asked again is the same object")
   let dense = mis_view(core, true, dense=true)
   let dense_until = mis_next_until(core)
   let a = base_codec::json_stringify(sparse)
@@ -296,21 +302,21 @@ test "workspaceMarks full list with things dismissed: one chat moved hands every
   mis_put(core, st2, rows2)
   imt_cards(core, st2, 400, 20)
   mis_state(core, [("chat:" + st1 + "/a0", false)], [("chat:" + st2 + "/nobody", 9999999999999L, None)])
-  let before = imt_items(mis_view(core, false), CH_WS)
+  let before = match mis_view_typed(core, false).workspaces.get(CH_WS) { Some(m) => m.items; None => ImmArray::new() }
   mis_must(before.length() == 100, "101 listed less the dismissed one: " + before.length().to_string())
   mis_put(core, st1, [mis_done("a7", 107, 8, title="Moved")])
   core.workspace_marks_changed(st1, ["a7"])
-  let after = imt_items(mis_view(core, false), CH_WS)
+  let after = match mis_view_typed(core, false).workspaces.get(CH_WS) { Some(m) => m.items; None => ImmArray::new() }
   mis_must(after.length() == 100, "still 100: " + after.length().to_string())
-  let was : Map[String, base_codec::Json] = Map::new()
-  for it in before { was.set(ch_s(it, "station") + "/" + ch_s(it, "session"), it) }
+  let was : Map[String, core_bus::TypedMarkItem] = Map::new()
+  for it in before { was.set(it.station + "/" + it.session.unwrap_or(""), it) }
   let mut same = 0
   let mut moved = ""
   for it in after {
-    let k = ch_s(it, "station") + "/" + ch_s(it, "session")
+    let k = it.station + "/" + it.session.unwrap_or("")
     match was.get(k) {
-      Some(w) if physical_equal(w, it) => same += 1
-      _ => moved = moved + k + " "
+      Some(w) => if physical_equal(w, it) { same += 1 } else { moved = moved + k + " " }
+      None => moved = moved + k + " "
     }
   }
   mis_must(same == 99, "99 of 100 the same objects: " + same.to_string() + ", moved " + moved)

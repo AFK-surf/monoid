@@ -147,10 +147,12 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, m
       None => continue
     }
     let mut m = cp_message_of(n, entry, lang)
+    let mut applied_edit = false
     if media && cj_get(entry, "placed").is_some() { m = cj_with(m, "placed", cj_at(entry, "placed")) }
     for edit in edits {
       if cj_is_obj(cj_at(edit, "card")) {
         m = cj_with(m, "card", cj_at(edit, "card"))
+        applied_edit = true
         let et = match cj_get(edit, "text") { Some(t) => t; None => base_codec::json_str("") }
         if cj_eq(et, cj_at(m, "text")) {
           continue
@@ -161,6 +163,7 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, m
         Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
         _ => continue
       }
+      applied_edit = true
       let changed = !cj_eq(text, cj_at(m, "text"))
       m = cj_with(m, "text", text)
       m = cj_with(m, "attachments", match cj_get(edit, "attachments") { Some(a) => a; None => base_codec::json_arr([]) })
@@ -174,6 +177,9 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, m
       if changed {
         m = cj_with(m, "editedAt", match cj_get(edit, "at") { Some(a) => a; None => base_codec::json_null() })
       }
+    }
+    if media && applied_edit && cj_is_obj(cj_at(m, "card")) && cj_get(m, "placed").is_some() {
+      m = cj_without(m, "placed")
     }
     out.push(m)
   }
@@ -330,9 +336,9 @@ pub fn typed_to_json[T : json::WriteJson](v : T) -> base_codec::Json {
   }
 }
 
-/// Convert a raw job JSON into its presented, stamped, shaped `TypedJob`.
+/// Convert a raw job JSON into its presented `TypedJob`.
 pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedJob] {
-  views::tv_job(as_shaped("Job", present_times(job_shown(j, c), c)))
+  if cj_is_obj(j) { Some(job_shown(j, c)) } else { None }
 }
 
 /// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
@@ -637,7 +643,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
       None => ()
     }
     if cj_text(m, "authorKind") == Some("agent") {
-      let names = placed_names(match cj_text(m, "text") { Some(t) => t; None => "" }, cj_arr(d, "attachments"))
+      let names = placed_names_with_card(match cj_text(m, "text") { Some(t) => t; None => "" }, cj_at(m, "card"), cj_arr(d, "attachments"))
       if names.length() > 0 {
         let xs : Array[base_codec::Json] = []
         for n in names {

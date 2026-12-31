@@ -53,7 +53,9 @@ Cloudflare: an interactive `wrangler login` (or CLOUDFLARE_API_TOKEN). Docker (O
 """
 import argparse
 import http.client
+import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -102,6 +104,8 @@ REVIEW = DEPLOY / "review-accounts.json"
 AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
 L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
+L4ES_PLATFORM = DEPLOY / "l4es-platform.json"
+REPLICA_R2 = DEPLOY / "replica-r2.json"
 FEEDBACK = DEPLOY / "feedback-token"
 STRIPE_CONFIG = DEPLOY / "stripe-config.json"
 AFK_CAN_DELETE_TOKEN = DEPLOY / "afk-can-delete-token"
@@ -359,7 +363,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -602,6 +606,171 @@ def l4es() -> dict:
     if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ("client_id", "client_secret")):
         sys.exit(f"{L4ES_OAUTH}: expected {{client_id, client_secret}}")
     return {"L4ES_CLIENT_ID": data["client_id"].strip(), "L4ES_CLIENT_SECRET": data["client_secret"].strip()}
+
+
+def l4es_platform() -> dict:
+    if not L4ES_PLATFORM.exists():
+        print(f"note: {L4ES_PLATFORM} is missing; platform cloud stations are disabled")
+        return {}
+    raw = L4ES_PLATFORM.read_text().strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
+    if not isinstance(data, dict):
+        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
+    raw_url = data.get("url")
+    if (
+        not isinstance(raw_url, str)
+        or not raw_url
+        or any(c.isspace() for c in raw_url)
+        or "?" in raw_url
+        or "#" in raw_url
+        or ";" in raw_url
+        or not re.fullmatch(r"https://[^/]+/*", raw_url)
+        or re.search(r":/*$", raw_url)
+    ):
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    try:
+        parsed = urllib.parse.urlparse(raw_url)
+        port = parsed.port
+    except ValueError:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    host = parsed.hostname
+    if not host:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    if ":" in host or re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    if (
+        parsed.scheme != "https"
+        or parsed.username
+        or parsed.password
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or parsed.path.rstrip("/") != ""
+        or (port is not None and not (1 <= port <= 65535))
+    ):
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    clean_url = raw_url.rstrip("/")
+    org_id = data.get("org_id")
+    if isinstance(org_id, bool) or not isinstance(org_id, (int, float)) or not math.isfinite(org_id) or not float(org_id).is_integer():
+        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
+    org_id = int(org_id)
+    if org_id <= 0 or org_id > 9007199254740991:
+        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
+    token = data.get("token")
+    if not isinstance(token, str) or not token or any(c.isspace() for c in token):
+        sys.exit(f"{L4ES_PLATFORM}: token must be a non-empty string without whitespace")
+    return {"L4ES_PLATFORM_JSON": json.dumps({"url": clean_url, "org_id": org_id, "token": token})}
+
+
+_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+$")
+_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_STRICT_IPV4_PART_RE = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
+
+
+def _is_strict_ipv4(host: str) -> bool:
+    parts = host.split(".")
+    return len(parts) == 4 and all(_STRICT_IPV4_PART_RE.fullmatch(p) and int(p) <= 255 for p in parts)
+
+
+def _is_valid_strict_host(host: str, is_ipv6: bool) -> bool:
+    if not host:
+        return False
+    if is_ipv6:
+        try:
+            ipaddress.IPv6Address(host)
+            return True
+        except ValueError:
+            return False
+    if re.fullmatch(r"[0-9.]+", host):
+        return _is_strict_ipv4(host)
+    if len(host) > 253 or host.startswith(".") or host.endswith("."):
+        return False
+    labels = host.split(".")
+    if not all(_DNS_LABEL_RE.fullmatch(label) for label in labels):
+        return False
+    last = labels[-1]
+    return not last.isdigit() and not re.fullmatch(r"0[xX][0-9a-fA-F]*", last)
+
+
+def _validate_https_origin(raw_url: object, label: Path) -> str:
+    msg = f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash"
+    if (
+        not isinstance(raw_url, str)
+        or not raw_url
+        or not _PRINTABLE_ASCII_RE.fullmatch(raw_url)
+        or "?" in raw_url
+        or "#" in raw_url
+        or ";" in raw_url
+        or "\\" in raw_url
+        or not re.fullmatch(r"https://[^/]+/*", raw_url)
+        or re.search(r":/*$", raw_url)
+    ):
+        sys.exit(msg)
+    authority = raw_url[len("https://"):].rstrip("/")
+    if not authority or "@" in authority:
+        sys.exit(msg)
+    if authority.startswith("["):
+        m = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?", authority)
+        if not m or not _is_valid_strict_host(m.group(1), True):
+            sys.exit(msg)
+        port_raw = m.group(2)
+    else:
+        m = re.fullmatch(r"([^:\[\]]+)(?::([0-9]+))?", authority)
+        if not m or not _is_valid_strict_host(m.group(1), False):
+            sys.exit(msg)
+        port_raw = m.group(2)
+    if port_raw is not None:
+        port = int(port_raw)
+        if not (1 <= port <= 65535):
+            sys.exit(msg)
+    return raw_url.rstrip("/")
+
+
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
+def replica_r2() -> dict:
+    if not REPLICA_R2.exists():
+        print(f"note: {REPLICA_R2} is missing; encrypted replica broker is disabled")
+        return {}
+    raw = re.sub(r"^[ \t\r\n]+|[ \t\r\n]+$", "", REPLICA_R2.read_text())
+    try:
+        data = json.loads(raw, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
+        sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")
+    if not isinstance(data, dict):
+        sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")
+    clean_endpoint = _validate_https_origin(data.get("endpoint"), REPLICA_R2)
+    bucket = data.get("bucket")
+    if not isinstance(bucket, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket):
+        sys.exit(f"{REPLICA_R2}: bucket must match ^[a-z0-9][a-z0-9-]{{1,61}}[a-z0-9]$")
+    access_key_id = data.get("access_key_id")
+    if not isinstance(access_key_id, str) or not _PRINTABLE_ASCII_RE.fullmatch(access_key_id):
+        sys.exit(f"{REPLICA_R2}: access_key_id must be a non-empty printable ASCII string")
+    secret_access_key = data.get("secret_access_key")
+    if not isinstance(secret_access_key, str) or not _PRINTABLE_ASCII_RE.fullmatch(secret_access_key):
+        sys.exit(f"{REPLICA_R2}: secret_access_key must be a non-empty printable ASCII string")
+    raw_region = data.get("region")
+    if raw_region is None:
+        region = "auto"
+    elif isinstance(raw_region, str) and _PRINTABLE_ASCII_RE.fullmatch(raw_region):
+        region = raw_region
+    else:
+        sys.exit(f"{REPLICA_R2}: region must be a non-empty printable ASCII string")
+    return {"REPLICA_R2_JSON": json.dumps({
+        "endpoint": clean_endpoint,
+        "bucket": bucket,
+        "access_key_id": access_key_id,
+        "secret_access_key": secret_access_key,
+        "region": region,
+    })}
 
 
 def feedback() -> dict:
@@ -860,6 +1029,8 @@ def main() -> None:
         print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
+        print("l4es-platform", "present" if L4ES_PLATFORM.exists() else f"missing: platform cloud stations disabled without {L4ES_PLATFORM}")
+        print("replica-r2", "present" if REPLICA_R2.exists() else f"missing: replica broker disabled without {REPLICA_R2}")
         print("stripe", "present" if STRIPE_CONFIG.exists() else f"missing: billing disabled without {STRIPE_CONFIG}")
         print("afk-can-delete", "present" if AFK_CAN_DELETE_TOKEN.exists() else f"missing: AFK delete pre-check disabled without {AFK_CAN_DELETE_TOKEN}")
         print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
@@ -919,8 +1090,12 @@ def main() -> None:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
     if "api" in parts and (not args.dry_run or STRIPE_CONFIG.exists()):
         stripe()
+    if "api" in parts and (not args.dry_run or L4ES_PLATFORM.exists()):
+        l4es_platform()
+    if "api" in parts and (not args.dry_run or REPLICA_R2.exists()):
+        replica_r2()
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **l4es_platform(), **replica_r2(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},

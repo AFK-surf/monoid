@@ -14,15 +14,6 @@ fn account_info(sub : String, email : String, name : String, picture : String) -
   core_bus::TypedWorkspaceAccountInfo::{ sub, email, name: if name.length() > 0 { name } else { email }, picture }
 }
 
-fn account_view_obj(sub : String, email : String, name : String, picture : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("sub", base_codec::json_str(sub)),
-    ("email", base_codec::json_str(email)),
-    ("name", base_codec::json_str(if name.length() > 0 { name } else { email })),
-    ("picture", base_codec::json_str(picture)),
-  ])
-}
-
 fn ws_stations_count_opt(j : base_codec::Json) -> Option[Int] {
   match base_codec::json_get(j, "stations") {
     Some(base_codec::Json::Arr(xs)) => Some(xs.length())
@@ -281,13 +272,9 @@ pub fn project_workspaces(
   if from_store {
     for a in accounts { candidates.push((a.sub, a.email, a.name, a.picture)) }
   } else {
-    let stored = match project_accounts(db) {
-      sql::SqlResult::Ok(base_codec::Json::Arr(xs)) => xs
-      _ => []
-    }
-    for sa in stored {
-      let sub = match j_opt_str(sa, "sub") { Some(s) => s; None => j_opt_str(sa, "id").unwrap_or("") }
-      candidates.push((sub, j_str(sa, "email"), j_opt_str(sa, "name").unwrap_or(""), j_str(sa, "picture")))
+    match project_accounts(db) {
+      sql::SqlResult::Ok(rows) => { for a in rows.items { candidates.push((a.sub, a.email, a.name, a.picture)) } }
+      _ => ()
     }
   }
   if candidates.length() == 0 {
@@ -576,9 +563,8 @@ pub fn project_stations(
   sql::SqlResult::Ok(base_codec::json_arr(out))
 }
 
-/// Project `accounts` topic from `account_doc` as a JSON array `[{ sub, email, name, picture }]`
-/// matching `sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
-pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
+/// Project `accounts` topic from `account_doc` as typed rows, strictly stripping tokens/secrets.
+pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[core_bus::Rows[core_bus::TypedWorkspaceAccountInfo]] {
   let raw_accounts = match store::get_account_doc(db, "accounts") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(s)) => parse_json_or_null(s)
@@ -589,22 +575,14 @@ pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
     base_codec::Json::Obj(_) => j_arr(raw_accounts, "accounts")
     _ => []
   }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    let a = items[i]
-    let sub = match j_opt_str(a, "sub") {
-      Some(s) => s
-      None => j_str(a, "id")
-    }
+  let out : Array[core_bus::TypedWorkspaceAccountInfo] = []
+  for a in items {
+    let sub = match j_opt_str(a, "sub") { Some(s) => s; None => j_str(a, "id") }
     let email = j_str(a, "email")
-    let name = match j_opt_str(a, "name") {
-      Some(n) => n
-      None => email
-    }
-    let picture = j_str(a, "picture")
-    out.push(account_view_obj(sub, email, name, picture))
+    let name = match j_opt_str(a, "name") { Some(n) => n; None => email }
+    out.push(account_info(sub, email, name, j_str(a, "picture")))
   }
-  sql::SqlResult::Ok(base_codec::json_arr(out))
+  sql::SqlResult::Ok(core_bus::Rows::of(out))
 }
 
 fn push_opt_device_rows(

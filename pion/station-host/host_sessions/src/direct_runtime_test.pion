@@ -228,7 +228,7 @@ test "pr5 P1-2: direct HTTP SSE matrix and host fatal_error gate" (w : World) {
   let home = dir + "/homes/p2"
   debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
 
   // Host fatal_error gate refuses end_turn as completed.
   let st_f = PluginRuntimeState::new("ag", home, "/work", "spec-f", "", "", "")
@@ -327,7 +327,7 @@ test "pr5 P1-3: steer rejection (seq=0 and seq>0) emits Rejected without transcr
   // Direct HTTP steer reject vs accept.
   let cfg_s = pr5s_direct_cfg(steer="https://direct.example.com/v1/steer")
   let man_s = match direct_runtime_manifest(cfg_s) { Ok(m) => m; Err(e) => panic(e) }
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let st_hr = PluginRuntimeState::new("p3", home, "/work", "s-hr", "", "", "")
   let net_hr = pr5s_net_sse([[Ok(Some("event: text.delta\ndata: {\"text\":\"ok\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"thr\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))]], [], "{\"accepted\":false,\"status\":\"rejected_busy\"}")
   let _ = ib.send("seq:5\nDIRECT-REJ")
@@ -351,7 +351,7 @@ test "pr5 P1-4/P1-5/P1-7: direct probe honesty, totalTokens fidelity, profiles_c
   let home = dir + "/homes/p4"
   debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
   let words = host_upkeep::config_lang(w, dir)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let mk_net = fn(status : Int, body : String) {
     host_plugins::Net::{
       via: fn(_u) { "" },

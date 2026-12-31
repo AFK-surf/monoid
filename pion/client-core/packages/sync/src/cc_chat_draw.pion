@@ -446,11 +446,13 @@ fn ClientCore::take_pending_drawn_pages(self : ClientCore, st : String) -> Map[S
   out
 }
 
-/// The sessions of a station's chats of the IDs given (`?1`, a JSON array), listed or archived: one step down the
-/// table's key for each, named by `INDEXED BY` (every database has the key's index): asked only its `session`, the
-/// planner would take `chat_session`, a covering index led by `station` alone, and read every chat of the station for
-/// each ID.
-let CHAT_SESSIONS_OF_IDS : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
+/// The sessions of a station's chats of the IDs given (`?1`, a JSON array), listed or archived: active rows are
+/// answered from the covering `chat_listed_id` index without touching the `chat` table; archived rows seek the
+/// primary key (`sqlite_autoindex_chat_1`).
+let CHAT_SESSIONS_OF_IDS : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_listed_id WHERE c.station=?2 AND c.archived=0 AND c.id=k.value UNION ALL SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived=1 AND c.id=k.value"
+
+/// Primary-key fallback for `CHAT_SESSIONS_OF_IDS` while `chat_listed_id` waits in `indexes_later`.
+let CHAT_SESSIONS_OF_IDS_PK : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
 
 /// What a station's rows told since its last commit said of the chats it wrote (`wire_station_hooks`): their ids,
 /// their sessions before and after, and whether anything else of `chat` was written meanwhile (`unsure`: an archived
@@ -492,12 +494,13 @@ fn ToldSessions::take(self : ToldSessions, ids : Array[String]) -> Option[Map[St
   out
 }
 
-/// The sessions of station `st`'s chats `ids` as kept, listed or archived (`CHAT_SESSIONS_OF_IDS`): none where they
-/// could not be read.
+/// The sessions of station `st`'s chats `ids` as kept, listed or archived (`CHAT_SESSIONS_OF_IDS`, falling back to
+/// `CHAT_SESSIONS_OF_IDS_PK` while `chat_listed_id` waits in `indexes_later`): none where they could not be read.
 fn ClientCore::chat_sessions_of_ids(self : ClientCore, st : String, ids : Array[String]) -> Option[Map[String, Bool]] {
   let params : Array[base_codec::Json] = []
   for id in ids { params.push(kj_str(id)) }
-  match self.db.all(CHAT_SESSIONS_OF_IDS, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
+  let stmt = if !self.db.indexes_later.contains("chat_listed_id") { CHAT_SESSIONS_OF_IDS } else { CHAT_SESSIONS_OF_IDS_PK }
+  match self.db.all(stmt, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
     sql::SqlResult::Ok(rows) => {
       let names : Map[String, Bool] = Map::new()
       for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v, true); None => () } }

@@ -37,12 +37,19 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
 /// - `policy`: `{"mineOnly": Bool, "canWrite": Bool}`
 /// - `page`: `{"total": Int, "truncated": Bool, "cursor": String?}`
 /// - `stations`: `[{"id": String, "name": String, "emoji"?: String, "icon"?: String}]`
-/// - `people`: `[{"id": String, "name": String}]`
+/// - `people`: `[{"id": String, "name": String, "me"?: Bool}]` (`me: true` only on the viewer entry; omitted otherwise)
 /// - `tags`: `[String]`
 /// - `folders`: `[{"id": String, "name": String}]`
-/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"working"|"waiting"|"watching"|"done",
+/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"watching"|"waiting"|"working"|"done",
 ///   "p": [Int], "t": [Int], "ca": Int64, "at": Int64, "parent": String?, "u": Bool, "m": Bool,
 ///   "pin": Bool, "f": String?, "title": String? (only with `workspaceRead: ["chats.title"]`, <=48B)}`
+///
+/// Unified five-state `st` semantics (`views::chat_status_of`, folding to `board_stage_of`):
+/// - `"need_human"` (`"wait"`): unsent send, open card/need for viewer, or viewer's undismissed failure
+/// - `"watching"` (`"watch"`): any agent holds an active watch
+/// - `"waiting"` (`"run"`): open ask for another person, waiting on sub-chat, or waiting on async/background work
+/// - `"working"` (`"run"`): local pending, no agents yet, or any agent actively running/queued
+/// - `"done"` (`"done"`): everything else
 pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
 pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 16384
 pub let CHAT_LIST_MAX_COLUMNS : Int = 16
@@ -79,12 +86,19 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
     wire(OP_UI_DATA, "views.chat_list", ["rev", "chats", "state", "nowMs"], [], optional=["layout", "policy", "stations", "people", "tags", "folders", "selectedChat", "page"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
-    wire(OP_CONNECT_START, "connect", start, []),
-    wire(OP_CONNECT_STOP, "connect", connect([]), []),
-    wire(OP_CONNECT_POST, "connect", connect(["message"]), []),
-    wire(OP_CONNECT_CARD, "connect", connect(["card"]), []),
-    wire(OP_CONNECT_WS_FRAME, "connect", connect(["conn", "frame"]), []),
-    wire(OP_CONNECT_TIMER, "connect", connect(["timer"]), []),
+    wire(OP_CONNECT_START, "connect", start, [], optional=["instanceId", "locale", "mode", "requireMention"]),
+    wire(OP_CONNECT_STOP, "connect", connect([]), [], optional=["instanceId", "reason"]),
+    wire(OP_CONNECT_POST, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_CARD, "connect", connect(["card"]), [], optional=["instanceId"]),
+    // (`binary` defaults to `false`; when `true`, `frame` is standard Base64 bytes; `v1alpha1` sends unchanged)
+    wire(OP_CONNECT_WS_FRAME, "connect", connect(["conn", "frame"]), [], optional=["binary", "instanceId"]),
+    wire(OP_CONNECT_TIMER, "connect", connect(["timer"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_WS_CLOSED, "connect", connect(["conn", "code", "reason"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_EDIT, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_DELETE, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_TYPING, "connect", connect(["channel", "threadId", "status"]), [], optional=["instanceId", "messageId"]),
+    wire(OP_CONNECT_VERIFY, "connect", ["config", "locale", "nowMs", "hostApi", "capabilities"], []),
+    wire(OP_CONNECT_MEDIA_DOWNLOAD, "connect", connect(["file", "maxBytes"]), [], optional=["instanceId"]),
     wire(OP_HOOK_EVENT, "hooks", ["event", "body", "nowMs", "config", "hostApi", "capabilities"], []),
     wire(OP_CRED_REQUEST, "provider.credentials", ["key", "host", "workspace", "plugin", "nowMs", "config", "hostApi", "capabilities"], ["value"]),
     wire(
@@ -231,6 +245,27 @@ pub fn surface_capabilities_for_slot(m : Manifest, cls : OpClass, slot : String)
   }
   if may(Effect::EmitConnectMessage(1L, "", "", "")) && m.contributes.connect.is_some() {
     out.push("connect.message")
+  }
+  if may(Effect::EmitConnectEvent(1L, Json::Null)) && connect_v2(m) {
+    out.push("connect.event")
+  }
+  let empty_connect_http = ConnectHttpReq::{
+    method: "GET",
+    url: "",
+    headers: [],
+    body: "",
+    secret_ref: "",
+    body_encoding: BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  let can_connect_http = may(Effect::ConnectHttp(1L, empty_connect_http)) && connect_v2(m) && caps.http.outbound.length() > 0
+  if can_connect_http {
+    out.push("connect.http")
+    if connect_has_capability(m, "attachments_in") || connect_has_capability(m, "attachments_out") {
+      out.push("connect.media")
+    }
   }
   if may(Effect::EmitSchedSignal(1L, "", "", "", 0L)) && caps.sched_signal_prefix.is_some() {
     out.push("sched.signal")

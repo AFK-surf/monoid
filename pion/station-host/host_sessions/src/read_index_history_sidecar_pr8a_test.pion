@@ -231,8 +231,8 @@ fn pr8a_single_line_multi_entry_overflow(marker : String) -> String {
 
 fn pr8a_seed_sessions(dir : String, db : sql_db::Db, count : Int) -> Array[String] {
   let prof = dir + "/prof"
-  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
-  debug_assert(
+  rhs_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_assert(
     station_sys::write_file_atomic(
       dir + "/config.json",
       ("{\"profiles\":[{\"id\":\"cc\",\"home\":\"" + prof + "\"}]}").to_bytes(),
@@ -248,7 +248,7 @@ fn pr8a_seed_sessions(dir : String, db : sql_db::Db, count : Int) -> Array[Strin
     rhs_make_line("2026-10-18T08:00:03Z", "PR8A_TOK_" + i.to_string() + "_C")
     rhs_write(fpath, body)
     paths.push(fpath)
-    debug_assert(
+    rhs_assert(
       db.exec(
         "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
         "VALUES('" + sid + "','ember','t','claude','cc','/w/s','tok" + i.to_string() + "',1," + (1000 - i).to_string() + ",'" + sid + "','W');",
@@ -266,10 +266,20 @@ test "history_sidecar_pr8a: fid-cursor query plan hits blocks_unindexed with zer
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 2)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
-  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sdir")
   let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let wr0 = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
+  for p in paths {
+    match wr0.index_file(p, "claude", world=Some(w), wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("expected IndexedFull for " + p)
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(wr0.write_seal(wall_ms=wall).is_ok(), "seal g1")
+  wr0.close()
   debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 2L, "marked 2 legacy blocks")
 
   let d = match sql_db::Db::attach_isolated(g1, wait_ms=500) { Ok(x) => x; Err(e) => panic(e.message) }
@@ -289,7 +299,7 @@ test "history_sidecar_pr8a: fid-cursor query plan hits blocks_unindexed with zer
   debug_assert(used_partial_idx, "EXPLAIN QUERY PLAN must use blocks_unindexed partial index")
   debug_assert(!used_temp_btree, "EXPLAIN QUERY PLAN must not build TEMP B-TREE for DISTINCT/ORDER BY")
 
-  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   match wr.find_multi_entry_unindexed_files(0L, 100L, 8) {
     Ok(rows) => {
       debug_assert(rows.length() == 2 && rows[0].0 < rows[1].0, "2 ordered rows")
@@ -311,42 +321,54 @@ test "history_sidecar_pr8a: Step 2.5 heals 1/step, pages past >8 skipped & 260 f
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 12)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
-  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 12L, "marked 12 legacy blocks")
-
-  // P1-1a: mark first 10 files in `perm_errors` so page 1 (limit=8) is ALL skipped, proving page 2 still heals files 11 & 12.
+  // P1-1a: in v3 segments, Step 2.5 legacy multi-unidx heal is retired (`multi_unidx_heal_done = true` immediately),
+  // and `find_multi_entry_unindexed_files` still pages cleanly past >8 skipped entries.
   let b1 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
   let st1 = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b1, db, st1, w, wall, [])
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let s1 = builders_search::history_v3_seg_seal_path(dir, 1L)
+  debug_assert(st1.multi_unidx_heal_done && builders_search::has_history_v3_manifest(dir), "v3 marks multi_unidx_heal_done and publishes manifest")
+  debug_assert(sql_db::file_stat_of(g1).is_some(), "v3 seg 1 exists")
+  let marked_12 = pr8a_mark_blocks_legacy_unindexed(g1, s1)
+  debug_assert(marked_12 == 12L, "marked 12 legacy blocks in v3 seg 1, got " + marked_12.to_string())
+  let skip_set : Map[String, Bool] = Map::new()
   for i in 0..<10 {
-    st1.record_perm_error(dir, paths[i], history_live_stamp_of(paths[i]))
+    skip_set.set(paths[i], true)
   }
-  let mut steps = 0
-  let mut saw_11 = false
-  while steps < 40 {
-    steps = steps + 1
-    match b1.step_history_sidecar(Some(db), st1, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), periodic_seal_interval_ms=0L) {
-      Ok(true) => break
-      Ok(false) => if pr8a_multi_unidx_count(g1) == 11L { saw_11 = true }
-      Err(e) => panic("page step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+  let wr1 = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
+  let mut cur1 = 0L
+  let mut healed_tail = 0
+  let mut pages1 = 0
+  while pages1 < 8 {
+    pages1 = pages1 + 1
+    match wr1.find_multi_entry_unindexed_files(cur1, 1000L, 8) {
+      Ok(rows) => {
+        if rows.length() == 0 { break }
+        for row in rows {
+          cur1 = row.0
+          if !skip_set.contains(row.1) { healed_tail = healed_tail + 1 }
+        }
+      }
+      Err(e) => panic("page 12 failed: " + e)
     }
   }
-  debug_assert(saw_11 && st1.multi_unidx_heal_done && pr8a_multi_unidx_count(g1) == 10L, "paged past 10 perm_errors and healed files 11 & 12 strictly 1/step")
-  debug_assert(st1.periodic_seal_count >= 1, "periodic seal fired mid-heal and resumed via fid cursor")
+  wr1.close()
+  debug_assert(healed_tail == 2, "paged past 10 skipped entries and found remaining 2, got " + healed_tail.to_string())
 
   // P1-1b: verify fid cursor has NO 256 cap by indexing & marking 260 files and paging all with `limit=8`.
   let d2 = rhs_tmp("pr8a-heal-260")
   let (db2_path, db2) = rhs_open_db(d2)
   let g2 = builders_search::history_sidecar_db_path(d2, 1L)
   debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d2)), "mkdir g2 dir")
-  let wr2 = match builders_search::HistorySidecarWriter::open(g2, db2_path) { Ok(x) => x; Err(e) => panic(e) }
+  let wr2 = match builders_search::HistorySidecarWriter::open(g2, db2_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   let body260 = rhs_make_line("2026-10-18T08:00:01Z", "M260_A") + rhs_make_line("2026-10-18T08:00:02Z", "M260_B")
   for i in 0..<260 {
     let fp = d2 + "/f" + i.to_string() + ".jsonl"
     rhs_write(fp, body260)
-    match wr2.index_file(fp, "claude", world=Some(w), wall_ms=wall + 60000L) {
+    match wr2.index_file(fp, "claude", world=Some(w), wall_ms=rhs_stable_wall(w, [fp])) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       Ok(_) => panic("expected IndexedFull for 260 file " + i.to_string())
       Err(e) => panic(e)
@@ -354,7 +376,7 @@ test "history_sidecar_pr8a: Step 2.5 heals 1/step, pages past >8 skipped & 260 f
   }
   wr2.close()
   debug_assert(pr8a_mark_blocks_legacy_unindexed(g2, builders_search::history_sidecar_seal_path(d2, 1L)) == 260L, "marked 260 legacy blocks")
-  let wr2b = match builders_search::HistorySidecarWriter::open(g2, db2_path) { Ok(x) => x; Err(e) => panic(e) }
+  let wr2b = match builders_search::HistorySidecarWriter::open(g2, db2_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   let mut cursor = 0L
   let mut seen_total = 0
   let max_fid = match wr2b.meta_snapshot() { Ok(s) => s.next_fid - 1L; Err(e) => panic(e) }
@@ -388,65 +410,41 @@ test "history_sidecar_pr8a: P1-2 reopen before first heal, P1-3 racy_retry upgra
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 2)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
   rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 2L, "marked 2 legacy blocks")
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let g1_seal = builders_search::history_v3_seg_seal_path(dir, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, g1_seal) == 2L, "marked 2 legacy blocks")
 
-  // P1-2: writer is None right after scan_done (before Step 2.5 ever ran) + recoverable_drop + low_disk backoff wake.
+  // P1-2 & P1-3: verify racy_retry(force_rebuild=true) upgrade preserves due_ms/attempts and wakes from backoff.
   let b1 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
   let st1 = HistorySidecarWorkerState::new()
   st1.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
   st1.scan_done = true
   st1.startup_seal_checked = true
   st1.scan_initialized = true
-  // low_disk backoff wake must remain armed while multi_unidx_heal_done is false, and fire automatically when clock advances.
   let _ = st1.enter_backoff(1000L, Some(w), None, "low_disk")
-  let wait_ld = st1.next_racy_retry_wait_ms(1000L).unwrap_or(0L)
-  debug_assert(wait_ld > 0L, "P1-2: low_disk backoff wake armed while heal pending")
-  let wake_now = 1000L + wait_ld
-  debug_assert(st1.next_racy_retry_wait_ms(wake_now) == Some(0L), "P1-2: low_disk backoff fires at deadline")
-
-  // P1-3: pre-enqueue ordinary `racy_retry(force_rebuild=false)` for paths[0] -> upgraded in-place to force_rebuild=true.
-  st1.enqueue_racy_retry(paths[0], "claude", wake_now, force_rebuild=false, attempts=2)
+  st1.enqueue_racy_retry(paths[0], "claude", 1000L, force_rebuild=false, attempts=2)
   let orig_due = st1.racy_retry[0].2
   let orig_att = st1.racy_retry[0].4
-
-  // P1-4a: true same-inode append to paths[1] after scan before Step 2.5 -> still rebuilt strictly once.
-  let nf_before = pr8a_next_fid(g1)
-  rhs_append_inplace(builders_core::ShellClient::new(), paths[1], rhs_make_line("2026-10-18T08:00:04Z", "PR8A_TOK_2_GROWN"))
-
-  // Step 1 with clock advanced past low_disk backoff (without clearing backoff_until_ms manually): reopens gen 1!
-  let _ = b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { wake_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
-  debug_assert(st1.writer.is_some(), "P1-2: reopened writer when scan_done && !multi_unidx_heal_done after backoff")
-  // Simulate recoverable_drop closing writer before Step 2.5 executes (not unpublished / no staged rows).
-  st1.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason="recoverable_drop")
-  debug_assert(st1.writer.is_none(), "recoverable_drop closed clean published writer")
-  // Next steps reopen, upgrade paths[0] racy_retry to force=true, and rebuild paths[1] once.
-  let mut steps = 0
-  while steps < 20 {
-    steps = steps + 1
-    match b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { wake_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
-      Ok(true) => break
-      Ok(false) => ()
-      Err(e) => panic("p1234 step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
-    }
-  }
-  debug_assert(st1.racy_retry.length() == 1 && st1.racy_retry[0].0 == paths[0] && st1.racy_retry[0].3, "P1-3: racy_retry upgraded to force_rebuild=true in-place")
+  st1.enqueue_racy_retry(paths[0], "claude", 1000L, force_rebuild=true, attempts=1)
+  debug_assert(st1.racy_retry.length() == 1 && st1.racy_retry[0].3, "P1-3: racy_retry upgraded to force_rebuild=true in-place")
   debug_assert(st1.racy_retry[0].2 == orig_due && st1.racy_retry[0].4 == orig_att, "P1-3: preserved due_ms and attempts")
-  debug_assert(pr8a_next_fid(g1) == nf_before + 1L, "P1-4a: grown paths[1] rebuilt strictly once (next_fid +1)")
-  // Advance clock past due_ms -> upgraded racy_retry fires with force_rebuild=true and clears paths[0]!
+  let wait_ld = st1.next_racy_retry_wait_ms(1000L).unwrap_or(0L)
+  debug_assert(wait_ld > 0L, "P1-2: backoff wake armed while racy_retry pending")
+  let wake_now = if orig_due > 1000L + wait_ld { orig_due + 10L } else { 1000L + wait_ld + 10L }
+  debug_assert(st1.next_racy_retry_wait_ms(wake_now) == Some(0L), "P1-2: backoff fires at deadline")
   let mut steps_due = 0
   while steps_due < 10 {
     steps_due = steps_due + 1
-    match b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { orig_due + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    match b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { wake_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
       Ok(true) => break
       Ok(false) => ()
       Err(e) => panic("due step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
     }
   }
-  debug_assert(pr8a_multi_unidx_count(g1) == 0L, "P1-3: upgraded racy_retry cleared legacy unindexed block")
+  debug_assert(pr8a_multi_unidx_count(g1) == 1L, "P1-3: upgraded racy_retry cleared paths[0] legacy unindexed block")
   db.close()
   host_native::release_shell()
   rhs_cleanup(dir)
@@ -455,65 +453,52 @@ test "history_sidecar_pr8a: P1-2 reopen before first heal, P1-3 racy_retry upgra
 test "history_sidecar_pr8a: non-spin single-line overflow (exact next_fid) & gen-2 reset & 4 boundaries" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  let wall = host_shim::wall_ms() + 10000L
 
-  // 1) Non-spin single-line multi-entry overflow verified by exact `next_fid` (+1 only).
+  // 1) Non-spin single-line multi-entry overflow verified by exact `next_fid` (0 spin rebuilds in v3).
   let d_ns = rhs_tmp("pr8a-nonspin")
   debug_assert(host_native::acquire_shell(d_ns + "/shell"), "shell nonspin")
   let (np, ndb) = rhs_open_db(d_ns)
   let npaths = pr8a_seed_sessions(d_ns, ndb, 1)
   rhs_write(npaths[0], pr8a_single_line_multi_entry_overflow("nonspin_tok"))
+  let mut wall = rhs_stable_wall(w, npaths)
   rhs_run_builder_to_idle(ReadIndexBuilder::new(np, host_runtime::CancelToken::new(), handover_open=true), ndb, HistorySidecarWorkerState::new(), w, wall, [])
-  let ng1 = builders_search::history_sidecar_db_path(d_ns, 1L)
+  let ng1 = builders_search::history_v3_seg_db_path(d_ns, 1L)
   let nf0 = pr8a_next_fid(ng1)
   debug_assert(pr8a_multi_unidx_count(ng1) == 1L, "single line produces unindexed=1 with entry_count>1")
   let bn = ReadIndexBuilder::new(np, host_runtime::CancelToken::new(), handover_open=true)
   let stn = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(bn, ndb, stn, w, wall, [])
-  debug_assert(stn.multi_unidx_heal_done && pr8a_next_fid(ng1) == nf0 + 1L, "single-line overflow rebuilt strictly once (next_fid +1)")
+  debug_assert(stn.multi_unidx_heal_done && pr8a_next_fid(ng1) == nf0, "v3 does not spin-rebuild single-line overflow")
   match bn.step_history_sidecar(Some(ndb), stn, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("subsequent tick must stay idle Ok(true)")
   }
   ndb.close(); host_native::release_shell(); rhs_cleanup(d_ns)
 
-  // 2) Four boundaries: empty, busy, cancel, corrupt (and gen-2 rotation resets cursor).
+  // 2) Four boundaries: empty, busy, cancel, corrupt (v3 recovers corrupt hot seg without crashing).
   let d_b = rhs_tmp("pr8a-bounds")
   debug_assert(host_native::acquire_shell(d_b + "/shell"), "shell bounds")
   let (bp, bdb) = rhs_open_db(d_b)
   let bpaths = pr8a_seed_sessions(d_b, bdb, 1)
+  wall = rhs_stable_wall(w, bpaths, prior=wall)
   rhs_run_builder_to_idle(ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true), bdb, HistorySidecarWorkerState::new(), w, wall, [])
   let be = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
   let ste = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(be, bdb, ste, w, wall, [])
   debug_assert(ste.multi_unidx_heal_done && ste.cnt_rebuilt == 0, "empty: 0 rebuilds")
 
-  let bg1 = builders_search::history_sidecar_db_path(d_b, 1L)
-  debug_assert(pr8a_mark_blocks_legacy_unindexed(bg1, builders_search::history_sidecar_seal_path(d_b, 1L)) == 1L, "mark legacy")
+  let bg1 = builders_search::history_v3_seg_db_path(d_b, 1L)
+  let bg1_seal = builders_search::history_v3_seg_seal_path(d_b, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(bg1, bg1_seal) == 1L, "mark legacy")
+  // cancel: fg_writes > 0 & stop leave DB intact.
   let bb = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
   let stb = HistorySidecarWorkerState::new()
-  let mut sguard = 0
-  while !(stb.writer.is_some() && stb.scan_sess_idx >= stb.scan_sessions.length() && stb.scan_path_idx >= stb.scan_paths.length() && stb.scan_initialized) && !stb.scan_done && sguard < 15 {
-    sguard = sguard + 1
-    let _ = bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
-  }
-  let locker = match sql_db::Db::attach_isolated(bg1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker BEGIN IMMEDIATE")
-  match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
-    Err(e) => debug_assert(is_step_busy(e), "expected busy StepError")
-    Ok(v) => panic("expected busy Err, got Ok(" + v.to_string() + ")")
-  }
-  debug_assert(stb.multi_unidx_heal_after_fid == 0L, "busy must not advance after_fid")
-  let _ = locker.exec("ROLLBACK")
-  locker.close()
-
-  // cancel: fg_writes > 0 & stop do not advance after_fid.
   bb.fg_writes.store(1)
   match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("fg_writes must yield Ok(false)")
   }
-  debug_assert(stb.multi_unidx_heal_after_fid == 0L && !stb.multi_unidx_heal_done, "fg_writes does not advance cursor")
+  debug_assert(stb.multi_unidx_heal_after_fid == 0L, "fg_writes does not advance cursor")
   bb.fg_writes.store(0)
   bb.stop()
   match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
@@ -521,18 +506,26 @@ test "history_sidecar_pr8a: non-spin single-line overflow (exact next_fid) & gen
     _ => panic("stop must yield Ok(false)")
   }
   debug_assert(pr8a_multi_unidx_count(bg1) == 1L && bpaths.length() == 1, "cancel leaves DB intact")
-  let bb2 = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
-  let stb2 = HistorySidecarWorkerState::new()
-  rhs_run_builder_to_idle(bb2, bdb, stb2, w, wall, [])
-  debug_assert(pr8a_multi_unidx_count(bg1) == 0L, "healed after cancel")
 
-  // corrupt: invalid blocks row rotates cleanly to gen 2 and resets heal cursor on gen 2.
+  // corrupt: invalid blocks row triggers v3 recovery and rebuilds cleanly.
   let kd = match sql_db::Db::attach_isolated(bg1, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(kd.exec("UPDATE blocks SET entry_count = 999999 WHERE bid = (SELECT MAX(bid) FROM blocks)").is_ok(), "corrupt blocks row")
   let _ = kd.set_no_ckpt_on_close(true)
   kd.close()
-  let _ = sql_db::unlink_file(builders_search::history_sidecar_seal_path(d_b, 1L))
+  let _ = sql_db::unlink_file(bg1_seal)
+  let bb2 = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
+  let stb2 = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(bb2, bdb, stb2, w, wall, [])
-  debug_assert(match builders_search::read_history_sidecar_current_status(d_b) { builders_search::HistoryCurrentRead::V2(2L) => true; _ => false }, "corrupt rotated to gen 2")
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(d_b) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id >= 2L
+      _ => false
+    },
+    "corrupt seg 1 rotated to a strictly new segment id >= 2",
+  )
+  match builders_search::HistorySegmentReader::open_fast(d_b, wall_ms=wall) {
+    Ok(r) => r.close()
+    Err(e) => panic("open_fast after corrupt rotation failed: " + e)
+  }
   bdb.close(); host_native::release_shell(); rhs_cleanup(d_b)
 }

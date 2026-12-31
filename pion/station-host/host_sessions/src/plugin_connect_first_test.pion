@@ -546,7 +546,7 @@ test "a connect plugin held elsewhere now: whoever asks, first or again, is answ
   let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_y", "acme.lost")
   let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_y", "acme.kept")
   let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_z", "acme.lost")
-  let run = fn() -> PluginConnectRun { PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) } }
+  let run = fn() -> PluginConnectRun { PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), ws: "ws_y", plugin_id: "acme.lost", instance_id: "", media_dir: "", inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) } }
   let (lost, kept, other) = (run(), run(), run())
   let (kl, kk, ko) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"), plugin_connect_key("ws_z", "acme.lost", "sha"))
   for x in [(kl, lost), (kk, kept), (ko, other)] {

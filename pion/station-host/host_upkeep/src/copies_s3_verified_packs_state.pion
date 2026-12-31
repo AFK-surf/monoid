@@ -1,0 +1,511 @@
+// In-memory state, dual-clock absolute deadlines, anti-rollback watermarks, and
+// write/disk status enums for `LiveVerifiedPacks`.
+
+let S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS : Int64 = 30000L
+let S3_VERIFIED_PACKS_FLUSH_MIN_PACKS : Int = 32
+
+enum VerifiedPacksDiskState {
+  Unknown
+  Present
+  Absent
+}
+
+enum VerifiedPacksWriteStatus {
+  Written
+  DeferredLockBusy
+  Failed
+}
+
+struct LiveVerifiedPack {
+  entries : Map[String, Bool]
+  mut expires_at_mono_ms : Int64
+  mut expires_at_wall_ms : Int64
+}
+
+struct LiveVerifiedPacks {
+  packs : Map[String, LiveVerifiedPack]
+  mut sweep_seq : Int
+  mut total_entries : Int
+  mut earliest_expires_at_mono_ms : Int64
+  mut earliest_expires_at_wall_ms : Int64
+  mut last_wall_ms : Int64
+  mut last_mono_ms : Int64
+  mut last_saved_wall_ms : Int64
+  mut disk_dirty : Bool
+  mut disk_state : VerifiedPacksDiskState
+  mut pending_clear : Bool
+  mut hydrated : Bool
+  mut disk_origin : String
+  mut disk_rel : String
+  mut on_persist : Option[() -> VerifiedPacksWriteStatus]
+  mut on_clear_disk : Option[() -> Unit]
+  mut is_handover_closing : () -> Bool
+  mut now_wall_ms_fn : Option[() -> Int64]
+  step : LiveStepReuse
+}
+
+struct VpWatermark {
+  wall_ms : Int64
+  mono_ms : Int64
+  boot_id : String
+  proc_id : String
+}
+
+let VP_PROC_ID : Mutex[Array[String]] = Mutex::new([])
+let VP_WATERMARKS : Mutex[Map[String, VpWatermark]] = Mutex::new(Map::new())
+let VP_PENDING_CLEARS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn vp_same_boot(a_boot : String, a_proc : String, b_boot : String, b_proc : String) -> Bool {
+  (a_boot != "" && a_boot == b_boot) || (a_proc != "" && a_proc == b_proc)
+}
+
+fn vp_process_instance_id() -> String {
+  VP_PROC_ID.with_lock(fn(slot) {
+    if slot.length() > 0 { return slot[0] }
+    let id = match ca_nonce() {
+      Ok(n) => host_shim::sha256_hex(n).slice(0, 16)
+      Err(_) => host_shim::sha256_hex(clock_monotonic_us().to_string().to_bytes()).slice(0, 16)
+    }
+    slot.push(id)
+    id
+  })
+}
+
+fn vp_wm_key(real : String, rel : String) -> String {
+  real + "\n" + rel
+}
+
+fn vp_wm_get(real : String, rel : String) -> VpWatermark {
+  let empty = VpWatermark::{ wall_ms: 0L, mono_ms: -1L, boot_id: "", proc_id: "" }
+  if real == "" || rel == "" { return empty }
+  VP_WATERMARKS.with_lock(fn(m) { m.get(vp_wm_key(real, rel)).unwrap_or(empty) })
+}
+
+fn vp_wm_bump(
+  real : String,
+  rel : String,
+  wall_ms : Int64,
+  mono_ms : Int64,
+  boot_id : String,
+  proc_id : String,
+) -> Unit {
+  if real == "" || rel == "" { return }
+  let k = vp_wm_key(real, rel)
+  VP_WATERMARKS.with_lock(fn(m) {
+    let prev = m.get(k).unwrap_or(VpWatermark::{ wall_ms: 0L, mono_ms: -1L, boot_id: "", proc_id: "" })
+    let nw = if wall_ms > prev.wall_ms { wall_ms } else { prev.wall_ms }
+    let same = vp_same_boot(prev.boot_id, prev.proc_id, boot_id, proc_id)
+    let nm = if same && prev.mono_ms > mono_ms { prev.mono_ms } else { mono_ms }
+    let nb = if boot_id != "" { boot_id } else { prev.boot_id }
+    let np = if proc_id != "" { proc_id } else { prev.proc_id }
+    m.set(k, VpWatermark::{ wall_ms: nw, mono_ms: nm, boot_id: nb, proc_id: np })
+  })
+}
+
+fn vp_wm_reset(real : String, rel : String) -> Unit {
+  if real == "" || rel == "" { return }
+  let k = vp_wm_key(real, rel)
+  VP_WATERMARKS.with_lock(fn(m) { let _ = m.remove(k) })
+}
+
+fn vp_pending_set(real : String, rel : String) -> Unit {
+  if real == "" || rel == "" { return }
+  let k = vp_wm_key(real, rel)
+  VP_PENDING_CLEARS.with_lock(fn(m) { m.set(k, rel) })
+}
+
+fn vp_pending_del(real : String, rel : String) -> Unit {
+  if real == "" || rel == "" { return }
+  let k = vp_wm_key(real, rel)
+  VP_PENDING_CLEARS.with_lock(fn(m) { let _ = m.remove(k) })
+}
+
+fn vp_pending_has(real : String, rel : String) -> Bool {
+  if real == "" || rel == "" { return false }
+  let k = vp_wm_key(real, rel)
+  VP_PENDING_CLEARS.with_lock(fn(m) { m.contains(k) })
+}
+
+struct VerifiedPackRecord {
+  locator : String
+  expires_at_wall_ms : Int64
+  hash32s : Array[Bytes]
+  others : Array[Bytes]
+  wire_len : Int
+}
+
+fn vp_write_u16_be(buf : Bytes, off : Int, v : Int) -> Int {
+  buf[off] = ((v >> 8) & 0xFF).to_byte()
+  buf[off + 1] = (v & 0xFF).to_byte()
+  off + 2
+}
+
+fn vp_write_u32_be(buf : Bytes, off : Int, v : Int) -> Int {
+  let u = v.to_uint()
+  buf[off] = ((u >> 24U) & 0xFFU).to_int().to_byte()
+  buf[off + 1] = ((u >> 16U) & 0xFFU).to_int().to_byte()
+  buf[off + 2] = ((u >> 8U) & 0xFFU).to_int().to_byte()
+  buf[off + 3] = (u & 0xFFU).to_int().to_byte()
+  off + 4
+}
+
+fn vp_write_i64_be(buf : Bytes, off : Int, v : Int64) -> Int {
+  let mut i = 0
+  while i < 8 {
+    let shift = 56 - i * 8
+    buf[off + i] = ((v >> shift) & 0xFFL).to_int().to_byte()
+    i += 1
+  }
+  off + 8
+}
+
+fn vp_write_bytes(buf : Bytes, off : Int, src : Bytes) -> Int {
+  let mut i = 0
+  while i < src.length() {
+    buf[off + i] = src[i]
+    i += 1
+  }
+  off + src.length()
+}
+
+fn vp_read_u16_be(buf : Bytes, off : Int) -> Int {
+  ((buf[off].to_int() & 0xFF) << 8) | (buf[off + 1].to_int() & 0xFF)
+}
+
+fn vp_read_u32_be(buf : Bytes, off : Int) -> Int64 {
+  let b0 = (buf[off].to_int() & 0xFF).to_int64()
+  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
+  (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+fn vp_read_i64_be(buf : Bytes, off : Int) -> Int64 {
+  let mut v = 0L
+  let mut i = 0
+  while i < 8 {
+    v = (v << 8) | (buf[off + i].to_int() & 0xFF).to_int64()
+    i += 1
+  }
+  v
+}
+
+// Bottom-up merge sort by `expires_at_wall_ms` descending so truncation drops earliest-expiring packs.
+fn vp_sort_records_desc(items : Array[VerifiedPackRecord]) -> Array[VerifiedPackRecord] {
+  let n = items.length()
+  if n <= 1 { return items }
+  let mut src = items
+  let mut width = 1
+  while width < n {
+    let dst : Array[VerifiedPackRecord] = []
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      while i < mid && j < right {
+        if src[i].expires_at_wall_ms >= src[j].expires_at_wall_ms {
+          dst.push(src[i]); i += 1
+        } else {
+          dst.push(src[j]); j += 1
+        }
+      }
+      while i < mid { dst.push(src[i]); i += 1 }
+      while j < right { dst.push(src[j]); j += 1 }
+      left += width * 2
+    }
+    src = dst
+    width = width * 2
+  }
+  src
+}
+
+fn vp_add_clamped(base : Int64, delta : Int64) -> Int64 {
+  if base > S3_VERIFIED_PACKS_I64_MAX - delta { S3_VERIFIED_PACKS_I64_MAX } else { base + delta }
+}
+
+fn vp_min_i64(a : Int64, b : Int64) -> Int64 {
+  if a < b { a } else { b }
+}
+
+fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
+  LiveVerifiedPacks::{
+    packs: Map::new(),
+    sweep_seq: -1,
+    total_entries: 0,
+    earliest_expires_at_mono_ms: 0L,
+    earliest_expires_at_wall_ms: 0L,
+    last_wall_ms: 0L,
+    last_mono_ms: -1L,
+    last_saved_wall_ms: 0L,
+    disk_dirty: false,
+    disk_state: VerifiedPacksDiskState::Unknown,
+    pending_clear: false,
+    hydrated: false,
+    disk_origin: "",
+    disk_rel: "",
+    on_persist: None,
+    on_clear_disk: None,
+    is_handover_closing: fn() { false },
+    now_wall_ms_fn: None,
+    step: LiveStepReuse::new(),
+  }
+}
+
+fn LiveVerifiedPacks::bind_target(self : LiveVerifiedPacks, ws : String, target_id : String, origin : String) -> Unit {
+  if origin == "" { return }
+  self.disk_origin = origin
+  self.disk_rel = s3_verified_packs_rel(ws, target_id, origin)
+}
+
+fn LiveVerifiedPacks::detach_hooks(self : LiveVerifiedPacks) -> Unit {
+  self.on_persist = None
+  self.on_clear_disk = None
+  self.now_wall_ms_fn = None
+}
+
+fn LiveVerifiedPacks::wall_opt(self : LiveVerifiedPacks, explicit : Option[Int64]) -> Option[Int64] {
+  match explicit {
+    Some(w) => Some(w)
+    None => match self.now_wall_ms_fn {
+      Some(f) => Some(f())
+      None => None
+    }
+  }
+}
+
+fn LiveVerifiedPacks::flush_disk(self : LiveVerifiedPacks) -> Bool {
+  if catalog_write_locks_held() != 0 { return false }
+  if (self.is_handover_closing)() { return false }
+  match self.on_persist {
+    Some(f) => f() is VerifiedPacksWriteStatus::Written
+    None => false
+  }
+}
+
+fn LiveVerifiedPacks::clear_disk_unlocked(self : LiveVerifiedPacks) -> Unit {
+  if (self.is_handover_closing)() { return }
+  if let Some(f) = self.on_clear_disk { f() }
+}
+
+fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
+  let may_exist = match self.disk_state {
+    VerifiedPacksDiskState::Absent => self.packs.length() > 0 || self.pending_clear
+    _ => true
+  }
+  if may_exist {
+    self.disk_dirty = true
+    self.pending_clear = true
+  }
+  self.packs.clear()
+  self.sweep_seq = -1
+  self.total_entries = 0
+  self.earliest_expires_at_mono_ms = 0L
+  self.earliest_expires_at_wall_ms = 0L
+  self.step.clear()
+}
+
+fn LiveVerifiedPacks::clear_mem_only(self : LiveVerifiedPacks) -> Unit {
+  self.packs.clear()
+  self.sweep_seq = -1
+  self.total_entries = 0
+  self.earliest_expires_at_mono_ms = 0L
+  self.earliest_expires_at_wall_ms = 0L
+  self.last_saved_wall_ms = 0L
+  self.hydrated = false
+  self.step.clear()
+}
+
+fn LiveVerifiedPacks::recompute_bounds(self : LiveVerifiedPacks) -> Unit {
+  let mut total = 0
+  let mut e_mono = 0L
+  let mut has_mono = false
+  let mut e_wall = 0L
+  let mut has_wall = false
+  for k in self.packs.keys() {
+    let vp = self.packs[k]
+    total += vp.entries.length()
+    if !has_mono || vp.expires_at_mono_ms < e_mono { e_mono = vp.expires_at_mono_ms; has_mono = true }
+    if vp.expires_at_wall_ms > 0L && (!has_wall || vp.expires_at_wall_ms < e_wall) { e_wall = vp.expires_at_wall_ms; has_wall = true }
+  }
+  self.total_entries = total
+  self.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
+  self.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }
+}
+
+// Single O(N) pass: drop expired entries and monotonically tighten remaining deadlines in memory.
+fn LiveVerifiedPacks::tighten_and_prune(self : LiveVerifiedPacks, now_mono_ms : Int64, wall_ms : Int64) -> Unit {
+  let expired : Array[String] = []
+  let mut total = 0
+  let mut e_mono = 0L
+  let mut has_mono = false
+  let mut e_wall = 0L
+  let mut has_wall = false
+  for k in self.packs.keys() {
+    let vp = self.packs[k]
+    let mono_rem = vp.expires_at_mono_ms - now_mono_ms
+    let wall_rem = if wall_ms > 0L && vp.expires_at_wall_ms > 0L { vp.expires_at_wall_ms - wall_ms } else { mono_rem }
+    let mut rem = vp_min_i64(mono_rem, wall_rem)
+    if rem > LIVE_VERIFIED_PACKS_TTL_MS { rem = LIVE_VERIFIED_PACKS_TTL_MS }
+    if rem <= 0L {
+      expired.push(k)
+      continue
+    }
+    let next_mono = vp_min_i64(vp.expires_at_mono_ms, vp_add_clamped(now_mono_ms, rem))
+    let next_wall = if wall_ms > 0L {
+      let wc = vp_add_clamped(wall_ms, rem)
+      if vp.expires_at_wall_ms > 0L { vp_min_i64(vp.expires_at_wall_ms, wc) } else { wc }
+    } else {
+      vp.expires_at_wall_ms
+    }
+    vp.expires_at_mono_ms = next_mono
+    vp.expires_at_wall_ms = next_wall
+    total += vp.entries.length()
+    if !has_mono || next_mono < e_mono { e_mono = next_mono; has_mono = true }
+    if next_wall > 0L && (!has_wall || next_wall < e_wall) { e_wall = next_wall; has_wall = true }
+  }
+  for k in expired { let _ = self.packs.remove(k) }
+  if expired.length() > 0 { self.disk_dirty = true }
+  self.total_entries = total
+  self.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
+  self.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }
+}
+
+fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
+  if let Some(vp) = self.packs.get(locator) {
+    let _ = self.packs.remove(locator)
+    self.disk_dirty = true
+    if self.packs.length() == 0 {
+      self.total_entries = 0
+      self.earliest_expires_at_mono_ms = 0L
+      self.earliest_expires_at_wall_ms = 0L
+      return
+    }
+    self.total_entries -= vp.entries.length()
+    if self.total_entries < 0 { self.total_entries = 0 }
+    if vp.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
+    (vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms == self.earliest_expires_at_wall_ms) {
+      self.recompute_bounds()
+    }
+  }
+}
+
+fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
+  if self.sweep_seq != sweep_seq {
+    // Immutable content-addressed pack dirs stay valid across Catalog::sweep; only step cache clears.
+    self.step.clear()
+    self.sweep_seq = sweep_seq
+  }
+}
+
+fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64, now_wall_ms : Int64 = 0L) -> Bool {
+  now_mono_ms < 0L ||
+  now_mono_ms >= vp.expires_at_mono_ms ||
+  (now_wall_ms > 0L && vp.expires_at_wall_ms > 0L && now_wall_ms >= vp.expires_at_wall_ms)
+}
+
+fn LiveVerifiedPacks::check_clock_rollback(self : LiveVerifiedPacks, now_mono_ms : Int64, wall_opt : Option[Int64]) -> Bool {
+  let wall_ms = match wall_opt {
+    Some(w) => if w <= 0L { self.clear(); return true } else { w }
+    None => 0L
+  }
+  if now_mono_ms < 0L { self.clear(); return true }
+  if (self.last_mono_ms >= 0L && now_mono_ms < self.last_mono_ms) ||
+  (wall_ms > 0L && self.last_wall_ms > 0L && wall_ms < self.last_wall_ms) {
+    if self.packs.length() == 0 && !self.pending_clear &&
+    (self.disk_state is VerifiedPacksDiskState::Absent) && now_mono_ms >= 0L &&
+    (match wall_opt { Some(w) => w > 0L; None => true }) {
+      self.last_mono_ms = now_mono_ms
+      if wall_ms > 0L { self.last_wall_ms = wall_ms }
+      return false
+    }
+    self.clear()
+    return true
+  }
+  self.last_mono_ms = now_mono_ms
+  if wall_ms > 0L { self.last_wall_ms = wall_ms }
+  false
+}
+
+fn LiveVerifiedPacks::prune_expired(self : LiveVerifiedPacks, now_mono_ms : Int64, now_wall_ms~ : Int64 = 0L) -> Unit {
+  let wall_opt = self.wall_opt(if now_wall_ms > 0L { Some(now_wall_ms) } else { None })
+  if self.check_clock_rollback(now_mono_ms, wall_opt) { return }
+  self.tighten_and_prune(now_mono_ms, wall_opt.unwrap_or(0L))
+}
+
+fn LiveVerifiedPacks::covers(
+  self : LiveVerifiedPacks,
+  locator : String,
+  hashes : Array[String],
+  now_mono_ms : Int64,
+  now_wall_ms~ : Int64 = 0L,
+) -> Bool {
+  let wall_opt = self.wall_opt(if now_wall_ms > 0L { Some(now_wall_ms) } else { None })
+  if self.check_clock_rollback(now_mono_ms, wall_opt) { return false }
+  let wall_ms = wall_opt.unwrap_or(0L)
+  // Batch O(N) eviction when earliest deadline is reached instead of per-pack O(N^2) rescan.
+  if self.packs.length() > 0 && (
+    now_mono_ms >= self.earliest_expires_at_mono_ms ||
+    (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
+  ) {
+    self.tighten_and_prune(now_mono_ms, wall_ms)
+  }
+  let vp = match self.packs.get(locator) { Some(v) => v; None => return false }
+  if live_verified_pack_expired(vp, now_mono_ms, wall_ms) { return false }
+  for h in hashes {
+    if !vp.entries.contains("b:s:" + h) { return false }
+  }
+  true
+}
+
+fn LiveVerifiedPacks::record(
+  self : LiveVerifiedPacks,
+  locator : String,
+  entries : Map[String, Bool],
+  now_mono_ms : Int64,
+  max_packs : Int = LIVE_VERIFIED_PACKS_MAX,
+  max_entries : Int = LIVE_VERIFIED_PACKS_MAX_ENTRIES,
+  now_wall_ms~ : Int64 = 0L,
+) -> Bool {
+  let wall_opt = self.wall_opt(if now_wall_ms > 0L { Some(now_wall_ms) } else { None })
+  if self.check_clock_rollback(now_mono_ms, wall_opt) { return false }
+  let wall_ms = wall_opt.unwrap_or(0L)
+  let prev_len = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+  let adding_pack = !self.packs.contains(locator)
+  let next_total = self.total_entries - prev_len + entries.length()
+  let over_packs = adding_pack && self.packs.length() >= max_packs
+  let over_entries = next_total > max_entries
+  if over_packs || over_entries {
+    let may_have_expired = self.packs.length() > 0 && (
+      now_mono_ms >= self.earliest_expires_at_mono_ms ||
+      (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
+    )
+    if !may_have_expired { return false }
+    self.tighten_and_prune(now_mono_ms, wall_ms)
+    let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+    let adding_after = !self.packs.contains(locator)
+    if (adding_after && self.packs.length() >= max_packs) ||
+    self.total_entries - prev_after + entries.length() > max_entries {
+      return false
+    }
+    self.total_entries = self.total_entries - prev_after + entries.length()
+  } else {
+    self.total_entries = next_total
+  }
+  let exp_mono = vp_add_clamped(now_mono_ms, LIVE_VERIFIED_PACKS_TTL_MS)
+  let exp_wall = if wall_ms > 0L { vp_add_clamped(wall_ms, LIVE_VERIFIED_PACKS_TTL_MS) } else { 0L }
+  if self.packs.length() == 0 || exp_mono < self.earliest_expires_at_mono_ms {
+    self.earliest_expires_at_mono_ms = exp_mono
+  }
+  if exp_wall > 0L && (self.earliest_expires_at_wall_ms == 0L || exp_wall < self.earliest_expires_at_wall_ms) {
+    self.earliest_expires_at_wall_ms = exp_wall
+  }
+  self.packs.set(locator, LiveVerifiedPack::{
+    entries: entries,
+    expires_at_mono_ms: exp_mono,
+    expires_at_wall_ms: exp_wall,
+  })
+  self.disk_dirty = true
+  true
+}

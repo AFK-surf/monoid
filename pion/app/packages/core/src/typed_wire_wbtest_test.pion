@@ -48,6 +48,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
+    Some(core_bus::TypedView::Passwords(_)) => "passwords;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
     Some(core_bus::TypedView::Settings(_)) => "settings;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
@@ -71,6 +72,9 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Presets(_)) => "presets;" + head.stringify()
     Some(core_bus::TypedView::Preset(_)) => "preset;" + head.stringify()
     Some(core_bus::TypedView::OtherPresets(_)) => "otherPresets;" + head.stringify()
+    Some(core_bus::TypedView::Job(_)) => "job;" + head.stringify()
+    Some(core_bus::TypedView::ChatJobs(_)) => "chatJobs;" + head.stringify()
+    Some(core_bus::TypedView::LongJobs(_)) => "longJobs;" + head.stringify()
     Some(core_bus::TypedView::Connect(_)) => "connect;" + head.stringify()
     Some(core_bus::TypedView::Station(_)) => "station;" + head.stringify()
     Some(core_bus::TypedView::StationPart(_)) => "stationPart;" + head.stringify()
@@ -137,6 +141,12 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
     Some(core_bus::TypedView::LockPrompts(_)) => "lockPrompts;" + head.stringify()
     Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
+    Some(core_bus::TypedView::SlackApp(_)) => "slackApp;" + head.stringify()
+    Some(core_bus::TypedView::AgentCard(_)) => "agentCard;" + head.stringify()
+    Some(core_bus::TypedView::WorkspaceMarks(_)) => "workspaceMarks;" + head.stringify()
+    Some(core_bus::TypedView::Accounts(_)) => "accounts;" + head.stringify()
+    Some(core_bus::TypedView::Rigs(_)) => "rigs;" + head.stringify()
+    Some(core_bus::TypedView::Devices(_)) => "devices;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -2008,9 +2018,9 @@ test "typed_rekey keeps typed_of and typed_prune consistent across String, Objec
   let h_existing = codec::Json::String(shared_text)
   let h_collide = codec::Json::String(shared_text)
   typed_came(h_existing, core_bus::TypedView::Chats(snap2))
-  s2.value = Some(h_existing)
+  client.sub_set_value(s2, Some(h_existing))
   typed_rekey(h_obj, h_collide)
-  s1.value = Some(h_collide)
+  client.sub_set_value(s1, Some(h_collide))
   if typed_of(h_obj) is Some(_) { panic("old Object head survived rekey to String") }
   match (typed_of(h_existing), typed_of(h_collide)) {
     (Some(core_bus::TypedView::Chats(v2)), Some(core_bus::TypedView::Chats(v1))) if physical_equal(v2, snap2) && physical_equal(v1, snap1) => ()
@@ -2025,7 +2035,7 @@ test "typed_rekey keeps typed_of and typed_prune consistent across String, Objec
     panic("held rekeyed head evicted by typed_prune")
   }
   // Drop h_collide only; h_existing stays alive.
-  s1.value = Option::None
+  client.sub_set_value(s1, Option::None)
   for i in 0..<(typed_kept_most + 6) {
     let tmp = codec::Json::String("tmp2-" + i.to_string())
     typed_came(tmp, core_bus::TypedView::Chats(snap1))
@@ -2167,7 +2177,7 @@ test "typed_held_scratch is cleared on every exit of typed_prune, typed_prune_se
     let s = client.subscribe("chats", params=p)
     let h = view_mark()
     typed_came(h, core_bus::TypedView::Chats(snap))
-    s.value = Some(h)
+    client.sub_set_value(s, Some(h))
   }
   typed_prune(typed_kept_most)
   if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_held_flags.is_empty() {
@@ -2182,7 +2192,7 @@ test "typed_held_scratch is cleared on every exit of typed_prune, typed_prune_se
   // 3. json_reads_prune
   let s_obj = client.subscribe("station", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1"))]))
   let obj_val = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("v"))]))
-  s_obj.value = Some(obj_val)
+  client.sub_set_value(s_obj, Some(obj_val))
   json_read_once(obj_val, "test", fn() { Some(core_bus::TypedView::Chats(snap)) }) |> ignore
   json_reads_prune()
   if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_json_rest_scratch.is_empty() {
@@ -2311,6 +2321,619 @@ test "stationRates typed view: native view_mark head round-trips through typed_o
       }
     }
     _ => panic("stationRates not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+fn tw_assert_invariants(step : Int, seen_heads : Array[codec::Json], after_came : Bool) -> Unit {
+  if typed_heads.length() != typed_seqs.length() {
+    panic("step " + step.to_string() + ": typed_heads/typed_seqs len mismatch")
+  }
+  if typed_by_mark.length() + typed_other.length() != typed_heads.length() {
+    panic("step " + step.to_string() + ": index len mismatch")
+  }
+  let mut held = 0
+  let mut loose = 0
+  let mut loose_sens = 0
+  for i in 0..<typed_heads.length() {
+    let h = typed_heads[i].0
+    let slow_held = client.holds_value(h)
+    let fast_held = client.is_held_string_exact(h)
+    if slow_held != fast_held {
+      panic("step " + step.to_string() + ": held mismatch at " + i.to_string() + " slow=" + slow_held.to_string() + " fast=" + fast_held.to_string())
+    }
+    if slow_held {
+      held += 1
+    } else {
+      loose += 1
+      if typed_view_is_sensitive_or_unsanitized(typed_heads[i].1) {
+        loose_sens += 1
+      }
+    }
+    if typed_of(h) is Option::None {
+      panic("step " + step.to_string() + ": live head missing from typed_of at " + i.to_string())
+    }
+  }
+  if typed_other.is_empty() {
+    if typed_loose_count.v != loose {
+      panic("step " + step.to_string() + ": typed_loose_count=" + typed_loose_count.v.to_string() + " actual=" + loose.to_string())
+    }
+    if typed_loose_seqs.length() != loose || typed_loose_pos.length() != loose {
+      panic("step " + step.to_string() + ": loose set/pos len mismatch arr=" + typed_loose_seqs.length().to_string() + " pos=" + typed_loose_pos.length().to_string() + " actual=" + loose.to_string())
+    }
+    for hi in 0..<typed_loose_seqs.length() {
+      let sq = typed_loose_seqs[hi]
+      if typed_loose_pos.get(sq) != Some(hi) {
+        panic("step " + step.to_string() + ": loose_pos mismatch at " + hi.to_string())
+      }
+    }
+    if typed_loose_sensitive.length() != loose_sens || typed_loose_sensitive_pos.length() != loose_sens {
+      panic("step " + step.to_string() + ": loose_sensitive len mismatch arr=" + typed_loose_sensitive.length().to_string() + " pos=" + typed_loose_sensitive_pos.length().to_string() + " actual=" + loose_sens.to_string())
+    }
+    for si in 0..<typed_loose_sensitive.length() {
+      let sq = typed_loose_sensitive[si]
+      if typed_loose_sensitive_pos.get(sq) != Some(si) {
+        panic("step " + step.to_string() + ": loose_sensitive_pos mismatch at " + si.to_string())
+      }
+    }
+  }
+  if after_came && typed_heads.length() > held + typed_kept_most {
+    panic("step " + step.to_string() + ": typed_heads=" + typed_heads.length().to_string() + " > held=" + held.to_string() + " + " + typed_kept_most.to_string())
+  }
+  for h in seen_heads {
+    let mut in_table = false
+    for e in typed_heads {
+      if physical_equal(e.0, h) {
+        in_table = true
+        break
+      }
+    }
+    let found = typed_of(h) is Some(_)
+    if found != in_table {
+      panic("step " + step.to_string() + ": typed_of disagree with typed_heads presence")
+    }
+  }
+}
+
+///|
+test "typed_came O(1) differential fuzz: 500 deterministic steps across subscribe, keep, drag_defer, rekey, sensitive, reset, bus_off" {
+  serve(fn(_) { }) |> ignore
+  let now = signals::ref_new(1000.0)
+  decode_clock_override.v = Some(fn() { now.v })
+  decode_fg_check.v = Option::None
+  wire_moving_at.v = -1.0
+  let timers : Array[(Int, () -> Unit)] = []
+  set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 6 } else { 0 } }, most=fn() { 6 })
+  guard core_bus::view_read("chats", tw_list(1, "fz")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  guard core_bus::view_read("vaultItems", tw_items_text("FS")) is Some(sens_view) else { panic("sens_view") }
+  let active : Array[Sub] = []
+  let pending_unsub : Array[Int64] = []
+  let seen_heads : Array[codec::Json] = []
+  let mut rng = 0x5EED1234L
+  let next_rng = fn() -> Int {
+    rng = rng * 6364136223846793005L + 1442695040888963407L
+    ((rng >> 33) & 0x7FFFFFFFL).to_int()
+  }
+  for step in 0..<500 {
+    let op = next_rng() % 100
+    let mut after_came = false
+    if op < 22 || active.is_empty() {
+      let sc = "fz" + (next_rng() % 10).to_string()
+      let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String(sc))]))
+      let mut dup = false
+      for x in active { if x.id == s.id { dup = true; break } }
+      if !dup { active.push(s) }
+    } else if op < 48 {
+      let s = active[next_rng() % active.length()]
+      let use_sens = (next_rng() % 5) == 0
+      let view = if use_sens { sens_view } else { core_bus::TypedView::Chats(snap) }
+      let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+        kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), view),
+        conn: Some(7L),
+        auth_gen: Some(2),
+        vault_gen: None,
+      })
+      receive_said(m, Option::None) |> ignore
+      after_came = true
+      match s.value {
+        Some(h) => if seen_heads.length() < 64 { seen_heads.push(h) } else { seen_heads[step % 64] = h }
+        None => ()
+      }
+    } else if op < 62 {
+      let idx = next_rng() % active.length()
+      let s = collections::arr_remove(active, idx)
+      client.unsubscribe(s)
+      pending_unsub.push(s.id.to_int64())
+    } else if op < 74 && !pending_unsub.is_empty() {
+      let uid = collections::arr_remove(pending_unsub, next_rng() % pending_unsub.length())
+      let tok = "fk:" + step.to_string()
+      let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+        kind: core_bus::CoreFrameKind::Unsubscribed(uid, Some(tok)),
+        conn: Some(7L),
+        auth_gen: Some(2),
+        vault_gen: None,
+      })
+      receive_said(m, Option::None) |> ignore
+    } else if op < 82 {
+      if (next_rng() % 2) == 0 {
+        set_wire_moving()
+        let s = active[next_rng() % active.length()]
+        let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+          kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+          conn: Some(7L),
+          auth_gen: Some(2),
+          vault_gen: None,
+        })
+        receive_said(m, Option::None) |> ignore
+      } else {
+        now.v = now.v + 500.0
+        clear_wire_moving()
+        flush_drag_deferred()
+      }
+    } else if op < 89 && !typed_heads.is_empty() {
+      let idx = next_rng() % typed_heads.length()
+      let old_h = typed_heads[idx].0
+      let new_h = view_mark()
+      typed_rekey(old_h, new_h)
+      if seen_heads.length() < 64 { seen_heads.push(new_h) } else { seen_heads[step % 64] = new_h }
+    } else if op < 94 {
+      typed_prune_sensitive()
+    } else if op < 98 {
+      client.reset()
+      active.clear()
+      pending_unsub.clear()
+      tw_auth()
+    } else {
+      bus_off()
+      tw_on()
+      active.clear()
+      pending_unsub.clear()
+      client.reset()
+      tw_auth()
+    }
+    tw_assert_invariants(step, seen_heads, after_came)
+  }
+  client.keep(fn(_, _) { 0 })
+  set_drag_flush_scheduler(Option::None)
+  decode_clock_override.v = Option::None
+  wire_moving_at.v = -1.0
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_prune evicts strictly by arrival seq (FIFO), not release order" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "fifo")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  let s1 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("fifo1"))]))
+  let s2 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("fifo2"))]))
+  // v1 arrives BEFORE v2.
+  let v1 = view_mark()
+  typed_came(v1, core_bus::TypedView::Chats(snap))
+  client.sub_set_value(s1, Some(v1))
+  let v2 = view_mark()
+  typed_came(v2, core_bus::TypedView::Chats(snap))
+  client.sub_set_value(s2, Some(v2))
+  // v2 is released BEFORE v1.
+  client.sub_set_value(s2, Option::None)
+  client.sub_set_value(s1, Option::None)
+  // Fill loose slots up to typed_kept_most - 1 more (so v1 + v2 + (most - 1) == most + 1 -> evict 1!).
+  for _ in 0..<(typed_kept_most - 1) {
+    typed_came(view_mark(), core_bus::TypedView::Chats(snap))
+  }
+  if typed_of(v1) is Some(_) {
+    panic("expected earlier-arrived v1 to be evicted first (FIFO by seq)")
+  }
+  if typed_of(v2) is Option::None {
+    panic("expected later-arrived v2 to survive eviction of v1")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "indexed loose heap counterexample 1: 160 held heads + 20 replacements of last keeps heap bounded with zero stale entries" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "cx1")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  let subs : Array[Sub] = []
+  for i in 0..<160 {
+    let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("cx1_" + i.to_string()))]))
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("setup") }
+    subs.push(s)
+  }
+  if typed_loose_seqs.length() != 0 || typed_loose_pos.length() != 0 {
+    panic("all 160 held: expected empty loose set, got " + typed_loose_seqs.length().to_string())
+  }
+  let target = subs[159]
+  for r in 0..<20 {
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(target.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("replace " + r.to_string()) }
+    if typed_loose_seqs.length() > typed_kept_most || typed_loose_seqs.length() != typed_loose_pos.length() {
+      panic("round " + r.to_string() + ": loose set unbounded or desynced len=" + typed_loose_seqs.length().to_string())
+    }
+    if typed_loose_seqs.length() != typed_loose_count.v {
+      panic("round " + r.to_string() + ": loose_count desynced")
+    }
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "indexed loose heap counterexample 2: 1000 keep/resubscribe Same cycles with loose==0 never grow heap" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 4 } else { 0 } }, most=fn() { 4 })
+  guard core_bus::view_read("chats", tw_list(1, "cx2")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  for r in 0..<1000 {
+    let p = collections::ordered_map_from_array([("scope", codec::Json::String("cx2_same"))])
+    let s = client.subscribe("chats", params=p)
+    if r == 0 {
+      let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+        kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+        conn: Some(7L),
+        auth_gen: Some(2),
+        vault_gen: None,
+      })
+      if !receive_said(m, Option::None) { panic("init") }
+    } else {
+      let same = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+        kind: core_bus::CoreFrameKind::Same(s.id.to_int64()),
+        conn: Some(7L),
+        auth_gen: Some(2),
+        vault_gen: None,
+      })
+      if !receive_said(same, Option::None) { panic("same " + r.to_string()) }
+    }
+    if s.value is Option::None { panic("lost value at round " + r.to_string()) }
+    client.unsubscribe(s)
+    let unsub = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k2:" + r.to_string())),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(unsub, Option::None) { panic("unsub " + r.to_string()) }
+    if typed_loose_seqs.length() != 0 || typed_loose_pos.length() != 0 {
+      panic("round " + r.to_string() + ": loose set leaked len=" + typed_loose_seqs.length().to_string())
+    }
+  }
+  client.keep(fn(_, _) { 0 })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_prune_sensitive O(1) with persistent empty lockPrompts and parsed_left protection" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let lp_sub = client.subscribe("lockPrompts")
+  guard core_bus::view_read("lockPrompts", "{\"pairing\":[],\"asks\":[],\"pendingApprovals\":[]}") is Some(lp_view) else { panic("lp_view") }
+  let lp_m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+    kind: core_bus::CoreFrameKind::Typed(lp_sub.id.to_int64(), lp_view),
+    conn: Some(7L),
+    auth_gen: Some(2),
+    vault_gen: None,
+  })
+  if !receive_said(lp_m, Option::None) { panic("lp recv") }
+  let lp_head = match lp_sub.value { Some(h) => h, None => panic("lp head missing") }
+  if typed_sensitive_count.v != 1 || !typed_loose_sensitive.is_empty() {
+    panic("expected 1 held sensitive view and empty loose_sensitive")
+  }
+  guard core_bus::view_read("chats", tw_list(1, "lp")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  let cs = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("lp_chat"))]))
+  for _ in 0..<500 {
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(cs.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("chat recv") }
+  }
+  if !typed_loose_sensitive.is_empty() || typed_sensitive_count.v != 1 {
+    panic("500 chat frames must keep loose_sensitive empty while lockPrompts held")
+  }
+  // Release lockPrompts while parsed_left protects lp_head -> must survive.
+  parsed_left.v = Some(("{}", codec::Json::Object(collections::ordered_map_from_array([("value", lp_head)])), 2))
+  client.unsubscribe(lp_sub)
+  typed_prune_sensitive()
+  if typed_of(lp_head) is Option::None || typed_sensitive_count.v != 1 {
+    panic("parsed_left protection must keep lp_head alive")
+  }
+  // Clear parsed_left -> immediate O(1) release.
+  parsed_left.v = Option::None
+  typed_prune_sensitive()
+  if typed_of(lp_head) is Some(_) || typed_sensitive_count.v != 0 || !typed_loose_sensitive.is_empty() {
+    panic("expected lp_head released immediately once unprotected")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "independent oracle: typed_heads/loose_seqs/loose_sensitive match naive model across 300 steps" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 8 } else { 0 } }, most=fn() { 8 })
+  guard core_bus::view_read("chats", tw_list(1, "or")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  guard core_bus::view_read("vaultItems", tw_items_text("OR")) is Some(sens_view) else { panic("sens") }
+  let active : Array[Sub] = []
+  // Independent oracle: (head, seq, sensitive).
+  let expected : Array[(codec::Json, Int, Bool)] = []
+  let mut exp_seq = 1
+  let mut rng = 0xCAFEBABEL
+  let next_rng = fn() -> Int {
+    rng = rng * 6364136223846793005L + 1442695040888963407L
+    ((rng >> 33) & 0x7FFFFFFFL).to_int()
+  }
+  let prune_exp_sens = fn() {
+    let next_exp : Array[(codec::Json, Int, Bool)] = []
+    for e in expected {
+      if !(e.2 && !client.holds_value(e.0)) { next_exp.push(e) }
+    }
+    expected.clear()
+    expected.extend(next_exp)
+  }
+  for step in 0..<300 {
+    let op = next_rng() % 100
+    if op < 25 || active.is_empty() {
+      let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("or_" + (next_rng() % 14).to_string()))]))
+      let mut dup = false
+      for x in active { if x.id == s.id { dup = true; break } }
+      if !dup { active.push(s) }
+    } else if op < 58 {
+      let s = active[next_rng() % active.length()]
+      let is_sens = (next_rng() % 4) == 0
+      let h = view_mark()
+      let view = if is_sens { sens_view } else { core_bus::TypedView::Chats(snap) }
+      typed_came(h, view)
+      expected.push((h, exp_seq, is_sens))
+      exp_seq += 1
+      // Naive oracle eviction (FIFO by arrival seq).
+      let loose_idx : Array[Int] = []
+      for i in 0..<expected.length() {
+        if !client.holds_value(expected[i].0) { loose_idx.push(i) }
+      }
+      if loose_idx.length() > typed_kept_most {
+        let drop_n = loose_idx.length() - typed_kept_most
+        let dropped : Map[Int, Bool] = Map::new()
+        for k in 0..<drop_n { dropped.set(loose_idx[k], true) }
+        let next_exp : Array[(codec::Json, Int, Bool)] = []
+        for i in 0..<expected.length() {
+          if !dropped.contains(i) { next_exp.push(expected[i]) }
+        }
+        expected.clear()
+        expected.extend(next_exp)
+      }
+      if (next_rng() % 3) != 0 {
+        client.sub_set_value(s, Some(h))
+      }
+    } else if op < 72 {
+      let idx = next_rng() % active.length()
+      let s = collections::arr_remove(active, idx)
+      client.sub_set_value(s, Option::None)
+      client.unsubscribe(s)
+      prune_exp_sens()
+    } else if op < 84 && !expected.is_empty() {
+      let idx = next_rng() % expected.length()
+      let old_e = expected[idx]
+      let nh = view_mark()
+      typed_rekey(old_e.0, nh)
+      expected[idx] = (nh, old_e.1, old_e.2)
+    } else if op < 94 {
+      typed_prune_sensitive()
+      prune_exp_sens()
+    } else {
+      client.forget_kept()
+      client.reset()
+      prune_exp_sens()
+      active.clear()
+      tw_auth()
+    }
+    if typed_heads.length() != expected.length() {
+      panic("oracle step " + step.to_string() + ": len actual=" + typed_heads.length().to_string() + " expected=" + expected.length().to_string())
+    }
+    let exp_loose : Map[Int, Bool] = Map::new()
+    let exp_loose_sens : Map[Int, Bool] = Map::new()
+    for e in expected {
+      if typed_seq_to_slot.get(e.1) is Option::None {
+        panic("oracle step " + step.to_string() + ": expected seq " + e.1.to_string() + " missing from typed_heads")
+      }
+      if !client.holds_value(e.0) {
+        exp_loose.set(e.1, true)
+        if e.2 { exp_loose_sens.set(e.1, true) }
+      }
+    }
+    if typed_loose_seqs.length() != exp_loose.length() || typed_loose_pos.length() != exp_loose.length() {
+      panic("oracle step " + step.to_string() + ": loose set mismatch")
+    }
+    for sq in typed_loose_seqs {
+      if !exp_loose.contains(sq) { panic("oracle step " + step.to_string() + ": unexpected loose seq " + sq.to_string()) }
+    }
+    if typed_loose_sensitive.length() != exp_loose_sens.length() || typed_loose_sensitive_pos.length() != exp_loose_sens.length() {
+      panic("oracle step " + step.to_string() + ": loose sensitive mismatch")
+    }
+    for sq in typed_loose_sensitive {
+      if !exp_loose_sens.contains(sq) { panic("oracle step " + step.to_string() + ": unexpected loose sens seq " + sq.to_string()) }
+    }
+  }
+  client.keep(fn(_, _) { 0 })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "batch eviction 1: 64 kept -> forget_kept -> next typed_came evicts oldest 61 and keeps newest 4" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 64 } else { 0 } }, most=fn() { 64 })
+  guard core_bus::view_read("chats", tw_list(1, "b1")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  let heads : Array[codec::Json] = []
+  for i in 0..<64 {
+    let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("b1_" + i.to_string()))]))
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("b1 setup") }
+    match s.value { Some(h) => heads.push(h), None => panic("missing head") }
+    client.unsubscribe(s)
+    let u = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("b1k:" + i.to_string())),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(u, Option::None) { panic("b1 unsub") }
+  }
+  client.forget_kept()
+  let newest = view_mark()
+  typed_came(newest, core_bus::TypedView::Chats(snap))
+  if typed_heads.length() != 4 || typed_loose_seqs.length() != 4 {
+    panic("expected 4 remaining, got heads=" + typed_heads.length().to_string() + " loose=" + typed_loose_seqs.length().to_string())
+  }
+  for i in 0..<61 {
+    if typed_of(heads[i]) is Some(_) { panic("expected oldest head " + i.to_string() + " evicted") }
+  }
+  for i in 61..<64 {
+    if typed_of(heads[i]) is Option::None { panic("expected newest head " + i.to_string() + " kept") }
+  }
+  if typed_of(newest) is Option::None { panic("expected newly arrived head kept") }
+  client.keep(fn(_, _) { 0 })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "batch eviction 2: 160 active subs with kept=64 -> unsubscribe all 160 -> next typed_came keeps 64 kept + 4 newest loose" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 64 } else { 0 } }, most=fn() { 64 })
+  guard core_bus::view_read("chats", tw_list(1, "b2")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  let subs : Array[Sub] = []
+  let heads : Array[codec::Json] = []
+  for i in 0..<160 {
+    let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("b2_" + i.to_string()))]))
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("b2 setup") }
+    match s.value { Some(h) => heads.push(h), None => panic("missing head") }
+    subs.push(s)
+  }
+  // Unsubscribe all 160 with token and no intermediate Typed frames.
+  for i in 0..<160 {
+    let s = subs[i]
+    client.unsubscribe(s)
+    let u = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("b2k:" + i.to_string())),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(u, Option::None) { panic("b2 unsub") }
+  }
+  // First 96 (0..96) were evicted from kept (LRU); last 64 (96..160) are still held by kept.
+  let newest = view_mark()
+  typed_came(newest, core_bus::TypedView::Chats(snap))
+  if typed_heads.length() != 68 || typed_loose_seqs.length() != 4 {
+    panic("expected 68 heads (64 kept + 4 loose), got heads=" + typed_heads.length().to_string() + " loose=" + typed_loose_seqs.length().to_string())
+  }
+  for i in 0..<93 {
+    if typed_of(heads[i]) is Some(_) { panic("expected evicted head " + i.to_string() + " gone") }
+  }
+  for i in 93..<160 {
+    if typed_of(heads[i]) is Option::None { panic("expected kept/newest head " + i.to_string() + " alive") }
+  }
+  if typed_of(newest) is Option::None { panic("expected newly arrived head alive") }
+  client.keep(fn(_, _) { 0 })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "json_reads_prune skips O(1) while non_str_release_gen unchanged and drops once holder releases" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let obj1 = codec::Json::Object(collections::ordered_map_from_array([("a", codec::Json::Number(1.0, Option::None))]))
+  let obj2 = codec::Json::Object(collections::ordered_map_from_array([("b", codec::Json::Number(2.0, Option::None))]))
+  let s1 = client.subscribe("stations", params=collections::ordered_map_from_array([("k", codec::Json::String("j1"))]))
+  let s2 = client.subscribe("stations", params=collections::ordered_map_from_array([("k", codec::Json::String("j2"))]))
+  client.sub_set_value(s1, Some(obj1))
+  client.sub_set_value(s2, Some(obj2))
+  guard core_bus::view_read("chats", tw_list(1, "jr")) is Some(view1) else { panic("view1") }
+  let _ = json_read_once(obj1, "chats", fn() { Some(view1) })
+  typed_prune_sensitive()
+  if json_reads.length() != 1 || json_reads_has_str.v {
+    panic("expected 1 non-string json_read cached")
+  }
+  let gen0 = json_reads_pruned_gen.v
+  // Ordinary typed String frames do not bump non_str_release_gen -> O(1) skip.
+  let cs = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("jr_c"))]))
+  for _ in 0..<20 {
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(cs.id.to_int64(), view1),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("jr chat") }
+  }
+  if json_reads_pruned_gen.v != gen0 || json_reads.length() != 1 {
+    panic("ordinary String frames must not bump non_str_release_gen or drop obj1")
+  }
+  // Releasing unrelated obj2 bumps non_str_release_gen, prunes, but obj1 survives.
+  client.sub_set_value(s2, Option::None)
+  typed_prune_sensitive()
+  if json_reads_pruned_gen.v <= gen0 || json_reads.length() != 1 {
+    panic("releasing unrelated obj2 should bump gen and keep obj1")
+  }
+  // Releasing last holder of obj1 drops it immediately on next typed_prune_sensitive.
+  client.sub_set_value(s1, Option::None)
+  typed_prune_sensitive()
+  if !json_reads.is_empty() {
+    panic("expected json_reads cleared after obj1 released, got " + json_reads.length().to_string())
   }
   tw_off()
   serve_end()

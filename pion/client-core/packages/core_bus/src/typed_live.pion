@@ -1,13 +1,11 @@
 // A chat's streaming activity (`live`, `shared/shapes/station.ts` `Live` / `Activity` / `ActivityNow`), as the core
-// makes it and the app reads it, whole (`view_pipe.pion`). `Live.activity` (`2:?`) is omitted when `None` (`"{}"`);
-// `ActivityNow`'s optional fields (`0:?`, `keepNone: true` in `shared/shapes/station.ts`) encode as explicit `null` when
-// `None` to stay byte-identical with `present::as_shaped("Live", ...)`. On decode, all optional fields accept both
-// omitted keys and explicit `null` (matching `shape_conform.pion`). `since` and `lastProgressAt` reuse
-// `read_opt_exact_i64` (exact signed `Int64`, accepting `-0.0`/`2.0`/`1e2`, rejecting fractions and overflow).
+// makes it and the app reads it, whole (`view_pipe.pion`). `Live.activity` is omitted when `None` (`"{}"`, in
+// `view_pipe.pion`); `ActivityNow`'s optional fields (`keepNone: true`) encode as explicit `null` when `None`.
 
 import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedActivityNow {
   pub key : String
   pub text : String
@@ -18,141 +16,12 @@ pub struct TypedActivityNow {
   pub last_progress_clock : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedActivity {
   pub now : TypedActivityNow
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedLiveView {
   pub activity : Option[TypedActivity]
-}
-
-fn tl_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
-  sb.write_char(',')
-  sb.write_char('"')
-  sb.write_string(key)
-  sb.write_string("\":")
-  match v {
-    Some(b) => sb.write_string(if b { "true" } else { "false" })
-    None => sb.write_string("null")
-  }
-}
-
-fn tl_write_opt_i64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
-  sb.write_char(',')
-  sb.write_char('"')
-  sb.write_string(key)
-  sb.write_string("\":")
-  match v {
-    Some(n) => n.write_json(sb)
-    None => sb.write_string("null")
-  }
-}
-
-fn tl_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
-  sb.write_char(',')
-  sb.write_char('"')
-  sb.write_string(key)
-  sb.write_string("\":")
-  match v {
-    Some(s) => json::write_json_string(sb, s)
-    None => sb.write_string("null")
-  }
-}
-
-pub impl json::WriteJson for TypedActivityNow {
-  fn write_json(self : TypedActivityNow, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"key\":")
-    json::write_json_string(sb, self.key)
-    sb.write_string(",\"text\":")
-    json::write_json_string(sb, self.text)
-    tl_write_opt_bool(sb, "mono", self.mono)
-    tl_write_opt_bool(sb, "important", self.important)
-    tl_write_opt_i64(sb, "since", self.since)
-    tl_write_opt_i64(sb, "lastProgressAt", self.last_progress_at)
-    tl_write_opt_str(sb, "lastProgressClock", self.last_progress_clock)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedActivityNow {
-  fn read_json(r : json::Reader) -> Result[TypedActivityNow, json::DecodeError] {
-    r.begin_object()?
-    let mut key : Option[String] = None
-    let mut text : Option[String] = None
-    let mut mono : Option[Bool] = None
-    let mut important : Option[Bool] = None
-    let mut since : Option[Int64] = None
-    let mut last_progress_at : Option[Int64] = None
-    let mut last_progress_clock : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "key" => key = Some(json::at_key(r.read_string(), k)?)
-        "text" => text = Some(json::at_key(r.read_string(), k)?)
-        "mono" => mono = read_opt_bool(r, k)?
-        "important" => important = read_opt_bool(r, k)?
-        "since" => since = read_opt_exact_i64(r, k)?
-        "lastProgressAt" => last_progress_at = read_opt_exact_i64(r, k)?
-        "lastProgressClock" => last_progress_clock = read_opt_str(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
-    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
-    Ok(TypedActivityNow::{ key, text, mono, important, since, last_progress_at, last_progress_clock })
-  }
-}
-
-pub impl json::WriteJson for TypedActivity {
-  fn write_json(self : TypedActivity, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"now\":")
-    self.now.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedActivity {
-  fn read_json(r : json::Reader) -> Result[TypedActivity, json::DecodeError] {
-    r.begin_object()?
-    let mut now : Option[TypedActivityNow] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "now" => now = Some(json::at_key(TypedActivityNow::read_json(r), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let now = match now { Some(v) => v; None => return Err(r.missing_key("now")) }
-    Ok(TypedActivity::{ now })
-  }
-}
-
-pub impl json::WriteJson for TypedLiveView {
-  fn write_json(self : TypedLiveView, sb : StringBuilder) -> Unit {
-    match self.activity {
-      Some(act) => {
-        sb.write_string("{\"activity\":")
-        act.write_json(sb)
-        sb.write_char('}')
-      }
-      None => sb.write_string("{}")
-    }
-  }
-}
-
-pub impl json::FromJson for TypedLiveView {
-  fn read_json(r : json::Reader) -> Result[TypedLiveView, json::DecodeError] {
-    r.begin_object()?
-    let mut activity : Option[TypedActivity] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "activity" => activity = if r.take_null() { None } else { Some(json::at_key(TypedActivity::read_json(r), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    Ok(TypedLiveView::{ activity })
-  }
 }

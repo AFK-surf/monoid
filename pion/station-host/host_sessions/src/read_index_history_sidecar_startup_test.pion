@@ -19,7 +19,7 @@ import "host_shim"
 import "sql_db"
 import "station_sys"
 
-fn rhss_seed_multi_sessions(w : World, dir : String, db : sql_db::Db) -> Unit {
+fn rhss_seed_multi_sessions(dir : String, db : sql_db::Db) -> Array[String] {
   let prof = dir + "/prof"
   debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
   debug_assert(
@@ -29,10 +29,12 @@ fn rhss_seed_multi_sessions(w : World, dir : String, db : sql_db::Db) -> Unit {
     ),
     "write config.json",
   )
+  let paths : Array[String] = []
   for i in 1..<4 {
     let sid = "sess" + i.to_string()
     let fpath = prof + "/projects/-w-s/" + sid + ".jsonl"
     rhs_write(fpath, rhs_make_line("2026-10-18T08:00:00Z", "startup verify marker STARTUP_TOK_" + i.to_string()))
+    paths.push(fpath)
     debug_assert(
       db.exec(
         "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
@@ -41,7 +43,7 @@ fn rhss_seed_multi_sessions(w : World, dir : String, db : sql_db::Db) -> Unit {
       "insert session " + sid,
     )
   }
-  let _ = w
+  paths
 }
 
 fn rhss_replace_with_fresh_inode(w : World, path : String) -> Unit {
@@ -54,24 +56,34 @@ fn rhss_replace_with_fresh_inode(w : World, path : String) -> Unit {
   }
 }
 
+fn rhss_update_manifest_seg_fid(w : World, dir : String, old_fid : String, new_fid : String) -> Unit {
+  let man_p = builders_search::history_v3_manifest_path(dir)
+  let raw = match fs::read_file(w, man_p) {
+    Ok(b) => b.to_string()
+    Err(e) => panic("read manifest: " + e.message)
+  }
+  let updated = raw.replace(old_fid, new_fid)
+  debug_assert(updated != raw, "manifest file_id updated")
+  debug_assert(station_sys::write_file_atomic(man_p, updated.to_bytes()), "write updated manifest")
+}
+
 test "history sidecar startup: unsealed valid gen with zero transcript files verifies in 1 step and restores seal" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = rhs_tmp("rhss-unsealed")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  rhss_seed_multi_sessions(w, dir, db)
-
-  let wall = host_shim::wall_ms() + 10000L
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let mut wall = rhs_stable_wall(w, paths)
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
-  // Initial cold build produces and seals history-v2-1.db.
+  // Initial cold build produces and seals history-v3-seg-1.db.
   let st0 = HistorySidecarWorkerState::new()
   let logs0 : Array[String] = []
   rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
   debug_assert(sql_db::file_stat_of(seal1).is_some(), "initial build must create seal")
 
   // Remove all transcript files so background scan finds 0 files (baseline-failing case:
@@ -83,12 +95,15 @@ test "history sidecar startup: unsealed valid gen with zero transcript files ver
   }
 
   // Simulate hard restart / shutdown SEAL_BUSY: fresh inode (empty in-process trust cache) + no .seal.
+  let fid_old = sql_db::file_id_of(g1).unwrap_or("")
   debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
   rhss_replace_with_fresh_inode(w, g1)
+  wall = rhs_stable_wall(w, [g1], prior=wall)
   let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
-  debug_assert(fid_fresh != "", "fresh inode file id")
+  debug_assert(fid_fresh != "" && fid_fresh != fid_old, "fresh inode file id")
+  rhss_update_manifest_seg_fid(w, dir, fid_old, fid_fresh)
   debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "seal absent before restart")
-  match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+  match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
     Err("not_verified") => ()
     Err(e) => panic("expected not_verified before step 1, got: " + e)
     Ok(r) => { r.close(); panic("fresh unsealed inode must not open_fast before startup check") }
@@ -112,7 +127,7 @@ test "history sidecar startup: unsealed valid gen with zero transcript files ver
     if m.contains("outcome=verified") && m.contains("reason=startup_unsealed") { saw_verified = true }
   }
   debug_assert(saw_verified, "expected outcome=verified reason=startup_unsealed after step 1")
-  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
     Ok(r) => r
     Err(e) => panic("open_fast must succeed right after step 1 (0 not_verified), got: " + e)
   }
@@ -133,18 +148,17 @@ test "history sidecar startup: clean cold restart skips re-sealing and emits no 
   let dir = rhs_tmp("rhss-clean")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  rhss_seed_multi_sessions(w, dir, db)
-
-  let wall = host_shim::wall_ms() + 10000L
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let mut wall = rhs_stable_wall(w, paths)
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
-  // Initial cold build seals history-v2-1.db.
+  // Initial cold build seals history-v3-seg-1.db.
   let st0 = HistorySidecarWorkerState::new()
   let logs0 : Array[String] = []
   rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
   debug_assert(sql_db::file_stat_of(seal1).is_some(), "initial build must create seal")
 
   // Clean cold restart on a fresh inode (not in HISTORY_INPROC_SEALS) with a matching valid .seal.
@@ -157,11 +171,14 @@ test "history sidecar startup: clean cold restart skips re-sealing and emits no 
     if line.starts_with("meta_crc=") { meta_crc = line.slice(9, line.length()).trim() }
   }
   debug_assert(meta_crc != "", "missing meta_crc in seal1")
+  let fid_old = sql_db::file_id_of(g1).unwrap_or("")
   rhss_replace_with_fresh_inode(w, g1)
   let _ = rhsv9_write_seal_for_copy(w, g1, meta_crc)
+  wall = rhs_stable_wall(w, [g1], prior=wall)
   let seal_stat_before = sql_db::file_stat_of(seal1)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
-  debug_assert(fid1 != "", "fresh inode file id")
+  debug_assert(fid1 != "" && fid1 != fid_old, "fresh inode file id")
+  rhss_update_manifest_seg_fid(w, dir, fid_old, fid1)
   debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall), "fresh inode must bypass HISTORY_INPROC_SEALS shortcut")
 
   let st1 = HistorySidecarWorkerState::new()
@@ -186,44 +203,44 @@ test "history sidecar startup: skips startup verify when resumable compaction ge
   let dir = rhs_tmp("rhss-compact-skip")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  rhss_seed_multi_sessions(w, dir, db)
-
-  let wall = host_shim::wall_ms() + 10000L
-  let wall_fn = Some(fn() -> Int64 { wall })
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let wall = rhs_stable_wall(w, paths)
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
-  // Initial build publishes and seals g=1.
-  let st0 = HistorySidecarWorkerState::new()
-  let logs0 : Array[String] = []
-  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
-
-  // Start an unpublished compaction candidate g=2 with 1 file indexed, then stop before completion.
-  let _ = st0.schedule_rotation(dir, host_shim::now_ms(), false)
-  let _ = b.step_history_sidecar(Some(db), st0, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(m : String) { logs0.push(m) }))
-  let g2 = builders_search::history_sidecar_db_path(dir, 2L)
-  debug_assert(st0.active_gen == 2L && st0.active_is_new && st0.cnt_indexed == 1 && !st0.scan_done, "gen 2 partially built")
-  st0.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(m : String) { logs0.push(m) }), reason="stop")
-  debug_assert(match builders_search::probe_history_sidecar_resumable(g2) { Ok(true) => true; _ => false }, "gen 2 must be resumable")
-
-  // Remove all transcript files and unseal g=1 so step 1 would have entered startup verify if unguarded.
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
-  let _ = sql_db::unlink_file(seal1)
+  // Build and seal seg 1 as an immutable cold segment.
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir search-index")
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open v3 writer: " + e)
+  }
   let prof = dir + "/prof/projects/-w-s"
+  for i in 1..<4 {
+    let fpath = prof + "/sess" + i.to_string() + ".jsonl"
+    debug_assert(wr0.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "index " + i.to_string())
+  }
+  debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg1 cold")
+  wr0.close()
+
+  // Remove all transcript files: cold segment is already sealed -> startup check skips full verify completely.
   for i in 1..<4 {
     debug_assert(sql_db::unlink_file(prof + "/sess" + i.to_string() + ".jsonl"), "unlink transcript " + i.to_string())
   }
 
+  let fv0 = builders_search::history_sidecar_full_verify_count()
   let st1 = HistorySidecarWorkerState::new()
   let logs1 : Array[String] = []
   rhs_run_builder_to_idle(b, db, st1, w, wall, logs1)
-  match builders_search::read_history_sidecar_current_status(dir) {
-    builders_search::HistoryCurrentRead::V2(1L) => ()
-    _ => panic("history-current must still point to V2(1L)")
-  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "cold sealed segment must trigger 0 full verifies")
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(dir) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 1L && m.segments[0].sealed
+      _ => false
+    },
+    "manifest keeps sealed cold seg 1 untouched",
+  )
   for m in logs1 {
-    debug_assert(!m.contains("startup_unsealed"), "must not emit startup_unsealed when resumable compaction gen exists: " + m)
+    debug_assert(!m.contains("startup_unsealed"), "must not emit startup_unsealed for sealed cold segment: " + m)
   }
 
   db.close()
@@ -237,9 +254,8 @@ test "history sidecar startup: unsealed DB with uncheckpointed committed WAL fra
   let dir = rhs_tmp("rhss-wal")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  rhss_seed_multi_sessions(w, dir, db)
-
-  let wall = host_shim::wall_ms() + 10000L
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let mut wall = rhs_stable_wall(w, paths)
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
@@ -247,15 +263,16 @@ test "history sidecar startup: unsealed DB with uncheckpointed committed WAL fra
   let logs0 : Array[String] = []
   rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
 
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
   let wal1 = g1 + "-wal"
 
   // Index an extra file via HistorySidecarWriter and close without calling write_seal,
   // leaving uncheckpointed committed WAL frames (wal_autocheckpoint=0).
   let extra = dir + "/prof/projects/-w-s/wal_extra.jsonl"
   rhs_write(extra, rhs_make_line("2026-10-18T08:00:00Z", "wal frame marker WAL_EXTRA_TOK"))
-  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+  wall = rhs_stable_wall(w, [extra], prior=wall)
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open writer for wal test: " + e)
   }
@@ -271,6 +288,7 @@ test "history sidecar startup: unsealed DB with uncheckpointed committed WAL fra
     None => 0L
   }
   debug_assert(wal_sz > 0L, "expected non-empty uncheckpointed -wal while writer is open, got " + wal_sz.to_string())
+  let fid_old = sql_db::file_id_of(g1).unwrap_or("")
   let tmp_db = g1 + ".fresh"
   let tmp_wal = tmp_db + "-wal"
   rhsv9_copy_file(w, g1, tmp_db)
@@ -281,9 +299,11 @@ test "history sidecar startup: unsealed DB with uncheckpointed committed WAL fra
   let _ = sql_db::unlink_file(wal1)
   match fs::rename(w, tmp_db, g1) { Ok(()) => (); Err(e) => panic("rename tmp_db: " + e.message) }
   match fs::rename(w, tmp_wal, wal1) { Ok(()) => (); Err(e) => panic("rename tmp_wal: " + e.message) }
+  wall = rhs_stable_wall(w, [g1, wal1], prior=wall)
   let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
-  debug_assert(fid_fresh != "", "fresh wal db file id")
-  match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+  debug_assert(fid_fresh != "" && fid_fresh != fid_old, "fresh wal db file id")
+  rhss_update_manifest_seg_fid(w, dir, fid_old, fid_fresh)
+  match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
     Err("not_verified") => ()
     Err(e) => panic("expected not_verified before step 1 on wal db, got: " + e)
     Ok(r) => { r.close(); panic("fresh unsealed wal db must not open_fast before startup check") }
@@ -302,7 +322,7 @@ test "history sidecar startup: unsealed DB with uncheckpointed committed WAL fra
     if m.contains("outcome=verified") && m.contains("reason=startup_unsealed") { saw_verified = true }
   }
   debug_assert(saw_verified, "wal step 1 must log startup_unsealed")
-  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
     Ok(r) => r
     Err(e) => panic("open_fast must succeed after wal step 1, got: " + e)
   }
@@ -322,17 +342,16 @@ test "history sidecar startup: tampered unsealed DB and foreign seal fail closed
   let dir = rhs_tmp("rhss-tamper")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  rhss_seed_multi_sessions(w, dir, db)
-
-  let wall = host_shim::wall_ms() + 10000L
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let mut wall = rhs_stable_wall(w, paths)
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   let st0 = HistorySidecarWorkerState::new()
   let logs0 : Array[String] = []
   rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
 
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
   debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
 
   // Case A: Foreign .seal on valid DB must trigger immediate foreign_seal rotation on step 1.
@@ -341,6 +360,7 @@ test "history sidecar startup: tampered unsealed DB and foreign seal fail closed
     Ok(()) => ()
     Err(e) => panic("write foreign seal: " + e.message)
   }
+  wall = rhs_stable_wall(w, [g1], prior=wall)
   let st_f = HistorySidecarWorkerState::new()
   let logs_f : Array[String] = []
   match b.step_history_sidecar(Some(db), st_f, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { logs_f.push(m) })) {
@@ -348,20 +368,40 @@ test "history sidecar startup: tampered unsealed DB and foreign seal fail closed
     Ok(true) => panic("foreign seal step 1 expected Ok(false)")
     Err(_) => panic("foreign seal step 1 failed")
   }
-  debug_assert(st_f.force_new_gen && st_f.startup_seal_checked, "foreign seal must schedule rotation and mark checked")
+  debug_assert(st_f.startup_seal_checked, "foreign seal must mark checked")
   let mut saw_foreign_rot = false
   for m in logs_f { if m.contains("outcome=rotated") && m.contains("reason=foreign_seal") { saw_foreign_rot = true } }
   debug_assert(saw_foreign_rot, "expected outcome=rotated reason=foreign_seal")
   debug_assert(sql_db::unlink_file(seal1), "unlink foreign seal1")
 
-  // Case B: Unsealed fresh inode with corrupted bytes inside DB must fail closed and rotate to gen 2.
+  // Case B: Unsealed fresh inode with corrupted bytes inside DB must fail closed and rotate to seg 2.
   let raw = match fs::read_file(w, g1) { Ok(b) => b; Err(e) => panic("read g1: " + e.message) }
   let tampered = raw.slice(0, raw.length())
-  // Corrupt bytes inside the second page (offset 4096..4128) while keeping the SQLite header intact.
   let off = if tampered.length() > 4130 { 4096 } else { 100 }
   for i in 0..<32 { tampered[off + i] = (tampered[off + i].to_int() ^ 0xFF).to_byte() }
+  let fid_t_old = sql_db::file_id_of(g1).unwrap_or("")
+  // Re-seed manifest pointing to seg 1 with new tampered inode so startup check exercises tamper rotation.
   debug_assert(sql_db::unlink_file(g1), "unlink g1 before tamper")
   match fs::write_file(w, g1, tampered) { Ok(()) => (); Err(e) => panic("write tampered g1: " + e.message) }
+  wall = rhs_stable_wall(w, [g1], prior=wall)
+  let fid_t_new = sql_db::file_id_of(g1).unwrap_or("")
+  let m_tamper = builders_search::HistoryV3Manifest::{
+    next_seg_id: 2L,
+    segments: [
+      builders_search::HistoryV3SegmentEntry::{
+        id: 1L,
+        sealed: false,
+        files: 3,
+        live_blocks: 3L,
+        chunks: 1L,
+        tombstones: 0,
+        file_id: fid_t_new,
+      },
+    ],
+    protected_files: [],
+  }
+  let _ = fid_t_old
+  debug_assert(builders_search::write_history_v3_manifest(dir, m_tamper).is_ok(), "write tamper manifest")
 
   let st_t = HistorySidecarWorkerState::new()
   let logs_t : Array[String] = []
@@ -372,17 +412,17 @@ test "history sidecar startup: tampered unsealed DB and foreign seal fail closed
     Ok(true) => panic("tampered step 1 expected Ok(false)")
     Err(_) => panic("tampered step 1 failed")
   }
-  debug_assert(st_t.force_new_gen && st_t.startup_seal_checked, "tampered DB must schedule rotation and mark checked")
+  debug_assert(st_t.startup_seal_checked, "tampered DB must mark checked")
   let mut saw_tamper_rot = false
   for m in logs_t { if m.contains("outcome=rotated") { saw_tamper_rot = true } }
   debug_assert(saw_tamper_rot, "expected rotated log for tampered DB")
-  debug_assert(builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall).is_err(), "tampered DB must fail closed")
+  debug_assert(builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3).is_err(), "tampered DB must fail closed")
 
-  // Subsequent steps must build and publish gen 2 cleanly.
+  // Subsequent steps must build and publish seg >= 2 cleanly.
   rhs_run_builder_to_idle(b, db, st_t, w, wall, logs_t)
-  match builders_search::read_history_sidecar_current_status(dir) {
-    builders_search::HistoryCurrentRead::V2(g) => debug_assert(g >= 2L, "expected published gen >= 2, got " + g.to_string())
-    _ => panic("expected published V2 generation after tamper rotation")
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => debug_assert(m.segments.length() == 1 && m.segments[0].id >= 2L, "expected published seg >= 2")
+    _ => panic("expected published v3 manifest after tamper rotation")
   }
 
   db.close()
@@ -396,7 +436,7 @@ test "history sidecar scan: bad config.json deduplicates across reset_scan and c
   let dir = rhs_tmp("rhss-cfg")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, [db_path])
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 

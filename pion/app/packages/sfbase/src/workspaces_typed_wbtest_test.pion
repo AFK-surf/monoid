@@ -35,3 +35,43 @@ test "workspaces read as a struct via view_mark, last_said, topic_value_held, an
   } }
   if workspace_station_count(ns_src, "ws1") is Some(_) { panic("workspace_station_count must return None when stations missing") }
 }
+
+test "accounts typed view clears last_said on account switch or sign-out and keeps it on identical re-emit" {
+  last_said_set([])
+  last_accounts.v = Option::None
+  let alice = core_bus::TypedView::Accounts(core_bus::Rows::of([
+    core_bus::TypedWorkspaceAccountInfo::{ sub: "u-a", email: "a@example.com", name: "Alice", picture: "" },
+  ]))
+  if !core_bus::view_is_sensitive(alice) { panic("accounts must be sensitive") }
+  let bob = core_bus::TypedView::Accounts(core_bus::Rows::of([
+    core_bus::TypedWorkspaceAccountInfo::{ sub: "u-b", email: "b@example.com", name: "Bob", picture: "" },
+  ]))
+  let empty = core_bus::TypedView::Accounts(core_bus::Rows::of([]))
+  let mark_a1 = codec::Json::String("acct 1")
+  let mark_a2 = codec::Json::String("acct 2")
+  let mark_b = codec::Json::String("acct 3")
+  let mark_empty = codec::Json::String("acct 4")
+  let cur_mark : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(mark_a1))
+  let src = Source::{ ..made_source(), topic_read: fn(name, _) {
+    if name == "accounts" { Topic::{ value: cur_mark.v, error: Option::None, version: 1 } } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  } }
+  dl_marked(mark_a1, alice, fn() { let _ = read_topic_state(src, "accounts", collections::ordered_map_new()) })
+  if accounts_view_of(Some(tt_codec("[{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"Alice\"}]"))) is Option::None { panic("json fallback") }
+  last_put(src, "workspaces", collections::ordered_map_new(), "workspaces", codec::Json::String("ws-a"))
+  if last_said.v.length() != 1 { panic("expected seeded last_said") }
+  // Same account content with fresh native view_mark: must keep last_said.
+  cur_mark.v = Some(mark_a2)
+  dl_marked(mark_a2, alice, fn() { let _ = read_topic_state(src, "accounts", collections::ordered_map_new()) })
+  if last_said.v.length() != 1 { panic("identical accounts re-emit must keep last_said") }
+  // Account switch: must clear last_said.
+  cur_mark.v = Some(mark_b)
+  dl_marked(mark_b, bob, fn() { let _ = read_topic_state(src, "accounts", collections::ordered_map_new()) })
+  if last_said.v.length() != 0 { panic("account switch must clear last_said") }
+  // Re-seed and sign out to []: must clear last_said.
+  last_put(src, "workspaces", collections::ordered_map_new(), "workspaces", codec::Json::String("ws-b"))
+  cur_mark.v = Some(mark_empty)
+  dl_marked(mark_empty, empty, fn() { let _ = read_topic_state(src, "accounts", collections::ordered_map_new()) })
+  if last_said.v.length() != 0 { panic("sign-out must clear last_said") }
+  // Reset cleanly.
+  last_accounts.v = Option::None
+}

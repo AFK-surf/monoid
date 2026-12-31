@@ -506,8 +506,8 @@ test "handshake refusals preserve structured CoreError across station RPCs and r
     let rk = rr_thread_key(addr, 7)
     core.read_recovery.queued_target.set(rk, 3)
     core.read_recovery.waiters.set(rk, [ReadCallWaiter::{
-      target: 3,
-      done: fn(r : Result[Int, protocol::CoreError]) -> Unit {
+      target: 3L,
+      done: fn(r : Result[Int64, protocol::CoreError]) -> Unit {
         match r {
           Err(e) => rr_res[0] = Some(e)
           Ok(_) => panic("pump_read_thread_k unexpectedly succeeded")
@@ -738,7 +738,7 @@ test "non-handshake transport failures keep existing CoreError behavior" {
   let rr_off : Array[Option[protocol::CoreError]] = [None]
   let rk = rr_thread_key(addr, 8)
   core.read_recovery.queued_target.set(rk, 1)
-  core.read_recovery.waiters.set(rk, [ReadCallWaiter::{ target: 1, done: fn(r) { match r { Err(e) => rr_off[0] = Some(e); Ok(_) => panic("unexpected ok") } } }])
+  core.read_recovery.waiters.set(rk, [ReadCallWaiter::{ target: 1L, done: fn(r) { match r { Err(e) => rr_off[0] = Some(e); Ok(_) => panic("unexpected ok") } } }])
   core.pump_read_thread_k(addr, 8, st.transport(), false)
   pt_settle(rt)
   hr_must_err("read_recovery offline", rr_off[0], offline_want)

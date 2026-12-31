@@ -56,6 +56,7 @@ pub struct DragFxWorst {
   pub subs : Int
   pub items : Int
   pub topic : String
+  pub page : String
   pub wd_ms : Double
   pub wb_ms : Double
   pub ed_ms : Double
@@ -99,9 +100,19 @@ fn drag_fx_nonneg_int(n : Int) -> Int {
 }
 
 ///|
+/// Sets the reader returning the active page kind when `drag_fx_record` records a slow drag flush.
+pub fn set_drag_fx_page_reader(f : Option[() -> String]) -> Unit {
+  drag_fx_page_reader.v = f
+}
+
+///|
 fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool, prof : signals::FlushProfile, ts_ms : Double, ts_n : Int) -> Unit {
   guard ms >= 4.0 else { return }
   if drag_fx_worst.v is Some(prev) && ms <= prev.wall_ms { return }
+  let page = match drag_fx_page_reader.v {
+    Some(f) => signals::untracked(f)
+    Option::None => ""
+  }
   drag_fx_worst.v = Some(DragFxWorst::{
     wall_ms: ms,
     cpu_ms: if before >= 0.0 && after >= before { after - before } else { -1.0 },
@@ -113,6 +124,7 @@ fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool, pr
     subs: drag_flush_subs.v,
     items: drag_flush_items.v,
     topic: if drag_flush_top_topic.v == "" { "?" } else { drag_flush_top_topic.v },
+    page: page,
     wd_ms: drag_fx_nonneg_ms(prof.watch_dirty_ms),
     wb_ms: drag_fx_nonneg_ms(prof.watch_body_ms),
     ed_ms: drag_fx_nonneg_ms(prof.effect_dirty_ms),
@@ -168,10 +180,8 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
     Some(l) => l
     Option::None => {
       let l = Later::{ base: s.value, items: [], whole: false }
-      s.drag_later = Some(l)
-      if !self.drag_deferred_ids.contains(id) {
-        self.drag_deferred_ids.push(id)
-      }
+      self.sub_set_drag_later(s, Some(l))
+      self.drag_deferred_ids.push_back(id)
       l
     }
   }
@@ -186,13 +196,12 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
 ///|
 /// Whether a message of any subscription waits (Client::drag_later_at).
 fn Client::has_drag_deferred(self : Client) -> Bool {
-  for id in self.drag_deferred_ids {
+  while self.drag_deferred_ids.head is Some(id) {
     match collections::ordered_map_get_mapkey(self.subs, id) {
       Some(s) if s.drag_later is Some(_) => return true
-      _ => ()
+      _ => self.drag_deferred_ids.remove(id)
     }
   }
-  self.drag_deferred_ids.clear()
   false
 }
 
@@ -207,8 +216,7 @@ fn Client::drag_deferred_of(self : Client, id : Int) -> Bool {
 
 ///|
 fn Client::take_one_drag_deferred(self : Client) -> Option[(Int, Array[LaterItem])] {
-  while self.drag_deferred_ids.length() > 0 {
-    let id = collections::arr_remove(self.drag_deferred_ids, 0)
+  while self.drag_deferred_ids.pop_front() is Some(id) {
     let items = self.take_sub_drag_deferred(id)
     if items.length() > 0 { return Some((id, items)) }
   }
@@ -220,7 +228,7 @@ fn Client::take_one_drag_deferred(self : Client) -> Option[(Int, Array[LaterItem
 /// none waits after.
 fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[LaterItem])] {
   let out : Array[(Int, Array[LaterItem])] = []
-  let ids = self.drag_deferred_ids.copy()
+  let ids = self.drag_deferred_ids.to_array()
   self.drag_deferred_ids.clear()
   for id in ids {
     let texts = self.take_sub_drag_deferred(id)
@@ -234,8 +242,9 @@ fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[LaterItem]
 ///|
 /// The messages of subscription `id` that wait, in the order they came; none of it waits after.
 fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[LaterItem] {
+  self.drag_deferred_ids.remove(id)
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) && s.drag_later is Some(l) else { return [] }
-  s.drag_later = Option::None
+  self.sub_set_drag_later(s, Option::None)
   l.items.copy()
 }
 
@@ -249,9 +258,10 @@ fn Client::reset_drag_age_if_empty(self : Client) -> Unit {
 
 ///|
 fn Client::discard_drag_later(self : Client, s : Sub) -> Unit {
+  self.drag_deferred_ids.remove(s.id)
   guard s.drag_later is Some(_) else { return }
   later_clear_opt(s.drag_later)
-  s.drag_later = Option::None
+  self.sub_set_drag_later(s, Option::None)
   self.reset_drag_age_if_empty()
 }
 
@@ -259,16 +269,17 @@ fn Client::discard_drag_later(self : Client, s : Sub) -> Unit {
 /// Nothing waits: what did is let go of, never taken (and no quiet window stands: what it covered is gone).
 fn Client::clear_drag_deferred(self : Client) -> Unit {
   wire_defer_until.v = -1.0
-  for id in self.drag_deferred_ids {
+  let ids = self.drag_deferred_ids.to_array()
+  self.drag_deferred_ids.clear()
+  for id in ids {
     match collections::ordered_map_get_mapkey(self.subs, id) {
       Some(s) => {
         later_clear_opt(s.drag_later)
-        s.drag_later = Option::None
+        self.sub_set_drag_later(s, Option::None)
       }
       Option::None => ()
     }
   }
-  self.drag_deferred_ids.clear()
   self.reset_drag_age_if_empty()
 }
 
@@ -277,8 +288,6 @@ fn Client::clear_drag_deferred(self : Client) -> Unit {
 /// (Sub.later), read as that is (Sub::catch_up, its kept value, one asked from it), its version on by one.
 fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
   guard s.drag_later is Some(l) else { return }
-  s.drag_later = Option::None
-  self.reset_drag_age_if_empty()
   match s.later {
     Some(had) => {
       if l.whole {
@@ -288,10 +297,16 @@ fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
       for item in l.items {
         had.items.push(item)
       }
+      self.sub_set_drag_later(s, Option::None)
     }
-    Option::None => s.later = Some(l)
+    Option::None => {
+      self.sub_set_later(s, Some(l))
+      self.sub_set_drag_later(s, Option::None)
+    }
   }
-  s.held = Option::None
+  self.drag_deferred_ids.remove(s.id)
+  self.reset_drag_age_if_empty()
+  self.sub_set_held(s, Option::None)
   s.version = if s.version <= 0 { 1 } else { s.version + 1 }
 }
 

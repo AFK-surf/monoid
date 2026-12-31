@@ -11,8 +11,8 @@ import "station_jobs"
 fn capture_session_changes(engine : SessionEngine) -> Array[String] {
   engine.tr.drain()
   let frames : Array[String] = []
-  (engine.tr.as_transport().set_on_frame)(fn(frame) {
-    match base_codec::json_get(frame.head, "changes") {
+  (engine.tr.as_transport().set_on_frame)(fn(said) {
+    match base_codec::json_get(said, "changes") {
       Some(rows) => {
         let body = base_codec::json_stringify(rows)
         if body.contains("\"type\":\"session\"") { frames.push(body) }

@@ -137,11 +137,6 @@ test "parse_codex: each notification's events and live steps, as the TypeScript 
       same_json(state),
       "notice " + i.to_string() + " (" + method + "): the live steps after it",
     )
-    assert_eq_codex(
-      cstr(Live::of_state(live.state()).state()),
-      same_json(state),
-      "notice " + i.to_string() + " (" + method + "): state roundtrip",
-    )
   }
 }
 
@@ -159,12 +154,6 @@ test "parse_codex: each failure's reason, as the TypeScript station said it" {
       "error " + i.to_string() + ": " + info + " " + msg,
     )
   }
-}
-
-test "parse_codex: the live steps of a station from before, and none" {
-  let live = Live::of_state(cparse("{\"open\":[\"a\",\"b\",\"a\"],\"phase\":\"working\"}"))
-  assert_eq_codex(cstr(live.state()), "{\"open\":[\"a\",\"b\"],\"phase\":\"working\"}", "dedup open")
-  assert_eq_codex(cstr(Live::of_state(js_json::JValue::Null).state()), "{\"open\":[],\"phase\":null}", "null state")
 }
 
 test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud801" {
@@ -191,14 +180,11 @@ test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud
     "[{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"m\\ud801\",\"step\":\"text\"}},{\"type\":\"item\",\"id\":\"m\\ud801\",\"open\":true,\"by\":\"said\"}]",
     "start ud801",
   )
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, live.state(), codex_fmt_num)
-  assert_eq_codex(sb.to_string(), "{\"open\":[\"m\\ud800\",\"m\\ud801\"],\"phase\":\"working\",\"model\":[\"m\\ud801\"]}", "state both open")
+  assert_eq_codex(cstr(live.state()), "{\"open\":[\"m\\ud800\",\"m\\ud801\"],\"phase\":\"working\",\"model\":[\"m\\ud801\"]}", "state both open")
 
-  // Round-trip through of_state and close only m\ud800
-  let again = Live::of_state(cparse(sb.to_string()))
+  // Close only m\ud800
   let end1 = events_with(
-    again,
+    live,
     "item/completed",
     cparse("{\"item\":{\"type\":\"commandExecution\",\"id\":\"m\\ud800\"}}"),
     codex_fmt_num,
@@ -208,11 +194,11 @@ test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud
     "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"responding\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m\\ud800\"}},{\"type\":\"item\",\"id\":\"m\\ud800\",\"open\":false}]",
     "end ud800 only",
   )
-  assert_eq_codex(cstr(again.state()), "{\"open\":[\"m\\ud801\"],\"phase\":\"responding\",\"model\":[\"m\\ud801\"]}", "ud801 still open")
+  assert_eq_codex(cstr(live.state()), "{\"open\":[\"m\\ud801\"],\"phase\":\"responding\",\"model\":[\"m\\ud801\"]}", "ud801 still open")
 
   // turn/completed failure message preserves lone surrogate
   let fail_ev = events_with(
-    again,
+    live,
     "turn/completed",
     cparse("{\"turn\":{\"status\":\"failed\",\"error\":{\"message\":\"boom \\ud800 \\ud801\"}}}"),
     codex_fmt_num,

@@ -110,7 +110,7 @@ pub struct LReadTicket {
   pub mut state : ReadTicketState
 }
 
-/// Pure-value timer actions for `#live` (ZERO closures, ZERO `host.hub_timers` cycles).
+/// Pure-value timer actions for `#live` (ZERO closures).
 pub enum LiveTimerAction {
   RateDeadline(String, Int)
   ReleaseHold(String)
@@ -153,7 +153,7 @@ pub struct LiveState {
   pub stood : Map[String, Array[base_codec::Json]]
   pub stood_order : Array[String]
   pub mut took_tails : Bool
-  /// Protocol-visible monotonic counter (strictly 4 MB sites: watch n, held id, follow pending, live_end).
+  /// Protocol-visible monotonic counter (strictly 3 MB sites: watch n, held id, follow pending).
   pub mut next : Int
   /// Internal identity counter (PItem.tag, LSub.seq, LRate.gen_id, LReadTicket.id).
   pub mut internal_seq : Int
@@ -164,7 +164,6 @@ pub struct LiveState {
   /// Epoch-tagged pure-value timer actions (`timer_id -> (epoch, action)`).
   pub timer_actions : Map[Int, (Int, LiveTimerAction)]
   pub length_told : Map[String, Int]
-  pub ends : Map[Int, effect::Deferred[Unit]]
   /// Wakeup handles for queued `in_read_k` tickets (`ticket_id -> Deferred`), removed immediately on wake/cancel/reset.
   pub read_turns : Map[Int, effect::Deferred[Unit]]
   pub mut pending : Int
@@ -194,7 +193,6 @@ pub fn LiveState::new() -> LiveState {
     releases: Map::new(),
     timer_actions: Map::new(),
     length_told: Map::new(),
-    ends: Map::new(),
     read_turns: Map::new(),
     pending: 0,
   }
@@ -221,7 +219,6 @@ pub fn LiveState::retire(self : LiveState) -> Unit {
   self.releases.clear()
   self.timer_actions.clear()
   self.length_told.clear()
-  self.ends.clear()
   self.read_turns.clear()
   self.pending = 0
 }
@@ -916,7 +913,7 @@ pub fn LiveCtx::lnode_k(
   args : Array[base_codec::Json],
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, live_key, f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, live_key, f, args, k)
 }
 
 fn LiveCtx::tell(
@@ -928,7 +925,6 @@ fn LiveCtx::tell(
   if self.gen.counters.sealed {
     return
   }
-  (self.dispatch.mirror_actor)(key)
   self.gen.say_node([
     ("tell", sessions_core::jstr(f)),
     ("actor", sessions_core::jstr(key)),
@@ -1639,36 +1635,6 @@ pub fn LiveCtx::live_turn_end_k(
       other => k(other)
     }
   })
-}
-
-pub fn LiveCtx::live_end(self : LiveCtx, key : String) -> Int {
-  self.state.next = self.state.next + 1
-  let n = self.state.next
-  let d : effect::Deferred[Unit] = effect::Deferred::new()
-  self.state.ends.set(n, d)
-  self.lspawn(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.live_turn_end_k(key, fn(ex : effect::Exit[Unit]) -> Unit {
-      let _ = d.succeed(())
-      wk(ex)
-    })
-  })
-  n
-}
-
-pub fn LiveCtx::live_ended_k(
-  self : LiveCtx,
-  n : Int,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  match self.state.ends.get(n) {
-    Some(d) => {
-      d.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        let _ = self.state.ends.remove(n)
-        k(ex)
-      })
-    }
-    None => k(effect::Exit::Succeeded(()))
-  }
 }
 
 fn LiveCtx::tell_held(self : LiveCtx) -> Unit {
@@ -3417,18 +3383,6 @@ pub fn LiveCtx::reset(self : LiveCtx) -> Unit {
   l.holds.clear()
   l.holds_order.clear()
   l.length_told.clear()
-  if !self.gen.counters.sealed {
-    let ekeys = l.ends.keys()
-    for i in 0..<ekeys.length() {
-      match l.ends.get(ekeys[i]) {
-        Some(d) => {
-          let _ = d.succeed(())
-        }
-        None => ()
-      }
-    }
-  }
-  l.ends.clear()
   l.read_turns.clear()
   l.pending = 0
 }

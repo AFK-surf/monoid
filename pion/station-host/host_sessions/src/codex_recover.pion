@@ -3,7 +3,7 @@ import "host_runtime"
 import "host_upkeep"
 import "js_json"
 import "parse_codex"
-import "sessions_actors"
+import "sessions_core"
 import "station_common"
 import "station_drivers"
 import "station_ops"
@@ -23,6 +23,14 @@ let CODEX_TOOLS_FAILED : String = "codex thread's connection to the station's to
 let CODEX_NO_TOOLS_HOST : String = "codex is installed without its code mode host"
 let CODEX_UNLOADED : String = "exited: codex unloaded its thread under the turn"
 
+// A turn Codex's backend refused with nothing but `{"detail":"Bad Request"}` (FB-26).
+fn bare_bad_request(message : String) -> Bool {
+  match sessions_core::parse_json_strict(message) {
+    Ok(Obj(fields)) => fields.length() == 1 && fields[0].0 == "detail" && fields[0].1 is Str("Bad Request")
+    _ => false
+  }
+}
+
 // What `error` (a turn's, or a request's) says: the words a turn ends with (`generic` where it says none), and their
 // kind. A model unsupported and a bare Bad Request are said in the forms failover.pion and session_context.pion read.
 fn codex_failure(error : base_codec::Json, generic : String) -> (String, TurnFailKind) {
@@ -37,7 +45,7 @@ fn codex_failure(error : base_codec::Json, generic : String) -> (String, TurnFai
   if reason == "model_unsupported" {
     return (if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }, TurnFailKind::Other)
   }
-  if sessions_actors::bare_bad_request(message) { return ("{\"detail\":\"Bad Request\"}", TurnFailKind::Other) }
+  if bare_bad_request(message) { return ("{\"detail\":\"Bad Request\"}", TurnFailKind::Other) }
   let words = if message.trim() != "" { message.trim() } else { generic }
   let kind = if reason == "rate_limit" {
     TurnFailKind::RateLimit

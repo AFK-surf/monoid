@@ -2,11 +2,7 @@
 // `type` and `subtype` it reads, with fields of any kind under every key it reads (numbers past 2^53, NaN and
 // infinities, negative block indexes, lone surrogates of either half, NUL, U+2028, long runs, nesting), and lines cut
 // short, cut inside a UTF-8 sequence, with bytes put in or doubled (read as the reader reads lines). Nothing makes it
-// panic (as far as the process lives on: a panic fails the test unshrunk), and the live state it keeps between frames
-// (`Live::state`, what a station hands over) is lossless:
-//
-// - `claude_state_snapshot`: at a handover point the state reads back as itself, and a parser taken up from it
-//   answers every later frame as the one it was taken from and ends in the same state.
+// panic (as far as the process lives on: a panic fails the test unshrunk).
 
 import "js_json"
 import "prop"
@@ -203,86 +199,40 @@ fn pc_frame_whole(t : prop::Tape) -> js_json::JValue {
   js_json::JValue::Obj(head)
 }
 
-/// Lines and where the parser is handed over (to a station that takes its state up).
-struct PcCase {
-  lines : Array[String]
-  handover : Int
+fn pc_case(t : prop::Tape) -> Array[String] {
+  prop::array(t, 12, pc_line)
 }
 
-fn pc_case(t : prop::Tape) -> PcCase {
-  let lines = prop::array(t, 12, pc_line)
-  PcCase::{ lines, handover: t.draw(lines.length() + 1) }
-}
-
-fn pc_show(c : PcCase) -> String {
-  "handover at " + c.handover.to_string() + "\n" + c.lines.join("\n")
+fn pc_show(lines : Array[String]) -> String {
+  lines.join("\n")
 }
 
 fn pc_events(xs : Array[js_json::JValue]) -> String {
   pc_str(js_json::JValue::Arr(xs))
 }
 
-/// Every line read as the reader reads it (a line that is no JSON passed over) by one parser, and from the handover
-/// on by a second taken up from the first's state there: the state reads back as itself, and the second answers every
-/// later frame and ends in the state the first does. (A panic fails the test without a shrunk case: this property
-/// holds the parser to not panicking only as far as the process lives on.)
-fn pc_check(c : PcCase) -> Option[prop::PropFailure] {
+/// Every line read as the reader reads it (a line that is no JSON passed over). (A panic fails the test without a shrunk
+/// case: this property holds the parser to not panicking only as far as the process lives on.)
+fn pc_check(lines : Array[String]) -> Option[prop::PropFailure] {
   let live = Live::new()
   let turn = Turn::new()
   let now = fn() -> Double { 1796600000000.0 }
-  let mut taken : Option[Live] = None
-  let mine = StringBuilder::new()
-  let theirs = StringBuilder::new()
-  for i in 0..<(c.lines.length() + 1) {
-    if i == c.handover {
-      // (handed over as bytes: the snapshot written out and read back, never the first parser's own values)
-      let snap = pc_str(live.state())
-      let kept = match js_json::parse(snap) {
-        Ok(v) => v
-        Err(e) => return Some(prop::failure("claude_state_snapshot", "the snapshot does not read back: " + e + "\n" + snap))
-      }
-      let other = Live::of_state(kept)
-      let again = pc_str(other.state())
-      if again != snap {
-        return Some(prop::failure("claude_state_snapshot", "state " + snap + " reads back as " + again))
-      }
-      taken = Some(other)
-    }
-    if i == c.lines.length() {
-      break
-    }
-    let frame = match js_json::parse(c.lines[i]) {
+  for line in lines {
+    let frame = match js_json::parse(line) {
       Ok(v) => v
       Err(_) => continue
     }
-    let got = pc_events(live.feed_with(frame, now, pc_fmt))
-    match taken {
-      Some(other) => {
-        mine.write_string(got + "\n")
-        theirs.write_string(pc_events(other.feed_with(frame, now, pc_fmt)) + "\n")
-      }
-      None => ()
-    }
+    let _ = pc_events(live.feed_with(frame, now, pc_fmt))
+    let _ = pc_str(live.state())
     let emitted : Array[js_json::JValue] = []
     on_frame_with(frame, turn, fn(e : js_json::JValue) -> Unit { emitted.push(e) }, fn() -> Unit { () }, now, fn(_n : String) -> Unit { () }, pc_fmt)
     let _ = pc_events(emitted)
     let _ = pc_str(background_of(turn))
   }
-  match taken {
-    Some(other) => {
-      if mine.to_string() != theirs.to_string() {
-        return Some(prop::failure("claude_state_snapshot", "after the handover it answered\n" + theirs.to_string() + "where it would have answered\n" + mine.to_string()))
-      }
-      if pc_str(other.state()) != pc_str(live.state()) {
-        return Some(prop::failure("claude_state_snapshot", "it ends in " + pc_str(other.state()) + ", not " + pc_str(live.state())))
-      }
-    }
-    None => ()
-  }
   None
 }
 
-test "pbt parse_claude: any frames parse without panic and the live state hands over losslessly" {
+test "pbt parse_claude: any frames parse without panic" {
   prop::check_tape("parse_claude_frames", prop::config(PC_CASES), pc_case, pc_check, pc_show, max_choices=8192)
 }
 

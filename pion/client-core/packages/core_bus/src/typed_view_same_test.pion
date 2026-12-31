@@ -532,6 +532,15 @@ test "drivePlace round-trips exact fields, omits None of, accepts null of, valid
       panic("omitted of emit mismatch: " + view_text(TypedView::DrivePlace(vo)).1)
     }
   }
+  // Above I54_MAX (9007199254740992.0), Double stays formatted as float on write; within I54, integerized.
+  let big_f = TypedDrivePlace::{ at: 9007199254740992.0, of: Some(10.0), changed: 1L }
+  if view_text(TypedView::DrivePlace(big_f)).1 != "{\"at\":9007199254740992.0,\"of\":10,\"changed\":1}" {
+    panic("drivePlace i54 boundary mismatch: " + view_text(TypedView::DrivePlace(big_f)).1)
+  }
+  let raw_str_only = "{\"k.e-0\":\"v.e-0\"}"
+  if !physical_equal(normalize_exact_json_ints(raw_str_only), raw_str_only) {
+    panic("normalize_exact_json_ints must skip string contents")
+  }
   for pair in [
     ("0", "0"),
     ("-0.0", "0"),
@@ -578,4 +587,17 @@ test "drivePlace round-trips exact fields, omits None of, accepts null of, valid
   ] {
     if same_view(Some(TypedView::DrivePlace(view)), Some(TypedView::DrivePlace(diff))) { panic("changed drivePlace equated") }
   }
+}
+
+test "rigs and devices typed views are sensitive, default omitted fields, and compare by equality" {
+  let min_rigs = "{\"locked\":false,\"app\":true,\"rigs\":[{\"id\":\"r1\",\"name\":\"Rig\",\"owner\":\"u1\",\"ownerEmail\":\"u@example.com\",\"mine\":true,\"vouched\":true}]}"
+  guard view_read("rigs", min_rigs) is Some(TypedView::Rigs(rv)) else { panic("minimal rigs rejected") }
+  if rv.personal != "none" || rv.rigs.items[0].owner_name != "" || rv.rigs.items[0].open { panic("rigs defaults wrong") }
+  if !view_is_sensitive(TypedView::Rigs(rv)) { panic("rigs must be sensitive") }
+  let (_, rt) = view_text(TypedView::Rigs(rv))
+  guard view_read("rigs", rt) is Some(rv2) && typed_view_same(TypedView::Rigs(rv), rv2) else { panic("rigs roundtrip") }
+  let dev = TypedView::Devices(TypedDevicesView::{ app: true, devices: Rows::of([]) })
+  if !view_is_sensitive(dev) { panic("devices must be sensitive") }
+  let (_, dt) = view_text(dev)
+  guard view_read("devices", dt) is Some(dev2) && typed_view_same(dev, dev2) else { panic("devices roundtrip") }
 }

@@ -683,7 +683,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           kept.named(o.session,spec.cwd,!o.loading,header=run.header)
         } else {
           kept.session.session = js_json::utf16_units(o.session)
-          kept.session.opened(resumed=o.loading)
+          kept.session.opened()
         }
         state.tracker.session_id = o.session
         state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })

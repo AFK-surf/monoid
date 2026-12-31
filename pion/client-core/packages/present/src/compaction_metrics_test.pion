@@ -107,36 +107,36 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   // Amber (6 compactions, 3 recent) in zh
   let ag_amber = cm_make_agent(Some(6), [now - 90.0 * min, now - 60.0 * min, now - 30.0 * min])
   let card_amber = agent_card(ag_amber, live, [], "zh", now)
-  let ctx_amber = br_get(card_amber, "context")
-  if br_str(ctx_amber, "compactionLevel") != Some("amber") {
+  guard card_amber.context is Some(ctx_amber) else { panic("expected context meter on amber card") }
+  if ctx_amber.compaction_level != Some("amber") {
     panic("expected amber compactionLevel on context meter")
   }
-  if br_str(ctx_amber, "compactionText") != Some("压缩 6 次") {
+  if ctx_amber.compaction_text != Some("压缩 6 次") {
     panic("expected zh compactionText")
   }
-  let att_amber = br_arr(br_get(card_amber, "attention"))
-  if att_amber.length() != 1 || br_str(att_amber[0], "level") != Some("amber") || br_str(att_amber[0], "kind") != Some("compaction") {
+  let att_amber = card_amber.attention.items
+  if att_amber.length() != 1 || att_amber[0].level != "amber" || att_amber[0].kind != Some("compaction") {
     panic("expected 1 amber compaction attention handoff item")
   }
-  if br_str(att_amber[0], "text") != Some("上下文已压缩 6 次（近 3 小时 3 次）") {
+  if att_amber[0].text != "上下文已压缩 6 次（近 3 小时 3 次）" {
     panic("expected the zh compaction attention to say its counts alone")
   }
 
   // Red (12 compactions, 5 recent) in en
   let ag_red = cm_make_agent(Some(12), [now - 120.0 * min, now - 90.0 * min, now - 60.0 * min, now - 30.0 * min, now - 10.0 * min])
   let card_red = agent_card(ag_red, live, [], "en", now)
-  let ctx_red = br_get(card_red, "context")
-  if br_str(ctx_red, "compactionLevel") != Some("red") {
+  guard card_red.context is Some(ctx_red) else { panic("expected context meter on red card") }
+  if ctx_red.compaction_level != Some("red") {
     panic("expected red compactionLevel on context meter")
   }
-  if br_str(ctx_red, "compactionText") != Some("12× compacted") {
+  if ctx_red.compaction_text != Some("12× compacted") {
     panic("expected en compactionText")
   }
-  let att_red = br_arr(br_get(card_red, "attention"))
-  if att_red.length() != 1 || br_str(att_red[0], "level") != Some("red") || br_str(att_red[0], "kind") != Some("compaction") {
+  let att_red = card_red.attention.items
+  if att_red.length() != 1 || att_red[0].level != "red" || att_red[0].kind != Some("compaction") {
     panic("expected 1 red compaction attention handoff item")
   }
-  if br_str(att_red[0], "text") != Some("Context compacted 12 times (5 in last 3h)") {
+  if att_red[0].text != "Context compacted 12 times (5 in last 3h)" {
     panic("expected the en compaction attention to say its counts alone")
   }
 
@@ -155,7 +155,7 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   }
 }
 
-test "agent_card_shown preserves account attention kind and detail through AgentCardNote" {
+test "agent_card preserves account attention kind and detail through TypedAgentCardNote" {
   let detail = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
   let overview = base_codec::json_obj([
     (
@@ -172,18 +172,18 @@ test "agent_card_shown preserves account attention kind and detail through Agent
   ])
   let zh = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c1")), ("profile", base_codec::json_str("p-off"))]))
-  let card = agent_card_shown(agent_card(card_agent(overview, raw, zh), base_codec::json_obj([]), [], "zh", 0.0), zh)
-  let att = br_arr(br_get(card, "attention"))
+  let card = agent_card(card_agent(overview, raw, zh), base_codec::json_obj([]), [], "zh", 0.0)
+  let att = card.attention.items
   if att.length() != 2 {
     panic("expected account and disk attention notes")
   }
-  if br_str(att[0], "kind") != Some("account") || br_str(att[0], "level") != Some("red") {
+  if att[0].kind != Some("account") || att[0].level != "red" {
     panic("expected red account attention note")
   }
-  if br_str(att[0], "text") != Some("「lin@example.com」检查失败") || br_str(att[0], "more") != Some(detail) {
-    panic("expected failed check text and detail in AgentCardNote")
+  if att[0].text != "「lin@example.com」检查失败" || att[0].more != Some(detail) {
+    panic("expected failed check text and detail in TypedAgentCardNote")
   }
-  if br_str(att[1], "kind") != Some("disk") || br_str(att[1], "level") != Some("amber") || base_codec::json_get(att[1], "more").is_some() {
+  if att[1].kind != Some("disk") || att[1].level != "amber" || att[1].more.is_some() {
     panic("expected amber disk note without more")
   }
   let bare_raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c2")), ("profile", base_codec::json_str("p-bare"))]))
@@ -199,9 +199,9 @@ test "agent_card_shown preserves account attention kind and detail through Agent
       ]),
     ),
   ])
-  let bare_card = agent_card_shown(agent_card(card_agent(bare_overview, bare_raw, zh), base_codec::json_obj([]), [], "zh", 0.0), zh)
-  let bare_att = br_arr(br_get(bare_card, "attention"))
-  if bare_att.length() != 1 || br_str(bare_att[0], "kind") != Some("account") || base_codec::json_get(bare_att[0], "more").is_some() {
+  let bare_card = agent_card(card_agent(bare_overview, bare_raw, zh), base_codec::json_obj([]), [], "zh", 0.0)
+  let bare_att = bare_card.attention.items
+  if bare_att.length() != 1 || bare_att[0].kind != Some("account") || bare_att[0].more.is_some() {
     panic("expected bare account note to keep kind and omit blank more")
   }
 }

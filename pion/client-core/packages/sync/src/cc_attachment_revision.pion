@@ -77,6 +77,10 @@ fn read_revision(b : sql::Burst, st : String, key : String) -> sql::SqlResult[Op
 
 // Inside the burst's transaction: take it before the store's own write.
 fn forget_revision(b : sql::Burst, st : String, th : Int, removed : Bool = false) -> sql::SqlResult[Unit] {
+  forget_revision_i64(b, st, th.to_int64(), removed=removed)
+}
+
+fn forget_revision_i64(b : sql::Burst, st : String, th : Int64, removed : Bool = false) -> sql::SqlResult[Unit] {
   if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let key = th.to_string()
   if store::delete_station_doc(b.db, st, "memory\nattachmentPending/" + key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -161,7 +165,7 @@ struct RevisionReads {
   mut cut : Int64
   // Every page read before it is stale (the bound below, a stream that missed events).
   mut floor : Int64
-  changed : Map[Int, Int64]
+  changed : Map[Int64, Int64]
   running : Map[Int, RevisionRead]
   mut stream : Int
   mut checking_list : Option[Int64]
@@ -178,6 +182,10 @@ fn RevisionReads::new() -> RevisionReads {
 }
 
 fn RevisionReads::moved(self : RevisionReads, th : Int) -> Unit {
+  self.moved_i64(th.to_int64())
+}
+
+fn RevisionReads::moved_i64(self : RevisionReads, th : Int64) -> Unit {
   if self.changed.length() >= 512 && !self.changed.contains(th) {
     self.floor = self.cut
     self.changed.clear()
@@ -187,13 +195,21 @@ fn RevisionReads::moved(self : RevisionReads, th : Int) -> Unit {
 }
 
 fn RevisionReads::since(self : RevisionReads, th : Int, cut : Int64) -> Bool {
+  self.since_i64(th.to_int64(), cut)
+}
+
+fn RevisionReads::since_i64(self : RevisionReads, th : Int64, cut : Int64) -> Bool {
   cut < self.cut && (cut < self.floor || self.changed.get(th).unwrap_or(0L) > cut)
 }
 
 // A page read at `cut` (-1: not of a read that can race) is put only where no log of
 // its thread was rewritten since; otherwise it is asked again as it was asked.
 fn RevisionReads::stale(self : RevisionReads, th : Int, cut : Int64) -> Bool {
-  cut >= 0L && self.since(th, cut)
+  self.stale_i64(th.to_int64(), cut)
+}
+
+fn RevisionReads::stale_i64(self : RevisionReads, th : Int64, cut : Int64) -> Bool {
+  cut >= 0L && self.since_i64(th, cut)
 }
 
 fn ClientCore::revision_cut(self : ClientCore, st : String) -> Int64 {
@@ -255,7 +271,7 @@ fn ClientCore::revision_page(
           _ => ()
         }
       } else {
-        match put_entry(b, st, th, n, raw, sources) {
+        match put_entry(b, st, th.to_int64(), n, raw, sources) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -433,8 +449,8 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
                   // (one the station says is let go to the cloud archive is read only as it is opened)
                   if store::log_max_n(self.db, "entry", st, th) is sql::SqlResult::Ok(top) && top.to_int64() < last &&
                   (self.has_open_chat_sub_for_thread(st, th) || (top > 0 && !summary_cloud_evicted(body))) {
-                    ev.dirty_threads.set(th, true)
-                    (ev.on_thread_dirty)(th)
+                    ev.dirty_threads.set(th.to_int64(), true)
+                    (ev.on_thread_dirty)(th.to_int64())
                   }
                   self.outbox.tell(CoreEvent::OverlayApplied(st, th.to_string(), "chat_window"))
                   again[0] = true
@@ -533,7 +549,7 @@ fn ClientCore::restore_revisions(self : ClientCore, ev : StationEvents, after : 
 
 // A whole replacement may also arrive in a thread event alongside appends.
 // Keep it out of the callbacks which announce new messages.
-fn unreplaced(payload : base_codec::Json, replaced : Array[(Int, Int)], first : Int) -> base_codec::Json {
+fn unreplaced(payload : base_codec::Json, replaced : Array[(Int64, Int)], first : Int) -> base_codec::Json {
   if replaced.length() == first { return payload }
   let fresh : Array[base_codec::Json] = []
   if base_codec::json_get(payload, "entries") is Some(base_codec::Json::Arr(rows)) {
@@ -549,11 +565,13 @@ fn unreplaced(payload : base_codec::Json, replaced : Array[(Int, Int)], first : 
   j_set_field(payload, "entries", base_codec::json_arr(fresh))
 }
 
-fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int, Int)]) -> Unit {
-  let touched : Map[Int, Bool] = Map::new()
+fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int64, Int)]) -> Unit {
+  let touched : Map[Int64, Bool] = Map::new()
   for pair in rows {
-    (self.on_entry_written)(pair.0, pair.1, None)
-    self.revisions.moved(pair.0)
+    self.revisions.moved_i64(pair.0)
+    if pair.0 >= -2147483648L && pair.0 <= 2147483647L {
+      (self.on_entry_written)(pair.0.to_int(), pair.1, None)
+    }
     if touched.contains(pair.0) { continue }
     touched.set(pair.0, true)
     self.outbox.tell(CoreEvent::OverlayApplied(self.station, pair.0.to_string(), "chat_window"))
@@ -562,9 +580,13 @@ fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int
 
 // Only attachments change. Preserve the thread's read position, sort order and members.
 fn update_last_attachments(b : sql::Burst, st : String, th : Int, old : base_codec::Json, next : base_codec::Json) -> sql::SqlResult[Unit] {
+  update_last_attachments_i64(b, st, th.to_int64(), old, next)
+}
+
+fn update_last_attachments_i64(b : sql::Burst, st : String, th : Int64, old : base_codec::Json, next : base_codec::Json) -> sql::SqlResult[Unit] {
   if physical_equal(old, next) { return sql::SqlResult::Ok(()) }
   let raw = base_codec::json_stringify(j_without_keys(next, ["last", "read", "unread"]))
-  match store::thread_run(b, st, th, "row", "UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(raw), base_codec::json_str(st), base_codec::json_int(th)]) {
+  match store::thread_run_i64(b, st, th, "row", "UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(raw), base_codec::json_str(st), base_codec::json_int64(th)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
   }
@@ -606,6 +628,8 @@ fn revised_last_message(
   if seq <= 0L || seq > held { return (view, false) }
   let ahead = through > attachment_versions(view).0
   let mut relevant = false
+  let mut result = view
+  let mut matched = false
   for row in rows {
     let n = revision_number(row, "n").unwrap_or(0L)
     let kind = j_str(row, "kind")
@@ -614,9 +638,11 @@ fn revised_last_message(
     if n != held || n != last { continue }
     guard summary_files(row) is Some(files) else { continue }
     let next = j_set_field(message, "attachments", files)
-    let result = if protocol::json_equal(message, next) { view } else { j_set_field(view, "lastMessage", next) }
-    if ahead { return (j_set_field(result, "entryRevision", base_codec::json_int64(through)), false) }
-    return (result, false)
+    result = if protocol::json_equal(message, next) { view } else { j_set_field(view, "lastMessage", next) }
+    matched = true
+  }
+  if matched {
+    return (if ahead { j_set_field(result, "entryRevision", base_codec::json_int64(through)) } else { result }, false)
   }
   (view, relevant && ahead)
 }

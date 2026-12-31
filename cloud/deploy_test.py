@@ -365,4 +365,286 @@ class StatusPage(unittest.TestCase):
         monoid_cfg = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid')
         self.assertEqual(monoid_cfg['vars'].get('OAUTH_EXTRA_ORIGINS'), 'https://pool.monoid.build')
 
+class L4esPlatformSecret(unittest.TestCase):
+    def test_missing_valid_and_invalid_configs(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "l4es-platform.json"
+            with mock.patch.object(deploy, "L4ES_PLATFORM", path):
+                self.assertEqual(deploy.l4es_platform(), {})
+                self.assertIn("L4ES_PLATFORM_JSON", deploy.SWITCHED)
+
+                path.write_text(json.dumps({
+                    "url": "https://l4es.example.test///",
+                    "org_id": 42,
+                    "token": "tok_platform_abc123",
+                }))
+                out = deploy.l4es_platform()
+                self.assertEqual(json.loads(out["L4ES_PLATFORM_JSON"]), {
+                    "url": "https://l4es.example.test",
+                    "org_id": 42,
+                    "token": "tok_platform_abc123",
+                })
+
+                path.write_text(json.dumps({
+                    "url": "https://l4es.example.test:8443/",
+                    "org_id": 9007199254740991,
+                    "token": "tok_port_ok",
+                }))
+                out_port = deploy.l4es_platform()
+                self.assertEqual(json.loads(out_port["L4ES_PLATFORM_JSON"]), {
+                    "url": "https://l4es.example.test:8443",
+                    "org_id": 9007199254740991,
+                    "token": "tok_port_ok",
+                })
+
+                path.write_text(json.dumps({
+                    "url": "https://l4es.example.test",
+                    "org_id": 1.0,
+                    "token": "tok_float_int",
+                }))
+                out_float = deploy.l4es_platform()
+                parsed_float = json.loads(out_float["L4ES_PLATFORM_JSON"])
+                self.assertIs(parsed_float["org_id"], 1)
+                self.assertEqual(parsed_float, {
+                    "url": "https://l4es.example.test",
+                    "org_id": 1,
+                    "token": "tok_float_int",
+                })
+
+                valid = {"url": "https://l4es.example.test", "org_id": 7, "token": "tok_valid"}
+                invalids = [
+                    "{",
+                    "[]",
+                    "{}",
+                    json.dumps({**valid, "url": "http://l4es.example.test"}),
+                    json.dumps({**valid, "url": "https://user:pass@l4es.example.test"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test?a=1"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test?"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test#frag"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test#"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/prefix"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/api/v1"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/."}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/x;p=1"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/ path"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:abc"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:0"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:99999"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:"}),
+                    json.dumps({**valid, "url": "https://192.0.2.999"}),
+                    json.dumps({**valid, "url": "https://[::1"}),
+                    json.dumps({**valid, "url": ""}),
+                    json.dumps({**valid, "url": 123}),
+                    json.dumps({**valid, "org_id": 0}),
+                    json.dumps({**valid, "org_id": -3}),
+                    json.dumps({**valid, "org_id": 9007199254740992}),
+                    json.dumps({**valid, "org_id": True}),
+                    json.dumps({**valid, "org_id": False}),
+                    json.dumps({**valid, "org_id": 1.5}),
+                    json.dumps({**valid, "org_id": "7"}),
+                    json.dumps({**valid, "token": ""}),
+                    json.dumps({**valid, "token": "   "}),
+                    json.dumps({**valid, "token": "tok with space"}),
+                    json.dumps({**valid, "token": "tok\n"}),
+                    json.dumps({**valid, "token": " tok"}),
+                    json.dumps({**valid, "token": 42}),
+                ]
+                for invalid in invalids:
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        path.write_text(invalid)
+                        deploy.l4es_platform()
+
+    def test_dry_run_validates_present_platform_file_and_check_prints_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "l4es-platform.json"
+            google = Path(root) / "google-oauth.json"
+            google.write_text(json.dumps({"web": {"client_id": "id", "client_secret": "sec"}}))
+            path.write_text(json.dumps({"url": "http://bad.example.test", "org_id": 1, "token": "tok"}))
+            with mock.patch.object(deploy, "L4ES_PLATFORM", path):
+                stdout = io.StringIO()
+                with mock.patch.object(deploy.sys, "argv", ["deploy.py", "--google", str(google), "--check"]), \
+                     mock.patch.object(deploy, "account_id", return_value="0" * 32), \
+                     mock.patch.object(deploy, "beta_ready", return_value=False), \
+                     mock.patch("sys.stdout", stdout):
+                    deploy.main()
+                self.assertIn("l4es-platform present", stdout.getvalue())
+
+                with mock.patch.object(deploy.sys, "argv", ["deploy.py", "--google", str(google), "--dry-run", "--skip-build", "api"]), \
+                     self.assertRaises(SystemExit):
+                    deploy.main()
+
+
+class ReplicaR2Secret(unittest.TestCase):
+    def test_missing_valid_and_invalid_configs(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "replica-r2.json"
+            with mock.patch.object(deploy, "REPLICA_R2", path):
+                self.assertEqual(deploy.replica_r2(), {})
+                self.assertIn("REPLICA_R2_JSON", deploy.SWITCHED)
+
+                path.write_text(json.dumps({
+                    "endpoint": "https://acct.r2.cloudflarestorage.com///",
+                    "bucket": "monoid-replica-prod",
+                    "access_key_id": "AKIA_TEST_KEY",
+                    "secret_access_key": "SECRET_TEST_VALUE",
+                }))
+                out = deploy.replica_r2()
+                self.assertEqual(json.loads(out["REPLICA_R2_JSON"]), {
+                    "endpoint": "https://acct.r2.cloudflarestorage.com",
+                    "bucket": "monoid-replica-prod",
+                    "access_key_id": "AKIA_TEST_KEY",
+                    "secret_access_key": "SECRET_TEST_VALUE",
+                    "region": "auto",
+                })
+
+                path.write_text(json.dumps({
+                    "endpoint": "https://r2.example.test:8443/",
+                    "bucket": "abc",
+                    "access_key_id": "key123",
+                    "secret_access_key": "sec456",
+                    "region": "enam",
+                }))
+                out_port = deploy.replica_r2()
+                self.assertEqual(json.loads(out_port["REPLICA_R2_JSON"]), {
+                    "endpoint": "https://r2.example.test:8443",
+                    "bucket": "abc",
+                    "access_key_id": "key123",
+                    "secret_access_key": "sec456",
+                    "region": "enam",
+                })
+
+                path.write_text(json.dumps({
+                    "endpoint": "https://acct.r2.cloudflarestorage.com",
+                    "bucket": "b" * 63,
+                    "access_key_id": "key123",
+                    "secret_access_key": "sec456",
+                    "region": None,
+                }))
+                out_null_region = deploy.replica_r2()
+                self.assertEqual(json.loads(out_null_region["REPLICA_R2_JSON"])["region"], "auto")
+
+                for ep, expected in [
+                    ("https://192.0.2.1", "https://192.0.2.1"),
+                    ("https://[::1]:8443/", "https://[::1]:8443"),
+                    ("https://[2001:db8::1]", "https://[2001:db8::1]"),
+                ]:
+                    path.write_text(json.dumps({
+                        "endpoint": ep,
+                        "bucket": "monoid-replica-prod",
+                        "access_key_id": "key123",
+                        "secret_access_key": "sec456",
+                    }))
+                    self.assertEqual(json.loads(deploy.replica_r2()["REPLICA_R2_JSON"])["endpoint"], expected)
+
+                valid = {
+                    "endpoint": "https://acct.r2.cloudflarestorage.com",
+                    "bucket": "monoid-replica-prod",
+                    "access_key_id": "key123",
+                    "secret_access_key": "sec456",
+                }
+                invalids = [
+                    "{",
+                    "[]",
+                    "{}",
+                    json.dumps({**valid, "endpoint": "http://acct.r2.cloudflarestorage.com"}),
+                    json.dumps({**valid, "endpoint": "https://user:pass@acct.r2.cloudflarestorage.com"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com?a=1"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com?"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com#frag"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com#"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/prefix"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/."}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/x;p=1"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/ path"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com\\x"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:abc"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:0"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:99999"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:"}),
+                    json.dumps({**valid, "endpoint": "https://192.0.2.999"}),
+                    json.dumps({**valid, "endpoint": "https://1.2.3"}),
+                    json.dumps({**valid, "endpoint": "https://01.2.3.4"}),
+                    json.dumps({**valid, "endpoint": "https://[::1"}),
+                    json.dumps({**valid, "endpoint": "https://[::1]tail"}),
+                    json.dumps({**valid, "endpoint": "https://r2.invalid.123"}),
+                    json.dumps({**valid, "endpoint": "https://r2.0x1"}),
+                    json.dumps({**valid, "endpoint": "https://r2.0x"}),
+                    json.dumps({**valid, "endpoint": "https://r2.0Xdeadbeef"}),
+                    json.dumps({**valid, "endpoint": "https://a|b.test"}),
+                    '{"endpoint":"https://acct.r2.cloudflarestorage.com","bucket":"monoid-replica-prod","access_key_id":"k","secret_access_key":"s","extra":NaN}',
+                    '{"endpoint":"https://acct.r2.cloudflarestorage.com","bucket":"monoid-replica-prod","access_key_id":"k","secret_access_key":"s","extra":Infinity}',
+                    '{"endpoint":"https://acct.r2.cloudflarestorage.com","bucket":"monoid-replica-prod","access_key_id":"k","secret_access_key":"s","extra":-Infinity}',
+                    json.dumps({**valid, "endpoint": "https://r2.test%"}),
+                    json.dumps({**valid, "endpoint": "https://a..b.test"}),
+                    json.dumps({**valid, "endpoint": "https://-bad.test"}),
+                    json.dumps({**valid, "endpoint": "https://bad-.test"}),
+                    json.dumps({**valid, "endpoint": ""}),
+                    json.dumps({**valid, "endpoint": 123}),
+                    json.dumps({**valid, "bucket": "ab"}),
+                    json.dumps({**valid, "bucket": "a" * 64}),
+                    json.dumps({**valid, "bucket": "BadBucket"}),
+                    json.dumps({**valid, "bucket": "-bad-bucket"}),
+                    json.dumps({**valid, "bucket": "bad-bucket-"}),
+                    json.dumps({**valid, "bucket": "bad.bucket"}),
+                    json.dumps({**valid, "bucket": "bad_bucket"}),
+                    json.dumps({**valid, "bucket": ""}),
+                    json.dumps({**valid, "bucket": 123}),
+                    json.dumps({**valid, "access_key_id": ""}),
+                    json.dumps({**valid, "access_key_id": "   "}),
+                    json.dumps({**valid, "access_key_id": "key with space"}),
+                    json.dumps({**valid, "access_key_id": "key\n"}),
+                    json.dumps({**valid, "access_key_id": "key\u0085"}),
+                    json.dumps({**valid, "access_key_id": "\ufeffkey"}),
+                    json.dumps({**valid, "access_key_id": "key\x7f"}),
+                    json.dumps({**valid, "access_key_id": "clé"}),
+                    json.dumps({**valid, "access_key_id": 42}),
+                    json.dumps({**valid, "secret_access_key": ""}),
+                    json.dumps({**valid, "secret_access_key": "   "}),
+                    json.dumps({**valid, "secret_access_key": "sec with space"}),
+                    json.dumps({**valid, "secret_access_key": "sec\t"}),
+                    json.dumps({**valid, "secret_access_key": "sec\u0085"}),
+                    json.dumps({**valid, "secret_access_key": "\ufeffsec"}),
+                    json.dumps({**valid, "secret_access_key": 42}),
+                    json.dumps({**valid, "region": ""}),
+                    json.dumps({**valid, "region": "auto 1"}),
+                    json.dumps({**valid, "region": "auto\u0085"}),
+                    json.dumps({**valid, "region": "\ufeffauto"}),
+                    json.dumps({**valid, "region": 123}),
+                ]
+                for invalid in invalids:
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        path.write_text(invalid)
+                        deploy.replica_r2()
+                for outer_ws in ("\u0085", "\u001c", "\ufeff"):
+                    with self.subTest(outer_ws=repr(outer_ws)), self.assertRaises(SystemExit):
+                        path.write_text(outer_ws + json.dumps(valid))
+                        deploy.replica_r2()
+                path.write_text(" \t\r\n" + json.dumps(valid) + " \r\n")
+                self.assertIn("REPLICA_R2_JSON", deploy.replica_r2())
+
+    def test_dry_run_validates_present_replica_r2_file_and_check_prints_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "replica-r2.json"
+            google = Path(root) / "google-oauth.json"
+            google.write_text(json.dumps({"web": {"client_id": "id", "client_secret": "sec"}}))
+            path.write_text(json.dumps({
+                "endpoint": "http://bad.example.test",
+                "bucket": "valid-bucket",
+                "access_key_id": "k",
+                "secret_access_key": "s",
+            }))
+            with mock.patch.object(deploy, "REPLICA_R2", path):
+                stdout = io.StringIO()
+                with mock.patch.object(deploy.sys, "argv", ["deploy.py", "--google", str(google), "--check"]), \
+                     mock.patch.object(deploy, "account_id", return_value="0" * 32), \
+                     mock.patch.object(deploy, "beta_ready", return_value=False), \
+                     mock.patch("sys.stdout", stdout):
+                    deploy.main()
+                self.assertIn("replica-r2 present", stdout.getvalue())
+
+                with mock.patch.object(deploy.sys, "argv", ["deploy.py", "--google", str(google), "--dry-run", "--skip-build", "api"]), \
+                     self.assertRaises(SystemExit):
+                    deploy.main()
+
+
 if __name__ == '__main__': unittest.main()

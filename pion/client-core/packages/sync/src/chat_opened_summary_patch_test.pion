@@ -250,7 +250,16 @@ test "opened summary patch: a tone made of the list's item follows that item" {
   osp_is(osp_read(c, sh, p, "another item"), 0, 1, "patched", "another item")
   xs[3] = present::cj_with(xs[3], "active", base_codec::json_bool(true))
   osp_list(c, xs)
-  osp_is(osp_read(c, sh, p, "its item"), 1, 1, "patched", "its item")
+  let s_item = sh.ran.length()
+  // Malformed `sub-3` causes `opened_row_summary_tone` to return None, so the cold PK `summary_plain` re-check runs once alongside the 1-child summary query.
+  osp_is(osp_read(c, sh, p, "its item"), 2, 1, "patched", "its item")
+  let mut plain_rechecks = 0
+  for i in s_item..<sh.ran.length() {
+    if sh.ran[i].contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") {
+      plain_rechecks += 1
+    }
+  }
+  om_must(plain_rechecks == 2, "expected 2 cold summary_plain PK re-checks (patch + osp_whole), got " + plain_rechecks.to_string())
   // Told of alone, it is read from the source, whole.
   carry_sse(c, summary_child("sub-3", "sub-3", "malformed", false))
   om_run(c.db, "UPDATE chat SET json=json_set(json,'$.title','again') WHERE id='sub-3'")

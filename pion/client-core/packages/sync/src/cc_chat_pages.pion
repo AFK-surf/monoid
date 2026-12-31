@@ -458,7 +458,7 @@ struct LetterChange {
 fn LetterChange::publish(self : LetterChange, ev : StationEvents) -> Unit {
   if self.revised { ev.revisions.moved(self.id) }
   if self.dirty {
-    ev.dirty_threads.set(self.id, true)
+    ev.dirty_threads.set(self.id.to_int64(), true)
     (ev.on_read_partial)(self.id)
   }
 }

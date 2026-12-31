@@ -60,6 +60,7 @@ pub struct TrustPort {
   pub hub_workspace : () -> String
   pub account_epoch : () -> Int64
   pub force_cross_workspace : () -> Bool
+  pub cred_epoch : () -> Int64
 }
 
 pub fn TrustPort::new(
@@ -70,6 +71,7 @@ pub fn TrustPort::new(
   hub_workspace : Option[() -> String] = None,
   account_epoch : Option[() -> Int64] = None,
   force_cross_workspace : Option[() -> Bool] = None,
+  cred_epoch : Option[() -> Int64] = None,
 ) -> TrustPort {
   TrustPort::{
     workspace,
@@ -87,6 +89,10 @@ pub fn TrustPort::new(
     force_cross_workspace: match force_cross_workspace {
       Some(f) => f
       None => fn() -> Bool { false }
+    },
+    cred_epoch: match cred_epoch {
+      Some(f) => f
+      None => fn() -> Int64 { 0L }
     },
   }
 }
@@ -125,6 +131,11 @@ pub fn TrustPort::still_valid(self : TrustPort, start_epoch : Int64) -> Bool {
 pub fn hub_route(path : String) -> String {
   let no_query = path.split("?")[0]
   if no_query.starts_with("/admin/api/") { no_query.slice(10, no_query.length()) } else { no_query }
+}
+
+/// Whether a request is a whole-file fallback upload (`POST /uploads?name=...`).
+pub fn is_whole_file_upload(method_name : String, path : String) -> Bool {
+  se_ascii_lower(method_name) == "post" && hub_route(path) == "/uploads"
 }
 
 pub fn hub_query_has(path : String, name : String) -> Bool {
@@ -458,6 +469,9 @@ fn hub_can_fallback(
   req : HubRequest,
   allow_p2p_fallback~ : Bool = true,
 ) -> Bool {
+  if started && is_whole_file_upload(req.method_name, req.path) {
+    return false
+  }
   hub_failure_may_fallback(
     hub_failure_kind(ex),
     started,

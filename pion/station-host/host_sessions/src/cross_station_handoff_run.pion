@@ -875,8 +875,9 @@ fn handle_cross_station_handoff_done(
       }
       Err(err) => io_eprintln(w, "handoff: not let go of here yet session=" + outcome.key + " err=" + handoff_outcome_log_err(err))
     }
-    if outcome.turn != "" {
-      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
+    // (one a person stopped meanwhile was over as they did: `held_turn_over`)
+    if outcome.turn != "" && !stopped {
+      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(TURN_HANDED_OFF), now_ms)
     }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Ok(rec), Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{
@@ -977,13 +978,22 @@ fn handle_pre_turn_exhausted_failed(
   // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
   stopped~ : Bool = false,
 ) -> Unit {
-  owner.failover.handoff_failed_at.set(key, now_ms)
-  owner.failover.handoff_skip_preturn.set(key, "skip")
-  if retain_in_flight { return }
+  // (one that a person called off did not fail: what waits yet may go there after all)
+  if !stopped {
+    owner.failover.handoff_failed_at.set(key, now_ms)
+    owner.failover.handoff_skip_preturn.set(key, "skip")
+  }
   let has_pending = match station_store::has_pending_db(db, key) {
     Ok(v) => v
     Err(_) => true
   }
+  // (what it waits for is over at the latest now, its chat and its leader told so, where the store did not take that stop then:
+  // no turn is to come that would tell them)
+  if stopped && !has_pending && (stop_wait_in_db(db, key, way=true) is Ok(true) || owner.failover.owed.wait_stopped(key, way=true)) {
+    if post_session_notice(w, db, data, key, "station.notice.stopped") is Err(e) { io_eprintln(w, e.message) }
+    idle_stop_told(owner, key, now_ms)
+  }
+  if retain_in_flight { return }
   if has_pending {
     match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) {
       Err(e) => io_eprintln(w, e)
@@ -1033,7 +1043,7 @@ fn handle_pre_turn_exhausted_failed(
         }
       }
       let user_err = if is_missing_or_disabled_profile_error(error_msg) {
-        format_missing_profile_user_error(Some(w), data, key, text_column(full_srow, "runtime"), text_column(full_srow, "profile"), error_msg)
+        format_missing_profile_user_error_for_row(Some(w), owner, full_srow, key, error_msg)
       } else if error_msg != "" {
         error_msg
       } else {

@@ -4,6 +4,7 @@ import "dmath"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -269,4 +270,324 @@ test "对话目录's rail on a chat's page made as nodes: spring hover wave (non
       _ => { { panic("abort: fail at chat_nodes_outline_wbtest.mbt:153: hover panel did not open") } }
     }
   }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at chat_nodes_outline_wbtest.mbt:119: no rail") } } }
+}
+
+///|
+test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diagonal into hover panel locks original tick, vertical wobble in scrollbar room and 8pt gap stays active, away leave closes" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let t = rail_nodes_tester(1280.0, 800.0, [])
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let rails = rail_nodes_rails(t, 1280.0)
+    if rails.length() != 1 { panic("fps=\{fps}: expected one rail") }
+    let (rx, ry, rw, rh) = rails[0]
+    let raw_ticks = fn() {
+      let ts = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+        r.0 >= rx && r.0 + r.2 <= rx + rw + 0.5 && r.1 >= ry && r.1 + r.3 <= ry + rh + 0.5 && r.3 <= 2.5
+      })
+      collections::arr_sort_by(ts, fn(a, b) { a.1.compare(b.1) })
+      ts
+    }
+    let hover = sf::theme().p.hover
+    let lit_y = fn(px : Double, py : Double, pw : Double, ph : Double) -> Option[Double] {
+      let rs = collections::arr_filter(t.drawn_rects(), fn(r) {
+        r.4 == hover && r.0 >= px && r.0 + r.2 <= px + pw + 0.5 && r.1 >= py && r.1 + r.3 <= py + ph + 0.5
+      })
+      if rs.length() == 1 { Some(rs[0].1) } else { Option::None }
+    }
+    let base_ticks = raw_ticks()
+    if base_ticks.length() != 31 { panic("fps=\{fps}: expected 31 ticks") }
+
+    // (a) Hover tick 3 to open hover panel, then move 45 deg down-left across 4 adjacent ticks into the panel.
+    let start_x = rx + rw - 10.0
+    let start_y = base_ticks[3].1 + 1.0
+    t.move_to(start_x, start_y)
+    t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+    match outline_panel(t) {
+      Some((px, py, pw, ph)) => {
+        let initial_lit = lit_y(px, py, pw, ph)
+        if initial_lit is Option::None { panic("fps=\{fps}: expected lit row for tick 3") }
+        let dy_target = base_ticks[7].1 - base_ticks[3].1
+        let steps = 5
+        for s in 1..<(steps + 1) {
+          let d = dy_target * s.to_double() / steps.to_double()
+          t.move_to(start_x - d, start_y + d)
+          if lit_y(px, py, pw, ph) != initial_lit {
+            let rt = raw_ticks()
+            panic("fps=\{fps}: hover panel highlight drifted at diagonal step \{s} (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))}, t3w=\{dmath::format_double_shortest(rt[3].2)}, t4w=\{dmath::format_double_shortest(rt[4].2)}, start_y=\{dmath::format_double_shortest(start_y)}, d=\{dmath::format_double_shortest(d)})")
+          }
+          if raw_ticks()[3].2 < 23.5 {
+            panic("fps=\{fps}: tick 3 peak dropped at diagonal step \{s}")
+          }
+        }
+        // Enter panel directly onto the real highlighted message row (not just padding edge) and verify panel stays open & locked on tick 3.
+        let lit_row_y = initial_lit.unwrap_or(start_y) + 12.0
+        t.move_to(px + pw * 0.5, lit_row_y)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must remain open after diagonal entry onto row") }
+        if lit_y(px, py, pw, ph) != initial_lit {
+          panic("fps=\{fps}: hover panel highlight drifted after entering real row (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))})")
+        }
+
+        // (c) Leave far away: closes panel and restores ticks.
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Some(_) { panic("fps=\{fps}: away leave must close panel") }
+        if raw_ticks() != base_ticks { panic("fps=\{fps}: away leave must restore ticks") }
+
+        // (d) 180ms stall auto-unlock: lock tick 3 with diagonal left move to tick 4's y, then stall > 180ms.
+        let dy_one = base_ticks[4].1 - base_ticks[3].1
+        t.move_to(start_x, start_y)
+        t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must reopen for 180ms stall test") }
+        t.move_to(start_x - dy_one, start_y + dy_one)
+        if raw_ticks()[3].2 < 23.5 { panic("fps=\{fps}: tick 3 must stay locked right after diagonal step") }
+        t.run_for(180.0 + ui::move_most_ms)
+        if raw_ticks()[4].2 < 23.5 {
+          let rt = raw_ticks()
+          panic("fps=\{fps}: 180ms stall must unlock and move peak to tick 4 (t3w=\{dmath::format_double_shortest(rt[3].2)}, t4w=\{dmath::format_double_shortest(rt[4].2)})")
+        }
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+
+        // (b) Vertical scan wobbling right into scroll_bar_room and left into 8pt gap stays engaged and advances wave peak & panel highlight every step.
+        t.move_to(rx + rw / 2.0, base_ticks[2].1 + 1.0)
+        t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+        match outline_panel(t) {
+          Some((wpx, wpy, wpw, wph)) => {
+            let wobble_x = [rx + rw + ui::scroll_bar_room * 0.5, rx - sf::floating_surface_gap + 1.0, rx + rw + 6.0, rx - 4.0]
+            let mut prev_lit = lit_y(wpx, wpy, wpw, wph)
+            for i in 0..<4 {
+              t.move_to(wobble_x[i], base_ticks[2 + i].1 + 1.0)
+              t.run_for(ui::move_most_ms)
+              if outline_panel(t) is Option::None { panic("fps=\{fps}: wobble scan step \{i} dropped panel") }
+              let rt = raw_ticks()
+              let mut peak_i = 0
+              for j in 1..<rt.length() {
+                if rt[j].2 > rt[peak_i].2 { peak_i = j }
+              }
+              if peak_i != 2 + i || rt[peak_i].2 < 23.5 {
+                panic("fps=\{fps}: wobble scan step \{i} peak mismatch (got \{peak_i} w=\{dmath::format_double_shortest(rt[peak_i].2)}, expected \{2 + i})")
+              }
+              let now_lit = lit_y(wpx, wpy, wpw, wph)
+              if now_lit is Option::None {
+                panic("fps=\{fps}: wobble scan step \{i} lost panel highlight")
+              }
+              if i > 0 && now_lit == prev_lit {
+                panic("fps=\{fps}: wobble scan step \{i} did not advance panel highlight")
+              }
+              prev_lit = now_lit
+            }
+          }
+          Option::None => panic("fps=\{fps}: panel must reopen for wobble scan")
+        }
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Some(_) { panic("fps=\{fps}: panel must close after wobble scan exit") }
+
+        // (e) Preview/click consistency under 1pt hysteresis: hover tick 1 (said_3), slide 0.5pt past midline toward tick 2 (highlight stays tick 1), tap jumps to said_3.
+        if base_ticks[2].1 - base_ticks[1].1 >= 10.0 { panic("fps=\{fps}: expected adjacent ticks 1 and 2 with no day gap") }
+        let c1 = base_ticks[1].1 + base_ticks[1].3 / 2.0
+        let c2 = base_ticks[2].1 + base_ticks[2].3 / 2.0
+        let mid_below = (c1 + c2) / 2.0 + 0.5
+        t.move_to(rx + rw / 2.0, c1)
+        t.run_for(ui::move_most_ms)
+        t.move_to(rx + rw / 2.0, mid_below)
+        t.run_for(ui::move_most_ms)
+        let rth = raw_ticks()
+        if rth[1].2 < 23.5 {
+          panic("fps=\{fps}: expected hysteresis to keep tick 1 peak at mid+0.5 (t1w=\{dmath::format_double_shortest(rth[1].2)}, t2w=\{dmath::format_double_shortest(rth[2].2)})")
+        }
+        t.tap(rx + rw / 2.0, mid_below)
+        t.run_for(ui::move_most_ms)
+        t.run_for(ui::move_most_ms)
+        if !gone_lit(t, said_3) { panic("fps=\{fps}: tap at mid+0.5 while tick 1 highlighted must jump to said_3 (tick 1), not tick 2") }
+        if outline_faults(t) != [] { panic("fps=\{fps}: unexpected outline faults") }
+      }
+      Option::None => { panic("fps=\{fps}: hover panel did not open") }
+    }
+  }
+
+  // (f) Same landing point fast click (within 180ms lock) vs slow click (after 180ms stall unlock) both jump to tick 1 (said_3).
+  for slow in [false, true] {
+    let t = rail_nodes_tester(1280.0, 800.0, [])
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let rails = rail_nodes_rails(t, 1280.0)
+    if rails.length() != 1 { panic("fast/slow=\{slow}: expected one rail") }
+    let (rx, ry, rw, rh) = rails[0]
+    let raw_ticks = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+      r.0 >= rx && r.0 + r.2 <= rx + rw + 0.5 && r.1 >= ry && r.1 + r.3 <= ry + rh + 0.5 && r.3 <= 2.5
+    })
+    collections::arr_sort_by(raw_ticks, fn(a, b) { a.1.compare(b.1) })
+    let c1 = raw_ticks[1].1 + raw_ticks[1].3 / 2.0
+    let c2 = raw_ticks[2].1 + raw_ticks[2].3 / 2.0
+    let tap_x = rx + rw / 2.0 - 3.0
+    let tap_y = (c1 + c2) / 2.0 + 0.5
+    t.move_to(rx + rw / 2.0, c1)
+    t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+    if outline_panel(t) is Option::None { panic("fast/slow=\{slow}: hover panel did not open") }
+    t.move_to(tap_x, tap_y)
+    if slow {
+      t.run_for(180.0 + ui::move_most_ms)
+    }
+    t.tap(tap_x, tap_y)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    if !gone_lit(t, said_3) { panic("fast/slow=\{slow}: same landing point must jump to said_3 (tick 1), not tick 2") }
+    if outline_faults(t) != [] { panic("fast/slow=\{slow}: unexpected outline faults") }
+  }
+
+  // (g) Stationary cursor during window height resize re-hits the tick now under the cursor.
+  let tr = rail_nodes_tester(1280.0, 800.0, [])
+  tr.run_for(ui::move_most_ms)
+  tr.run_for(ui::move_most_ms)
+  let r0 = rail_nodes_rails(tr, 1280.0)
+  if r0.length() != 1 { panic("resize: expected one rail") }
+  let (rx0, ry0, rw0, rh0) = r0[0]
+  let ts0 = collections::arr_filter(outline_drawn(tr, "rect"), fn(r) {
+    r.0 >= rx0 && r.0 + r.2 <= rx0 + rw0 + 0.5 && r.1 >= ry0 && r.1 + r.3 <= ry0 + rh0 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts0, fn(a, b) { a.1.compare(b.1) })
+  let stay_x = rx0 + rw0 / 2.0
+  let stay_y = ts0[10].1 + ts0[10].3 / 2.0
+  tr.move_to(stay_x, stay_y)
+  tr.run_for(ui::move_most_ms)
+  tr.resize(1280.0, 960.0)
+  tr.run_for(ui::move_most_ms)
+  tr.run_for(ui::move_most_ms)
+  let r1 = rail_nodes_rails(tr, 1280.0)
+  if r1.length() != 1 { panic("resize: expected one rail after resize") }
+  let (rx1, ry1, rw1, rh1) = r1[0]
+  if (ry1 - ry0).abs() < 1.0 { panic("resize: expected rail vertical position to shift") }
+  let ts1 = collections::arr_filter(outline_drawn(tr, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts1, fn(a, b) { a.1.compare(b.1) })
+  let mut expected_i = 0
+  let mut best_d = 1.0e9
+  let mut peak_i = 0
+  for i in 0..<ts1.length() {
+    let d = (ts1[i].1 + ts1[i].3 / 2.0 - stay_y).abs()
+    if d < best_d {
+      best_d = d
+      expected_i = i
+    }
+    if ts1[i].2 > ts1[peak_i].2 { peak_i = i }
+  }
+  if expected_i == 10 { panic("resize: expected tick under stationary cursor to change") }
+  if peak_i != expected_i || ts1[peak_i].2 < 23.5 {
+    panic("resize: stationary cursor did not re-hit tick \{expected_i} (got peak \{peak_i} w=\{dmath::format_double_shortest(ts1[peak_i].2)})")
+  }
+  if outline_faults(tr) != [] { panic("resize: unexpected outline faults") }
+}
+
+///|
+test "对话目录's rail stays engaged when a new message compresses multi-day ticks to map layout under a stationary cursor" {
+  new_run()
+  sf::presenters_reset()
+  let extra_msg = signals::signal(false, same=fn(a, b) { a == b })
+  let build_outline = fn(with_extra : Bool) -> codec::Json {
+    let counts = if with_extra { [9, 9, 9, 9, 10, 5] } else { [9, 9, 9, 9, 10, 4] }
+    let names = ["11月15日", "11月16日", "11月17日", "11月18日", "11月19日", "今天"]
+    let days : Array[codec::Json] = []
+    let mut seq = 1.0
+    for d in 0..<counts.length() {
+      let seqs : Array[codec::Json] = []
+      for _ in 0..<counts[d] {
+        seqs.push(codec::Json::Number(seq, Option::None))
+        seq = seq + 1.0
+      }
+      days.push(codec::Json::Object(collections::ordered_map_from_array([
+        ("date", codec::Json::String("2026-11-\{15 + d}")),
+        ("day", codec::Json::String(names[d])),
+        ("seqs", codec::Json::Array(seqs)),
+      ])))
+    }
+    let total = seq - 1.0
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("days", codec::Json::Array(days)),
+      ("count", codec::Json::Number(total, Option::None)),
+      ("others", codec::Json::True),
+      ("held", codec::Json::Number(total, Option::None)),
+      ("of", codec::Json::Number(total, Option::None)),
+      ("whole", codec::Json::True),
+    ]))
+  }
+  let base = sffixture::fixture("chat-outline-away")
+  let src : sfbase::Source = sfbase::Source::{ ..base, asks_outline: fn() { true }, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "chatOutline" {
+      let add = extra_msg.get()
+      return sfbase::Topic::{ ..got, value: Some(build_outline(add)), version: got.version + (if add { 1 } else { 0 }) }
+    }
+    got
+  } }
+  open_fixture_over("chat-outline-away", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=784.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let rails0 = rail_nodes_rails(t, 1280.0)
+  if rails0.length() != 1 { panic("compress: expected one rail") }
+  let (rx0, ry0, rw0, rh0) = rails0[0]
+  let ts0 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx0 && r.0 + r.2 <= rx0 + rw0 + 0.5 && r.1 >= ry0 && r.1 + r.3 <= ry0 + rh0 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts0, fn(a, b) { a.1.compare(b.1) })
+  if ts0.length() != 50 { panic("compress: expected 50 uncompressed ticks, got \{ts0.length()}") }
+  // Place stationary cursor inside the last day gap (between tick 45 and tick 46), below compressed rail_h + 12.
+  let gap_mid_y = (ts0[45].1 + ts0[45].3 + ts0[46].1) / 2.0
+  let stay_x = rx0 + rw0 / 2.0
+  t.move_to(stay_x, gap_mid_y)
+  t.run_for(ui::move_most_ms)
+
+  // Push one message so whole (342) exceeds most (~338) and ticks collapse into compressed map layout (rail_h 376 -> 322).
+  extra_msg.set(true)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let rails1 = rail_nodes_rails(t, 1280.0)
+  if rails1.length() != 1 { panic("compress: expected one rail after compression") }
+  let (rx1, ry1, rw1, rh1) = rails1[0]
+  if rh0 - rh1 < 40.0 {
+    panic("compress: expected rail height shrink from day gaps disappearing (rh0=\{dmath::format_double_shortest(rh0)}, rh1=\{dmath::format_double_shortest(rh1)})")
+  }
+  let ts1 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts1, fn(a, b) { a.1.compare(b.1) })
+  if ts1.length() != 51 { panic("compress: expected 51 compressed ticks, got \{ts1.length()}") }
+  // (1) Must stay engaged and highlight the tick now under the stationary cursor (peak >= 23.5).
+  let mut expected_i = 0
+  let mut best_d = 1.0e9
+  let mut peak_i = 0
+  for i in 0..<ts1.length() {
+    let d = (ts1[i].1 + ts1[i].3 / 2.0 - gap_mid_y).abs()
+    if d < best_d {
+      best_d = d
+      expected_i = i
+    }
+    if ts1[i].2 > ts1[peak_i].2 { peak_i = i }
+  }
+  if peak_i != expected_i || ts1[peak_i].2 < 23.5 {
+    panic("compress: rail disengaged or missed tick \{expected_i} (got peak \{peak_i} w=\{dmath::format_double_shortest(ts1[peak_i].2)}, ly0=\{dmath::format_double_shortest(gap_mid_y - ry0)}, ly1=\{dmath::format_double_shortest(gap_mid_y - ry1)})")
+  }
+  // (2) Hover panel opens after hover_panel_open_ms without moving the cursor.
+  t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+  if outline_panel(t) is Option::None { panic("compress: hover panel must open after compression without moving cursor") }
+  // (3) Moving further inside the rail switches highlighted tick normally.
+  t.move_to(rx1 + rw1 / 2.0, ts1[10].1 + ts1[10].3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let ts2 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts2, fn(a, b) { a.1.compare(b.1) })
+  let mut peak2 = 0
+  for i in 1..<ts2.length() {
+    if ts2[i].2 > ts2[peak2].2 { peak2 = i }
+  }
+  if peak2 != 10 || ts2[10].2 < 23.5 {
+    panic("compress: moving after compression must highlight tick 10 (got peak \{peak2} w=\{dmath::format_double_shortest(ts2[peak2].2)})")
+  }
+  if outline_faults(t) != [] { panic("compress: unexpected outline faults") }
 }

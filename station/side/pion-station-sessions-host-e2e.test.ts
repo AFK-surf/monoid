@@ -30,7 +30,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection, type Endpoint, type Stream } from "../test/support/mesh/endpoint.ts";
-import { childProcesses, psField } from "../test/child-processes.ts";
+import { psField } from "../test/child-processes.ts";
 
 const PEER_BYTES_ALPN = Buffer.from("stillfail/station/2");
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
@@ -118,34 +118,6 @@ function collectOwnedRunnerTargets(dataDir: string, ownedDirs: readonly string[]
     } catch {}
   }
   return targets;
-}
-
-function findSessionsWorkerChildPid(parentPid: number): number | null {
-  if (process.platform === "linux") {
-    try {
-      for (const entry of readdirSync("/proc")) {
-        if (!/^\d+$/.test(entry)) continue;
-        const pid = Number(entry);
-        try {
-          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-          const closeParen = stat.lastIndexOf(")");
-          if (closeParen < 0) continue;
-          const fields = stat.slice(closeParen + 2).split(" ");
-          const ppid = Number(fields[1]);
-          if (ppid !== parentPid) continue;
-          const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
-          if (cmd.includes("stillfail-pion") && cmd.includes("--sessions")) {
-            return pid;
-          }
-        } catch {}
-      }
-    } catch {}
-    return null;
-  }
-  for (const row of childProcesses(parentPid)) {
-    if (row.command.includes("stillfail-pion") && row.command.includes("--sessions")) return row.pid;
-  }
-  return null;
 }
 
 async function until<T>(
@@ -780,11 +752,6 @@ rl.on("line", async (line) => {
     const mcpPort1 = await until("s1 mcp port", () => s1.mcpPort());
     assert.ok(s1.child.pid && s1.child.pid > 1);
 
-    assert.equal(
-      findSessionsWorkerChildPid(s1.child.pid!),
-      null,
-      "in-process sessions host must NOT spawn a stillfail-pion --sessions child process",
-    );
     // 2. Targeted single-owner routing: 2 sessions on separate threads; posting to thread 1 wakes ONLY session 1!
     step = "openAdminConn1";
     const memberJwt = signMemberJwt(ws, memberEp.id());
@@ -825,8 +792,7 @@ rl.on("line", async (line) => {
     assert.equal(k2After, k2Before, `unrelated session 2 MUST NOT be woken (${k2Before} -> ${k2After})`);
 
     // Mandatory REAL agent turn closed loop (no conditional skip!):
-    // `--sessions` -> `node.pendingAndFormat` -> `store.markDelivered` -> `node.open` -> real `stillfail-runner`
-    // -> mock `claude` -> `/mcp` `chat_post` -> assistant reply persisted in `entries` + `turns` row recorded!
+    // the station -> real `stillfail-runner` -> mock `claude` -> `/mcp` `chat_post` -> assistant reply persisted in `entries` + `turns` row recorded!
     step = "realRunnerTurnClosedLoop";
     await until("real runner turn posted assistant reply into entries", () => {
       const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -1040,7 +1006,6 @@ rl.on("line", async (line) => {
     const addr2 = await until("s2 mesh addr", () => s2Handle.meshAddr());
     const mcpPort2 = await until("s2 mcp port", () => s2Handle.mcpPort());
     assert.ok(s2Handle.child.pid && s2Handle.child.pid > 1);
-    assert.equal(findSessionsWorkerChildPid(s2Handle.child.pid!), null, "s2 must run sessions in-process");
     await until("handover.json unlinked after s2 takeover", () => !existsSync(handoverPath));
     assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must remain alive after S2 takeover");
 
@@ -1049,8 +1014,8 @@ rl.on("line", async (line) => {
     const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string }>;
     const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
     assert.ok(survivorView && survivorView.state === "running", `S2 job_list missing survivor: ${s2JobList.body}`);
-    // Regression guard (#9427 + W3-A2): S2 MUST adopt the surviving job PGID via `node.recordedGroups`
-    // + `node.follow` with restarts === 0, NEVER re-spawning the user command a second time!
+    // Regression guard (#9427 + W3-A2): S2 MUST take up the surviving job's process group before it opens the queue,
+    // with restarts === 0, NEVER re-spawning the user command a second time!
     const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const adoptedSurvivor = dbAfterTakeover.prepare("SELECT pgid, restarts FROM jobs WHERE id = ?").get(survivorRow!.id) as { pgid: number; restarts: number } | undefined;
     dbAfterTakeover.close();
@@ -1059,8 +1024,8 @@ rl.on("line", async (line) => {
     const runLines = readFileSync(survivorRunLog, "utf8").trim().split("\n").filter(Boolean);
     assert.equal(runLines.length, 1, `survivor job command MUST have run exactly once across handover, got ${runLines.length}`);
 
-    // The survivor's end after the takeover: S2 follows it (`node.follow`), reads the code its shell wrote to the
-    // exit file and ends it in `#jobs`; the output it wrote after S1 left is in its log (no pipe to S1 broke).
+    // The survivor's end after the takeover: S2 follows it, reads the code its shell wrote to the
+    // exit file and ends it; the output it wrote after S1 left is in its log (no pipe to S1 broke).
     step = "followedSurvivorEnds";
     writeFileSync(survivorStop, "");
     const survivorEnded = await until("S2 ends the followed survivor job", () => {
@@ -1106,7 +1071,7 @@ rl.on("line", async (line) => {
   }
 });
 
-test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately with zero --sessions worker", { skip: process.platform === "win32" }, async () => {
+test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();
@@ -1118,9 +1083,6 @@ test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately
   const exitCode = await s.waitExit(5_000);
   assert.equal(exitCode, 1, `expected fail-fast exit code 1 for STILLFAIL_PION_SESSIONS_HOST=0, got ${exitCode}; stderr:\n${s.stderr()}`);
   assert.ok(s.stderr().includes("no longer supported"), `expected clear fail-fast message, got stderr:\n${s.stderr()}`);
-  if (s.child.pid) {
-    assert.equal(findSessionsWorkerChildPid(s.child.pid), null, "fail-fast opt-out must not spawn --sessions worker");
-  }
   console.log(`[W3-A2 fail-fast] passed in ${Date.now() - t0} ms`);
 });
 

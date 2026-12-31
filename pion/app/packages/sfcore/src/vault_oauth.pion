@@ -97,3 +97,264 @@ fn oauth_back() -> Unit {
   l.end()
   complete(core::query_of(back))
 }
+
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else { -1 }
+}
+
+fn pct_decode_query(s : String) -> String {
+  let out : Array[Byte] = []
+  let mut i = 0
+  let n = s.length()
+  while i < n {
+    let b = s.code_unit_at(i).to_int()
+    if b == 43 {
+      out.push(b' ')
+      i += 1
+    } else if b == 37 && i + 2 < n {
+      let hi = hex_nibble(s.code_unit_at(i + 1).to_int())
+      let lo = hex_nibble(s.code_unit_at(i + 2).to_int())
+      if hi >= 0 && lo >= 0 {
+        out.push((hi * 16 + lo).to_byte())
+        i += 3
+      } else {
+        out.push(b.to_byte())
+        i += 1
+      }
+    } else {
+      out.push(b.to_byte())
+      i += 1
+    }
+  }
+  let b = Bytes::new(out.length())
+  for k in 0..<out.length() {
+    b[k] = out[k]
+  }
+  b.to_string()
+}
+
+/// Extract a decoded parameter value from a URL query string without logging its contents.
+pub fn sso_query_param(query : String, key : String) -> String {
+  let raw = if query.starts_with("?") { query.slice(1, query.length()) } else { query }
+  let parts = raw.split("&")
+  for part in parts {
+    let eq = part.index_of("=")
+    if eq > 0 && pct_decode_query(part.slice(0, eq)) == key {
+      return pct_decode_query(part.slice(eq + 1, part.length()))
+    }
+  }
+  ""
+}
+
+fn org_sso_finish_query(
+  fallback_org : String,
+  ws : String,
+  account : String,
+  expected_state : String,
+  query : String,
+  done : (Result[String, String]) -> Unit,
+) -> Unit {
+  let err = sso_query_param(query, "error")
+  if err != "" {
+    done(Err(err))
+    return
+  }
+  let code = sso_query_param(query, "code")
+  let state = sso_query_param(query, "state")
+  if expected_state != "" && state != expected_state {
+    done(Err("sso_expired"))
+    return
+  }
+  let q_org = sso_query_param(query, "org")
+  let org = if q_org != "" { q_org } else { fallback_org }
+  if org == "" || code == "" || state == "" {
+    done(Err("sso_refused"))
+    return
+  }
+  let fields : Array[(String, codec::Json)] = [
+    ("org", codec::Json::String(org)),
+    ("code", codec::Json::String(code)),
+    ("state", codec::Json::String(state)),
+  ]
+  if account != "" {
+    fields.push(("account", codec::Json::String(account)))
+  }
+  if ws != "" {
+    fields.push(("workspace", codec::Json::String(ws)))
+  }
+  let iss = sso_query_param(query, "iss")
+  if iss != "" {
+    fields.push(("iss", codec::Json::String(iss)))
+  }
+  hostapi::log("Org SSO callback: org.sso.finish")
+  core::call("org.sso.finish", params=codec::Json::Object(collections::ordered_map_from_array(fields)), on_done=fn(r) {
+    match r {
+      Ok(_) => done(Ok("done"))
+      Err(e) => {
+        let code = str(Some(e), "code")
+        let msg = str(Some(e), "message")
+        done(Err(if code != "" { code } else { msg }))
+      }
+    }
+  })
+}
+
+/// Cancel any active organization OIDC SSO turn, closing desktop loopback listeners and clearing pending mobile callbacks.
+pub fn org_sso_cancel() -> Unit {
+  sso_turn.v += 1
+  sso_expected_state.v = ""
+  let login_done = match sso_login.v {
+    Some((l, _, _, told)) => {
+      sso_login.v = Option::None
+      l.end()
+      Some(told)
+    }
+    Option::None => Option::None
+  }
+  let mobile_done = match sso_mobile_pending.v {
+    Some((_, _, _, _, _, prev_done)) => {
+      sso_mobile_pending.v = Option::None
+      Some(prev_done)
+    }
+    Option::None => Option::None
+  }
+  if login_done is Some(told) { told(Ok("cancelled")) }
+  if mobile_done is Some(prev_done) { prev_done(Ok("cancelled")) }
+}
+
+/// Start organization OIDC SSO step-up via `org.sso.start`, opening the browser and finishing via `org.sso.finish`.
+/// `done` gets `"waiting"` while in the browser, `"done"` once finished natively, `"cancelled"` if canceled, or `Err(code_or_msg)`.
+pub fn org_sso_start(ws : String, org : String, account : String, done : (Result[String, String]) -> Unit) -> Unit {
+  // Invalidate any prior in-flight turn BEFORE issuing `org.sso.start` so cancel/retry races cannot open stale browsers.
+  if sso_login.v is Some((was, _, _, told)) {
+    sso_login.v = Option::None
+    was.end()
+    told(Ok("cancelled"))
+  }
+  if sso_mobile_pending.v is Some((_, _, _, _, _, prev_done)) {
+    sso_mobile_pending.v = Option::None
+    prev_done(Ok("cancelled"))
+  }
+  sso_turn.v += 1
+  let turn = sso_turn.v
+  sso_expected_state.v = ""
+  let begin = fn(redirect_uri : String, opened : (String, String) -> Unit, failed : () -> Unit) {
+    let fields : Array[(String, codec::Json)] = [("org", codec::Json::String(org))]
+    if account != "" {
+      fields.push(("account", codec::Json::String(account)))
+    }
+    if ws != "" {
+      fields.push(("workspace", codec::Json::String(ws)))
+    }
+    if redirect_uri != "" {
+      fields.push(("redirect_uri", codec::Json::String(redirect_uri)))
+    }
+    core::call("org.sso.start", params=codec::Json::Object(collections::ordered_map_from_array(fields)), on_done=fn(r) {
+      if turn != sso_turn.v {
+        failed()
+        done(Ok("cancelled"))
+        return
+      }
+      match r {
+        Ok(ok) if str(Some(ok), "authorize_url") != "" => {
+          let st = str(Some(ok), "state")
+          sso_expected_state.v = st
+          opened(str(Some(ok), "authorize_url"), st)
+        }
+        Ok(_) => {
+          failed()
+          done(Err(""))
+        }
+        Err(e) => {
+          failed()
+          let code = str(Some(e), "code")
+          let msg = str(Some(e), "message")
+          done(Err(if code != "" { code } else { msg }))
+        }
+      }
+    })
+  }
+  if core::has_service_session() {
+    begin(core::app_scheme() + "://auth/callback", fn(url, expected_state) {
+      sso_mobile_pending.v = Some((turn, org, ws, account, expected_state, done))
+      let opened = core::browser_session(url, fn(back) {
+        guard sso_mobile_pending.v is Some((p_turn, p_org, p_ws, p_acc, p_state, p_done)) else { return }
+        if p_turn != turn || turn != sso_turn.v { return }
+        sso_mobile_pending.v = Option::None
+        sso_expected_state.v = ""
+        match back {
+          Ok(query) => org_sso_finish_query(p_org, p_ws, p_acc, p_state, query, p_done)
+          Err("cancelled") => p_done(Ok("cancelled"))
+          Err(_) => p_done(Err(""))
+        }
+      })
+      if !opened {
+        if turn == sso_turn.v {
+          sso_mobile_pending.v = Option::None
+          sso_expected_state.v = ""
+        }
+        done(Err(""))
+        return
+      }
+      if turn == sso_turn.v {
+        done(Ok("waiting"))
+      }
+    }, fn() {
+      if turn == sso_turn.v {
+        sso_mobile_pending.v = Option::None
+        sso_expected_state.v = ""
+      }
+    })
+    return
+  }
+  let cloud = core::cloud()
+  let returned = if cloud == "" { "" } else { cloud + "/sso/complete?returned=1" }
+  match hostapi::browser_login(path="/oauth/callback", done=returned) {
+    Some(l) => {
+      begin(l.redirect, fn(url, expected_state) {
+        if turn != sso_turn.v {
+          l.end()
+          return
+        }
+        if !l.open(url) {
+          hostapi::log("No browser opened for org SSO")
+          l.end()
+          done(Err(""))
+          return
+        }
+        let complete = fn(query : String) {
+          org_sso_finish_query(org, ws, account, expected_state, query, done)
+        }
+        sso_login.v = Some((l, turn, complete, done))
+        done(Ok("waiting"))
+      }, fn() { l.end() })
+    }
+    Option::None =>
+    begin("", fn(url, _) {
+      if turn != sso_turn.v { return }
+      if ui::open_url(url) {
+        done(Ok("waiting"))
+      } else {
+        done(Err(""))
+      }
+    }, fn() { })
+  }
+}
+
+/// Each frame: an org SSO verification come back to the desktop browser login loopback, finished with what it brought.
+fn org_sso_back() -> Unit {
+  guard sso_login.v is Some((l, turn, complete, _)) else { return }
+  guard l.back() is Some(back) else { return }
+  if turn != sso_turn.v {
+    sso_login.v = Option::None
+    l.end()
+    return
+  }
+  sso_login.v = Option::None
+  sso_expected_state.v = ""
+  l.end()
+  complete(core::query_of(back))
+}

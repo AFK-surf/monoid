@@ -394,7 +394,7 @@ fn w193_old_letters_told(c : ClientCore, st : String, data : base_codec::Json) -
         }
       }
       None => match c.station_events(st) {
-        Some(ev) => ev.dirty_threads.set(id, true)
+        Some(ev) => ev.dirty_threads.set(id.to_int64(), true)
         None => ()
       }
     }

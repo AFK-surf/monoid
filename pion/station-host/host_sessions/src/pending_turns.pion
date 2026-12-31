@@ -1632,14 +1632,37 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by = base_codec::json_obj(by_fields)
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
+      let gated = match owner.notices.sleep_plane {
+        Some(p) => {
+          if !p.try_begin_work() {
+            owner.unclaim(key)
+            look_failed(owner)
+            return Ok(false)
+          }
+          true
+        }
+        None => false
+      }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
+      match e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true) {
+        Ok(_) => ()
+        Err(err) => {
+          if gated {
+            match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
+          return Err(err)
+        }
+      }
       // (what its chat waits for is let go of once this turn is written: one the store refuses leaves it as its chat was told)
       if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending)) }) {
+      let started_res = match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending), already_gated=gated) }
+      if gated {
+        match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+      }
+      match started_res {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           if thawing.is_none() && !owner.failover.explicit_target.contains(key) {
@@ -1685,7 +1708,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             None => ()
           }
           let user_err = if is_missing_or_disabled_profile_error(err) {
-            format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+            format_missing_profile_user_error_for_row(Some(w), owner, row, key, err)
           } else { err }
           if pressed != "" && key == pressed {
             if let Some(out) = pressed_outcome {

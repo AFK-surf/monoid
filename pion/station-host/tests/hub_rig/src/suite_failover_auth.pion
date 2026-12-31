@@ -265,12 +265,9 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     rig_assert(rev_msgs == 1, "fb44-b auth failure posted once, got " + rev_msgs.to_string())
     rig_b.close()
 
-    // (c) Solo subscription profile end-to-end trajectory:
-    //     1st refusal -> suspended (launch count == 1 before check returns) ->
-    //     Claude OAuth auto-renews token on disk + Checked(ok, gen:1) accepted ->
-    //     same turn automatically launches 2nd attempt (launch count == 2) ->
-    //     2nd refusal writes state="login" with NO follow-up CheckAny and total launches strictly == 2!
-    let cfg_c = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo")])
+    // (c)+(d)+(e)+(g)+(f) Share one sole-profile HubTestRig (`solo`) across independent auth-recheck scenarios
+    // (monotonic check tickets 1L..5L; (f) runs last because it deletes `solo`). Eliminates 4 actor start/stop cycles.
+    let cfg_solo = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo")])
     let _ = station_sys::mkdir_p(base_dir + "/homes/solo")
     rig_assert(
       station_sys::write_file_atomic(
@@ -279,16 +276,22 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
       ),
       "write initial solo credentials",
     )
-    let rig_c = HubTestRig::start(w, s, config_json=Some(cfg_c))
-    rig_c.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
-    let (kc, tidc) = rig_c.open_chat(runtime="claude", title="fb44-force")
-    rig_assert(rig_c.send_message(tidc, "force test").status == 200, "fb44-c send")
-    let tc1 = rig_c.wait_turn()
+    let rig_solo = HubTestRig::start(w, s, config_json=Some(cfg_solo))
+    // (c) Solo subscription profile end-to-end trajectory:
+    //     1st refusal -> suspended (launch count == 1 before check returns) ->
+    //     Claude OAuth auto-renews token on disk + Checked(ok, gen:1) accepted ->
+    //     same turn automatically launches 2nd attempt (launch count == 2) ->
+    //     2nd refusal writes state="login" with NO follow-up CheckAny and total launches strictly == 2!
+    let t_c0 = rig_solo.turn_count()
+    rig_solo.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
+    let (kc, tidc) = rig_solo.open_chat(runtime="claude", title="fb44-force")
+    rig_assert(rig_solo.send_message(tidc, "force test").status == 200, "fb44-c send")
+    let tc1 = rig_solo.wait_turn()
     tc1.mark_written()
     tc1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
     // Sync barrier with actor: before Checked returns, launch count MUST stay strictly == 1!
-    rig_c.list_barrier()
-    rig_assert(rig_c.turn_count() == 1, "fb44-c launch count must stay 1 before Checked returns, got " + rig_c.turn_count().to_string())
+    rig_solo.list_barrier()
+    rig_assert(rig_solo.turn_count() - t_c0 == 1, "fb44-c launch count must stay 1 before Checked returns, got " + (rig_solo.turn_count() - t_c0).to_string())
     // Simulate OAuth token auto-refresh on disk during check, then deliver Checked(state=ok, ticket=1L, gen:1).
     rig_assert(
       station_sys::write_file_atomic(
@@ -298,156 +301,115 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
       "simulate oauth renew on disk",
     )
     rig_assert(
-      rig_c.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))),
+      rig_solo.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))),
       "deliver Checked(ok) after token renew",
     )
     host_sessions::wake()
     // Same turn automatically resumes for 2nd attempt!
-    let tc2 = rig_c.wait_turn()
+    let tc2 = rig_solo.wait_turn()
     rig_assert(tc2.profile == "solo" && tc2.turn == tc1.turn, "fb44-c Checked(ok) resumed same turn on solo")
-    rig_assert(rig_c.turn_count() == 2, "fb44-c launch count == 2 on retry")
+    rig_assert(rig_solo.turn_count() - t_c0 == 2, "fb44-c launch count == 2 on retry")
     tc2.mark_written()
     tc2.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    rig_c.wait_idle(kc)
-    rig_assert(rig_c.turn_count() == 2, "fb44-c total launches strictly == 2 after 2nd refusal, got " + rig_c.turn_count().to_string())
-    let dbc = rig_c.db()
+    rig_solo.wait_idle(kc)
+    rig_assert(rig_solo.turn_count() - t_c0 == 2, "fb44-c total launches strictly == 2 after 2nd refusal, got " + (rig_solo.turn_count() - t_c0).to_string())
+    let dbc = rig_solo.db()
     let solo_chk = match dbc.first("SELECT check_json FROM profile_status WHERE profile='solo'", []) {
       Ok(Some(r)) => match sql_db::row_val(r, "check_json") { Str(v) => v; _ => "" }
       _ => ""
     }
     dbc.close()
     rig_assert(solo_chk.contains("\"state\":\"login\""), "fb44-c 2nd refusal persisted state=login: " + solo_chk)
-    rig_c.close()
 
     // (d) R5 P1-1: Stop during auth recheck wait -> 200 -> late Checked(ok) does NOT launch 2nd runner!
-    let cfg_d = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo-stop")])
-    let rig_d = HubTestRig::start(w, s, config_json=Some(cfg_d))
-    rig_d.set_profile_status("solo-stop", fo_check_json("ok"), fo_quota_json("ok", 0))
-    let (kd, tidd) = rig_d.open_chat(runtime="claude", title="fb44-stop-wait")
-    rig_assert(rig_d.send_message(tidd, "stop while waiting").status == 200, "fb44-d send")
-    let td1 = rig_d.wait_turn()
+    let t_d0 = rig_solo.turn_count()
+    rig_solo.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
+    let (kd, tidd) = rig_solo.open_chat(runtime="claude", title="fb44-stop-wait")
+    rig_assert(rig_solo.send_message(tidd, "stop while waiting").status == 200, "fb44-d send")
+    let td1 = rig_solo.wait_turn()
     td1.mark_written()
     td1.set_runtime_id("fixture-session-with-context")
     td1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    rig_d.list_barrier()
+    rig_solo.list_barrier()
     // R6 P1-1: POST /sessions/<key>/compact while suspended awaiting recheck MUST return 409 busy!
-    let (cmp_st, _) = rig_d.member_post("/sessions/" + kd + "/compact", "{}")
+    let (cmp_st, _) = rig_solo.member_post("/sessions/" + kd + "/compact", "{}")
     rig_assert(cmp_st == 409, "fb44-d compact while waiting must return 409, got " + cmp_st.to_string())
-    let (stop_st, _) = rig_d.member_post("/sessions/" + kd + "/stop", "{}")
+    let (stop_st, _) = rig_solo.member_post("/sessions/" + kd + "/stop", "{}")
     rig_assert(stop_st == 200, "fb44-d stop while waiting 200, got " + stop_st.to_string())
     // Late Checked(ok) arrives after stop -> must NOT spawn 2nd turn!
-    rig_assert(rig_d.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-stop", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))), "fb44-d late Checked")
+    rig_assert(rig_solo.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 2L, "gen:1", ""))), "fb44-d late Checked")
     host_sessions::wake()
-    rig_d.list_barrier()
-    rig_assert(rig_d.turn_count() == 1, "fb44-d launch count stays 1 after stop + late Checked(ok), got " + rig_d.turn_count().to_string())
-    rig_assert(rig_d.session_field(kd, "running") == "0", "fb44-d running==0 after stop")
-    rig_d.close()
+    rig_solo.list_barrier()
+    rig_assert(rig_solo.turn_count() - t_d0 == 1, "fb44-d launch count stays 1 after stop + late Checked(ok), got " + (rig_solo.turn_count() - t_d0).to_string())
+    rig_assert(rig_solo.session_field(kd, "running") == "0", "fb44-d running==0 after stop")
 
-    // (e) R5 P1-2: New message during auth recheck wait queues (no concurrent 2nd turn) -> Checked(login) finishes turn 1
-    //     with ended_at & outcome -> queued message runs sequentially -> running==0!
-    let cfg_e = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo-msg")])
-    let rig_e = HubTestRig::start(w, s, config_json=Some(cfg_e))
-    rig_e.set_profile_status("solo-msg", fo_check_json("ok"), fo_quota_json("ok", 0))
-    let (ke, tide) = rig_e.open_chat(runtime="claude", title="fb44-msg-wait")
-    rig_assert(rig_e.send_message(tide, "first msg").status == 200, "fb44-e send 1")
-    let te1 = rig_e.wait_turn()
+    // (e) R5 P1-2: New message during auth recheck wait queues (no concurrent 2nd turn) -> Checked(ok) resumes turn 1
+    //     -> queued message runs sequentially -> running==0!
+    let t_e0 = rig_solo.turn_count()
+    rig_solo.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
+    let (ke, tide) = rig_solo.open_chat(runtime="claude", title="fb44-msg-wait")
+    rig_assert(rig_solo.send_message(tide, "first msg").status == 200, "fb44-e send 1")
+    let te1 = rig_solo.wait_turn()
     te1.mark_written()
     te1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    rig_e.list_barrier()
+    rig_solo.list_barrier()
     // Send 2nd message while turn 1 is suspended awaiting recheck -> MUST queue, NOT spawn concurrent turn!
-    rig_assert(rig_e.send_message(tide, "queued msg").status == 200, "fb44-e send 2")
-    rig_e.list_barrier()
-    rig_assert(rig_e.turn_count() == 1, "fb44-e queued message must not spawn concurrent turn, got " + rig_e.turn_count().to_string())
+    rig_assert(rig_solo.send_message(tide, "queued msg").status == 200, "fb44-e send 2")
+    rig_solo.list_barrier()
+    rig_assert(rig_solo.turn_count() - t_e0 == 1, "fb44-e queued message must not spawn concurrent turn, got " + (rig_solo.turn_count() - t_e0).to_string())
     // Checked(ok) resumes turn 1 -> complete turn 1 -> queued message automatically runs as turn 2!
-    rig_assert(rig_e.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-msg", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))), "fb44-e Checked(ok)")
+    rig_assert(rig_solo.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 3L, "gen:1", ""))), "fb44-e Checked(ok)")
     host_sessions::wake()
-    let te1_retry = rig_e.wait_turn()
+    let te1_retry = rig_solo.wait_turn()
     rig_assert(te1_retry.turn == te1.turn, "fb44-e resumed turn 1 first")
     te1_retry.mark_written()
-    let _ = rig_e.mcp_ok(te1_retry.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t1 ok"))]))
+    let _ = rig_solo.mcp_ok(te1_retry.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t1 ok"))]))
     te1_retry.complete()
-    let te2 = rig_e.wait_turn()
+    let te2 = rig_solo.wait_turn()
     rig_assert(te2.turn != te1.turn && te2.prompt.contains("queued msg"), "fb44-e queued msg ran sequentially after turn 1")
     te2.mark_written()
-    let _ = rig_e.mcp_ok(te2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t2 ok"))]))
+    let _ = rig_solo.mcp_ok(te2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t2 ok"))]))
     te2.complete()
-    rig_e.wait_idle(ke)
-    let dbe = rig_e.db()
+    rig_solo.wait_idle(ke)
+    let dbe = rig_solo.db()
     let open_turns = match dbe.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND ended_at IS NULL", [base_codec::json_str(ke)]) {
       Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }
       _ => -1L
     }
     dbe.close()
-    rig_assert(open_turns == 0L && rig_e.session_field(ke, "running") == "0", "fb44-e zero leaked open turns & running==0")
-    rig_e.close()
-
-    // (f) R5 P1-3: Deleting sole profile during auth recheck wait -> 200 -> turn immediately settled (running=0, ended_at!=NULL), launch count == 1!
-    let cfg_f = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo-del")])
-    let rig_f = HubTestRig::start(w, s, config_json=Some(cfg_f))
-    let dbf0 = rig_f.db()
-    let _ = dbf0.exec("CREATE TABLE IF NOT EXISTS session_count_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL); INSERT OR REPLACE INTO session_count_meta(id,version,complete) VALUES(1,1,1); CREATE TABLE IF NOT EXISTS session_count_totals(kind TEXT NOT NULL, ws TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(kind, ws)); CREATE TABLE IF NOT EXISTS session_count_groups(kind TEXT NOT NULL, ws TEXT NOT NULL, connect TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(kind, ws, connect));")
-    dbf0.close()
-    rig_f.set_profile_status("solo-del", fo_check_json("ok"), fo_quota_json("ok", 0))
-    let (kf, tidf) = rig_f.open_chat(runtime="claude", title="fb44-del-wait")
-    rig_assert(rig_f.send_message(tidf, "delete profile while waiting").status == 200, "fb44-f send")
-    let tf1 = rig_f.wait_turn()
-    tf1.mark_written()
-    tf1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    rig_f.list_barrier()
-    let (del_st, _) = rig_f.member_delete("/profiles/solo-del")
-    rig_assert(del_st == 200, "fb44-f DELETE /profiles/solo-del 200, got " + del_st.to_string())
-    // Barrier: let the actor finish post-delete `deliver_pending` (from the removal notice) before reading DB.
-    rig_f.list_barrier()
-    rig_f.wait_idle(kf)
-    rig_assert(rig_f.turn_count() == 1 && rig_f.session_field(kf, "running") == "0", "fb44-f delete settled turn immediately with running==0")
-    let dbf = rig_f.db()
-    let open_f = match dbf.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND ended_at IS NULL", [base_codec::json_str(kf)]) {
-      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }
-      _ => -1L
-    }
-    dbf.close()
-    rig_assert(open_f == 0L, "fb44-f delete wrote ended_at on suspended turn")
-    rig_f.close()
+    rig_assert(open_turns == 0L && rig_solo.session_field(ke, "running") == "0", "fb44-e zero leaked open turns & running==0")
 
     // (g) R6 P1-2: Multi-session A+B batch settlement on same profile:
-    //     A and B both suspended on `solo-batch`, B has a queued new message; A's retry fails `start_runner` ->
+    //     A and B both suspended on `solo`, B has a queued new message; A's retry fails `start_runner` ->
     //     B MUST STILL resume its original turn first (never raced by `deliver_pending`), then run its queued message,
     //     with zero `ended_at IS NULL` orphan turns!
-    let cfg_g = fo_profiles_cfg(base_dir, [fo_sub_profile(base_dir, "solo-batch")])
-    rig_assert(
-      station_sys::write_file_atomic(
-        base_dir + "/homes/solo-batch/.credentials.json",
-        "{\"claudeAiOauth\":{\"accessToken\":\"tok-batch-v1\"}}".to_bytes(),
-      ),
-      "write solo-batch credentials",
-    )
-    let rig_g = HubTestRig::start(w, s, config_json=Some(cfg_g))
-    rig_g.set_profile_status("solo-batch", fo_check_json("ok"), fo_quota_json("ok", 0))
-    let (ka_g, tida_g) = rig_g.open_chat(runtime="claude", title="fb44-batch-a")
-    let (kb_g, tidb_g) = rig_g.open_chat(runtime="claude", title="fb44-batch-b")
-    rig_assert(rig_g.send_message(tida_g, "msg a1").status == 200, "fb44-g send a1")
-    let tga1 = rig_g.wait_turn()
+    let t_g0 = rig_solo.turn_count()
+    rig_solo.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
+    let (ka_g, tida_g) = rig_solo.open_chat(runtime="claude", title="fb44-batch-a")
+    let (kb_g, tidb_g) = rig_solo.open_chat(runtime="claude", title="fb44-batch-b")
+    rig_assert(rig_solo.send_message(tida_g, "msg a1").status == 200, "fb44-g send a1")
+    let tga1 = rig_solo.wait_turn()
     tga1.mark_written()
-    rig_assert(rig_g.send_message(tidb_g, "msg b1").status == 200, "fb44-g send b1")
-    let tgb1 = rig_g.wait_turn()
+    rig_assert(rig_solo.send_message(tidb_g, "msg b1").status == 200, "fb44-g send b1")
+    let tgb1 = rig_solo.wait_turn()
     tgb1.mark_written()
     tga1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
     tgb1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    rig_g.list_barrier()
-    rig_assert(rig_g.send_message(tidb_g, "msg b2 queued").status == 200, "fb44-g send b2")
-    rig_assert(rig_g.turn_count() == 2, "fb44-g no concurrent turn before Checked")
+    rig_solo.list_barrier()
+    rig_assert(rig_solo.send_message(tidb_g, "msg b2 queued").status == 200, "fb44-g send b2")
+    rig_assert(rig_solo.turn_count() - t_g0 == 2, "fb44-g no concurrent turn before Checked")
     // Inject a single start_runner error so A's retry fails while B's retry succeeds!
-    rig_g.fail_next_start("simulated start failure for A")
-    // Latest check ticket for `solo-batch` is 2L (1L from A, 2L from B).
+    rig_solo.fail_next_start("simulated start failure for A")
+    // Latest check ticket for `solo` is 5L (4L from A, 5L from B).
     rig_assert(
-      rig_g.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-batch", fo_check_json("ok", checked_at=3000L), false, 2L, "gen:1", ""))),
+      rig_solo.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=3000L), false, 5L, "gen:1", ""))),
       "fb44-g Checked(ok)",
     )
     host_sessions::wake()
     // B's ORIGINAL turn MUST resume first (NOT raced by b2 queued!), and then deferred `deliver_pending`
     // delivers the queued message `msg b2 queued` as a steer into the resumed turn `tgb1_retry`, once its prompt was
     // written (a turn is steered only after: what it holds before is its prompt's, which a relaunch carries)!
-    let tgb1_retry = rig_g.wait_turn()
+    let tgb1_retry = rig_solo.wait_turn()
     rig_assert(tgb1_retry.key == kb_g && tgb1_retry.turn == tgb1.turn, "fb44-g B resumed original turn first, got key=" + tgb1_retry.key + " turn=" + tgb1_retry.turn)
     rig_assert(tgb1_retry.take_steer(w, timeout_ms=100L).is_none(), "fb44-g resumed B turn is not steered before its prompt is written")
     tgb1_retry.mark_written()
@@ -455,18 +417,44 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     rig_assert(steered_b2.contains("msg b2 queued"), "fb44-g deferred deliver_pending steered queued msg into resumed B turn: " + steered_b2)
     tgb1_retry.mark_written()
     tgb1_retry.mark_read()
-    let _ = rig_g.mcp_ok(tgb1_retry.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("b1+b2 ok"))]))
+    let _ = rig_solo.mcp_ok(tgb1_retry.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("b1+b2 ok"))]))
     tgb1_retry.complete()
-    rig_g.wait_idle(ka_g)
-    rig_g.wait_idle(kb_g)
-    let dbg = rig_g.db()
+    rig_solo.wait_idle(ka_g)
+    rig_solo.wait_idle(kb_g)
+    let dbg = rig_solo.db()
     let open_g = match dbg.first("SELECT COUNT(*) AS c FROM turns WHERE session_key IN (?1, ?2) AND ended_at IS NULL", [base_codec::json_str(ka_g), base_codec::json_str(kb_g)]) {
       Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }
       _ => -1L
     }
     dbg.close()
     rig_assert(open_g == 0L, "fb44-g zero orphan ended_at IS NULL turns across A+B")
-    rig_g.close()
+
+    // (f) R5 P1-3: Deleting sole profile during auth recheck wait -> 200 -> turn immediately settled (running=0, ended_at!=NULL), launch count == 1!
+    let t_f0 = rig_solo.turn_count()
+    let dbf0 = rig_solo.db()
+    let _ = dbf0.exec("CREATE TABLE IF NOT EXISTS session_count_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL); INSERT OR REPLACE INTO session_count_meta(id,version,complete) VALUES(1,1,1); CREATE TABLE IF NOT EXISTS session_count_totals(kind TEXT NOT NULL, ws TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(kind, ws)); CREATE TABLE IF NOT EXISTS session_count_groups(kind TEXT NOT NULL, ws TEXT NOT NULL, connect TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(kind, ws, connect));")
+    dbf0.close()
+    rig_solo.set_profile_status("solo", fo_check_json("ok"), fo_quota_json("ok", 0))
+    let (kf, tidf) = rig_solo.open_chat(runtime="claude", title="fb44-del-wait")
+    rig_assert(rig_solo.send_message(tidf, "delete profile while waiting").status == 200, "fb44-f send")
+    let tf1 = rig_solo.wait_turn()
+    tf1.mark_written()
+    tf1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
+    rig_solo.list_barrier()
+    let (del_st, _) = rig_solo.member_delete("/profiles/solo")
+    rig_assert(del_st == 200, "fb44-f DELETE /profiles/solo 200, got " + del_st.to_string())
+    // Barrier: let the actor finish post-delete `deliver_pending` (from the removal notice) before reading DB.
+    rig_solo.list_barrier()
+    rig_solo.wait_idle(kf)
+    rig_assert(rig_solo.turn_count() - t_f0 == 1 && rig_solo.session_field(kf, "running") == "0", "fb44-f delete settled turn immediately with running==0")
+    let dbf = rig_solo.db()
+    let open_f = match dbf.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND ended_at IS NULL", [base_codec::json_str(kf)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }
+      _ => -1L
+    }
+    dbf.close()
+    rig_assert(open_f == 0L, "fb44-f delete wrote ended_at on suspended turn")
+    rig_solo.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
   })
 }

@@ -341,11 +341,12 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
   // (what waited for the station's own try goes into the new conversation now)
   if !read_back { hold_now(db,owner,key) }
   let (theirs, gives) = if read_back { (false, false) } else { held_as_wait_ends(db,owner,key) }
+  let way = on_its_way(owner,key)
   let mut stopped = false
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let cleared = clear_context_in_tx(t,key,left,notice,said,now_ms,read_back=read_back)?
     if cleared && !read_back {
-      stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None })?
+      stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None },way~)?
       tools_retry_over(t,owner,key)?
     }
     Ok(cleared)
@@ -353,9 +354,12 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
     Ok(true) => {
       if !read_back {
         if stopped { wait_stopped(owner,key,held=theirs) }
-        let _ = waits_let_go(owner,key)
-        if owner.failover.tools.cancel_retry(key) { told_session(owner,key) }
+        let waited = waits_let_go(owner,key,way~) || stopped
+        let tools = owner.failover.tools.cancel_retry(key)
+        if tools { told_session(owner,key) }
         if gives { clear_failed_input(owner,key) }
+        // (a turn that it ended told its leader as it ended)
+        if waited || tools { idle_stop_told(owner,key,now_ms) }
       }
       context_cleared(owner,key,read_back)
       Ok(())

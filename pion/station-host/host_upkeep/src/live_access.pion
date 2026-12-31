@@ -10,7 +10,7 @@ import "station_sys"
 let S3_STOPPED : String = "S3 backup cancelled"
 let live_stale : String = "The backup changed during export. Export it again."
 let LIVE_STEP_YIELDED : String = "Live publication yielded for newer head"
-let LIVE_VERIFIED_PACKS_TTL_MS : Int64 = 3600000L
+let LIVE_VERIFIED_PACKS_TTL_MS : Int64 = 86400000L
 let LIVE_VERIFIED_PACKS_MAX : Int = 16384
 let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 196608
 let LIVE_INVENTORY_YIELD_MS : Int64 = 20000L
@@ -61,137 +61,10 @@ fn live_take_prefetched_log(
   }
 }
 
-struct LiveVerifiedPack {
-  entries : Map[String, Bool]
-  verified_at_mono_ms : Int64
-}
-
-struct LiveVerifiedPacks {
-  packs : Map[String, LiveVerifiedPack]
-  mut sweep_seq : Int
-  mut total_entries : Int
-  mut earliest_verified_at_mono_ms : Int64
-  mut disk_dirty : Bool
-  mut disk_origin : String
-  step : LiveStepReuse
-}
-
-fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
-  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L, disk_dirty: false, disk_origin: "", step: LiveStepReuse::new() }
-}
-
-fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
-  if self.packs.length() > 0 { self.disk_dirty = true }
-  self.packs.clear()
-  self.sweep_seq = -1
-  self.total_entries = 0
-  self.earliest_verified_at_mono_ms = 0L
-  self.step.clear()
-}
-
-fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
-  if let Some(vp) = self.packs.get(locator) {
-    let _ = self.packs.remove(locator); self.disk_dirty = true
-    if self.packs.length() == 0 { self.total_entries = 0; self.earliest_verified_at_mono_ms = 0L; return }
-    self.total_entries -= vp.entries.length()
-    if self.total_entries < 0 { self.total_entries = 0 }
-    if vp.verified_at_mono_ms == self.earliest_verified_at_mono_ms {
-      let mut earliest = 0L; let mut has_any = false
-      for k in self.packs.keys() {
-        let t = self.packs[k].verified_at_mono_ms
-        if !has_any || t < earliest { earliest = t; has_any = true }
-      }
-      self.earliest_verified_at_mono_ms = if has_any { earliest } else { 0L }
-    }
-  }
-}
-
-fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
-  if self.sweep_seq < 0 && self.step.pin == "" { self.sweep_seq = sweep_seq; return }
-  if (self.packs.length() > 0 || self.step.pin != "") && self.sweep_seq != sweep_seq { self.clear() }
-  if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
-}
-
-fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64) -> Bool {
-  now_mono_ms < vp.verified_at_mono_ms || now_mono_ms - vp.verified_at_mono_ms >= LIVE_VERIFIED_PACKS_TTL_MS
-}
-
-fn LiveVerifiedPacks::prune_expired(self : LiveVerifiedPacks, now_mono_ms : Int64) -> Unit {
-  let expired : Array[String] = []
-  for k in self.packs.keys() {
-    if live_verified_pack_expired(self.packs[k], now_mono_ms) { expired.push(k) }
-  }
-  for k in expired { let _ = self.packs.remove(k) }
-  if expired.length() > 0 { self.disk_dirty = true }
-  let mut total = 0
-  let mut earliest = 0L
-  let mut has_any = false
-  for k in self.packs.keys() {
-    let vp = self.packs[k]
-    total += vp.entries.length()
-    if !has_any || vp.verified_at_mono_ms < earliest {
-      earliest = vp.verified_at_mono_ms
-      has_any = true
-    }
-  }
-  self.total_entries = total
-  self.earliest_verified_at_mono_ms = if has_any { earliest } else { 0L }
-}
-
-fn LiveVerifiedPacks::covers(self : LiveVerifiedPacks, locator : String, hashes : Array[String], now_mono_ms : Int64) -> Bool {
-  let vp = match self.packs.get(locator) { Some(v) => v; None => return false }
-  if live_verified_pack_expired(vp, now_mono_ms) {
-    self.total_entries -= vp.entries.length()
-    let _ = self.packs.remove(locator); self.disk_dirty = true
-    if self.packs.length() == 0 {
-      self.total_entries = 0
-      self.earliest_verified_at_mono_ms = 0L
-    }
-    return false
-  }
-  for h in hashes {
-    if !vp.entries.contains("b:s:" + h) { return false }
-  }
-  true
-}
-
-fn LiveVerifiedPacks::record(
-  self : LiveVerifiedPacks, locator : String, entries : Map[String, Bool],
-  now_mono_ms : Int64, max_packs : Int = LIVE_VERIFIED_PACKS_MAX,
-  max_entries : Int = LIVE_VERIFIED_PACKS_MAX_ENTRIES,
-) -> Bool {
-  let prev_len = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
-  let adding_pack = !self.packs.contains(locator)
-  let next_total = self.total_entries - prev_len + entries.length()
-  let over_packs = adding_pack && self.packs.length() >= max_packs
-  let over_entries = next_total > max_entries
-  if over_packs || over_entries {
-    let may_have_expired = self.packs.length() > 0 && (
-      now_mono_ms < self.earliest_verified_at_mono_ms ||
-      now_mono_ms - self.earliest_verified_at_mono_ms >= LIVE_VERIFIED_PACKS_TTL_MS
-    )
-    if !may_have_expired { return false }
-    self.prune_expired(now_mono_ms)
-    let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
-    let adding_after = !self.packs.contains(locator)
-    if (adding_after && self.packs.length() >= max_packs) ||
-    self.total_entries - prev_after + entries.length() > max_entries {
-      return false
-    }
-    self.total_entries = self.total_entries - prev_after + entries.length()
-  } else {
-    self.total_entries = next_total
-  }
-  if self.packs.length() == 0 || now_mono_ms < self.earliest_verified_at_mono_ms {
-    self.earliest_verified_at_mono_ms = now_mono_ms
-  }
-  self.packs.set(locator, LiveVerifiedPack::{ entries: entries, verified_at_mono_ms: now_mono_ms }); self.disk_dirty = true
-  true
-}
-
+// `LiveVerifiedPack` / `LiveVerifiedPacks` and their disk persistence live in `copies_s3_verified_packs.pion`.
 fn live_verify_pack_cached(
   snap : LiveSnapshot, locator : String, hashes : Array[String], st : LiveInvState,
-  verified_packs : Option[LiveVerifiedPacks], init_sweep_seq : Int, now_mono_ms : () -> Int64,
+  verified_packs : Option[LiveVerifiedPacks], now_mono_ms : () -> Int64,
 ) -> Result[Int, String] {
   if let Some(vp) = verified_packs {
     if vp.covers(locator, hashes, now_mono_ms()) {
@@ -221,10 +94,8 @@ fn live_verify_pack_cached(
     return Err(catalog_bad)
   }
   for hash in hashes { st.verified_small.set(hash, locator) }
-  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) == init_sweep_seq {
-    if let Some(vp) = verified_packs {
-      if vp.record(locator, verified_entries, now_mono_ms()) { return Ok(1) }
-    }
+  if let Some(vp) = verified_packs {
+    if vp.record(locator, verified_entries, now_mono_ms()) { return Ok(1) }
   }
   Ok(0)
 }
@@ -232,15 +103,10 @@ fn live_verify_pack_cached(
 fn live_record_committed_packs(
   verified_packs : Option[LiveVerifiedPacks],
   adopted_packs : Array[(LiveStagedBundle, Array[String])],
-  target : station_replica::NormalizedS3Target,
-  ws : String,
-  origin : String,
-  init_sweep_seq : Int,
   skip : Bool,
   now_mono_ms : () -> Int64,
 ) -> Unit {
   if skip || adopted_packs.length() == 0 { return }
-  if catalog_sweep_seq(target, ws, origin) != init_sweep_seq { return }
   if let Some(vp) = verified_packs {
     let ts = now_mono_ms()
     for pair in adopted_packs {
@@ -486,7 +352,8 @@ fn live_sync(
   step_stats : Option[S3StepStats] = None,
   on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_hard_evicts : (Int) -> Unit = fn(_) {},
-  published_partial : Option[(Int64) -> Unit] = None, allow_inv_yield : Bool = true,
+  published_partial : Option[(Int64) -> Unit] = None, allow_inv_yield : Bool = true, on_commit_ok : () -> Unit = fn() {},
+  on_trace : Option[(base_codec::Json) -> Unit] = None,
 ) -> Result[Int,S3Failure] {
   let emit = match log_err { Some(f) => f; None => fn(why) { io_eprintln(w, why) } }
   let db = match s3_step("store",fn() { sql_db::Db::attach(real+"/stillfail.db",wait_ms=5000) }) { Ok(d) => d; Err(e) => return Err(s3_failed(e.message)) }
@@ -514,7 +381,7 @@ fn live_sync(
     })
   },published,refresh,prior,remember,log_warn=emit,settled=fn(f) {
     match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
-  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },on_cold_unreadable=fn(h) { emit(s3_cold_unreadable_attachment_line(level.client.target.id, h)) },published_partial=published_partial,allow_inv_yield=allow_inv_yield,on_retry=fn(reason, n, ms) { emit("copies: S3 target=" + s3_target_tag(level.client.target.id) + " live_retry reason=" + reason + " retry=" + n.to_string() + " elapsed_ms=" + ms.to_string()) })
+  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },on_cold_unreadable=fn(h) { emit(s3_cold_unreadable_attachment_line(level.client.target.id, h)) },published_partial=published_partial,allow_inv_yield=allow_inv_yield,on_retry=fn(reason, n, ms) { let end_ms = copies_trace_clamp_ms(clock_now_ms(w)); let dur = if ms > 0L { ms } else { 0L }; let start_ms = if end_ms >= dur { end_ms - dur } else { 0L }; replica_level_s3_retry(on_trace, start_ms, end_ms); emit("copies: S3 target=" + s3_target_tag(level.client.target.id) + " live_retry reason=" + reason + " retry=" + n.to_string() + " elapsed_ms=" + ms.to_string()) },on_commit_ok=on_commit_ok)
   db.close()
   result
 }
@@ -544,8 +411,9 @@ fn catalog_open_plan_unlocked(
   wait_cancelled_err : String = catalog_busy,
   retries_exhausted_err : String = "S3 catalog changed repeatedly",
   step_open : (() -> Result[Catalog, String]) -> Result[Catalog, String] = fn(f) { f() },
-  step_fence : (() -> Result[Option[(Catalog, Int, Int)], String]) -> Result[Option[(Catalog, Int, Int)], String] = fn(f) { f() },
-) -> Result[(Catalog, Int, Int), String] {
+  step_fence : (() -> Result[Option[(Catalog, Int, Int, Int)], String]) -> Result[Option[(Catalog, Int, Int, Int)], String] = fn(f) { f() },
+  leaf_cache_root : String = "",
+) -> Result[(Catalog, Int, Int, Int), String] {
   let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
   let mut retries = 0
   while true {
@@ -553,8 +421,9 @@ fn catalog_open_plan_unlocked(
     if try_only && catalog_is_write_locked(t, ws, origin) { return Err(catalog_busy) }
     let mod_seq0 = catalog_mod_seq(t, ws, origin)
     let sweep_seq0 = catalog_sweep_seq(t, ws, origin)
+    let retire_seq0 = catalog_sweep_retire_seq(t, ws, origin)
     let read = catalog_read(Some(db), t, ws, origin)?
-    let ro_res = step_open(fn() { Catalog::open(client, ws, origin, None, read=Some(read), sink=sink) })
+    let ro_res = step_open(fn() { Catalog::open(client, ws, origin, None, read=Some(read), sink=sink, leaf_cache_root=leaf_cache_root) })
     let ro_cat = match ro_res {
       Ok(c) => c
       Err(e) if (e == not_found || e == "The backup pin changed. Open the catalog again.") &&
@@ -570,8 +439,8 @@ fn catalog_open_plan_unlocked(
     }
     if can_upgrade {
       let locked = step_fence(fn() {
-        with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[Option[(Catalog, Int, Int)], String] {
-          if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 {
+        with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[Option[(Catalog, Int, Int, Int)], String] {
+          if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 || catalog_sweep_retire_seq(t, ws, origin) != retire_seq0 {
             return Ok(None)
           }
           let s = match ro_cat.state { Some(v) => v; None => return Ok(None) }
@@ -592,11 +461,11 @@ fn catalog_open_plan_unlocked(
           cat.loaded_limit = loaded_limit
           cat.ensure_warm_loaded_capacity()
           if opened_limit > 0 { cat.opened_limit = opened_limit }
-          Ok(Some((cat, mod_seq0, sweep_seq0)))
+          Ok(Some((cat, mod_seq0, sweep_seq0, retire_seq0)))
         }, try_only=try_only, on_wait=on_wait, op=op)
       })
       match locked {
-        Ok(Some(triple)) => return Ok(triple)
+        Ok(Some(quad)) => return Ok(quad)
         Ok(None) => {
           ro_cat.release_caches()
           retries += 1
@@ -609,21 +478,21 @@ fn catalog_open_plan_unlocked(
         }
       }
     }
-    if (catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0) && retries < max_retries {
+    if (catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 || catalog_sweep_retire_seq(t, ws, origin) != retire_seq0) && retries < max_retries {
       ro_cat.release_caches()
       retries += 1
       continue
     }
     ro_cat.release_caches()
-    let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int), String] {
+    let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int, Int), String] {
       let cat = fallback_open()?
       cat.loaded_limit = loaded_limit
       cat.ensure_warm_loaded_capacity()
       if opened_limit > 0 { cat.opened_limit = opened_limit }
-      Ok((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin)))
+      Ok((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin), catalog_sweep_retire_seq(t, ws, origin)))
     }, try_only=try_only, on_wait=on_wait, op=claim_op)
     return match claimed {
-      Ok(triple) => Ok(triple)
+      Ok(quad) => Ok(quad)
       Err(e) => Err(if e == catalog_wait_cancelled && !stop_now() { wait_cancelled_err } else if stop_now() { stopped_err } else { e })
     }
   }
@@ -651,8 +520,57 @@ fn live_open_init(
         view:view,
         mod_seq:catalog_mod_seq(level.client.target,ws,origin),
         sweep_seq:catalog_sweep_seq(level.client.target,ws,origin),
+        sweep_retire_seq:catalog_sweep_retire_seq(level.client.target,ws,origin),
       })
     }) },op="live_publish_plan") })
+}
+
+let LIVE_MAX_GC_BUSY_RETRIES : Int = 2
+
+fn live_open_and_drain_init(
+  level : S3Level,
+  ws : String,
+  origin : String,
+  open_catalog : () -> Result[Catalog, String],
+  open_plan : Option[() -> Result[LiveInit, String]],
+  verified_packs : Option[LiveVerifiedPacks],
+  step_stats : Option[S3StepStats],
+  carry : LiveCarry,
+) -> Result[Option[LiveInit], String] {
+  let mut attempt = 0
+  while attempt <= LIVE_MAX_PREWRITE_REBASES {
+    let init = live_open_init(level, ws, origin, open_catalog, open_plan)?
+    if let Some(vp) = verified_packs {
+      if init.cat.replayed {
+        vp.clear()
+        vp.clear_disk_unlocked()
+        if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" }
+      } else {
+        vp.prepare(init.sweep_seq)
+      }
+    }
+    if host_runtime::cancelled(level.stop) { return Ok(Some(init)) }
+    match init.cat.drain_unconfirmed_previous_classified() {
+      Ok(CatalogDrainOutcome::Drained) => return Ok(Some(init))
+      Ok(CatalogDrainOutcome::StalePin) => {
+        init.cat.release_caches()
+        if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+        attempt += 1
+      }
+      Ok(CatalogDrainOutcome::GcBusy(msg)) => {
+        init.cat.release_caches()
+        if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+        carry.gc_busy_retries += 1
+        if carry.gc_busy_retries > LIVE_MAX_GC_BUSY_RETRIES { return Err(msg) }
+        attempt += 1
+      }
+      Err(e) => {
+        init.cat.release_caches()
+        return Err(e)
+      }
+    }
+  }
+  Ok(None)
 }
 
 fn live_sync_with(
@@ -672,7 +590,7 @@ fn live_sync_with(
   step_stats : Option[S3StepStats] = None,
   on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {}, on_cold_unreadable : (String) -> Unit = fn(_) {},
-  published_partial : Option[(Int64) -> Unit] = None, allow_inv_yield : Bool = true, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {},
+  published_partial : Option[(Int64) -> Unit] = None, allow_inv_yield : Bool = true, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {}, on_commit_ok : () -> Unit = fn() {},
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
@@ -701,7 +619,7 @@ fn live_sync_with(
         Ok(())
       })
     }
-    let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink)?
+    let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink,leaf_cache_root=real)?
     opened = true
     let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
     if cat.replayed || pending_replay {
@@ -715,7 +633,7 @@ fn live_sync_with(
   }
   let open_plan = fn() -> Result[LiveInit,String] {
     let stop_now = fn() { host_runtime::cancelled(level.stop) }
-    let (cat, mod_seq, sweep_seq) = catalog_open_plan_unlocked(
+    let (cat, mod_seq, sweep_seq, sweep_retire_seq) = catalog_open_plan_unlocked(
       level.client, eff_sink, db, target, ws, origin, origin, [], backup, stop_now, stop_now, open_catalog,
       op="live_publish_plan", claim_op="live_publish_claim",
       after_open_locked=fn(ro_cat, access) {
@@ -744,9 +662,10 @@ fn live_sync_with(
       retries_exhausted_err="S3 catalog changed repeatedly during upload",
       step_open=fn(f) { s3_step("publish",fn() { s3_step("catalog",f) }) },
       step_fence=fn(f) { s3_step("fence",f) },
+      leaf_cache_root=real,
     )?
     let view = LiveView::new(level.client,ws,origin,cat)?
-    Ok(LiveInit::{ cat:cat, view:view, mod_seq:mod_seq, sweep_seq:sweep_seq })
+    Ok(LiveInit::{ cat:cat, view:view, mod_seq:mod_seq, sweep_seq:sweep_seq, sweep_retire_seq:sweep_retire_seq })
   }
   let result = fn() -> Result[Int,String] {
     let watermark = match s3_step("store",fn() { station_store::retire_old_gens_needed(db,ws,target.id) }) { Ok(n) => n; Err(e) => return Err(e.message) }
@@ -760,7 +679,7 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=on_oversized,on_cold_unreadable=on_cold_unreadable,published_partial=published_partial,allow_inv_yield=allow_inv_yield,open_plan=Some(open_plan),on_retry=on_retry)?
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=on_oversized,on_cold_unreadable=on_cold_unreadable,published_partial=published_partial,allow_inv_yield=allow_inv_yield,open_plan=Some(open_plan),on_retry=on_retry,on_commit_ok=on_commit_ok)?
     if watermark > 0L && !head.partial && missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }

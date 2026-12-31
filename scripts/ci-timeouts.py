@@ -70,6 +70,10 @@ LONGER = {
     ("pipeline.yml", "desktop-win-arm64"): 10,
     # Full host_sessions suite on 3-vCPU hosted macos-26 (6,720 tests) exceeds the 5m cap on merge_group cache misses.
     ("pipeline.yml", "station-host-macos-sessions"): 10,
+    # The same suite on ubuntu-24.04 (7,644 tests): 4m42s to 5m09s when all of it runs, as it does with no snapshot that
+    # fits (a changed skill or fixture) or with most tests affected. Two such runs were cut on 2026-12-31 after all
+    # their tests had passed. About a minute otherwise.
+    ("pipeline.yml", "station-host-sessions"): 10,
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).

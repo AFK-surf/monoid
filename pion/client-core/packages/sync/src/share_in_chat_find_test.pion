@@ -52,17 +52,78 @@ test "share_in chat_find: dirty recent list is whole without writing and agrees 
   core.stop()
 }
 
+fn sif_det_core(
+  rt : effect::Runtime,
+  s : sqlite_shell::SqliteShell,
+  name : String,
+  seen_read_ms : Array[Option[Int64]],
+  seen_begin_ms : Array[Option[Int64]],
+) -> ClientCore {
+  let wrapped = det_sql_shell_with(rt, s, fn(op : String, args : base_codec::Json) {
+    if op == "sql.begin" {
+      seen_begin_ms.push(det_budget_ms_of(args))
+    } else if base_codec::json_get(args, "budget").is_some() {
+      seen_read_ms.push(det_budget_ms_of(args))
+    }
+  })
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(wrapped, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("share_in_chat_find_test: open: " + e.message)
+  }
+  let core = det_pin_core(ClientCore::new(CF_WS, CF_WS + "/maple", rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {}))
+  core.membership.set_unauthenticated(false)
+  core.set_viewer("lin@example.com", sub="s1", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "lin@example.com", [(CF_WS, "W", "owner")]), req_seq=1L)
+  let _ = store::upsert_workspace(
+    core.db,
+    CF_WS,
+    "{\"id\":\"" + CF_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\",\"online\":true},{\"id\":\"cedar\",\"name\":\"Cedar\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core
+}
+
+fn sif_assert_ms(ms_list : Array[Option[Int64]], want : Int64, label : String) -> Unit {
+  cf_must(ms_list.length() > 0, label + " observed budgeted ops")
+  for ms in ms_list {
+    cf_must(ms == Some(want), label + " budget ms mismatch: want " + want.to_string())
+  }
+}
+
+fn sif_assert_rw_ms(
+  read_ms : Array[Option[Int64]],
+  begin_ms : Array[Option[Int64]],
+  want : Int64,
+  label : String,
+) -> Unit {
+  sif_assert_ms(read_ms, want, label + " read")
+  sif_assert_ms(begin_ms, want, label + " sql.begin")
+  read_ms.clear()
+  begin_ms.clear()
+}
+
 test "share_in chat_find: a heavy batch yields to maintenance, a single edit settles inline" {
   for topic in ["search", "shareIn"] {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
-    let core = cfp_core(rt, s, "sif-" + topic, 0)
+    let seen_read_ms : Array[Option[Int64]] = []
+    let seen_begin_ms : Array[Option[Int64]] = []
+    let core = sif_det_core(rt, s, "sif-" + topic, seen_read_ms, seen_begin_ms)
     sif_fill(core, 64)
     let state = core.station_searches
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     let _ = sif_sub(core, 83, topic, "needle")
+    // Heavy inline batch holds over after reading/planning without opening a write transaction.
+    sif_assert_ms(seen_read_ms, 8L, topic + " inline settle read")
+    cf_must(seen_begin_ms.length() == 0, topic + " heavy inline batch must not open sql.begin")
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     cf_must(state.find_owed && core.maint_has("chat.find"), topic + " owes a refresh")
     cf_must(state.find_planned.is_some() || state.find_chunk_run.is_some(), topic + " saved work")
     let _ = core.maint_run()
+    sif_assert_rw_ms(seen_read_ms, seen_begin_ms, store::MAINT_STEP_MS, topic + " maint_run")
     cf_must(!state.find_owed && !core.chat_find_left() && !core.maint_has("chat.find"), "drained")
     let got = dp_s(match core.router.active_sub_value(83L) {
       Some(v) => v
@@ -74,8 +135,11 @@ test "share_in chat_find: a heavy batch yields to maintenance, a single edit set
     let baseline = dp_s(sif_sub(core, 84, topic, "needle"))
     cf_must(got.contains("needle") && got == baseline, topic + " converged: " + got + " vs " + baseline)
     mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','editednow') WHERE id='c-12'")
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     let one = sif_sub(core, 85, topic, "editednow")
     cf_must(dp_s(one).contains("editednow") && !core.chat_find_left() && state.find_one == state.chat_table_gen.gen, "one edit: " + dp_s(one))
+    sif_assert_rw_ms(seen_read_ms, seen_begin_ms, 8L, topic + " single-edit inline settle")
     core.stop()
   }
 }

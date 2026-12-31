@@ -432,6 +432,10 @@ fn format_missing_profile_user_error(
   rt : String,
   prof_id : String,
   err : String,
+  ws~ : Option[String] = None,
+  model~ : Option[String] = None,
+  pinned~ : Bool = false,
+  console_only~ : Bool = false,
 ) -> String {
   match w_opt {
     Some(w) => io_eprintln(w, "sessions: profile unavailable (key=" + key + ", profile=" + prof_id + ", runtime=" + rt + ", reason=" + err + ")")
@@ -439,13 +443,15 @@ fn format_missing_profile_user_error(
   }
   let lang = match w_opt {
     Some(w) => host_upkeep::config_lang(w, data).lang
-    None => station_ops::Lang::En
+    None => failover_words_for(None, data).lang
   }
-  let rt_title = runtime_title_of(if rt != "" { rt } else { "claude" })
-  if err == "session profile disabled" {
-    station_ops::tr(lang, "station.session.allProfilesDisabled", [("runtime", rt_title)])
+  let eff_rt = if rt != "" { rt } else { "claude" }
+  let rt_title = runtime_title_of(eff_rt)
+  let msg_key = missing_profile_user_error_key(w_opt, data, eff_rt, err, ws, model, pinned, console_only)
+  if msg_key == "station.copies.handoff.noProfile" {
+    station_ops::tr(lang, msg_key, [])
   } else {
-    station_ops::tr(lang, "station.copies.handoff.noProfile", [])
+    station_ops::tr(lang, msg_key, [("runtime", rt_title)])
   }
 }
 
@@ -638,7 +644,7 @@ fn handle_open_failure_failover_outcome(
         match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
           Ok(_) => {
             owner.release_slot(key)
-            settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+            settle_waiting_turn(db, owner, key, turn, "aborted", GOES_ELSEWHERE, now_ms)
             return OpenFailoverOutcome::DeferredWithoutPrompt
           }
           Err(e) => {

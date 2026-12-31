@@ -539,5 +539,5 @@ fn group_refused_told(owner : TurnOwner, home : Option[String], gl : GroupLocalI
 // connect's.
 fn connect_local_bound(cfg : base_codec::Json, ev : host_connects::ConnectInboundEvent, auto : Option[AutoRun]) -> Array[String] {
   if auto.is_some() { return [] }
-  connect_bound(ev, local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()))
+  connect_bound(ev, local_connect_bind(cfg, config_connect_lookup_id(ev.connect_id)).unwrap_or(base_codec::json_null()))
 }

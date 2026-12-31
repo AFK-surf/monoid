@@ -317,6 +317,7 @@ fn Plane::hold_peer_relays(self : Plane, peer : String, waiter : PeerRelayWaiter
 }
 
 fn Plane::dial_peer_exchange(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], secs : Int64, dial_id : Int64 = 0L, now : Int64 = 0L) -> Unit {
+  if !q.background { self.inbox.busy.note_activity() }
   self.hold_peer_relays(q.peer, PeerRelayWaiter::WaitAsk(q, relays, ips, dial_id), secs, now=now)
 }
 

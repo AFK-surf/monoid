@@ -25,7 +25,7 @@ pub struct PendingExit {
   pub ran_at : Option[Int64]
 }
 
-/// Pure-value timer actions for `#jobs` (ZERO closures, ZERO `host.hub_timers` cycles).
+/// Pure-value timer actions for `#jobs` (ZERO closures).
 pub enum JobsTimerAction {
   LookLater
   RestartService(String)
@@ -360,7 +360,7 @@ pub fn JobsCtx::jstore_k(
   args : Array[base_codec::Json],
   async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, k)
 }
 
 pub fn JobsCtx::jnode_k(
@@ -369,7 +369,7 @@ pub fn JobsCtx::jnode_k(
   args : Array[base_codec::Json],
   async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, k)
 }
 
 fn JobsCtx::tell(
@@ -381,7 +381,6 @@ fn JobsCtx::tell(
   if self.gen.counters.sealed {
     return
   }
-  (self.dispatch.mirror_actor)(key)
   self.gen.say_node([
     ("tell", sessions_core::jstr(f)),
     ("actor", sessions_core::jstr(key)),
@@ -461,7 +460,6 @@ async fn JobsCtx::jtell_k(
   self : JobsCtx,
   job : base_codec::Json,
   text : String,
-  run~ : String = "",
 ) -> effect::Exit[Unit] {
   let session = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
   if session.starts_with("remote:") {
@@ -469,11 +467,7 @@ async fn JobsCtx::jtell_k(
     self.remote_changed(id, "notify")
     return effect::Exit::Succeeded(())
   }
-  let said = [sessions_core::jstr(session), sessions_core::jstr(text)]
-  if run != "" {
-    said.push(sessions_core::jstr(run))
-  }
-  match self.jnode_k("notify", said).await {
+  match self.jnode_k("notify", [sessions_core::jstr(session), sessions_core::jstr(text)]).await {
     effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
     effect::Exit::Failed(e) => {
       self.jlog("warn", "job notice not given", [
@@ -570,58 +564,17 @@ pub async fn JobsCtx::jobs_called_k(
     }).await
   }
   if method == "relaunch" {
-    if is_true(sessions_core::jget(arg_at(args, 0), "processesAdopted")) {
-      // The in-process host adopted running processes before opening the queue.
-      self.locked_k(async fn() -> effect::Exit[Unit] { self.start_next_k().await }).await?
-      return effect::Exit::Succeeded(base_codec::json_null())
-    }
-    return self.relaunch_k().await
-  }
-  if method == "shutdown" {
-    self.state.closing = true
+    // (the host took up the jobs that went on through the restart before it opened the queue)
+    self.locked_k(async fn() -> effect::Exit[Unit] { self.start_next_k().await }).await?
     return effect::Exit::Succeeded(base_codec::json_null())
   }
   if method == "noticeChanged" {
     self.remote_changed(sessions_core::str_of(Some(arg_at(args, 0))).unwrap_or(""), "notify")
     return effect::Exit::Succeeded(base_codec::json_null())
   }
-  if method == "notified" {
-    let tok = arg_at(args, 0)
-    let raw_said = (sessions_core::str_of(Some(arg_at(args, 1)))).unwrap_or("")
-    return self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
-      let job = self.jstore_k("jobByToken", [tok]).await?
-      if is_null(job) {
-        return effect::Exit::Failed(fail_asked("unknown job token"))
-      }
-      let said = chars_of(trim_space_mb(raw_said), 4000)
-      if said == "" {
-        return effect::Exit::Failed(fail_asked("nothing to say"))
-      }
-      let job_id_json = sessions_core::field_of(job, "id")
-      let run = self.jstore_k("addJobNotice", [job_id_json, sessions_core::jstr(said)]).await?
-      // (the run it opened told with it, bound to the turn its notice is handed to: the actor's `notify`)
-      let opened = match run { base_codec::Json::Str(r) => r; _ => "" }
-      self.jtell_k(job, named(job) + " says: " + said, run=opened).await?
-      effect::Exit::Succeeded(base_codec::json_null())
-    }).await
-  }
   if method == "memorySeen" {
     self.note_pressure(sessions_core::str_of(Some(arg_at(args, 0))))
     return effect::Exit::Succeeded(base_codec::json_null())
-  }
-  if method == "queueOf" {
-    let id = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
-    return self.queue_of_locked_k(id).await
-  }
-  if method == "screenHolder" {
-    let except = sessions_core::str_of(Some(arg_at(args, 0)))
-    let holder = self.locked_k(async fn() -> effect::Exit[Option[String]] {
-      self.screen_holder_k(except).await
-    }).await?
-    return effect::Exit::Succeeded(match holder {
-      Some(s) => sessions_core::jstr(s)
-      None => base_codec::json_null()
-    })
   }
   if method == "screenAsked" {
     let token = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
@@ -1559,169 +1512,4 @@ async fn JobsCtx::job_stop_k(self : JobsCtx, id : String) -> effect::Exit[base_c
   }
   let now = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
   effect::Exit::Succeeded(if is_null(now) { job } else { now })
-}
-
-// ── relaunch ──
-
-async fn JobsCtx::relaunch_k(self : JobsCtx) -> effect::Exit[base_codec::Json] {
-  let recorded = self.jnode_k("recordedGroups", []).await?
-  let ours : Map[Int, Bool] = Map::new()
-  let groups : Map[Int, base_codec::Json] = Map::new()
-  let group_keys : Array[Int] = []
-  match recorded {
-    base_codec::Json::Arr(rows) => {
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        let g = match sessions_core::num_of(sessions_core::jget(r, "pgid")) {
-          Some(n) => n.to_int()
-          None => 0
-        }
-        if !groups.contains(g) {
-          group_keys.push(g)
-        }
-        groups.set(g, r)
-        if is_true(sessions_core::jget(r, "ours")) {
-          ours.set(g, true)
-        }
-      }
-    }
-    _ => ()
-  }
-  self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
-    self.relaunched_k(groups, group_keys, ours).await
-  }).await
-}
-
-async fn JobsCtx::relaunched_k(
-  self : JobsCtx,
-  groups : Map[Int, base_codec::Json],
-  group_keys : Array[Int],
-  ours : Map[Int, Bool],
-) -> effect::Exit[base_codec::Json] {
-  let followed : Map[Int, Bool] = Map::new()
-  let jobs : Array[base_codec::Json] = match self.jstore_k("jobsUp", []).await? {
-    base_codec::Json::Arr(rows) => rows
-    _ => []
-  }
-  // Pass 1: running, non-queued jobs
-  for i in 0..<jobs.length() {
-    let job = jobs[i]
-    // (a job on its own schedule has no process between its runs: the station's timer, not a restart, runs it)
-    if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-    is_true(sessions_core::jget(job, "queued")) ||
-    opt_str_is(sessions_core::str_of(sessions_core::jget(job, "kind")), "schedule")
-    {
-      continue
-    }
-    let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
-    let pgid = match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
-      Some(n) => Some(n.to_int())
-      None => None
-    }
-    match pgid {
-      Some(g) if groups.contains(g) => {
-        if ours.contains(g) {
-          self.jlog("info", "job went on through the restart; following it again", [
-            ("job", sessions_core::jstr(id)),
-            ("pgid", sessions_core::jnum(g.to_double())),
-          ])
-          let _ = self.jnode_k("follow", [sessions_core::jstr(id), sessions_core::jnum(g.to_double())]).await?
-          self.state.running.set(id, Run::{ pgid: g, stopping: false })
-          followed.set(g, true)
-          continue
-        }
-        let _ = self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())]).await?
-        match self.jnode_k("readExit", [sessions_core::jstr(id)]).await? {
-          base_codec::Json::Num(code_d, _) => {
-            let now = self.stored_now_k().await?
-            let started = (sessions_core::num_of(sessions_core::jget(job, "startedAt"))).unwrap_or(now)
-            let ran = if now - started < 0.0 { 0.0 } else { now - started }
-            self.run_ended(id, code_d.to_int(), ran)
-            continue
-          }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-    self.restart_gone_k(job, id).await?
-  }
-  // Pass 2: exited services (has_port)
-  for i in 0..<jobs.length() {
-    let job = jobs[i]
-    if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "exited") || !has_port(job) {
-      continue
-    }
-    match self.spawn_job_k(job, true, base_codec::json_obj([])).await {
-      effect::Exit::Succeeded(_) => ()
-      effect::Exit::Failed(e) => {
-        self.jlog("warn", "service not started again", [
-          ("job", sessions_core::field_of(job, "id")),
-          ("error", sessions_core::jstr(sessions_core::error_message(e))),
-        ])
-        let _ = self.jstore_k("jobEnded", [
-          sessions_core::field_of(job, "id"),
-          sessions_core::jstr("failed"),
-          base_codec::json_null(),
-        ]).await?
-      }
-      effect::Exit::Interrupted => return effect::Exit::Interrupted
-    }
-  }
-  // Pass 3: unfollowed groups
-  for i in 0..<group_keys.length() {
-    let g = group_keys[i]
-    if followed.contains(g) {
-      continue
-    }
-    if ours.contains(g) {
-      let label = match groups.get(g) {
-        Some(entry) => sessions_core::field_of(entry, "label")
-        None => base_codec::json_null()
-      }
-      self.jlog("warn", "ending the group of a job no longer running", [
-        ("pgid", sessions_core::jnum(g.to_double())),
-        ("label", label),
-      ])
-      self.tell(jobs_key, "node.endGroup", [sessions_core::jnum(g.to_double())])
-    }
-    let _ = self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())]).await?
-  }
-  self.start_next_k().await?
-  effect::Exit::Succeeded(base_codec::json_null())
-}
-
-/// A job whose process ended while the station was away, its exit code read from what it left: recorded as a step of
-/// its own once the relaunch let go of the jobs.
-fn JobsCtx::run_ended(self : JobsCtx, id : String, code : Int, ran_ms : Double) -> Unit {
-  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
-    let ended = self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
-      self.ended_k(id, None, Some(code), ran_ms).await
-    }).await
-    if ended is effect::Exit::Interrupted { effect::Exit::Interrupted } else { effect::Exit::Succeeded(()) }
-  })
-}
-
-/// A job whose process is gone and left no exit code: a remote task failed, any other is started again.
-async fn JobsCtx::restart_gone_k(self : JobsCtx, job : base_codec::Json, id : String) -> effect::Exit[Unit] {
-  if id.starts_with("remote_") {
-    self.job_failed_k(id).await?
-    self.remote_changed(id, "failed")
-    return effect::Exit::Succeeded(())
-  }
-  match self.spawn_job_k(job, true, base_codec::json_obj([])).await {
-    effect::Exit::Succeeded(_) => {
-      self.jtell_k(job, "The station restarted; " + named(job) + " was started again.").await
-    }
-    effect::Exit::Failed(e) => {
-      let m = sessions_core::error_message(e)
-      self.jlog("warn", "job not started again", [
-        ("job", sessions_core::jstr(id)),
-        ("error", sessions_core::jstr(m)),
-      ])
-      self.job_failed_k(id).await?
-      self.jtell_k(job, "The station restarted; " + named(job) + " could not be started again: " + m).await
-    }
-    effect::Exit::Interrupted => effect::Exit::Interrupted
-  }
 }

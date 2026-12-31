@@ -190,12 +190,12 @@ pub fn adb_card_of(src : Source, to : sf::LinkTo) -> Option[core_bus::TypedAdbCa
 pub fn service_card_of(src : Source, to : sf::LinkTo) -> (String, String, Bool) {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return ("", "", false) }
   let station = to.station
-  let j = src.topic(name, params).get().value
-  let name = match settings::text(j, "name") {
-    "" => sf::t("android-chat.preview.service")
-    n => n
+  let j = job_view_of(src.topic(name, params).get().value)
+  let title = match j {
+    Some(x) => if x.name != "" { x.name } else { sf::t("android-chat.preview.service") }
+    None => sf::t("android-chat.preview.service")
   }
-  guard j is Some(codec::Json::Object(_)) else { return (name, "", false) }
+  guard j is Some(x) else { return (title, "", false) }
   let ws = match utf16::find(station, "/") {
     Some(i) => utf16::exact_view(station, end=i)
     None => station
@@ -213,9 +213,9 @@ pub fn service_card_of(src : Source, to : sf::LinkTo) -> (String, String, Bool) 
     }
     Option::None => settings::station_name(station)
   }
-  let port = settings::number(j, "port").to_int()
+  let port = x.port.unwrap_or(0L).to_int()
   let place = if port > 0 { at + " :" + port.to_string() } else { at }
-  (name, place + " · " + settings::text(j, "word"), !settings::flag(j, "open"))
+  (title, place + " · " + x.word.unwrap_or(""), x.open != Some(true))
 }
 
 ///|
@@ -225,16 +225,16 @@ pub fn service_card_of(src : Source, to : sf::LinkTo) -> (String, String, Bool) 
 pub fn service_inline_of(src : Source, to : sf::LinkTo) -> Option[sf::ServiceInline] {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return Option::None }
   let said = src.topic(name, params).get()
-  let j = said.value
-  let title = match settings::text(j, "name") {
-    "" => sf::t("android-chat.preview.service")
-    n => n
+  let j = job_view_of(said.value)
+  let title = match j {
+    Some(x) => if x.name != "" { x.name } else { sf::t("android-chat.preview.service") }
+    None => sf::t("android-chat.preview.service")
   }
   let errored = said.error is Some(_)
-  guard j is Some(.Object(_)) else { return Some(sf::ServiceInline::{ title: title, status: "", stopped: errored }) }
-  let open = settings::flag(j, "open") && !errored
-  let port = settings::number(j, "port").to_int()
-  let word = settings::text(j, "word")
+  guard j is Some(x) else { return Some(sf::ServiceInline::{ title, status: "", stopped: errored }) }
+  let open = x.open == Some(true) && !errored
+  let port = x.port.unwrap_or(0L).to_int()
+  let word = x.word.unwrap_or("")
   let status = if errored {
     ""
   } else if !open {
@@ -244,14 +244,17 @@ pub fn service_inline_of(src : Source, to : sf::LinkTo) -> Option[sf::ServiceInl
   } else {
     word
   }
-  Some(sf::ServiceInline::{ title: title, status: status, stopped: !open })
+  Some(sf::ServiceInline::{ title, status, stopped: !open })
 }
 
 ///|
 /// The session key of a web service (`job` topic's `session` field), or empty when not yet loaded (or not to be had).
 pub fn service_session_of(src : Source, to : sf::LinkTo) -> String {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return "" }
-  settings::text(signals::untracked(fn() { src.topic(name, params).get().value }), "session")
+  match job_view_of(signals::untracked(fn() { src.topic(name, params).get().value })) {
+    Some(x) => x.session
+    None => ""
+  }
 }
 
 ///|

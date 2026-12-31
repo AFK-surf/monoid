@@ -293,7 +293,8 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
   match held.hits {
     Some(shown) =>
     match held.fallback.unwrap_or(spec).recheck(self.db, shown) {
-      sql::SqlResult::Ok(now) => {
+      sql::SqlResult::Ok(rows) => {
+        let now = search_said_shown(self.db, rows)
         held.chat_gen = self.station_searches.chat_table_gen.gen
         if listed_same(shown, now) {
           false
@@ -310,6 +311,20 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
     }
     None => false
   }
+}
+
+/// `rows` without the notices no chat shows (`views::notice_hidden`), by what each says now: its page has no row of
+/// theirs to go to.
+fn search_said_shown(db : sql::Sql, rows : Array[store::ListedMessage]) -> Array[store::ListedMessage] {
+  let shown : Array[store::ListedMessage] = []
+  for m in rows {
+    if m.entry_json.contains("\"noticeCode\"") {
+      let now = match store::own_edit_said(db, m.station, m.thread, m.seq) { sql::SqlResult::Ok(Some(edit)) => edit; _ => m.entry_json }
+      if views::notice_hidden(search_decode(now)) { continue }
+    }
+    shown.push(m)
+  }
+  shown
 }
 
 /// One turn's part of the walks of what was said: those whose page is gone dropped, one walked on (each in turn, so a
@@ -357,6 +372,19 @@ pub fn ClientCore::search_said_turn(self : ClientCore, yield_now : () -> Bool = 
         sql::SqlResult::Ok(rows) => Some(rows)
         sql::SqlResult::Err(_) => None
       }
+    }
+    let found = match found {
+      Some(rows) => {
+        let shown = search_said_shown(self.db, rows)
+        let gone = rows.length() - shown.length()
+        // (they took the places of messages said before them: walked again with room for those)
+        if gone > 0 && shown.length() <= held.page_limit && walk.full() {
+          held.walk = Some(walk.fresh(room=2 * gone))
+          return true
+        }
+        Some(shown)
+      }
+      None => None
     }
     // A second walk yields at the same boundaries as the literal walk. Publish
     // once, after merging, and always restart from the literal spec on changes.
@@ -834,7 +862,7 @@ fn ClientCore::local_search_messages(
     Some(shown) if held.chat_gen != chat_gen =>
     match held.fallback.unwrap_or(spec).recheck(self.db, shown) {
       sql::SqlResult::Ok(now) => {
-        held.hits = Some(now)
+        held.hits = Some(search_said_shown(self.db, now))
         held.chat_gen = chat_gen
       }
       sql::SqlResult::Err(_) => {

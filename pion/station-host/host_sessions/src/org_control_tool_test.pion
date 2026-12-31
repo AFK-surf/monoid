@@ -4,7 +4,6 @@ import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "js_json"
-import "sessions_actors"
 import "sessions_core"
 import "sql_db"
 import "station_cloud"
@@ -654,7 +653,6 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
     ..live,
     now_ms: fn() -> Int64 { clock_ref[0] },
     attach_db: fn(path : String, _ : Int) -> Result[sql_db::Db, sql_db::SqlError] { attach_host_db(path) },
-    exit_process: fn(_ : Int) -> Unit { () },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       host_shim::shell_call(id, op, json, bytes)
     },
@@ -663,7 +661,6 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
     effect::Runtime::live(base.now_ms),
     base,
     "/",
-    sessions_actors::default_sql_store_db,
     js_json::num_text,
   )
   tr.start()

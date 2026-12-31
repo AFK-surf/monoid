@@ -88,9 +88,9 @@ Set the shared `World` once before filesystem access in each entry point and tes
 
 ### `packages/station_sessions_host`
 
-In-process sessions host driving `reader_sessions::SessionsApp` directly inside `stillfail-station-pion` (no `stillfail-pion --sessions` child process). It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`).
+In-process host of `reader_sessions::SessionsApp` (`#jobs`, `#live`, `#remote`) inside `stillfail-station-pion`, the only way they run (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`). A chat's turns are `host_sessions`' own.
 
-- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) passes frames with no stdout/stdin line framing (`on_direct_frame` / `heard_json` / `told_agent_json`, a re-entrancy-safe `drain`), while keeping the JSON-RPC message envelopes of the `--sessions` CLI, which `stillfail-pion` still serves.
+- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks, and `sql_db::Db::attach`) passes JSON-RPC message envelopes with no line framing (`on_frame` / `heard_json`, a re-entrancy-safe `drain`).
 - Hosts, all async and callback-replied:
   - `ActorsHost`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`): the timers, and which program an ask goes to.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.

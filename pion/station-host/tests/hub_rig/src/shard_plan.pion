@@ -1,7 +1,7 @@
 // Deterministic LPT (longest processing time first) shard plan for `--shard <idx>/<total>`.
-// Weights are per-suite milliseconds grounded in CI run 52650504403 (top suites) and
-// post-P2/P3 local macOS single-suite timings for the split `stop-lookback-*` and
-// `long-turn-afresh-*` families plus drifted suites. Any other suite weighs `hub_rig_default_weight_ms`.
+// Weights are per-suite milliseconds grounded in 12 real CI `station-host-macos-build` logs
+// (2026-12-29/30), with the 5 P4-batched suites scaled by the mean `sf-01`/`sf-00` ABBA ratio.
+// Remaining entries retain prior CI run 52650504403 weights; any other suite weighs `hub_rig_default_weight_ms`.
 
 fn hub_rig_default_weight_ms() -> Int {
   550
@@ -9,37 +9,40 @@ fn hub_rig_default_weight_ms() -> Int {
 
 fn hub_rig_suite_weights() -> Array[(String, Int)] {
   [
-    ("wave3-state-question-reader", 15600),
-    ("fb44-auth-failover", 13500),
-    ("stop-lookback-core", 13423),
-    ("stop-lookback-stops", 13056),
-    ("stop-lookback-owed-clock", 12948),
-    ("long-turn-afresh-stopped", 9696),
-    ("stop-lookback-person-again", 8574),
-    ("ending-acks", 7700),
-    ("dst-chain", 7600),
-    ("session-admit", 7300),
-    ("codex-link-lost-live", 7100),
-    ("long-turn-afresh-left-codex", 6640),
-    ("context-compaction", 5800),
+    ("wave3-state-question-reader", 18200),
+    ("long-turn-afresh-core", 11460),
+    ("fb44-auth-failover", 10270),
+    ("stop-lookback-stops", 9380),
+    ("session-admit", 8950),
+    ("stop-lookback-person-again", 8950),
+    ("stop-lookback-owed-clock", 8720),
+    ("stop-lookback-core", 8230),
+    ("ending-acks", 7760),
+    ("dst-chain", 7140),
+    ("codex-link-lost-live", 6990),
+    ("context-compaction", 6260),
+    ("long-turn-afresh-left-codex", 6170),
     ("many-threads-bounded", 5800),
     ("wave7-adb-ask-latest-bounded", 5755),
-    ("wave8-repo-branch-cleanup", 5498),
-    ("long-turn-afresh-left-claude", 5490),
-    ("circuit-breaker", 5100),
-    ("wave6-repo-branch-cleanup", 4435),
+    ("circuit-breaker", 5570),
+    ("long-turn-afresh-left-claude", 5520),
+    ("wave8-repo-branch-cleanup", 5280),
+    ("stop-window", 5190),
+    ("fb39-warm-auth-concurrency", 5150),
+    ("wave6-repo-branch-cleanup", 4910),
+    ("notice-code-e2e", 3850),
+    ("wave5-handover-recovery-launcher", 3810),
+    ("long-turn-afresh-stopped", 3790),
     ("api-key-priority", 3707),
     ("hub-tools-unheard-live", 3663),
     ("wave5-chat-list-reader-worker", 3538),
-    ("fb39-warm-auth-concurrency", 3369),
     ("peer-handover-nonblocking", 3368),
     ("legacy-store-live-retry", 3301),
-    ("wave5-handover-recovery-launcher", 3300),
-    ("long-turn-afresh-core", 3174),
+    ("handover-recovery", 3210),
     ("steer-ack", 3000),
+    ("pending-existence", 2960),
     ("hub-routes-gitpeek-live", 2890),
     ("name-untitled-live", 2749),
-    ("notice-code-e2e", 2651),
     ("long-chat", 2402),
     ("wave8-context-parity", 2318),
     ("hub-warm-evict-real-proc-live", 2289),
@@ -50,7 +53,6 @@ fn hub_rig_suite_weights() -> Array[(String, Int)] {
     ("wave7-waiting-progress-midturn", 2200),
     ("fb68-account-restricted", 2187),
     ("orphan-runners", 2039),
-    ("stop-window", 1993),
     ("name-untitled-waiting", 1700),
   ]
 }

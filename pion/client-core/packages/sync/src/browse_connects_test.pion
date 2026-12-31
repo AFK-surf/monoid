@@ -311,10 +311,13 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   let st1 = ChStation::new()
   let sqlite = sqlite_shell::SqliteShell::new(rt)
   let core = pst_real_core(rt, sqlite, st1)
+  let j1 = pr_min_jpeg(1, 1)
+  let j2 = pr_min_jpeg(2, 1)
+  let j3 = pr_min_jpeg(1, 2)
   let p = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s 1\",\"name\":\"clip.mp4\"}"
   ch_must(ch_call(core, 1, "station.poster", p).is_none(), "answered later")
   let _ = rt.run_ready()
-  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "broken")
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, bytes_to_str(j1))
   let _ = rt.run_ready()
   let got = ch_later(core, 1)
   ch_must(bc_s(got).contains("\"type\":\"image/jpeg\""), "its poster: " + bc_s(got))
@@ -322,40 +325,41 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   let asked = st1.asked.length()
   let kept = ch_ok(core, 2, "station.poster", p)
   ch_must(bc_s(kept).contains("\"held\":true") && st1.asked.length() == asked, "kept: " + bc_s(kept))
-  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64("broken".to_bytes()))), "bad bytes kept")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64(j1))), "first valid poster kept")
   let refresh = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s 1\",\"name\":\"clip.mp4\",\"refresh\":true}"
   ch_must(ch_call(core, 7, "station.poster", refresh).is_none(), "refresh goes to the station")
   let _ = rt.run_ready()
-  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "JPEG")
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, bytes_to_str(j2))
   let _ = rt.run_ready()
-  let mut fresh = ""
+  let mut fresh = Bytes::new(0)
   for frame in core.drain_pending_wire_events() {
     if frame.0.contains("\"id\":7") {
-      fresh = match frame.1 { Some(bytes) => bytes_to_str(bytes); None => "" }
+      fresh = match frame.1 { Some(bytes) => bytes; None => Bytes::new(0) }
     }
   }
-  ch_must(fresh == "JPEG", "refreshed bytes: " + fresh)
+  ch_must(bytes_to_str(fresh) == bytes_to_str(j2), "refreshed bytes match j2")
   let again = core.handle_wire("{\"id\":8,\"call\":\"station.poster\",\"params\":" + p + "}")
   match again {
-    Some((frame, Some(bytes))) => ch_must(frame.contains("\"held\":true") && bytes_to_str(bytes) == "JPEG", "replacement kept: " + frame)
+    Some((frame, Some(bytes))) => ch_must(frame.contains("\"held\":true") && bytes_to_str(bytes) == bytes_to_str(j2), "replacement kept: " + frame)
     _ => panic("replacement not held")
   }
   ch_must(st1.count("GET", "/sessions/s%201/poster?name=clip.mp4") == 2, "only one refresh")
   core.keep_file(ch_st("st1"), "s 1", "clip.mp4", "thumb", "image/jpeg", "dGh1bWI=")
   ch_must(ch_call(core, 9, "station.poster", refresh).is_none(), "retry goes to the station")
-  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster").is_none(), "discarded before the reply")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64(j2))), "existing copy kept until station replies")
   let _ = rt.run_ready()
   st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 404, "{}")
   let _ = rt.run_ready()
   ch_must(bc_s(ch_later(core, 9)).contains("\"ok\":null"), "no poster")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster").is_none(), "discarded on definitive 404")
   ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "thumb") == Some(("image/jpeg", "dGh1bWI=")), "same name's thumbnail kept")
   ch_must(ch_call(core, 10, "station.poster", p).is_none(), "ordinary read asks again after a failed retry")
   let _ = rt.run_ready()
-  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "recovered")
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, bytes_to_str(j3))
   let _ = rt.run_ready()
   let _ = ch_later(core, 10)
   ch_must(bc_s(ch_ok(core, 11, "station.poster", p)).contains("\"held\":true"), "recovered locally")
-  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64("recovered".to_bytes()))), "new bytes kept")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64(j3))), "new bytes kept")
   ch_must(st1.count("GET", "/sessions/s%201/poster?name=clip.mp4") == 4, "only one ordinary fetch after 404")
   // none: null; refused: said
   let q = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"other.mp4\"}"

@@ -96,16 +96,16 @@ fn handoff_handle_file_read(
     if !wanted_poster(base) {
       return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
-    let dir = match poster_upload_dir(data, session, workspace, base) {
+    let dir = match poster_upload_dir(data, session, workspace, base)? {
       Some(d) => d
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
-    let poster_path = match session_poster_known(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs")? {
+    let poster_path = match session_poster_known(poster_work(w, stop, flight, clock_monotonic_us() + 30_000_000L, wait=true), dir + "/" + base, data + "/thumbs")? {
       Some(p) => p
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
     match station_sys::read_file_strict(poster_path) {
-      Ok(b) if b.length() > 0 => {
+      Ok(b) if poster_bytes_valid(b) => {
         return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
           ("ok", base_codec::json_bool(true)),
           ("found", base_codec::json_bool(true)),
@@ -426,7 +426,7 @@ fn handoff_proxy_poster_with(
       ("binary", base_codec::json_bool(true)),
     ])
     match ask_fn(st, req) {
-      Ok((meta, Some(raw))) if prop(meta, "found") is Bool(true) && raw.length() > 0 => {
+      Ok((meta, Some(raw))) if prop(meta, "found") is Bool(true) && poster_bytes_valid(raw) && (num_of(meta, "size") == 0L || raw.length().to_int64() >= num_of(meta, "size")) => {
         return (200, [("content-type", "image/jpeg"), ("cache-control", SESSION_FILE_CACHE_CONTROL)], raw.to_string())
       }
       Ok((meta, _)) if prop(meta, "found") is Bool(false) => ()

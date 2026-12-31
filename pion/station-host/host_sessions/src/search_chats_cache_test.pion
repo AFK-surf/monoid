@@ -9,8 +9,6 @@ import "builders_search"
 import "jscase"
 import "readops_chats"
 import "readops_core"
-import "sessions_actors"
-import "sessions_core"
 import "sql_db"
 import "sqlite_ffi"
 import "station_store"
@@ -410,7 +408,7 @@ test "search_chats_cache: ring overflow, old schema, and over-16MiB corpus degra
   db3.close()
 }
 
-test "search_chats_cache: actor deliveries refresh one chat and turns refresh none" (w : World) {
+test "search_chats_cache: what a turn takes or hands back refreshes one chat, its own writes none" (w : World) {
   station_sys::set_world(w)
   let dir = ot_dir("actor-writes")
   let db = ot_store(dir)
@@ -421,9 +419,10 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
   ] {
     if db.exec(ddl).is_err() { panic(ddl) }
   }
+  // (as a station's store has them from its start: a column added with a write names nobody)
+  if station_store::ensure_turn_seq_columns(db).is_err() { panic("the turns' columns") }
   ot_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(7,1,'s7')")
-  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
-  let gen = sessions_actors::ActorsGen::new_with_store(host, sessions_core::HubGen::new(host, 0), "/", sessions_actors::ActorRunHandlers::stub(), Some(sessions_actors::StoreDb::from_db(db)))
+  let owner = wt_test_owner(dir)
   let ids = aw_ids(AW_THREADS)
   readops_chats::clear_answers_cache()
   readops_chats::clear_search_chats_cache()
@@ -432,15 +431,19 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
   let args = scc_args([("query", base_codec::json_str("chat"))])
   let _ = scc_oracle_check(db, args, SCC_NOW, "cold")
   let fills = readops_chats::search_chats_cache_counts().1
-  let handed = base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(7)), ("n", base_codec::json_int(1))])])
-  for op in ["markDelivered", "markUndelivered"] {
-    match gen.local_store(op, [base_codec::json_str("s7"), handed]) {
-      Ok(Some(_)) => ()
-      Err(e) => panic(op + ": " + e.message)
-      _ => panic(op)
+  let given = PendingInput::{
+    deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(7), n: base_codec::json_int(1) }],
+    notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "7.1", deferred_marks: [],
+  }
+  for op in ["taken", "handed back"] {
+    if op == "taken" {
+      ot_check(commit_pending_input(db, owner.notices, "s7", given, AW_NOW, turn="t7").is_ok(), op)
+    } else {
+      let batch = CommittedInputBatch::{ pending: given, at: AW_NOW, notices: [], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true }
+      ot_check(requeue_committed_batches(db, owner, "s7", "t7", [batch]) is Ok((1, 0, 0, 0)), op)
     }
     let taken = db.first("SELECT 1 FROM deliveries WHERE thread=7 AND delivered_at IS NOT NULL", [])
-    ot_check((taken is Ok(Some(_))) == (op == "markDelivered"), op)
+    ot_check((taken is Ok(Some(_))) == (op == "taken"), op)
     let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
     ot_check(full == 0 && refresh == 1, op + ": single search refresh")
     ot_check(aw_filled(db, ids, AW_NOW) == "[7]" && aw_agrees(db, ids, AW_NOW, op) == 0, op + ": only chat 7 answers")
@@ -448,15 +451,18 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
     // The fixture also has three chats which are never kept.
     ot_check(misses == 4 && hits == ot_listed() - 4 && lists == [4], op + ": only chat 7 beyond uncached chats")
   }
-  let turn = base_codec::json_str("t7")
-  for op in ["setWaitFor", "setAbout", "setNeed"] {
-    let value = if op == "setAbout" {
-      base_codec::json_arr([base_codec::json_int(7), base_codec::json_int(1), base_codec::json_str("7.1")])
-    } else { base_codec::json_str("next") }
-    match gen.local_store(op, [turn, value]) {
-      Ok(Some(_)) => ()
-      Err(e) => panic(op + ": " + e.message)
-      _ => panic(op)
+  let (key, turn, none) = (base_codec::json_str("s7"), base_codec::json_str("t7"), base_codec::json_null())
+  for op in ["wait_for", "endTurn", "startTurnFor"] {
+    if op == "wait_for" {
+      waits_to_retry(db, "s7", "t7", "the network")
+      ot_check(db.first("SELECT 1 FROM turns WHERE id='t7' AND wait_for='the network'", []) is Ok(Some(_)), op)
+    } else {
+      let of_turn = if op == "endTurn" {
+        [turn, base_codec::json_str("completed"), none, base_codec::json_str("waiting"), base_codec::json_int(60)]
+      } else {
+        [base_codec::json_str("t7b"), key, base_codec::json_str("input"), base_codec::json_obj([])]
+      }
+      ot_check(turn_store_write(db, op, of_turn, AW_NOW.to_double()) is Ok(Some(_)), op)
     }
     let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
     ot_check(full == 0 && refresh == 0, op + ": no search refresh")
@@ -487,7 +493,7 @@ test "search_chats_cache: classification, conversation restore and related chat 
   let events = mk_test_member_events(dir, db)
   let reply = classify_thread(db, events, dir, "ws-a", "101", "{\"project\":null,\"tags\":[\"new\"]}", 1L)
   ot_check(reply.status == 200, reply.body)
-  check(scc_args([query, ("project", base_codec::json_str("deploy-p"))]), "project removed")
+  check(scc_args([query, ("archived", base_codec::json_bool(false)), ("project", base_codec::json_str("deploy-p"))]), "project removed")
   settle_tid(db, 107L, 6000L)
   ot_check(db.first("SELECT 1 FROM threads WHERE id=108 AND hidden_at IS NULL", []) is Ok(Some(_)), "home shown")
   check(args, "conversation visible")
@@ -769,6 +775,7 @@ test "search_chats_cache: sparse edits shorten oversized text before direct fill
 test "search_chats_cache: checkpointed fill, refresh and overflow read text before timestamps" (w : World) {
   station_sys::set_world(w)
   let (path, db) = scc_db(w, "scc-checkpoint")
+  let _ = path
   debug_assert(db.set_journal_wal().is_ok(), "WAL")
   scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(17000)) || ' checkpointword' WHERE thread=101 AND n=2", []), "overflow pages")
   scc_ok(db.run_thread_entry(
@@ -778,13 +785,8 @@ test "search_chats_cache: checkpointed fill, refresh and overflow read text befo
   // No message joins for 107. Its stamp ties 101 at 1200, but its said is 0.
   scc_ok(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(107,'chat','CHAT','t-107','checkpointword',1200,'s-1')", []), "empty chat")
   let args = scc_args([("query", base_codec::json_str("checkpointword"))])
-  // A PRAGMA through sql_db invalidates the touch rings. Checkpoint on a separate
-  // connection so the named thread write still drives an incremental refresh.
-  let writer = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
-    Ok(d) => d
-    Err(_) => panic("open checkpoint connection")
-  }
-  debug_assert(writer.exec("PRAGMA schema_version").is_ok(), "open WAL")
+  // Use the file_stamp-coordinated production checkpoint API so a solo truncate
+  // preserves ext_gen and touch rings without looking like an external write.
   for phase in 0..<3 {
     if phase == 1 {
       scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "refresh")
@@ -792,8 +794,8 @@ test "search_chats_cache: checkpointed fill, refresh and overflow read text befo
     if phase == 2 {
       scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=104", [], 104L), "overflow cache")
     }
-    let checkpoint = writer.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
-    debug_assert(checkpoint.rc == 0 && checkpoint.log_frames == 0 && checkpoint.checkpointed_frames == 0, "checkpoint")
+    let (ckpt_rc, ckpt_log, ckpt_frames) = db.wal_checkpoint_truncate()
+    debug_assert(ckpt_rc == 0 && ckpt_log == 0 && ckpt_frames == 0, "checkpoint")
     let mut observed = false
     db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
       if sql.contains("LEFT JOIN thread_state") && sql.contains("AS first_text") && sql.contains("COALESCE(e.at") {
@@ -819,7 +821,6 @@ test "search_chats_cache: checkpointed fill, refresh and overflow read text befo
     debug_assert(field(prop(rows[1], "lastMessage"), "text").ends_with(" checkpointword"), "large last")
     debug_assert(prop(rows[2], "lastMessage") is base_codec::Json::Null, "no last message")
   }
-  writer.close()
   db.close()
 }
 

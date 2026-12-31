@@ -22,10 +22,12 @@ fn source_meta_with_tail(
   marks : ViewerMarks,
   slack : String,
   tail : String,
+  session : String = "",
+  thread_i64 : Option[Int64] = None,
 ) -> String {
   let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
   db_unread_s + "\u{02}" + ov_fp + "\u{02}" +
-  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) + tail
+  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread, session=session, thread_i64~) + tail
 }
 
 fn apart_key_set(keys : Array[String]) -> Map[String, Bool] {

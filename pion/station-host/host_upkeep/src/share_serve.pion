@@ -227,7 +227,10 @@ fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bo
   let rescheduled = self.pushed_scheduling(peer,effective)
   let changed = kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) })?
   self.auto_peers_gen.set(peer,self.auto_peers_gen.get(peer).unwrap_or(0L) + 1L)
-  if changed || rescheduled { self.pass(w) }
+  if changed || rescheduled {
+    self.clear_peer_tell_retry(peer)
+    self.pass(w)
+  }
   Ok(())
 }
 
@@ -289,8 +292,10 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
       let effective_scheduling = if !reads_selector && on { scheduling_with_whitelist(raw_scheduling) } else { raw_scheduling }
       let rescheduled = if scheduled { self.heard_scheduling(peer,effective_scheduling) } else { !self.sel.said.contains(peer) }
       match kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) }) {
-        Ok(true) => self.pass(w)
-        Ok(false) => if rescheduled { self.pass(w) }
+        Ok(changed) => if changed || rescheduled {
+          self.clear_peer_tell_retry(peer)
+          self.pass(w)
+        }
         Err(e) => {
           self.pending = true
           sh_log(w,"share: " + e)
@@ -517,7 +522,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
   })
   match result { Err(e) => return refused(500,e); Ok(_) => () }
   sh_log(w,"share: who may use a shared profile changed: " + profile + " shared=" + on.to_string() + " by " + (if by == "" { "the station" } else { by }))
-  self.tell_retry.clear()
+  self.clear_all_tell_retry()
   self.pass(w)
   let now = profile_by_id_disk(self.data,profile).unwrap_or(p)
   reply_json(200,base_codec::json_obj([("id",base_codec::json_str(profile)),("share",jget(now,"share"))]))

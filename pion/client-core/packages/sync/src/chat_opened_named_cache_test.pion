@@ -48,7 +48,7 @@ fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(Stri
   let from = s.ran.length()
   let said = onc_read(db, targets, pending, columns_only=columns_only)
   let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station())
-  let active_reads = co_ran(s, from, store::sql_chat_opened_active_many())
+  let active_reads = co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_active_columns_many())
   let fallback_reads = co_ran(s, from, store::sql_chat_opened_fallback_many())
   let chat_reads = co_ran(s, from, store::sql_chat_named_many()) + active_reads + fallback_reads
   if want_active >= 0 { onc_must(active_reads == want_active, step + ": active reads: " + active_reads.to_string()) }
@@ -192,8 +192,8 @@ test "chat_opened_named cache: the links' columns never take a record held away,
   let targets = onc_targets()
   let p = store::OpenedMetaPending::new()
   // (the links first: their columns kept, records not)
-  let (k0, c0) = onc_check(s, db, targets, p, "links cold", columns_only=true)
-  onc_must(k0 == 1 && c0 == 1, "links cold")
+  let (k0, c0) = onc_check(s, db, targets, p, "links cold", columns_only=true, want_active=1, want_fallback=1)
+  onc_must(k0 == 1 && c0 == 2, "links cold")
   onc_flush(db, p)
   let (k1, c1) = onc_check(s, db, targets, p, "links warm", columns_only=true)
   onc_must(k1 == 0 && c1 == 0, "links warm: nothing asked: " + k1.to_string() + "/" + c1.to_string())

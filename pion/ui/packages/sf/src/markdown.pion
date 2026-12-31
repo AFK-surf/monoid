@@ -766,6 +766,185 @@ fn station_links_seen(xs : Array[MdInline], out : Array[String], seen : Map[Stri
 }
 
 ///|
+/// Bitmask of link kinds in `xs` that need metadata lookups in `md_rich_runs`:
+/// 1 bare screen/card (when `with_screens`), 2 service link (when `with_screens`),
+/// 4 bare chat link, 8 any chat link, 16 non-bare station mention.
+/// Zero allocations; recurses into `Emph`/`Strong`/`Strike`, never into a `Link`'s children.
+fn md_link_kinds(xs : Array[MdInline], with_screens : Bool) -> Int {
+  let mut mask = 0
+  let full = if with_screens { 31 } else { 28 }
+  for x in xs {
+    match x {
+      MdInline::Link(_, _, to) => {
+        if with_screens {
+          if to.is_card() && to.bare {
+            mask = mask | 1
+          }
+          if to.card == "service" {
+            mask = mask | 2
+          }
+        }
+        if to.chat {
+          mask = mask | 8
+          if to.bare {
+            mask = mask | 4
+          }
+        }
+        if !to.bare && to.station != "" && to.card == "" {
+          mask = mask | 16
+        }
+      }
+      .Emph(c) | .Strong(c) | .Strike(c) => mask = mask | md_link_kinds(c, with_screens)
+      _ => ()
+    }
+    if mask == full {
+      return mask
+    }
+  }
+  mask
+}
+
+///|
+/// Deduplicated link targets collected in one walk by `md_collect_links`.
+/// Each list is allocated only when its kind is hit, and its dedup `Map` only at >= 8 items.
+struct MdLinkScan {
+  with_screens : Bool
+  mut bare_screens : Option[Array[(String, LinkTo)]]
+  mut bare_screens_seen : Option[Map[String, Bool]]
+  mut services : Option[Array[(String, LinkTo)]]
+  mut services_seen : Option[Map[String, Bool]]
+  mut bare_chats : Option[Array[String]]
+  mut bare_chats_seen : Option[Map[String, Bool]]
+  mut chat_links : Option[Array[String]]
+  mut chat_links_seen : Option[Map[String, Bool]]
+  mut station_links : Option[Array[String]]
+  mut station_links_seen : Option[Map[String, Bool]]
+}
+
+///|
+fn push_unique_str(list_opt : Option[Array[String]], seen_opt : Option[Map[String, Bool]], key : String) -> (Option[Array[String]], Option[Map[String, Bool]]) {
+  let arr = match list_opt {
+    Some(a) => a
+    Option::None => return (Some([key]), seen_opt)
+  }
+  match seen_opt {
+    Some(m) => {
+      if !m.contains(key) {
+        m.set(key, true)
+        arr.push(key)
+      }
+      (list_opt, seen_opt)
+    }
+    Option::None => {
+      if arr.length() < 8 {
+        for x in arr {
+          if x == key {
+            return (list_opt, Option::None)
+          }
+        }
+        arr.push(key)
+        (list_opt, Option::None)
+      } else {
+        let m : Map[String, Bool] = Map::new()
+        for x in arr {
+          m.set(x, true)
+        }
+        if !m.contains(key) {
+          m.set(key, true)
+          arr.push(key)
+        }
+        (list_opt, Some(m))
+      }
+    }
+  }
+}
+
+///|
+fn push_unique_link(list_opt : Option[Array[(String, LinkTo)]], seen_opt : Option[Map[String, Bool]], href : String, to : LinkTo) -> (Option[Array[(String, LinkTo)]], Option[Map[String, Bool]]) {
+  let arr = match list_opt {
+    Some(a) => a
+    Option::None => return (Some([(href, to)]), seen_opt)
+  }
+  match seen_opt {
+    Some(m) => {
+      if !m.contains(href) {
+        m.set(href, true)
+        arr.push((href, to))
+      }
+      (list_opt, seen_opt)
+    }
+    Option::None => {
+      if arr.length() < 8 {
+        for x in arr {
+          if x.0 == href {
+            return (list_opt, Option::None)
+          }
+        }
+        arr.push((href, to))
+        (list_opt, Option::None)
+      } else {
+        let m : Map[String, Bool] = Map::new()
+        for x in arr {
+          m.set(x.0, true)
+        }
+        if !m.contains(href) {
+          m.set(href, true)
+          arr.push((href, to))
+        }
+        (list_opt, Some(m))
+      }
+    }
+  }
+}
+
+///|
+fn md_collect_links(xs : Array[MdInline], scan : MdLinkScan) -> Unit {
+  for x in xs {
+    match x {
+      MdInline::Link(href, _, to) => {
+        if scan.with_screens {
+          if to.is_card() && to.bare {
+            let (a, m) = push_unique_link(scan.bare_screens, scan.bare_screens_seen, href, to)
+            scan.bare_screens = a
+            scan.bare_screens_seen = m
+          }
+          if to.card == "service" {
+            let (a, m) = push_unique_link(scan.services, scan.services_seen, href, to)
+            scan.services = a
+            scan.services_seen = m
+          }
+        }
+        if to.chat {
+          if to.bare {
+            let (a, m) = push_unique_str(scan.bare_chats, scan.bare_chats_seen, href)
+            scan.bare_chats = a
+            scan.bare_chats_seen = m
+          }
+          let (a, m) = push_unique_str(scan.chat_links, scan.chat_links_seen, href)
+          scan.chat_links = a
+          scan.chat_links_seen = m
+        }
+        if !to.bare && to.station != "" && to.card == "" {
+          let (a, m) = push_unique_str(scan.station_links, scan.station_links_seen, to.station)
+          scan.station_links = a
+          scan.station_links_seen = m
+        }
+      }
+      .Emph(c) | .Strong(c) | .Strike(c) => md_collect_links(c, scan)
+      _ => ()
+    }
+  }
+}
+
+///|
+fn[V] opt_map_get(m : Option[collections::OrderedMap[String, V]], key : String) -> Option[V] {
+  match m {
+    Some(map) => collections::ordered_map_get_mapkey(map, key)
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The web's own tones where the message's parts use them, on every screen (as Markdown.kt's webMuted, webSubtle,
 /// webLine).
 fn web() -> Palette {
@@ -876,9 +1055,7 @@ fn emph_ink_for(block_ink : Int64) -> Int64 {
 /// draws upright in `emph_ink` (never slanted) while keeping `emph=true` so
 /// copied HTML preserves `<em>`; inline code and links keep their own colours
 /// upright.
-fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Bool, strike : Bool, link : String, accent : Int64, emph_ink : Int64, titles : collections::OrderedMap[String, String], services : collections::OrderedMap[String, ServiceInline], paths : Bool, agents? : collections::OrderedMap[String, Array[(String, String)]], stations? : collections::OrderedMap[String, (String, String, Bool)]) -> Unit {
-  let agents = match agents { Some(x) => x, None => collections::ordered_map_new() }
-  let stations = match stations { Some(x) => x, None => collections::ordered_map_new() }
+fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Bool, strike : Bool, link : String, accent : Int64, emph_ink : Int64, titles : Option[collections::OrderedMap[String, String]], services : Option[collections::OrderedMap[String, ServiceInline]], paths : Bool, agents? : collections::OrderedMap[String, Array[(String, String)]], stations? : collections::OrderedMap[String, (String, String, Bool)]) -> Unit {
   let emph_color = if emph && link == "" { emph_ink } else { 0L }
   for x in xs {
     match x {
@@ -895,15 +1072,16 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       // over it (the message's on_link_shown); else its words as code
       .FileRef(_, path, line, shown) if paths && link == "" => out.push(file_chip_run(path, line, shown, emph=emph))
       .FileRef(s, _, _, _) => out.push(text::span(s, code=true, bold=bold, emph=emph, strike=strike, link=link))
-      .Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
-      .Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
-      .Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
+      .Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, services, paths, agents?=agents, stations?=stations)
+      .Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, services, paths, agents?=agents, stations?=stations)
+      .Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, services, paths, agents?=agents, stations?=stations)
       MdInline::Link(href, c, to) if link == "" && to.card == "service" => {
         let words = md_plain(c)
-        let info = collections::ordered_map_get_mapkey(services, href)
-        let shown = match (info, collections::ordered_map_get_mapkey(titles, href)) {
+        let info = opt_map_get(services, href)
+        let title = if to.bare { opt_map_get(titles, href) } else { Option::None }
+        let shown = match (info, title) {
           (Some(s), _) if to.bare && s.title != "" => s.title
-          (_, Some(title)) if to.bare => title
+          (_, Some(t)) if to.bare => t
           _ => words
         }
         let (status, stopped) = match info {
@@ -914,7 +1092,7 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       }
       MdInline::Link(href, c, to) if link == "" && !to.bare && to.station != "" && to.card == "" => {
         // A station mention leads with its device icon (falling back to `#` only when no icon/glyph assets exist).
-        let (emoji, icon, is_this) = collections::ordered_map_get_mapkey(stations, to.station).unwrap_or(("", "", false))
+        let (emoji, icon, is_this) = opt_map_get(stations, to.station).unwrap_or(("", "", false))
         if !station_lead_runs(out, href, accent, emoji, icon, is_this, bold=bold, emph=emph, strike=strike) {
           out.push(text::span("#", bold=bold, emph=emph, strike=strike, link=href, color=accent))
         }
@@ -929,11 +1107,12 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
         // the still.fail mark where none is known: mention_lead_runs) and its title (a bare link's as the message says
         // it), in the accent's ink; the `@` where the host drew no mark (not lighter: at 70% it was 2.5 to 1)
         let words = md_plain(c)
-        let shown = match collections::ordered_map_get_mapkey(titles, href) {
-          Some(title) if to.bare => title
-          _ => words
+        let shown = if to.bare {
+          opt_map_get(titles, href).unwrap_or(words)
+        } else {
+          words
         }
-        let chat_agents = collections::ordered_map_get_mapkey(agents, href).unwrap_or([])
+        let chat_agents = opt_map_get(agents, href).unwrap_or([])
         if !mention_lead_runs(out, href, accent, chat_agents, bold=bold, emph=emph, strike=strike) {
           out.push(text::span("@", bold=bold, emph=emph, strike=strike, link=href, color=accent))
         }
@@ -941,10 +1120,10 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       }
       // a bare link to a screen or a station's 共享调试: its title, leading where it does
       // a bare link to a screen or a station's 共享调试: its title, leading where it does
-      MdInline::Link(href, _, to) if link == "" && collections::ordered_map_get_mapkey(titles, href) is Some(title) && to.bare =>
+      MdInline::Link(href, _, to) if link == "" && to.bare && opt_map_get(titles, href) is Some(title) =>
       out.push(text::span(title, bold=bold, emph=emph, strike=strike, link=href))
       MdInline::Link(href, c, to) => {
-        runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
+        runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, services, paths, agents?=agents, stations?=stations)
         if link == "" && is_external_web_link(href, to) {
           out.push(external_arrow_run(href, bold=bold, emph=emph, strike=strike))
         }

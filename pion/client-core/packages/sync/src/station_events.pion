@@ -601,6 +601,7 @@ pub struct StationEvents {
   mut shared_origin : String
   mut shared_viewer : Option[SharedViewer]
   mut marks_pending : Bool
+  mut unread_null_clean_guard : Option[SharedMarkGuard]
   mut marks_retry : Option[effect::Fiber[Unit]]
   mut shared_list_read : Bool
   mut shared_list_read_gen : Int64
@@ -631,7 +632,7 @@ pub struct StationEvents {
   jobs_sse_journal : Array[(Int64, StagedJobOp)]
   revisions : RevisionReads
   mut on_revision_due : (Int) -> Unit
-  dirty_threads : Map[Int, Bool]
+  dirty_threads : Map[Int64, Bool]
   mut resync_needed : Int
   mut marks_dirty_count : Int
   mut on_entry_client_key : (sql::Burst, Int, Int, String) -> sql::SqlResult[Unit]
@@ -642,8 +643,8 @@ pub struct StationEvents {
   mut on_lock_apply : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_missed : () -> Unit
   mut on_marks_dirty : (String, base_codec::Json) -> Unit
-  mut on_marks_applied : (base_codec::Json, Bool, Array[String], Array[String], Array[Int]) -> Unit
-  mut on_thread_dirty : (Int) -> Unit
+  mut on_marks_applied : (base_codec::Json, Bool, Array[String], Array[String], Array[Int64]) -> Unit
+  mut on_thread_dirty : (Int64) -> Unit
   /// A thread the viewer read to its middle (`putRead`): how much is left unread read again of its summary, once its
   /// burst is written (`partial_reads`, those of the burst under way).
   mut on_read_partial : (Int) -> Unit
@@ -664,7 +665,7 @@ pub struct StationEvents {
   // (its thread, its number, the entry it edits: 0 for no edit, `None` where the writer does not know)
   mut on_entry_written : (Int, Int, Option[Int]) -> Unit
   mut on_sse_md : (Array[(Int, String)], Array[Int], Array[Int]) -> Unit
-  mut burst_eligible_md : Option[Map[Int, Bool]]
+  mut burst_eligible_md : Option[Map[Int64, Bool]]
   mut log_indices : Option[LogIndices]
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
@@ -830,6 +831,7 @@ pub fn StationEvents::new(
     shared_origin: "",
     shared_viewer: None,
     marks_pending: false,
+    unread_null_clean_guard: None,
     marks_retry: None,
     shared_list_read: false, shared_list_read_gen: 0L,
     shared_refetch: false,
@@ -869,8 +871,8 @@ pub fn StationEvents::new(
     on_lock_apply: None,
     on_missed: fn() -> Unit {},
     on_marks_dirty: fn(_ev : String, _j : base_codec::Json) -> Unit {},
-    on_marks_applied: fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit {},
-    on_thread_dirty: fn(_th : Int) -> Unit {},
+    on_marks_applied: fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int64]) -> Unit {},
+    on_thread_dirty: fn(_th : Int64) -> Unit {},
     on_read_partial: fn(_th : Int) -> Unit {},
     partial_reads: [],
     on_read_told: fn(_th : Int) -> Unit {},
@@ -1273,8 +1275,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_lock_apply = None
   self.on_missed = fn() -> Unit { }
   self.on_marks_dirty = fn(_ev : String, _j : base_codec::Json) -> Unit { }
-  self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit { }
-  self.on_thread_dirty = fn(_th : Int) -> Unit { }
+  self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int64]) -> Unit { }
+  self.on_thread_dirty = fn(_th : Int64) -> Unit { }
   self.on_read_partial = fn(_th : Int) -> Unit { }
   self.on_read_told = fn(_th : Int) -> Unit { }
   self.on_admission_needed = fn(_st : String) -> Unit { }
@@ -1320,7 +1322,7 @@ pub fn StationEvents::set_marks_dirty_hook(self : StationEvents, cb : (String, b
 
 pub fn StationEvents::set_marks_applied_hook(
   self : StationEvents,
-  cb : (base_codec::Json, Bool, Array[String], Array[String], Array[Int]) -> Unit,
+  cb : (base_codec::Json, Bool, Array[String], Array[String], Array[Int64]) -> Unit,
 ) -> Unit {
   self.on_marks_applied = cb
 }
@@ -1358,7 +1360,7 @@ pub fn StationEvents::set_read_told_hook(self : StationEvents, cb : (Int) -> Uni
   self.on_read_told = cb
 }
 
-pub fn StationEvents::set_thread_dirty_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
+pub fn StationEvents::set_thread_dirty_hook(self : StationEvents, cb : (Int64) -> Unit) -> Unit {
   self.on_thread_dirty = cb
 }
 
@@ -1388,12 +1390,9 @@ pub fn StationEvents::marks_dirty_count(self : StationEvents) -> Int {
   self.marks_dirty_count
 }
 
-pub fn StationEvents::is_thread_dirty(self : StationEvents, id : Int) -> Bool {
-  match self.dirty_threads.get(id) {
-    Some(true) => true
-    _ => false
-  }
-}
+pub fn StationEvents::is_thread_dirty(self : StationEvents, id : Int) -> Bool { self.is_thread_dirty_i64(id.to_int64()) }
+
+pub fn StationEvents::is_thread_dirty_i64(self : StationEvents, id : Int64) -> Bool { self.dirty_threads.get(id) == Some(true) }
 
 pub fn StationEvents::set_viewer_email(self : StationEvents, email : String) -> Unit {
   self.viewer_email_moved(email)

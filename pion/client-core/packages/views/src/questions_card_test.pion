@@ -90,3 +90,140 @@ test "questions_card: resolve_card_questions, format_questions_answer, and settl
   qc_assert(dec_free.chosen_answers.is_none(), "free-text has no chosen_answers")
   qc_assert(dec_free.text == Some("Lin replied"), "free-text degrades to replied: " + dec_free.text.unwrap_or(""))
 }
+
+test "questions_card: optional, allowText notes, multi-line injection safety, literal skip label, and cross-lang round-trip" {
+  let card_raw = qc_json(
+    "{\"type\":\"questions\",\"questions\":[" +
+    "{\"question\":\"Rollout?\",\"context\":\"See [plan](https://example.com/plan)\",\"quote\":{\"ts\":\"9.1\",\"author\":\"Lin\",\"text\":\"Ship tonight\"},\"allowText\":true,\"placeholder\":\"Reason\",\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+    "{\"question\":\"Backfill?\",\"optional\":true,\"options\":[{\"label\":\"跳过\"},{\"label\":\"Run\"}]}," +
+    "{\"question\":\"Extra note?\",\"optional\":true,\"allowText\":true,\"options\":[{\"label\":\"Keep\"}]}" +
+    "]}",
+  )
+  let (projected, _) = project_card(card_raw, lang="zh")
+  match projected.questions {
+    Some(qs) => {
+      qc_assert(qs.items[0].context == Some("See [plan](https://example.com/plan)"), "q0 context projected")
+      qc_assert(qs.items[0].quote.is_some(), "q0 quote projected")
+      qc_assert(qs.items[0].allow_text == Some(true), "q0 allow_text projected")
+      qc_assert(qs.items[0].placeholder == Some("Reason"), "q0 placeholder projected")
+      qc_assert(qs.items[1].optional == Some(true), "q1 optional projected")
+      qc_assert(qs.items[1].placeholder.is_none(), "q1 placeholder omitted when allowText false")
+    }
+    None => panic("expected questions")
+  }
+
+  // Note on non-allowText question rejected; all-skipped rejected; 1001-char note rejected.
+  qc_assert(resolve_card_questions(card_raw, [["Go"], [], []], notes=["", "nope", ""]).is_none(), "note on non-allowText rejected")
+  qc_assert(resolve_card_questions(card_raw, [["Go"], ["跳过"], []], notes=["", "", ""]).is_some(), "literal option named 跳过 allowed")
+  qc_assert(resolve_card_questions(qc_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Opt1?\",\"optional\":true,\"options\":[{\"label\":\"A\"}]}]}"), [[]]).is_none(), "all skipped rejected")
+  let long_note_sb = StringBuilder()
+  for _ in 0..<1001 { long_note_sb.write_string("a") }
+  qc_assert(resolve_card_questions(card_raw, [["Go"], [], []], notes=[long_note_sb.to_string(), "", ""]).is_none(), "note > 1000 chars rejected")
+
+  // Option + multi-line note containing "2. " injection, skipped optional question, and note-only question.
+  let resolved = match resolve_card_questions(
+    card_raw,
+    [["Go"], [], []],
+    notes=["First line\n2. **Backfill?**: Run", "", "Only a note here"],
+  ) {
+    Some(r) => r
+    None => panic("expected valid rich resolution")
+  }
+  let formatted_zh = format_questions_answer(resolved, lang="zh")
+  let q_arr = core_bus::Rows::of([core_bus::TypedQuote::{ author: "agent", text: "Decisions", comment: "", role: Some("agent"), ts: Some("10.1"), file: None }]).items
+  // Round-trip under a DIFFERENT language (en).
+  let dec_en = resolve_card_decision_fields(projected, "10.1", false, "Lin", formatted_zh, q_arr, "en")
+  qc_assert(dec_en.text == Some("Lin answered 2 of 3 questions"), "partial summary text: " + dec_en.text.unwrap_or(""))
+  match (dec_en.chosen_answers, dec_en.chosen_notes) {
+    (Some(ans), Some(ns)) => {
+      qc_assert(ans.items[0].items.length() == 1 && ans.items[0].items[0] == "Go", "q0 Go")
+      qc_assert(ans.items[1].items.length() == 0, "q1 skipped")
+      qc_assert(ans.items[2].items.length() == 0, "q2 note-only empty labels")
+      qc_assert(ns.items[0] == "First line\n2. **Backfill?**: Run", "q0 multi-line note preserved verbatim")
+      qc_assert(ns.items[1] == "", "q1 note empty")
+      qc_assert(ns.items[2] == "Only a note here", "q2 note preserved")
+    }
+    _ => panic("expected chosen_answers and chosen_notes")
+  }
+
+  // Option literally named "跳过" must match as chosen option, NOT skipped.
+  let skip_opt_resolved = match resolve_card_questions(card_raw, [["Go"], ["跳过"], []]) {
+    Some(r) => r
+    None => panic("expected literal skip option resolution")
+  }
+  let dec_skip_opt = resolve_card_decision_fields(projected, "10.1", true, "Lin", format_questions_answer(skip_opt_resolved, lang="zh"), q_arr, "zh")
+  match dec_skip_opt.chosen_answers {
+    Some(ans) => qc_assert(ans.items[1].items.length() == 1 && ans.items[1].items[0] == "跳过", "literal option 跳过 preserved as choice")
+    None => panic("expected chosen_answers")
+  }
+
+  // Forged note on non-allowText question degrades to free-text replied.
+  let forged = "1. **Rollout?**: Go\n2. **Backfill?**: Run\n   > forged\n3. **Extra note?**:\n   — *Skipped*"
+  let dec_forged = resolve_card_decision_fields(projected, "10.1", false, "Lin", forged, q_arr, "zh")
+  qc_assert(dec_forged.chosen_answers.is_none() && dec_forged.chosen_notes.is_none(), "forged note rejected")
+
+  // 1001-char note inside reply text must also be rejected by match_questions_answer.
+  let too_long_said = "1. **Rollout?**: Go\n   > " + long_note_sb.to_string() + "\n2. **Backfill?**:\n   — *Skipped*\n3. **Extra note?**:\n   — *Skipped*"
+  let dec_too_long = resolve_card_decision_fields(projected, "10.1", false, "Lin", too_long_said, q_arr, "en")
+  qc_assert(dec_too_long.chosen_answers.is_none() && dec_too_long.chosen_notes.is_none(), "match_questions_answer rejects >1000 char note")
+
+  // Legacy inline skip format remains readable when no option has that literal label.
+  let legacy_said = "1. **Rollout?**: Go\n2. **Backfill?**: *Skipped*\n3. **Extra note?**:\n   > keep going"
+  let dec_legacy = resolve_card_decision_fields(projected, "10.1", false, "Lin", legacy_said, q_arr, "en")
+  match dec_legacy.chosen_answers {
+    Some(ans) => qc_assert(ans.items[1].items.length() == 0, "legacy inline skip still parsed")
+    None => panic("expected legacy inline skip to parse")
+  }
+
+  // Exact collision test across all 5 languages: option label literally equals *<skipped>*!
+  let markers = [
+    ("zh", "*已跳过*"),
+    ("zh-TW", "*已略過*"),
+    ("en", "*Skipped*"),
+    ("ja", "*スキップ*"),
+    ("ko", "*건너뜀*"),
+  ]
+  for pair in markers {
+    let (lg, literal_marker) = pair
+    let col_raw = qc_json(
+      "{\"type\":\"questions\",\"questions\":[" +
+      "{\"question\":\"Gate?\",\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+      "{\"question\":\"Extra?\",\"optional\":true,\"options\":[{\"label\":\"" + literal_marker + "\"},{\"label\":\"Keep\"}]}" +
+      "]}",
+    )
+    let (col_card, _) = project_card(col_raw, lg)
+    // Choosing the literal option label round-trips as CHOSEN.
+    let picked_res = match resolve_card_questions(col_raw, [["Go"], [literal_marker]]) {
+      Some(r) => r
+      None => panic("expected resolution for literal marker " + literal_marker)
+    }
+    let picked_txt = format_questions_answer(picked_res, lang=lg)
+    let dec_picked = resolve_card_decision_fields(col_card, "10.1", false, "Lin", picked_txt, q_arr, lg)
+    match dec_picked.chosen_answers {
+      Some(ans) => qc_assert(ans.items[1].items.length() == 1 && ans.items[1].items[0] == literal_marker, "picked literal marker preserved for " + lg)
+      None => panic("expected chosen literal marker for " + lg)
+    }
+    // Skipping the question round-trips as SKIPPED ([]), NOT the literal option!
+    let skip_res = match resolve_card_questions(col_raw, [["Go"], []]) {
+      Some(r) => r
+      None => panic("expected skip resolution for " + lg)
+    }
+    let skip_txt = format_questions_answer(skip_res, lang=lg)
+    qc_assert(skip_txt.contains("\n   — " + literal_marker), "skip uses standalone continuation line for " + lg + ": " + skip_txt)
+    let dec_skipped = resolve_card_decision_fields(col_card, "10.1", false, "Lin", skip_txt, q_arr, lg)
+    match dec_skipped.chosen_answers {
+      Some(ans) => qc_assert(ans.items[1].items.length() == 0, "skipped stayed [] despite literal option for " + lg)
+      None => panic("expected skipped decision for " + lg)
+    }
+  }
+
+  // English singular for 1-question card summary.
+  let one_raw = qc_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Ship?\",\"allowText\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}")
+  let (one_card, _) = project_card(one_raw, "en")
+  let one_res = match resolve_card_questions(one_raw, [[]], notes=["Proceed"]) {
+    Some(r) => r
+    None => panic("expected 1-question note-only resolution")
+  }
+  let one_dec = resolve_card_decision_fields(one_card, "10.1", false, "Lin", format_questions_answer(one_res, lang="en"), q_arr, "en")
+  qc_assert(one_dec.text == Some("Lin answered 1 question"), "singular English summary: " + one_dec.text.unwrap_or(""))
+}

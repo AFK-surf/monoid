@@ -3,6 +3,7 @@
 // `current-only` without `runtime_sessions` row, and real production `pack_session_history_paths`).
 
 import "base_codec"
+import "builders_search"
 import "builders_usage"
 import "host_upkeep"
 import "sql_db"
@@ -32,6 +33,15 @@ fn cst_measure_in_use_vm(db : sql_db::Db, runtime : String, id : String, exclude
   let _ = cst_in_use(db, runtime, id, exclude)
   db.set_query_observer(None)
   vm
+}
+
+fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+  let targets = pack_session_history_targets(db, data, key)?
+  let out : Array[String] = []
+  for t in targets {
+    out.push(t.physical)
+  }
+  Ok(out)
 }
 
 test "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, O(1) vm_steps, runtime switch, current-only, and real pack_session_history_paths" (w : World) {
@@ -298,6 +308,8 @@ test "parity(cold-shared-transcripts): production pack_session_history_in packs 
   debug_assert(station_sys::lstat_raw(f_cancel).is_some() && station_sys::lstat_raw(f_cancel + ".zst").is_none(), "cancelled token leaves original untouched")
 
   db.close()
+  // Packing queues the archived paths for the history index.
+  builders_search::clear_history_sidecar_urgent_queue()
   let _ = host_upkeep::remove_tree_under_root(del_dirname(outside), outside)
   let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)
 }

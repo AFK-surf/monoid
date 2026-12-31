@@ -149,11 +149,10 @@ pub fn PasswordsService::ask_with(
     self.decision_mu.unlock()
     return Err("station is handing over")
   }
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
-  let _ = db.set_writer_wal_pragmas()
   match ensure_passwords_schema(db) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(_) => ()
@@ -290,11 +289,10 @@ pub fn PasswordsService::pending(
 ) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let _ = self.decision_mu.lock()
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(_) => { self.decision_mu.unlock(); return out }
   }
-  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -345,11 +343,10 @@ pub fn PasswordsService::history(
   ws : String,
   owner_email : String,
 ) -> Array[base_codec::Json] {
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(_) => return []
   }
-  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     return []
@@ -378,11 +375,10 @@ pub fn PasswordsService::grant_with_lock(
     self.decision_mu.unlock()
     return Some("station is handing over")
   }
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
-  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -505,11 +501,10 @@ pub fn PasswordsService::deny_with_lock(
     self.decision_mu.unlock()
     return Some("station is handing over")
   }
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
-  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -565,11 +560,10 @@ pub fn PasswordsService::cancel(
     self.decision_mu.unlock()
     return Err("station is handing over")
   }
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
-  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -773,11 +767,8 @@ pub fn PasswordsService::archive(self : PasswordsService, session : String, now_
   if self.db_path != "" {
     let conn = match db {
       Some(warm) => Some(warm)
-      None => match sql_db::Db::attach(self.db_path, wait_ms=2000) {
-        Ok(attached) => {
-          let _ = attached.set_writer_wal_pragmas()
-          Some(attached)
-        }
+      None => match station_store::attach_writer(self.db_path) {
+        Ok(attached) => Some(attached)
         Err(_) => None
       }
     }

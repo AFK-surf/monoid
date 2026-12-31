@@ -433,6 +433,15 @@ fn InboxNotices::kept_turn_over(self : InboxNotices, db : sql_db::Db, key : Stri
   })
 }
 
+fn split_notice_runs(runs : Array[String]) -> (Array[String], Array[String]) {
+  let local : Array[String] = []
+  let remote : Array[String] = []
+  for r in runs {
+    if r.starts_with(REMOTE_RUN_PREFIX) { remote.push(r) } else { local.push(r) }
+  }
+  (local, remote)
+}
+
 /// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it.
 fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   let read : Array[InboxNotice] = []
@@ -441,9 +450,26 @@ fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : Str
     if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { read.push(n); if n.run != "" { runs.push(n.run) } }
   }
   if read.length() == 0 { return Ok(()) }
-  for n in read { if n.kept is Some(k) { k.to(turn, if numbered { "" } else { name }, at); self.owe_save(key, n) } }
+  let saved_name = if numbered { "" } else { name }
+  let rows = kept_rows(read)
+  let (local_runs, remote_runs) = split_notice_runs(runs)
+  let saved = rows.length() > 0 || remote_runs.length() > 0 || local_runs.length() > 0
+  if saved {
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      if rows.length() > 0 { kept_given_in_tx(t, rows, turn, saved_name, at)? }
+      if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
+      job_runs::job_runs_bind_turn(job_runs::RunsDb::of(t), local_runs, turn, at)?
+      Ok(())
+    })?
+  }
+  for n in read {
+    if n.kept is Some(k) {
+      k.to(turn, saved_name, at)
+      if !saved || k.row == 0L { self.owe_save(key, n) }
+    }
+  }
   self.save_kept()
-  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), runs, turn, at)
+  Ok(())
 }
 
 // Lazily loads `text` from `station_notices` in batched `IN (...)` queries for notices with `text_loaded == false`.

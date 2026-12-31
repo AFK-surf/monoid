@@ -105,7 +105,7 @@ struct Remoting {
   procs : Map[Int64,TaskProc]
   ending_procs : Map[Int,EndingTaskProc]
   // Process groups already terminated and confirmed empty via Job Object handle; prevents
-  // `signal` / `on_end_group` from sending a stale PID-based `taskkill` after handle close.
+  // `signal` from sending a stale PID-based `taskkill` after handle close.
   handle_ended_pgids : Map[Int,Bool]
   // Process groups whose `emit_job_exited` RPC is in flight, keyed by `<job_id>:<pgid>` so
   // different jobs sharing a reused `pgid` remain isolated.
@@ -293,8 +293,8 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let _ = remote.register()
   r.hosts = Some(Hosts::{actors:actors,jobs:jobs_host,remote:remote,live:live_host,live_watch:live_watch_hub})
   // What the programs say: the station's own changes to its pages, else the hosts'.
-  (transport.set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
-    match base_codec::json_get(frame.head,"changes") {
+  (transport.set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    match base_codec::json_get(said,"changes") {
       Some(Arr(rows)) => {
         if rows.length() > 0 { let _ = r.transport_changes_seq.fetch_add(1) }
         r.store_told(rows,admin,copies)
@@ -302,7 +302,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
       }
       _ => ()
     }
-    actors.on_transport_frame(frame)
+    actors.on_transport_frame(said)
   })
   // Initialize the remote directory layout and `#remote` root before advertising peer RPCs,
   // so early `task.prepare` calls arriving before `Request::Serving` never run with an empty root.
@@ -375,7 +375,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
 // Prompts `#jobs` to admit waiting queued jobs (e.g. at startup or once an adopted job finishes).
 fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])], fn(result : Result[base_codec::Json,String]) -> Unit {
+  let _ = hosts.actors.call_raw("#jobs","relaunch",[], fn(result : Result[base_codec::Json,String]) -> Unit {
     match result { Err(e) => match self.w { Some(ww) => io_eprintln(ww,"jobs: cannot resume queue: " + e); None => () }; _ => () }
   })
 }
@@ -1535,6 +1535,18 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
   }))
 }
 
+fn remote_proc_exit_code(exit_file : Option[Int], status : station_sys::ExitStatus) -> Option[Int] {
+  match exit_file {
+    Some(c) => Some(c)
+    None =>
+    if status.code < 0 && status.signal > 0 {
+      Some(128 + status.signal)
+    } else {
+      Some(status.code)
+    }
+  }
+}
+
 // A system event of a task's process: its end told to `#jobs` (the exit its shell wrote, else the process's).
 fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
   if self.logins.on_sys(id,bytes) { self.logins_said(); return true }
@@ -1552,7 +1564,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
       if let Some(j) = self.jobs.get(p.id) {
         self.invalidate_room_path(j.cwd)
       }
-      let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
+      let code = remote_proc_exit_code(self.jobs.read_exit_file(p.id), status)
       let duration_ms = remote_now() - p.ran_at
       if station_sys::os_name() == "win32" {
         let _ = p.child.kill(station_sys::SIG_KILL, true)

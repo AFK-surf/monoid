@@ -123,6 +123,7 @@ struct VaultMem {
   took_cache : Map[String, Option[vault::LockView]]
   /// Only the full personal chain can supply this view. Treat its maps as read-only.
   personal_lock_cache : Map[String, Result[vault::LockView, protocol::CoreError]]
+  personal_lock_order : Array[String]
   mut personal_lock_db : Option[sql::Sql]
   mut personal_lock_guard : store::DbGuard
   /// Each workspace's `vault` record as last read or written, parsed (`vault_held_kept`): good only for the database
@@ -178,6 +179,7 @@ struct VaultMem {
   mut cache_gen : Int
   /// Per-workspace memoized batch state and answers for `with_vault_cards` / `vault_ask_answer`.
   ask_memo : Map[String, VaultAskMemo]
+  ask_memo_order : Array[String]
   /// A station's read of what it holds of the vault running (`readStation`, `scheduler.enqueue` of `<address> vault`):
   /// one at a time a station, those asked meanwhile one read after it.
   station_reads : Map[String, VaultStationRead]
@@ -233,7 +235,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), held_order: [], held_raw_bytes: 0, roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new() }
+  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_order: [], personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), held_order: [], held_raw_bytes: 0, roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), ask_memo_order: [], station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new() }
 }
 
 pub fn ClientCore::set_vault_peek_pub_key(
@@ -326,6 +328,7 @@ fn vault_err(code : String, message : String) -> protocol::CoreError {
 fn VaultMem::clear_lock_views(self : VaultMem) -> Unit {
   self.took_cache.clear()
   self.personal_lock_cache.clear()
+  self.personal_lock_order.clear()
   self.personal_lock_db = None
   self.personal_lock_guard.clear()
 }
@@ -1162,6 +1165,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.auto_boxing.clear()
   self.vault.cache_gen += 1
   self.vault.ask_memo.clear()
+  self.vault.ask_memo_order.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()
@@ -1225,6 +1229,7 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
   self.vault.grants.remove(ws)
   self.vault.cache_gen += 1
   self.vault.ask_memo.clear()
+  self.vault.ask_memo_order.clear()
   for key in self.vault.ask_gen.keys() {
     if key.starts_with(ws + "/") {
       self.vault.ask_gen.remove(key)

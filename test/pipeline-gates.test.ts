@@ -467,6 +467,27 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(run, /^set -euo pipefail$/m, "test step fails loudly");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  for (const jobName of ["station-host-sessions", "station-host-macos", "station-host-macos-sessions"]) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const reachBudget = steps.find((s) => String(s.name ?? "").includes("reach save budget"))!;
+    const pyMatch = String(reachBudget.run ?? "").match(/python3 - "\$reach_out" <<'PY'[\s\S]*?\n([\s\S]*?)\nPY/);
+    assert.ok(pyMatch, `${jobName}: reach validator snippet present`);
+    const script = pyMatch[1]!;
+    const tmp = mkdtempSync(join(tmpdir(), "pl-reach-fmt-"));
+    try {
+      const checkFmt = (fmt: string | null) => {
+        const p = join(tmp, "reach.json");
+        writeFileSync(p, JSON.stringify({ format: fmt, verified: true, packages: [{ package: "host_sessions", env_fp: "a".repeat(64) }] }));
+        return spawnSync("python3", ["-c", script, p], { encoding: "utf8" }).status;
+      };
+      assert.equal(checkFmt("reach-snap-v1"), 0, `${jobName}: accepts reach-snap-v1`);
+      assert.equal(checkFmt("reach-snap-v2"), 0, `${jobName}: accepts reach-snap-v2`);
+      assert.notEqual(checkFmt("reach-snap-v3"), 0, `${jobName}: rejects reach-snap-v3`);
+      assert.notEqual(checkFmt(null), 0, `${jobName}: rejects null format`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
   assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
   assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
@@ -477,9 +498,11 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const macStep = macJob.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
   const macRun = String(macStep.run ?? "");
   assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
+  assert.match(macRun, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions caps build fork concurrency to 2 on 7 GiB macos-26 while keeping 8 test runners");
   assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
   assert.match(macRun, /if \[ "\$use_aff" -eq 1 \]; then\n\s+bash scripts\/host-sessions-guards\.sh "\$hs_out" "\$guards_out"/, "macOS guards follow every affected run");
   const guards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.match(guards, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions guards cap build fork concurrency to 2 while keeping 8 test runners");
   assert.equal((guards.match(/--filter "/g) ?? []).length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
   assert.match(guards, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
   assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
@@ -3102,18 +3125,24 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
 // again yet counts against the repository's 10 GiB until evicted.
-test("merge groups only restore native build, reader and check-rust caches", () => {
+test("native builds and readers only save caches on main, and check-rust skips merge groups", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  const expected: Record<string, number> = {
-    "natives-build-linux": 2, "natives-build": 2, "natives-readers-linux": 2, "check-rust": 1,
+  const expected: Record<string, { count: number; mainOnly: boolean }> = {
+    "natives-build-linux": { count: 2, mainOnly: true },
+    "natives-build": { count: 2, mainOnly: true },
+    "natives-readers-linux": { count: 2, mainOnly: true },
+    "check-rust": { count: 1, mainOnly: false },
   };
-  for (const [name, want] of Object.entries(expected)) {
+  for (const [name, { count, mainOnly }] of Object.entries(expected)) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-    assert.equal(saves.length, want, name);
+    assert.equal(saves.length, count, name);
     for (const save of saves) {
-      assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
-      const twin = save.if!.replace(/github\.event_name != 'merge_group'$/, "github.event_name == 'merge_group'");
+      const pattern = mainOnly ? /github\.ref == 'refs\/heads\/main'$/ : /github\.event_name != 'merge_group'$/;
+      const twin = mainOnly
+        ? save.if!.replace(/github\.ref == 'refs\/heads\/main'$/, "github.ref != 'refs/heads/main'")
+        : save.if!.replace(/github\.event_name != 'merge_group'$/, "github.event_name == 'merge_group'");
+      assert.match(save.if ?? "", pattern, name);
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.if === twin);
       assert.deepEqual(restore?.with, save.with, `${name}: ${save.with?.key}`);
     }
@@ -4206,7 +4235,9 @@ test("pion-ui-check: save-budget saves after another slot's restore or a prewarm
   const late = { out: ["skipped_budget=true", "ok=false"], packed: false };
   // The restored rows are older than the marker; what this job built over them is what it saves for.
   assert.deepEqual(run({ left: 24, built: "sig/new" }), saves);
-  assert.deepEqual(run({ left: 15, built: "ssa/new" }), saves);
+  assert.deepEqual(run({ left: 15, built: "obj/new" }), saves);
+  // wasm32 outputs live in ~/.cache/pion/cas-wasm; ssa/ alone does not trigger a native CAS save.
+  assert.deepEqual(run({ left: 24, built: "ssa/new" }), { out: ["ok=false"], packed: false });
   assert.deepEqual(run({ left: 14, built: "sig/new" }), late);
   assert.deepEqual(run({ left: 60 }), { out: ["ok=false"], packed: false });
   // The prewarm's rows are not this slot's yet, whatever was built after them.
@@ -5256,7 +5287,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
 test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lockfiles", () => {
   // Beside them ~/.cache/pion holds the CAS and the web's core, keyed by their own pin, and Invar's whole commits, which
   // every pionc takes as they are.
-  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
+  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/cas-wasm", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
   // Keys that a script makes, which test/g3-gate-plan.test.ts and pion/app/scripts/test_pion_git_checkouts.py hold.
   const made: Record<string, string> = {
     "${{ steps.key.outputs.git_key }}": "hash.mjs",
@@ -5396,6 +5427,52 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
       `pipeline.yml::${jobName} prefetches toolchain on non-main`,
     );
   }
+});
+
+test("standalone workflows and apptools only write toolchain/apptools caches on refs/heads/main", () => {
+  const checkMainRestoreTwin = (wf: string, jobName: string, steps: Step[], save: Step) => {
+    const cond = save.if ?? "";
+    assert.match(cond, /github\.ref == 'refs\/heads\/main'/, `${wf}::${jobName} (${save.with?.key})`);
+    const twinIf = cond.replace("github.ref == 'refs/heads/main'", "github.ref != 'refs/heads/main'");
+    const restore = steps.find(
+      (step) => step.uses === "actions/cache/restore@v6" && step.if === twinIf && step.with?.key === save.with?.key,
+    );
+    assert.deepEqual(restore?.with, save.with, `${wf}::${jobName} (${save.with?.key}) must keep restore-only twin`);
+  };
+  const standaloneWorkflows = [
+    ".github/workflows/pion-station.yml",
+    ".github/workflows/pion-plugin-sdk.yml",
+    ".github/workflows/pion-plugin-registry.yml",
+    ".github/workflows/pion-updater.yml",
+    ".github/workflows/pion-launcher.yml",
+    ".github/workflows/pion-runner.yml",
+    ".github/workflows/pion-wasm-vm.yml",
+  ];
+  let checked = 0;
+  for (const wf of standaloneWorkflows) {
+    for (const [jobName, job] of Object.entries(docs[wf]!.jobs!)) {
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        if (step.uses !== "actions/cache@v6") continue;
+        if (!String(step.with?.key ?? "").startsWith("pion-station-toolchain-")) continue;
+        checked++;
+        checkMainRestoreTwin(wf, jobName, steps, step);
+      }
+    }
+  }
+  assert.equal(checked, 11, "expected 11 main-gated pion-station-toolchain actions/cache@v6 steps across standalone workflows");
+  const apptoolsSteps = docs[".github/actions/apptools/action.yml"]!.runs!.steps!;
+  assert.equal(
+    apptoolsSteps.filter((step) => step.uses === "actions/cache@v6").length,
+    0,
+    "apptools/action.yml must split restore and main-only save",
+  );
+  const chkRestore = apptoolsSteps.find((step) => step.id === "chk");
+  assert.equal(chkRestore?.uses, "actions/cache/restore@v6");
+  const chkSave = apptoolsSteps.find((step) => step.uses === "actions/cache/save@v6");
+  assert.ok(chkSave, "apptools/action.yml saves chk on main");
+  assert.match(chkSave.if ?? "", /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(chkSave.with, chkRestore!.with);
 });
 
 test("seeded sparse checkouts use portable cross-OS pack-seed cache with main push 2h-bucket writer", () => {
@@ -6311,7 +6388,7 @@ test("station-host-macos-sessions mounts its HFS+ RAM disk in background, falls 
   const testStep = steps[testIdx]!;
   const stopStep = steps[stopIdx]!;
   assert.equal(mountStep.if, "runner.os == 'macOS'");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   const mountRun = String(mountStep.run ?? "");
   const testRun = String(testStep.run ?? "");
   const stopRun = String(stopStep.run ?? "");
@@ -6382,6 +6459,7 @@ exit 1
 
     const runStep = (script: string, extraEnv: Record<string, string> = {}) => {
       const r = spawnSync("bash", ["-c", script], {
+        cwd: join(import.meta.dirname, ".."),
         encoding: "utf8",
         env: {
           ...process.env,
@@ -6392,19 +6470,23 @@ exit 1
           CALL_LOG: logFile,
           MOUNTS_FILE: mountsFile,
           DEV_ALIVE: join(tmp, "dev-alive"),
+          RUNNER_ENVIRONMENT: "self-hosted",
           ...extraEnv,
         },
       });
       assert.equal(r.status, 0, `stderr=${r.stderr}\nstdout=${r.stdout}`);
     };
+    const mountDisk = (extraEnv: Record<string, string> = {}) => {
+      runStep(mountRun, extraEnv);
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    };
 
     // Happy path: background mount writes rc=0 and dev, then stop step unmounts, detaches, and clears temp state.
-    runStep(mountRun);
+    mountDisk();
     const pid = readFileSync(join(runnerTemp, "hfs-ram.pid"), "utf8").trim();
-    const deadline = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
     assert.match(pid, /^[1-9][0-9]*$/);
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "0");
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.dev"), "utf8").trim(), "/dev/disk99");
@@ -6417,16 +6499,33 @@ exit 1
 
     // Failure path: erasevolume fails, background cleanup detaches, rc=1, stop step removes empty dir and state.
     writeFileSync(logFile, "");
-    runStep(mountRun, { FAKE_ERASE_OK: "0" });
-    const deadline2 = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline2) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
+    mountDisk({ FAKE_ERASE_OK: "0" });
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "1");
     assert.match(readFileSync(logFile, "utf8"), /hdiutil detach -force \/dev\/disk99/);
     const failDir = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
     runStep(stopRun);
     assert.equal(existsSync(failDir), false);
+
+    // Each job's own step, from the disk it takes to its end: a hosted Mac keeps its disk, ready or half made, and no
+    // tool is asked to take it down (one that did not answer held a job until its limit, all its tests passed); a Mac of
+    // ours gets the disk's memory back.
+    const buildRun = String(docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-build"]!.steps!
+      .find((s) => s.name === "Build and run macOS host contracts/integration")!.run ?? "");
+    for (const run of [testRun, buildRun]) for (const hosted of [true, false]) for (const ready of [true, false]) {
+      const env = { RUNNER_ENVIRONMENT: hosted ? "github-hosted" : "self-hosted", FAKE_ERASE_OK: ready ? "1" : "0" };
+      writeFileSync(logFile, "");
+      mountDisk(env);
+      const made = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
+      const script = /^source scripts\/station-host-macos-cleanup\.sh\n[\s\S]*?^export TMPDIR="\$job_tmp"\n/m.exec(run)![0];
+      runStep(`${script}echo "$TMPDIR" > "$RUNNER_TEMP/used"\n`, env);
+      const used = readFileSync(join(runnerTemp, "used"), "utf8").trim();
+      const calls = readFileSync(logFile, "utf8");
+      if (hosted) assert.doesNotMatch(calls, /force|info/);
+      else assert.match(calls, /hdiutil detach -force \/dev\/disk99/);
+      assert.equal(used === made, ready || !hosted, "a half-made disk's directory may be its mount point");
+      assert.equal(existsSync(used), hosted);
+      runStep(stopRun);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -6453,7 +6552,7 @@ test("station-host-macos-build reuses the HFS+ RAM disk mount and cleanup anchor
   assert.equal(mountStep.if, "runner.os == 'macOS'");
   assert.equal(mountStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(mountStep.run ?? ""), String(sessionsMount.run ?? ""), "reuses sessions mount anchor");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   assert.equal(stopStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(stopStep.run ?? ""), String(sessionsStop.run ?? ""), "reuses sessions stop anchor");
 

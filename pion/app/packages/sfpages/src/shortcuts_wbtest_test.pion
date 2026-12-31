@@ -28,6 +28,22 @@ test "快捷键, at each width and with either hand: each group's actions and th
 }
 
 ///|
+test "快捷键 on a phone 360 wide, in each language: an action's keys are as wide as the words said while new ones are pressed, and leave its name the room it had" {
+  for lang in ["zh", "en", "ja", "ko"] {
+    let t = setting_tester(.Shortcuts, 360.0, platform=2, h=2400.0, env=[("STILLFAIL_LOCALE", lang)])
+    let next = sf::t("web-main.keymap.chat.next")
+    let was = t.get(.Button, label=next).rect
+    // (120 at least, whatever they are: words much wider take an action's keys to a line under its name)
+    if was.2 > 140.0 { panic("\{lang}: \{next}'s keys \{was.2} wide") }
+    t.click(.Button, label=next)
+    t.draw()
+    if t.find(sf::t("web-main.shortcuts.recording")) is Option::None { panic("\{lang}: not said that new keys are waited for") }
+    if t.get(.Button, label=next).rect != was { panic("\{lang}: \{next}'s keys \{was.2} wide, then \{t.get(.Button, label=next).rect.2}") }
+    t.key(ui::key_escape)
+  }
+}
+
+///|
 test "快捷键 made once, at each width and with either hand: an action's keys pressed, the next key press is its new keys; Esc leaves them, ⌫ clears them; keys another had moved here, said so; 恢复默认, 全部恢复默认; left, it records none" {
   for case in page_cases {
     let (w, platform) = case

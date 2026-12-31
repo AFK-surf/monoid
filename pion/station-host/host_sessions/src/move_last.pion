@@ -129,15 +129,52 @@ fn turn_begun(data : String, ws : String, how : String, station : String, by : S
   host_upkeep::write_private(turn_file(data),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-// A turn ended with `last` (as the page says it): kept as `ws`'s last, the turn no longer under way.
-fn turn_kept(data : String, ws : String, last : base_codec::Json) -> Result[Unit,String] {
+// Both a completed turn and a refusal while idle can update the last result.
+fn keep_last(data : String, ws : String, last : base_codec::Json) -> Result[Unit,String] {
   let all = kept_lasts(data)
   base_codec::json_obj_set(all,ws,last_items(last,need_of))
   let _ = station_sys::mkdir_p(data + "/move")
-  host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all)))?
+  host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all)))
+}
+
+// A turn ended with `last` (as the page says it): kept as `ws`'s last, the turn no longer under way.
+fn turn_kept(data : String, ws : String, last : base_codec::Json) -> Result[Unit,String] {
+  keep_last(data,ws,last)?
   // (taken out only once its end is kept: a last.json that could not be written leaves the turn to be read again)
   let _ = station_sys::unlink(turn_file(data))
   Ok(())
+}
+
+// A refusal can write last.json only while idle. Hold the same lock as take() through both writes.
+fn MoveHandle::keep_refusal(self : MoveHandle, data : String, ws : String, last : base_codec::Json) -> Unit {
+  self.state.with_lock(fn(m) {
+    if m.get("busy") == Some("true") { return }
+    let _ = keep_last(data, ws, last)
+    m.set("last:" + ws, base_codec::json_stringify(last))
+  })
+}
+
+// Publish the result and release the turn together. A page requested after the file change must see
+// the new result. The next turn must not write its marker until this one has removed its own.
+fn MoveHandle::finish_turn(
+  self : MoveHandle, data : String, ws : String, fields : Array[(String,base_codec::Json)],
+  on_kept : Option[(Bool, String) -> Unit],
+) -> (String, Result[Unit,String]) {
+  self.state.with_lock(fn(m) {
+    if let Some(raw) = m.get("stopping") {
+      if let Ok(stop) = base_codec::json_parse(raw) { fields.push(("stoppedBy", prop(stop, "by"))) }
+    }
+    let last = base_codec::json_obj(fields)
+    let kept = turn_kept(data, ws, last)
+    if let Some(see) = on_kept { see(m.get("busy") == Some("true"), m.get("turn_ws").unwrap_or("")) }
+    let text = base_codec::json_stringify(last)
+    m.set("last:" + ws, text)
+    m.set("moving", "null")
+    let _ = m.remove("stopping")
+    let _ = m.remove("turn_ws")
+    let _ = m.remove("busy")
+    (text, kept)
+  })
 }
 
 // As the station starts (`now`): a turn under way as it stopped kept as cut (`restarted`); a `turn.json` an earlier

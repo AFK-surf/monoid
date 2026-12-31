@@ -1,12 +1,12 @@
 // Images beside the one shown in a chat (`imageNear`, `shared/shapes/chat.ts` `ImageNear`), as the core makes it and
 // the app reads it, whole (`view_pipe.pion`). Reuses `TypedChatAttachment` while enforcing `Attachment` wire shape
 // (no `pv` field, all `None` fields omitted, `oldStation` mapped to `old_station`). `index` is optional u32 and
-// `count` is required non-null u32 (`0..=4294967295`). Attachment integer fields are stored as exact `Int64`
-// (`-0` / `-0.0` normalize to `0`; the legacy `shape_conform` Double upper bound `2^63` is tightened to `i64::MAX`).
+// `count` is required non-null u32 (`0..=4294967295`). Attachment integer fields are stored as exact `Int64`.
 
 import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedImageNearView {
   pub before : Option[TypedChatAttachment]
   pub after : Option[TypedChatAttachment]
@@ -16,74 +16,31 @@ pub struct TypedImageNearView {
   pub count : Int64
 }
 
-fn in_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
-  match v {
-    Some(s) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      json::write_json_string(sb, s)
+fn in_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
+}
+
+fn in_strip_att_pv(a : Option[TypedChatAttachment]) -> Option[TypedChatAttachment] {
+  match a {
+    Some(x) => match x.pv {
+      Some(_) => Some(TypedChatAttachment::{ ..x, pv: None })
+      None => Some(x)
     }
+    None => None
+  }
+}
+
+pub fn typed_image_near_strip_pv(v : TypedImageNearView) -> TypedImageNearView {
+  TypedImageNearView::{ ..v, before: in_strip_att_pv(v.before), after: in_strip_att_pv(v.after) }
+}
+
+pub fn typed_image_near_valid(v : TypedImageNearView) -> Bool {
+  if !in_is_u32(v.count) { return false }
+  match v.index {
+    Some(n) => if !in_is_u32(n) { return false }
     None => ()
   }
-}
-
-fn in_write_opt_i64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
-  match v {
-    Some(n) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      n.write_json(sb)
-    }
-    None => ()
-  }
-}
-
-fn in_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
-  match v {
-    Some(b) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      sb.write_string(if b { "true" } else { "false" })
-    }
-    None => ()
-  }
-}
-
-/// Write `TypedChatAttachment` strictly matching `shapes_gen.pion` `Attachment` (15 fields, no `pv`, omitting `None`).
-fn write_image_near_att(sb : StringBuilder, a : TypedChatAttachment) -> Unit {
-  sb.write_string("{\"name\":")
-  json::write_json_string(sb, a.name)
-  sb.write_string(",\"path\":")
-  json::write_json_string(sb, a.path)
-  sb.write_string(",\"size\":")
-  a.size.write_json(sb)
-  in_write_opt_i64(sb, "width", a.width)
-  in_write_opt_i64(sb, "height", a.height)
-  in_write_opt_str(sb, "thumbhash", a.thumbhash)
-  in_write_opt_i64(sb, "duration", a.duration)
-  in_write_opt_i64(sb, "frames", a.frames)
-  in_write_opt_str(sb, "owner", a.owner)
-  in_write_opt_str(sb, "upload", a.upload)
-  in_write_opt_str(sb, "sub", a.sub)
-  in_write_opt_bool(sb, "unsigned", a.unsigned)
-  in_write_opt_bool(sb, "join", a.join)
-  in_write_opt_bool(sb, "oldStation", a.old_station)
-  in_write_opt_bool(sb, "held", a.held)
-  sb.write_char('}')
-}
-
-fn read_u32_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
-  let d = json::at_key(r.read_double(), k)?
-  if !d.is_finite() || d != d.floor() || d < 0.0 || d > 4294967295.0 {
-    return Err(json::key_error(r.type_error("u32 integer"), k))
-  }
-  Ok(d.to_int64())
+  true
 }
 
 /// Parse a valid JSON number literal whose mathematical value is an exact signed 64-bit integer
@@ -214,154 +171,5 @@ fn read_exact_i64_key(r : json::Reader, k : String) -> Result[Int64, json::Decod
       }
       Err(json::key_error(e, k))
     }
-  }
-}
-
-fn read_opt_exact_i64(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(read_exact_i64_key(r, k)?)) }
-}
-
-fn read_opt_str(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_string(), k)?)) }
-}
-
-fn read_opt_bool(r : json::Reader, k : String) -> Result[Option[Bool], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_bool(), k)?)) }
-}
-
-fn read_image_near_att(r : json::Reader) -> Result[TypedChatAttachment, json::DecodeError] {
-  r.begin_object()?
-  let mut name : Option[String] = None
-  let mut path : Option[String] = None
-  let mut size : Option[Int64] = None
-  let mut width : Option[Int64] = None
-  let mut height : Option[Int64] = None
-  let mut thumbhash : Option[String] = None
-  let mut duration : Option[Int64] = None
-  let mut frames : Option[Int64] = None
-  let mut owner : Option[String] = None
-  let mut upload : Option[String] = None
-  let mut sub : Option[String] = None
-  let mut unsigned : Option[Bool] = None
-  let mut join : Option[Bool] = None
-  let mut old_station : Option[Bool] = None
-  let mut held : Option[Bool] = None
-  while r.next_key()? {
-    let k = r.key()
-    match k {
-      "name" => name = Some(json::at_key(r.read_string(), k)?)
-      "path" => path = Some(json::at_key(r.read_string(), k)?)
-      "size" => size = Some(read_exact_i64_key(r, k)?)
-      "width" => width = read_opt_exact_i64(r, k)?
-      "height" => height = read_opt_exact_i64(r, k)?
-      "thumbhash" => thumbhash = read_opt_str(r, k)?
-      "duration" => duration = read_opt_exact_i64(r, k)?
-      "frames" => frames = read_opt_exact_i64(r, k)?
-      "owner" => owner = read_opt_str(r, k)?
-      "upload" => upload = read_opt_str(r, k)?
-      "sub" => sub = read_opt_str(r, k)?
-      "unsigned" => unsigned = read_opt_bool(r, k)?
-      "join" => join = read_opt_bool(r, k)?
-      "oldStation" => old_station = read_opt_bool(r, k)?
-      "held" => held = read_opt_bool(r, k)?
-      _ => r.skip_value()?
-    }
-  }
-  let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-  let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
-  let size = match size { Some(v) => v; None => return Err(r.missing_key("size")) }
-  Ok(TypedChatAttachment::{
-    name,
-    path,
-    size,
-    width,
-    height,
-    thumbhash,
-    duration,
-    frames,
-    owner,
-    upload,
-    sub,
-    unsigned,
-    join,
-    old_station,
-    held,
-    pv: None,
-  })
-}
-
-pub impl json::WriteJson for TypedImageNearView {
-  fn write_json(self : TypedImageNearView, sb : StringBuilder) -> Unit {
-    let start = sb.length() + 1
-    sb.write_char('{')
-    match self.before {
-      Some(b) => {
-        sb.write_string("\"before\":")
-        write_image_near_att(sb, b)
-      }
-      None => ()
-    }
-    match self.after {
-      Some(a) => {
-        if sb.length() > start { sb.write_char(',') }
-        sb.write_string("\"after\":")
-        write_image_near_att(sb, a)
-      }
-      None => ()
-    }
-    match self.before_at {
-      Some(s) => {
-        if sb.length() > start { sb.write_char(',') }
-        sb.write_string("\"beforeAt\":")
-        json::write_json_string(sb, s)
-      }
-      None => ()
-    }
-    match self.after_at {
-      Some(s) => {
-        if sb.length() > start { sb.write_char(',') }
-        sb.write_string("\"afterAt\":")
-        json::write_json_string(sb, s)
-      }
-      None => ()
-    }
-    match self.index {
-      Some(n) => {
-        if sb.length() > start { sb.write_char(',') }
-        sb.write_string("\"index\":")
-        n.write_json(sb)
-      }
-      None => ()
-    }
-    if sb.length() > start { sb.write_char(',') }
-    sb.write_string("\"count\":")
-    self.count.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedImageNearView {
-  fn read_json(r : json::Reader) -> Result[TypedImageNearView, json::DecodeError] {
-    r.begin_object()?
-    let mut before : Option[TypedChatAttachment] = None
-    let mut after : Option[TypedChatAttachment] = None
-    let mut before_at : Option[String] = None
-    let mut after_at : Option[String] = None
-    let mut index : Option[Int64] = None
-    let mut count : Option[Int64] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "before" => before = if r.take_null() { None } else { Some(json::at_key(read_image_near_att(r), k)?) }
-        "after" => after = if r.take_null() { None } else { Some(json::at_key(read_image_near_att(r), k)?) }
-        "beforeAt" => before_at = read_opt_str(r, k)?
-        "afterAt" => after_at = read_opt_str(r, k)?
-        "index" => index = if r.take_null() { None } else { Some(read_u32_key(r, k)?) }
-        "count" => count = Some(read_u32_key(r, k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let count = match count { Some(v) => v; None => return Err(r.missing_key("count")) }
-    Ok(TypedImageNearView::{ before, after, before_at, after_at, index, count })
   }
 }

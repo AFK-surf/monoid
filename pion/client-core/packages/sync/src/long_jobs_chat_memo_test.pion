@@ -3,6 +3,7 @@
 // the answer and reads nothing; one that moves any of them, or the chat at work, makes the view as a cold read makes it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -41,15 +42,19 @@ fn ljm_topic() -> protocol::Topic {
   protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
 }
 
-fn ljm_read(core : ClientCore) -> base_codec::Json {
+fn ljm_read(core : ClientCore) -> core_bus::TypedLongJobsView {
   match core.evaluate_long_jobs_topic(1L, ljm_topic()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::LongJobs(v))) => v
     _ => panic("expected long jobs")
   }
 }
 
+fn ljm_wire(v : core_bus::TypedLongJobsView) -> String {
+  core_bus::view_text(core_bus::TypedView::LongJobs(v)).1
+}
+
 /// The view as a core holding nothing of it makes it: its chats read again, its making let go of.
-fn ljm_cold(core : ClientCore) -> base_codec::Json {
+fn ljm_cold(core : ClientCore) -> core_bus::TypedLongJobsView {
   core.job_chats_memo.clear()
   core.made.topic_gone(protocol::topic_key(ljm_topic()))
   ljm_read(core)
@@ -81,7 +86,7 @@ test "longJobs chat memo: activity of a job's chat keeps its answer, reads nothi
   let core = ljm_core(rt, sh, "ljm-activity")
   let base = ljm_doc("c1", "sess-c1", 41)
   let first = ljm_cold(core)
-  ljm_must(base_codec::json_stringify(first).contains("Chat c1"), "the job names its chat")
+  ljm_must(ljm_wire(first).contains("Chat c1"), "the job names its chat")
   let kept = core.job_chats_memo.found.length()
   let agent_seen = base_codec::json_obj([("key", base_codec::json_str("agc1")), ("process", base_codec::json_str("idle")), ("at", base_codec::json_int(7))])
   let steps : Array[(String, base_codec::Json)] = [
@@ -103,7 +108,7 @@ test "longJobs chat memo: activity of a job's chat keeps its answer, reads nothi
     let warm = ljm_read(core)
     ljm_must(ljm_chat_reads(sh, at) == 0, s.0 + ": no chat read")
     ljm_must(physical_equal(warm, prev), s.0 + ": the very value kept")
-    ljm_must(base_codec::json_stringify(ljm_cold(core)) == base_codec::json_stringify(first), s.0 + ": as a cold read makes it")
+    ljm_must(ljm_wire(ljm_cold(core)) == ljm_wire(first), s.0 + ": as a cold read makes it")
   }
   sh.dispose()
 }
@@ -127,12 +132,12 @@ test "longJobs chat memo: what a job's chat is found as, its work, its archive a
   let _ = ljm_cold(core)
   for s in steps {
     let _ = jcm_refreshed(core)
-    let was = base_codec::json_stringify(ljm_read(core))
+    let was = ljm_wire(ljm_read(core))
     ljm_put(core, s.1)
     let dirty = jcm_refreshed(core)
     ljm_must(dirty.contains("longJobs"), s.0 + ": longJobs made again")
-    let warm = base_codec::json_stringify(ljm_read(core))
-    let cold = base_codec::json_stringify(ljm_cold(core))
+    let warm = ljm_wire(ljm_read(core))
+    let cold = ljm_wire(ljm_cold(core))
     ljm_must(warm == cold, s.0 + ": as a cold read makes it\n" + warm + "\n" + cold)
     ljm_must(s.2 == "" || warm.contains(s.2), s.0 + ": shows " + s.2)
     ljm_must(s.2 == "" || warm != was, s.0 + ": moved")
@@ -142,7 +147,7 @@ test "longJobs chat memo: what a job's chat is found as, its work, its archive a
   let _ = ljm_read(core)
   ljm_put(core, j_set_field(base, "archived", ljf_parse("{\"at\":2400}")))
   ljm_must(jcm_refreshed(core).contains("longJobs"), "archived: made again")
-  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "archived: as a cold read")
+  ljm_must(ljm_wire(ljm_read(core)) == ljm_wire(ljm_cold(core)), "archived: as a cold read")
   // (the row gone: told with nothing after)
   ljm_put(core, ljm_doc("c3", "s3", 43))
   ljf_jobs(core, core.station, [ljf_job("j3", "c3", rt.now() - 2L * LJF_HR)])
@@ -157,8 +162,8 @@ test "longJobs chat memo: what a job's chat is found as, its work, its archive a
   let after = core.db.table_generation("chat")
   core.opened_chats_committed(core.station, [RowTold::{ opened: None, id: "c3", before: Some(prior), after: None, counts: None }], gen, after, ArchivedTold::{ touched: false, all: false, keys: [] }, (gen, after))
   ljm_must(jcm_refreshed(core).contains("longJobs"), "deleted: made again")
-  let gone = base_codec::json_stringify(ljm_read(core))
-  ljm_must(!gone.contains("Chat c3") && gone == base_codec::json_stringify(ljm_cold(core)), "deleted: as a cold read")
+  let gone = ljm_wire(ljm_read(core))
+  ljm_must(!gone.contains("Chat c3") && gone == ljm_wire(ljm_cold(core)), "deleted: as a cold read")
   sh.dispose()
 }
 
@@ -174,15 +179,15 @@ test "longJobs chat memo: an answer found as the one listed chat of its session 
   // (the one listed chat of its session: its activity moves nothing its job's chat is found as)
   let from = sh.ran.length()
   ljm_must(!jcm_refreshed(core).contains("longJobs"), "the one listed chat of its session holds over its own activity")
-  let warm = base_codec::json_stringify(ljm_read(core))
+  let warm = ljm_wire(ljm_read(core))
   ljm_must(ljm_chat_reads(sh, from) == 0, "held: no chat read")
-  ljm_must(warm == base_codec::json_stringify(ljm_cold(core)), "as a cold read")
+  ljm_must(warm == ljm_wire(ljm_cold(core)), "as a cold read")
   // (another chat taking that session wins it where it comes first)
   let _ = jcm_refreshed(core)
   let _ = ljm_read(core)
   ljm_put(core, j_set_field(ljm_doc("c9", "s2", 49), "title", base_codec::json_str("Other of s2")))
   ljm_must(jcm_refreshed(core).contains("longJobs"), "a new row of the session")
-  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "new row: as a cold read")
+  ljm_must(ljm_wire(ljm_read(core)) == ljm_wire(ljm_cold(core)), "new row: as a cold read")
   sh.dispose()
 }
 
@@ -239,21 +244,21 @@ test "longJobs chat memo: a chat's `mine` written twice in a burst, its record l
   ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(false)), j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2400))], false)
   ljm_must(column() == 0, "the column moved")
   ljm_must(jcm_refreshed(core).contains("longJobs"), "neither record says it: let go of")
-  let warm = base_codec::json_stringify(ljm_read(core))
-  ljm_must(warm == base_codec::json_stringify(ljm_cold(core)), "as a cold read:\n" + warm)
+  let warm = ljm_wire(ljm_read(core))
+  ljm_must(warm == ljm_wire(ljm_cold(core)), "as a cold read:\n" + warm)
   // (the same column, kept: told by the counts the burst kept of the row)
   let _ = jcm_refreshed(core)
   let kept = core.job_chats_memo.found.length()
   ljm_burst(core, [j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2500)), j_set_field(unsaid, "lastActiveAt", base_codec::json_int(2600))], true)
   ljm_must(core.job_chats_memo.found.length() == kept && !jcm_refreshed(core).contains("longJobs"), "the counts say it held")
-  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "counts: as a cold read")
+  ljm_must(ljm_wire(ljm_read(core)) == ljm_wire(ljm_cold(core)), "counts: as a cold read")
   // (no counts, the record saying it as it was found: held; saying it moved: let go of)
   let _ = jcm_refreshed(core)
   ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(false))], false)
   ljm_must(!jcm_refreshed(core).contains("longJobs"), "the record says the same mine")
   ljm_burst(core, [j_set_field(unsaid, "mine", base_codec::json_bool(true))], false)
   ljm_must(jcm_refreshed(core).contains("longJobs"), "the record says another mine")
-  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "moved: as a cold read")
+  ljm_must(ljm_wire(ljm_read(core)) == ljm_wire(ljm_cold(core)), "moved: as a cold read")
   sh.dispose()
 }
 
@@ -270,6 +275,6 @@ test "longJobs chat memo: chats of the station moving that no job reads leave th
   let again = ljm_read(core)
   ljm_must(physical_equal(again, first), "the very value kept, its presenter not run")
   ljm_must(ljm_chat_reads(sh, at) == 0, "no chat read")
-  ljm_must(base_codec::json_stringify(ljm_cold(core)) == base_codec::json_stringify(first), "as a cold read makes it")
+  ljm_must(ljm_wire(ljm_cold(core)) == ljm_wire(first), "as a cold read makes it")
   sh.dispose()
 }

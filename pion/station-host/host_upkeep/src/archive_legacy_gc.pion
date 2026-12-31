@@ -6,6 +6,296 @@ import "sql_db"
 import "station_common"
 import "station_replica"
 import "station_store"
+import "station_sys"
+
+let SWEEP_MAX_DIRTY_PAGES : Int = 16
+let COMPACT_MAX_BUNDLES : Int = 8
+let COMPACT_MAX_BYTES : Int64 = 8388608L
+
+fn catalog_bucket_route_pad(prefix : String, fill : String) -> String {
+  let base = if prefix == "" { "B" } else { prefix }
+  let sb = StringBuilder::new()
+  sb.write_string(base)
+  for _ in base.length()..<65 { sb.write_string(fill) }
+  sb.to_string()
+}
+
+fn catalog_bucket_route_lo(prefix : String) -> String {
+  catalog_bucket_route_pad(prefix, "0")
+}
+
+fn catalog_bucket_route_hi(prefix : String) -> String {
+  catalog_bucket_route_pad(prefix, "f")
+}
+
+fn cloud_leaf_cache_root(data : String) -> String {
+  if data == "" || catalog_write_locks_held() > 0 { return "" }
+  station_sys::realpath(data).unwrap_or("")
+}
+
+fn catalog_dirty_row_due(row_val : String,now : Int64,force : Bool) -> Result[Bool,String] {
+  let fields = row_val.split(" ")
+  if fields.length() != 6 { return Err(catalog_bad) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Err(catalog_bad) }
+  Ok(force || fields[1] == "1" || now - at >= 72000000L)
+}
+
+fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Array[String],String] {
+  let due : Array[String] = []
+  for row in self.entries("d:")? {
+    if catalog_dirty_row_due(row.1,now,force)? { due.push(row.0) }
+  }
+  Ok(due)
+}
+
+fn catalog_pad20_int64(v : Int64) -> String {
+  let s = v.to_string()
+  if s.length() >= 20 { return s }
+  let sb = StringBuilder::new()
+  for _ in s.length()..<20 { sb.write_string("0") }
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn Catalog::due_dirty_batch(
+  self : Catalog,
+  now : Int64,
+  force : Bool,
+  max_bundles : Int,
+  max_bytes : Int64,
+) -> Result[Array[(String, String)], String] {
+  let due : Array[(String, String)] = []
+  let by_sort : Map[String, (String, String)] = Map::new()
+  for row in self.entries("d:")? {
+    if catalog_dirty_row_due(row.1, now, force)? {
+      let fields = row.1.split(" ")
+      let at = base_codec::parse_int64_str(fields[0]).unwrap_or(0L)
+      let sort_key = catalog_pad20_int64(at) + "\t" + row.0
+      by_sort.set(sort_key, row)
+    }
+  }
+  let sort_keys = station_replica::sort_strings(by_sort.keys())
+  if force || (max_bundles <= 0 && max_bytes <= 0L) {
+    for sk in sort_keys { due.push(by_sort[sk]) }
+    return Ok(due)
+  }
+  let mut total_bytes = 0L
+  for sk in sort_keys {
+    let pair = by_sort[sk]
+    let fields = pair.1.split(" ")
+    let raw_size = base_codec::parse_int64_str(fields[4]).unwrap_or(0L)
+    let size = if raw_size < 0L { 0L } else { raw_size }
+    if due.length() > 0 && (
+      (max_bundles > 0 && due.length() >= max_bundles) ||
+      (max_bytes > 0L && size > max_bytes - total_bytes)
+    ) {
+      break
+    }
+    due.push(pair)
+    total_bytes += size
+  }
+  Ok(due)
+}
+
+fn dcu_warm_abort_yields(force : Bool, warm : CompactWarmup) -> Bool {
+  !force && warm.abort_err == "" &&
+  (warm.abort_reason == "prelist_mod_changed" || warm.abort_reason == "compact_mod_changed")
+}
+
+fn dcu_prelist_sweep(
+  arch : CloudArchive,
+  cat : Catalog,
+  allow_yield : Bool = true,
+  should_abort : () -> Bool = fn() { false },
+) -> Result[(Option[SweepPrelist], String), String] {
+  let ws_state = match cat.state { Some(s) => s; None => return Ok((None, "")) }
+  let warm_root = match ws_state.root { Some(r) => r; None => return Ok((None, "")) }
+  let idx_keys : Array[String] = []
+  let object_keys : Array[String] = []
+  for dir in ["idx", "objects"] {
+    if allow_yield { (arch.cfg.yield_asks)() }
+    if arch.is_stopping() { return Err("Backup cleanup stopped") }
+    if should_abort() { return Ok((None, "mod_changed")) }
+    let dest = if dir == "idx" { idx_keys } else { object_keys }
+    let mut aborted_mod = false
+    let listed = station_replica::sink_list_prefix_pages(cat.sink, cat.base + "/" + dir + "/", fn(keys) {
+      if allow_yield { (arch.cfg.yield_asks)() }
+      if arch.is_stopping() { return false }
+      if should_abort() { aborted_mod = true; return false }
+      for k in keys { dest.push(k) }
+      true
+    })
+    match listed {
+      Ok(true) => if arch.is_stopping() {
+        return Err("Backup cleanup stopped")
+      } else if aborted_mod || should_abort() {
+        return Ok((None, "mod_changed"))
+      }
+      Ok(false) => if arch.is_stopping() {
+        return Err("Backup cleanup stopped")
+      } else if aborted_mod || should_abort() {
+        return Ok((None, "mod_changed"))
+      } else {
+        return Ok((None, "prelist"))
+      }
+      Err(e) => if dcu_is_cancel(arch, s3_error_text(e)) {
+        return Err("Backup cleanup stopped")
+      } else if should_abort() {
+        return Ok((None, "mod_changed"))
+      } else {
+        return Ok((None, "prelist"))
+      }
+    }
+  }
+  Ok((Some(SweepPrelist::{
+    base: cat.base,
+    rev: ws_state.pin.revision,
+    hash: ws_state.pin.hash,
+    root: warm_root,
+    idx_keys: idx_keys,
+    object_keys: object_keys,
+  }), ""))
+}
+
+fn dcu_pre_compact_one(
+  arch : CloudArchive,
+  cat : Catalog,
+  d_key : String,
+  d_row : String,
+  now : Int64,
+  force : Bool,
+  all_uploaded : Array[String],
+  should_abort : () -> Bool = fn() { false },
+) -> Result[Option[StagedCompact], String] {
+  let fields = d_row.split(" ")
+  if fields.length() != 6 || (fields[1] != "0" && fields[1] != "1") { return Ok(None) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Ok(None) }
+  if !force && fields[1] != "1" && now - at < 72000000L { return Ok(None) }
+  if arch.is_stopping() { return Err("Backup cleanup stopped") }
+  if should_abort() { return Err(archive_prewrite_skip) }
+  let locator = d_row.slice(fields[0].length() + 3, d_row.length())
+  let pack = cat.open_pack(locator)?
+  let dir = pack.dir
+  if d_key != "d:" + dir.descriptor.id { return Ok(None) }
+  let live = cat.bundle_matches(dir, locator)?
+  let items : Array[station_replica::BundleItem] = []
+  for i in 0..<dir.entries.length() {
+    if live[i].to_int() == 0 { continue }
+    let e = dir.entries[i]
+    items.push(station_replica::BundleItem::{
+      hash: e.hash, stored: e.stored, raw_size: if e.stored { 0 } else { e.length },
+      tier: dir.tier, expiry: dir.expiry, session: "",
+      load: fn() {
+        if arch.is_stopping() { return Err("Backup cleanup stopped") }
+        if should_abort() { return Err(archive_prewrite_skip) }
+        cat.read_entry(pack, e)
+      },
+    })
+  }
+  let new_bundles : Array[StagedPackedBundle] = []
+  station_replica::pack_bundles(cat.key, cat.ctx("bundles/v1"), items, fn(b) {
+    if arch.is_stopping() { return Err("Backup cleanup stopped") }
+    if should_abort() { return Err(archive_prewrite_skip) }
+    let path = cat.allocate("bundle")
+    // Track before PUT so even an uncertain network error leaves no S3 orphan.
+    all_uploaded.push(path)
+    let proof = match cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((cat.sink.put_immutable)(path, b.bytes))?
+      station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(cat.client.put_tracked(path, b.bytes))?
+    }
+    let d = b.directory.descriptor
+    let next_loc = path.slice(path.length() - 68, path.length() - 4) + " " + d.id + " " +
+    d.size.to_string() + " " + d.toc_bytes.unwrap_or(0).to_string()
+    let logicals : Array[String] = []
+    for e in b.directory.entries { logicals.push(catalog_logical(e.hash, e.stored)) }
+    new_bundles.push(StagedPackedBundle::{ path: path, proof: proof, locator: next_loc, logicals: logicals })
+    for pfx in ["p:", "z:"] { let _ = cat.get(pfx + path)? }
+    Ok(())
+  }, ca_nonce, ca_zstd_all)?
+  let _ = cat.get("p:" + pack.path)?
+  Ok(Some(StagedCompact::{
+    d_key: d_key, d_row: d_row, old_locator: locator, old_pack_path: pack.path,
+    old_dir: dir, live_mask: live, new_bundles: new_bundles,
+  }))
+}
+
+fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+  Ok(self.due_dirty_keys(now,force)?.length() > 0)
+}
+
+fn catalog_apply_sweep_buckets(
+  cat : Catalog,
+  now : Int64,
+  groups : Map[String, Array[String]],
+  seen : Map[String, Bool],
+  max_dirty_pages : Int,
+  start_after : String = "",
+  next_cursor_out : Option[Array[String]] = None,
+) -> Result[Bool, String] {
+  let old = cat.entries("z:")?
+  let existing_z : Map[String, String] = Map::new()
+  let stale_by_bucket : Map[String, Array[String]] = Map::new()
+  for pair in old {
+    existing_z.set(pair.0, pair.1)
+    if !seen.contains(pair.0) {
+      let prefix = cat.bucket(pair.0)
+      let bucket = stale_by_bucket.get(prefix).unwrap_or([])
+      bucket.push(pair.0)
+      stale_by_bucket.set(prefix, bucket)
+    }
+  }
+  let prefix_set : Map[String, Bool] = Map::new()
+  for p in groups.keys() { prefix_set.set(p, true) }
+  for p in stale_by_bucket.keys() { prefix_set.set(p, true) }
+  let now_str = now.to_string()
+  let mut dirty_buckets = 0
+  let mut last_mutated = ""
+  let mut complete = true
+  for prefix in station_replica::sort_strings(prefix_set.keys()) {
+    let lo = catalog_bucket_route_lo(prefix)
+    let hi = catalog_bucket_route_hi(prefix)
+    if start_after != "" && hi <= start_after { continue }
+    let cross = start_after != "" && lo <= start_after
+    let to_mark : Array[String] = []
+    let to_retire : Array[String] = []
+    for k in groups.get(prefix).unwrap_or([]) {
+      let mark = "z:" + k
+      if cross && catalog_route(mark) <= start_after { continue }
+      match existing_z.get(mark) {
+        None => to_mark.push(mark)
+        Some(v) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
+          to_retire.push(k)
+        }
+      }
+    }
+    let raw_clear = stale_by_bucket.get(prefix).unwrap_or([])
+    let to_clear : Array[String] = if !cross { raw_clear } else {
+      let kept : Array[String] = []
+      for zk in raw_clear { if catalog_route(zk) > start_after { kept.push(zk) } }
+      kept
+    }
+    if to_mark.length() == 0 && to_retire.length() == 0 && to_clear.length() == 0 { continue }
+    if max_dirty_pages > 0 && dirty_buckets >= max_dirty_pages {
+      complete = false
+      break
+    }
+    if to_retire.length() > 0 { cat.sweep_effect = 2 }
+    else if to_mark.length() > 0 && cat.sweep_effect < 1 { cat.sweep_effect = 1 }
+    for mark in to_mark { cat.set(mark, Some(now_str))? }
+    for k in to_retire {
+      cat.retired.set(k, true)
+      if !cat.live_object(k) { cat.archive_mutated = true }
+      cat.set("z:" + k, None)?
+    }
+    for zk in to_clear { cat.set(zk, None)? }
+    last_mutated = hi
+    dirty_buckets += 1
+  }
+  if let Some(cur) = next_cursor_out { cur[0] = if complete { "" } else { last_mutated } }
+  Ok(complete)
+}
 
 fn legacy_shared(base : String,key : String) -> Bool {
   archive_legacy_path(base,key) && !key.starts_with(base+"/conv/")
@@ -243,13 +533,35 @@ fn sweep_due(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Bool,String] {
   match last { None => Ok(true); Some(at) => Ok(now<at || now-at>=86400000L) }
 }
 
+fn ensure_sweep_cursor_column(db : sql_db::Db) -> Result[Unit, String] {
+  let found = catalog_sql(db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")]))?
+  if found.length() > 0 && found[0] { return Ok(()) }
+  catalog_sql(station_store::add_cloud_archive(db))
+}
+
+fn read_sweep_cursor(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Result[String, String] {
+  let row = catalog_sql(db.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
+    [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(ws), base_codec::json_str(origin)]))?
+  Ok(match row { Some(r) => text_of(r, "sweep_cursor"); None => "" })
+}
+
 fn record_sweep(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Unit,String] {
   let t = cat.client.target
   let hash = if cat.committed_hash!="" { cat.committed_hash } else { match cat.state { Some(s) => s.pin.hash; None => return Err(catalog_bad) } }
-  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,swept_at) " +
-    "SELECT target_scope,ws,origin,target_id,?1 FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
-    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET swept_at=excluded.swept_at",
+  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,swept_at,sweep_cursor) " +
+    "SELECT target_scope,ws,origin,target_id,?1,'' FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
+    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET swept_at=excluded.swept_at,sweep_cursor=''",
     [sql_db::int64_to_json(now),base_codec::json_str(delete_target_scope(t)),base_codec::json_str(cat.ws),base_codec::json_str(cat.origin),base_codec::json_str(hash)]))?
+  Ok(())
+}
+
+fn record_sweep_cursor(db : sql_db::Db, cat : Catalog, cursor : String) -> Result[Unit, String] {
+  let t = cat.client.target
+  let hash = if cat.committed_hash != "" { cat.committed_hash } else { match cat.state { Some(s) => s.pin.hash; None => return Err(catalog_bad) } }
+  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,sweep_cursor) " +
+    "SELECT target_scope,ws,origin,target_id,?1 FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
+    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET sweep_cursor=excluded.sweep_cursor",
+    [base_codec::json_str(cursor), base_codec::json_str(delete_target_scope(t)), base_codec::json_str(cat.ws), base_codec::json_str(cat.origin), base_codec::json_str(hash)]))?
   Ok(())
 }
 

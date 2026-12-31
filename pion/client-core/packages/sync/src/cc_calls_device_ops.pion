@@ -33,19 +33,9 @@ fn ClientCore::call_device_more(self : ClientCore, id : Int64, name : String, pa
           Some(d) => d
           None => return refused(protocol::CoreError::{ code: "device_unknown", message: i18n::tr(self.lang, "core-misc.device.unknown") })
         }
-        let baud = match base_codec::json_get(d, "baud") {
-          Some(base_codec::Json::Num(n, _)) => Some(n)
-          _ => None
-        }
         let dev = present::RigDevice::{
-          id: present::cj_text(d, "id").unwrap_or(""),
-          name: present::cj_text(d, "name").unwrap_or(""),
-          kind: present::cj_text(d, "kind").unwrap_or(""),
-          target: present::cj_text(d, "target").unwrap_or(""),
-          baud,
-          model: None,
-          protocols: None,
-          paired: None,
+          id: d.id, name: d.name, kind: d.kind, target: d.target,
+          baud: if d.baud is Some(b) { Some(b.to_double()) } else { None }, model: None, protocols: None, paired: None,
         }
         self.rig_device_k(ws, st, dev, later, removed=true)
         return None

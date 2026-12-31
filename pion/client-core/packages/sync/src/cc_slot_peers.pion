@@ -90,13 +90,13 @@ pub fn ClientCore::answers_device(self : ClientCore) -> Bool {
 // ── `workspaceMarks` ──
 
 /// Every account's workspaces' marks (`marks`): each workspace's as its owner's core makes it, in the accounts' order.
-fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary : Bool = false) -> base_codec::Json {
+fn ClientCore::marks_of_all(self : ClientCore, own : core_bus::TypedWorkspaceMarksView, summary : Bool = false) -> core_bus::TypedWorkspaceMarksView {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own
   }
   let seen : Map[String, Bool] = Map::new()
-  let parts : Array[(String, base_codec::Json)] = []
+  let parts : Array[(String, core_bus::TypedWorkspaceMark)] = []
   for c in cores {
     let v = if physical_equal(c, self) {
       own
@@ -106,19 +106,14 @@ fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary :
         Err(_) => continue
       }
     }
-    match base_codec::json_get(v, "workspaces") {
-      Some(base_codec::Json::Obj(fs)) => {
-        for f in fs {
-          if self.peer_takes(c, f.0, seen) {
-            seen.set(f.0, true)
-            parts.push(f)
-          }
-        }
+    for f in v.workspaces.items {
+      if self.peer_takes(c, f.0, seen) {
+        seen.set(f.0, true)
+        parts.push(f)
       }
-      _ => ()
     }
   }
-  views::merge_workspace_marks(parts, base_codec::json_get(own, "badgeKinds").unwrap_or(base_codec::Json::Null), lang=self.lang)
+  views::merge_workspace_marks(parts, own.badge_kinds, lang=self.lang)
 }
 
 // ── `doing` ──
@@ -461,14 +456,16 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
   }
   match base_codec::json_get(me, "workspaces") {
     Some(base_codec::Json::Arr(ws)) => {
+      let seen : Map[String, Bool] = Map::new()
       for w in ws {
         let id = match xs_str(w, "id") {
           Some(s) => s
           None => continue
         }
-        if xshare_place(out, id).is_some() || !self.can_read_workspace(id) {
+        if seen.contains(id) || !self.can_read_workspace(id) {
           continue
         }
+        seen.set(id, true)
         let (org, outside) = xshare_org_of(w)
         out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside, share_hidden: xshare_share_hidden_of(w) })
       }
@@ -505,6 +502,23 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
 /// for `views::project_chat_row_*` (`views.ts` `#rowMenu`): those its org keeps it from left out (xshare_roles_for).
 /// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
 fn ClientCore::xshare_place_roles(self : ClientCore, here : String) -> Option[Array[(String, Option[String])]] {
+  if self.batch_xshare_active {
+    match self.batch_xshare_roles.get(here) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let all = match self.batch_xshare_places {
+      Some(ps) => ps
+      None => {
+        let built = self.xshare_places()
+        self.batch_xshare_places = Some(built)
+        built
+      }
+    }
+    let roles = xshare_roles_for(all, here)
+    self.batch_xshare_roles.set(here, roles)
+    return roles
+  }
   xshare_roles_for(self.xshare_places(), here)
 }
 

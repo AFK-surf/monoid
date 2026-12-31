@@ -37,6 +37,7 @@ fn cas_event(thread : String) -> host_connects::ConnectInboundEvent {
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -183,8 +184,8 @@ test "a chat handed here keeps to the model and the accounts its connect binds, 
   // A message that names a model of its own picks among every account serving it, as with no policy: not the bind's.
   let ev = cas_event("500.4")
   sched_must(connect_bound(ev, sched_j("{\"profile\":\"acct-west\"}")) == ["acct-west"] && connect_bound(ev, sched_j("{\"profiles\":[\"a\",\"b\"],\"profile\":\"c\"}")) == ["a", "b"], "the bind's accounts")
-  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east" }, base_codec::json_null()) == ["acct-east"] && connect_bound(ev, base_codec::json_null()).length() == 0, "else the one its event carries, else none")
-  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east", explicit_model: "model-z" }, sched_j("{\"profile\":\"acct-west\"}")).length() == 0, "a message naming its own model is bound to none")
+  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east", card_choices: [] }, base_codec::json_null()) == ["acct-east"] && connect_bound(ev, base_codec::json_null()).length() == 0, "else the one its event carries, else none")
+  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east", explicit_model: "model-z", card_choices: [] }, sched_j("{\"profile\":\"acct-west\"}")).length() == 0, "a message naming its own model is bound to none")
   // A group connect's chat (group_live.pion), which keeps to no list: kept to the account its connect binds.
   let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
   sched_must(connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=["acct-east"]) is Ok(run) && run.profile == "acct-east" && run.pinned && listed_of(run.profiles) == ["acct-east"], "bound to the east's account: on it, and kept to it")
@@ -709,7 +710,7 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   // 4. connect_refused_told_ack and group_refused_told preserve refusal reason on queued jobs.
   let pool = WaitPool::new(1, 4)
   owner.cmft.pool = Some(pool)
-  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("om_r4"), kind: "feishu", connect_id: "feishu-r" }
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("om_r4"), kind: "feishu", connect_id: "feishu-r", card_choices: [] }
   connect_refused_told_ack(owner, Some("w1"), ev, CONNECT_REFUSED + "no profile to run on", None)
   let j_slack = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("expected queued ConnectRefused job") }
   sched_must(j_slack.error == "no profile to run on", "connect_refused_told_ack must preserve reason, got " + j_slack.error)

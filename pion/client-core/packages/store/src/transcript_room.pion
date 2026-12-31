@@ -367,6 +367,11 @@ fn log_count_cursor_reset(db : sql::Sql, had : Map[String, String]) -> Bool {
   true
 }
 
+fn log_bytes_drop_page(db : sql::Sql, tbl : base_codec::Json, st : base_codec::Json, limit : Int, raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
+  let (k, ps) = match raw { None => ("?2", [tbl, st, base_codec::json_int(limit)]); Some(ty) => ("CASE ?4 WHEN 'text' THEN CAST(unhex(?2) AS TEXT) WHEN 'blob' THEN unhex(?2) END", [tbl, st, base_codec::json_int(limit), ty]) }
+  db.run("DELETE FROM log_bytes WHERE tbl = ?1 AND station = " + k + " AND id IN (SELECT id FROM log_bytes WHERE tbl = ?1 AND station = " + k + " LIMIT ?3)", params=ps)
+}
+
 /// `countLogsStep` (kept-cache.ts), in a step of the caller's own (`maint_log_bytes`): one step of counting the logs
 /// not counted yet; whether any step is left. A step reads at most `rows`
 /// rows of one station's log, after the last it counted (`pc_log_count`), by the primary key: a station counted whole
@@ -411,6 +416,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
         }
       }
     }
+    let cap = if rows < 1 { 1 } else { rows }
     let station = match at {
       Some(a) => a.0
       None => {
@@ -418,17 +424,32 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           "WITH RECURSIVE s(station) AS (SELECT min(station) FROM " + table +
           " UNION ALL SELECT (SELECT min(t.station) FROM " + table +
           " t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
-          "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS " +
-          "(SELECT 1 FROM log_bytes_done d WHERE d.tbl = ? AND d.station IN ('', s.station)) LIMIT 1",
+          "SELECT s.station FROM s LEFT JOIN log_bytes_done d ON d.tbl = ? AND d.station = s.station " +
+          "WHERE s.station IS NOT NULL AND d.station IS NULL LIMIT 1",
           params=params,
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ss) => ss
         }
         if stations.length() == 0 {
-          // (every station of the table counted: from now on all of them are; a count of one not counted goes)
+          let mut left = cap
+          let mut after : Option[(base_codec::Json, base_codec::Json)] = None
+          while left > 0 {
+            let (w, ps) = match after { None => ("", [tbl]); Some(a) => (" AND station > CASE ?3 WHEN 'text' THEN CAST(unhex(?2) AS TEXT) WHEN 'blob' THEN unhex(?2) END", [tbl, a.0, a.1]) }
+            let os = match db.all(
+              "WITH RECURSIVE o(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1" + w +
+              " UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > o.station) FROM o WHERE o.station IS NOT NULL) " +
+              "SELECT hex(CAST(o.station AS BLOB)), typeof(o.station) FROM o LEFT JOIN log_bytes_done d ON d.tbl = ?1 AND d.station = o.station WHERE o.station IS NOT NULL AND d.station IS NULL LIMIT 1",
+              params=ps,
+            ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+            if os.length() == 0 { break }
+            let n = match log_bytes_drop_page(db, tbl, os[0][0], left, raw=Some(os[0][1])) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+            if n == 0 { return sql::SqlResult::Err(shell::ShellError::{ message: "log_bytes orphan delete made no progress" }) }
+            left -= n
+            if left == 0 { return done() }
+            after = Some((os[0][0], os[0][1]))
+          }
           for st in [
-            ("DELETE FROM log_bytes WHERE tbl = ?1 AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', log_bytes.station))", [tbl]),
             ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
             ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),
           ] {
@@ -437,13 +458,13 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           return done()
         }
         let st = sql::col_text(stations[0], 0)
-        // (a station begun: what was counted of it before goes, to be counted anew)
-        match db.run("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", params=[tbl, base_codec::json_str(st)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+        // (a station begun: what was counted of it before goes a page at a time, to be counted anew)
+        match log_bytes_drop_page(db, tbl, base_codec::json_str(st), cap) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => if n >= cap { return done() } }
         st
       }
     }
     let s = base_codec::json_str(station)
-    let limit = base_codec::json_int(if rows < 1 { 1 } else { rows })
+    let limit = base_codec::json_int(cap)
     let read = match at {
       None =>
       db.all("SELECT " + key + ", " + num + ", " + log_size(table) + " FROM " + table + " WHERE station = ? ORDER BY " + key + ", " + num + " LIMIT ?", params=[s, limit])
@@ -615,10 +636,71 @@ pub fn db_used(db : sql::Sql) -> Int64 {
   db.local_used_bytes()
 }
 
-/// `transcriptsByUse`: the transcripts held, least recently used first (their history last opened here or their
-/// agent last active, whichever is later), each session sought in the key.
+/// The most `log_bytes` rows read in one PK-ordered page of `transcripts_by_use_page_within`.
+pub let TRANSCRIPT_SCAN_PAGE : Int = 256
+
+fn room_all_within(db : sql::Sql, b : Option[sql::Budget], stmt : String, params : Array[base_codec::Json]) -> sql::Within[Array[Array[base_codec::Json]]] {
+  match b {
+    Some(budget) => match db.all_within(budget, stmt, params=params) { sql::Within::Refused(why) => if why == MAINT_NO_BUDGETS { room_all_within(db, None, stmt, params) } else { sql::Within::Refused(why) }; w => w }
+    None => match db.all(stmt, params=params) { sql::SqlResult::Ok(rs) => sql::Within::Done(rs); sql::SqlResult::Err(e) => sql::Within::Failed(e) }
+  }
+}
+
+/// Insert `(ts, st, id)` into `cand`, keeping the smallest `most` entries ordered by `(ts, st, id)`.
+pub fn transcript_cand_push(cand : Array[(Int64, String, String)], ts : Int64, st : String, id : String, most : Int) -> Unit {
+  if most <= 0 { return }
+  let lt = fn(a : (Int64, String, String), b : (Int64, String, String)) -> Bool { if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
+  let (item, n) = ((ts, st, id), cand.length())
+  if n >= most && !lt(item, cand[n - 1]) { return }
+  let mut at = n
+  while at > 0 && lt(item, cand[at - 1]) { at -= 1 }
+  if n < most { cand.push(item) }
+  let mut i = if n < most { n } else { n - 1 }
+  while i > at { cand[i] = cand[i - 1]; i -= 1 }
+  cand[at] = item
+}
+
+/// One raw PK-ordered page of counted `log_bytes` transcripts under `b`: `Done(None)` if uncounted, else `Done(Some((bytes_gt_0, next_after, has_more)))`.
+pub fn transcripts_by_use_page_within(db : sql::Sql, b : Option[sql::Budget], after : Option[(String, String)], limit : Int) -> sql::Within[Option[(Array[(String, String, Int64)], Option[(String, String)], Bool)]] {
+  let cap = if limit < 1 { 1 } else { limit }
+  let res = match room_all_within(db, b, "SELECT 1 FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''", []) {
+    sql::Within::Done(d) => if d.length() == 0 { return sql::Within::Done(None) } else { match after {
+      None => room_all_within(db, b, "SELECT lb.station, lb.id, typeof(lb.station), typeof(lb.id), lb.bytes, max(coalesce(u.opened, 0), coalesce(s.last_active, 0)) FROM log_bytes lb LEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = lb.station AND u.id = lb.id LEFT JOIN session s ON s.station = lb.station AND s.key = lb.id WHERE lb.tbl = 'transcript' ORDER BY lb.station, lb.id LIMIT ?", [base_codec::json_int(cap)])
+      Some((ast, aid)) => room_all_within(db, b, "SELECT lb.station, lb.id, typeof(lb.station), typeof(lb.id), lb.bytes, max(coalesce(u.opened, 0), coalesce(s.last_active, 0)) FROM log_bytes lb LEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = lb.station AND u.id = lb.id LEFT JOIN session s ON s.station = lb.station AND s.key = lb.id WHERE lb.tbl = 'transcript' AND (lb.station, lb.id) > (?, ?) ORDER BY lb.station, lb.id LIMIT ?", [base_codec::json_str(ast), base_codec::json_str(aid), base_codec::json_int(cap)])
+    } }
+    sql::Within::Out(j) => return sql::Within::Out(j); sql::Within::Refused(why) => return sql::Within::Refused(why); sql::Within::Failed(e) => return sql::Within::Failed(e)
+  }
+  let rows = match res { sql::Within::Done(rs) => rs; sql::Within::Out(j) => return sql::Within::Out(j); sql::Within::Refused(why) => return sql::Within::Refused(why); sql::Within::Failed(e) => return sql::Within::Failed(e) }
+  let out : Array[(String, String, Int64)] = []
+  for r in rows {
+    if sql::col_text(r, 2) != "text" || sql::col_text(r, 3) != "text" { return sql::Within::Failed(shell::ShellError::{ message: "log_bytes non-text transcript key" }) }
+    if sql::col_int64(r, 4) > 0L { out.push((sql::col_text(r, 0), sql::col_text(r, 1), sql::col_int64(r, 5))) }
+  }
+  let next_after = if rows.length() == 0 { after } else {
+    let (lst, lid) = (sql::col_text(rows[rows.length() - 1], 0), sql::col_text(rows[rows.length() - 1], 1))
+    if after is Some((ast, aid)) { if !(lst > ast || (lst == ast && lid > aid)) { return sql::Within::Failed(shell::ShellError::{ message: "log_bytes cursor did not advance" }) } }
+    Some((lst, lid))
+  }
+  sql::Within::Done(Some((out, next_after, rows.length() >= cap && rows.length() > 0)))
+}
+
+/// `transcriptsByUse`: least recently used transcripts, paging `log_bytes` when counted and falling back otherwise.
 pub fn transcripts_by_use(db : sql::Sql, limit : Int) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
+  let cand : Array[(Int64, String, String)] = []
+  let mut after : Option[(String, String)] = None
+  let mut ok = limit > 0
+  while ok {
+    match transcripts_by_use_page_within(db, None, after, TRANSCRIPT_SCAN_PAGE) {
+      sql::Within::Done(Some((rows, next_after, has_more))) => {
+        for r in rows { transcript_cand_push(cand, r.2, r.0, r.1, limit) }
+        if !has_more { for c in cand { out.push((c.1, c.2)) }; return out }
+        after = next_after
+      }
+      _ => ok = false
+    }
+  }
+  if limit <= 0 { return out }
   for r in room_rows(
     db,
     "WITH RECURSIVE x(station, session) AS (\n           SELECT station, session FROM (SELECT station, session FROM transcript ORDER BY station, session LIMIT 1)\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station = x.station AND z.session > x.session\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           )\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station > x.station\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           ) WHERE NOT EXISTS (SELECT 1 FROM transcript z WHERE z.station = x.station AND z.session > x.session)\n         )\n         SELECT x.station, x.session FROM x\n         LEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = x.station AND u.id = x.session\n         LEFT JOIN session s ON s.station = x.station AND s.key = x.session\n         ORDER BY max(coalesce(u.opened, 0), coalesce(s.last_active, 0)), x.station, x.session LIMIT ?",
@@ -637,40 +719,31 @@ pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
 /// transcript too long for one step's budget was rolled back whole each time and never let go of, so this core lets it
 /// go a bounded part a step. Marked first, a transcript left part let go of is never read as whole: opening its chat
 /// reads it again (`noteOpened` clears the mark).
-pub fn transcript_evict_chunk_in(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Bool] {
+/// `0` ghost (no rows, `log_use` untouched), `1` deleted last chunk, `2` deleted chunk with more left.
+pub fn transcript_evict_chunk_state(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Int] {
   let cap = if limit < 1 { 1 } else { limit }
   let p = [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
-  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1", params=p) {
+  match room_any(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1", p) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(0)
+    sql::SqlResult::Ok(true) => ()
   }
-  // (by the primary key alone: `(station, session, i)`)
-  // (each number as its column says it: the one bound back is the one read)
-  let rows = match rows_typed(db, "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?", [p[0], p[1], sql::SqlParam::Int(cap + 1)], fn(r : sql::SqlRow) -> sql::SqlParam {
-    match r.col_opt_text(0) {
-      Some(t) => sql::SqlParam::Text(t)
-      None =>
-      if r.col_is_null(0) {
-        sql::SqlParam::Null
-      } else if r.col_double(0) == r.col_int64(0).to_double() {
-        sql::SqlParam::Int64(r.col_int64(0))
-      } else {
-        sql::SqlParam::Double(r.col_double(0))
-      }
-    }
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => r
-  }
-  if rows.length() == 0 {
-    return sql::SqlResult::Ok(false)
-  }
-  let more = rows.length() > cap
-  let hi = if more { rows[cap - 1] } else { rows[rows.length() - 1] }
-  match db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?", params=[p[0], p[1], hi]) {
+  match db.run_typed(SQL_TRANSCRIPT_MARK_EVICTED, params=p) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+  let deleted = match db.run_typed(SQL_TRANSCRIPT_DROP_CHUNK, params=[p[0], p[1], sql::SqlParam::Int(cap)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => n }
+  if deleted == 0 { return sql::SqlResult::Ok(0) }
+  if deleted < cap { return sql::SqlResult::Ok(1) }
+  match room_any(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1", p) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more)
+    sql::SqlResult::Ok(more) => sql::SqlResult::Ok(if more { 2 } else { 1 })
   }
+}
+
+pub fn transcript_evict_chunk_in(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Bool] {
+  match transcript_evict_chunk_state(db, st, key, limit=limit) { sql::SqlResult::Ok(s) => sql::SqlResult::Ok(s == 2); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+}
+
+pub fn transcript_evict_chunk_state_step(db : sql::Sql, b : Option[sql::Budget], st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::Within[Int] {
+  maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { transcript_evict_chunk_state(d, st, key, limit=limit) })
 }
 
 /// A part of a transcript let go of in a step of the register's own under `b` (`transcript_evict_chunk_in`): `More`

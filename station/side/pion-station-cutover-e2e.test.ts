@@ -425,7 +425,7 @@ function installReleaseDir(
   copyFileSync(pionBin, installedPion);
   chmodSync(installedPion, 0o755);
 
-  // `stillfail-pion` beside it: the launcher's mesh front, the `--sessions` worker, and the station's reader.
+  // `stillfail-pion` beside it: the launcher's mesh front and the station's reader.
   const installedPionFront = join(appDir, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
@@ -1613,7 +1613,7 @@ test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + 
   await until("offline launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });
 
-test("W17A.5: Legacy adopted-runners.db safe boot + --sessions worker split UTF-8 without U+FFFD", async () => {
+test("W17A.5: Legacy adopted-runners.db safe boot + split UTF-8 without U+FFFD", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -1651,7 +1651,7 @@ test("W17A.5: Legacy adopted-runners.db safe boot + --sessions worker split UTF-
   );
 
   // 1. Seed a legacy `user_version = 0` `<data>/run/adopted-runners.db` to verify
-  //    unified `--sessions` startup ignores/migrates it safely without crashing or corrupting `stillfail.db`.
+  //    the station starts safely beside it, without crashing or corrupting `stillfail.db`.
   const adoptedDbPath = join(dataDir, "run", "adopted-runners.db");
   const adb = new DatabaseSync(adoptedDbPath);
   adb.exec(`
@@ -1708,7 +1708,7 @@ rl.on("line", async (line) => {
   if (msg.type === "user") {
     // Emit split UTF-8 bytes of "中" (0xE4 0xB8 + 0xAD) ONLY via stdout in the result error string
     // (zero hardcoded "中" in MCP chat_post!) so the ONLY way "split-utf8-err:中" reaches entries
-    // is accurate cross-chunk UTF-8 reassembly by Pion's --sessions runner reader!
+    // is accurate cross-chunk UTF-8 reassembly by the station's runner reader!
     const prefix = Buffer.from('{"type":"result","is_error":true,"session_id":"mock-r9-utf8","result":"model: split-utf8-err:', "utf8");
     const suffix = Buffer.from('","usage":{"input_tokens":5,"output_tokens":5}}\\n', "utf8");
     process.stdout.write(Buffer.concat([prefix, Buffer.from([0xe4, 0xb8])]));

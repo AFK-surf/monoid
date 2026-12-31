@@ -802,11 +802,23 @@ fn call_header(c : HeldCall, name : String) -> String {
   }
 }
 
+fn call_method(c : HeldCall) -> String {
+  match base_codec::json_get(c.args, "method") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn fetch_url_matches(c : HeldCall, url : String) -> Bool {
+  let got = call_url(c)
+  got == url || (call_method(c) == "GET" && url.ends_with("/v1/me") && got == url + "?sso=1")
+}
+
 /// The held `fetch` of `url` (method and path), taken out of the held calls.
 fn Harness::take_fetch(self : Harness, url : String) -> Option[HeldCall] {
   for i in 0..<self.held.length() {
     let c = self.held[i]
-    if !c.taken && c.op == "fetch" && call_url(c) == url {
+    if !c.taken && c.op == "fetch" && fetch_url_matches(c, url) {
       c.taken = true
       return Some(c)
     }
@@ -817,7 +829,7 @@ fn Harness::take_fetch(self : Harness, url : String) -> Option[HeldCall] {
 fn Harness::fetches_of(self : Harness, url : String) -> Int {
   let mut n = 0
   for i in 0..<self.held.length() {
-    if !self.held[i].taken && self.held[i].op == "fetch" && call_url(self.held[i]) == url {
+    if !self.held[i].taken && self.held[i].op == "fetch" && fetch_url_matches(self.held[i], url) {
       n += 1
     }
   }
@@ -1088,12 +1100,14 @@ test "runtime Hub: workspace authorization and lock changes refresh an online co
   let refreshed = hub_ws_sent(h, "connect.list")
   runtime_integration_must(refreshed != first && !shown(), "new generation re-reads without showing the old snapshot")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + refreshed + "\",\"connects\":[]}")
+  let _ = drain_and_emit(sess)
   runtime_integration_must(shown(), "Hub connector view returns after the authorization change: " + emitted_text())
 
   sess.core.wake_paused_stations_on_lock_change(IT_WS1)
   let after_lock = hub_ws_sent(h, "connect.list")
   runtime_integration_must(after_lock != refreshed, "lock change re-reads the connected Hub")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + after_lock + "\",\"connects\":[]}")
+  let _ = drain_and_emit(sess)
   runtime_integration_must(shown(), "the Hub connector view remains available")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()

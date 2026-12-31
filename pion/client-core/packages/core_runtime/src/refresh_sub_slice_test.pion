@@ -102,7 +102,7 @@ test "refresh slice: four chats said again one a turn while the app's messages w
   let q = sess.refreshes
   rsl2_must(q.left() == 1, "what it left put back: " + q.left().to_string())
   let rest = q.waiting[q.head]
-  rsl2_must(rest.skip_core_deltas && !rest.dirty_pages && (match rest.only_sub_ids { Some(m) => m.length() == 3; None => false }), "three readers left, the topic itself said")
+  rsl2_must(rest.skip_core_deltas && !rest.dirty_pages && (match rest.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 3; None => false }), "three readers left, the topic itself said")
   rsl2_must(whole.length() == 0, "a refresh that gave way stands in for none")
   // the app's message taken meanwhile: answered at once, before what was left
   send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"status\"}}")

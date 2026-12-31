@@ -1,0 +1,298 @@
+// Permanent R16 regression tests for PR #18573 (covering R15 Astra audit items 1-5).
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+import "wire"
+
+test "r16: 1a chat.read PUT/200/403-rollback preserve Int64 tid and seq without i32 truncation" {
+  for tid_s in ["7", "2147483648", "9007199254740993"] {
+    for seq_s in ["2147483648", "9007199254740993"] {
+      let tid = base_codec::parse_int64_str(tid_s).unwrap_or(0L)
+      let seq = base_codec::parse_int64_str(seq_s).unwrap_or(0L)
+      let rt = effect::Runtime::new()
+      let c = clpt_open(rt, "r16-read-" + tid_s + "-" + seq_s, LwStation::new(rt))
+      let st = r12_st()
+      let puts : Array[(String, String)] = []
+      let frames : Array[String] = []
+      let mode = [200]
+      let tr = StationTransport::{
+        request_k: fn(_m, path, _h, body, k) {
+          let b = bytes_to_str(body)
+          puts.push((path, b))
+          let status = mode[0]
+          let resp = if status == 200 { b } else { "{\"error\":\"denied\"}" }
+          k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: resp.to_bytes() }))
+        },
+        stream_k: fn(_p, _h, on_chunk, _k) { on_chunk(": ok\n\n".to_bytes()) },
+      }
+      c.set_wire_sink(fn(txt : String, _b : Option[Bytes]) { frames.push(txt) })
+      c.attach_station_transport(st, tr, workspace=LW_WS)
+      c.local_outbox.set_online(true)
+      c.live = true
+      let _ = pcb_ok(c.db.run("INSERT INTO thread(station,id,listed,last,read,unread,json) VALUES (?1,?2,1,?3,0,1,?4)", params=[
+        base_codec::json_str(st), base_codec::json_int64(tid), base_codec::json_int64(seq),
+        base_codec::json_str("{\"id\":" + tid_s + ",\"last\":" + seq_s + ",\"read\":0,\"unread\":1}"),
+      ]))
+      r11_seed_null_chat(c, "x", tid_s, "{\"id\":\"x\",\"session\":\"x\",\"thread\":" + tid_s + ",\"lastActiveAt\":10,\"last\":{\"seq\":" + seq_s + "},\"unread\":false}")
+      r12_flush(c.db)
+      // 1) 200 path: wire body, shared_mark, viewer_marks, and RPC reply preserve exact Int64.
+      let sync1 = c.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st + "\",\"thread\":" + tid_s + ",\"seq\":" + seq_s + "}}")
+      r2_pump(rt, 20)
+      r9t_must(puts.length() == 1 && puts[0].0 == "/threads/" + tid_s + "/read" && puts[0].1 == "{\"n\":" + seq_s + "}", "R16-1 wire PUT truncated: " + puts[0].0 + " " + puts[0].1)
+      let sm = r12_read(c, "SELECT v FROM shared_mark WHERE kind='read' AND k='" + tid_s + "'")
+      r9t_must(sm == seq_s, "R16-1 shared_mark wrapped/truncated: got " + sm + " want " + seq_s)
+      r9t_must(views::viewer_read_of_i64(c.viewer_marks, st, tid_s) == Some(seq), "R16-1 viewer_marks mismatch after 200")
+      match sync1 {
+        Some((txt, _)) => r9t_must(txt.contains("\"read\":" + seq_s), "R16-1 sync reply read truncated: " + txt)
+        None => {
+          let mut ok1 = false
+          for f in frames { if f.contains("\"id\":1") && f.contains("\"read\":" + seq_s) { ok1 = true } }
+          r9t_must(ok1, "R16-1 async reply read truncated")
+        }
+      }
+      // 2) 403 reject on higher target rolls back to exact persisted Int64 seq (not 2147483647).
+      mode[0] = 403
+      let higher_s = (seq + 5L).to_string()
+      let _ = c.handle_wire("{\"id\":2,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st + "\",\"thread\":" + tid_s + ",\"seq\":" + higher_s + "}}")
+      r2_pump(rt, 20)
+      r9t_must(views::viewer_read_of_i64(c.viewer_marks, st, tid_s) == Some(seq), "R16-1 403 rollback truncated viewer_marks")
+      c.stop()
+    }
+  }
+}
+
+test "r16: 1b SSE read and chat-mark update viewer_marks with exact Int64 for narrow and wide threads" {
+  for tid_s in ["7", "2147483648", "9007199254740993"] {
+    for seq_s in ["3", "2147483648", "9007199254740993"] {
+      let tid = base_codec::parse_int64_str(tid_s).unwrap_or(0L)
+      let seq = base_codec::parse_int64_str(seq_s).unwrap_or(0L)
+      let rt = effect::Runtime::new()
+      let c = clpt_open(rt, "r16-sse-" + tid_s + "-" + seq_s, LwStation::new(rt))
+      let st = r12_st()
+      let _ = pcb_ok(c.db.run("INSERT INTO thread(station,id,listed,last,read,unread,json) VALUES (?1,?2,1,?3,1,1,?4)", params=[
+        base_codec::json_str(st), base_codec::json_int64(tid), base_codec::json_int64(seq),
+        base_codec::json_str("{\"id\":" + tid_s + ",\"last\":" + seq_s + ",\"read\":1,\"unread\":1}"),
+      ]))
+      r11_seed_null_chat(c, "x", tid_s, "{\"id\":\"x\",\"session\":\"x\",\"thread\":" + tid_s + ",\"lastActiveAt\":10,\"last\":{\"seq\":" + seq_s + "},\"unread\":true}")
+      c.viewer_marks.set_read_i64_seq(st, tid, 1L, from_db=true)
+      r12_flush(c.db)
+      let _ = pcb_ok(c.events.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":" + tid_s + ",\"n\":" + seq_s + "}" }]))
+      r12_flush(c.db)
+      r9t_must(views::viewer_read_of_i64(c.viewer_marks, st, tid_s) == Some(seq), "R16-1b SSE read left stale viewer_marks for t=" + tid_s + " s=" + seq_s)
+      r9t_must(r9t_ids(c, "{\"unread\":true}") == "", "R16-1b SSE read must clear unread filter for t=" + tid_s + " s=" + seq_s)
+      // Also verify chat-mark hook does not truncate wide read.
+      let cb = c.events.on_marks_dirty
+      cb("chat-mark", nr_json("{\"thread\":" + tid_s + ",\"read\":" + seq_s + "}"))
+      r9t_must(views::viewer_read_of_i64(c.viewer_marks, st, tid_s) == Some(seq), "R16-1b chat-mark truncated viewer_marks")
+      c.stop()
+    }
+  }
+}
+
+test "r16: 2 lagging summary still advances revisions.cut on SSE entry replacement" {
+  for tid_s in ["7", "2147483648", "9007199254740993"] {
+    let tid = base_codec::parse_int64_str(tid_s).unwrap_or(0L)
+    let rt = effect::Runtime::new()
+    let c = clpt_open(rt, "r16-lag-" + tid_s, LwStation::new(rt))
+    let st = r12_st()
+    // Seed thread with lagging summary last=1 while entry n=4 already exists on disk.
+    let _ = pcb_ok(c.db.run("INSERT INTO thread(station,id,listed,last,read,unread,json) VALUES (?1,?2,1,1,0,0,?3)", params=[
+      base_codec::json_str(st), base_codec::json_int64(tid),
+      base_codec::json_str("{\"id\":" + tid_s + ",\"last\":1,\"read\":0,\"unread\":0}"),
+    ]))
+    let _ = pcb_ok(c.db.run("INSERT INTO entry(station,thread,n,json) VALUES (?1,?2,4,?3)", params=[
+      base_codec::json_str(st), base_codec::json_int64(tid),
+      base_codec::json_str("{\"thread\":" + tid_s + ",\"n\":4,\"kind\":\"message\",\"text\":\"old.html\"}"),
+    ]))
+    r12_flush(c.db)
+    let cut0 = c.events.revisions.cut
+    let _ = pcb_ok(c.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: "{\"id\":" + tid_s + ",\"entries\":[{\"thread\":" + tid_s + ",\"n\":4,\"kind\":\"message\",\"text\":\"new.html\"}]}" }]))
+    let cut1 = c.events.revisions.cut
+    r9t_must(cut1 > cut0 && c.events.revisions.stale_i64(tid, cut0), "R16-2 lagging summary failed to advance revisions for tid=" + tid_s + " cut=" + cut0.to_string() + "/" + cut1.to_string())
+    // Stale fetch reply carrying old.html must be rejected and keep new.html on disk.
+    c.events.dirty_threads.set(tid, true)
+    let res = c.events.apply_thread_entries_i64(tid, nr_json("{\"last\":4,\"entries\":[{\"thread\":" + tid_s + ",\"n\":4,\"kind\":\"message\",\"text\":\"old.html\"}]}"), cut=cut0)
+    r9t_must(res is sql::SqlResult::Ok(0) && c.events.dirty_threads.contains(tid), "R16-2 stale reply must be discarded for tid=" + tid_s)
+    r9t_must(r12_read(c, "SELECT json FROM entry WHERE thread=" + tid_s + " AND n=4").contains("new.html"), "R16-2 new.html must stay on disk")
+    c.stop()
+  }
+}
+
+test "r16: 3 empty unread window RowsMemo invalidates on shared_mark and pending read flips" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "r16-empty-guard", LwStation::new(rt))
+  let st = r12_st()
+  let briefs = [views::StationBrief::{ address: st, id: LW_ST, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }]
+  r11_seed_null_chat(c, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":3},\"unread\":false}")
+  let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','7','9')", params=[base_codec::json_str(st)]))
+  r12_flush(c.db)
+  let ids_of = fn(memo : views::RowsMemo) -> String {
+    let v = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, memo, c.viewer_marks, window_limit=25, unread_only=true))
+    let out : Array[String] = []
+    for d in v.days.items { for r in d.items.items { out.push(r.id) } }
+    out.join(",")
+  }
+  r9t_must(ids_of(c.rows_memo) == "", "R16-3 initial empty unread window")
+  // Unchanged repeat hits RowsMemo with zero reads.
+  let m0 = c.rows_memo.rows_made
+  let j0 = c.rows_memo.json_reads
+  r9t_must(ids_of(c.rows_memo) == "" && c.rows_memo.rows_made == m0 && c.rows_memo.json_reads == j0, "R16-3 repeat empty window must reuse memo")
+  // 1) DB shared_mark delete flips empty -> [x].
+  let _ = pcb_ok(c.db.run("DELETE FROM shared_mark WHERE station=?1 AND kind='read' AND k='7'", params=[base_codec::json_str(st)]))
+  let _ = pcb_ok(c.db.run("UPDATE chat SET json=json_set(json,'$.unread',json('true')) WHERE id='x'"))
+  r12_flush(c.db)
+  r9t_must(ids_of(c.rows_memo) == "x", "R16-3 shared_mark delete must invalidate empty unread window")
+  // 2) Pending read flip (from unread=false JSON, read=1 -> unread) invalidates empty window.
+  let _ = pcb_ok(c.db.run("UPDATE chat SET json=json_set(json,'$.unread',json('false')) WHERE id='x'"))
+  r12_flush(c.db)
+  r9t_must(ids_of(c.rows_memo) == "", "R16-3 reset empty window")
+  c.viewer_marks.set_read_i64_seq(st, 7L, 1L, from_db=false)
+  r9t_must(ids_of(c.rows_memo) == "x", "R16-3 pending read flip must invalidate empty unread window")
+  c.viewer_marks.set_read_i64_seq(st, 7L, 9L, from_db=false)
+  r9t_must(ids_of(c.rows_memo) == "", "R16-3 pending read clear must invalidate unread window")
+  c.stop()
+}
+
+test "r16: 4 native chats(unread=true) on n=6144 take=25 builds O(25) rows and reuses memo" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "r16-cost-6144", LwStation::new(rt))
+  let st = r12_st()
+  let briefs = [views::StationBrief::{ address: st, id: LW_ST, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }]
+  let _ = pcb_ok(c.db.run("INSERT INTO chat(station,archived,id,ord,session,last_active,unread,mine,led,thread,json) WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<6144) SELECT ?1,0,'p'||x,-x,'p'||x,x,NULL,1,0,x,json_object('id','p'||x,'session','p'||x,'lastActiveAt',x,'thread',x,'last',json_object('seq',3),'unread',json('false')) FROM seq", params=[base_codec::json_str(st)]))
+  let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) SELECT station,'read',CAST(thread AS TEXT),'1' FROM chat"))
+  r12_flush(c.db)
+  let v1 = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+  let ids1 : Array[String] = []
+  for d in v1.days.items { for r in d.items.items { ids1.push(r.id) } }
+  r9t_must(ids1.length() == 25 && ids1[0] == "p6144" && ids1[24] == "p6120", "R16-4 wrong window rows len=" + ids1.length().to_string())
+  r9t_must(v1.more == Some(6119L), "R16-4 wrong more count")
+  r9t_must(c.rows_memo.rows_made == 25 && c.rows_memo.json_reads == 25, "R16-4 expected O(25) made/read, got " + c.rows_memo.rows_made.to_string() + "/" + c.rows_memo.json_reads.to_string())
+  // Repeat hits RowsMemo with 0 row builds / 0 JSON reads.
+  let m0 = c.rows_memo.rows_made
+  let j0 = c.rows_memo.json_reads
+  let v2 = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+  r9t_must(v2.more == Some(6119L) && c.rows_memo.rows_made == m0 && c.rows_memo.json_reads == j0, "R16-4 repeat must hit RowsMemo")
+  c.stop()
+}
+
+test "r16: 5 rewrite_kept_chat_checked preserves wide thread and read Int64 without flipping unread" {
+  let cases : Array[(String, String, String, Bool)] = [
+    ("2147483648", "3", "1", true),
+    ("9007199254740993", "3", "1", true),
+    ("7", "2147483648", "2147483648", false),
+    ("7", "9007199254740993", "9007199254740993", false),
+    ("9007199254740993", "9007199254740993", "2147483648", true),
+  ]
+  for tc in cases {
+    let (tid_s, seq_s, rd_s, want_unread) = tc
+    let rt = effect::Runtime::new()
+    let c = clpt_open(rt, "r16-kept-" + tid_s + "-" + seq_s + "-" + rd_s, LwStation::new(rt))
+    let st = r12_st()
+    let raw_s = "{\"id\":\"x\",\"session\":\"x\",\"title\":\"updated\",\"thread\":" + tid_s + ",\"lastActiveAt\":10,\"last\":{\"seq\":" + seq_s + "},\"unread\":false}"
+    let raw = nr_json(raw_s)
+    let key = store::LISTED_CHAT_KEY_PREFIX + "en/{\"name\":\"Willow\",\"swipe\":true,\"multi\":false,\"me\":\"\",\"sub\":\"\",\"selves\":[],\"archiveHint\":\"\",\"members\":\"\",\"thread\":" + tid_s + ",\"read\":" + rd_s + "}"
+    let res = pcb_ok(views::rewrite_kept_chat_checked(c.db, st, "x", key, raw, None, 10L, None, fn(_w) { views::Members::none() }))
+    match res {
+      Some((1, _)) => ()
+      _ => r9t_must(false, "R16-5 rewrite_kept_chat_checked returned None/0 for t=" + tid_s + " s=" + seq_s + " r=" + rd_s)
+    }
+    let sent_s = r12_read(c, "SELECT sent FROM chat_row WHERE id='x'")
+    match core_bus::chat_item_from_json(sent_s) {
+      Some(item) => r9t_must(item.unread == want_unread, "R16-5 unread flipped for t=" + tid_s + " s=" + seq_s + " r=" + rd_s)
+      None => r9t_must(false, "R16-5 invalid sent json")
+    }
+    c.stop()
+  }
+}
+
+test "r17: narrow thread (tid=7) with Int64 read=2147483648L short-circuits and heals stale chat.unread=1" {
+  for pass_known in [false, true] {
+    let rt = effect::Runtime::new()
+    let c = clpt_open(rt, "r17-heal-" + pass_known.to_string(), LwStation::new(rt))
+    let st = r12_st()
+    let wide_seq = 2147483648L
+    let puts = [0]
+    let tr = StationTransport::{
+      request_k: fn(_m, _p, _h, _b, k) {
+        puts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":2147483648}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, on_chunk, _k) { on_chunk(": ok\n\n".to_bytes()) },
+    }
+    c.attach_station_transport(st, tr, workspace=LW_WS)
+    c.local_outbox.set_online(true)
+    c.live = true
+    let _ = pcb_ok(c.db.run("INSERT INTO thread(station,id,listed,last,read,unread,json) VALUES (?1,7,1,?2,?2,0,?3)", params=[
+      base_codec::json_str(st), base_codec::json_int64(wide_seq),
+      base_codec::json_str("{\"id\":7,\"last\":2147483648,\"read\":2147483648,\"unread\":0}"),
+    ]))
+    let _ = pcb_ok(c.db.run("INSERT INTO chat(station,archived,id,ord,session,last_active,unread,mine,led,thread,json) VALUES (?1,0,'x',-1,'x',10,1,1,0,7,?2)", params=[
+      base_codec::json_str(st),
+      base_codec::json_str("{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":2147483648},\"unread\":true}"),
+    ]))
+    let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','7','2147483648')", params=[base_codec::json_str(st)]))
+    r12_flush(c.db)
+    c.read_recovery.marks_loaded.set(st, true)
+    c.read_recovery.set_confirmed_i64(rr_mark_key_i64(st, 7L), wide_seq)
+    let kt : Option[Option[store::ThreadRecord]] = if pass_known {
+      match pcb_ok(store::get_thread(c.db, st, 7)) {
+        Some(rec) => Some(Some(rec))
+        None => None
+      }
+    } else {
+      None
+    }
+    let settled : Array[Int64] = []
+    let _ = pcb_ok(c.read_thread_reconciled_i64_seq(
+      st, 7L, wide_seq,
+      known_thread=kt,
+      on_settled=Some(fn(r : Result[Int64, protocol::CoreError]) -> Unit {
+        match r { Ok(v) => settled.push(v); Err(e) => panic("R17 heal err: " + e.message) }
+      }),
+    ))
+    r2_pump(rt, 10)
+    r9t_must(puts[0] == 0, "R17 narrow tid=7 wide read must short-circuit with 0 PUTs, got " + puts[0].to_string())
+    r9t_must(settled.length() == 1 && settled[0] == wide_seq, "R17 settled seq mismatch")
+    r9t_must(r12_read(c, "SELECT unread FROM chat WHERE id='x'") == "0", "R17 stale chat.unread=1 must be healed to 0")
+    match c.read_recovery.heal_checked.get(rr_thread_key_i64(st, 7L)) {
+      Some((seq, _, _, conf, _)) => r9t_must(seq == wide_seq && conf == Some(wide_seq), "R17 heal_checked must keep Int64")
+      None => r9t_must(false, "R17 heal_checked missing")
+    }
+    c.stop()
+  }
+}
+
+test "r17: n=6144 take=25 unread=true with 6144 db_reads overrides stays O(25) via SQL CTE" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "r17-mo-6144", LwStation::new(rt))
+  let st = r12_st()
+  let briefs = [views::StationBrief::{ address: st, id: LW_ST, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }]
+  let _ = pcb_ok(c.db.run("INSERT INTO chat(station,archived,id,ord,session,last_active,unread,mine,led,thread,json) WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<6144) SELECT ?1,0,'p'||x,-x,'p'||x,x,NULL,1,0,x,json_object('id','p'||x,'session','p'||x,'lastActiveAt',x,'thread',x,'last',json_object('seq',3),'unread',json('false')) FROM seq", params=[base_codec::json_str(st)]))
+  // Odd threads read=1 (unread, 3072 rows), even threads read=5 (read, 3072 rows).
+  for i in 1..<6145 {
+    let mk = views::viewer_mark_key(st, i.to_string())
+    c.viewer_marks.db_reads.set(mk, if i % 2 == 1 { 1 } else { 5 })
+  }
+  r12_flush(c.db)
+  let v1 = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+  let ids1 : Array[String] = []
+  for d in v1.days.items { for r in d.items.items { ids1.push(r.id) } }
+  r9t_must(ids1.length() == 25 && ids1[0] == "p6143" && ids1[24] == "p6095", "R17 wrong CTE window rows len=" + ids1.length().to_string())
+  r9t_must(v1.more == Some(3047L), "R17 wrong CTE more count")
+  r9t_must(c.rows_memo.rows_made == 25 && c.rows_memo.json_reads == 25, "R17 expected O(25) made/read with 6144 db_reads, got " + c.rows_memo.rows_made.to_string() + "/" + c.rows_memo.json_reads.to_string())
+  // Negative override (-1L) masks shared_mark=1 and falls back to json.unread=false (matches viewer_read_of_i64).
+  let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','6143','1')", params=[base_codec::json_str(st)]))
+  let mk6143 = views::viewer_mark_key(st, "6143")
+  c.viewer_marks.db_reads.remove(mk6143)
+  c.viewer_marks.db_reads_i64.set(mk6143, -1L)
+  c.viewer_marks.read_rev += 1L
+  r12_flush(c.db)
+  let v2 = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+  r9t_must(v2.more == Some(3046L), "R17 negative override must mask shared_mark to json.unread=false")
+  c.stop()
+}

@@ -5041,6 +5041,11 @@ pub let image_copy_px : Int = 4096
 // origin: message.mbt:112:1:48:48
 let notices_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
+// Of each chat (its station and session), the runs of notices a press or a jump folded out or in, the last left last:
+// from which seq to which each went, and whether it was folded out (`notice_run_open`).
+// monoid-process-global: kept by the chat, as notices_open is by the notice, and the same in every window showing it.
+let notice_runs_left : sf::LiveMap[String, Array[(Double, Double, Bool)]] = sf::LiveMap::new()
+
 let notice_group_windows : sf::LiveMap[String, (Int, Int)] = sf::LiveMap::new()
 let notice_group_sought : sf::LiveMap[String, String] = sf::LiveMap::new()
 
@@ -5189,29 +5194,30 @@ fn place_corner_mark() -> ui::Style {
   })
 }
 
-// origin: message.mbt:341:1:33:33
-fn notice_across() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter")
-}
-
-/// Facts in a row's room, clear of the time under a message of one's own.
+/// Facts in a row's room, clear of the time under a message of one's own. (Each part of a run says how far it is from
+/// the next: a gap here would be left by the earlier ones folded.)
 fn notice_facts() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter py=S1")
+  css_kept("w=Full py=S1")
 }
 
-/// A fact's line: its words, then its arrow.
+/// A run's earlier facts, folded out over the newest.
+fn notice_facts_earlier() -> ui::Style {
+  css_kept("w=Full gap=S1_5 pb=S1_5")
+}
+
+/// A fact's line: its words, when it was, and at the end of a run's newest what folds the others.
+fn notice_fact_line() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AFirstLine justify=JCenter")
+}
+
+/// What a folded run's line is, pressed as one: its newest's words, then how many more there are.
+fn notice_run_line() -> ui::Style {
+  css_kept("row gap=S2 align=AFirstLine")
+}
+
+/// Words, then their arrow.
 fn notice_line() -> ui::Style {
   css_kept("row align=AStart justify=JCenter")
-}
-
-/// A folded run's line: its newest fact, then how many more there are.
-fn notice_line_folded() -> ui::Style {
-  css_kept("row align=ACenter justify=JCenter gap=S2")
-}
-
-/// What a folded run opens to: its facts, as far under its line as from each other.
-fn notice_folded() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pt=S1")
 }
 
 let notice_chevron : Double = 12.0
@@ -5241,6 +5247,9 @@ let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=noti
 /// A fact's words on one line, cut short.
 let notice_words_one : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
 
+/// What stands after a fact's words, a step smaller on their line: when it was, how many more there are, 收起.
+let notice_aside : ui::TextStyle = ui::text_style(size=.Caption, leading=notice_leading, color=.Subtle, wrap=false, tabular=true)
+
 /// 显示更早的 N 条 over a run's lines, 显示较新的 N 条 under them.
 let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, weight=.Medium, color=.Muted, wrap=false)
 
@@ -5249,7 +5258,7 @@ let notice_detail : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
 
 /// What stands behind a notice: under a fact, in the middle as it is; under an agent's row, from its words' start.
 fn notice_behind_fact() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pb=S1")
+  css_kept("w=Full gap=S1 align=ACenter py=S1")
 }
 
 fn notice_behind() -> ui::Style {
@@ -5274,6 +5283,22 @@ fn standing_row() -> ui::Style {
 
 fn standing_row_narrow() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ABaseline")
+}
+
+/// The same as a card, no wider than the chats opened from this one stand in: all of it where the list is narrow, else its
+/// words alone, its mark in the margin as ever.
+fn standing_card() -> ui::Style {
+  style_kept("standing_card", fn() { ui::css("row w=Full gap=S2 align=ABaseline p=S3").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_card_words() -> ui::Style {
+  style_kept("standing_card_words", fn() { ui::css("p=S3").then(ui::style(w=sf::grow, max_w=.Fixed(opened_card_max_w))) })
+}
+
+/// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at
+/// the width limit.
+fn chat_card_place() -> ui::Style {
+  css_kept("row w=Full align=ACenter justify=JCenter")
 }
 
 fn standing_words() -> ui::Style {
@@ -5495,10 +5520,14 @@ let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 // answer, reply_written)
 // monoid-process-global: a chat has one live view in the run, each card said with its chat; emptied with reply_fields
 let reply_cards : collections::OrderedMap[String, (String, view::View, () -> Bool)] = collections::ordered_map_new()
+// monoid-process-global: live questions/picks cards with Cmd/Ctrl+Enter shortcuts, scoped by tree_id for sole-card unfocused fallback
+let decision_shortcut_cards : collections::OrderedMap[String, (Int, view::View, () -> Bool)] = collections::ordered_map_new()
 // monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
 let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
-// monoid-process-global: multi-question card drafts keyed by (station, thread, seq)
-let question_picks : collections::OrderedMap[String, signals::Signal[Array[Array[String]]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question card drafts keyed by decision_card_key -> (q_key, picked labels)
+let question_picks : collections::OrderedMap[String, signals::Signal[Array[(String, Array[String])]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question inline note drafts keyed by decision_card_key -> (q_key, note text)
+let question_notes : collections::OrderedMap[String, signals::Signal[Array[(String, String)]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {
@@ -17151,9 +17180,6 @@ let signin_bitwarden_as : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 let signin_cards_here : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:73:1:49:68
-let signin_bitwarden_turns : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-
 // origin: signin_card.mbt:77:1:47:47
 let signin_keep : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
@@ -17182,11 +17208,6 @@ fn signin_typed() -> ui::Style {
   css_kept("w=Full gap=S2")
 }
 
-// origin: signin_card.mbt:962:1:38:38
-fn signin_choice_base() -> ui::Style {
-  css_kept("row w=Full radius=Full gap=S2 align=ACenter justify=JBetween")
-}
-
 // origin: slack.mbt:22:1:52:71
 let slack_token_forms : collections::OrderedMap[String, SlackTokens] = collections::ordered_map_new()
 
@@ -17213,7 +17234,7 @@ let sa_drafts : collections::OrderedMap[String, SaDraft] = collections::ordered_
 let sa_open : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:139:1:40:59
-let sa_started : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let sa_started : collections::OrderedMap[String, Option[core_bus::TypedSlackAppSettings]] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:144:1:48:48
 let sa_approve : sf::LiveMap[String, String] = sf::LiveMap::new()

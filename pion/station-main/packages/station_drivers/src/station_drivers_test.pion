@@ -511,6 +511,10 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   expect(station_common::str_contains(cx_cfg, "\"sandbox\":\"danger-full-access\""), "codex top-level sandbox")
   expect(station_common::str_contains(cx_cfg, "\"bypass_hook_trust\":true"), "codex bypass_hook_trust")
   expect(station_common::str_contains(cx_cfg, "http://127.0.0.1:9000/mcp"), "codex thread MCP URL")
+  let no_suggestions = "\"features.tool_suggest\":false"
+  expect(station_common::str_contains(cx_cfg, no_suggestions), "codex starts without plugin install offers")
+  let resumed = codex_thread_config_json(OpenOptions::{ ..o_cx, resume: Some("thread-1") })
+  expect(station_common::str_contains(resumed, no_suggestions), "codex resumes without plugin install offers")
 
   // 3) Agy (ACP)
   let p_agy = Profile::default("p-agy", Some(RuntimeKind::Agy), "/homes/agy")
@@ -911,18 +915,20 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10126, "out1 byte length must match TS 10126, got " + len1.to_string())
+  expect(len1 == 10546, "out1 byte length must match updated instructions 10546, got " + len1.to_string())
+  expect(station_common::str_contains(out1, "After a long report, multiple images, or across turns"), "out1 mentions long-report title/context/quote guidance")
+  expect(station_common::str_contains(out1, "use a questions card with one item per decision"), "out1 mentions questions card for multi-item decisions")
   expect(
-    sha1 == "fc2d43c11ff7b15562d7a0f7cc05c854e9029c5d144a4e493a6efbde80eb10f7",
-    "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
+    sha1 == "1066e82cfafb562128ae94a989720d98556c505c8be798812043e5d7cd60b08f",
+    "out1 sha256 mismatch, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9662, "out2 byte length must match TS 9662, got " + len2.to_string())
+  expect(len2 == 10082, "out2 byte length must match updated instructions 10082, got " + len2.to_string())
   expect(
-    sha2 == "b49be2efa15d7a3a743a54ede4a51b032d5543b68f6c45cb2a72799f3a452d1f",
-    "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
+    sha2 == "2c65ea4adbdd3c029dd9c69510c7ff782f59f5399463c47b2abc331c9b21d910",
+    "out2 sha256 mismatch, got " + sha2,
   )
 
   // Comma memory overlay: layers <comma-memory> after read-only host <memory>, omits four-layer write rules and PROJECTS_BLOCK,
@@ -950,10 +956,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8724, "out_cm byte length must match TS 8724, got " + len_cm.to_string())
+  expect(len_cm == 9144, "out_cm byte length must match updated instructions 9144, got " + len_cm.to_string())
   expect(
-    sha_cm == "b5d01a8dc69d01c95f0d709924c870a28354e80840a279b2e8ff280e3d0a3810",
-    "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
+    sha_cm == "bb997ab5dff93f3bef963784fb87ab9717013fcca53caf64a7759a591f0c6c20",
+    "out_cm sha256 mismatch, got " + sha_cm,
   )
 
   let out_cm_empty = session_instructions(
@@ -974,10 +980,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8674, "out_cm_empty byte length must match TS 8674, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 9094, "out_cm_empty byte length must match updated instructions 9094, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "4b1df2b70f32a4063cf3df8ace087b3a3ebe609f8c86d83caa8e8e9893972aea",
-    "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
+    sha_cm_empty == "6892c1e0f1df174640c2e9392549d3fd4d385f029285302ed1e661eb3e8d437d",
+    "out_cm_empty sha256 mismatch, got " + sha_cm_empty,
   )
 
   let out_norm = session_instructions(
@@ -995,10 +1001,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10051, "out_norm byte length must match TS 10051, got " + len_norm.to_string())
+  expect(len_norm == 10471, "out_norm byte length must match updated instructions 10471, got " + len_norm.to_string())
   expect(
-    sha_norm == "d8a1421e0f6acb82874dcfce94088fbb3412a97c616974d6aaed21ae2de72a4e",
-    "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
+    sha_norm == "9e83897e726f37358d3df54a08786e5a182f2561603f7b8a5f12e3cd67e10c80",
+    "out_norm sha256 mismatch, got " + sha_norm,
   )
 
   // P2-2: build_hermes_launch wires session_hermes_home on resume
@@ -2291,4 +2297,12 @@ test "agy mounts stillfail and each third-party server apart, by path over HTTP 
   let bare = match build_agy_launch(OpenOptions::{ ..base, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
   expect(bare.mcp_config_json == Some("[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}]"), "no local tools: stillfail alone")
   match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => expect(s.mcp_config_json == Some("[]"), "probe: none"); Err(e) => panic(e) }
+}
+
+test "instructions: waiting rule directs ending the turn instead of sleeping even in persistent mode" {
+  let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
+  expect(
+    station_common::str_contains(inst, "When waiting on such work, even in persistent mode, end the turn with waiting instead of holding it open with sleep or clock.sleep."),
+    "session_instructions must explicitly reinforce waiting over sleep/clock.sleep in persistent mode",
+  )
 }

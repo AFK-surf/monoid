@@ -158,10 +158,10 @@ pub struct HistoriesStepper {
   mut fast_counted_lines : Int
   mut collect_bytes : Int64
   mut collect_fallback_lines : Int
-  hist_sidecar_reader : Option[HistorySidecarReader]
+  hist_sidecar_reader : Option[HistorySegmentReader]
   hist_sidecar_world : Option[World]
   mut hist_sidecar_queried : Bool
-  mut hist_sidecar_hits : Option[HistorySidecarHits]
+  mut hist_sidecar_hits : Option[HistorySegmentHits]
   mut hist_idx_status : String
   mut hist_sidecar_needs_build : Bool
   mut hist_sidecar_invalidate : Bool
@@ -183,7 +183,7 @@ pub fn HistoriesStepper::new(
   offset : Int,
   now_ms : Int64,
   until_ms : Option[Int64] = None,
-  history_sidecar_reader~ : Option[HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[HistorySegmentReader] = None,
   world~ : Option[World] = None,
 ) -> HistoriesStepper {
   let own_deadline = now_ms+HISTORY_BUDGET_MS
@@ -312,14 +312,14 @@ struct HistDriver {
   text_close : (base_codec::Json) -> Unit
   wall_ms : Option[() -> Int64]
   zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]]
-  hist_sidecar_query : Option[(Array[String], () -> Int64, Int64, Bool) -> Result[HistorySidecarLookup, String]]
+  hist_sidecar_query : Option[(Array[String], () -> Int64, Int64, Bool) -> Result[HistorySegmentLookup, String]]
   hist_sidecar_collect : Option[
     (
       Array[(String, String)],
       Array[String],
       Int,
       (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
-      HistorySidecarHits,
+      HistorySegmentHits,
       Option[(Bytes, Int64) -> Result[Bytes, String]],
       Int64,
       () -> Int64,
@@ -775,14 +775,14 @@ fn HistoriesStepper::try_history_sidecar_session_with(
     Array[String],
     Int,
     (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
-    HistorySidecarHits,
+    HistorySegmentHits,
     Option[(Bytes, Int64) -> Result[Bytes, String]],
     Int64,
     () -> Int64,
     Int64,
     Bool,
   ) -> HistorySidecarCollectResult,
-  hits : HistorySidecarHits,
+  hits : HistorySegmentHits,
   is_cancelled : Bool,
 ) -> Option[HistStepResult] {
   let col_t0 = (driver.now_us)()
@@ -1181,14 +1181,14 @@ fn HistoriesStepper::step_with(
           match driver.hist_sidecar_query {
             Some(query_fn) => {
               match query_fn(self.words, driver.now_ms, self.until, is_cancelled) {
-                Ok(HistorySidecarLookup::Hits(h)) => {
+                Ok(HistorySegmentLookup::Hits(h)) => {
                   self.hist_sidecar_hits = Some(h)
                   self.hist_idx_status = "ok"
                 }
-                Ok(HistorySidecarLookup::NoGrams) => {
+                Ok(HistorySegmentLookup::NoGrams) => {
                   self.hist_idx_status = "no_grams"
                 }
-                Ok(HistorySidecarLookup::NotReady) => {
+                Ok(HistorySegmentLookup::NotReady) => {
                   self.hist_idx_status = "not_ready"
                   self.hist_sidecar_needs_build = true
                 }
@@ -1696,7 +1696,7 @@ pub fn hist_step_prod(
     }),
     hist_sidecar_query: match (stepper.hist_sidecar_reader, stepper.hist_sidecar_world) {
       (Some(reader), Some(_)) => {
-        Some(fn(words : Array[String], now_fn : () -> Int64, deadline_ms : Int64, _cancelled : Bool) -> Result[HistorySidecarLookup, String] {
+        Some(fn(words : Array[String], now_fn : () -> Int64, deadline_ms : Int64, _cancelled : Bool) -> Result[HistorySegmentLookup, String] {
           let wall_val = match wall_override {
             Some(wf) => wf()
             None => host_shim::wall_ms()
@@ -1720,7 +1720,7 @@ pub fn hist_step_prod(
           words : Array[String],
           room : Int,
           fb_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
-          hits : HistorySidecarHits,
+          hits : HistorySegmentHits,
           zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]],
           wall_val : Int64,
           now_fn : () -> Int64,
@@ -1811,7 +1811,7 @@ pub struct ActiveQuery {
   /// The time a transcript's stamp is held against; none: `host_shim::wall_ms`.
   wall_ms : Option[() -> Int64]
   reading : ReadingStepper
-  history_sidecar_reader : Option[HistorySidecarReader]
+  history_sidecar_reader : Option[HistorySegmentReader]
   hist_world : Option[World]
   mut reading_yielded : Bool
   mut history_us : Int64
@@ -1829,7 +1829,7 @@ pub fn ActiveQuery::new(
   now_ms : () -> Int64 = host_shim::now_ms,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[HistorySegmentReader] = None,
   world~ : Option[World] = None,
   expected_main_file_id~ : Option[String] = None,
   wall_override~ : Option[() -> Int64] = None,
@@ -1985,14 +1985,18 @@ pub fn ActiveQuery::step(
     Some(true) => true
     _ => false
   }
+  let is_stopped = match stop_fn {
+    Some(f) => f()
+    None => false
+  }
   match self.stage {
     QueryStage::Reading => {
-      // Check cancel on resume from a Reading pause (P8: `match.mbt:341`)
-      if self.reading_yielded && is_cancelled {
+      // Check cancel on resume from a Reading pause (P8: `match.mbt:341`), or live stop_fn anytime.
+      if is_stopped || (self.reading_yielded && is_cancelled) {
         return QueryStepResult::Failed("the search took too long")
       }
       // A bounded reading stops each part at its own deadline and says which kinds it left (`result_raw`).
-      match self.reading.step(db, client) {
+      match self.reading.step(db, client, stop_fn=stop_fn) {
         ReadStepResult::Yielded => {
           self.reading_yielded = true
           QueryStepResult::Yielded

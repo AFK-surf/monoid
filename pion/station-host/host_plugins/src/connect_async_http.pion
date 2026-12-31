@@ -1,0 +1,160 @@
+// Send-safe background HTTP long-poll job types and `shell_send` runner for `ConnectDriver::run`.
+
+import "host_runtime"
+import "plugin_proto" as proto
+
+/// Send-safe descriptor of a prepared `ConnectHttp` request ready for background I/O.
+pub struct AsyncHttpAsk {
+  pub slot : Int
+  pub id : Int64
+  pub method : String
+  pub url : String
+  pub ips : ImmArray[String]
+  pub proxy : String
+  pub headers : ImmArray[(String, String)]
+  pub body : Option[ImmBytes]
+  pub timeout_ms : Int64
+  pub stage_media : Bool
+  pub is_url_path_secret : Bool
+  pub max_media_bytes : Int64
+}
+
+/// Send-safe background long-poll batch dispatched by `ConnectDriver::run`.
+pub struct AsyncHttpJob {
+  pub generation : Int64
+  pub state : String
+  pub inbox : ConnectInbox
+  pub stop : host_runtime::CancelToken
+  pub given : ImmArray[String]
+  pub pre_results_json : String
+  pub requests : ImmArray[AsyncHttpAsk]
+}
+
+/// Serializes an `Array[proto::AsyncResult]` into JSON text (`Send`-safe for `ConnectInbox::async_done`).
+pub fn encode_async_results(results : Array[proto::AsyncResult]) -> String {
+  let arr : Array[proto::Json] = []
+  for r in results {
+    arr.push(proto::async_result_json(r))
+  }
+  proto::json_text(proto::Json::Arr(arr))
+}
+
+/// Decodes `encode_async_results` back into `Array[proto::AsyncResult]`.
+pub fn decode_async_results(text : String) -> Array[proto::AsyncResult] {
+  let out : Array[proto::AsyncResult] = []
+  match proto::parse_json_limited(text, proto::JSON_MAX_NODES) {
+    Ok(proto::Json::Arr(items)) => {
+      for item in items {
+        match proto::async_result_of_json(item) {
+          Ok(r) => out.push(r)
+          Err(_) => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Completes a background `AsyncHttpJob` by substituting `replies` into `pre_results_json` and posting
+/// `AsyncDone` back to `job.inbox`.
+pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncResult], added_given : ImmArray[String]) -> Unit {
+  let results = decode_async_results(job.pre_results_json)
+  let mut ri = 0
+  for req in job.requests {
+    if ri < replies.length() && req.id != 0L && req.slot >= 0 && req.slot < results.length() {
+      results[req.slot] = replies[ri]
+    }
+    ri = ri + 1
+  }
+  job.inbox.async_done(job.generation, job.state, encode_async_results(results), added_given, count=job.requests.length())
+}
+
+/// Runs a prepared `AsyncHttpAsk` over `shell_send` using only `Send`-safe data (no closures or `self`).
+pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], stop : host_runtime::CancelToken, wake : Int, ca_pem : String, media_dir : String) -> proto::AsyncResult {
+  let hs : Array[proto::Header] = []
+  for kv in ask_in.headers {
+    hs.push(proto::Header::{ name: kv.0, value: kv.1 })
+  }
+  let body_bytes = match ask_in.body {
+    Some(ib) => Some(ib.to_bytes())
+    None => None
+  }
+  let ask = HttpAsk::{
+    method: ask_in.method,
+    url: ask_in.url,
+    ips: ask_in.ips.to_array(),
+    proxy: ask_in.proxy,
+    headers: hs,
+    body: body_bytes,
+  }
+  let budget = if ask_in.timeout_ms > 0L {
+    if ask_in.timeout_ms > proto::MAX_CONNECT_HTTP_TIMEOUT_MS { proto::MAX_CONNECT_HTTP_TIMEOUT_MS } else { ask_in.timeout_ms }
+  } else {
+    HTTP_DEADLINE_MS
+  }
+  let clock = fn() -> Int64 { clock_monotonic_us() / 1000L }
+  let deadline = clock() + budget
+  let ms = match left(deadline, stop, clock) {
+    Ok(ms) => ms
+    Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+  }
+  let a = match shell_send(ask, ca_pem, wake) {
+    Ok(a) => a
+    Err(e) => return proto::AsyncResult::Failed(ask_in.id, "network", proto::redact_secrets(given, e))
+  }
+  let h = match (a.head)(ms) {
+    Ok(h) => h
+    Err(e) => {
+      (a.close)()
+      return match left(deadline, stop, clock) {
+        Err(pe) => proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+        Ok(_) => proto::AsyncResult::Failed(ask_in.id, "network", proto::redact_secrets(given, e))
+      }
+    }
+  }
+  if Fetch::is_redirect(h.status) {
+    (a.close)()
+    if ask_in.is_url_path_secret {
+      return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for `url_path` secret requests")
+    }
+    return proto::AsyncResult::Failed(ask_in.id, "redirect_unsupported", "background long-poll does not follow redirects")
+  }
+  if ask_in.stage_media && h.status >= 200 && h.status < 300 {
+    if media_dir == "" {
+      (a.close)()
+      return proto::AsyncResult::Failed(ask_in.id, "media_unavailable", "connect media directory is not configured")
+    }
+    return match stage_media_answer(ask_in.id, h, a, disk_media_hooks(media_dir), given, deadline, stop, clock, max_media_bytes=ask_in.max_media_bytes) {
+      Ok(r) => r
+      Err(pe) => proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+    }
+  }
+  let body = read_answer(h, a, ask_in.method == "HEAD", deadline, stop, clock)
+  (a.close)()
+  match body {
+    Ok(rb) => proto::AsyncResult::HttpResponse(ask_in.id, h.status, h.headers, rb)
+    Err(pe) => proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+  }
+}
+
+/// Runs every request in `job` over `shell_send`, subscribing a dedicated wake fd to `job.stop`
+/// so stopping or draining interrupts blocked long-poll requests immediately.
+pub fn run_async_http_job_shell(job : AsyncHttpJob, ca_pem : String, media_dir : String) -> Unit {
+  let wake = host_runtime::subscribe(job.stop)
+  if wake < 0 {
+    let replies : Array[proto::AsyncResult] = []
+    for req in job.requests {
+      replies.push(proto::AsyncResult::Failed(req.id, "network", "cannot subscribe cancel wake for async connect http"))
+    }
+    finish_async_http_job(job, replies, [].to_imm())
+    return
+  }
+  let given = job.given.to_array()
+  let replies : Array[proto::AsyncResult] = []
+  for req in job.requests {
+    replies.push(run_async_http_ask_shell(req, given, job.stop, wake, ca_pem, media_dir))
+  }
+  host_runtime::detach_and_close(job.stop, wake)
+  finish_async_http_job(job, replies, [].to_imm())
+}

@@ -32,6 +32,12 @@ pub let MAX_STT_BATCH_AUDIO : Int = 655360
 pub let MAX_RUNTIME_IO_BYTES : Int = 1048576
 pub let MAX_RUNTIME_EMIT_BYTES : Int = 1048576
 pub let MAX_RUNTIME_RESTORED_BYTES : Int = 4194304
+/// Bounds on `contributes.connect` `v1alpha2` HTTP requests and structured events.
+pub let MAX_CONNECT_HTTP_TIMEOUT_MS : Int64 = 90000L
+pub let MAX_CONNECT_EVENT_BYTES : Int = 131072
+pub let MAX_CONNECT_EVENT_ATTACHMENTS : Int = 16
+pub let MAX_CONNECT_HTTP_FIELDS : Int = 32
+pub let MAX_CONNECT_STATUS_DETAIL : Int = 512
 
 /// Address prefixes of the host's own conversations, which no external channel may resemble.
 pub let RESERVED_THREAD_PREFIXES : ImmArray[String] = [
@@ -130,12 +136,286 @@ fn bounded_utf8(s : String, max : Int, empty_ok : Bool) -> Bool {
   (empty_ok || s.length() > 0) && s.length() <= max && is_valid_utf8(s)
 }
 
-/// Checks a request's secret: declared, injected (never raw) and bound to the URL's exact host.
-fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[Option[InjectPlan], PolicyError] {
+/// Checks a request's secret: declared, injected (never raw), bound to the URL's exact host, and matching
+/// its declared `location` (`header` vs `url_path`). Only callers that handle placeholder substitution pass `allow_url_path = true`.
+fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl, raw_url : String, allow_url_path : Bool) -> Result[Option[InjectPlan], PolicyError] {
   if secret_ref.length() == 0 {
     return Ok(None)
   }
-  Ok(Some(plan_secret(m, secret_ref, u)?))
+  let plan = if allow_url_path { plan_secret_any(m, secret_ref, u)? } else { plan_secret(m, secret_ref, u)? }
+  if plan.location == "url_path" {
+    if u.scheme != "https" {
+      return Err(policy_err("secret_plaintext", "a `url_path` secret goes only over https://"))
+    }
+    if u.ip.is_some() {
+      return Err(policy_err("secret_host", "a `url_path` secret may not be sent to an IP address"))
+    }
+    if u.query.contains(WS_SECRET_PLACEHOLDER) || count_ws_secret_placeholder(raw_url) != 1 ||
+    count_ws_secret_placeholder(u.path) != 1 {
+      return Err(policy_err("secret_placeholder", "a `url_path` secret URL must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once in its path"))
+    }
+  } else if raw_url.contains(WS_SECRET_PLACEHOLDER) {
+    return Err(policy_err("secret_placeholder_unexpected", "a `header` secret URL may not hold `" + WS_SECRET_PLACEHOLDER + "`"))
+  }
+  Ok(Some(plan))
+}
+
+/// Whether `m` declares `contributes.connect` with transport `t` (`"ws"` or `"http_poll"`).
+pub fn connect_has_transport(m : Manifest, t : String) -> Bool {
+  match m.contributes.connect {
+    Some(cc) => cc.transports.contains(t)
+    None => false
+  }
+}
+
+/// Whether `m` declares `contributes.connect` with capability `cap`.
+pub fn connect_has_capability(m : Manifest, cap : String) -> Bool {
+  match m.contributes.connect {
+    Some(cc) => cc.capabilities.contains(cap)
+    None => false
+  }
+}
+
+fn has_ctrl(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 {
+      return true
+    }
+  }
+  false
+}
+
+fn is_safe_file_id(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 128 || !is_valid_utf8(s) || has_ctrl(s) {
+    return false
+  }
+  if s == "." || s.contains("..") || s.contains("/") || s.contains("\\") {
+    return false
+  }
+  true
+}
+
+fn is_safe_connect_str(s : String, max : Int, empty_ok : Bool) -> Bool {
+  (empty_ok || s.length() > 0) && s.length() <= max && is_valid_utf8(s) && !has_ctrl(s)
+}
+
+fn check_opt_connect_str(ev : Json, key : String, max : Int) -> Result[Unit, PolicyError] {
+  match jget(ev, key) {
+    None | Some(Json::Null) => Ok(())
+    Some(Json::Str(s)) =>
+    if is_safe_connect_str(s, max, true) {
+      Ok(())
+    } else {
+      Err(policy_err("connect_event", "connect event `" + key + "` must be valid UTF-8 without control characters (max " + max.to_string() + " bytes)"))
+    }
+    Some(_) => Err(policy_err("connect_event", "connect event `" + key + "` must be a string"))
+  }
+}
+
+fn is_connect_event_type(t : String) -> Bool {
+  t == "message" || t == "message.edited" || t == "card.answered" || t == "status" || t == "reaction"
+}
+
+fn is_connect_status_state(s : String) -> Bool {
+  s == "connecting" || s == "connected" || s == "degraded" || s == "stopped_auth" || s == "stopped_conflict" || s == "error"
+}
+
+fn check_connect_attachment(a : Json) -> Result[Unit, PolicyError] {
+  match a {
+    Json::Obj(_) => ()
+    _ => return Err(policy_err("connect_event", "attachment entries must be objects"))
+  }
+  match jstr(a, "id") {
+    Some(id) if is_safe_file_id(id) => ()
+    _ => return Err(policy_err("connect_event", "attachment `id` must be a safe non-empty identifier"))
+  }
+  match jstr(a, "name") {
+    Some(name) if is_safe_connect_str(name, 256, false) && !name.contains("/") && !name.contains("\\") && name != "." && name != ".." => ()
+    _ => return Err(policy_err("connect_event", "attachment `name` must be a safe non-empty file name"))
+  }
+  match jstr(a, "ref") {
+    Some(r) if is_safe_connect_str(r, 1024, false) => ()
+    _ => return Err(policy_err("connect_event", "attachment `ref` must be a safe non-empty string"))
+  }
+  match jget(a, "size") {
+    Some(Json::Int(n)) if n >= 0L => ()
+    _ => return Err(policy_err("connect_event", "attachment `size` must be a non-negative integer"))
+  }
+  Ok(())
+}
+
+/// Validates a structured `connect_event` emitted by a `contributes.connect` `v1alpha2` plugin.
+pub fn check_connect_event(m : Manifest, ev : Json) -> Result[Unit, PolicyError] {
+  match ev {
+    Json::Obj(_) => ()
+    _ => return Err(policy_err("connect_event", "a connect event must be a JSON object"))
+  }
+  if json_text(ev).length() > MAX_CONNECT_EVENT_BYTES {
+    return Err(policy_err("connect_event_too_large", "connect events are at most " + MAX_CONNECT_EVENT_BYTES.to_string() + " bytes"))
+  }
+  let t = match jstr(ev, "type") {
+    Some(t) if is_connect_event_type(t) => t
+    Some(t) => return Err(policy_err("connect_event", "unknown connect event type `" + t + "`"))
+    None => return Err(policy_err("connect_event", "a connect event must have a string `type`"))
+  }
+  if t == "status" {
+    match jstr(ev, "state") {
+      Some(st) if is_connect_status_state(st) => ()
+      Some(st) => return Err(policy_err("connect_event", "unknown status state `" + st + "`"))
+      None => return Err(policy_err("connect_event", "status event requires a string `state`"))
+    }
+    match jget(ev, "detail") {
+      None | Some(Json::Null) => ()
+      Some(Json::Str(d)) if bounded_utf8(d, MAX_CONNECT_STATUS_DETAIL, true) => ()
+      _ => return Err(policy_err("connect_event", "status `detail` must be UTF-8 of at most " + MAX_CONNECT_STATUS_DETAIL.to_string() + " bytes"))
+    }
+    return Ok(())
+  }
+  let channel = match jstr(ev, "channel") {
+    Some(ch) => ch
+    None => return Err(policy_err("connect_event", "connect event `" + t + "` requires a string `channel`"))
+  }
+  let _ = connect_thread(m.id, channel)?
+  let uid_required = t == "message" || t == "message.edited" || t == "card.answered" || t == "reaction"
+  match jget(ev, "externalUid") {
+    Some(Json::Str(uid)) => {
+      let _ = connect_author(m.id, uid)?
+    }
+    None | Some(Json::Null) if !uid_required => ()
+    None | Some(Json::Null) => return Err(policy_err("identity", "connect event `" + t + "` requires `externalUid`"))
+    Some(_) => return Err(policy_err("identity", "connect event `externalUid` must be a string"))
+  }
+  match jstr(ev, "messageId") {
+    Some(mid) if is_safe_connect_str(mid, 256, false) => ()
+    _ => return Err(policy_err("connect_event", "connect event `" + t + "` requires a safe non-empty `messageId`"))
+  }
+  match jget(ev, "text") {
+    None | Some(Json::Null) => ()
+    Some(Json::Str(txt)) if bounded_utf8(txt, MAX_MESSAGE_TEXT, true) => ()
+    _ => return Err(policy_err("message", "message text must be UTF-8 of at most 64 KiB"))
+  }
+  check_opt_connect_str(ev, "threadId", 256)?
+  check_opt_connect_str(ev, "replyTo", 256)?
+  if t == "card.answered" {
+    match jstr(ev, "cardId") {
+      Some(cid) if is_safe_connect_str(cid, 256, false) => ()
+      _ => return Err(policy_err("connect_event", "card.answered requires a safe non-empty `cardId`"))
+    }
+    let has_choices = match jget(ev, "choices") {
+      None | Some(Json::Null) => false
+      Some(Json::Arr(xs)) => {
+        if xs.length() == 0 || xs.length() > MAX_CONNECT_EVENT_ATTACHMENTS {
+          return Err(policy_err("connect_event", "card.answered `choices` must hold 1..16 strings"))
+        }
+        for x in xs {
+          match x {
+            Json::Str(s) if is_safe_connect_str(s, 256, false) => ()
+            _ => return Err(policy_err("connect_event", "card.answered `choices` entries must be safe non-empty strings"))
+          }
+        }
+        true
+      }
+      Some(_) => return Err(policy_err("connect_event", "card.answered `choices` must be an array"))
+    }
+    let has_text = match jstr(ev, "text") {
+      Some(s) => s.length() > 0
+      None => false
+    }
+    if !has_choices && !has_text {
+      return Err(policy_err("connect_event", "card.answered requires `choices` or non-empty `text`"))
+    }
+  } else if t == "reaction" {
+    match jstr(ev, "emoji") {
+      Some(em) if is_safe_connect_str(em, 64, false) => ()
+      _ => return Err(policy_err("connect_event", "reaction requires a safe non-empty `emoji`"))
+    }
+    match jstr(ev, "action") {
+      Some("add") | Some("remove") => ()
+      _ => return Err(policy_err("connect_event", "reaction `action` must be `add` or `remove`"))
+    }
+  }
+  match jget(ev, "attachments") {
+    None | Some(Json::Null) => ()
+    Some(Json::Arr(xs)) => {
+      if xs.length() > MAX_CONNECT_EVENT_ATTACHMENTS {
+        return Err(policy_err("connect_event", "at most " + MAX_CONNECT_EVENT_ATTACHMENTS.to_string() + " attachments per event"))
+      }
+      for a in xs {
+        check_connect_attachment(a)?
+      }
+    }
+    Some(_) => return Err(policy_err("connect_event", "connect event `attachments` must be an array"))
+  }
+  Ok(())
+}
+
+fn has_bad_header_val_byte(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b == 10 || b == 13 || b == 0 {
+      return true
+    }
+  }
+  false
+}
+
+fn has_bad_disposition_byte(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b == 10 || b == 13 || b == 0 || b == 34 || b == 92 {
+      return true
+    }
+  }
+  false
+}
+
+fn check_http_body_file(m : Manifest, req : ConnectHttpReq, bf : HttpBodyFile) -> Result[Unit, PolicyError] {
+  if !connect_has_capability(m, "attachments_out") {
+    return Err(policy_err("capability_missing", "bodyFile requires connect capability `attachments_out`"))
+  }
+  if req.method != "POST" && req.method != "PUT" && req.method != "PATCH" {
+    return Err(policy_err("http_method", "bodyFile requires POST, PUT, or PATCH"))
+  }
+  if req.body_encoding != BODY_UTF8 {
+    return Err(policy_err("http_body", "bodyFile requires `utf8` bodyEncoding"))
+  }
+  if req.body.length() > 0 {
+    return Err(policy_err("http_body", "bodyFile and non-empty body may not both be set"))
+  }
+  if bf.kind != "file" && bf.kind != "multipart" {
+    return Err(policy_err("http_body", "bodyFile `kind` must be `file` or `multipart`"))
+  }
+  if bf.kind == "file" && (bf.field_name.length() > 0 || bf.fields.length() > 0) {
+    return Err(policy_err("http_body", "`file` bodyFile may not set `fieldName` or `fields`"))
+  }
+  if !is_safe_file_id(bf.file_id) {
+    return Err(policy_err("http_body", "bodyFile `fileId` must be a safe identifier"))
+  }
+  if bf.kind == "multipart" && bf.field_name.length() == 0 {
+    return Err(policy_err("http_body", "multipart bodyFile requires a non-empty `fieldName`"))
+  }
+  if bf.field_name.length() > 64 || has_bad_disposition_byte(bf.field_name) {
+    return Err(policy_err("http_body", "bodyFile `fieldName` is invalid"))
+  }
+  if bf.filename.length() > 256 || has_bad_disposition_byte(bf.filename) || bf.filename.contains("/") {
+    return Err(policy_err("http_body", "bodyFile `filename` is invalid"))
+  }
+  if bf.content_type.length() > 128 || has_bad_header_val_byte(bf.content_type) {
+    return Err(policy_err("http_body", "bodyFile `contentType` is invalid"))
+  }
+  if bf.fields.length() > MAX_CONNECT_HTTP_FIELDS {
+    return Err(policy_err("http_body", "bodyFile `fields` allows at most " + MAX_CONNECT_HTTP_FIELDS.to_string() + " entries"))
+  }
+  for f in bf.fields {
+    if f.0.length() == 0 || f.0.length() > 128 || has_bad_disposition_byte(f.0) {
+      return Err(policy_err("http_body", "bodyFile field name is invalid"))
+    }
+    if !bounded_utf8(f.1, MAX_MESSAGE_TEXT, true) {
+      return Err(policy_err("http_body", "bodyFile field value must be valid UTF-8 of at most 64 KiB"))
+    }
+  }
+  Ok(())
 }
 
 /// Whether operations of class `c` dial WebSockets for `m` (its effective manifest): a connect's, a chat's, or a
@@ -241,6 +521,7 @@ fn check_http_request(
   secret_ref : String,
   enc : String,
   opts : NetOpts,
+  allow_url_path : Bool,
 ) -> Result[Unit, PolicyError] {
   let mok = method == "GET" || method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE" ||
   method == "HEAD"
@@ -273,14 +554,16 @@ fn check_http_request(
     }
   }
   let u = check_outbound_with(m, NetKind::Http, url, opts)?
-  match secret_plan(m, secret_ref, u)? {
+  match secret_plan(m, secret_ref, u, url, allow_url_path)? {
     Some(plan) => {
       if (c == OpClass::Ui) != signin_of(m, secret_ref).is_some() {
         return Err(policy_err("secret_surface", "a person's sign-in goes with their view's requests alone, and nothing else with those"))
       }
-      for h in headers {
-        if ascii_lower(h.name) == ascii_lower(plan.header) {
-          return Err(policy_err("secret_header_collision", "the plugin may not set `" + plan.header + "`, which carries its secret"))
+      if plan.location == "header" {
+        for h in headers {
+          if ascii_lower(h.name) == ascii_lower(plan.header) {
+            return Err(policy_err("secret_header_collision", "the plugin may not set `" + plan.header + "`, which carries its secret"))
+          }
         }
       }
     }
@@ -307,13 +590,13 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       if c == OpClass::Runtime && m.capabilities.http.outbound.length() == 0 {
         return Err(policy_err("effect_forbidden", "a runtime operation needs granted `capabilities.http` for HTTP requests"))
       }
-      check_http_request(m, c, method, url, headers, body, secret_ref, enc, opts)
+      check_http_request(m, c, method, url, headers, body, secret_ref, enc, opts, false)
     }
     Effect::RuntimeHttpStreamOpen(_, method, url, headers, body, secret_ref, enc) => {
       if c != OpClass::Runtime || !runtime_has_transport(m, "http_sse") || m.capabilities.http.outbound.length() == 0 {
         return Err(policy_err("effect_forbidden", "runtime HTTP streams require a `provider.runtime` plugin declaring `http_sse` and granted `capabilities.http`"))
       }
-      check_http_request(m, c, method, url, headers, body, secret_ref, enc, opts)
+      check_http_request(m, c, method, url, headers, body, secret_ref, enc, opts, false)
     }
     Effect::RuntimeHttpStreamClose(_, stream) =>
     if c != OpClass::Runtime || !runtime_has_transport(m, "http_sse") {
@@ -328,7 +611,7 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
         return Err(policy_err("effect_forbidden", "only connect, chat, and speech-to-text plugins open WebSockets"))
       }
       let u = check_outbound_with(m, NetKind::Ws, url, opts)?
-      let _ = secret_plan(m, secret_ref, u)?
+      let _ = secret_plan(m, secret_ref, u, url, false)?
       if signin_of(m, secret_ref).is_some() {
         return Err(policy_err("secret_surface", "a person's sign-in goes with their view's requests alone"))
       }
@@ -419,6 +702,32 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       let _ = connect_thread(m.id, thread)?
       if !bounded_utf8(text, MAX_MESSAGE_TEXT, true) {
         return Err(policy_err("message", "message text must be UTF-8 of at most 64 KiB"))
+      }
+      Ok(())
+    }
+    Effect::EmitConnectEvent(_, ev) => {
+      if c != OpClass::Connect || !connect_v2(m) {
+        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` connect plugin"))
+      }
+      check_connect_event(m, ev)
+    }
+    Effect::ConnectHttp(_, req) => {
+      if c != OpClass::Connect || !connect_v2(m) {
+        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` connect plugin"))
+      }
+      if req.timeout_ms < 0L || req.timeout_ms > MAX_CONNECT_HTTP_TIMEOUT_MS {
+        return Err(policy_err("http_timeout", "connect_http timeoutMs must be 0.." + MAX_CONNECT_HTTP_TIMEOUT_MS.to_string()))
+      }
+      check_http_request(m, c, req.method, req.url, req.headers, req.body, req.secret_ref, req.body_encoding, opts, true)?
+      if req.response_mode != "" && req.response_mode != "text" && req.response_mode != "stage_media" {
+        return Err(policy_err("http_response_mode", "responseMode must be ``, `text`, or `stage_media`"))
+      }
+      if req.response_mode == "stage_media" && !connect_has_capability(m, "attachments_in") {
+        return Err(policy_err("capability_missing", "responseMode `stage_media` requires connect capability `attachments_in`"))
+      }
+      match req.body_file {
+        Some(bf) => check_http_body_file(m, req, bf)?
+        None => ()
       }
       Ok(())
     }
@@ -774,6 +1083,47 @@ pub fn apply_ws_send_secret(payload : String, secret_value : String) -> Result[(
   Ok((out, escaped))
 }
 
+/// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in an HTTPS URL path.
+/// Rejects path-traversal/query-smuggling bytes (`/`, `?`, `#`, `\`, `%`, whitespace, controls, non-ASCII, `..`)
+/// and re-parses the resulting URL to confirm scheme, host, port and query are unchanged.
+pub fn apply_url_path_secret(url : String, secret_value : String) -> Result[String, PolicyError] {
+  check_secret_value(secret_value)?
+  if secret_value.contains("..") {
+    return Err(policy_err("secret_invalid", "a `url_path` secret may not hold `..`"))
+  }
+  for i in 0..<secret_value.length() {
+    let b = secret_value.code_unit_at(i) & 0xFF
+    if b <= 32 || b >= 127 || b == 47 || b == 63 || b == 35 || b == 92 || b == 37 {
+      return Err(policy_err("secret_invalid", "a `url_path` secret may not hold `/`, `?`, `#`, `\\`, `%`, whitespace, control or non-ASCII bytes"))
+    }
+  }
+  let orig = match parse_url(url) {
+    Ok(u) => u
+    Err(e) => return Err(policy_err("bad_url", e))
+  }
+  if orig.scheme != "https" {
+    return Err(policy_err("secret_plaintext", "a `url_path` secret goes only over https://"))
+  }
+  if orig.ip.is_some() {
+    return Err(policy_err("secret_host", "a `url_path` secret may not be sent to an IP address"))
+  }
+  if orig.query.contains(WS_SECRET_PLACEHOLDER) || count_ws_secret_placeholder(url) != 1 ||
+  count_ws_secret_placeholder(orig.path) != 1 {
+    return Err(policy_err("secret_placeholder", "a `url_path` secret URL must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once in its path"))
+  }
+  let idx = url.index_of(WS_SECRET_PLACEHOLDER)
+  let out = url.slice(0, idx) + secret_value + url.slice(idx + WS_SECRET_PLACEHOLDER.length(), url.length())
+  let after = match parse_url(out) {
+    Ok(u) => u
+    Err(e) => return Err(policy_err("bad_url", "URL after secret substitution is invalid: " + e))
+  }
+  if after.scheme != orig.scheme || after.host != orig.host || after.port != orig.port || after.ip.is_some() ||
+  after.query != orig.query {
+    return Err(policy_err("secret_url_changed", "substituting a `url_path` secret changed the URL origin or query"))
+  }
+  Ok(out)
+}
+
 /// Shortest secret a host stores or injects: a shorter one could not be told apart from
 /// ordinary text when a host checks what it hands the plugin.
 pub let MIN_SECRET_BYTES : Int = 4
@@ -854,6 +1204,17 @@ pub fn result_echoes_secret(secrets : Array[String], r : AsyncResult) -> Bool {
       false
     }
     AsyncResult::RuntimeHttpStreamOpened(_, _, _, hs) => {
+      for h in hs {
+        if echoes_secret(secrets, h.name) || echoes_secret(secrets, h.value) {
+          return true
+        }
+      }
+      false
+    }
+    AsyncResult::MediaStaged(_, _, hs, media_handle, _, _, content_type) => {
+      if echoes_secret(secrets, media_handle) || echoes_secret(secrets, content_type) {
+        return true
+      }
       for h in hs {
         if echoes_secret(secrets, h.name) || echoes_secret(secrets, h.value) {
           return true

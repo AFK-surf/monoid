@@ -11,7 +11,7 @@ test "failure_notice_dedup: shared thread retries reuse the first failure notice
   let key = "cl:C1:100.1"
   let inbound = fn(ts : String, words : String, addressed : Bool, bot : Bool) -> Bool {
     let ev = mam_ev("cl", "100.1", ts, words, addressed)
-    match handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, host_connects::ConnectInboundEvent::{ ..ev, from_bot: bot }) {
+    match handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, host_connects::ConnectInboundEvent::{ ..ev, from_bot: bot, card_choices: [] }) {
       Ok(delivered) => delivered
       Err(err) => panic(err)
     }

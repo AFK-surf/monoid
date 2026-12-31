@@ -37,8 +37,9 @@ import { DirectoryIndexes } from "./directory/indexes";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem, type Unstarted } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedPool, type ManagedSize, type ManagedSleepMode, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
+import { DirectoryReplica, type FencePin, type ReplicaFenceHeadSnapshot, type ReplicaFenceSnapshot } from "./directory/replica";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
@@ -46,7 +47,16 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { NO_ENTERPRISE, type DirectoryEnterprise, type SsoRequirement } from "./enterprise";
+import {
+  NO_ENTERPRISE,
+  type DirectoryEnterprise,
+  type OrgSsoFinalizeInput,
+  type OrgSsoFinalizeResult,
+  type OrgSsoLinkCandidate,
+  type OrgSsoLoginConfig,
+  type OrgSsoLoginResolution,
+  type SsoRequirement,
+} from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -76,6 +86,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #compute!: DirectoryCompute;
   #creatingManaged = new Map<string, number>();
   #garden!: DirectoryGarden;
+  #replica!: DirectoryReplica;
   #admin: DirectoryAdmin;
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
@@ -144,15 +155,16 @@ export class CoreDirectory extends DurableObject<Env> {
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
       stationCap: (workspace) => this.#workspaces.stationCap(workspace),
       rigCap: (workspace) => this.#workspaces.rigCap(workspace),
+      workspaceCaps: (workspace) => this.#workspaces.workspaceCaps(workspace),
       seats: (workspace, invited) => this.#workspaces.seats(workspace, invited),
       addEmails: (by, workspace, role, wanted) => this.#members.addEmails(by, workspace, role, wanted),
       addEmailsTx: (by, workspace, role, wanted) => this.#members.addEmailsTx(by, workspace, role, wanted),
       notifyEmailsAdded: (workspace, role, joined, joinedSubs) => this.#members.notifyEmailsAdded(workspace, role, joined, joinedSubs),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
       forgetMailRetry: (workspace, email) => this.#members.forgetMailRetry(workspace, email),
-      enrollment: (sub, workspace, name, rig) => {
+      enrollment: (sub, workspace, name, rig, alone, skipStationCap) => {
         this.#assertWorkspaceNotDeletingSoloOwner(workspace);
-        return this.#stations.enrollment(sub, workspace, name, rig);
+        return this.#stations.enrollment(sub, workspace, name, rig, alone, skipStationCap);
       },
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
@@ -194,6 +206,8 @@ export class CoreDirectory extends DurableObject<Env> {
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
       stationGardenFor: (workspace) => this.#garden.stationGarden(workspace),
       gardenRemoved: (workspace) => this.#garden.removed(workspace),
+      earliestCloudExpiry: () => this.#compute.earliestCloudExpiry(),
+      replicaRemoveWorkspaceTx: (workspace) => this.#replica.removeWorkspaceTx(workspace),
       scheduleExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
     };
     this.#locks = new DirectoryLocks(this.#db, host, this.lockSeen);
@@ -214,6 +228,7 @@ export class CoreDirectory extends DurableObject<Env> {
       sealGrant: async (code) => SEALED + (await seal(this.env, GARDEN_GRANT_PURPOSE, code)),
       unsealGrant: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, GARDEN_GRANT_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
+    this.#replica = new DirectoryReplica(this.#db, host);
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
@@ -224,9 +239,11 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#indexes = new DirectoryIndexes(this.#db, host, left);
     if (left.length > 0) void ctx.blockConcurrencyWhile(() => this.#indexes.arm());
     if (sockets.where(env) === "objects") this.handOff();
-    // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
+    // (an org binding's or timed cloud station's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
     const ends = this.enterprise.earliestExpiry(db);
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
+    const cloudEnds = this.#compute.earliestCloudExpiry();
+    if (typeof cloudEnds === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(cloudEnds * 1000));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
       void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
@@ -282,6 +299,8 @@ export class CoreDirectory extends DurableObject<Env> {
   protected sweep(now: number): boolean {
     const next = this.enterprise.sweepExpiredBindings(nowSeconds());
     if (next !== null) void this.#sockets.activityExpiry(next * 1000);
+    const nextCloud = this.#compute.sweepExpiredCloudStations(nowSeconds());
+    if (nextCloud !== null) void this.#sockets.activityExpiry(nextCloud * 1000);
     return this.#sockets.sweep(now);
   }
 
@@ -360,6 +379,26 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.federatedAccount(issuer, externalSub, email, fallback);
   }
 
+  hasOrgSsoLogin(): boolean {
+    return this.enterprise.hasOrgSsoLogin?.() ?? false;
+  }
+
+  lookupOrgSsoForLogin(query: { org: string } | { email: string }): OrgSsoLoginConfig | null | Promise<OrgSsoLoginConfig | null> {
+    return this.enterprise.lookupOrgSsoForLogin?.(query) ?? null;
+  }
+
+  resolveOrgSsoLogin(input: { org: string; gen: number; issuer: string; oidcSub: string; oidcEmail?: string }): OrgSsoLoginResolution {
+    return this.enterprise.resolveOrgSsoLogin?.(input) ?? { status: "refused", code: "org_sso_unavailable" };
+  }
+
+  checkOrgSsoLinkCandidate(input: { org: string; gen: number; issuer: string; oidcSub: string; email: string }): OrgSsoLinkCandidate {
+    return this.enterprise.checkOrgSsoLinkCandidate?.(input) ?? { ok: false, code: "org_sso_unavailable" };
+  }
+
+  finalizeOrgSsoLogin(input: OrgSsoFinalizeInput): OrgSsoFinalizeResult | Promise<OrgSsoFinalizeResult> {
+    return this.enterprise.finalizeOrgSsoLogin?.(input) ?? { ok: false, code: "org_sso_unavailable" };
+  }
+
   appleAccount(appleSub: string, email: string): { status: "linked" | "conflict"; account: { sub: string; email: string; name: string; picture: string } } | { status: "new" } {
     return this.#workspaces.appleAccount(appleSub, email);
   }
@@ -368,8 +407,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
-    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
+    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId, onlyOrg);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
@@ -421,6 +460,10 @@ export class CoreDirectory extends DurableObject<Env> {
 
   revokeOperatorProvision(sub: string, workspace: string): { ok: true } {
     return this.#workspaces.revokeOperatorProvision(sub, workspace);
+  }
+
+  revokePlatformHubOptIn(sub: string, workspace: string): Promise<{ ok: true }> {
+    return this.#workspaces.revokePlatformHubOptIn(sub, workspace);
   }
 
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
@@ -1024,7 +1067,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.adminCreateWorkspace(by, input, auditBy);
   }
 
-  adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {
+  adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; storage_gib?: unknown; replica_monthly_puts?: unknown; reset?: unknown }): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; storage_gib?: number | null; replica_monthly_puts?: number | null; reset?: true } {
     return this.#admin.adminSetLimits(workspace, input);
   }
 
@@ -1091,8 +1134,14 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.inviteCodes(usedBy, codes);
   }
 
-  createInviteCode(sub: string, note: unknown, days: unknown, beta = false): InviteCodeView {
-    return this.#admin.createInviteCode(sub, note, days, beta);
+  createInviteCode(
+    sub: string,
+    note: unknown,
+    days: unknown,
+    beta = false,
+    options?: { cloud_stations?: unknown; cloud_station_size?: unknown; cloud_station_ttl_seconds?: unknown; platform_hub_opt_in?: unknown },
+  ): InviteCodeView {
+    return this.#admin.createInviteCode(sub, note, days, beta, options);
   }
 
   revokeInviteCode(value: string): void {
@@ -1198,11 +1247,11 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.disconnect(sub, workspace);
   }
 
-  async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+  async createManaged(sub: string, workspace: string, size: ManagedSize | undefined, system: ManagedSystem = "linux", options?: { pool?: ManagedPool; sleep_mode?: ManagedSleepMode }) {
     this.#assertWorkspaceNotDeletingSoloOwner(workspace);
     this.#creatingManaged.set(workspace, (this.#creatingManaged.get(workspace) ?? 0) + 1);
     try {
-      return await this.#compute.createManaged(sub, workspace, size, system);
+      return await this.#compute.createManaged(sub, workspace, size, system, options);
     } finally {
       const next = (this.#creatingManaged.get(workspace) ?? 1) - 1;
       if (next <= 0) this.#creatingManaged.delete(workspace);
@@ -1234,8 +1283,28 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.deleting(sub, workspace, id);
   }
 
-  managedDeleted(sub: string, workspace: string, id: string) {
-    return this.#compute.deleted(sub, workspace, id);
+  managedDeleted(sub: string, workspace: string, id: string, force = false) {
+    return this.#compute.deleted(sub, workspace, id, force);
+  }
+
+  platformCleanupDue(limit: number) {
+    return this.#compute.platformCleanupDue(limit);
+  }
+
+  platformCleanupRetry(id: string) {
+    return this.#compute.platformCleanupRetry(id);
+  }
+
+  platformCleanupDone(id: string) {
+    return this.#compute.platformCleanupDone(id);
+  }
+
+  wakeManagedTarget(sub: string, workspace: string, target: string) {
+    return this.#compute.wakeManagedTarget(sub, workspace, target);
+  }
+
+  updateManagedSleepMode(sub: string, workspace: string, target: string, sleepMode: unknown) {
+    return this.#compute.updateSleepMode(sub, workspace, target, sleepMode);
   }
 
   hubWakeTarget(jwt: string, bodySha256B64: string, workspace: string, station: string) {
@@ -1258,8 +1327,8 @@ export class CoreDirectory extends DurableObject<Env> {
     );
   }
 
-  adminSetWorkspaceHub(workspace: string, enabled: boolean, transportMode?: unknown) {
-    return this.#hub.setWorkspaceHub(workspace, enabled, transportMode);
+  adminSetWorkspaceHub(workspace: string, enabled: boolean | undefined, transportMode?: unknown, platformHubOptIn?: boolean) {
+    return this.#hub.setWorkspaceHub(workspace, enabled, transportMode, platformHubOptIn);
   }
 
   adminSetWorkspaceL4es(workspace: string, enabled: boolean) {
@@ -1272,6 +1341,158 @@ export class CoreDirectory extends DurableObject<Env> {
 
   hubTokenContextForStation(station: string): HubTokenMaterial {
     return this.#hub.tokenMaterialForStation(station);
+  }
+
+  // ── encrypted replica broker ────────────────────────────────────────────
+
+  replicaStatus(sub: string, workspace: string) {
+    return this.#replica.status(sub, workspace);
+  }
+
+  replicaIssueToken(sub: string, workspace: string) {
+    return this.#replica.issueToken(sub, workspace);
+  }
+
+  replicaRevokeToken(sub: string, workspace: string) {
+    return this.#replica.revokeToken(sub, workspace);
+  }
+
+  replicaResolveToken(tokenHash: string, domain: string) {
+    return this.#replica.resolveToken(tokenHash, domain);
+  }
+
+  replicaReservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, ttlSec: number, nowMs: number) {
+    return this.#replica.reservePut(tokenHash, domain, key, sha256, contentLength, ttlSec, nowMs);
+  }
+
+  replicaBeginObjectPut(tokenHash: string, domain: string, key: string, sha256: string, size: number, nowMs: number) {
+    return this.#replica.beginObjectPut(tokenHash, domain, key, sha256, size, nowMs);
+  }
+
+  replicaCommitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number, isReconcile = false) {
+    return this.#replica.commitObjectPut(workspace, opId, key, sha256, size, etag, nowMs, isReconcile);
+  }
+
+  replicaAbortObjectPut(workspace: string, opId: string) {
+    return this.#replica.abortObjectPut(workspace, opId);
+  }
+
+  replicaPrepareFencePublish(
+    tokenHash: string,
+    domain: string,
+    key: string,
+    source: string,
+    size: number,
+    sha256: string,
+    ifNoneMatch: string | null,
+    ifMatch: string | null,
+    expectedPin: FencePin | null,
+    expectedRoot: string | null,
+    nowMs: number,
+    reconciled = false,
+  ) {
+    return this.#replica.prepareFencePublish(tokenHash, domain, key, source, size, sha256, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs, reconciled);
+  }
+
+  replicaCommitFencePublish(
+    workspace: string,
+    opId: string,
+    inflightId: string,
+    key: string,
+    source: string,
+    size: number,
+    sha256: string,
+    expectedOld: ReplicaFenceSnapshot | null,
+    nextPin: FencePin,
+    nextRoot: string | null,
+    newEtag: string,
+    nowMs: number,
+  ) {
+    return this.#replica.commitFencePublish(workspace, opId, inflightId, key, source, size, sha256, expectedOld, nextPin, nextRoot, newEtag, nowMs);
+  }
+
+  replicaAbortFencePublish(workspace: string, opId: string, key: string) {
+    return this.#replica.abortFencePublish(workspace, opId, key);
+  }
+
+  replicaReconcileFence(
+    workspace: string,
+    key: string,
+    expectedLockOpId: string | null,
+    expectedCurEtag: string | null,
+    snapshot: ReplicaFenceHeadSnapshot | null,
+    nowMs: number,
+  ) {
+    return this.#replica.reconcileFence(workspace, key, expectedLockOpId, expectedCurEtag, snapshot, nowMs);
+  }
+
+  replicaBeginGcDelete(
+    tokenHash: string,
+    domain: string,
+    fenceKey: string,
+    source: string,
+    ifMatch: string,
+    expectedPin: FencePin,
+    expectedRoot: string | null,
+    nowMs: number,
+    reconciled = false,
+  ) {
+    return this.#replica.beginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot, nowMs, reconciled);
+  }
+
+  replicaRenewGcLock(workspace: string, fenceKey: string, opId: string, nowMs: number) {
+    return this.#replica.renewGcLock(workspace, fenceKey, opId, nowMs);
+  }
+
+  replicaFinishGcDelete(
+    workspace: string,
+    fenceKey: string,
+    opId: string,
+    deletedKeys: readonly string[],
+    snapshotGen: number,
+    startedAtSec: number,
+  ) {
+    return this.#replica.finishGcDelete(workspace, fenceKey, opId, deletedKeys, snapshotGen, startedAtSec);
+  }
+
+  replicaCleanupDue(nowSec: number, limit = 10) {
+    return this.#replica.cleanupDue(nowSec, limit);
+  }
+
+  replicaCleanupRetry(workspace: string, nextAt: number) {
+    return this.#replica.cleanupRetry(workspace, nextAt);
+  }
+
+  replicaCleanupDone(workspace: string) {
+    return this.#replica.cleanupDone(workspace);
+  }
+
+  replicaExpiredPresignsDue(nowSec: number, limit = 20) {
+    return this.#replica.expiredPresignsDue(nowSec, limit);
+  }
+
+  replicaConfirmPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, actualSize: number, etag: string | null, nowSec: number) {
+    return this.#replica.confirmPresign(workspace, key, generation, expectedExpiresAt, actualSize, etag, nowSec);
+  }
+
+  replicaExpirePresign(workspace: string, key: string, generation: number, expectedExpiresAt: number) {
+    return this.#replica.expirePresign(workspace, key, generation, expectedExpiresAt);
+  }
+
+  replicaRetryExpiredPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, nextCheckAt: number) {
+    return this.#replica.retryExpiredPresign(workspace, key, generation, expectedExpiresAt, nextCheckAt);
+  }
+
+  replicaStaleInflightDue(cutoffSec: number, nowSec: number, limit = 20) {
+    return this.#replica.staleInflightDue(cutoffSec, nowSec, limit);
+  }
+
+  replicaRetryStaleInflight(id: string, nextCheckAt: number) {
+    return this.#replica.retryStaleInflight(id, nextCheckAt);
+  }
+
+  replicaPruneMonthlyUsage(beforeMonth: string) {
+    return this.#replica.pruneMonthlyUsage(beforeMonth);
   }
 
   // ── bug reports (feedback) ──────────────────────────────────────────────

@@ -351,6 +351,13 @@ fn pv_left_after(t : ui::Tester, ms : Double, ended? : Bool) -> Option[(String, 
   t.run_for(ui::move_most_ms)
   let id = collections::opt_unwrap(sfbase::viewer.get()).id()
   let n = pv_player(t)
+  // Taking a video back to 0.0 seeks its Media (clearing Invar's held start_pending target).
+  if ms == 0.0 && !ended {
+    match collections::opt_bind(sfbase::viewer.get(), fn(v) { v.media }) {
+      Some(m) => m.seek(0.0)
+      Option::None => ()
+    }
+  }
   t.set_player(n, position=ms, duration=42000.0, ended=ended)
   t.draw()
   t.back()

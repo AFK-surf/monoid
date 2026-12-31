@@ -192,7 +192,7 @@ fn ClientCore::page_rows_changed(self : ClientCore, sc : ChatsChangedScope) -> U
     self.chat_page_reads.count_work("fallback", 1)
     deps.changed("station:" + st)
   } else {
-    for n in sc.batch_threads.keys() { deps.changed(chat_thread_key(st, n)) }
+    for n in sc.batch_threads.keys() { deps.changed(chat_thread_key_i64(st, n)) }
     for s in sc.batch_sessions.keys() { deps.changed(page_session(st, s)) }
   }
   deps.changed("unknown")

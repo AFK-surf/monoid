@@ -84,6 +84,7 @@ struct ChatJump {
 enum ChatStandAt {
   AtWindow(Double)
   UnderBar(Double)
+  SoughtUnderBar(Double)
 }
 
 ///|
@@ -92,6 +93,7 @@ fn chat_stand_offset(at : ChatStandAt, cover : Double) -> Double {
   match at {
     .AtWindow(kept) => sfbase::kept_place_under(kept, cover)
     .UnderBar(into) => into
+    .SoughtUnderBar(_) => 0.0
   }
 }
 
@@ -379,7 +381,10 @@ fn chat_stand(jump : ChatJump, place : view::ListPlace[String], k : String, at :
   }
   jump.landing = true
   jump.stood = (Option::None, "", 0.0)
-  place.bring(k, slice=slice, offset=chat_stand_offset(at, cover), glide=glide, sought=sought)
+  match at {
+    .SoughtUnderBar(lead) => place.bring_sought(k, slice=slice, under=lead)
+    _ => place.bring(k, slice=slice, offset=chat_stand_offset(at, cover), glide=glide, sought=sought)
+  }
 }
 
 ///|
@@ -404,6 +409,11 @@ fn chat_stand_again(jump : ChatJump, place : view::ListPlace[String], to : Doubl
       sfbase::kept_place_under(kept, now)
     }
     UnderBar(into) => into - (to - now)
+    SoughtUnderBar(lead) => {
+      jump.stand_cover = to
+      place.bring_sought(k, slice=slice, under=lead + (to - now))
+      return
+    }
   }
   jump.stand_cover = to
   place.bring(k, slice=slice, offset=offset, glide=gliding, sought=sought)
@@ -426,16 +436,24 @@ fn chat_stand_left(jump : ChatJump, chat : String) -> Unit {
 }
 
 ///|
+/// Whether jumping to message `m`'s pending ask (`card`) should target the card itself
+/// (the card carries its own title/context/quote, or the message body is blank) rather than the body's top.
+fn chat_should_seek_card(m : sfbase::Message, card : Bool) -> Bool {
+  guard card else { return false }
+  let has_ctx = match m.card { Some(c) => sfbase::card_has_context(c); None => false }
+  has_ctx || utf16::trim(m.text, chars=" \n\t\r") == ""
+}
+
+///|
 /// Which slice of message `m` in row `k` holds what a go-to brings before
-/// the eyes: its last where its ask is what is gone to (`card`); where it is drawn in slices, the one
-/// the passage a quote quoted is in (`passage`), else the one where the `at`th time of `words` is (markdown_piece_with);
-/// its first else.
+/// the eyes: its last where its ask is what is gone to (`card`) and the card itself is sought; where it is drawn in
+/// slices, the one the passage a quote quoted is in (`passage`), else the one where the `at`th time of `words` is
+/// (markdown_piece_with); its first else.
 fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase::Message, card : Bool, passage : String, words : Array[String], at : Int) -> Int {
   let n = rs.slices(k)
   guard n > 1 else { return 0 }
   if card {
-    let has_ctx = match m.card { Some(c) => sfbase::card_has_context(c); None => false }
-    return if has_ctx || utf16::trim(m.text, chars=" \n\t\r") == "" {
+    return if chat_should_seek_card(m, true) {
       n - 1
     } else {
       0
@@ -767,7 +785,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               }
             }
             match picked {
-              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx, g.opened_chats))))
+              Some((idx, m)) => Some((k, m, row, Some((g, idx))))
               Option::None => None
             }
           }
@@ -809,12 +827,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     match at {
       Some((k, m, row, group_hit)) => {
         // Jumping to a notice inside a collapsed NoticeGroup marks target sought; only groups with a collapse toggle
-        // (> notice_run_whole) persist open/window state so 2-3 item jumps never lock open when a 4th item arrives.
+        // (notice_run_folds) persist open/window state so a jump in one that has none never locks it open as more come.
         match group_hit {
-          Some((first_ts, count, idx, opened_chats)) => {
-            let gk = notice_group_state_key(chat, first_ts, opened_chats)
+          Some((g, idx)) => {
+            let count = g.count
+            let gk = notice_group_state_key(chat, g.first_ts, g.opened_chats)
             notice_group_sought.put(gk, m.ts)
-            if count > notice_run_whole {
+            if notice_run_folds(g) {
               let win_start = if idx + notice_group_page <= count {
                 idx - idx % notice_group_page
               } else if count > notice_group_page {
@@ -825,7 +844,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
               view::answering(fn() {
                 notice_group_windows.put(gk, (win_start, win_end))
-                notices_open.put(gk, true)
+                notice_run_put(chat, g, true)
               })
             }
           }
@@ -877,6 +896,11 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         let asked = came && cv.state_ask != Some(target) && asks_of(cv).contains(target)
         sfbase::go_to_asks.remove(chat)
         let card = jump.ask_to == target || asked
+        let card_ctx_or_blank = chat_should_seek_card(m, card)
+        // A standalone OS notification window (chat-notice) exists solely to show the asked decision,
+        // so it still targets bare cards via bring(..., sought=true) (keeping short questions visible when they fit).
+        let standalone_ask = came && v.lent(sfbase::standalone_chat_lent) is Some(_)
+        let seek_card = card_ctx_or_blank || (card && standalone_ask)
         jump.ask_to = -1.0
         jump.around = -1.0
         jump.beyond = -1.0
@@ -893,6 +917,9 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           0
         } else if finds {
           chat_piece_sought(rs, k, row, m, false, "", find_words_in(chat), find_k())
+        } else if card && standalone_ask {
+          let n = rs.slices(k)
+          if n > 1 { n - 1 } else { 0 }
         } else {
           chat_piece_sought(rs, k, row, m, card, passage, words, sf::found_all)
         }
@@ -904,14 +931,21 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           Some(off) => off
           Option::None => sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
         }
-        // (where the reader is: the message, where its first slice is the one brought)
-        jump.went = if pk == 0 { (target, off) } else { (-1.0, 0.0) }
+        // (where the reader is: the message, where its first slice is the one brought and the card itself is not sought)
+        jump.went = if pk == 0 && !seek_card { (target, off) } else { (-1.0, 0.0) }
         // (back where the reader was: where it was in the window, as kept (its piece's top, where that is brought),
-        // whatever covers its top; else under what covers it as a go-to puts it)
+        // whatever covers its top; when seeking a contextual/blank-body card itself, align its top under the bar via
+        // bring_sought so tall cards never get centered with their title clipped off; else under what covers it as a
+        // go-to puts it)
         let stand_at = match (back_at, back) {
           (Some((_, poff)), _) => AtWindow(poff)
           (None, Some(off)) => AtWindow(off)
-          (None, None) => UnderBar(sfbase::kept_place_under(off, c))
+          (None, None) =>
+          if card_ctx_or_blank && !finds && passage == "" && words.length() == 0 {
+            SoughtUnderBar(sf::dmax(0.0, signals::untracked(top) - c))
+          } else {
+            UnderBar(sfbase::kept_place_under(off, c))
+          }
         }
         // (what was meant in it before the eyes too, where it lies low in a long message: a search's words, a quote's
         // passage, the bell's ask; not back where the reader was: ListPlace::bring's `sought`, what its words mark:
@@ -929,7 +963,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // there: back where the reader was, nothing of it shown; ⌘F's, its words marked by the find, nothing flashing;
         // a search's, its words typed in ⌘F's bar, the reader at this message of what it finds, so the bar's marks are
         // the only ones and closing it lets them go (find_open_found), nothing flashing; else it flashes, from now)
-        jump.asked_card.set(if card { k } else { "" })
+        jump.asked_card.set(if seek_card { k } else { "" })
         if back is Option::None && !finds {
           if words.length() > 0 {
             jump.flashed_notice.set(("", "", -1.0))
@@ -940,7 +974,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
             if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
               match group_hit {
-                Some((_, _, _, true)) => {
+                Some((g, _)) if g.opened_chats => {
                   jump.flashed.set(("", -1.0, ""))
                   jump.flashed_notice.set((k, m.ts, at))
                 }
@@ -1374,6 +1408,34 @@ fn chat_rail_ticks(said : (Array[Int], Array[Double], Array[String]), reader : (
 }
 
 ///|
+/// Total layout height of `chat_rail_press` for `ticks` (exact mirror of `min_h=rail_press_w`, `py=rail_pad`,
+/// `justify=JCenter`, with no layout read-back).
+fn chat_rail_height(ticks : Array[ChatRailTick]) -> Double {
+  let room = tick_thick + tick_gap.px()
+  let tall = collections::arr_fold(ticks, 0.0, fn(a, t) { a + room + (if t.day { tick_day_gap.px() } else { 0.0 }) })
+  sf::dmax(rail_press_w, tall + 2.0 * rail_pad.px())
+}
+
+///|
+/// Vertical center coordinate of tick `target` within `chat_rail_press`.
+fn chat_rail_tick_center_y(ticks : Array[ChatRailTick], target : Int) -> Double {
+  let room = tick_thick + tick_gap.px()
+  let tall = collections::arr_fold(ticks, 0.0, fn(a, t) { a + room + (if t.day { tick_day_gap.px() } else { 0.0 }) })
+  let rail_h = sf::dmax(rail_press_w, tall + 2.0 * rail_pad.px())
+  let mut top = sf::dmax(rail_pad.px(), (rail_h - tall) / 2.0)
+  for t in ticks {
+    if t.day {
+      top = top + tick_day_gap.px()
+    }
+    if t.i == target {
+      return top + room / 2.0
+    }
+    top = top + room
+  }
+  0.0
+}
+
+///|
 /// Index (`t.i`) of the tick in `ticks` nearest to vertical coordinate `y` within `chat_rail_press` (exact mirror of
 /// its `min_h=rail_press_w`, `py=rail_pad`, `justify=JCenter` layout, with no layout read-back). Returns -1 when empty.
 fn chat_rail_tick_index_at(ticks : Array[ChatRailTick], y : Double) -> Int {
@@ -1396,6 +1458,25 @@ fn chat_rail_tick_index_at(ticks : Array[ChatRailTick], y : Double) -> Int {
     top = top + room
   }
   best
+}
+
+///|
+/// Nearest tick index with `rail_tick_hyst` (1 pt) midline hysteresis against `current` for adjacent ticks.
+fn chat_rail_tick_index_hyst(ticks : Array[ChatRailTick], y : Double, current : Option[Int]) -> Int {
+  let raw = chat_rail_tick_index_at(ticks, y)
+  guard raw >= 0 else { return -1 }
+  match current {
+    Some(cur) if cur != raw && cur >= 0 && cur < ticks.length() && (raw - cur).abs() == 1 => {
+      let cur_c = chat_rail_tick_center_y(ticks, cur)
+      let raw_c = chat_rail_tick_center_y(ticks, raw)
+      let mid = (cur_c + raw_c) / 2.0
+      if (raw > cur && y <= mid + rail_tick_hyst) || (raw < cur && y >= mid - rail_tick_hyst) {
+        return cur
+      }
+      raw
+    }
+    _ => raw
+  }
 }
 
 ///|
@@ -1557,30 +1638,142 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         open_outline(src, r, th, current, from=.Node(press), side=.Left, along=.Middle, stint=signals::untracked(stint))
       }, fn(press) {
         sf::style_node(press, fn() { chat_rail_press() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
-        // (what of the rail the pointer is on: a day's gap or a tick, asked of the press once, chat_rail_piece_at)
-        let pointed_piece = fn() -> Int {
-          if press.pointed_in() {
-            press.pointer_piece(fn(_px, py) { chat_rail_piece_at(ticks.get(), py) })
-          } else {
-            -1
+        let ptr_state = RailPointerState::new()
+        let rail_active : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+        let rail_hovered : signals::Signal[Option[Int]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+        let rail_day : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+        let stop_ptr : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+        let stop_layout : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+        let layout_seen : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+        let last_valid_at : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+        let unlock_due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+        let stop_unlock = fn() {
+          match unlock_due.v {
+            Some(s) => s()
+            Option::None => ()
           }
+          unlock_due.v = Option::None
+        }
+        let sync_ptr = fn() {
+          rail_active.set(ptr_state.engaged)
+          rail_hovered.set(ptr_state.hovered_idx)
+          rail_day.set(ptr_state.pointed_day)
+        }
+        let panel_open : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+        let panel_card : signals::Ref[() -> Option[view::View]] = signals::ref_new(fn() { Option::None })
+        let disengage = fn() {
+          stop_unlock()
+          let stop = stop_ptr.v
+          stop_ptr.v = fn() { }
+          stop()
+          let sl = stop_layout.v
+          stop_layout.v = fn() { }
+          sl()
+          layout_seen.v = Option::None
+          ptr_state.reset()
+          sync_ptr()
+        }
+        let resync_here = fn(ts : Array[ChatRailTick], placed_h : Double) {
+          guard ptr_state.engaged else { return }
+          let expected_h = chat_rail_height(ts)
+          if (placed_h - expected_h).abs() > 0.5 {
+            // Layout has not updated `press` height yet: clear stale lock/hold without false disengage on old coords.
+            stop_unlock()
+            ptr_state.locked_tick = Option::None
+            ptr_state.pending_hold = false
+            ptr_state.min_lock_x = 0.0
+            return
+          }
+          match press.pointer_here() {
+            Option::None => {
+              last_valid_at.v = Option::None
+              disengage()
+            }
+            Some((lx, ly)) => {
+              let open = signals::untracked(fn() { (panel_open.v)() })
+              ptr_state.resync(lx, ly, ts, open, ui::scroll_bar_room)
+              if !ptr_state.engaged {
+                disengage()
+              } else {
+                last_valid_at.v = Some(press.tree.pointer_said())
+                stop_unlock()
+                sync_ptr()
+              }
+            }
+          }
+        }
+        let handle_pointer = fn(pos : Option[(Double, Double)]) {
+          match pos {
+            Option::None => {
+              last_valid_at.v = Option::None
+              disengage()
+            }
+            Some((lx, ly)) => {
+              let ts = signals::untracked(fn() { ticks.get() })
+              let open = signals::untracked(fn() { (panel_open.v)() })
+              let placed_h = press.placed_window_now().3
+              let expected_h = chat_rail_height(ts)
+              let timer : RailLockTimer = if (placed_h - expected_h).abs() > 0.5 {
+                if rail_in_tolerance(lx, ly, sf::dmax(expected_h, placed_h), open, ui::scroll_bar_room) {
+                  ptr_state.locked_tick = Option::None
+                  ptr_state.pending_hold = false
+                  ptr_state.min_lock_x = 0.0
+                  .Cancel
+                } else {
+                  ptr_state.reset()
+                  .Cancel
+                }
+              } else {
+                ptr_state.move_to(lx, ly, ts, open, ui::scroll_bar_room)
+              }
+              if !ptr_state.engaged {
+                // Keep last_valid_at intact on tolerance exit so hover_surface_controller's aiming corridor reads it.
+                disengage()
+                return
+              }
+              last_valid_at.v = Some(press.tree.pointer_said())
+              match timer {
+                .Cancel => stop_unlock()
+                .Keep => ()
+                .Arm => {
+                  stop_unlock()
+                  let at = press.cause_at()
+                  unlock_due.v = Some(press.at_moment(at + rail_lock_hold_ms, fn() {
+                    unlock_due.v = Option::None
+                    ptr_state.unlock(signals::untracked(fn() { ticks.get() }))
+                    sync_ptr()
+                  }, loc="src/sfpages/chat_jump_node.pion@stillfail"))
+                }
+              }
+              sync_ptr()
+            }
+          }
+        }
+        let engage = fn() {
+          guard !ptr_state.engaged else { return }
+          ptr_state.engaged = true
+          layout_seen.v = Option::None
+          stop_layout.v = press.on_layout(fn(x, y, w, h) {
+            let now = (x, y, w, h)
+            match layout_seen.v {
+              Option::None => layout_seen.v = Some(now)
+              Some(was) if was == now => ()
+              Some(_) => {
+                layout_seen.v = Some(now)
+                resync_here(signals::untracked(fn() { ticks.get() }), h)
+              }
+            }
+          })
+          stop_ptr.v = press.on_window_pointer(fn(pos) { handle_pointer(pos) })
+          handle_pointer(press.pointer_here())
         }
         // (the heading of the day whose gap the pointer is in: said by a tip, no tick lit nor the outline opened there)
         let pointed_day = fn() -> String {
-          let p = pointed_piece()
-          if p <= -2 {
-            match collections::arr_get(ticks.get(), -2 - p) {
-              Option::Some(t) => t.name
-              Option::None => ""
-            }
-          } else {
-            ""
-          }
+          if rail_active.get() { rail_day.get() } else { "" }
         }
         let hovered_idx = fn() -> Option[Int] {
-          if sf::pointer_rests() && pointed_day() == "" {
-            let i = pointed_piece()
-            if i >= 0 { Some(i) } else { Option::None }
+          if sf::pointer_rests() && rail_active.get() {
+            rail_hovered.get()
           } else {
             Option::None
           }
@@ -1599,13 +1792,12 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         let panel_held : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let panel_held_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
         // A day gap can keep the panel open, but only a tick can open it.
-        let panel_open : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let hand = sf::hover_panel_node(tips, press, sf::t("web-main.outline.title"), fn(col, close) {
           let cv = signals::untracked(view)
           guard cv.thread is Some(th) && signals::untracked(fn() { said.get() }) is Some((_, seqs, _)) else { return }
           let (seq, at_end) = jump.reader.untracked()
           let current = outline_current(seqs, seq, at_end)
-          open_outline_hover_body(col, src, r, th, current, close, signals::untracked(stint), hovered_seq, fn() { sf::pointer_rests() && press.pointed_in() }, fn(h) {
+          open_outline_hover_body(col, src, r, th, current, close, signals::untracked(stint), hovered_seq, fn() { sf::pointer_rests() && rail_active.get() }, fn(h) {
             panel_held.v = h
             panel_held_ver.set(panel_held_ver.untracked() + 1)
             col.owns(fn() {
@@ -1617,9 +1809,44 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }, held=fn() {
           panel_held_ver.get() |> ignore
           (panel_held.v)()
-        }, pointed=fn() { press.pointed_in() && (pointed_day() == "" || (panel_open.v)()) }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        }, pointed=fn() { rail_active.get() && (pointed_day() == "" || (panel_open.v)()) }, pointed_at=fn() { last_valid_at.v }, loc="src/sfpages/chat_jump_node.pion@stillfail")
         panel_open.v = hand.open
+        panel_card.v = hand.card
         hover_close.v = hand.close
+        press.when_active(fn() {
+          fn() {
+            last_valid_at.v = Option::None
+            disengage()
+          }
+        })
+        |> ignore
+        press.reacts(fn() { chat_rail_layout_key(ticks.get()) }, at_start=false, fn(_) {
+          resync_here(signals::untracked(fn() { ticks.get() }), press.placed_window_now().3)
+        })
+        press.reacts(fn() {
+          let on_card = match (panel_card.v)() {
+            Some(c) => c.pointed_in()
+            Option::None => false
+          }
+          (press.pointed_in(), press.takes_input(), ui::pointing() is .Mouse, on_card, (panel_open.v)())
+        }, fn(st) {
+          let (in_press, takes, is_mouse, on_card, is_open) = st
+          if !takes || !is_mouse || on_card {
+            if !takes || !is_mouse {
+              last_valid_at.v = Option::None
+            }
+            disengage()
+          } else {
+            if !is_open && (ptr_state.locked_tick is Some(_) || ptr_state.pending_hold) {
+              stop_unlock()
+              ptr_state.unlock(signals::untracked(fn() { ticks.get() }))
+              sync_ptr()
+            }
+            if in_press && !ptr_state.engaged {
+              engage()
+            }
+          }
+        })
         // (by the press pointed at, not `within`: that marks the press as only pointing (View::points), which takes its
         // presses and tap gesture away; beside the pointer, as far left of it as the longest tick
         // reaches in from the press's right and a little more, so from wherever in the press the pointer is it covers
@@ -1636,8 +1863,20 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // (the hand's, a finger's or the pointer's: the message of the tick it went down on; touch long-press opens the
         // hover panel)
         .gesture(ui::touch_slop(), tap=fn(d) {
+          let ts = signals::untracked(fn() { ticks.get() })
+          let target = if sf::pointer_rests() && ptr_state.engaged {
+            match ptr_state.hovered_idx {
+              Some(hi) => collections::arr_get(ts, hi)
+              Option::None => chat_rail_tick_at(ts, d.y, d.h)
+            }
+          } else {
+            chat_rail_tick_at(ts, d.y, d.h)
+          }
+          stop_unlock()
+          ptr_state.unlock(ts)
+          sync_ptr()
           (hand.close)()
-          match chat_rail_tick_at(signals::untracked(fn() { ticks.get() }), d.y, d.h) {
+          match target {
             Some(t) => go(t)
             Option::None => ()
           }
@@ -1716,6 +1955,8 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }, loc="src/sfpages/chat_jump_node.pion@stillfail")
         jump.rail_at = Some(press)
         press.owns(fn() {
+          last_valid_at.v = Option::None
+          disengage()
           rail_hover_unregister(closer_id)
           if collections::opt_map(jump.rail_at, fn(b) { b.id() }) == Some(press.id()) {
             jump.rail_at = Option::None

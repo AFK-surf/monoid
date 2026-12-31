@@ -2242,7 +2242,7 @@ let chats_asked_order : Array[String] = []
 pub let window_tall : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: rows.mbt:178:5:35:35
-pub let chat_row_least : Double = 34.0
+pub let chat_row_least : Double = 30.0
 
 // origin: rows.mbt:199:5:32:32
 pub let chat_grow_rows : Int = 20
@@ -2544,6 +2544,12 @@ pub let vault_oauth_of : signals::Ref[(String, String, String, String, (Result[S
   done(Err(""))
 })
 
+// monoid-process-global: installed once by stillfail main so sfpages can launch org SSO via sfcore's browser flow
+pub let org_sso_of : signals::Ref[Option[(String, String, String, (Result[String, String]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: installed once by stillfail main so sfpages can cancel active org SSO browser listeners
+pub let org_sso_cancel_of : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
 // origin: settings_core.mbt:36:5:60:72
 pub let share_card_of : signals::Ref[(Source, Workspace) -> Unit] = signals::ref_new(fn(_, _) { })
 
@@ -2638,7 +2644,7 @@ pub let clear_vault_secrets : signals::Ref[(String, String) -> Unit] = signals::
 pub let clear_account_ui_secrets : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: source.mbt:728:1:34:68
-let last_accounts : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+let last_accounts : signals::Ref[Option[core_bus::Rows[core_bus::TypedWorkspaceAccountInfo]]] = signals::ref_new(Option::None)
 
 // origin: source.mbt:733:1:46:65
 let workspace_owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
@@ -5986,4 +5992,7 @@ let init_station_reads : Unit = {
   settings::terminals_view_read.v = terminals_view
   settings::terminals_typed_only.v = terminals_typed_only
   settings::lock_prompts_view_read.v = lock_prompts_view
+  settings::rigs_view_read.v = rigs_view_of
+  settings::devices_view_read.v = devices_view_of
+  settings::passwords_view_read.v = passwords_view_of
 }

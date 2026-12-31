@@ -93,10 +93,10 @@ fn chat_page_reset() -> Unit {
 ///|
 /// The bar's summary of chat `r`'s services and jobs (whether it has any, none of them listed), which the bar holds,
 /// where the page reads it so (STILLFAIL_SWR_VIEWS); None else.
-fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json] {
+fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[core_bus::TypedChatJobsView] {
   // (none where the workspace's org hid 后台任务 from the person)
   if (src.swr_views)() && sfbase::jobs_allowed_at(r.station) {
-    src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
+    sfbase::chat_jobs_view_of(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value)
   } else {
     Option::None
   }
@@ -120,7 +120,7 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     _ => chat_jobs_wait.v = Option::None
   }
   if !own_.jobs_open.untracked() {
-    let summary = signals::untracked(fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value })
+    let summary = signals::untracked(fn() { sfbase::chat_jobs_view_of(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) })
     if summary is Some(_) && !sfbase::chat_jobs_has_services(summary) {
       side_tab_open(src, r, "jobs")
       return
@@ -132,7 +132,7 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   }
   // (none said in so many words: a summary saying nothing of it is no word that it has none)
   let none = match signals::untracked(fn() { jobs_summary(src, r) }) {
-    s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => !sfbase::chat_jobs_has_services(s)
+    Some(s) => !sfbase::chat_jobs_has_services(Some(s))
     _ => false
   }
   let asks = if none { [] } else { [("chatJobs", sfbase::chat_params(r))] }
@@ -416,7 +416,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
       } else {
         None
       }
-      let jobs_view = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
+      let jobs_view = sfbase::chat_jobs_view_of(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value)
       let jobs = if sfbase::chat_jobs_has_services(jobs_view) {
         Some((jobs_toggle, sfbase::chat_jobs_service_alarm(jobs_view) != ""))
       } else {

@@ -1,4 +1,4 @@
-// The reader's and builders' modes (`stillfail-pion --data`, `--serve`, `--sessions`, `--builder <mode>`), each run by
+// The reader's and builders' modes (`stillfail-pion --data`, `--serve`, `--builder <mode>`), each run by
 // the station's one reader program (src/read/mb-reader.ts `readerBinary`), with what each does to the station's state:
 // the tests' record of them (reader-program.test.ts checks it against what `stillfail-pion --version` says), the
 // station choosing nothing by mode.
@@ -34,10 +34,6 @@ export const READER_MODES = {
   serve: {
     sideEffect: "network",
     note: "Device request server over Unix socket (--serve)",
-  },
-  sessions: {
-    sideEffect: "write-db",
-    note: "Session actors, #jobs, #remote, #live with SQLite writes (--sessions)",
   },
   memory: {
     sideEffect: "write-fs",

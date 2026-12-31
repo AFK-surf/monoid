@@ -136,6 +136,7 @@ test "a new session of a connect's automatic run is made on medium, said made, a
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let made : Array[String] = []
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev, auto=connect_auto(cfg, "sl", false), made=made) == Ok(true), "taken")
@@ -151,6 +152,7 @@ test "a new session of a connect's automatic run is made on medium, said made, a
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }, auto=connect_auto(cfg, "sl", false), made=made2)
   mt_check(made2.length() == 0, "asked once")
   mt_check(tier_apply_connect(db, row, tier_run(data, mt_tier(cfg, "low"))), "put on its tier")
@@ -257,6 +259,7 @@ test "a tier's session keeps its whole pool of accounts, pinned only where it ke
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev, auto=connect_auto(cfg, "sl", false)) == Ok(true), "taken")
   let read = fn() -> Map[String, base_codec::Json] { match db.first("SELECT * FROM sessions WHERE key='sl:C1:1700.001'", []) { Ok(Some(r)) => r; _ => panic("session") } }
@@ -304,6 +307,7 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let made_rt : Array[String] = []
   // Even if connect_auto is present, explicit_runtime wins in inbound_run and skips TierWaits.
@@ -318,6 +322,7 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let made_m : Array[String] = []
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000100L, ev_m, auto=connect_auto(cfg, "sl", false), made=made_m) == Ok(true), "taken with explicit model")
@@ -368,6 +373,7 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
     weixin_base_url: "",
     weixin_cdn_base_url: "",
     weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [],
+    plugin_id: "", plugin_config_json: "{}", plugin_bot_name: "", plugin_bot_id: "", plugin_secret_ref: "",
     weixin_bot_name: "",
     weixin_binding_id: "",
     owner_email: "",
@@ -391,6 +397,7 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let made_auto : Array[String] = []
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000200L, ev_auto, auto=connect_auto(cfg, "sl", false), made=made_auto) == Ok(true), "non-explicit uses auto")

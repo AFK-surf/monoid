@@ -1,7 +1,5 @@
 // 1:1 port of `station/mb/src/pieces/pieces_test.mbt`.
 
-import "base64"
-
 fn make_bytes(n : Int, f : (Int) -> Byte) -> Bytes {
   let out = Bytes::new(n)
   for i in 0..<n {
@@ -106,34 +104,6 @@ test "pieces: standalone newlines and single-byte endings" {
   assert(l3.length() == 1)
   assert(bytes_eq(l3[0], "xyz".to_bytes()))
   assert(p.size == 1)
-}
-
-test "pieces: base64_into short strings and tails" {
-  let texts = ["", "a", "ab", "abc", "abcd", "say:é中😀\n", "x\n"]
-  let tails = ["".to_bytes(), "\n".to_bytes()]
-  for i in 0..<texts.length() {
-    let b = texts[i].to_bytes()
-    for j in 0..<tails.length() {
-      let out = StringBuilder::new()
-      base64_into(out, b, tails[j])
-      let want = base64::encode(concat_bytes(b, tails[j]))
-      assert(out.to_string() == want)
-    }
-  }
-}
-
-test "pieces: base64_into across 48 KiB chunk boundaries" {
-  let sizes = [49151, 49152, 49153, 49154, 147457]
-  let tails = ["".to_bytes(), "\n".to_bytes()]
-  for i in 0..<sizes.length() {
-    let b = make_bytes(sizes[i], fn(k : Int) -> Byte { ((k * 7) & 0xFF) as Byte })
-    for j in 0..<tails.length() {
-      let out = StringBuilder::new()
-      base64_into(out, b, tails[j])
-      let want = base64::encode(concat_bytes(b, tails[j]))
-      assert(out.to_string() == want)
-    }
-  }
 }
 
 test "pieces: rest takes unterminated trailing bytes once" {

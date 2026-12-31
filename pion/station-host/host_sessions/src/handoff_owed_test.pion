@@ -28,10 +28,41 @@ fn ho_waiting(db : sql_db::Db, sets : String, at : base_codec::Json) -> Unit {
 }
 
 /// A store where session s-1 of a connect has two threads of it, om_1 (1) and om_2 (2), and a chat of still.fail itself (3).
-fn ho_store(tag : String) -> (String, station_store::Store) {
+fn ho_mem_store(dir : String) -> station_store::Store {
+  let key = "tpl:hs-base"
+  let need = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(key) })
+  if need {
+    let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(src, 1).is_ok(), "hs mem init_schema")
+    debug_assert(sched_policy_ensure(src).is_ok(), "policies table")
+    let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+    let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+    for p in ["a", "b", "or"] { fo_set_status(src, p, ok_chk, q0) }
+    let built = match src.into_backup_template() {
+      Some(t) => t
+      None => { src.close(); panic("hs mem backup template") }
+    }
+    CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+      if !m.contains(key) { m.set(key, built) } else { built.close() }
+    })
+  }
+  let db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let ok = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get(key) { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  debug_assert(ok, "copy hs mem template")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  let tracker = station_store::TimedTracker::new()
+  db.enable_global_timing(true)
+  db.set_timing_hook(Some(fn(who : String, sql : String, ms : Int64, rows : Int, failed : Option[String]) -> Unit { tracker.record(sql, ms, rows, who, failed=failed) }))
+  station_store::Store::{ db: db, path: dir + "/stillfail.db", schema_version: station_store::SCHEMA_VERSION, tracker: tracker, efforts_index: efforts_index }
+}
+
+fn ho_store(tag : String, mem~ : Bool = false) -> (String, station_store::Store) {
   let dir = hs_dir("owed-" + tag)
   hs_config(dir, false, false)
-  let store = hs_store(dir)
+  let store = if mem { ho_mem_store(dir) } else { hs_store(dir) }
   hs_seed_connect(store.db, "s-1", "a", "om_1")
   jno_must_run(store.db, "DELETE FROM entries", [])
   jno_must_run(store.db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(2,'feishu:feishu-1','oc_1','om_2','T','lin@example.com',1),(3,'chat','CHAT','3.1','T','lin@example.com',1)", [])
@@ -71,7 +102,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
     )
   }
   let under_way = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT id FROM turns WHERE ended_at IS NULL),'') AS v", []) }
-  // (as this station begins or ends a turn: sessions_actors' store)
+  // (as this station begins or ends a turn: turn_store.pion)
   let marked = fn(turn : String, over : Bool) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }).is_ok(), "marked") }
   for word in story.split(" ") {
     clock += 10L
@@ -260,7 +291,7 @@ fn ho_reset_story(db : sql_db::Db, has_tbl : Map[String, Bool]) -> Unit {
 
 test "handoff_owed: what was given and is not settled goes along, with what waits, and nothing that was answered or put to rest" (w : World) {
   station_sys::set_world(w)
-  let (story_dir, story_store) = ho_store("story")
+  let (story_dir, story_store) = ho_store("story", mem=true)
   let story_tbls : Map[String, Bool] = Map::new()
   match story_store.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','turns','entries','thread_state','thread_people','sidebar_said','station_notices','notices_rest','cut_off_let_be','handed_over','card_choices','turn_sync_seq','usage_chat_dirty','usage_chat_dirty_scope','latest_thread_change_ids')", []) {
     Ok(rs) => { for r in rs { story_tbls.set(text_column(r, "name"), true) } }
@@ -500,7 +531,7 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
   let _ = (station_jobs::sys_fs().remove_dir_all)(story_dir)
   // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
   for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1@ old( )done 2@ old( )failed 3c", "3c 2@"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
-    let (dir, store) = ho_store("without")
+    let (dir, store) = ho_store("without", mem=true)
     let columns = ["deliveries turn", "deliveries turn_seq", "letter_deliveries turn", "letter_deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
     for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }
     ho_happens(store.db, wt_test_owner(dir), row.0)
@@ -510,7 +541,7 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     store.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
-  let (dir, store) = ho_store("waits")
+  let (dir, store) = ho_store("waits", mem=true)
   ho_happens(store.db, wt_test_owner(dir), "1 4@ ( )failed 2 3b 5@ 6c")
   debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b 6c 5@", "what waits alone: " + ho_owed(store.db, waiting_only=true))
   store.close()
@@ -521,7 +552,7 @@ test "handoff_owed: a state said in a post is not recorded where its agent read 
   station_sys::set_world(w)
   // (its state, whether it read message 2 before that was posted, and whether anybody asked: the station's own words are no agent's)
   for kind in ["all_done", "waiting"] { for since in [true, false] { for asked in [true, false] {
-    let (dir, store) = ho_store("posted")
+    let (dir, store) = ho_store("posted", mem=true)
     let (db, owner) = (store.db, wt_test_owner(dir))
     ho_happens(db, owner, "1 ( asks 2" + (if since { " read 3b" } else { " 3b" }))
     owner.active.set("s-1", r2_make_run("a", "t-1", []))
@@ -542,9 +573,9 @@ test "handoff_owed: a state said in a post is not recorded where its agent read 
 
 test "handoff_owed: a post that a platform is to take goes with the number of the call its agent asked for it with" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("asks")
+  let (dir, store) = ho_store("asks", mem=true)
   let admin : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
-  let engine = match admin { Ok(m) => match attach(dir, m) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
+  let engine = match admin { Ok(m) => match test_mem_attach(dir, m, store.db) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
   let owner = wt_test_owner(dir)
   ho_happens(store.db, owner, "1 (")
   let run = r2_make_run("a", "t-1", [])
@@ -562,7 +593,7 @@ test "handoff_owed: a post that a platform is to take goes with the number of th
 
 test "handoff_owed: what is more than one request takes goes in pieces, each as much as one takes, and is the same where they came" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("much")
+  let (dir, store) = ho_store("much", mem=true)
   let numbers : Array[String] = []
   for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
   debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
@@ -638,7 +669,7 @@ test "handoff_owed: pieces make a request in their order alone, and of each stat
 
 test "handoff_owed: a message or a letter says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("turn")
+  let (dir, store) = ho_store("turn", mem=true)
   let owner = hs_owner(dir)
   ho_happens(store.db, owner, "1 2 3b 4@ 5@")
   // (as in a store that did not gain it for letters yet)
@@ -657,7 +688,7 @@ test "handoff_owed: a message or a letter says which turn it was given to, and o
 test "handoff_owed: what a turn declared goes with the write that notes what its agent read since, and stays where that was not read yet" (w : World) {
   station_sys::set_world(w)
   for row in [(true, "none 3"), (false, "all_done none")] {
-    let (dir, store) = ho_store("undeclares")
+    let (dir, store) = ho_store("undeclares", mem=true)
     let owner = wt_test_owner(dir)
     ho_happens(store.db, owner, "1 ( done 2")
     let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(20) }] }

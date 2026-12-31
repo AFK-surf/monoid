@@ -1,5 +1,5 @@
 // Shared callback query planning and completion helpers for the standalone OAuth pages
-// (pages/l4es.tsx, pages/slack.tsx, pages/vault-oauth.tsx). Keeping the plan pure ensures each page's
+// (pages/l4es.tsx, pages/sso.tsx, pages/slack.tsx, pages/vault-oauth.tsx). Keeping the plan pure ensures each page's
 // render branches match its effect early-returns 1:1, and catching rejections across takeSignedIn,
 // accounts and core().call prevents permanent loading states.
 
@@ -94,7 +94,74 @@ export async function finishL4es(
 }
 
 // ---------------------------------------------------------------------------
-// Slack install (/slack/installed)
+// Org OIDC SSO step-up (/sso/complete)
+// ---------------------------------------------------------------------------
+
+export type SsoPlan =
+  | { kind: "done" }
+  | { kind: "returned" }
+  | { kind: "error"; error: string }
+  | { kind: "finish"; org: string; code: string; state: string; iss: string | null };
+
+export type SsoResult = "done" | "returned" | "signedOut" | { error: string };
+
+/** Classifies `/sso/complete` query params so render and effect agree 1:1. */
+export function planSsoCallback(search: string): SsoPlan {
+  const query = new URLSearchParams(search);
+  if (query.has("returned")) return { kind: "returned" };
+  if (query.has("done")) return { kind: "done" };
+  const said = query.get("error");
+  if (said) return { kind: "error", error: said };
+  const org = query.get("org") ?? "";
+  const code = query.get("code") ?? "";
+  const state = query.get("state") ?? "";
+  if (!org || !code || !state) return { kind: "error", error: "sso_unavailable" };
+  return {
+    kind: "finish",
+    org,
+    code,
+    state,
+    iss: query.get("iss"),
+  };
+}
+
+/** Terminal SSO errors that must stop account iteration immediately. */
+const SSO_TERMINAL_ERRORS = new Set(["sso_expired", "sso_identity_mismatch", "sso_identity_taken"]);
+
+/** Finishes org SSO step-up with each signed-in account until the one that began succeeds. */
+export async function finishSso(
+  plan: Extract<SsoPlan, { kind: "finish" }>,
+  deps: OAuthDeps,
+): Promise<SsoResult> {
+  try {
+    await deps.takeSignedIn();
+    const signedIn = await deps.accounts();
+    if (signedIn.length === 0) return "signedOut";
+    let last = "forbidden";
+    for (const { sub } of signedIn) {
+      try {
+        await deps.call("org.sso.finish", {
+          account: sub,
+          org: plan.org,
+          code: plan.code,
+          state: plan.state,
+          ...(plan.iss ? { iss: plan.iss } : {}),
+        });
+        return "done";
+      } catch (error) {
+        last = errorCode(error);
+        if (SSO_TERMINAL_ERRORS.has(last)) return { error: last };
+        if (last === "forbidden" || last === "org_not_found" || last === "signed_out" || last === "invalid_token" || last === "unauthorized") {
+          continue;
+        }
+        return { error: last };
+      }
+    }
+    return { error: last };
+  } catch (error) {
+    return { error: errorCode(error) };
+  }
+}
 // ---------------------------------------------------------------------------
 
 export type SlackTarget = { workspace: string } | { station: string };

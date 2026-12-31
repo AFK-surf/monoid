@@ -22,10 +22,18 @@ fn projects_text(params : base_codec::Json, field : String) -> Option[String] {
   }
 }
 
-/// A whole number of `params` (`u64`), else None.
+/// A whole number of `params` (`u64` / positive `Int64`), parsed from raw JSON repr when present.
 fn projects_u64(params : base_codec::Json, field : String) -> Option[Int64] {
   match base_codec::json_get(params, field) {
-    Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
+        match base_codec::parse_int64_str(repr) {
+          Some(v) if v >= 0L => return Some(v)
+          _ => return None
+        }
+      }
+      if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+    }
     _ => None
   }
 }

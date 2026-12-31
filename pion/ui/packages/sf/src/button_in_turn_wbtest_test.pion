@@ -3,9 +3,10 @@ import "signals"
 import "ui"
 import "view"
 
-// What says one thing after another while it stands there (a button's `in_turn`; words pressed, words_in_turn_node; what
-// a viewer does, viewer_frame_act_node): as wide from the first as the longest of them asks, so from its press to what
-// comes of it neither it nor what is beside it moves. A note that wraps, as tall (note_in_turn_node).
+// What says one thing after another while it stands there (a button's `in_turn`; words pressed, words_in_turn_node: a
+// chip's, a link's, a code block's keys'; what a viewer does, viewer_frame_act_node): as wide from the first as the
+// longest of them asks, so from its press to what comes of it neither it nor what is beside it moves. A note that wraps,
+// as tall (note_in_turn_node).
 
 ///|
 /// Where the grounds `t` draws are.
@@ -274,40 +275,60 @@ test "a button that comes to say more than a narrow window has the room for: no 
 }
 
 ///|
-test "words pressed that say another thing once that is done (a small panel's button, words after a mark in a row of their own): as wide from the first as the longer of them asks, what they say in the middle; what is after them where it was on every frame" {
+/// Words pressed that are no button_node: what it is called, whether they begin where it does (else they stand in its
+/// middle), and it made in a row, saying what it is given, at work while that says so.
+struct BtOther {
+  name : String
+  begins : Bool
+  make : (view::View, () -> String, () -> Bool, Option[() -> Array[String]]) -> view::View
+}
+
+///|
+test "words pressed that say another thing once that is done (a small panel's button and its words, a chip, quiet words, a link, words after a mark in a row of their own): as wide from the first as the longer of them asks, what they say in the middle, or from where they began; what is after them where it was on every frame" {
   let says = ["Copy", "Copied for now"]
+  let look = fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }
+  let others : Array[BtOther] = [
+    { name: "a panel's button", begins: false, make: fn(row, label, busy, in_turn) { panel_button_node(row, label, fn() { }, busy=busy, in_turn?=in_turn) } },
+    { name: "a panel's words", begins: false, make: fn(row, label, _, in_turn) { panel_link_button_node(row, label, fn() { }, in_turn?=in_turn) } },
+    { name: "a panel's words before a mark", begins: false, make: fn(row, label, _, in_turn) { panel_link_button_node(row, label, fn() { }, icon="chevron-right", in_turn?=in_turn) } },
+    { name: "a chip", begins: false, make: fn(row, label, _, in_turn) { chip_node(row, label, fn() { }, in_turn?=in_turn) } },
+    { name: "a chip after its mark", begins: false, make: fn(row, label, _, in_turn) { chip_node(row, label, fn() { }, icon="sparks", in_turn?=in_turn) } },
+    { name: "a chip to put on", begins: false, make: fn(row, label, _, in_turn) { filter_toggle_chip_node(row, label, fn() { true }, fn() { }, max_w=400.0, in_turn?=in_turn) } },
+    { name: "quiet words", begins: true, make: fn(row, label, _, in_turn) { quiet_action_node(row, label, fn() { }, in_turn?=in_turn) } },
+    { name: "a link", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, in_turn?=in_turn) } },
+    { name: "a link between marks", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, icon="copy", chevron=true, in_turn?=in_turn) } },
+    { name: "a link in the middle of its width", begins: false, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, icon="copy", in_turn?=in_turn, at=.Middle) } },
+    { name: "a row", begins: false, make: fn(row, label, _, in_turn) {
+      row.box(fn(b) {
+        b.row(.Is(true)).gap(.Is(4.0)).padding(.Is((5.0, 2.0, 5.0, 2.0))) |> ignore
+        b.box(fn(mark) { mark.fixed(11.0, 11.0) |> ignore }) |> ignore
+        words_node(b, label, look) |> ignore
+        if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=25.0) |> ignore }
+      })
+    } },
+  ]
   for fs in [1.0, 1.3, 2.0] {
-    for kind in ["panel", "row"] {
-      let tag = "\{kind}, words at \{bw_n(fs)}"
-      let look = fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }
+    for other in others {
+      let tag = "\{other.name}, words at \{bw_n(fs)}"
       let (at, busy) = (signals::signal(0), signals::signal(false, same=fn(a, b) { a == b }))
       let one : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       let make = fn(label : () -> String, in_turn : Option[() -> Array[String]]) {
         bw_case(false, 0, fs, 400.0, fn(col) {
           col.box(fn(row) {
-            row.row(.Is(true), loc="src/controls/button_in_turn_wbtest_test.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_in_turn_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore
-            one.v = Some(if kind == "panel" {
-              panel_button_node(row, label, fn() { }, busy=fn() { busy.get() }, in_turn?=in_turn, loc="src/controls/button_in_turn_wbtest_test.pion@ui")
-            } else {
-              row.box(fn(b) {
-                b.row(.Is(true), loc="src/controls/button_in_turn_wbtest_test.pion@ui").gap(.Is(4.0), loc="src/controls/button_in_turn_wbtest_test.pion@ui").padding(.Is((5.0, 2.0, 5.0, 2.0)), loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore
-                b.box(fn(mark) { mark.fixed(11.0, 11.0, loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore }, loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore
-                words_node(b, label, look, loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore
-                if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=25.0, loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore }
-              }, loc="src/controls/button_in_turn_wbtest_test.pion@ui")
-            })
-            words_node(row, fn() { "Stop" }, look, loc="src/controls/button_in_turn_wbtest_test.pion@ui") |> ignore
-          }, loc="src/controls/button_in_turn_wbtest_test.pion@ui")
+            row.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
+            one.v = Some((other.make)(row, label, fn() { busy.get() }, in_turn))
+            words_node(row, fn() { "Stop" }, look) |> ignore
+          })
           |> ignore
         })
       }
       let where_ = fn(t : ui::Tester) { (collections::opt_unwrap(one.v).rect(), t.rect_of("Stop")) }
-      let room = if kind == "row" { 15.0 } else { 0.0 }
+      let stands = fn(t : ui::Tester, r : (Double, Double, Double, Double)) { if other.begins { bt_words(t, r).0 } else { bt_off(t, r, 0.0) } }
       // (one that says each alone)
       let alone = collections::arr_map(says, fn(s) {
         let one = make(fn() { s }, Option::None)
         let at = where_(one)
-        (at, bt_off(one, at.0, room))
+        (at, stands(one, at.0))
       })
       let t = make(fn() { says[at.get()] }, Some(fn() { says }))
       let first = where_(t)
@@ -317,9 +338,10 @@ test "words pressed that say another thing once that is done (a small panel's bu
         busy.set(step.1)
         bw_frames(t, 300.0, fn() { if where_(t) != first { panic("\{tag}, \{says[step.0]}: \{bw_at(where_(t).0)}, at first \{bw_at(first.0)}, or what is after it moved") } })
         t.run_for(past_button_ms)
-        if step.1 && kind == "panel" { continue }
-        let (off, rest) = (bt_off(t, first.0, room), alone[step.0].1)
-        if (off - rest).abs() > 1.0 { panic("\{tag}, \{says[step.0]}: \{bw_n(off)} off its middle, \{bw_n(rest)} where it says that alone") }
+        if step.1 && other.name == "a panel's button" { continue }
+        let (off, rest) = (stands(t, first.0), alone[step.0].1)
+        // (a chip's by their ink, a little nearer the middle than where it says that alone)
+        if (off - rest).abs() > 1.0 && (other.begins || off.abs() > 1.0) { panic("\{tag}, \{says[step.0]}: \{bw_n(off)} where it stands, \{bw_n(rest)} where it says that alone") }
       }
     }
   }
@@ -327,10 +349,55 @@ test "words pressed that say another thing once that is done (a small panel's bu
 }
 
 ///|
-test "words pressed at the end of their line that say another thing once that is done: as wide from the first as the longest of them asks, each of them ending where the line does; what is before them where it was on every frame" {
+test "a code block's keys and a command's (with a finger or a mouse, on a narrow window and a wide one): what is before each where it was as it says it is copied and as that ends, or as its lines are wrapped or not" {
+  for c in [(390.0, 2), (900.0, 2), (900.0, 0)] {
+    let (w, platform) = c
+    for comma in [false, true] {
+      for kind in ["block", "command", "tabs"] {
+        let tag = "\{kind}, \{bw_n(w)} wide, platform \{platform}, comma=\{comma}"
+        let t = bw_case(comma, platform, 1.0, w, fn(col) {
+          col.box(fn(held) {
+            held.width(.Is(Some(w))) |> ignore
+            if kind == "tabs" {
+              command_tabs_node(held, fn() { [("mac", "macOS", "$", "make all", ""), ("win", "Windows", ">", "make.bat", "")] }, fn() { 0 }, fn(_) { })
+            } else {
+              code_block_node(held, fn() { if kind == "command" { "make all" } else { "make all\nmake test" } }, fn() { "text" }, fn() { Option::None }, command=kind == "command", keys_always=true)
+            }
+          })
+          |> ignore
+        })
+        t.run_for(ui::move_most_ms)
+        let keys = fn() { collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && !s.hidden }), fn(s) { s.rect }) }
+        let first = (keys(), t.rect_of("text"))
+        let still = fn(when : String) {
+          bw_frames(t, 300.0, fn() {
+            if (keys(), t.rect_of("text")) != first { panic("\{tag}, \{when}: \{collections::arr_map(keys(), bw_at).join("; ")}, at first \{collections::arr_map(first.0, bw_at).join("; ")}, or what is before them moved") }
+          })
+        }
+        if t.query(.Button, label=md_wrap_words(false)) is Some(_) {
+          for wrapped in [false, true] {
+            t.click(.Button, label=md_wrap_words(wrapped))
+            still("wrapped \{!wrapped}")
+          }
+        }
+        t.click(.Button, label=md_copy_words(false))
+        still("copied")
+        if t.query(.Button, label=md_copy_words(true)) is Option::None { panic("\{tag}: not said copied") }
+        t.run_for(copied_ms)
+        still("to be copied again")
+        if t.query(.Button, label=md_copy_words(false)) is Option::None { panic("\{tag}: still said copied") }
+      }
+    }
+  }
+  bw_over()
+}
+
+///|
+test "words pressed at the end of their line that say another thing once that is done (in a box, or a button of words): as wide from the first as the longest of them asks, each of them ending where the line does; what is before them where it was on every frame" {
   let says = ["Pick all of them", "None", "All"]
-  for fs in [1.0, 1.3, 2.0] {
-    let tag = "words at \{bw_n(fs)}"
+  for c in [(1.0, false), (1.3, false), (2.0, false), (1.0, true), (1.3, true), (2.0, true)] {
+    let (fs, button) = c
+    let tag = "\{if button { "a button of words" } else { "words" }} at \{bw_n(fs)}"
     let look = fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }
     let at = signals::signal(1)
     let one : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -343,11 +410,15 @@ test "words pressed at the end of their line that say another thing once that is
             words_node(name, fn() { "Folders" }, look) |> ignore
           })
           |> ignore
-          one.v = Some(row.box(fn(b) {
-            b.row(.Is(true)) |> ignore
-            words_node(b, label, look) |> ignore
-            if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=0.0, at=.End) |> ignore }
-          }))
+          one.v = Some(if button {
+            words_button_node(row, label, look, fn() { }, in_turn?=in_turn)
+          } else {
+            row.box(fn(b) {
+              b.row(.Is(true)) |> ignore
+              words_node(b, label, look) |> ignore
+              if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=0.0, at=.End) |> ignore }
+            })
+          })
         })
         |> ignore
       })

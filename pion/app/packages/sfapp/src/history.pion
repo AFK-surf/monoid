@@ -92,7 +92,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // is read, the stations' rows its station is named from, as the details are built: said as its card was read, the
   // rows handed over were let go at that frame's end before the station's row read them, and asked again)
   let at = sfpages::history_details_at(th_st, key)
-  let card = fn() { src.topic(card_topic, card_params).get().value }
+  let card = fn() { sfbase::agent_card_of(src.topic(card_topic, card_params).get().value) }
   let usage = fn() { sfpages::history_usage(src, th_st, key) }
   let (host_topic, host_params) = sfpages::history_host_ask(th_st)
   let host_held = sfbase::hold(src, sfbase::history_scope(th_st, key), host_topic, host_params)
@@ -148,7 +148,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         w.box(fn(t) {
           sf::style_node(t, fn() { details_turns() }, in_row=true, loc="src/sfapp/history.pion@stillfail")
           t.fits(.Is(true), loc="src/sfapp/history.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
-          sf::words_node(t, fn() { settings::text(card(), "work") }, fn() { details_turns_words }, loc="src/sfapp/history.pion@stillfail")
+          sf::words_node(t, fn() { card().work.unwrap_or("") }, fn() { details_turns_words }, loc="src/sfapp/history.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfapp/history.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfapp/history.pion@stillfail")
           .fit_whole(.Is(true), loc="src/sfapp/history.pion@stillfail")
@@ -156,7 +156,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
           sfpages::work_mark_node(t, src, th_st, key, details_turns_mark, details_turns_link, link=details_turns_link, lead=" · ", smallest=true)
         }, loc="src/sfapp/history.pion@stillfail")
         |> ignore
-      }, show=fn() { settings::text(card(), "work") != "" }, loc="src/sfapp/history.pion@stillfail")
+      }, show=fn() { card().work.unwrap_or("") != "" }, loc="src/sfapp/history.pion@stillfail")
     })
     held.show(at_once=true, fn() { usage().length() > 0 }, fn(u) {
       group(u, fn() { sfbase::tr("android-chat.agent.usage") })
@@ -204,7 +204,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// figures of an agent's card (@sfpages.usage_tiles_node's roomy ones: what it cost, the cache's hit rate, how full its
 /// context is, each large over its name, side by side; a context worth a look in its level's colour; its tip in
 /// `tips`). None while none is known.
-fn agent_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Double, tips? : sf::TipLayer) -> Unit {
+fn agent_tiles_node(v : view::View, card : () -> core_bus::TypedAgentCardView, top : Double, tips? : sf::TipLayer) -> Unit {
   let tips = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Option::None }) }
 
   sfpages::usage_tiles_node(v, card, tips, roomy=true, top=top)
@@ -214,18 +214,18 @@ fn agent_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Doub
 /// What is wrong (agent_notes', as nodes) in `v`, `top` over it, as `card` says it now: a note each on its tone's
 /// ground (@sfpages.agent_note_node's, as the desktop's card draws them), 6 apart; a compaction note starting afresh
 /// where `on_compaction` gives what it does, saying so. Nothing while nothing is.
-fn agent_notes_node(v : view::View, card : () -> Option[codec::Json], top : Double, px? : Double, pb? : Double, on_compaction? : () -> Option[() -> Unit]) -> Unit {
+fn agent_notes_node(v : view::View, card : () -> core_bus::TypedAgentCardView, top : Double, px? : Double, pb? : Double, on_compaction? : () -> Option[() -> Unit]) -> Unit {
   let px = match px { Some(v2) => v2, None => sf::text_in }
   let pb = match pb { Some(v2) => v2, None => 8.0 }
   let on_compaction = match on_compaction { Some(f) => f, None => fn() { Option::None } }
 
-  let notes = fn() { settings::items(card(), "attention") }
+  let notes = fn() { card().attention.items.to_array() }
   v.show(at_once=true, fn() { notes().length() > 0 }, fn(b) {
     b.padding(.Is((px, top, px, pb)), loc="src/sfapp/history.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history.pion@stillfail") |> ignore
     b.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
       let k = i.untracked()
       let n = fn() { collections::arr_get(notes(), k) }
-      x.pick(at_once=true, fn() { settings::text(n(), "kind") == "compaction" && on_compaction() is Some(_) }, fn(p, clickable) {
+      x.pick(at_once=true, fn() { (match n() { Some(x) => x.kind == Some("compaction"); _ => false }) && on_compaction() is Some(_) }, fn(p, clickable) {
         if clickable {
           sfpages::agent_note_node(p, n, Some(fn() {
             match signals::untracked(on_compaction) {

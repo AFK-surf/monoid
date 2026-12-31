@@ -245,17 +245,15 @@ fn recap_viewer_account(src : sfbase::Source, ws_id : String, ws_email : String)
   }
   let want_email = recap_ascii_lower(words::js_space_trim(ws_email))
   if want_email != "" {
-    match src.topic("accounts", empty_args).get().value {
-      Some(codec::Json::Array(accts)) => {
-        for a in accts {
-          let email = settings::text(Some(a), "email")
-          if recap_ascii_lower(words::js_space_trim(email)) == want_email {
-            let id = settings::text(Some(a), "id")
-            return (settings::text(Some(a), "name"), email, if id != "" { id } else { settings::text(Some(a), "sub") })
+    match sfbase::accounts_view_of(src.topic("accounts", empty_args).get().value) {
+      Some(accts) => {
+        for a in accts.items {
+          if recap_ascii_lower(words::js_space_trim(a.email)) == want_email {
+            return (a.name, a.email, a.sub)
           }
         }
       }
-      _ => ()
+      None => ()
     }
   }
   ("", "", "")

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "sql"
 import "store"
@@ -472,14 +473,14 @@ struct MarksRowItemCache {
   login : Option[String]
   program : String
   login_ends : Option[Int64]
-  item : base_codec::Json
+  item : core_bus::TypedMarkItem
 }
 
 /// A chat's unsent-message item as it was last made, of its chat and message (`build_station_mark_slice`).
 struct MarksUnsentItemCache {
   chat : MarksUnsentChat
   message : base_codec::Json
-  item : base_codec::Json
+  item : core_bus::TypedMarkItem
 }
 
 struct MarksStation {
@@ -647,7 +648,7 @@ struct MarksStationSlice {
   station_rev : Int
   rows : Array[MarkedRow]
   station_name : String
-  bk : MarksBadgeKinds
+  bk : core_bus::TypedBadgeKinds
   fails_gone : Array[String]
   outbox_rev : Int
   /// What its changes asked from here archive (`MarksChanging.rev`), and the monotonic revision of its failed-outbox
@@ -669,8 +670,8 @@ struct MarksStationSlice {
   item_count : Int
   item_tone : Option[String]
   has_items : Bool
-  marked_items : Array[(Int, Int64, base_codec::Json)]
-  unsent_items : Array[(Int, Int64, base_codec::Json)]
+  marked_items : Array[(Int, Int64, core_bus::TypedMarkItem)]
+  unsent_items : Array[(Int, Int64, core_bus::TypedMarkItem)]
   /// Each listed row's item by its id, and each unsent chat's by its thread, as made (none in a summary's slice).
   row_items : Map[String, MarksRowItemCache]
   unsent_item_cache : Map[Int, MarksUnsentItemCache]
@@ -696,13 +697,13 @@ struct MarksWorkspace {
   /// Turned off on this device's notifications page (`marks.ts` `marks`: `muted`, nothing on the badge).
   muted : Bool
   has_items : Bool
-  items : base_codec::Json
+  items : ImmArray[core_bus::TypedMarkItem]
   /// The items listed without their answers (`withoutOptions`) as made, in order: those they were made of and those
   /// made, each taken again while the first is the same object (`marks_reuse_at`).
-  bare_in : Array[base_codec::Json]
-  bare_out : Array[base_codec::Json]
-  mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
-  mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
+  bare_in : Array[core_bus::TypedMarkItem]
+  bare_out : Array[core_bus::TypedMarkItem]
+  mut cached_out : Option[(Int, Int, Int, Option[(String, String)], core_bus::TypedWorkspaceMark)]
+  mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], core_bus::TypedWorkspaceMark)]
 }
 
 /// Marks for the mounted database, updated by committed chat changes.
@@ -743,7 +744,8 @@ pub struct MarksMemo {
   empty_row_items : Map[String, MarksRowItemCache]
   empty_unsent_items : Map[Int, MarksUnsentItemCache]
   /// No item: shared, never written.
-  empty_jsons : Array[base_codec::Json]
+  empty_mark_items : Array[core_bus::TypedMarkItem]
+  empty_imm_items : ImmArray[core_bus::TypedMarkItem]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
   /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
   station_names : Map[String, Map[String, String]]
@@ -757,6 +759,7 @@ pub struct MarksMemo {
   mut changing_gen : Int64
   mut changing_loaded : Bool
   mut prefs_gen : Int64
+  mut prefs_losses : Int64
   mut prefs_loaded : Bool
   mut prefs_doc : base_codec::Json
   mut viewer : String
@@ -799,7 +802,8 @@ pub fn MarksMemo::new() -> MarksMemo {
     empty_unsent_chats: Map::new(),
     empty_row_items: Map::new(),
     empty_unsent_items: Map::new(),
-    empty_jsons: [],
+    empty_mark_items: [],
+    empty_imm_items: ImmArray::new(),
     outbox_summary_by_station: Map::new(),
     station_names: Map::new(),
     station_rank: Map::new(),
@@ -811,6 +815,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     changing_gen: -1L,
     changing_loaded: false,
     prefs_gen: -1L,
+    prefs_losses: -1L,
     prefs_loaded: false,
     prefs_doc: base_codec::Json::Null,
     viewer: "",
@@ -865,6 +870,7 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.station_names.clear()
   self.station_rank.clear()
   self.prefs_gen = -1L
+  self.prefs_losses = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
 }
@@ -1374,15 +1380,16 @@ pub fn marks_prefs_of(stored : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// `marks_prefs_of` of SQLite's prefs, cached by `account_doc` table generation.
+/// `marks_prefs_of` of SQLite's prefs, cached by scoped prefs `account_doc` generation.
 pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec::Json] {
-  if !db.is_read_only() {
+  if !db.is_read_only() && !db.is_closed() {
     if memo.db_id != db.id {
       memo.clear()
       memo.db_id = db.id
     }
-    let gen = db.table_generation("account_doc")
-    if memo.prefs_loaded && memo.prefs_gen == gen {
+    let gen = store::prefs_doc_gen(db)
+    let losses = db.soon_rollback_count()
+    if memo.prefs_loaded && memo.prefs_gen == gen && memo.prefs_losses == losses {
       return Some(memo.prefs_doc)
     }
   }
@@ -1390,9 +1397,10 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
     sql::SqlResult::Ok(j) => marks_prefs_of(j)
     sql::SqlResult::Err(_) => return None
   }
-  if !db.is_read_only() {
+  if !db.is_read_only() && !db.is_closed() {
     memo.db_id = db.id
-    memo.prefs_gen = db.table_generation("account_doc")
+    memo.prefs_gen = store::prefs_doc_gen(db)
+    memo.prefs_losses = db.soon_rollback_count()
     memo.prefs_doc = doc
     memo.prefs_loaded = true
   }
@@ -1416,12 +1424,12 @@ fn MarksStation::ensure_ordered(self : MarksStation, memo : MarksMemo) -> Unit {
 
 /// Look ahead at most five places so a batch of removed or moved rows does not break reuse of the tail.
 /// Only the same input object can give us its previous output. A miss leaves the cursor in place.
-pub fn marks_reuse_at(
-  was_in : Array[base_codec::Json],
-  was_out : Array[base_codec::Json],
+pub fn marks_reuse_at[T](
+  was_in : Array[T],
+  was_out : Array[T],
   at : Int,
-  it : base_codec::Json,
-) -> Option[(Int, base_codec::Json)] {
+  it : T,
+) -> Option[(Int, T)] {
   if at < was_in.length() && physical_equal(was_in[at], it) {
     return Some((at + 1, was_out[at]))
   }

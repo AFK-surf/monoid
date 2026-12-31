@@ -36,6 +36,10 @@ fn Plane::release_accepted_conn(self : Plane, handle : Int64) -> Unit {
 }
 
 fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit {
+  if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
+    let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "station_sleeping"))
+    return
+  }
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
@@ -109,19 +113,28 @@ fn hex_of(s : String) -> String {
   sb.to_string()
 }
 
+fn bind_elapsed_ms(bind_asked : Int64, now : Int64) -> Int64 {
+  if bind_asked > 0L && now >= bind_asked { now - bind_asked } else { -1L }
+}
+
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
   let n=self.net
   let value=decoded(d.json)
   let handle=read_handle(value)
-  if take_late(n.bind_late,d.id) {
-    match late_bind(n.endpoint,n.binding,handle,self.front.is_some()) {
-      LateTaken => n.binding=d.id
-      LateDropped => return true
-      LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
+  match take_late(n.bind_late,d.id) {
+    Some(asked) => {
+      match late_bind(n.endpoint,n.binding,handle,self.front.is_some()) {
+        LateTaken => { n.binding=d.id; n.bind_diag_asked=asked }
+        LateDropped => return true
+        LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
+      }
     }
+    None => ()
   }
   if n.binding!=0L && d.id==n.binding {
     n.binding=0L
+    let bind_ms=bind_elapsed_ms(n.bind_diag_asked,self.hub.now_ms(now))
+    n.bind_diag_asked=0L
     n.endpoint=handle
     self.mesh_ops_bound()
     if handle<0L { self.bind_failed(if d.error!="" { d.error } else { "no endpoint: "+d.json },now); return true }
@@ -136,7 +149,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
       }
       self.set_bound_sockets(sockets)
-      self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
+      self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets)+(if bind_ms >= 0L { " bindMs="+bind_ms.to_string() } else { "" }))
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)
       // (what waited for the mesh asks now: the parts watching the rosters look again, the locks are brought level)
@@ -554,9 +567,11 @@ fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs 
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
+  q.background = background_peer_method(method) || method == "describe"
   if !self.client.store.peers_current && !self.client.store.removed() {
     self.reply(q,station_mesh::encode_peer_answer_err(ROSTER_NOT_CURRENT_ERR,true),None); return
   }
+  if !q.background { self.inbox.busy.note_activity() }
   if q.outsider || outside_declared_as(env, method) { self.outside_request(q, env, method, secs); return }
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get" || method.starts_with("lock.person.") || method.starts_with("lock.bodies.")
   let mut req_is_rig = false

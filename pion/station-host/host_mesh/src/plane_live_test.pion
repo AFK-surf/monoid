@@ -49,7 +49,7 @@ test "plane live: front, member, peer and hub entries leave the counts when remo
   p.members.calls.set(902L, MemberCall::{ conn: 1L, step: AskRead(903L) })
   p.members.frames.set(903L, Frame::new())
   p.net.pool.by_call.set(904L, 1L)
-  p.net.pool.draining_reads.set(905L, DrainRead::{ sid: 1L, deadline: 1000L, reads: 1 })
+  p.net.pool.draining_reads.set(905L, DrainRead::{ sid: 1L, deadline: 1000L, reads: 1, background: false })
   p.hub.outbox.push(HubText("x"))
   live.tell(p)
   debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontDraining) == draining + 1, "front drain")

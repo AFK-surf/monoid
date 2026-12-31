@@ -410,7 +410,7 @@ function collectSqlPackages(pkgsDir: string, allFiles: string[]): Set<string> {
   // include any package whose non-comment, non-string code references SQLite FFI symbols,
   // `sql_db::`, `sqlite_ffi::`, `Db` acquisition helpers (`attach_db`, `open_db`, `db_now`,
   // `with_temp_write_tx`, `settle_conversation_in_tx`), or `.db` / `Db` execution methods.
-  // Pure protocol packages (`sessions_agents`, `sessions_jobs_live`, `sessions_remote`, `live_wire`)
+  // Pure protocol packages (`sessions_jobs_live`, `sessions_remote`, `live_wire`)
   // that depend on `sessions_core` or `builders_core` without touching any SQLite handle stay untainted.
   const sqlSymbolRe =
     /\b(?:sqlite3_|stq_)\w+\b|\bsql_db::|\bsqlite_ffi::|\b(?:attach_db|open_db|db_now|with_temp_write_tx|settle_conversation_in_tx)\b|\.(?:db|exec|prepare|tx|tx_err|deferred_tx_err|read_snapshot_err|rollback_if_in_tx|savepoint_err|savepoint_swallow_err)\b|\.(?:run|all|all_ordered|first)\(\s*""/;
@@ -444,7 +444,7 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
   assert.ok(checkedFiles.includes("builders_search/src/search_docs.pion"), "must discover search_docs.pion");
   assert.ok(checkedFiles.includes("builders_search/src/history_search.pion"), "must discover history_search.pion");
   assert.ok(checkedFiles.includes("sessions_core/src/host.pion"), "must discover sessions_core/src/host.pion");
-  assert.ok(checkedFiles.includes("sessions_actors/src/actor_store.pion"), "must discover sessions_actors/src/actor_store.pion");
+  assert.ok(checkedFiles.includes("job_runs/src/job_runs.pion"), "must discover job_runs/src/job_runs.pion");
   assert.ok(checkedFiles.includes("reader_cli/src/reader_cli.pion"), "must discover reader_cli/src/reader_cli.pion");
 
   // Positive + negative unit checks for direct source-based SQLite handle discovery:
@@ -686,13 +686,7 @@ function findForbiddenShellCalls(source: string, opts: { exemptHostTransportLive
     /\bbuilders_usage::(?:unpacked|read_from|packed_from|parts_of|anchor_at|first_line)\b/,
   ];
   const hostLiveExemptions = new Set([
-    "pub shell_sync : (String, String) -> String",
-    "wait: host_shim::wait,",
     "shell_call: host_shim::shell_call,",
-    "shell_sync: host_shim::shell_sync,",
-    "shell_sync: fn(op : String, json : String) -> String {",
-    "pub fn SessionHost::shell_sync(",
-    "let raw = (self.transport.shell_sync)(op, base_codec::json_stringify(builders_core::normalize_json(args)))",
   ]);
   const stripped = stripPionCommentsLexical(source);
   const hits: string[] = [];
@@ -737,32 +731,30 @@ test("Static guard: recursive lexical scan forbids blocking shell ops & raw host
   assert.ok(guardedPkgs.includes("reader_serve"));
   assert.ok(guardedPkgs.includes("reader_sessions"));
   assert.ok(guardedPkgs.includes("sessions_core"));
-  assert.ok(guardedPkgs.includes("sessions_actors"));
   assert.ok(guardedPkgs.includes("sessions_jobs_live"));
   assert.ok(guardedPkgs.includes("sessions_remote"));
-  assert.ok(guardedPkgs.includes("sessions_agents"));
 
-  // Negative mutation self-tests on real sessions_agents source (method, associated-fn, and fn-value call):
-  const agentsReal = readFileSync(join(pkgRoot, "sessions_agents", "src", "agents.pion"), "utf8");
+  // Negative mutation self-tests on real sessions_remote source (method, associated-fn, and fn-value call):
+  const remoteReal = readFileSync(join(pkgRoot, "sessions_remote", "src", "remote.pion"), "utf8");
   assert.ok(
-    findForbiddenShellCalls(agentsReal + "\nlet _ = host.shell_sync(\"fs.meta\", j)\n").length >= 1,
-    "mutated sessions_agents source with .shell_sync( must be caught",
+    findForbiddenShellCalls(remoteReal + "\nlet _ = host.shell_sync(\"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_remote source with .shell_sync( must be caught",
   );
   assert.ok(
-    findForbiddenShellCalls(agentsReal + "\nlet _ = SessionHost::shell_sync(host, \"fs.meta\", j)\n").length >= 1,
-    "mutated sessions_agents source with SessionHost::shell_sync( must be caught",
+    findForbiddenShellCalls(remoteReal + "\nlet _ = SessionHost::shell_sync(host, \"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_remote source with SessionHost::shell_sync( must be caught",
   );
   assert.ok(
-    findForbiddenShellCalls(agentsReal + "\nlet _ = (self.transport.shell_sync)(\"fs.meta\", j)\n").length >= 1,
-    "mutated sessions_agents source with (self.transport.shell_sync)( must be caught",
+    findForbiddenShellCalls(remoteReal + "\nlet _ = (self.transport.shell_sync)(\"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_remote source with (self.transport.shell_sync)( must be caught",
   );
 
   for (const pkg of guardedPkgs) {
     const files = walkPionFiles(join(pkgRoot, pkg, "src"));
     for (const fullPath of files) {
       const rel = relative(pkgRoot, fullPath).replace(/\\/g, "/");
-      // `sessions_core/src/host.pion` is still scanned; only the 3 exact function-pointer bindings
-      // inside `HostTransport::live()` (`wait`, `shell_call`, `shell_sync`) are exempted.
+      // `sessions_core/src/host.pion` is still scanned; only the exact function-pointer binding
+      // of `shell_call` inside `HostTransport::live()` is exempted.
       const hits = findForbiddenShellCalls(readFileSync(fullPath, "utf8"), {
         exemptHostTransportLive: rel === "sessions_core/src/host.pion",
       });
@@ -771,7 +763,7 @@ test("Static guard: recursive lexical scan forbids blocking shell ops & raw host
   }
 });
 
-test("pion-sqlite-tx-scanner catches concatenated, interpolated and identifier tx SQL, throws on a missing dir, and finds none in sessions_actors", () => {
+test("pion-sqlite-tx-scanner catches concatenated, interpolated and identifier tx SQL, throws on a missing dir, and finds none where a turn and its jobs' runs are written", () => {
   const concatHits = sharedScanner.findRawTxControlViolations("concat.pion", 'let _ = tx_db.exec("ROLL" + "BACK")');
   assert.equal(concatHits.length, 1, `expected concatenated ROLLBACK violation, got: ${concatHits.join("; ")}`);
   const multilineHits = sharedScanner.findRawTxControlViolations("multiline.pion", 'let _ = tx_db.exec("COM" +\n  "MIT")');
@@ -829,14 +821,17 @@ test("pion-sqlite-tx-scanner catches concatenated, interpolated and identifier t
     /does not exist/,
   );
 
-  // The real `sessions_actors/src` scanned, and a mutation of a real copied file caught.
-  const actorsSrcDir = resolve(fileURLToPath(new URL("../../pion/station/packages/sessions_actors/src", import.meta.url)));
-  assert.deepEqual(sharedScanner.scanPionDirForRawTxControl(actorsSrcDir), []);
+  // The real sources scanned, and a mutation of each caught.
+  const raw = '\nlet _ = db.exec("BEGIN IMMEDIATE")\n';
+  const turnStore = readFileSync(join(REPO_ROOT, "pion/station-host/host_sessions/src/turn_store.pion"), "utf8");
+  assert.deepEqual(sharedScanner.findRawTxControlViolations("turn_store.pion", turnStore), []);
+  assert.equal(sharedScanner.findRawTxControlViolations("turn_store.pion", turnStore + raw).length, 1, "mutated turn_store.pion must be caught");
+  const runsSrcDir = join(REPO_ROOT, "pion/station/packages/job_runs/src");
+  assert.deepEqual(sharedScanner.scanPionDirForRawTxControl(runsSrcDir), []);
   const mutDir = mkdtempSync(join(tmpdir(), "sf-w8-tx-mut-"));
-  const realStore = readFileSync(join(actorsSrcDir, "actor_store.pion"), "utf8");
-  writeFileSync(join(mutDir, "actor_store.pion"), realStore + '\nlet _ = db.exec("BEGIN IMMEDIATE")\n', "utf8");
   try {
-    assert.ok(sharedScanner.scanPionDirForRawTxControl(mutDir).length >= 1, "mutated actor_store.pion with raw BEGIN IMMEDIATE must be caught");
+    writeFileSync(join(mutDir, "job_runs.pion"), readFileSync(join(runsSrcDir, "job_runs.pion"), "utf8") + raw, "utf8");
+    assert.equal(sharedScanner.scanPionDirForRawTxControl(mutDir).length, 1, "mutated job_runs.pion must be caught");
   } finally {
     rmSync(mutDir, { recursive: true, force: true });
   }

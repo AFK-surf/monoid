@@ -79,6 +79,33 @@ fn Mesh::bulk_candidate(self : Mesh, way : Way) -> BulkWay {
   BulkWay::{ link, key, rtt, speed, cost }
 }
 
+fn Mesh::racing_old_uid(self : Mesh, place : Place) -> Option[Int] {
+  match self.racing.get(place.map_key()) {
+    Some(race) => Some(race.old.uid)
+    None => None
+  }
+}
+
+fn bulk_health_rank(link : Link, racing_old : Option[Int]) -> Int {
+  if link.missed == 0 && racing_old != Some(link.uid) {
+    0
+  } else if link.missed == 0 {
+    1
+  } else {
+    2
+  }
+}
+
+fn pick_bulk_lane(links : Array[Link], lane : Option[Int]) -> Link {
+  match lane {
+    Some(n) => {
+      let at = n % links.length()
+      links[if at < 0 { -at } else { at }]
+    }
+    None => links[0]
+  }
+}
+
 fn Mesh::bulk_ways(self : Mesh, place : Place) -> Array[BulkWay] {
   let eligible : Array[Way] = []
   for way in self.live_ways(place) {
@@ -86,14 +113,21 @@ fn Mesh::bulk_ways(self : Mesh, place : Place) -> Array[BulkWay] {
       eligible.push(way)
     }
   }
+  let racing_old = self.racing_old_uid(place)
   let by_key : Map[String, BulkWay] = Map::new()
   let keys : Array[String] = []
   for way in self.takeable(place, eligible) {
     let candidate = self.bulk_candidate(way)
     let key = candidate.key
     let cost = candidate.cost
+    let rank = bulk_health_rank(candidate.link, racing_old)
     match by_key.get(key) {
-      Some(previous) => if cost < previous.cost { by_key.set(key, candidate) }
+      Some(previous) => {
+        let prev_rank = bulk_health_rank(previous.link, racing_old)
+        if rank < prev_rank || (rank == prev_rank && cost < previous.cost) {
+          by_key.set(key, candidate)
+        }
+      }
       None => {
         keys.push(key)
         by_key.set(key, candidate)
@@ -114,12 +148,12 @@ fn Mesh::bulk_ways(self : Mesh, place : Place) -> Array[BulkWay] {
   sorted
 }
 
-fn fast_bulk_ways(ways : Array[BulkWay]) -> Array[Link] {
+fn fast_ready_bulk_links(ways : Array[BulkWay], racing_old : Option[Int]) -> Array[Link] {
   let fast : Array[Link] = []
   let mut unknown : Option[Link] = None
   let mut low_rtt : Option[Link] = None
   for way in ways {
-    if way.link.missed != 0 {
+    if way.link.missed != 0 || racing_old == Some(way.link.uid) {
       continue
     }
     if way.link.pin == Some(lan_name) {
@@ -147,30 +181,66 @@ fn fast_bulk_ways(ways : Array[BulkWay]) -> Array[Link] {
   fast
 }
 
-/// The measured fast ways. An unmeasured relay is used alone until it proves its throughput.
+/// The measured fast ways excluding a link currently being raced. An unmeasured relay is used alone until it proves its throughput.
 pub fn Mesh::fast_bulk_links(self : Mesh, peer : String, link_scope : String = "") -> Array[Link] {
-  fast_bulk_ways(self.bulk_ways(Place::{ link_scope, peer }))
+  let place = Place::{ link_scope, peer }
+  fast_ready_bulk_links(self.bulk_ways(place), self.racing_old_uid(place))
 }
 
 /// Select a lane from an already admitted peer's links. A retry can use a way outside the proven set.
 pub fn Mesh::bulk_link_at(self : Mesh, current : Link, lane : Option[Int]) -> Link {
   let place = Place::{ link_scope: current.link_scope, peer: current.peer }
   let ways = self.bulk_ways(place)
-  let best = if ways.length() > 0 { ways[0].link } else { current }
+  let racing_old = self.racing_old_uid(place)
+  let fast_ready = fast_ready_bulk_links(ways, racing_old)
+  let healthy : Array[Link] = []
+  let fresh : Array[Link] = []
+  let all_links : Array[Link] = []
+  for way in ways {
+    all_links.push(way.link)
+    if way.link.missed == 0 {
+      fresh.push(way.link)
+      if racing_old != Some(way.link.uid) {
+        healthy.push(way.link)
+      }
+    }
+  }
+  let best = if healthy.length() > 0 {
+    healthy[0]
+  } else if fresh.length() > 0 {
+    fresh[0]
+  } else if all_links.length() > 0 {
+    all_links[0]
+  } else {
+    current
+  }
   self.maybe_explore_bulk(place, best)
   match lane {
     Some(n) => {
-      let fast = fast_bulk_ways(ways)
-      if fast.length() >= 2 || (n == 0 && fast.length() > 0) {
-        let at = n % fast.length()
-        return fast[if at < 0 { -at } else { at }]
+      if fast_ready.length() >= 2 || (n == 0 && fast_ready.length() > 0) {
+        return pick_bulk_lane(fast_ready, Some(n))
       }
-      if ways.length() > 0 {
-        let at = n % ways.length()
-        return ways[if at < 0 { -at } else { at }].link
+      if healthy.length() > 0 {
+        return pick_bulk_lane(healthy, Some(n))
+      }
+      if fresh.length() > 0 {
+        return pick_bulk_lane(fresh, Some(n))
+      }
+      if all_links.length() > 0 {
+        return pick_bulk_lane(all_links, Some(n))
       }
     }
-    None => if ways.length() > 0 { return ways[0].link }
+    None => {
+      if healthy.length() > 0 {
+        return healthy[0]
+      }
+      if fresh.length() > 0 {
+        return fresh[0]
+      }
+      if all_links.length() > 0 {
+        return all_links[0]
+      }
+    }
   }
   current
 }

@@ -61,6 +61,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     id: t.id,
     session: t.session,
     thread: opt_d(t.thread),
+    thread_i64: t.thread,
     title: t.title,
     unread: t.unread,
     station: t.station,
@@ -78,6 +79,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     decision_text: match t.decision { Some(d) => d.text; None => Option::None },
     last: match t.last { Some(l) => Some(l.preview); None => Option::None },
     last_seq: match t.last { Some(l) => Some(l.seq.to_double()); None => Option::None },
+    last_seq_i64: match t.last { Some(l) => Some(l.seq); None => Option::None },
     decision_seq: match t.ask_seq {
       Some(s) => Some(s.to_double())
       None => match t.decision { Some(d) if !d.dismissed.unwrap_or(false) => Some(d.seq.to_double()); _ => Option::None }
@@ -329,6 +331,13 @@ pub fn chats_folders_of(j : Option[codec::Json]) -> Bool {
   match chats_typed_opt(j) {
     Some(s) => s.folders.unwrap_or(false)
     None => settings::flag(j, "folders")
+  }
+}
+
+pub fn chats_syncing_of(j : Option[codec::Json]) -> Option[String] {
+  match chats_typed_opt(j) {
+    Some(s) => s.syncing
+    None => settings::opt_text(j, "syncing")
   }
 }
 

@@ -12,6 +12,7 @@ fn comma_task_run(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_code
   let ev = host_connects::ConnectInboundEvent::{
     ..host_connects::drained_event("comma", ""),
     connect_id, workspace: ws.unwrap_or(""), bind_runtime, bind_profile, explicit_runtime: runtime, explicit_model: model.unwrap_or(""),
+    card_choices: [],
   }
   let run = match connect_picked(Some(w), db, owner, cfg, ws, home, ev, auto) {
     Some(r) => r

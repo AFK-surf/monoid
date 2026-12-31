@@ -474,7 +474,7 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     Some((kept, ws)) => if none {
       kept.scopes.remove(ws)
     } else {
-      if kept.scopes.length() >= 8 && prev.is_none() { kept.scopes.remove(kept.scopes.keys()[0]) }
+      if kept.scopes.length() >= 32 && prev.is_none() { kept.scopes.remove(kept.scopes.keys()[0]) }
       kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, items_refs: items, selection, speeds, profiles: refs, pools: next, out })
     }
     None => ()

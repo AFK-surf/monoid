@@ -3539,8 +3539,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
       assert.equal(r2?.vouched, true, `rig must flip to vouched:true after POST /rigs/:id/add: ${JSON.stringify(r2)}`);
     }, 10000, 150);
 
-    // 3. `station_use` is now allowed -> approve -> simulate rig-side grant expiry (wipe grants.json & restart rig) ->
-    //    `station_use` reconciles and opens a BRAND-NEW pending request ID instead of returning the dead old grant!
+    // 3. After the rig loses the grant, station_use must open a new request.
     const use1 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 first grant", timeout: { kind: "idle", seconds: 60 } });
     assert.ok(!use1.isError, `station_use after vouch failed: ${use1.content?.[0]?.text}`);
     const req1 = asked(use1, wholeDir);
@@ -3551,6 +3550,9 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     });
     const dec1 = await adminCall(adminConn, "POST", `/rigs/requests/${req1.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grant1, chain: owner.chain })));
     assert.equal(dec1.status, 200, dec1.body);
+    const granted = JSON.parse(dec1.body).request;
+    assert.equal(granted?.status, "granted");
+    assert.equal(granted.delivered, true);
 
     // Simulate rig-side expiry (drop grants on rig & restart rig so rig has empty grants and announces `rig.hello`)
     rigChild.kill("SIGTERM");
@@ -3559,14 +3561,20 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     await rm(join(rigDir, "run/presence.json"), { force: true });
     rigChild = spawnStation(rigDir, rigAddr);
     rigEnded = once(rigChild, "exit");
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    // The rig can report online before the whole can reach it. GET /rigs can still show the previous snapshot.
+    // Ask the new rig for its log through the whole. Leave reconciliation to rig.hello or station_use.
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      const log = await adminCall(adminConn, "GET", `/rigs/${rigId}/log?limit=1`);
+      assert.equal(log.status, 200, log.body);
+    });
 
-    // Calling `station_use` again MUST reconcile against rig's empty grants and create a fresh pending request ID!
     const use2 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 fresh after expiry", timeout: { kind: "idle", seconds: 60 } });
     assert.ok(!use2.isError, use2.content?.[0]?.text);
     const req2 = asked(use2, wholeDir);
     assert.notEqual(req2.id, req1.id, `station_use must create a brand-new request after rig-side grant ended, not return dead ${req1.id}`);
     assert.equal(req2.status, "pending", `fresh request must be pending: ${JSON.stringify(req2)}`);
+    assert.equal(asked(use1, wholeDir).status, "ended", `whole must end grant ${req1.id}`);
   } finally {
     if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
     if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }

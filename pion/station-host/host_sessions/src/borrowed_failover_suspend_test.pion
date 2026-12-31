@@ -108,8 +108,8 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
     if reason == "open" {
       engine.tr.drain()
       let frames : Array[String] = []
-      (engine.tr.as_transport().set_on_frame)(fn(frame) {
-        match base_codec::json_get(frame.head, "changes") {
+      (engine.tr.as_transport().set_on_frame)(fn(said) {
+        match base_codec::json_get(said, "changes") {
           Some(rows) => frames.push(base_codec::json_stringify(rows))
           None => ()
         }
@@ -251,6 +251,8 @@ test "borrowed_failover_suspend: pausing the borrowed profile settles the waitin
   debug_assert(actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some("rate limit"), owner.data, 100L, 10L,
     fail_kind=TurnFailKind::RateLimit, on_start=Some(fn(_, _, _, _) { panic("start after pause") })), "waiting for copy")
   owner.borrow.slot_ready.set("s", ("copy", Ok("{}")))
+  let told : Array[String] = []
+  owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { told.push([child, turn, state, words].join(" ")) })
   let door = nac_door(owner.data)
   let ask = ar_ask("PUT", "/profiles/copy", "{\"enabled\":false}", "owner")
   let reply = door.edit_profile_with(config_profile_local(owner.data, "copy"), fn(f) { ar_update_config_local(owner.data, f) },
@@ -265,6 +267,7 @@ test "borrowed_failover_suspend: pausing the borrowed profile settles the waitin
   owner.borrow.lent.set(lend_key("copy", "ws1"), Ok(""))
   settle_borrowed_failover_waiters(None, None, engine, db, owner, 200L)
   debug_assert(db.first("SELECT 1 FROM turns JOIN sessions ON key=session_key WHERE outcome='failed' AND running=0 AND ended_at=150", []) is Ok(Some(_)), "turn ended on pause")
+  debug_assert(told == ["s t failed Profile copy was disabled"], "its leader told once: " + told.join("|"))
   engine.close()
   st.close()
   jno_rm_dir(owner.data)

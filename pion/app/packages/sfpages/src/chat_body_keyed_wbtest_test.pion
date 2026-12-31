@@ -863,11 +863,11 @@ test "keyed chat_page_body_node folds more than three facts in a row into the ne
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:588@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:580@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(t.find("另有 3 条") is Some(_) && t.find("Claude Code · Opus 5.6 → Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("keyed chat_page_body_node must show the newest and how many more") }
+  if !(t.find("还有 3 条") is Some(_) && t.find("Claude Code · Opus 5.6 → Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("keyed chat_page_body_node must show the newest and how many more") }
   if !(t.find("子任务：排查 CI") is Some(_) && t.find("已创建对话") is Some(_)) { panic("keyed chat_page_body_node must keep openedChat standalone") }
   if !(t.find("额度用完了") is Option::None) { panic("collapsed items must stay hidden before click") }
   if !(t.audit() == []) { panic("keyed collapsed audit failed: " + t.audit().join("; ")) }
-  t.tap_text("另有 3 条")
+  t.tap_text("还有 3 条")
   t.run_for(ui::move_most_ms)
   if !(t.find("额度用完了") is Some(_)) { panic("keyed chat_page_body_node must show expanded items after click") }
   if !(t.audit() == []) { panic("keyed expanded audit failed: " + t.audit().join("; ")) }
@@ -916,7 +916,7 @@ test "keyed chat groups consecutive openedChat notices separately from facts, sp
   t.run_for(ui::move_most_ms)
   if !(t.find("已创建 5 个对话") is Some(_) && t.find("展开其余 2 个") is Some(_)) { panic("expected collapsed openedChat group of 5") }
   if !(t.find("子任务一") is Option::None && t.find("子任务三") is Some(_) && t.find("子任务五") is Some(_)) { panic("must show only latest 3 openedChat rows when collapsed") }
-  if !(t.find("已压缩上下文") is Some(_) && t.find("已切到备用账号") is Some(_)) { panic("facts following openedChat group must stay separate") }
+  if !(t.find("已切到备用账号") is Some(_) && t.find("还有 1 条") is Some(_) && t.find("已压缩上下文") is Option::None) { panic("facts following openedChat group must take a line of their own") }
   if !(t.audit() == []) { panic("keyed openedChat audit failed: " + t.audit().join("; ")) }
   // Jump to seq 2 inside collapsed openedChat group -> auto-expands and reveals target
   sfbase::go_to(scale_ref, 2.0)
@@ -1388,7 +1388,7 @@ test "jumping into a 3-item openedChat group sets sought without locking open wh
   sfbase::go_to(scale_ref, 2.0)
   t.run_for(ui::move_most_ms)
   if notice_group_sought.get(gk) != Some("t2") { panic("jump into 3-item group must mark sought") }
-  if notices_open.get(gk) == Some(true) { panic("jump into 3-item group must NOT persist notices_open=true") }
+  if notice_runs_left.contains(chat_k) { panic("jump into 3-item group must NOT leave it folded out") }
   if notice_group_windows.get(gk) is Some(_) { panic("jump into 3-item group must NOT persist window bounds") }
   // Appending 4th item folds cleanly to latest 3 instead of locking open
   let n5 = keyed_notice_msg(5, "已创建对话：小任务四", opened_chat=true)
@@ -1456,6 +1456,15 @@ test "jumping to head and tail of a 120-item openedChat keyed group decodes <=20
     Some((_, y)) => panic("tail target #121 outside viewport y=" + y.to_string())
     None => panic("tail target #121 missing after jump")
   }
+  // Folded in by a press since (the newest three stay): a jump folds it out again.
+  if t.find("长组对话 #118") is None { panic("the tail jump must leave the group folded out") }
+  let group = sfbase::NoticeGroupInfo::{ first_ts: "t2", first_seq: 2.0, last_seq: 121.0, last_notice_seq: 121.0, total: 120, count: 120, failed: false, last_said: false, opened_chats: true, items: [] }
+  notice_run_turned(scale_ref.station + "\u{1}" + scale_ref.session, fn() { group })
+  t.run_for(ui::move_most_ms)
+  if t.find("长组对话 #118") is Some(_) { panic("not folded in: the group has other ends than these") }
+  sfbase::go_to(scale_ref, 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("长组对话 #002") is None { panic("a jump must fold out a group folded in before") }
 }
 
 ///|
@@ -1558,7 +1567,7 @@ test "jumping into a collapsed NoticeGroup auto-expands and waiting jump re-chec
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:638@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:630@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(t.find("另有 3 条") is Some(_)) { panic("expected collapsed 4-notice group") }
+  if !(t.find("还有 3 条") is Some(_)) { panic("expected collapsed 4-notice group") }
   if !(t.find("已切换：模型 B") is Option::None) { panic("target inside collapsed group must be hidden before jump") }
   // 1. Jump directly to seq 3 inside collapsed group -> auto-expands, shows target text, consumes go_tos
   let chat_k = scale_ref.station + "\u{1}" + scale_ref.session
@@ -1642,17 +1651,17 @@ test "jumping to head and tail of a 120-notice keyed group on 390x844 decodes at
     Some((_, y)) => panic("head target must be inside 390x844 viewport, got y=" + y.to_string())
     None => panic("head target #2 must be visible after jump")
   }
-  // Scroll to the bottom of the 20-item head window and click "显示较新的 100 条" (<=20 decodes)
+  // Scroll to the bottom of the 20-item head window and click "显示较新的 99 条", the newest under it (<=20 decodes)
   t.wheel(195.0, 420.0, 600.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("显示较新的 100 条") is Some(_)) { panic("head window of 120-notice group must show newer button") }
+  if !(t.find("显示较新的 99 条") is Some(_)) { panic("head window of 120-notice group must show newer button") }
   let r_newer = sfbase::chat_messages_read.v
-  t.click(.Button, label="显示较新的 100 条")
+  t.click(.Button, label="显示较新的 99 条")
   t.run_for(ui::move_most_ms)
   let reads_newer = sfbase::chat_messages_read.v - r_newer
   if reads_newer > 20 { panic("clicking newer page must decode <=20 notices, got " + reads_newer.to_string()) }
   if !(t.find("长组提醒 #22") is Some(_)) { panic("clicking newer page must reveal #22") }
-  if !(t.find("显示较新的 80 条") is Some(_)) { panic("after revealing 20 newer items, 80 newer should remain") }
+  if !(t.find("显示较新的 79 条") is Some(_)) { panic("after revealing 20 newer items, 79 newer should remain") }
   // Jump to last item (#121) in the same 120-notice group
   let r1 = sfbase::chat_messages_read.v
   sfbase::go_to(scale_ref, 121.0)
@@ -1668,7 +1677,7 @@ test "jumping to head and tail of a 120-notice keyed group on 390x844 decodes at
 }
 
 ///|
-test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes the newest of them alone and caps expansion to 20" {
+test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes as few of them and caps expansion to 20" {
   let run_cold = fn(n : Int) -> (Int, Int) {
     sfbase::reset()
     reset()
@@ -1705,7 +1714,7 @@ test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes the newe
     }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:693@stillfail")
     t.run_for(ui::move_most_ms)
     let cold_reads = sfbase::chat_messages_read.v - read0
-    let more = "另有 " + (n - 1).to_string() + " 条"
+    let more = "还有 " + (n - 1).to_string() + " 条"
     if !(t.find("自动切换提醒 #" + (n + 1).to_string()) is Some(_) && t.find(more) is Some(_)) { panic("expected the newest of " + n.to_string() + " notices, and how many more") }
     let read1 = sfbase::chat_messages_read.v
     t.tap_text(more)
@@ -1715,7 +1724,7 @@ test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes the newe
   }
   let (cold30, exp30) = run_cold(30)
   let (cold120, exp120) = run_cold(120)
-  if cold30 != cold120 { panic("keyed cold-open decode count must stay constant for 30 vs 120 collapsed notices: " + cold30.to_string() + " vs " + cold120.to_string()) }
+  if cold30 != cold120 || cold30 > 4 { panic("keyed cold-open decode count must stay constant for 30 vs 120 collapsed notices: " + cold30.to_string() + " vs " + cold120.to_string()) }
   if exp30 > 20 || exp120 > 20 { panic("expanding a large keyed notice group must decode at most 20 notices: " + exp30.to_string() + ", " + exp120.to_string()) }
 }
 
@@ -1859,26 +1868,27 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     if initial != ["m:t2", "m:t3", "m:t4"] || reads.length() != 2 { panic("card key readers") }
     let key_reader = reads[1]
     reads.clear()
-    let slices = (body.slices)("m:t2")
+    let slice_c = signals::computed(fn(_) { (body.slices)("m:t2") })
+    let slices = slice_c.get()
     if reads.length() != 1 { panic("card slice reader") }
     let slice_reader = reads[0]
     let row = fn(k : String) {
       guard (body.row)(k) is Some(r) else { panic("missing row " + k) }
       r
     }
-    let check = fn(why : String, keys : Array[String], changes : Int) {
+    let check = fn(why : String, keys : Array[String], changes : Int, slice_changes : Int) {
       if (body.keys)() != keys { panic(why + " keys") }
-      if (body.slices)("m:t2") != slices || row("m:t2").slices() != slices { panic(why + " slices") }
+      if slice_c.get() != slices || row("m:t2").slices() != slices { panic(why + " slices") }
       let key_reads = collections::arr_filter(reads, fn(n) { n == key_reader }).length()
       let slice_reads = collections::arr_filter(reads, fn(n) { n == slice_reader }).length()
-      if key_reads != changes || slice_reads != 0 { panic("\{why}: keys \{key_reads}, slices \{slice_reads}") }
+      if key_reads != changes || slice_reads != slice_changes { panic("\{why}: keys \{key_reads}, slices \{slice_reads}") }
       reads.clear()
     }
     if row("m:t2").gap != .NoGap { panic("first gap") }
     reads.clear()
     let all = ["m:t1", "m:t2", "m:t3", "m:t4"]
     items.put(first, messages[0], before=Some(second))
-    check("prepend", all, 0)
+    check("prepend", all, 0, 0)
     if row("m:t1").gap != .NoGap || row("m:t2").gap != .Apart { panic("gap after prepend") }
     let sent = sfbase::LocalSent::{
       row: sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: "next", joined: true, state: "sending" },
@@ -1887,7 +1897,7 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     }
     pending.set([sent])
     let with_sent = ["m:t1", "m:t2", "m:t3", "m:t4", "o:local:1"]
-    check("send", with_sent, 0)
+    check("send", with_sent, 0, 0)
     guard row("m:t4").entry is .Said(m) && m.followed else { panic("missing joined send") }
     let owner_reads = [0]
     let owner = signals::computed(fn(_) {
@@ -1897,18 +1907,19 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     let old_version = owner.get()
     let next = scale_message(6, "next")
     items.put(keyed_key(next), next)
-    check("take over", with_sent, 1)
+    // owner_ver bumps group_map_only so slice callers can pick up a newly owned key; msgs.slices remains cached in SaidEntry.
+    check("take over", with_sent, 1, 1)
     if owner.get() != old_version || owner_reads[0] != 2 { panic("owner changed without invalidation") }
     owner.dispose()
     guard row("o:local:1").entry is .Said(taken) && taken.seq == 6.0 else { panic("duplicate sent key") }
     guard row("m:t4").entry is .Said(old) && !old.followed else { panic("stale followed") }
     pending.set([])
-    check("acknowledge", with_sent, 0)
+    check("acknowledge", with_sent, 0, 0)
     head.set(sfbase::ChatView::{ ..base, unread_line: Some(2.0) })
-    check("unread", ["m:t1", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1)
+    check("unread", ["m:t1", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1, 0)
     kept.sent.set(1.0, "one")
     epoch.set(1)
-    check("kept", ["o:one", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1)
+    check("kept", ["o:one", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1, 0)
     let third = keyed_key(messages[2])
     card.set(Some((third, sfbase::Message::{ ..sfbase::message_of(messages[2]), ts: "answer" })))
     if !(body.keys)().contains("m:answer") || (body.row)("m:t3") is Some(_) { panic("card moved") }
@@ -1916,9 +1927,10 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     if (body.slices)("m:answer") != row("m:answer").slices() { panic("new card slices") }
     reads.clear()
     card.set(Some((second, answer)))
-    if !(body.keys)().contains("m:t3") || (body.slices)("m:t2") != slices { panic("card returned") }
+    if !(body.keys)().contains("m:t3") || slice_c.get() != slices { panic("card returned") }
     if collections::arr_filter(reads, fn(n) { n == key_reader }).length() != 1 ||
     collections::arr_filter(reads, fn(n) { n == slice_reader }).length() != 1 { panic("card readers did not move back") }
+    slice_c.dispose()
   })
   watch.stop()
   (body.rest_unwatched)()
@@ -2188,6 +2200,85 @@ test "chat_body empty chunk has no foldable boundary" {
   let block = chunk.rows.get()
   if block.first_foldable || block.last_foldable { panic("empty boundary") }
   chunk.rows.dispose()
+}
+
+///|
+test "chat_body streaming text append keeps keys, groups_ver and other rows unchanged" {
+  sfbase::reset()
+  reset()
+  let base = scale_chat(100)
+  let items = keyed_of(base)
+  let head = sfbase::chat_view_made(base)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 })
+  let body = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let mut keys_runs = 0
+  let mut first_runs = 0
+  let mut last_runs = 0
+  let keys_c = signals::computed(fn(_) { keys_runs += 1; (body.keys)() })
+  let same_row = fn(a : Option[ChatBodyRow], b : Option[ChatBodyRow]) {
+    match (a, b) {
+      (Some(x), Some(y)) => physical_equal(x, y)
+      (None, None) => true
+      _ => false
+    }
+  }
+  let first_c = signals::computed_by(fn(_) { first_runs += 1; (body.row)("m:t1") }, same=same_row)
+  let last_c = signals::computed_by(fn(_) { last_runs += 1; (body.row)("m:t100") }, same=same_row)
+  let w = signals::watch(fn() { })
+  w.read(fn() {
+    keys_c.get() |> ignore
+    first_c.get() |> ignore
+    last_c.get() |> ignore
+  })
+  let ver0 = (body.groups_ver)()
+  let k0 = keys_runs
+  let f0 = first_runs
+  let l0 = last_runs
+  for step in 0..<50 {
+    let m = scale_message(100, "stream " + step.to_string())
+    items.put(keyed_key(m), m)
+    w.read(fn() {
+      keys_c.get() |> ignore
+      first_c.get() |> ignore
+      last_c.get() |> ignore
+    })
+  }
+  if keys_runs != k0 || (body.groups_ver)() != ver0 {
+    panic("streaming append woke keys/groups: " + (keys_runs - k0).to_string())
+  }
+  if first_runs != f0 {
+    panic("streaming append woke unrelated row: " + (first_runs - f0).to_string())
+  }
+  if last_runs != l0 + 50 {
+    panic("streaming append did not update last row: " + (last_runs - l0).to_string())
+  }
+  w.stop()
+  keys_c.dispose()
+  first_c.dispose()
+  last_c.dispose()
+  (body.rest_unwatched)()
+  era.dispose()
+}
+
+///|
+test "chat_body splice rejects owner change on a matched key" {
+  let block = ChatKeyBlock::{ rows: [(["m:t1"], 0)], plain: true, flat: ["m:t1"], first_foldable: false, last_foldable: false }
+  let grown = ChatKeyBlock::{ rows: [(["m:t1"], 0), (["m:t2"], 0)], plain: true, flat: ["m:t1", "m:t2"], first_foldable: false, last_foldable: false }
+  let last = ChatAssembly::{ blocks: [block], over: [], under: [], above: 0, below: 0, body_unique: true }
+  let owners_same = collections::ordered_map_from_array([("m:t1", "k1")])
+  let seen_same = collections::ordered_map_from_array([("m:t1", true)])
+  if chat_splice_blocks(last, [grown], 0, 1, owners_same, ["k1", "k2"], ["m:t1"], seen_same, true) != Some(["m:t1", "m:t2"]) {
+    panic("same owner append should splice")
+  }
+  if owners_same.get("m:t2") != Some("k2") {
+    panic("splice did not record new owner")
+  }
+  let owners_changed = collections::ordered_map_from_array([("m:t1", "k1")])
+  let seen_changed = collections::ordered_map_from_array([("m:t1", true)])
+  if chat_splice_blocks(last, [grown], 0, 1, owners_changed, ["k1-new", "k2"], ["m:t1"], seen_changed, true) is Some(_) {
+    panic("owner change on matched key must not splice")
+  }
 }
 
 ///|
@@ -2633,5 +2724,139 @@ test "quiet side chat parked (on_rest) before after_drawn_frame does not read fo
   }
   if collections::ordered_map_get_mapkey(chat_reads, read_key) is Some(cr) && cr.whole >= 5.0 {
     panic("quiet side chat parked (on_rest) before draw must not advance a.whole to 5.0, got " + cr.whole.to_string())
+  }
+}
+
+///|
+test "chat_body dynamic non-array md recomputes slices after shared parsed cache updates" {
+  for typed in [false, true] {
+    sfbase::reset()
+    reset()
+    let p1 = if typed { "keyed dyn md typed one" } else { "keyed dyn md json one" }
+    let p2 = if typed { "keyed dyn md typed two" } else { "keyed dyn md json two" }
+    let text = p1 + "\n\n" + p2
+    let two_md_j = codec::Json::Array([
+      codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p1)])]),
+      codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p2)])]),
+    ])
+    let m1 = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str(text)), ("md", settings::obj([]))])
+    let m2 = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str(text)), ("md", two_md_j)])
+    let chat1 = settings::obj([("title", settings::str("T1")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let chat2 = settings::obj([("title", settings::str("T2")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m2])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let head1 = sfbase::ChatView::{ ..sfbase::chat_view_made(chat1), messages: [] }
+    let head2 = sfbase::ChatView::{ ..sfbase::chat_view_made(chat2), messages: [] }
+    let ms1 = if typed { typed_messages_of(chat1) } else { sfbase::chat_messages_of(keyed_of(chat1)) }
+    let ms2 = if typed { typed_messages_of(chat2) } else { sfbase::chat_messages_of(keyed_of(chat2)) }
+    let body1 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head1 }, ms1, sending=fn() { [] })
+    let body2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head2 }, ms2, sending=fn() { [] })
+    if (body1.keys)() != ["m:t1"] || (body1.slices)("m:t1") != 1 {
+      panic("expected 1 slice before shared parsed update, typed=" + typed.to_string())
+    }
+    // Draw/find on the second ChatMessages with the 2-paragraph array tree.
+    if (body2.keys)() != ["m:t1"] || (body2.slices)("m:t1") != 2 {
+      panic("expected 2 slices on array md message, typed=" + typed.to_string())
+    }
+    sf::markdown_found_count(text, Some(two_md_j), ["para"]) |> ignore
+    // Switch back to the original ChatMessages: non-array md must not stay stuck at 1 slice.
+    if (body1.slices)("m:t1") != 2 {
+      panic("dynamic md stayed stuck at 1 slice, typed=" + typed.to_string())
+    }
+    guard (body1.row)("m:t1") is Some(r1) && r1.slices() == 2 else {
+      panic("dynamic md row did not expose 2 slices, typed=" + typed.to_string())
+    }
+    (body2.rest_unwatched)()
+    (body1.rest_unwatched)()
+  }
+}
+
+///|
+test "chat_body 8x65 disjoint windows and 6x17 rest_unwatched cycles stay consistent on json and typed" {
+  for typed in [false, true] {
+    sfbase::reset()
+    reset()
+    let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+    let j_items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+    let t_items : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+    let ms = if typed { sfbase::chat_messages_typed_of(signals::keyed_list(), t_items) } else { sfbase::chat_messages_of(j_items) }
+    let typed_msg_of_json = fn(m : codec::Json) -> core_bus::TypedChatMessage {
+      let wrapped = "{\"title\":\"\",\"me\":{},\"thread\":{\"id\":1,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[" + m.stringify() + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+      guard core_bus::view_read("chat", wrapped) is Some(core_bus::TypedView::Chat(s)) else { panic("invalid typed msg") }
+      s.messages.items[0]
+    }
+    let make_msg = fn(i : Int, txt : String) -> codec::Json {
+      keyed_said(i, [("authorKind", settings::str("agent")), ("author", settings::str("Claude")), ("by", settings::obj([("name", settings::str("Claude"))])), ("text", settings::str(txt)), ("attachments", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("createdAt", nt_num(1797000.0)), ("mine", codec::Json::False), ("system", codec::Json::False), ("waiting", codec::Json::False)])
+    }
+    let set_range = fn(start : Int, count : Int) {
+      let ks : Array[String] = []
+      let jm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      let tm : collections::OrderedMap[String, core_bus::TypedChatMessage] = collections::ordered_map_new()
+      for i in start..<(start + count) {
+        let m = make_msg(i, "w" + i.to_string())
+        let k = keyed_key(m)
+        ks.push(k)
+        if typed {
+          tm.set(k, typed_msg_of_json(m))
+        } else {
+          jm.set(k, m)
+        }
+      }
+      if typed { t_items.reset(ks, tm) } else { j_items.reset(ks, jm) }
+    }
+    let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head }, ms, sending=fn() { [] })
+    let w = signals::watch(fn() { })
+    for round in 0..<8 {
+      set_range(round * 65 + 1, 65)
+      w.read(fn() {
+        let ks = (body.keys)()
+        if ks.length() != 65 || ks[0] != "m:t" + (round * 65 + 1).to_string() {
+          panic("window mismatch round " + round.to_string())
+        }
+      })
+    }
+    set_range(1, 1)
+    w.read(fn() {
+      if (body.keys)() != ["m:t1"] { panic("shrink to 1 failed") }
+    })
+    set_range(1, 0)
+    w.read(fn() {
+      if (body.keys)() != ["empty"] { panic("clear to 0 failed") }
+    })
+    w.stop()
+    (body.rest_unwatched)()
+    // 6x17 rest_unwatched + switch window cycles (including reusing key m:t1000 to verify no disposed part lingers).
+    for round in 0..<6 {
+      let base = 1000 + round * 17
+      set_range(base, 17)
+      let ks = (body.keys)()
+      if ks.length() != 17 { panic("17-row round len") }
+      for k in ks {
+        if (body.row)(k) is None { panic("missing row " + k) }
+      }
+      (body.rest_unwatched)()
+    }
+    // Verify reused key after rest_unwatched returns fresh message content.
+    let reused = make_msg(1000, "fresh-after-rest")
+    if typed { t_items.reset([keyed_key(reused)], collections::ordered_map_from_array([(keyed_key(reused), typed_msg_of_json(reused))])) } else { j_items.reset([keyed_key(reused)], collections::ordered_map_from_array([(keyed_key(reused), reused)])) }
+    guard (body.row)("m:t1000") is Some(r) && r.entry is .Said(sm) && sm.text == "fresh-after-rest" else {
+      panic("stale or disposed part reused after rest_unwatched, typed=" + typed.to_string())
+    }
+    (body.rest_unwatched)()
+    // Single-message deletion inside a pure chunk drops the deleted key's said_read and parts entry.
+    set_range(1, 20)
+    let wd = signals::watch(fn() { })
+    wd.read(fn() {
+      if (body.keys)().length() != 20 { panic("20-row chunk setup") }
+      if (body.row)("m:t10") is None { panic("missing m:t10 before delete") }
+    })
+    let del_key = keyed_key(make_msg(10, "w10"))
+    if typed { t_items.drop(del_key) } else { j_items.drop(del_key) }
+    wd.read(fn() {
+      let ks = (body.keys)()
+      if ks.length() != 19 || ks.contains("m:t10") { panic("single delete failed") }
+      if (body.row)("m:t10") is Some(_) { panic("deleted row still returned") }
+    })
+    wd.stop()
+    (body.rest_unwatched)()
   }
 }

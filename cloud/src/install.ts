@@ -915,7 +915,7 @@ fi
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
 
 # Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
-# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 2027-01-04.
+# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s).
 # Legacy releases carrying NODE_VERSION keep their runtime in node/v<version> beside the data and link it at <app>/node.
 node_dir=""
 need_put_node=""
@@ -980,7 +980,7 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
 elif [ ! -e "$tmp/stillfail/node" ] && [ ! -L "$tmp/stillfail/node" ] && [ -x "$app/node/bin/node" ]; then
-  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>/node with zero downloads
+  # 7-day in-place upgrade compatibility (until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s)): preserve existing <app>/node with zero downloads
   # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>/node and stay zero-Node.
   if [ -L "$app/node" ]; then
     prev_node_target=$(readlink "$app/node" 2>/dev/null || true)

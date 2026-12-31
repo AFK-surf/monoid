@@ -351,23 +351,21 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbShare", "agentCard",
-  "chatJobs",
+  "adbShare",
   "composer",
-  "devices", "draft",
-  "job", "jobs", "letters", "link", "linkPreview", "lock",
-  "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
+  "draft",
+  "jobs", "letters", "link", "linkPreview", "lock",
+  "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
   "memory", "net", "newChat",
-  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
+  "overview", "pick", "plugin", "plugins", "prefs", "profile",
   "profileDetail", "profiles",
-  "resources", "rigs", "screens", "session", "sessions",
-  "slackApp",
+  "resources", "screens", "session", "sessions",
   "stationResources", "stationSearch",
   "stations", "thread",
-  "vaults", "way", "workspace", "workspaceMarks",
+  "vaults", "way", "workspace",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 44;
+const R22_UNTYPED_MOST = 34;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
@@ -417,7 +415,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/views/src/marks_cold.pion": 5,
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
-  "packages/views/src/marks_rows.pion": 3,
+  "packages/views/src/marks_rows.pion": 1,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.

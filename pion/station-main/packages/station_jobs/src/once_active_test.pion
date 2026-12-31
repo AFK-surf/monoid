@@ -1,0 +1,74 @@
+// Tests for `JobManager::has_active_once_runs()` used by standalone sleep keep-awake accounting.
+
+import "station_sys"
+
+test "has_active_once_runs reflects once_runs, draining_once, and active once_ending only" {
+  let mem = MemFs::new(1000L)
+  let (backend, _, _, _) = make_test_backend()
+  let jm = JobManager::new("/data", mem.to_port(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : JobRecord) -> Unit {})
+  debug_assert(!jm.has_active_once_runs(), "empty manager has no active once runs")
+
+  // Stale once_ending entry without matching ending_groups does NOT keep awake.
+  jm.once_ending.set(4242, "j-stale")
+  debug_assert(!jm.has_active_once_runs(), "stale once_ending without ending_groups is inactive")
+
+  // Matching ending_groups entry DOES keep awake.
+  jm.ending_groups.set(4242, 999999L)
+  debug_assert(jm.has_active_once_runs(), "active once_ending in ending_groups keeps awake")
+  let _ = jm.ending_groups.remove(4242)
+  debug_assert(!jm.has_active_once_runs(), "inactive once ending_groups cleared")
+
+  // Running once_runs keeps awake.
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "echo hi"],
+    env: None,
+    cwd: "/data",
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let child = match jm.backend.spawn_to_log(1L, opts, None) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  let run = OnceRun::{
+    job_id: "j-once",
+    child,
+    pgid: child.pid,
+    run_id: "r1",
+    prompt: "",
+    manual: false,
+    code: 0,
+    stop_deadline_at: None,
+    kill_failed: false,
+  }
+  jm.once_runs.set(1L, run)
+  debug_assert(jm.has_active_once_runs(), "once_runs keeps awake")
+  let _ = jm.once_runs.remove(1L)
+  debug_assert(!jm.has_active_once_runs(), "idle again after once_runs cleared")
+
+  // Draining once_run keeps awake until removed.
+  jm.draining_once.set(
+    child.pid,
+    DrainingOnceProc::{
+      job_id: run.job_id,
+      pgid: run.pgid,
+      child: run.child,
+      run,
+      deadline_ms: 999999L,
+      kill_failed: false,
+    },
+  )
+  debug_assert(jm.has_active_once_runs(), "draining_once keeps awake")
+  let _ = jm.draining_once.remove(child.pid)
+  debug_assert(!jm.has_active_once_runs(), "idle again after draining_once cleared")
+
+  // Retained once_exited awaiting retry keeps awake until drained.
+  jm.once_exited.push(run)
+  debug_assert(jm.has_active_once_runs(), "once_exited retry queue keeps awake")
+  jm.once_exited = []
+  debug_assert(!jm.has_active_once_runs(), "idle again after once_exited drained")
+}

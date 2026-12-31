@@ -13,7 +13,8 @@ import "wire"
 pub let HUB_RETURN_MS : Int = 30000
 pub let HUB_RETURN_MOST_MS : Int = 600000
 
-/// How many times one read fallen back to P2P is asked of the Hub again as the Hub comes back before its dial answers.
+/// How many times one read or `send_kept` message fallen back to P2P is asked of the Hub again as the Hub comes back
+/// before its dial answers (other writes never race).
 pub let HUB_REGAIN_MOST : Int = 2
 
 /// The wait before the `attempt`-th handover back to the Hub: `min(HUB_RETURN_MS * 2^attempt, HUB_RETURN_MOST_MS)`.
@@ -61,7 +62,7 @@ pub struct Transport {
   mesh_on_demand : Option[(Bool) -> Unit]
   mesh_standby : Option[() -> Bool]
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
-  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
+  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   on_path : Option[(Array[(String, String)], String) -> Unit]
   /// Told as a request is asked again on another way, and why (`note_asked_again`).
   on_again : (Array[(String, String)], String) -> Unit
@@ -94,7 +95,7 @@ pub fn Transport::new(
   mesh_on_demand : Option[(Bool) -> Unit] = None,
   mesh_standby : Option[() -> Bool] = None,
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
-  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
   on_path : Option[(Array[(String, String)], String) -> Unit] = None,
   on_again : (Array[(String, String)], String) -> Unit = fn(_, _) {},
@@ -181,7 +182,7 @@ pub fn Transport::sync_on_demand(self : Transport) -> Unit {
     self.end_fallen_back()
   }
   if back && self.regaining.length() > 0 {
-    // (the Hub back: a read whose P2P dial is not answered yet is asked of it again, `hub_race_k`)
+    // (the Hub back: a read or `send_kept` message whose P2P dial is not answered yet is asked of it again, `hub_race_k`)
     let told = self.regaining.copy()
     self.regaining.clear()
     for d in told {
@@ -215,71 +216,6 @@ fn Transport::note_hub_gone(self : Transport, link : SharedHubLink, opened_at : 
     }
     _ => false
   }
-}
-
-/// Whether a request handed to the P2P link with `sent` races its dial against the Hub coming back (`hub-wire.ts`
-/// `#racesHub`): the Hub could not carry it (`HUB_FALLBACK_HEADER`, never one sent past it, `HUB_BYPASS_HEADER`), it
-/// only reads, no P2P link to the station is up, and it was not yet asked of the Hub again `HUB_REGAIN_MOST` times. A
-/// write never does: one let go of mid-dial may have been sent, and is never taken as not done.
-fn Transport::races_hub(self : Transport, method_name : String, sent : Array[(String, String)], regained : Int) -> Bool {
-  self.trust_mode().allow_p2p_fallback() &&
-  regained < HUB_REGAIN_MOST && header_said(sent, HUB_FALLBACK_HEADER).is_some() &&
-  header_said(sent, HUB_BYPASS_HEADER).is_none() && hub_only_reads(method_name, sent) && !self.p2p_up()
-}
-
-/// A read fallen back to the P2P link while no link to its station is up (`hub-wire.ts` `#raceHub`): its dial (`mesh`)
-/// races the Hub serving the station again (`sync_on_demand`). The P2P answer first: it, as ever. The Hub first, and
-/// nothing of the P2P answer handed on yet (`exposed`): the dial is let go of and the read asked of the Hub again
-/// (`again`), so it waits on the Hub's return (its probe's backoff, `HubClientPool::retry_probe`), not on a dial that
-/// may hang until its deadline.
-fn hub_race_k[X](
-  endpoint : Transport,
-  mesh : ((effect::Exit[X]) -> Unit) -> Unit,
-  exposed : () -> Bool,
-  again : () -> Unit,
-  k : (effect::Exit[X]) -> Unit,
-) -> Unit {
-  let back : effect::Deferred[Unit] = effect::Deferred::new()
-  endpoint.regaining.push(back)
-  effect::race_first_k(
-    fn(rk : (effect::Exit[Option[X]]) -> Unit) -> Unit {
-      mesh(fn(ex : effect::Exit[X]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(x) => rk(effect::Exit::Succeeded(Some(x)))
-          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-        }
-      })
-    },
-    fn(rk : (effect::Exit[Option[X]]) -> Unit) -> Unit {
-      back.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(_) if exposed() => effect::never_k(rk)
-          effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(None))
-          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-        }
-      })
-    },
-    fn(ex : effect::Exit[Option[X]]) -> Unit {
-      let kept : Array[effect::Deferred[Unit]] = []
-      for d in endpoint.regaining {
-        if !physical_equal(d, back) {
-          kept.push(d)
-        }
-      }
-      endpoint.regaining.clear()
-      for d in kept {
-        endpoint.regaining.push(d)
-      }
-      match ex {
-        effect::Exit::Succeeded(Some(x)) => k(effect::Exit::Succeeded(x))
-        effect::Exit::Succeeded(None) => again()
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
 }
 
 /// Every `/events` stream fallen back to the P2P link ends (as a station ends one), opened again from its cursor.
@@ -676,15 +612,16 @@ fn Transport::attempt_k(
   on_piece : (Bytes) -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
   deadline_at : Option[Int64] = None,
+  pinned_cred : Option[Int64] = None,
 ) -> Unit {
-  if effect::is_interrupted() || !may_send() {
+  if effect::is_interrupted() || !may_send() || !self.cred_pin_ok(pinned_cred) {
     k(effect::Exit::Interrupted)
     return
   }
   self.wait_budget_k(link.sh, deadline_at, fn(done : (effect::Exit[String]) -> Unit) -> Unit {
     self.get_credential_k(fresh, done)
   }, fn(ex : effect::Exit[String]) -> Unit {
-    if !may_send() {
+    if !may_send() || !self.cred_pin_ok(pinned_cred) {
       k(effect::Exit::Interrupted)
       return
     }
@@ -724,7 +661,7 @@ fn Transport::attempt_k(
           match end {
             effect::Exit::Succeeded(_) if retry => {
               started[0] = false
-              self.attempt_k(link, req, true, started, may_send, on_head, on_piece, k, deadline_at=deadline_at)
+              self.attempt_k(link, req, true, started, may_send, on_head, on_piece, k, deadline_at=deadline_at, pinned_cred=pinned_cred)
             }
             _ => k(end)
           }
@@ -744,14 +681,32 @@ fn Transport::route_k(
   on_piece : (Bytes) -> Bool,
   fallback_to_mesh : (Array[(String, String)]) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+  pinned_cred : Option[Int64] = None,
 ) -> Unit {
+  if !may() {
+    k(effect::Exit::Interrupted)
+    return
+  }
   let told = on_head
   let on_head = fn(status : Int, headers : Array[(String, String)]) -> Bool {
     self.said.hear(headers)
     told(status, headers)
   }
-  let on_p2p = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
-  let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
+  let on_p2p = fn() -> Unit {
+    if !may() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    fallback_to_mesh(req.headers_now())
+  }
+  let fallback = fn(code : String) -> Unit {
+    if !may() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    fallback_to_mesh(hub_fell_back(req.headers_now(), code))
+  }
   let mode = self.trust_mode()
   let cross_ws = self.trust.is_cross_workspace(req.workspace)
   if mode.hub_only() && !cross_ws && !self.trust.hub_eligible() {
@@ -759,9 +714,8 @@ fn Transport::route_k(
     return
   }
   let start_epoch = (self.trust.account_epoch)()
-  let may_send = fn() -> Bool {
-    self.trust.still_valid(start_epoch) && !self.trust.is_cross_workspace(req.workspace)
-  }
+  let may_wake = fn() -> Bool { self.trust.still_valid(start_epoch) && !self.trust.is_cross_workspace(req.workspace) }
+  let may_send = fn() -> Bool { may() && may_wake() }
   let key = req.workspace + "/" + req.station
   let known = self.pool.station_sleeping(req.workspace, req.station)
   let decision = hub_decide_route(mode, cross_ws, req.path, req.headers, method_name=req.method_name, sse=req.sse, known_sleeping=known)
@@ -825,8 +779,9 @@ fn Transport::route_k(
                 k(effect::Exit::Failed(hub_error("station_sleeping")))
                 return
               }
-              link.wake_k(req.workspace, req.station, may_send, fn(woke : effect::Exit[Unit]) -> Unit {
+              link.wake_k(req.workspace, req.station, may_wake, fn(woke : effect::Exit[Unit]) -> Unit {
                 match woke {
+                  _ if !may() => k(effect::Exit::Interrupted)
                   effect::Exit::Succeeded(_) if !may_send() => k(effect::Exit::Interrupted)
                   effect::Exit::Succeeded(_) => on_direct()
                   effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
@@ -889,10 +844,11 @@ fn Transport::route_k(
             k(effect::Exit::Failed(hub_error("station_sleeping")))
             return
           }
-          link.wake_k(req.workspace, req.station, may_send, fn(woke : effect::Exit[Unit]) -> Unit {
+          link.wake_k(req.workspace, req.station, may_wake, fn(woke : effect::Exit[Unit]) -> Unit {
             match woke {
+              _ if !may() => k(effect::Exit::Interrupted)
               effect::Exit::Succeeded(_) if !may_send() => k(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(_) => self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, None, allow_p2p_fallback=false)
+              effect::Exit::Succeeded(_) => self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, None, allow_p2p_fallback=false, pinned_cred=pinned_cred)
               effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
                 let why = i18n::tr((self.lang)(), "station.core.wakeForbidden")
                 k(effect::Exit::Failed(mesh::MeshError::new("forbidden", why, cause=HUB_WAKE_FORBIDDEN).to_effect_error()))
@@ -944,7 +900,7 @@ fn Transport::route_k(
                     k(effect::Exit::Failed(hub_error(if link.closed { HUB_UNAVAILABLE } else { "hub_rst:1" })))
                   }
                 } else {
-                  self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, Some(gate), allow_p2p_fallback=allow_fallback, deadline_at=budget_dl)
+                  self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, Some(gate), allow_p2p_fallback=allow_fallback, deadline_at=budget_dl, pinned_cred=pinned_cred)
                 }
               }
               effect::Exit::Failed(_) => {
@@ -968,7 +924,7 @@ fn Transport::route_k(
             }
           })
         } else {
-          self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, None, allow_p2p_fallback=allow_fallback, deadline_at=budget_dl)
+          self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, None, allow_p2p_fallback=allow_fallback, deadline_at=budget_dl, pinned_cred=pinned_cred)
         }
       }
       effect::Exit::Failed(_) if known || link.is_sleeping(key) => k(effect::Exit::Failed(hub_error("station_sleeping")))
@@ -1008,6 +964,7 @@ fn Transport::routed_k(
   gate : Option[effect::Semaphore],
   allow_p2p_fallback : Bool = true,
   deadline_at : Option[Int64] = None,
+  pinned_cred : Option[Int64] = None,
 ) -> Unit {
   let mut held = gate
   let give_back = fn() -> Unit {
@@ -1055,7 +1012,7 @@ fn Transport::routed_k(
       // newer life, and only what might go on the P2P link instead)
       let kept = held
       held = None
-      self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, kept, allow_p2p_fallback=allow_p2p_fallback, deadline_at=deadline_at)
+      self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, kept, allow_p2p_fallback=allow_p2p_fallback, deadline_at=deadline_at, pinned_cred=pinned_cred)
       return
     }
     give_back()
@@ -1072,7 +1029,7 @@ fn Transport::routed_k(
         _ => k(end)
       }
     }
-  }, deadline_at=if allow_p2p_fallback { deadline_at } else { None })
+  }, deadline_at=if allow_p2p_fallback { deadline_at } else { None }, pinned_cred=pinned_cred)
 }
 
 pub fn Transport::request_wrote_k(
@@ -1083,8 +1040,9 @@ pub fn Transport::request_wrote_k(
   body : Bytes,
   wrote : (Int) -> Unit,
   k : (effect::Exit[HttpReply]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  self.request_wrote_again_k(method_name, path, headers, body, wrote, 0, k)
+  self.request_wrote_again_k(method_name, path, headers, body, wrote, may, 0, k)
 }
 
 fn Transport::request_wrote_again_k(
@@ -1094,6 +1052,7 @@ fn Transport::request_wrote_again_k(
   headers : Array[(String, String)],
   body : Bytes,
   wrote : (Int) -> Unit,
+  may : () -> Bool,
   regained : Int,
   k : (effect::Exit[HttpReply]) -> Unit,
 ) -> Unit {
@@ -1101,7 +1060,7 @@ fn Transport::request_wrote_again_k(
   let mut received : Array[(String, String)] = []
   let chunks : Array[Bytes] = []
   let mut size = 0
-  self.route_k(self.request_of(method_name, path, headers, body, false),
+  self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS),
     fn(code : Int, hs : Array[(String, String)]) -> Bool {
       status = code
       received = hs
@@ -1120,14 +1079,18 @@ fn Transport::request_wrote_again_k(
           self.note_mesh_path(sent)
           done(ex)
         }
+        if !may() {
+          done_mesh(effect::Exit::Interrupted)
+          return
+        }
         match self.mesh_wrote_k {
-          Some(f) => f(method_name, path, without_wake(sent), body, wrote, done_mesh)
+          Some(f) => f(method_name, path, without_wake(sent), body, wrote, may, done_mesh)
           None => (self.mesh_transport.request_k)(method_name, path, without_wake(sent), body, done_mesh)
         }
       }
       if self.races_hub(method_name, sent, regained) {
         hub_race_k(self, on_mesh, fn() -> Bool { false }, fn() -> Unit {
-          self.request_wrote_again_k(method_name, path, headers, body, wrote, regained + 1, k)
+          self.request_wrote_again_k(method_name, path, headers, body, wrote, may, regained + 1, k)
         }, k)
       } else {
         on_mesh(k)
@@ -1147,7 +1110,7 @@ fn Transport::request_wrote_again_k(
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
-  })
+    }, may=may)
 }
 
 fn Transport::buffered_k(
@@ -1159,11 +1122,14 @@ fn Transport::buffered_k(
   regained : Int,
   k : (effect::Exit[HttpReply]) -> Unit,
   ways : Option[SecondWay] = None,
+  pinned_cred : Option[Int64] = None,
 ) -> Unit {
   let mut status = 0
   let mut received : Array[(String, String)] = []
   let chunks : Array[Bytes] = []
   let mut size = 0
+  let start_epoch = (self.trust.account_epoch)()
+  let start_cred = match pinned_cred { Some(c) => c; None => (self.trust.cred_epoch)() }
   self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS, buffered=true),
     fn(code : Int, hs : Array[(String, String)]) -> Bool {
       status = code
@@ -1177,6 +1143,10 @@ fn Transport::buffered_k(
       size += chunk.length()
       true
     }, fn(sent) {
+      if !self.cred_pin_ok(pinned_cred) {
+        k(effect::Exit::Interrupted)
+        return
+      }
       let code = header_said(sent, HUB_FALLBACK_HEADER)
       match ways {
         Some(w) if !w.leaves() => {
@@ -1193,9 +1163,12 @@ fn Transport::buffered_k(
           done(ex)
         })
       }
-      if self.races_hub(method_name, sent, regained) {
-        hub_race_k(self, on_mesh, fn() -> Bool { false }, fn() -> Unit {
-          self.buffered_k(method_name, path, headers, body, regained + 1, k)
+      if self.races_hub(method_name, sent, regained, path=path) {
+        let kept = !hub_only_reads(method_name, sent)
+        let ok = fn() -> Bool { !kept || self.send_kept_pinned(start_cred, method_name, path, sent) }
+        hub_race_k(self, on_mesh, fn() -> Bool { !ok() }, fn() -> Unit {
+          if kept && (!self.trust.still_valid(start_epoch) || !ok()) { k(effect::Exit::Interrupted); return }
+          self.buffered_k(method_name, path, headers, body, regained + 1, k, pinned_cred=if kept { Some(start_cred) } else { None })
         }, k)
       } else {
         on_mesh(k)
@@ -1215,7 +1188,7 @@ fn Transport::buffered_k(
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
-  })
+    }, pinned_cred=pinned_cred)
 }
 
 fn Transport::streamed_k(
