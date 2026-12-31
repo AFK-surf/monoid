@@ -1940,11 +1940,11 @@ test "history_sidecar_v3_r13: cold open malformed keeps seg id and preserves hea
   builders_search::set_history_v3_cold_open_err_once_for_test(0)
   let mut saw_rotated = false
   for line in logs {
-    if line.contains("outcome=rotated reason=sidecar_corrupt") {
+    if line.contains("outcome=rotated reason=cold_seg_corrupt") {
       saw_rotated = true
     }
   }
-  debug_assert(saw_rotated, "expected rotated sidecar_corrupt log on cold open malformed")
+  debug_assert(saw_rotated, "expected rotated cold_seg_corrupt log on cold open malformed")
   debug_assert(st.backoff_until_ms > t0, "healthy single-segment cold verify enters retryable backoff")
   builders_search::set_history_v3_cold_open_err_once_for_test(1)
   match builders_search::HistorySegmentWriter::open(dir, main_p, wall_ms=wall) {
