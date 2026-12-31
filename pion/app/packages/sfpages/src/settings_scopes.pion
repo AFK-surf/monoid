@@ -210,11 +210,7 @@ fn settings_scopes_keys() -> (Array[String], Array[String]) {
 pub fn settings_place_marked(src : sfbase::Source, w : sfbase::Workspace, place : String) -> Bool {
   let core = sfbase::settings_core(src, w)
   match place {
-    "stations" =>
-    match settings::stations_of(core, settings::here_of(core, w.id, w.name)).value {
-      Some(codec::Json::Array(a)) => stations_down(Some(a))
-      _ => false
-    }
+    "stations" => stations_down(settings::stations_rows_of(core, settings::here_of(core, w.id, w.name)))
     "connects" =>
     match sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("mine", codec::Json::False)])).get().value) {
       Some(cv) => collections::arr_iter(cv.items.items.to_array()).any(fn(x) { x.connect.presence == "error" })

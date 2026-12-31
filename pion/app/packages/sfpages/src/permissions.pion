@@ -118,13 +118,10 @@ pub fn permissions_node(v : view::View, core : settings::Core, here : () -> sett
 fn this_machine_grants(core : settings::Core, here : () -> settings::Here) -> (() -> Option[core_bus::TypedStationPermissions], () -> String, () -> Bool) {
   let address = signals::computed(fn(_) {
     let id = settings::this_machine_id()
-    match settings::stations_of(core, here()).value {
-      Some(codec::Json::Array(a)) if id != "" =>
-      match collections::arr_search_by(a, fn(x) { settings::is_this_machine_of(Some(x), id) }) {
-        Some(i) => settings::text(Some(a[i]), "station")
-        Option::None => ""
-      }
-      _ => ""
+    guard id != "" && settings::stations_rows_of(core, here()) is Some(a) else { return "" }
+    match collections::arr_search_by(a.to_array(), fn(x) { settings::station_row_is_this(x, id) }) {
+      Some(i) => a[i].station
+      Option::None => ""
     }
   }, loc="src/sfpages/permissions.pion@stillfail")
   let station = signals::computed(fn(_) {
@@ -315,7 +312,7 @@ fn permission_row_node(parent : view::View, icon : String, name : () -> String, 
 pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   // (what it says of itself to a frame's bar that names it: page_node's)
   let told = said
-  let read = fn() { settings::stations_of(core, here()).value }
+  let read = fn() { settings::stations_rows_of(core, here()) }
   sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["auto"] }, fn(b, _key) {
     sf::section_node(b, fn() { sf::t("web-pages.archiving.auto.title") }, about=fn() { sf::t("web-pages.archiving.auto.description") }, fn(sec) {
       sec.pick(fn() { read() is Option::None }, fn(p, reading) {
@@ -323,15 +320,25 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
           sf::waiting_node(p, fn(s) {
             archiving_rows_node(s, core.quiet(), stint, fn() {
               collections::arr_mapi([5, 3], fn(i, n) {
-                codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
+                core_bus::TypedStationRow::{
+                  station: "sample/" + i.to_string(), id: "sample/" + i.to_string(), name: sf::sample_words(n), emoji: None, icon: None,
+                  os_icon: None, summary: "", face: None, line: None, online: true, reconnecting: false, blocked: None, state_text: "",
+                  state_busy: false, problems: core_bus::Rows::of([]), unprotected: None, managed: None, protect: None, safe_mode_block: None,
+                  last_seen: None, version: None, way: None, joined: false, home: None, mine: false, accept_auto_chats: false, labels: None,
+                  egress_group: None, profile_mode: None, console_managed: None, mode: None, host: None,
+                  overview: Some(core_bus::TypedOverviewRow::{
+                    viewer: Some(core_bus::TypedViewer::{ via: "", email: None, name: None, sub: None, role: None, workspace: None, device: None }),
+                    counts: Some(core_bus::TypedCounts::{ sessions: 0L, running: 0L, warm: 0L }), disk: None, drive: None, features: None,
+                  }),
+                }
               })
             }, fn(_) { (true, Some(core_bus::TypedArchivingView::{ days: 0.0, slack_days: 0.0, can_edit: false, mode: "", days_offered: core_bus::Rows::of([]), slack_days_offered: core_bus::Rows::of([]), days_offered_text: core_bus::Rows::of([]), slack_days_offered_text: core_bus::Rows::of([]), line_text: sf::sample_words(12), modes: core_bus::Rows::of([]), mode_note: "" })) })
           }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.pion@stillfail")
         } else {
           archiving_rows_node(p, core, stint, fn() {
             match read() {
-              Some(codec::Json::Array(a)) => a
-              _ => []
+              Some(a) => a.to_array()
+              None => []
             }
           }, fn(station) {
             let part = settings::station_part(core, here(), station, "archiving")
@@ -346,12 +353,12 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
 ///|
 /// `stations`' rows on a card as they are now, by their addresses, each with how it archives (`archiving`: that part
 /// of its overview, asked by each row of its own station; whether it came, and what it says).
-fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[codec::Json], archiving : (String) -> (Bool, Option[core_bus::TypedArchivingView])) -> Unit {
+fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[core_bus::TypedStationRow], archiving : (String) -> (Bool, Option[core_bus::TypedArchivingView])) -> Unit {
   sf::group_node(v, fn(g) {
-    g.each(stations, fn(s) { settings::text(Some(s), "station") }, fn(row, s) {
-      let address = settings::text(Some(s.untracked()), "station")
+    g.each(stations, fn(s) { s.station }, fn(row, s) {
+      let address = s.untracked().station
       let arch_c = signals::computed(fn(_) { archiving(address) }, same=fn(a, b) { a.0 == b.0 && sfbase::opt_archiving_same(a.1, b.1) }, loc="src/sfpages/permissions.pion@stillfail")
-      archiving_row_node(row, core, stint, fn() { Some(s.get()) }, fn() { arch_c.get() })
+      archiving_row_node(row, core, stint, fn() { s.get() }, fn() { arch_c.get() })
     }, loc="src/sfpages/permissions.pion@stillfail")
   }, loc="src/sfpages/permissions.pion@stillfail")
 }
@@ -360,15 +367,15 @@ fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int,
 /// A station's row (StationRow) as a node: online or not where the page is wide, its mark where it has one, before its
 /// name; how it archives on its own in a line (`archiving`, its overview's part; or why that is not known); it opens the
 /// station's page once it can say.
-fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[codec::Json], archiving : () -> (Bool, Option[core_bus::TypedArchivingView])) -> Unit {
-  let view = fn() { if settings::flag(s(), "online") { archiving().1 } else { Option::None } }
+fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> core_bus::TypedStationRow, archiving : () -> (Bool, Option[core_bus::TypedArchivingView])) -> Unit {
+  let view = fn() { if s().online { archiving().1 } else { Option::None } }
   let line = fn() {
     match view() {
       Some(av) => av.line_text
       Option::None =>
-      if !settings::flag(s(), "online") {
+      if !s().online {
         sf::t("common.stationOffline")
-      } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) || !archiving().0 {
+      } else if s().overview is None || !archiving().0 {
         sf::t("common.connecting")
       } else {
         sf::t("web-pages.archiving.upgrade")
@@ -378,8 +385,8 @@ fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, 
   let opens = fn() { view() is Some(_) }
   v.pick(opens, fn(r, goes) {
     // (what is before its name: online or not where the page is wide, its mark where it has one)
-    let lead = sf::station_lead(fn() { settings::flag(s(), "online") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, stint)
-    sf::link_row_node(r, fn() { settings::text(s(), "name") }, fn() { (core.push)(.StationArchiving(settings::text(s(), "station"))) }, note=line, lead=lead, goes=goes, loc="src/sfpages/permissions.pion@stillfail")
+    let lead = sf::station_lead(fn() { s().online }, fn() { s().emoji.unwrap_or("") }, fn() { s().icon.unwrap_or("") }, stint)
+    sf::link_row_node(r, fn() { s().name }, fn() { (core.push)(.StationArchiving(s().station)) }, note=line, lead=lead, goes=goes, loc="src/sfpages/permissions.pion@stillfail")
   }, loc="src/sfpages/permissions.pion@stillfail")
 }
 

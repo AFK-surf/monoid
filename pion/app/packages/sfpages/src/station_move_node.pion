@@ -593,13 +593,13 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
       find_station_row((core.topic)("stations", params).get().value, address)
     }
   }
-  let from_name = match settings::text(live, "name") {
-    "" => settings::station_name(address)
-    n => n
+  let from_name = match live {
+    Some(r) => if r.name != "" { r.name } else { settings::station_name(address) }
+    None => settings::station_name(address)
   }
   // (its chats at work, moving all of it: each pauses as it is handed over and goes on there, never ended: said
   // before it is pressed, so nobody wonders why a chat at work stood still)
-  let running = settings::number(live, "running").to_int()
+  let running = match live { Some(r) => settings::station_row_running(r).to_int(); None => 0 }
   let action = sf::t(if back { "web-pages.stations.move.allBack" } else { "web-pages.stations.move.all" })
   let summary = (if back { v.all_back } else { v.all_move }).unwrap_or("")
   let facts = if back {

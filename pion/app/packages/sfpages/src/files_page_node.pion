@@ -126,7 +126,7 @@ fn drive_page_body(v : view::View, src : sfbase::Source, ws : String, at : () ->
 /// and its rows; a folder gone into another page over it (`go`).
 fn narrow_folder_node(parent : view::View, src : sfbase::Source, ws : String, here : sfbase::DriveAt, room : () -> Double, frame : () -> sf::PageFrame, on_back : () -> Unit, go : (sfbase::DriveAt) -> Unit, tips? : sf::TipLayer, bar? : ((sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit)) -> Unit {
   let st = fn() {
-    collections::arr_iter(sfbase::dv_stations(src, ws).0.unwrap_or([])).find_first(fn(s) { s.station == here.station }).unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station))]))))
+    collections::arr_iter(sfbase::dv_stations(src, ws).0.unwrap_or([])).find_first(fn(s) { s.station == here.station }).unwrap_or(sfbase::dv_station_empty(here.station))
   }
   let f : FolderOf = FolderOf::{
     // (a place of its own for each folder's page: on a stack the one under it is drawn as this one slides in)
@@ -265,7 +265,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
           return sts[i]
         }
       }
-      sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(p.station))])))
+      sfbase::dv_station_empty(p.station)
     }
   }
   let folder_of = fn(i : Int, p : sfbase::DriveAt) -> FolderOf {
@@ -640,7 +640,7 @@ fn roots_page_node(parent : view::View, src : sfbase::Source, ws : String, st : 
           }
           empty(label, can_pick)
         }
-        _ => roots_section_node(x, fn() { st().unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_new()))) }, go)
+        _ => roots_section_node(x, fn() { st().unwrap_or(sfbase::dv_station_empty("")) }, go)
       }
     }, loc="src/sfpages/files_page_node.pion@stillfail")
   })
@@ -673,7 +673,7 @@ fn roots_sample_node(parent : view::View) -> Unit {
   let roots : Array[core_bus::TypedDriveRoot] = collections::arr_map([(5, 18), (3, 24), (6, 15), (4, 21)], fn(r) {
     core_bus::TypedDriveRoot::{ path: sf::sample_words(r.1), name: sf::sample_words(r.0), state: "ok" }
   })
-  let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4)))])))
+  let s = sfbase::dv_station_empty("sample", name=sf::sample_words(4))
   roots_section_node(parent, fn() { sfbase::DvStation::{ ..s, roots, } }, fn(_) { })
 }
 

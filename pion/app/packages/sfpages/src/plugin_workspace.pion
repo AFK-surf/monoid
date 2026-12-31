@@ -146,10 +146,10 @@ fn plugin_name(v : Option[codec::Json]) -> String {
 
 ///|
 /// A station's name of the workspace's stations' `rows`, by its id; the id where it is not among them.
-fn plugin_station_name(rows : Array[codec::Json], station : String) -> String {
+fn plugin_station_name(rows : Array[core_bus::TypedStationRow], station : String) -> String {
   for r in rows {
-    if settings::text(Some(r), "id") == station {
-      return settings::text(Some(r), "name")
+    if r.id == station {
+      return r.name
     }
   }
   station
@@ -157,10 +157,10 @@ fn plugin_station_name(rows : Array[codec::Json], station : String) -> String {
 
 ///|
 /// Whether the station of id `station` is among the workspace's stations' `rows`, and whether it is online.
-fn plugin_station_up(rows : Array[codec::Json], station : String) -> (Bool, Bool) {
+fn plugin_station_up(rows : Array[core_bus::TypedStationRow], station : String) -> (Bool, Bool) {
   for r in rows {
-    if settings::text(Some(r), "id") == station {
-      return (true, settings::flag(Some(r), "online"))
+    if r.id == station {
+      return (true, r.online)
     }
   }
   (false, false)
@@ -186,10 +186,10 @@ fn plugin_member_name(core : settings::Core, here : settings::Here, sub : String
 }
 
 ///|
-fn plugin_rows(core : settings::Core, here : () -> settings::Here) -> Array[codec::Json] {
-  match settings::stations_of(core, here()).value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+fn plugin_rows(core : settings::Core, here : () -> settings::Here) -> Array[core_bus::TypedStationRow] {
+  match settings::stations_rows_of(core, here()) {
+    Some(a) => a.to_array()
+    None => []
   }
 }
 

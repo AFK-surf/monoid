@@ -271,13 +271,13 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
     "files" => [("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("stations", stations)]
     "remote" => {
       let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("stations", stations)]
-      if shown && hold(src, scope_, "stations", stations).get().value is Some(codec::Json::Array(all)) {
+      if shown && stations_view_of(hold(src, scope_, "stations", stations).get().value) is Some(all) {
         let terms_on = signals::untracked(fn() { (src.asks_terminals)() })
         for s in all {
-          if settings::field(Some(s), "online") == Some(codec::Json::True) && settings::field(Some(s), "station") is Some(codec::Json::String(address)) {
-            reads.push(("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })))
+          if s.online && s.station != "" {
+            reads.push(("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })))
             if terms_on {
-              reads.push(("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })))
+              reads.push(("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })))
             }
           }
         }
@@ -287,10 +287,10 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
     "stations" => {
       let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("stations", stations)]
       // (each station up as it is reached: sampled while shown, the core's rule 2, so only with a finger on the tab)
-      if shown && hold(src, scope_, "stations", stations).get().value is Some(codec::Json::Array(all)) {
+      if shown && stations_view_of(hold(src, scope_, "stations", stations).get().value) is Some(all) {
         for s in all {
-          if settings::field(Some(s), "online") == Some(codec::Json::True) && settings::field(Some(s), "station") is Some(codec::Json::String(address)) {
-            reads.push(("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })))
+          if s.online && s.station != "" {
+            reads.push(("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })))
           }
         }
       }

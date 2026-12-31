@@ -2360,7 +2360,7 @@ test "批量管理键盘焦点可分别激活左侧勾选框与右侧策略按�
 test "批量管理 R3 fixes: workspace None blocks confirm RPC, unchecked subscription refreshes quota, missing host unselectable, online null overview waits" {
   // 1. Astra M2: missing host in non-empty stations roster is unselectable.
   let row_missing : codec::Json = settings::obj([("key", settings::str("k-miss")), ("station", settings::str("ws1/gone-st")), ("batchShareWhy", settings::str(""))])
-  let roster : Array[codec::Json] = [settings::obj([("station", settings::str("ws1/st1")), ("online", codec::Json::True)])]
+  let roster : Array[ShareStation] = [share_station_of_row(settings::station_row_sample("ws1/st1", "st1", online=true))]
   if can_select_row(profile_row_of(row_missing), stations=roster) { panic("assertion failed at accounts_wbtest.mbt:2634: M2: host absent from roster must not be selectable") }
   // 2. Astra High: opening confirm then losing active workspace (workspace_in_view -> None) sends zero RPC.
   let ws_gone : signals::Signal[Bool] = signals::signal(false)

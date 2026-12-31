@@ -77,32 +77,33 @@ pub fn dv_names(es : ImmArray[core_bus::TypedDriveEntry]) -> Array[String] {
 }
 
 ///|
-pub fn dv_station(v : codec::Json) -> DvStation {
-  let s = Some(v)
-  let ov = settings::field(s, "overview")
-  let d = settings::field(ov, "drive")
+pub fn dv_station_empty(station : String, name~ : String = "", online~ : Bool = false, disk_total~ : Double = 0.0, disk_free~ : Double = 0.0) -> DvStation {
+  DvStation::{ station, name, online, overview: false, drive: false, roots: [], anywhere: false, home: "", trash: false, zip: false, role: "", transfers: false, emoji: "", icon: "", disk_total, disk_free }
+}
+
+///|
+/// One typed `StationRow` as `DvStation`.
+pub fn dv_station_row(r : core_bus::TypedStationRow) -> DvStation {
+  let (d, disk, role) = match r.overview {
+    Some(o) => (o.drive, o.disk, match o.viewer { Some(v) => v.role.unwrap_or(""); None => "" })
+    None => (None, None, "")
+  }
+  let (roots, anywhere, home, trash, zip, transfers) = match d {
+    Some(x) => {
+      let aw = x.anywhere.unwrap_or(false)
+      (x.roots.items.to_array(), aw, x.home.unwrap_or(""), x.trash.unwrap_or(false), x.zip.unwrap_or(false) || aw, x.transfers.unwrap_or(false))
+    }
+    None => ([], false, "", false, false, false)
+  }
+  let (disk_total, disk_free) = match disk {
+    Some(x) => (x.total_bytes.to_double(), x.free_bytes.to_double())
+    None => (0.0, 0.0)
+  }
   DvStation::{
-    station: settings::text(s, "station"),
-    name: settings::text(s, "name"),
-    online: settings::flag(s, "online"),
-    overview: ov is Some(codec::Json::Object(_)),
-    drive: d is Some(codec::Json::Object(_)),
-    roots: collections::arr_map(settings::items(d, "roots"), fn(r) {
-      let r = Some(r)
-      core_bus::TypedDriveRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
-    }),
-    anywhere: settings::flag(d, "anywhere"),
-    home: settings::text(d, "home"),
-    trash: settings::flag(d, "trash"),
-    // a folder zips for one who browses every folder (the station's rule, routes/drive.ts: GET /drive says `zip`, its
-    // overview does not)
-    zip: settings::flag(d, "zip") || settings::flag(d, "anywhere"),
-    role: settings::text(settings::field(ov, "viewer"), "role"),
-    transfers: settings::flag(d, "transfers"),
-    emoji: settings::text(s, "emoji"),
-    icon: settings::text(s, "icon"),
-    disk_total: settings::number(settings::field(ov, "disk"), "totalBytes"),
-    disk_free: settings::number(settings::field(ov, "disk"), "freeBytes"),
+    station: r.station, name: r.name, online: r.online,
+    overview: r.overview is Some(_), drive: d is Some(_),
+    roots, anywhere, home, trash, zip, role, transfers,
+    emoji: r.emoji.unwrap_or(""), icon: r.icon.unwrap_or(""), disk_total, disk_free,
   }
 }
 
@@ -114,9 +115,9 @@ pub fn dv_stations(src : Source, ws : String) -> (Option[Array[DvStation]], Opti
     Some(e) => Some(settings::text(Some(e), "message"))
     Option::None => Option::None
   }
-  match t.value {
-    Some(codec::Json::Array(a)) => (Some(collections::arr_map(a, dv_station)), error)
-    _ => (Option::None, error)
+  match stations_view_of(t.value) {
+    Some(a) => (Some(collections::arr_map(a.to_array(), dv_station_row)), error)
+    None => (Option::None, error)
   }
 }
 

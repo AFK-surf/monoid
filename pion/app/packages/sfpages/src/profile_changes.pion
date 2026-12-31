@@ -19,7 +19,7 @@ struct ProfileEdit {
   here : settings::Here
   rows : Array[ProfileRow]
   current : (String) -> Option[ProfileRow]
-  stations : () -> Array[codec::Json]
+  stations : () -> Array[ShareStation]
   valid : () -> Bool
   batch : ProfilesBatch
   done : (Array[String]) -> Unit
@@ -146,7 +146,7 @@ fn pb_count(n : Int) -> String {
   sf::t("web-pages.profiles.bulk.count", args=[("n", n.to_string())])
 }
 
-fn pb_people(title : String, rows : Array[ProfileRow], stations : Array[codec::Json]) -> Unit {
+fn pb_people(title : String, rows : Array[ProfileRow], stations : Array[ShareStation]) -> Unit {
   sf::panel_go_nodes(title, fn(v, _) {
     for r in rows {
       sf::panel_row_node(v, fn() { r.name }, fn() {}, plain=true, note=fn() { pm_station_name(stations, r.station) })

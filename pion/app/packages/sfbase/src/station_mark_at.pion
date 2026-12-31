@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "view"
@@ -69,6 +70,21 @@ pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji :
       _ => sf::icon_node(m, "server", side, .By(ink), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
     }
   })
+}
+
+pub fn station_mark_row_node(
+  parent : view::View,
+  address : () -> String,
+  s : () -> Option[core_bus::TypedStationRow],
+  at : StationMarkAt,
+  words? : () -> Int64,
+  faint? : () -> Bool,
+  stint? : () -> Int,
+  loc~ : String = "",
+) -> Unit {
+  let emoji = fn() { settings::sr_str(s(), fn(r) { r.emoji.unwrap_or("") }) }
+  let icon = fn() { settings::sr_str(s(), fn(r) { r.icon.unwrap_or("") }) }
+  station_mark_at_node(parent, address, emoji, icon, at, words?=words, faint?=faint, stint?=stint, loc=loc)
 }
 
 ///|

@@ -75,10 +75,7 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
 fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsRow] {
   let w = settings::workspace_view(core, here).value
-  let stations = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(a)
-    _ => Option::None
-  }
+  let stations = settings::stations_rows_of(core, here)
   let connects = sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value)
   let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let vaults = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
@@ -180,7 +177,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)
   let online = match stations {
-    Some(a) => collections::arr_filter(a, fn(x) { settings::flag(Some(x), "online") }).length()
+    Some(a) => collections::arr_filter(a.to_array(), fn(x) { x.online }).length()
     Option::None => 0
   }
   let short = sfbase::count(profiles, "attention")
@@ -219,7 +216,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let has_projects = match projects_on {
     Some(on) => on
     Option::None => match stations {
-      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
+      Some(a) => collections::arr_iter(a.to_array()).any(fn(x) { settings::station_row_has(x, "projects") })
       Option::None => false
     }
   }
@@ -403,9 +400,9 @@ fn settings_language_said(prefs : Option[codec::Json]) -> String {
 ///|
 /// Whether the workspace's Station row has the dot of one down (`stations`: its rows, none while not read): one of them
 /// down, but for one down for its update, which comes back by itself as its own row says (settings::station_updating).
-fn stations_down(stations : Option[Array[codec::Json]]) -> Bool {
+fn stations_down(stations : Option[ImmArray[core_bus::TypedStationRow]]) -> Bool {
   match stations {
-    Some(a) => collections::arr_iter(a).any(fn(x) { !settings::flag(Some(x), "online") && !settings::station_updating(Some(x)) })
+    Some(a) => collections::arr_iter(a.to_array()).any(fn(x) { !x.online && !settings::station_row_updating(x) })
     Option::None => false
   }
 }
@@ -709,19 +706,17 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
       let addresses : Array[String] = []
-      match settings::stations_of(core, here).value {
-        Some(codec::Json::Array(list)) =>
+      match settings::stations_rows_of(core, here) {
+        Some(list) =>
         { for st in list {
-          let address = settings::text(Some(st), "station")
-          let name = settings::text(Some(st), "name")
-          if address != "" {
-            addresses.push(address)
+          if st.station != "" {
+            addresses.push(st.station)
           }
-          if address != "" && name != "" {
-            a.push(("st/" + address, name, .Station(address), "station 服务器 机器 " + address))
+          if st.station != "" && st.name != "" {
+            a.push(("st/" + st.station, st.name, .Station(st.station), "station 服务器 机器 " + st.station))
           }
         } }
-        _ => ()
+        None => ()
       }
       // (a setting each station has on its own page: that page where the workspace has one station; with several, the
       // list, saying it is set on each one's page)

@@ -747,7 +747,7 @@ struct AddPeople {
   link : signals::Signal[(String, String, String, Option[Double])]
   /// The stations the desktop app carries that are to be asked about (add_people_carried), none known until the
   /// workspace's are read; and the ids of those their person said what is to be done with.
-  there : signals::Signal[Option[Array[codec::Json]]]
+  there : signals::Signal[Option[Array[core_bus::TypedStationRow]]]
   /// The ids of every station shown there, said with who is let in (`add_people_seen`).
   seen : signals::Signal[codec::Json]
   /// Whether the cloud said its person is alone there, whatever `view` says.
@@ -766,11 +766,11 @@ struct AddPeople {
 /// they came in by themselves while nobody else could read them (sfbase's local_join_due). None of them once anyone else
 /// is in, added or invited: they were asked then. One nothing was read of yet (away, on a device new to it) may be one, so
 /// it is asked about too (add_people_unread). Not known (`None`) until the stations are read.
-fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[codec::Json]] {
+fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[core_bus::TypedStationRow]] {
   if !add_people_first(st) { return Some([]) }
-  match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") || add_people_unread(s) }))
-    _ => None
+  match stations_rows_of(core, here) {
+    Some(a) => Some(collections::arr_filter(a.to_array(), fn(s) { station_row_has(s, "appCarried") || add_people_unread(s) }))
+    None => None
   }
 }
 
@@ -785,9 +785,9 @@ fn add_people_first(st : AddPeople) -> Bool {
 /// The stations someone is let in beside, none where nothing was asked: the cloud lets no first other one in where a
 /// station that came by itself is not among them (`stations_changed`, add_people_refused).
 fn add_people_seen(core : Core, here : Here, st : AddPeople) -> codec::Json {
-  match if add_people_first(st) { stations_of(core, here).value } else { None } {
-    Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(s) { str(text(Some(s), "id")) }))
-    _ => codec::Json::Array([])
+  match if add_people_first(st) { stations_rows_of(core, here) } else { None } {
+    Some(a) => codec::Json::Array(collections::arr_map(a.to_array(), fn(s) { str(s.id) }))
+    None => codec::Json::Array([])
   }
 }
 
@@ -801,10 +801,10 @@ fn add_people_refused(st : AddPeople, e : codec::Json) -> Unit {
 ///|
 /// Whether it is not known who runs station `s`: nothing was read of it yet, or it is of a build the app carried before
 /// a station said so (`appCarried`).
-fn add_people_unread(s : codec::Json) -> Bool {
-  if !(field(Some(s), "overview") is Some(codec::Json::Object(_))) { return true }
-  let said = text(Some(s), "version")
-  !station_capability(Some(s), "appCarried") && said.starts_with("0.1.") && (match parse_port_int(said.slice(4, said.length()).to_string()) { Some(n) => n >= carried_unsaid_first && n < carried_said_first; None => false })
+fn add_people_unread(s : core_bus::TypedStationRow) -> Bool {
+  if s.overview is None { return true }
+  let said = s.version.unwrap_or("")
+  !station_row_has(s, "appCarried") && said.starts_with("0.1.") && (match parse_port_int(said.slice(4, said.length()).to_string()) { Some(n) => n >= carried_unsaid_first && n < carried_said_first; None => false })
 }
 
 ///|
@@ -822,12 +822,12 @@ let carried_said_first : Int = 17184
 /// answered for, or needing no question): what comes while it waits for the cloud was never asked about.
 fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : (codec::Json) -> Unit) -> Unit {
   let there = match st.there.untracked() {
-    Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(text(Some(x), "id")) })
+    Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(x.id) })
     None => return
   }
   if there.length() == 0 { go(st.seen.untracked()); return }
   st.refused.set("")
-  let ids = fn(xs : Array[codec::Json]) { collections::arr_map(xs, fn(x) { text(Some(x), "id") }) }
+  let ids = fn(xs : Array[core_bus::TypedStationRow]) { collections::arr_map(xs, fn(x) { x.id }) }
   // (of these alone: one come in meanwhile is asked about before anyone is let in)
   let on = fn() {
     st.settled.set(collections::arr_concat(st.settled.untracked(), ids(there)))
@@ -835,8 +835,8 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
     add_people_after_carried(core, here, st, link, go)
   }
   // (what is left of them, where some went and one could not)
-  let left = fn() { collections::arr_filter(there, fn(x) { !st.out.get().contains(text(Some(x), "id")) }) }
-  let take = fn(which : Array[codec::Json]) {
+  let left = fn() { collections::arr_filter(there, fn(x) { !st.out.get().contains(x.id) }) }
+  let take = fn(which : Array[core_bus::TypedStationRow]) {
     if st.removing.untracked() { return }
     st.refused.set("")
     st.removing.set(true)
@@ -853,7 +853,7 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
   // several, or one not known: which of them go, all known to be the app's until said otherwise; the one button says how
   // many
   st.going.set(ids(collections::arr_filter(signals::untracked(left), fn(x) { !add_people_unread(x) })))
-  let going = fn() { collections::arr_filter(left(), fn(x) { st.going.get().contains(text(Some(x), "id")) }) }
+  let going = fn() { collections::arr_filter(left(), fn(x) { st.going.get().contains(x.id) }) }
   let goes = fn(n : Int) {
     if n == 0 {
       tr(if link { "android-settings.add.carried.keepAllLink" } else { "android-settings.add.carried.keepAllAdd" })
@@ -871,17 +871,17 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
 /// The step's body where there are several: each with a switch whose two ends are said in words (remove, keep),
 /// so that it reads as something to set and never as a list of names; on the panel's own ground, where the switch's
 /// track shows (a quiet card's is as grey as it).
-fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[codec::Json]) -> Unit {
+fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[core_bus::TypedStationRow]) -> Unit {
   v.box(fn(list) {
     sf::style_node(list, fn() { sf::panel_words_in_node(list).then(add_people_carried_rows()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    list.each(at_once=true, left, fn(x) { text(Some(x), "id") }, fn(row, xv) {
-      let s = Some(xv.untracked())
-      let id = text(s, "id")
+    list.each(at_once=true, left, fn(x) { x.id }, fn(row, xv) {
+      let s = xv.untracked()
+      let id = s.id
       sf::style_node(row, fn() { add_people_carried_row() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
-      station_mark_node_of(row, fn() { s }, 20.0)
+      station_mark_row_node(row, s, 20.0)
       row.box(fn(w) {
         sf::style_node(w, fn() { add_people_grow() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
-        sf::words_node(w, fn() { text(s, "name") }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+        sf::words_node(w, fn() { s.name }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
       sf::seg_node(row, fn() { [tr("android-settings.add.carried.remove"), tr("android-settings.add.carried.keep")] }, fn() { if st.going.get().contains(id) { 0 } else { 1 } }, fn(k) {
@@ -889,7 +889,7 @@ fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[co
         let next = collections::arr_filter(st.going.untracked(), fn(y) { y != id })
         if k == 0 { next.push(id) }
         st.going.set(next)
-      }, said=text(s, "name"), item_w=60.0, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, said=s.name, item_w=60.0, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -899,16 +899,15 @@ fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[co
 
 ///|
 /// That step's body in node `v`: which computers, what a new member could do with them, and what is left once they are out.
-fn add_people_carried_body(v : view::View, st : AddPeople, there : Array[codec::Json]) -> Unit {
+fn add_people_carried_body(v : view::View, st : AddPeople, there : Array[core_bus::TypedStationRow]) -> Unit {
   v.box(fn(card) {
     sf::style_node(card, fn() { add_people_carried_card().then(sf::panel_card_out_node(card)) }, loc="src/sfapp/settings/run_more.pion@stillfail")
     card.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-    for x in there {
-      let s = Some(x)
+    for s in there {
       card.box(fn(row) {
         sf::style_node(row, fn() { add_people_carried_row() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
-        station_mark_node_of(row, fn() { s }, 20.0)
-        sf::words_node(row, fn() { text(s, "name") }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+        station_mark_row_node(row, s, 20.0)
+        sf::words_node(row, fn() { s.name }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }
@@ -954,17 +953,17 @@ fn add_people_carried_words() -> ui::Style {
 
 ///|
 /// The stations taken out one after another from `at`, then `go`; one that could not be is said in the step, nobody let in.
-fn add_people_take_out(core : Core, here : Here, st : AddPeople, stations : Array[codec::Json], at : Int, go : () -> Unit) -> Unit {
+fn add_people_take_out(core : Core, here : Here, st : AddPeople, stations : Array[core_bus::TypedStationRow], at : Int, go : () -> Unit) -> Unit {
   if at >= stations.length() {
     st.removing.set(false)
     go()
     return
   }
-  (core.call)("workspace.removeStation", obj([("workspace", str(here.workspace)), ("station", str(text(Some(stations[at]), "id"))), ("account", str(here.sub))]), fn(r) {
+  (core.call)("workspace.removeStation", obj([("workspace", str(here.workspace)), ("station", str(stations[at].id)), ("account", str(here.sub))]), fn(r) {
     match r {
       Ok(_) => {
         let out = st.out.untracked().copy()
-        out.push(text(Some(stations[at]), "id"))
+        out.push(stations[at].id)
         st.out.set(out)
         add_people_take_out(core, here, st, stations, at + 1, go)
       }
@@ -1198,7 +1197,7 @@ fn add_people_read_slack(core : Core, here : Here, st : AddPeople) -> Unit {
   let seen : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   let problems : Array[String] = []
   for s in online {
-    (core.call)("slack.people", obj([("station", str(text(Some(s), "station")))]), fn(r) {
+    (core.call)("slack.people", obj([("station", str(s.station))]), fn(r) {
       match r {
         Ok(v) => {
           for p in items(Some(v), "people") {

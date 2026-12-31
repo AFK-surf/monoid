@@ -379,10 +379,18 @@ test "choose_ask_on reads full overview lazily for missing, ultrafast, and agyFi
 
 fn ncp_fill_memo(memo : StationRowsMemo, ws : String, addr : String, db_id : Int, gen : Int64) -> Unit {
   let row_db = StationRowDb::{ fit: Some(true), row: None, software: None }
+  let empty_row = core_bus::TypedStationRow::{
+    station: addr, id: "", name: "", emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+    online: false, reconnecting: false, blocked: None, state_text: "", state_busy: false,
+    problems: core_bus::Rows::of([]), unprotected: None, managed: None, protect: None,
+    safe_mode_block: None, last_seen: None, version: None, way: None, joined: false, home: None,
+    mine: false, accept_auto_chats: false, labels: None, egress_group: None, profile_mode: None,
+    console_managed: None, mode: None, host: None, overview: None,
+  }
   memo.rows.set(ws + "\u{1}" + addr, StationRowMade::{
     whole: "", version: 1L, info: "", link: "", host: base_codec::Json::Null, host_unreadable: false,
     way: base_codec::Json::Null, safe: base_codec::Json::Null, legacy: false, home: None, clock: "",
-    silent_unreadable: false, silent: false, db: row_db, row: base_codec::Json::Null,
+    silent_unreadable: false, silent: false, db: row_db, row: empty_row,
   })
   memo.homes.set(ws, ("", Map::new()))
   memo.fits_checked.set(addr, true)

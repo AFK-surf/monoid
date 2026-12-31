@@ -1692,7 +1692,7 @@ fn trust_return(kind : String) -> sfbase::SecurityReturn {
 }
 
 test "trusted devices: recheck pending, offline, expired, withdrawn and decided requests before returning" {
-  let stations = fn(online : Bool) { Some(codec::Json::Array([settings::obj([("station", settings::str("ws1/st1")), ("online", if online { codec::Json::True } else { codec::Json::False })])])) }
+  let stations = fn(online : Bool) { Some(ImmArray::from_array([settings::station_row_sample("ws1/st1", "st1", online=online)])) }
   for kind in ["rig", "phone", "vault"] {
     let r = trust_return(kind)
     let topic = fn(status : String) {
@@ -2222,7 +2222,7 @@ test "trusted devices: native typed rigs frame reports pending and offline on re
   let run = tbt_start(true)
   let r = trust_return("rig")
   let sub = core::subscribe("rigs", params=collections::ordered_map_from_array([("workspace", settings::str(r.ws))]))
-  let stations = Some(codec::Json::Array([settings::obj([("station", settings::str(r.station)), ("online", codec::Json::True)])]))
+  let stations = Some(core_bus::Rows::of([settings::station_row_sample(r.station, r.station, online=true)]).items)
   let row = settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str("pending"))])
   for reachable in [true, false] {
     let v = settings::obj([("rigs", codec::Json::Array([settings::obj([("requests", codec::Json::Array([row])), ("reached", if reachable { codec::Json::True } else { codec::Json::False })])]))])

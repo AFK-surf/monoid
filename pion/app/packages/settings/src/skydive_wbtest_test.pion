@@ -481,6 +481,7 @@ test "skydive lease refresh lead time, bind/unbind hooks, and reset" {
 }
 
 test "skydive_codex_profile_choices handles real ProfileRow items without members and resolves stations_json" {
+  bind_stations_read()
   let raw_profiles =
   #|{
   #|  "items": [
@@ -1078,6 +1079,7 @@ test "skydive listening phase is running, submits via send_text, and stop clears
 
 test "skydive asks again for a refused token once its station is up, without starting a session" {
   reset()
+  bind_stations_read()
   let asked : Array[String] = []
   let cleared = [0]
   skydive_set_now_ms(fn() { 1000L })
