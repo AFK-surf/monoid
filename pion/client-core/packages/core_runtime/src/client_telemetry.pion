@@ -378,8 +378,7 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
   let d_moved_over = count_delta("chat.opened_sql.moved_over")
   let d_scan = count_delta("chat.opened_sql.scan")
   let d_point = count_delta("chat.opened_sql.point")
-  let d_plain_fb = count_delta("chat.opened_sql.plain_fb")
-  let summary_mode = if d_err_fb > 0L || (d_plain_fb > 0L && d_scan == 0L && d_point == 0L) {
+  let summary_mode = if d_err_fb > 0L {
     "fallback"
   } else if d_moved_over > 0L {
     "moved_over"

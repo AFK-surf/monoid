@@ -786,6 +786,7 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
 
 /// A new account uses the device's trace clock and shares its consent. Its spans stay with its own account.
 pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
+  self.client_reports.app_run = other.client_reports.app_run
   if !other.client_reports.enabled {
     return
   }

@@ -178,17 +178,16 @@ test "max_cause passes allowlist and unknown keys remain dropped" {
 }
 
 ///|
-test "app_run passes bounded hex and rejects PII or bad types" {
-  let ok = base_codec::json_obj([("app_run", base_codec::json_str("0123456789abcdef"))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(ok)) == "{\"app_run\":\"0123456789abcdef\"}", "valid hex app_run must pass")
-  let upper = base_codec::json_obj([("app_run", base_codec::json_str("DEADBEEF"))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(upper)) == "{\"app_run\":\"DEADBEEF\"}", "uppercase hex app_run must pass")
-  let pii = base_codec::json_obj([("app_run", base_codec::json_str("lin@example.com"))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(pii)) == "{}", "non-hex app_run must be dropped")
-  let empty = base_codec::json_obj([("app_run", base_codec::json_str(""))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(empty)) == "{}", "empty app_run must be dropped")
-  let num = base_codec::json_obj([("app_run", base_codec::json_int(1234))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(num)) == "{}", "non-string app_run must be dropped")
-  let too_long = base_codec::json_obj([("app_run", base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"))])
-  uft_must(base_codec::json_stringify(client_metric_attrs(too_long)) == "{}", "65-char app_run must be dropped")
+test "externally supplied app_run is always dropped from client metrics" {
+  for v in [
+    base_codec::json_str("0123456789abcdef"),
+    base_codec::json_str("DEADBEEF"),
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_str(""),
+    base_codec::json_int(1234),
+    base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+  ] {
+    let attrs = base_codec::json_obj([("app_run", v)])
+    uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == "{}", "external app_run must be dropped")
+  }
 }
