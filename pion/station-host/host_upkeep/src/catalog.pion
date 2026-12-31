@@ -104,7 +104,7 @@ fn catalog_sink_get_capped(sink : station_replica::ReplicaSink, key : String, ma
   Ok(bytes_concat(parts, total))
 }
 
-fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[String,String],String] {
+fn Catalog::load(self : Catalog, magic : String, id : String, allow_remote : Bool = true) -> Result[Map[String,String],String] {
   let round = if magic == "P1" { self.round_leaves } else { None }
   let leaf_path = if magic == "P1" { self.path(id) } else { "" }
   let place = if round.is_some() { station_replica::cloud_target_scope(self.client.target) + "\n" + leaf_path } else { "" }
@@ -117,6 +117,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
       match (if magic == "P1" { catalog_leaf_cache_get(self.leaf_cache_root,cache_key,id) } else { None }) {
         Some(cached) => { if let Some(r) = round { r.keep(place,cached) }; cached }
         None => {
+          if magic == "P1" && !allow_remote { return Err(CATALOG_COLD_LEAF_DEFERRED) }
           if magic == "P1" { self.last_stats.leaf_gets += 1 }
           let read = match self.sink.kind {
             station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?

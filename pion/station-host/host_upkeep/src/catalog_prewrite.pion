@@ -137,7 +137,7 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapsh
   if consume_snapshot && prev.snapshot {
     for p in prev.loaded.keys() {
       if self.loaded.length() >= self.loaded_limit { break }
-      if self.loaded.contains(p) { continue }
+      if prev.in_place_dirty.contains(p) || self.loaded.contains(p) { continue }
       match (prev.pages.get(p), self.pages.get(p)) {
         (Some(old_id), Some(cur_id)) if old_id == cur_id => {
           self.loaded.set(p, prev.loaded[p])
@@ -152,7 +152,7 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapsh
   }
   for p in prev.loaded.keys() {
     if self.loaded.length() >= self.loaded_limit { break }
-    if (!prev.snapshot && prev.dirty.contains(p)) || self.loaded.contains(p) { continue }
+    if prev.in_place_dirty.contains(p) || (!prev.snapshot && prev.dirty.contains(p)) || self.loaded.contains(p) { continue }
     match (prev.pages.get(p), self.pages.get(p)) {
       (Some(old_id), Some(cur_id)) if old_id == cur_id => {
         self.loaded.set(p, prev.loaded[p])
@@ -525,6 +525,7 @@ fn Catalog::prewrite_dirty_leaves(
   reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
   on_leaf_put : () -> Unit = fn() {},
   forbid_remote_reload : () -> Bool = fn() { false },
+  empty_out : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
@@ -556,10 +557,17 @@ fn Catalog::prewrite_dirty_leaves(
     }
     let (src, is_temp) = match self.materialize_snapshot_leaf(p, allow_remote=!forbid_remote_reload())? {
       Some(pair) => pair
-      None => if forbid_remote_reload() { return Ok(out) } else { continue }
+      None => if forbid_remote_reload() { on_abort(); return Ok(out) } else { continue }
     }
     let src_count = src.length()
-    if src_count == 0 { continue }
+    if src_count == 0 {
+      if use_edits {
+        if let Some(em) = empty_out {
+          em.set(p, PrewrittenEmptyLeaf::{ base_page_id: base_page_id, edits_count: edits_count, edits_digest: edits_digest })
+        }
+      }
+      continue
+    }
     let mut src_digest = ""
     match reuse_leaves {
       Some(map) => match map.get(p) {
@@ -589,27 +597,16 @@ fn Catalog::prewrite_dirty_leaves(
       should_abort=should_abort, on_leaf_put=on_leaf_put,
     )
     match res {
-      Ok(_) => {
-        if children.length() > 0 {
-          out.set(p, PrewrittenLeaf::{
-            base_page_id: base_page_id,
-            rows_count: src_count,
-            rows_digest: src_digest,
-            edits_count: edits_count,
-            edits_digest: edits_digest,
-            children: children,
-            paths: paths,
-            uploaded_at_ms: uploaded_at_ms,
-          })
-        }
+      Ok(_) => if children.length() > 0 {
+        out.set(p, PrewrittenLeaf::{
+          base_page_id: base_page_id, rows_count: src_count, rows_digest: src_digest,
+          edits_count: edits_count, edits_digest: edits_digest,
+          children: children, paths: paths, uploaded_at_ms: uploaded_at_ms,
+        })
       }
       Err(e) if e == CATALOG_PREWRITE_EARLY_STOP => return Ok(out)
       Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
-      Err(e) => {
-        on_abort()
-        on_abort_err(e)
-        return Ok(out)
-      }
+      Err(e) => { on_abort(); on_abort_err(e); return Ok(out) }
     }
   }
   Ok(out)
@@ -652,6 +649,7 @@ fn Catalog::prewrite_root(
   before_put : () -> Unit = fn() {},
   on_abort : () -> Unit = fn() {},
   on_abort_err : (String) -> Unit = fn(_) {},
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Result[Option[PrewrittenRoot], String] {
   if !(self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0) {
     return Ok(None)
@@ -667,13 +665,9 @@ fn Catalog::prewrite_root(
       None => ()
     }
     match leaves.get(p) {
-      Some(pw) if pw.children.length() > 0 => {
-        for child in pw.children { sim_pages.set(child.0, child.1) }
-      }
-      _ => match self.snapshot_leaf_is_empty(p)? {
-        Some(true) => ()
-        _ => return Ok(None)
-      }
+      Some(pw) if pw.children.length() > 0 => { for child in pw.children { sim_pages.set(child.0, child.1) } }
+      _ if self.matches_prewritten_empty(p, prewritten_empty) => ()
+      _ => match self.snapshot_leaf_is_empty(p)? { Some(true) => (); _ => return Ok(None) }
     }
   }
   let base_root_id = match self.state { Some(s) => s.root; None => None }

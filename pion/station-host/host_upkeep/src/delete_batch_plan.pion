@@ -215,6 +215,7 @@ fn dcu_capture_prepared_mark(
   cached_heads : Option[Map[String, LiveHead]],
   out : DeleteMarkOut,
   leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Option[DeletePreparedMark] {
   if out.touched_legacy_shared || out.receipt_digest == "" { return None }
   let (base_pin_hash, base_root_id) = match snap.state {
@@ -225,7 +226,7 @@ fn dcu_capture_prepared_mark(
     Some(m) => m
     None => return None
   }
-  let dirty_state = match snap.capture_prepared_dirty(leaves=leaves) {
+  let dirty_state = match snap.capture_prepared_dirty(leaves=leaves, prewritten_empty=prewritten_empty) {
     Ok(Some(v)) => v
     _ => return None
   }
@@ -299,6 +300,7 @@ fn dcu_capture_prepared_compact(
   sweep_next_cursor : String,
   adopted_uploads : Array[String],
   leaves : Map[String, PrewrittenLeaf],
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Option[PreparedCompact] {
   if has_legacy_head { return None }
   if snap.released.length() > 0 || snap.allocated.length() > 0 { return None }
@@ -310,7 +312,7 @@ fn dcu_capture_prepared_compact(
     Some(m) => m
     None => return None
   }
-  let dirty_state = match snap.capture_prepared_dirty(leaves=Some(leaves)) {
+  let dirty_state = match snap.capture_prepared_dirty(leaves=Some(leaves), prewritten_empty=prewritten_empty) {
     Ok(Some(v)) => v
     _ => return None
   }

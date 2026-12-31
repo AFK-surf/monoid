@@ -218,17 +218,11 @@ fn Catalog::snapshot_base_page(
     Some(id) => id
     None => return Ok(Some((Map::new(), false)))
   }
-  if !allow_remote {
-    let leaf_path = self.path(page_id)
-    let in_round = match self.round_leaves {
-      Some(r) => r.blobs.contains(station_replica::cloud_target_scope(self.client.target) + "\n" + leaf_path)
-      None => false
-    }
-    let in_disk = !in_round && self.leaf_cache_root != "" && catalog_write_locks_held() == 0 &&
-    catalog_leaf_cache_get(self.leaf_cache_root, catalog_leaf_cache_key(self.client.target, leaf_path), page_id).is_some()
-    if !in_round && !in_disk { return Ok(None) }
+  let page = match self.load("P1", page_id, allow_remote=allow_remote) {
+    Ok(pg) => pg
+    Err(e) if !allow_remote && e == CATALOG_COLD_LEAF_DEFERRED => return Ok(None)
+    Err(e) => return Err(e)
   }
-  let page = self.load("P1", page_id)?
   for k in page.keys() {
     if catalog_root_key(k) || !catalog_route(k).starts_with(p) { return Err(catalog_bad) }
     self.check_legacy_row(k, page.get(k))?
@@ -275,7 +269,7 @@ fn Catalog::materialize_snapshot_leaf(
     Some(pair) => pair
     None => return Ok(None)
   }
-  if !self.snapshot || self.in_place_dirty.contains(p) { return Ok(Some((base, false))) }
+  if !self.snapshot { return Ok(Some((base, false))) }
   match self.snap_edits.get(p) {
     Some(edits) if edits.length() > 0 => {
       let out = if from_loaded { base.copy() } else { base }
@@ -291,30 +285,47 @@ fn Catalog::materialize_snapshot_leaf(
   }
 }
 
+fn Catalog::matches_prewritten_empty(
+  self : Catalog,
+  p : String,
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]],
+) -> Bool {
+  if !self.snapshot || self.in_place_dirty.contains(p) { return false }
+  match prewritten_empty {
+    Some(m) => match m.get(p) {
+      Some(pe) if pe.base_page_id == self.pages.get(p) => {
+        let ed = self.snap_edits.get(p)
+        let n = match ed { Some(x) => x.length(); None => 0 }
+        n == pe.edits_count && catalog_edits_digest(match ed { Some(x) => x; None => Map::new() }) == pe.edits_digest
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
 /// Captures sparse dirty edits, non-empty dirty buckets, and empty dirty leaf proofs from a snapshot.
 /// Passing `leaves` skips reloading any base page that already has a non-empty `PrewrittenLeaf`.
 fn Catalog::capture_prepared_dirty(
   self : Catalog,
   leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Result[Option[PreparedDirtyState], String] {
+  if self.in_place_dirty.length() > 0 { return Ok(None) }
   let dirty_edits : Map[String, Map[String, Option[String]]] = Map::new()
   let non_empty_dirty : Map[String, Bool] = Map::new()
   let empty_dirty : Map[String, PrewrittenEmptyLeaf] = Map::new()
   for p in self.dirty.keys() {
     let known_non_empty = match leaves {
-      Some(m) => match m.get(p) {
-        Some(pw) => pw.children.length() > 0
-        None => false
-      }
+      Some(m) => match m.get(p) { Some(pw) => pw.children.length() > 0; None => false }
       None => false
     }
     let is_empty = if known_non_empty {
       false
+    } else if self.matches_prewritten_empty(p, prewritten_empty) {
+      true
     } else {
-      match self.snapshot_leaf_is_empty(p)? {
-        Some(v) => v
-        None => return Ok(None)
-      }
+      match self.snapshot_leaf_is_empty(p)? { Some(v) => v; None => return Ok(None) }
     }
     let edits = match self.snap_edits.get(p) {
       Some(m) => m.copy()

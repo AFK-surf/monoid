@@ -159,23 +159,17 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         }
         cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+        let mut warm_seeded = false
         let seed_warm = fn() -> Unit {
-          cat.loaded_limit = DCU_LOADED_LIMIT
-          cat.ensure_warm_loaded_capacity()
-          if let Some(wc) = warm.cat {
-            if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin }
-            cat.seed_unchanged_leaves(wc); cat.seed_packs(wc); wc.release_caches()
-          }
-          if let Some(sp) = warm.snap {
-            cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true); sp.release_caches()
-          }
+          if warm_seeded { return }
+          warm_seeded = true
+          cat.loaded_limit = DCU_LOADED_LIMIT; cat.ensure_warm_loaded_capacity()
+          if let Some(wc) = warm.cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc); wc.release_caches() }
+          if let Some(sp) = warm.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true); sp.release_caches() }
         }
         if let Some(wc) = warm.cat { if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin } }
         let run = fn() -> Result[Unit,String] {
-          if warm.prepared.is_none() {
-            if let Some(wc) = warm.cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc) }
-            if let Some(sp) = warm.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true) }
-          }
+          if warm.prepared.is_none() && !warm.bounded_leaves { seed_warm() }
           self.display=None
           let texts : Map[String,String] = Map::new()
           let mut ready = cat.ready_deletes(jobs,failed,texts)?

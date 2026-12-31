@@ -365,6 +365,7 @@ fn dcu_warm_delete_batch(
       for job in ready { if job.created_at < at { at = job.created_at } }
     }
     snap.flush_bundles(at)?
+    let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = snap.prewrite_dirty_leaves(
       fn(p : String) { all_uploaded.push(p) },
       fn() { arch.is_stopping() },
@@ -373,6 +374,7 @@ fn dcu_warm_delete_batch(
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
       should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
+      empty_out=Some(empty_map),
     )?
     prewritten = leaves
     if !prewrite_aborted {
@@ -388,12 +390,13 @@ fn dcu_warm_delete_batch(
           before_put=arch.cfg.yield_asks,
           on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
           on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+          prewritten_empty=Some(empty_map),
         )?
       }
     }
     let needs_root = snap.root_dirty || snap.dirty.length() > 0 || snap.retired.length() > 0
     if can_prepare && !prewrite_aborted && (!needs_root || prewritten_root.is_some()) {
-      prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out, leaves=Some(leaves))
+      prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out, leaves=Some(leaves), prewritten_empty=Some(empty_map))
     }
     if effective_bound {
       snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
@@ -683,6 +686,7 @@ fn dcu_warm_compact(
       snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
       snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
     }
+    let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = snap.prewrite_dirty_leaves(
       fn(p : String) { all_uploaded.push(p) },
       fn() { arch.is_stopping() },
@@ -691,6 +695,7 @@ fn dcu_warm_compact(
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
       should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
+      empty_out=Some(empty_map),
     )?
     prewritten = leaves
     if !prewrite_aborted {
@@ -706,6 +711,7 @@ fn dcu_warm_compact(
           before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
           on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
           on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+          prewritten_empty=Some(empty_map),
         )?
       }
     }
@@ -716,6 +722,7 @@ fn dcu_warm_compact(
       prepared_compact = dcu_capture_prepared_compact(
         snap, cached_heads, has_legacy_head, now, force, sweep,
         sweep_start_after, warm_sweep_complete[0], warm_sweep_cursor[0], snap_adopted, leaves,
+        prewritten_empty=Some(empty_map),
       )
     }
     if effective_bound { snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT) }

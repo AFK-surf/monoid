@@ -21,15 +21,33 @@ fn prewrite_is_cancel(arch : CloudArchive, e : String) -> Bool {
   arch.is_stopping() || e == "Archive cancelled" || e == s3_error_text(station_replica::S3ErrorKind::Cancelled)
 }
 
-fn seal_staged_paths_fresh(stager : SealStagedPass, prev_set : Map[String, Bool], now_ms : Int64) -> Bool {
+fn seal_path_fresh(
+  stager : SealStagedPass,
+  path : String,
+  uploaded_at_ms : Int64,
+  prev_set : Map[String, Bool],
+  now_ms : Int64,
+  cur_sweep_seq : Int,
+) -> Bool {
+  if prev_set.contains(path) { return false }
+  if now_ms >= uploaded_at_ms && now_ms - uploaded_at_ms < LIVE_SWEEP_VERIFY_MS { return true }
+  if stager.verified_sweep_seq == Some(cur_sweep_seq) {
+    if let Some(at) = stager.verified_sweep_paths.get(path) {
+      return now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
+    }
+  }
+  false
+}
+
+fn seal_staged_paths_fresh(stager : SealStagedPass, prev_set : Map[String, Bool], now_ms : Int64, cur_sweep_seq : Int) -> Bool {
   for c in stager.cas_order {
-    if prev_set.contains(c.path) || now_ms < c.uploaded_at_ms || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+    if !seal_path_fresh(stager, c.path, c.uploaded_at_ms, prev_set, now_ms, cur_sweep_seq) { return false }
   }
   for b in stager.bundles {
-    if prev_set.contains(b.path) || now_ms < b.uploaded_at_ms || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+    if !seal_path_fresh(stager, b.path, b.uploaded_at_ms, prev_set, now_ms, cur_sweep_seq) { return false }
   }
   for ch in stager.chats {
-    if prev_set.contains(ch.path) || now_ms < ch.uploaded_at_ms || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+    if !seal_path_fresh(stager, ch.path, ch.uploaded_at_ms, prev_set, now_ms, cur_sweep_seq) { return false }
   }
   true
 }
@@ -51,7 +69,7 @@ fn seal_try_apply_prepared(
   if bs.pin.hash != pc.base_pin_hash || bs.root != pc.base_root_id { return Ok(None) }
   let prev_set : Map[String, Bool] = Map::new()
   for p in cat.previous { prev_set.set(p, true) }
-  if !seal_staged_paths_fresh(stager, prev_set, now_ms) { return Ok(None) }
+  if !seal_staged_paths_fresh(stager, prev_set, now_ms, catalog_sweep_seq(stager.t, stager.ws, stager.origin)) { return Ok(None) }
   for p in pc.adopted_paths {
     if !cat.valid_object(p) || cat.live_object(p) { return Ok(None) }
     let pk = "p:" + p
@@ -118,8 +136,8 @@ fn SealStagedPass::prewrite_dirty_leaves(
             } else if !bp.is_small_cas && !bp.is_pack_item {
               self.wrap_stale(snap.retire(prior))?
               self.wrap_stale(snap.set(id, None))?
-            } else if !self.reused_matches(id, prior) {
-              saw_unverified_conflict = true
+            } else {
+              if !self.reused_matches(id, prior) { saw_unverified_conflict = true }
               continue
             }
           }
@@ -188,6 +206,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let mod_changed = fn() -> Bool {
       catalog_mod_seq(self.t, self.ws, self.origin) != self.snapshot_mod_seq
     }
+    let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = self.wrap_stale(snap.prewrite_dirty_leaves(
       fn(path : String) { carry.track_path(path); self.prewrite_paths.push(path) },
       fn() { arch.is_stopping() },
@@ -196,6 +215,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
       on_abort=fn() { self.prewrite_aborted = true },
       on_abort_err=fn(e : String) { if leaf_put_err.is_none() { leaf_put_err = Some(e) } },
       forbid_remote_reload=mod_changed,
+      empty_out=Some(empty_map),
     ))?
     if let Some(pe) = leaf_put_err {
       if !mod_changed() { return Err(pe) }
@@ -211,14 +231,15 @@ fn SealStagedPass::prewrite_dirty_leaves(
         before_put=arch.cfg.yield_asks,
         on_abort=fn() { self.prewrite_aborted = true },
         on_abort_err=fn(e : String) { if root_put_err.is_none() { root_put_err = Some(e) } },
+        prewritten_empty=Some(empty_map),
       )
       if let Some(pe) = root_put_err {
         if !mod_changed() { return Err(pe) }
       }
-      self.prewritten_root = root_res?
+      self.prewritten_root = self.wrap_stale(root_res)?
       if !self.prewrite_aborted && self.prewritten_root.is_some() && !mod_changed() {
         if let Some(bs) = snap.state {
-          if let Some(dirty_state) = self.wrap_stale(snap.capture_prepared_dirty(leaves=Some(self.prewritten_leaves)))? {
+          if let Some(dirty_state) = self.wrap_stale(snap.capture_prepared_dirty(leaves=Some(self.prewritten_leaves), prewritten_empty=Some(empty_map)))? {
             let retired_list : Array[String] = []
             for k in snap.retired.keys() { retired_list.push(k) }
             self.prepared = Some(SealPreparedCommit::{
@@ -336,7 +357,7 @@ fn seal_verify_staged_unlocked(
   for ch in stager.chats {
     if need_check(ch.path, ch.uploaded_at_ms) { ch_need.push(ch); ch_paths.push(ch.path) }
   }
-  if cas_paths.length() == 0 && b_paths.length() == 0 && ch_paths.length() == 0 {
+  if cas_paths.length() == 0 && b_paths.length() == 0 && ch_paths.length() == 0 && !sweep_changed {
     return Ok(true)
   }
   let cas_ok = seal_check_prefix_batch(stager.sink, stager.client, stager.base + "/objects/cas/", cas_paths)?
@@ -370,13 +391,25 @@ fn seal_verify_staged_unlocked(
       missing = true
     }
   }
-  if missing { return Ok(false) }
-  if carry.swept && !round_swept && catalog_sweep_seq(stager.t, stager.ws, stager.origin) == check_sweep_seq {
-    let mut all_checked = true
-    for k in carry.cas.keys() { if !stager.cas_by_stored.contains(k) { all_checked = false; break } }
-    if all_checked { for p in carry.bundles.keys() { if !stager.bundles_seen.contains(p) { all_checked = false; break } } }
-    if all_checked { for a in carry.chats.keys() { if !stager.chats_seen.contains(carry.chats[a].path) { all_checked = false; break } } }
-    if all_checked { carry.swept = false }
+  if missing {
+    stager.verified_sweep_seq = None
+    return Ok(false)
+  }
+  // Drop stale reuse entries from shrunk batches without touching `carry.all_paths` so cleanup still removes them.
+  let drop_cas : Array[String] = []
+  for k in carry.cas.keys() { if !stager.cas_by_stored.contains(k) { drop_cas.push(k) } }
+  for k in drop_cas { carry.drop_cas(k) }
+  let drop_b : Array[String] = []
+  for p in carry.bundles.keys() { if !stager.bundles_seen.contains(p) { drop_b.push(p) } }
+  for p in drop_b { let _ = carry.bundles.remove(p) }
+  let drop_ch : Array[String] = []
+  for a in carry.chats.keys() { if !stager.chats_seen.contains(carry.chats[a].path) { drop_ch.push(a) } }
+  for a in drop_ch { carry.drop_chat(a) }
+  if !round_swept && catalog_sweep_seq(stager.t, stager.ws, stager.origin) == check_sweep_seq {
+    stager.verified_sweep_seq = Some(check_sweep_seq)
+    if carry.swept { carry.swept = false }
+  } else {
+    stager.verified_sweep_seq = None
   }
   Ok(true)
 }

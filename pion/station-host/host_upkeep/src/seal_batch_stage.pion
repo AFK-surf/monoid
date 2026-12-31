@@ -144,6 +144,7 @@ struct SealStagedPass {
   mut prepared : Option[SealPreparedCommit]
   prewrite_paths : Array[String]
   verified_sweep_paths : Map[String, Int64]
+  mut verified_sweep_seq : Option[Int]
   mut prewrite_aborted : Bool
   staged_archives : Array[SealStagedArchive]
   mut took : Int
@@ -192,6 +193,7 @@ fn SealStagedPass::new(
     prepared: None,
     prewrite_paths: [],
     verified_sweep_paths: Map::new(),
+    verified_sweep_seq: None,
     prewrite_aborted: false,
     staged_archives: [],
     took: 0,

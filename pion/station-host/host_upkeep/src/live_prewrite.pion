@@ -488,6 +488,7 @@ fn live_prewrite_pass(
       let check_abort = fn() -> Bool {
         if should_abort() { early_stopped = true; true } else { false }
       }
+      let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
       let leaves = snap.prewrite_dirty_leaves(
         fn(path : String) { pw.all_paths.push(path) },
         stop,
@@ -498,6 +499,7 @@ fn live_prewrite_pass(
         reuse_leaves=reuse_leaves,
         on_leaf_put=fn() { actual_leaf_puts += 1 },
         forbid_remote_reload=fn() { catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq },
+        empty_out=Some(empty_map),
       )?
       pw.leaves = leaves
       if early_stopped { pw.aborted = true }
@@ -535,11 +537,12 @@ fn live_prewrite_pass(
           stopped_err=S3_STOPPED,
           on_abort=fn() { pw.aborted = true },
           on_abort_err=fn(e : String) { if pw.put_err.is_none() { pw.put_err = Some(e) } },
+          prewritten_empty=Some(empty_map),
         )?
         if !pw.aborted && plan.legacy.length() == 0 && pw.root.is_some() &&
         catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
           if let Some(bs) = snap.state {
-            if let Some(dirty_state) = snap.capture_prepared_dirty(leaves=Some(leaves))? {
+            if let Some(dirty_state) = snap.capture_prepared_dirty(leaves=Some(leaves), prewritten_empty=Some(empty_map))? {
               let inv_added : Array[String] = []
               for h in inv_copy.present.keys() {
                 if !plan.inv.present.contains(h) { inv_added.push(h) }
@@ -595,7 +598,7 @@ fn live_prewrite_pass(
           }
         }
       }
-      if !pw.aborted && (catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)) {
+      if !pw.aborted && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq && catalog_is_write_locked(level.client.target, head.workspace, head.origin) {
         let z_leaf_gets0 = snap.last_stats.leaf_gets
         let seen_z : Map[String, Bool] = Map::new()
         let z_keys : Array[String] = []
