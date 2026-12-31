@@ -90,7 +90,7 @@ fn ikb_each(core : ClientCore, entries : Array[(String, Int64, Option[Int64])]) 
   let out : Array[String] = []
   for e in entries {
     match views::marks_kept_read_item(core.db, core.workspace_marks, OPS_WS, e.0, e.1, e.2, core.lang) {
-      sql::SqlResult::Ok(Some(item)) => out.push(e.0 + "=" + base_codec::json_stringify(item))
+      sql::SqlResult::Ok(Some(item)) => out.push(e.0 + "=" + wmt_item_str(item))
       sql::SqlResult::Ok(None) => ()
       sql::SqlResult::Err(err) => panic("inbox_kept_batch_test: read alone: " + err.message)
     }
@@ -102,7 +102,7 @@ fn ikb_many(core : ClientCore, entries : Array[(String, Int64, Option[Int64])]) 
   let out : Array[String] = []
   match views::marks_kept_read_items(core.db, core.workspace_marks, OPS_WS, entries, core.lang) {
     sql::SqlResult::Ok(items) => {
-      for it in items { out.push(it.0 + "=" + base_codec::json_stringify(it.1)) }
+      for it in items { out.push(it.0 + "=" + wmt_item_str(it.1)) }
     }
     sql::SqlResult::Err(err) => panic("inbox_kept_batch_test: read together: " + err.message)
   }
@@ -231,8 +231,10 @@ fn ikb_state(keys : Array[String]) -> InboxState {
   st
 }
 
-fn ikb_items_text(items : Array[base_codec::Json]) -> String {
-  base_codec::json_stringify(base_codec::json_arr(items))
+fn ikb_items_text(items : Array[core_bus::TypedMarkItem]) -> String {
+  let out : Array[String] = []
+  for it in items { out.push(wmt_item_str(it)) }
+  "[" + out.join(",") + "]"
 }
 
 test "inbox_kept_items: held with no statement while nothing moved, read again as chat, moved, changing, names, language or a read-only handle move" {
@@ -245,7 +247,7 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   // (as the per-item reads list them, merged the same way)
   let each = core.inbox_kept_items_each(OPS_WS, state, { let ks = state.kept.keys(); ks.sort(); ks })
   ikb_must(ikb_items_text(first) == ikb_items_text(each), "the same as each read alone")
-  let warm = fn(what : String) -> Array[base_codec::Json] {
+  let warm = fn(what : String) -> Array[core_bus::TypedMarkItem] {
     let before = core.inbox_kept_items(OPS_WS, state)
     let from = s.ran.length()
     let again = core.inbox_kept_items(OPS_WS, state)

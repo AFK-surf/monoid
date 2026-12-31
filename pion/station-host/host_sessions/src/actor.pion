@@ -1744,6 +1744,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               })
               Some(PlatformIdentityResolved(ev)) => {
+                let now_wall = owner.wall_ms(w)
                 let _ = auto_bind_platform_identity(
                   w,
                   db,
@@ -1752,11 +1753,25 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   ev.ws,
                   ev.user,
                   ev.email,
-                  owner.wall_ms(w),
+                  now_wall,
                   publish,
                   connect_id=ev.connect,
                   union_only=ev.union_only,
                 )
+                let nb_sync = if !ev.union_only {
+                  remote_meta_ensure_namebook_for_email(owner.stop, data, ev.ws, ev.connect, ev.user, ev.email, owner.box, now_wall)
+                } else {
+                  false
+                }
+                if nb_sync || remote_meta_take_namebook_dirty(data) {
+                  comma_bridge.nudge_all()
+                  remoting.events.queue_shared_dirty([], [], true)
+                }
+              }
+              Some(NameBookUpdated) => {
+                let _ = remote_meta_take_namebook_dirty(data)
+                comma_bridge.nudge_all()
+                remoting.events.queue_shared_dirty([], [], true)
               }
               Some(PlatformUsersFound(found)) => {
                 identity_looks.asking = false
@@ -1764,7 +1779,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = bind_platform_users(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, f.users, extra_live_emails=f.still_members(w, data, owner.wall_ms(w)))
                 }
               }
-              Some(Notified(_)) => match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              Some(Notified(_)) => {
+                if remote_meta_take_namebook_dirty(data) {
+                  comma_bridge.nudge_all()
+                  remoting.events.queue_shared_dirty([], [], true)
+                }
+                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              }
               Some(Told(name, data_json, to_json, key)) => {
                 apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
                 if name == "thread" { hear(s, hearers_of_raw(db, "[" + data_json + "]")) }

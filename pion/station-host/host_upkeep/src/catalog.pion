@@ -681,7 +681,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
           let adopted = match prewritten {
             Some(map) => match map.get(p) {
               Some(pw) if pw.base_page_id == cur_id && (rows.length() == 0 || pw.children.length() > 0) &&
-              catalog_rows_equal(rows, pw.rows) => {
+              catalog_rows_match_digest(rows, pw.rows_count, pw.rows_digest) => {
                 let _ = self.loaded.remove(p)
                 let _ = self.shared_leaves.remove(p)
                 for child in pw.children { self.set_page(child.0, child.1) }

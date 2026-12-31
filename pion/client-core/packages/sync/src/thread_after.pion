@@ -170,6 +170,8 @@ pub fn thread_after(
         }
       }
     } else if kind == "edit" {
+      // (a notice made to say what no chat shows: its station knows what was said last, and unread, without it)
+      if views::notice_hidden(e) { return None }
       match last_message {
         base_codec::Json::Obj(_) => {
           let lm_seq = j_opt_u64(last_message, "seq")

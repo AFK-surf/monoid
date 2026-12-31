@@ -107,16 +107,17 @@ fn live_rebase_abort(
   cur_pw : LivePrewrite,
   tracked_paths : Array[String],
   init_plan : LivePlan,
+  cur_sweep_seq : Int,
   target : station_replica::NormalizedS3Target,
   ws : String,
   origin : String,
   carry : LiveCarry,
   reason : String,
 ) -> Result[LiveRebaseOutcome, String] {
-  let swept_moved = reason == "pre_swept" || catalog_sweep_seq(target, ws, origin) != init_plan.sweep_seq
-  if swept_moved { carry.swept = true }
+  let retire_swept = reason == "pre_swept" || catalog_sweep_retire_seq(target, ws, origin) != init_plan.sweep_retire_seq
+  if retire_swept || catalog_sweep_seq(target, ws, origin) != cur_sweep_seq { carry.swept = true }
   live_rebase_attach_tracked(cur_pw, tracked_paths)
-  Ok(AbortToRetry(outcome, cur_pw, if swept_moved { "pre_swept" } else { reason }))
+  Ok(AbortToRetry(outcome, cur_pw, if retire_swept { "pre_swept" } else { reason }))
 }
 
 fn live_heads_unchanged(
@@ -152,6 +153,8 @@ fn live_rebase_prewrite_loop(
   proven : Map[String, Bool],
   init_archive_releases : Option[ArchiveReleaseCheck],
   step_stats : Option[S3StepStats],
+  verified_packs : Option[LiveVerifiedPacks] = None,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
 ) -> Result[LiveRebaseOutcome, String] {
   let target = level.client.target
   let ws = head.workspace
@@ -176,16 +179,24 @@ fn live_rebase_prewrite_loop(
     round += 1
     live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
     live_rebase_merge_leaves(accum_leaves, cur_pw.leaves)
+    cur_pw.leaves.clear()
     if cur_pw.head.is_some() { accum_head = cur_pw.head }
     for path in cur_plan.cat.previous { prev_set_union.set(path, true) }
-    // Memory freeze: drop old snapshot and catalog caches before opening the next snapshot.
-    release_current(cur_plan, cur_pw)
+    // Defensively drop dirty loaded maps from cur_pw.snap while keeping unchanged leaves,
+    // snap_base, and opened packs for zero-copy migration after drain.
+    if let Some(sp) = cur_pw.snap {
+      for p in sp.dirty.keys() {
+        let _ = sp.loaded.remove(p)
+        let _ = sp.shared_leaves.remove(p)
+      }
+    }
     if stop() {
       live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
       return Err(S3_STOPPED)
     }
     if catalog_sweep_retire_seq(target, ws, origin) != cur_plan.sweep_retire_seq {
-      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_swept")
+      release_current(cur_plan, cur_pw)
+      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_swept")
     }
     let fresh = match live_open_init(level, ws, origin, open_catalog, open_plan) {
       Ok(v) => v
@@ -198,7 +209,8 @@ fn live_rebase_prewrite_loop(
         return Err(e)
       }
       Err(e) if live_is_stale_read_error(e) => {
-        return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+        release_current(cur_plan, cur_pw)
+        return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
       }
       Err(e) => {
         live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -207,11 +219,13 @@ fn live_rebase_prewrite_loop(
     }
     if fresh.cat.replayed {
       fresh.cat.release_caches()
-      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+      release_current(cur_plan, cur_pw)
+      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
     }
     if fresh.sweep_retire_seq != cur_plan.sweep_retire_seq {
       fresh.cat.release_caches()
-      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_swept")
+      release_current(cur_plan, cur_pw)
+      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_swept")
     }
     let fresh_heads = match fresh.view.all_heads() {
       Ok(hs) => hs
@@ -230,7 +244,8 @@ fn live_rebase_prewrite_loop(
     }
     if !live_heads_unchanged(fresh_heads, init_plan.heads) {
       fresh.cat.release_caches()
-      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+      release_current(cur_plan, cur_pw)
+      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
     }
     let target_tombstone = match fresh.cat.get("h:" + head.gen) {
       Ok(Some("-")) => true
@@ -293,18 +308,31 @@ fn live_rebase_prewrite_loop(
       }
     }
     for path in fresh.cat.previous { prev_set_union.set(path, true) }
+    fresh.cat.seed_unchanged_leaves(cur_plan.cat)
+    fresh.cat.seed_packs(cur_plan.cat)
+    if let Some(sp) = cur_pw.snap {
+      fresh.cat.seed_unchanged_leaves(sp, consume_snapshot=true)
+      fresh.cat.seed_packs(sp, prioritize=true)
+    }
+    release_current(cur_plan, cur_pw)
     let now_ms = fresh.cat.client.catalog_time()
     accum_head = live_rebase_prune_reuse(accum_leaves, accum_head, fresh.cat.pages, fresh.cat.page_parents, prev_set_union, fresh.cat.retired, now_ms)
     let mark_swept = fresh.sweep_seq != cur_plan.sweep_seq
+    let reverified_small : Map[String, String] = Map::new()
     let dep_res = live_verify_contended_deps(
       fresh.cat, fresh.view, fresh_heads, head, originals, light, tf,
       cur_plan, stager.meta, prev_set_union, proven,
+      allow_unlocked_bundle_reverify=true,
+      verified_packs=verified_packs,
+      now_mono_ms=now_mono_ms,
+      reverified_small_out=Some(reverified_small),
+      stop=stop,
     )
     let (checked_inv, checked_meta) = match dep_res {
       Ok(Some(pair)) => pair
       Ok(None) => {
         fresh.cat.release_caches()
-        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, if mark_swept { "pre_swept" } else { "pre_mod" })
+        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
       }
       Err(e) if stop() || e == S3_STOPPED => {
         live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -326,6 +354,21 @@ fn live_rebase_prewrite_loop(
         return Err(e)
       }
     }
+    let next_verified_small = if reverified_small.length() > 0 {
+      let m = cur_plan.verified_small.copy()
+      for h in reverified_small.keys() { m.set(h, reverified_small[h]) }
+      m
+    } else { cur_plan.verified_small }
+    let next_verified_c_pages = if reverified_small.length() > 0 {
+      let m = cur_plan.verified_c_pages.copy()
+      for h in reverified_small.keys() { m.set(h, live_page_id(fresh.cat, "c:" + h)) }
+      m
+    } else { cur_plan.verified_c_pages }
+    let next_verified_b_pages = if reverified_small.length() > 0 {
+      let m = cur_plan.verified_b_pages.copy()
+      for h in reverified_small.keys() { m.set(h, live_page_id(fresh.cat, "b:s:" + h)) }
+      m
+    } else { cur_plan.verified_b_pages }
     let next_plan = LivePlan::{
       ..cur_plan,
       cat: fresh.cat,
@@ -334,6 +377,9 @@ fn live_rebase_prewrite_loop(
       current: fresh_heads.get(head.gen),
       inv: checked_inv,
       meta: checked_meta,
+      verified_small: next_verified_small,
+      verified_c_pages: next_verified_c_pages,
+      verified_b_pages: next_verified_b_pages,
       prior_objects: fresh_prior_objects,
       inv_refreshed: true,
       mod_seq: fresh.mod_seq,
@@ -346,7 +392,7 @@ fn live_rebase_prewrite_loop(
         Ok(true) => ()
         Ok(false) => {
           fresh.cat.release_caches()
-          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_swept")
+          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
         }
         Err(e) if stop() || e == S3_STOPPED => {
           live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -383,7 +429,6 @@ fn live_rebase_prewrite_loop(
         }
       }
     }
-    let fresh_mod = fresh.mod_seq
     let fresh_retire = fresh.sweep_retire_seq
     let new_pw = match live_prewrite_pass(
       level, head, tf, retire, next_plan, stager, next_chk,
@@ -391,7 +436,6 @@ fn live_rebase_prewrite_loop(
       reuse_leaves=Some(accum_leaves),
       reuse_head=accum_head,
       should_abort=fn() -> Bool {
-        catalog_mod_seq(target, ws, origin) != fresh_mod ||
         catalog_sweep_retire_seq(target, ws, origin) != fresh_retire
       },
     ) {
@@ -414,10 +458,11 @@ fn live_rebase_prewrite_loop(
       return Ok(Converged(cur_plan, cur_pw, cur_chk))
     }
     if new_pw.put_err.is_some() && catalog_mod_seq(target, ws, origin) == fresh.mod_seq {
-      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+      release_current(cur_plan, cur_pw)
+      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
     }
   }
   live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
   release_current(cur_plan, cur_pw)
-  live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+  live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
 }

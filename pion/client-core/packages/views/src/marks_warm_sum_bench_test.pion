@@ -122,7 +122,7 @@ fn w200b_put_chat(db : sql::Sql, st : String, id : String, th : Int, kind : Int,
 
 fn w200b_summary(db : sql::Sql, memo : MarksMemo) -> String {
   let find = Some(fn(_ : String) -> Array[String] { [] })
-  base_codec::json_stringify(w200b_ok(project_workspace_marks(db, W200B_EMAIL, viewer_id=W200B_VIEWER, memo=Some(memo), summary=true, summary_keys=find)))
+  base_codec::json_stringify(wmt_json(w200b_ok(project_workspace_marks(db, W200B_EMAIL, viewer_id=W200B_VIEWER, memo=Some(memo), summary=true, summary_keys=find))))
 }
 
 fn w200b_stats(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, Int, Int, Int, Int) {

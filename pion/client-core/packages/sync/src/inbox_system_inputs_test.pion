@@ -1,26 +1,59 @@
 import "base_codec"
+import "core_bus"
 import "effect"
+
+fn isit_ws(ids : Array[String]) -> core_bus::Rows[core_bus::TypedLockPromptWorkspace] {
+  let out : Array[core_bus::TypedLockPromptWorkspace] = []
+  for id in ids { out.push(core_bus::TypedLockPromptWorkspace::{ id, name: id, emoji: None, icon: None }) }
+  core_bus::Rows::of(out)
+}
+
+fn isit_pair(device : String, workspaces : Array[String], until : Int64) -> core_bus::TypedLockPairing {
+  core_bus::TypedLockPairing::{
+    device, name: "", email: "", kind: "", label: "", code: "", device_text: "",
+    device_code: None, build: None, own_request: None, will_sign: None,
+    handover_vaults: None, role_text: None, workspaces: isit_ws(workspaces),
+    created_at: 0L, time: None, until, until_text: "",
+  }
+}
+
+fn isit_pending(id : String, workspaces : Array[String], expires_at : Int64) -> core_bus::TypedLockPendingApproval {
+  core_bus::TypedLockPendingApproval::{
+    id, device: "", name: "", email: "", kind: "", label: "", device_text: "",
+    device_code: None, own_request: None, will_sign: None,
+    handover_vaults: None, role_text: None, workspaces: isit_ws(workspaces),
+    created_at: 0L, expires_at, until_text: "",
+  }
+}
+
+fn isit_ask(workspace : String, vault : String, device : String, at : Int64) -> core_bus::TypedVaultKeyAsk {
+  core_bus::TypedVaultKeyAsk::{
+    workspace, workspace_name: "", vault, vault_name: "", device,
+    sub: None, box: None, device_text: "", device_code: None,
+    owner_name: None, owner_email: None, is_own_device: None,
+    vault_scope: None, vault_items: None, safe_mode: None, at, at_text: "",
+  }
+}
 
 test "inbox phase two routes shared prompts to joined workspaces and defaults to the first unmuted one" {
   let (core, _) = pcs_open(effect::Runtime::new(), 1)
   let prefs = Some(nr_json("{\"experimental\":{\"inbox\":true}}"))
-  let view = nr_json("{\"workspaces\":{\"a\":{\"muted\":true},\"b\":{},\"c\":{}}}")
+  let view = wmt_view(nr_json("{\"workspaces\":{\"a\":{\"muted\":true},\"b\":{},\"c\":{}}}"))
   core.lock_pairing_prompts.push(ig_pairing("pair"))
-  let shown = core.apply_inbox_phase2_marks(view, prefs, false)
+  let shown = wmt_json(core.apply_inbox_phase2_marks(view, prefs, false))
   bp_must(base_codec::json_stringify(shown).contains("lock_pair:b:pair"), "primary pairing")
   bp_must(core.inbox_memo.sys_until.get("lock_pair:b:pair") == Some(9999999999999L), "pairing deadline")
   let inputs = InboxSystemInputs::{
-    pairing: [nr_json("{\"device\":\"pair\",\"workspaces\":[\"c\"],\"until\":1700000001}")],
-    pending: [nr_json("{\"id\":\"p\",\"workspaces\":[{\"id\":\"a\"},\"c\"],\"expiresAt\":1700000002}")],
-    asks: [nr_json("{\"workspace\":\"a\",\"vault\":\"v\",\"device\":\"d\",\"at\":3}"),
-      nr_json("{\"workspace\":\"gone\",\"vault\":\"w\",\"device\":\"d\",\"at\":4}")],
+    pairing: [isit_pair("pair", ["c"], 1700000001L)],
+    pending: [isit_pending("p", ["a", "c"], 1700000002L)],
+    asks: [isit_ask("a", "v", "d", 3L), isit_ask("gone", "w", "d", 4L)],
   }
   let keys = fn(ws : String) -> String {
     let out : Array[String] = []
     let joined : Map[String, Bool] = Map::new()
     for id in core.inbox_memo.sys_joined { joined.set(id, true) }
     for item in core.inbox_system_items(ws, 1700000000000L, joined, ws == core.inbox_memo.sys_primary, shared=Some(inputs)) {
-      out.push(im_str(item, "dismissKey"))
+      out.push(item.dismiss_key.unwrap_or(""))
     }
     out.join(",")
   }

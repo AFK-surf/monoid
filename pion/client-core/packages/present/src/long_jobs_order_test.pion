@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 test "long jobs sort stably, preserve field order and group each job once" {
   let mk = fn(id : String, start : Int) -> base_codec::Json {
@@ -8,10 +9,11 @@ test "long jobs sort stably, preserve field order and group each job once" {
   let b = mk("b", 2)
   let c = mk("c", -1)
   let d = cj_without(mk("d", 1), "startedAt")
-  let xs = [(true, a), (false, c), (false, b), (true, d), (true, mk("e", 1))]
+  let row = fn(mine : Bool, id : String, start : Double) { LongRow::{ mine, started_at: start, id, station: "ws/a", job: None } }
+  let xs = [row(true, "a", 2.0), row(false, "c", -1.0), row(false, "b", 2.0), row(true, "d", 0.0), row(true, "e", 1.0)]
   jb_sort_oldest(xs)
   let ids : Array[String] = []
-  for x in xs { ids.push(jb_str(x.1, "id")) }
+  for x in xs { ids.push(x.id) }
   if ids.join("") != "cdeab" { panic("stable start order") }
   let dup = base_codec::json_obj([("a", a), ("b", b), ("a", c)])
   let changed = job_with_fields(dup, [("a", d), ("c", a)])
@@ -24,11 +26,12 @@ test "long jobs sort stably, preserve field order and group each job once" {
   let clock = PresentClock::{ now: 10000L, offset_min: 0, lang: "en", origin: "" }
   let view = long_jobs([("ws/a", None, [a, service, b, queued, other, watch])], clock, every=true)
   let keys : Array[String] = []
-  for name in ["groups", "otherGroups"] {
-    for g in cj_arr(view, name) {
+  let empty_groups : core_bus::Rows[core_bus::TypedLongJobsGroup] = core_bus::Rows::of([])
+  for gs in [view.groups.items, view.other_groups.unwrap_or(empty_groups).items] {
+    for g in gs {
       let jobs : Array[String] = []
-      for j in cj_arr(g, "jobs") { jobs.push(jb_str(j, "id")) }
-      keys.push(jb_str(g, "key") + "=" + jobs.join(""))
+      for j in g.jobs.items { jobs.push(j.id) }
+      keys.push(g.key + "=" + jobs.join(""))
     }
   }
   if keys.join(",") != "queued=q,services=s,watches=w,jobs=ab,jobs=o" { panic(keys.join(",")) }
@@ -49,19 +52,12 @@ test "long jobs: the bell lit by a job not seen, as many seen as there are, by k
   let stations : Array[(String, Option[String], Array[base_codec::Json])] = []
   for st in 0..<8 { stations.push(("ws/st" + st.to_string(), Some("st" + st.to_string()), jobs_of(st))) }
   let clock = PresentClock::{ now: 100000000L, offset_min: 0, lang: "en", origin: "" }
-  let ids_of = fn(v : base_codec::Json) -> Array[String] {
-    let out : Array[String] = []
-    for j in cj_arr(v, "ids") {
-      match j { base_codec::Json::Str(s) => out.push(s); _ => () }
-    }
-    out
-  }
-  let all_ids = ids_of(long_jobs(stations, clock, bell_on=false))
+  let all_ids = long_jobs(stations, clock, bell_on=false).ids.items
   if all_ids.length() != 80 { panic("80 jobs named: " + all_ids.length().to_string()) }
   let lit = fn(seen : Array[String], bell : Bool) -> Bool {
     let v = long_jobs(stations, clock, bell_on=bell, seen_ids=seen)
-    if ids_of(v) != all_ids { panic("the same ids in the same order whatever is seen") }
-    cj_true(v, "lit")
+    if v.ids.items != all_ids { panic("the same ids in the same order whatever is seen") }
+    v.lit
   }
   // (each seen, among 120 more: by key)
   let seen_all : Array[String] = []
@@ -88,14 +84,14 @@ test "long jobs: when a job last wrote, how long ago and how long since apart; s
     base_codec::json_obj([("id", base_codec::json_str(id)), ("startedAt", base_codec::json_int(0)), ("state", base_codec::json_str("running")), ("outputAt", base_codec::json_int(out_at))])
   }
   let view = long_jobs([("ws/a", None, [mk("fresh", 19880000), mk("still", 20000000 - 3 * 3600000), base_codec::json_obj([("id", base_codec::json_str("none")), ("startedAt", base_codec::json_int(0)), ("state", base_codec::json_str("running"))])])], clock, every=true)
-  let by : Map[String, base_codec::Json] = Map::new()
-  for g in cj_arr(view, "groups") {
-    for j in cj_arr(g, "jobs") { by.set(jb_str(j, "id"), j) }
+  let by : Map[String, core_bus::TypedJob] = Map::new()
+  for g in view.groups.items {
+    for j in g.jobs.items { by.set(j.id, j) }
   }
-  let fresh = by.get("fresh").unwrap_or(base_codec::json_null())
-  if jb_str(fresh, "outputAgo") != job_ago(19880000.0, 20000000.0, "en") || jb_str(fresh, "outputSpan") != job_span(120000.0, "en") || cj_get(fresh, "outputStale") is Some(_) { panic("fresh: " + base_codec::json_stringify(fresh)) }
-  let still = by.get("still").unwrap_or(base_codec::json_null())
-  if jb_str(still, "outputSpan") != job_span(10800000.0, "en") || !cj_true(still, "outputStale") { panic("still: " + base_codec::json_stringify(still)) }
-  let none = by.get("none").unwrap_or(base_codec::json_null())
-  if cj_get(none, "outputAgo") is Some(_) || cj_get(none, "outputStale") is Some(_) { panic("none: " + base_codec::json_stringify(none)) }
+  let fresh = by.get("fresh").unwrap_or(core_bus::empty_typed_job("", "", ""))
+  if fresh.output_ago != Some(job_ago(19880000.0, 20000000.0, "en")) || fresh.output_span != Some(job_span(120000.0, "en")) || fresh.output_stale is Some(_) { panic("fresh") }
+  let still = by.get("still").unwrap_or(core_bus::empty_typed_job("", "", ""))
+  if still.output_span != Some(job_span(10800000.0, "en")) || still.output_stale != Some(true) { panic("still") }
+  let none = by.get("none").unwrap_or(core_bus::empty_typed_job("", "", ""))
+  if none.output_ago is Some(_) || none.output_stale is Some(_) { panic("none") }
 }

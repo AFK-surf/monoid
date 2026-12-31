@@ -1180,8 +1180,9 @@ fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], 
   let (threads, sessions) = keys
   let led_of = (if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }) + archive_mine_sql(mine, "")
   // (of the filter: its project (`?3` 1, `?4`) and tag (`?5`), as `stationArchivedProject` / `Tag` read it)
+  // EXISTS probes chat_tag's full primary key instead of materializing every row carrying that tag.
   let of = if project.is_some() || tag.is_some() {
-    " AND (?3 = 0 OR coalesce(project, '') = ?4) AND (?5 = '' OR id IN (SELECT g.id FROM chat_tag AS g WHERE " + archive_tag_match(tag_changes.length() > 0, "?5") + " AND g.archived = 1 AND g.station = ?1))"
+    " AND (?3 = 0 OR coalesce(project, '') = ?4) AND (?5 = '' OR EXISTS (SELECT 1 FROM chat_tag AS g WHERE " + archive_tag_match(tag_changes.length() > 0, "?5") + " AND g.archived = 1 AND g.station = ?1 AND g.id = chat.id))"
   } else {
     ""
   }
@@ -1192,7 +1193,8 @@ fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], 
   }
   for k in sessions {
     reads.push((cols + " WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
-    reads.push((cols + " WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
+    // Unary + keeps partial archive indexes off this lookup so chat_session is used; falls back cleanly if absent.
+    reads.push((cols + " WHERE station = ? AND session = ? AND archived = 1 AND +archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
   }
   let seen : Array[String] = []
   for read in reads {

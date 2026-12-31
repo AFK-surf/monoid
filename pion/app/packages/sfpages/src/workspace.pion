@@ -166,9 +166,12 @@ fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, alon
 fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, compact~ : Bool, drag~ : Option[WorkspaceDrag]) -> Unit {
   if drag is Some(d) { v.continue_drag_from(d.opener) }
   // (what each workspace has waiting, as the one in use's marks say it)
-  let marks_now = fn() {
+  let marks_now = fn() -> Option[core_bus::TypedWorkspaceMarksMap] {
     match sfbase::workspace_in_view(src).0 {
-      Some(_) => settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces")
+      Some(_) => match sfbase::marks_view_of(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) {
+        Some(mv) => Some(mv.workspaces)
+        Option::None => Option::None
+      }
       Option::None => Option::None
     }
   }
@@ -176,7 +179,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
   // in use, the workspaces in their order and what they have waiting, however the switch changes them meanwhile: what
   // the press put up is part of the screen as it was, sfbase's switch_workspace_to. Opened again, made anew: as it is
   // then)
-  let held : signals::Signal[Option[(Option[sfbase::Workspace], Array[sfbase::Workspace], Option[codec::Json])]] = signals::signal(Option::None)
+  let held : signals::Signal[Option[(Option[sfbase::Workspace], Array[sfbase::Workspace], Option[core_bus::TypedWorkspaceMarksMap])]] = signals::signal(Option::None)
   let hold = fn() {
     if held.untracked() is Option::None {
       let (now, all, _, _) = signals::untracked(fn() { sfbase::workspace_in_view(src) })
@@ -266,7 +269,17 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       let org = sfbase::workspace_org_name(id)
       if org == "" { email } else { settings::join([org, email], " · ") }
     }
-    sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
+    sfbase::workspace_row_node(
+      b, name, account, checked=in_use,
+      lead=fn(l) { ws_mark_node(l, w) },
+      after=fn(r) {
+        ws_mark_counts_node(r, fn() {
+          if in_use() { Option::None } else { match marks() { Some(ws) => ws.get(id); Option::None => Option::None } }
+        })
+      },
+      end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) },
+      lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail",
+    )
   }
   // (narrow or touch anchored popovers keep the title; bottom sheets draw their own title, and desktop mouse popovers
   // sit right beside the workspace switcher so a redundant header is omitted)
@@ -407,9 +420,9 @@ fn ws_mark_node(parent : view::View, w : () -> sfbase::Workspace) -> Unit {
 /// What a workspace has waiting, after its name, in `parent` as `mark` (its marks) says it now: the chats its person
 /// takes part in that went wrong, and those where it is their turn (waiting on them or unread), each its mark
 /// (chat_mark_node: red, blue) and how many, 8 apart; read out as what it says (MarkCounts' contentDescription).
-fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
-  let m = fn() { Some(mark()) }
-  parent.show(fn() { settings::text(m(), "tone") != "" }, fn(box) {
+fn ws_mark_counts_node(parent : view::View, mark : () -> Option[core_bus::TypedWorkspaceMark]) -> Unit {
+  let tone_of = fn() { match mark() { Some(m) => m.tone.unwrap_or(""); Option::None => "" } }
+  parent.show(fn() { tone_of() != "" }, fn(box) {
     sf::popover_morph_trailing_alpha(box)
     sf::style_node(box, fn() { ws_counts() }, in_row=true, loc="src/sfpages/workspace.pion@stillfail")
     // (as tall as the row's first line, its marks across its middle: on that line, whatever is under it)
@@ -418,18 +431,20 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
       Some(sf::node_line(box, ui::tree_theme().text_size(.Ui)))
     }), loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
-    box.says(.By(fn() { Some(view::said(view::Role::Text, label=settings::text(m(), "label"))) }), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+    box.says(.By(fn() { Some(view::said(view::Role::Text, label=match mark() { Some(m) => m.label.unwrap_or(""); Option::None => "" })) }), loc="src/sfpages/workspace.pion@stillfail") |> ignore
     // (`tone` what its mark says of it: a chat waiting on the viewer anywhere in it, a solid dot; unread alone, a ring)
-    let mark_count = fn(tone : () -> String, keys : Array[String]) {
-      let n = fn() { collections::arr_fold(keys, 0, fn(n, x) { n + sfbase::count(m(), x) }) }
-      box.show(fn() { n() > 0 }, fn(c) {
+    let mark_count = fn(tone : () -> String, count : () -> Int) {
+      box.show(fn() { count() > 0 }, fn(c) {
         sf::style_node(c, fn() { ws_count() }, in_row=true, loc="src/sfpages/workspace.pion@stillfail")
         chat_mark_node(c, tone, comma_side=12.0)
-        sf::words_node(c, fn() { "\{n()}" }, fn() { ws_count_words }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
+        sf::words_node(c, fn() { "\{count()}" }, fn() { ws_count_words }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace.pion@stillfail")
     }
-    mark_count(fn() { "alert" }, ["alert"])
-    mark_count(fn() { if sfbase::count(m(), "wait") > 0 { "wait" } else { "done" } }, ["wait", "unread"])
+    mark_count(fn() { "alert" }, fn() { match mark() { Some(m) => sfbase::mark_count_i32(m.alert); Option::None => 0 } })
+    mark_count(
+      fn() { match mark() { Some(m) => if m.wait.unwrap_or(0L) > 0L { "wait" } else { "done" }; Option::None => "done" } },
+      fn() { match mark() { Some(m) => sfbase::mark_add_i32(sfbase::mark_count_i32(m.wait.unwrap_or(0L)), m.unread); Option::None => 0 } },
+    )
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
 
@@ -625,26 +640,18 @@ pub fn new_workspace_put(src : sfbase::Source, name~ : String, code~ : String, e
 
 ///|
 /// The account it is made by: the one chosen, else the first signed in.
-fn new_ws_owner(src : sfbase::Source) -> (Array[codec::Json], String) {
-  let accounts = match src.topic("accounts", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+fn new_ws_owner(src : sfbase::Source) -> (Array[core_bus::TypedWorkspaceAccountInfo], String) {
+  let accounts = match sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) {
+    Some(a) => a.to_array()
+    None => []
   }
   let cur_owner = new_ws.owner.get()
-  let mut matched_acc : Option[codec::Json] = Option::None
-  for let mut i = 0; i < accounts.length(); i = i + 1 {
-    if settings::text(Some(accounts[i]), "sub") == cur_owner {
-      matched_acc = Some(accounts[i])
-      break
-    }
+  let mut owner = ""
+  for a in accounts {
+    if a.sub == cur_owner { owner = a.sub; break }
   }
-  let owner = match matched_acc {
-    Some(a) => settings::text(Some(a), "sub")
-    Option::None =>
-    match collections::arr_get(accounts, 0) {
-      Some(a) => settings::text(Some(a), "sub")
-      Option::None => ""
-    }
+  if owner == "" {
+    if accounts.length() > 0 { owner = accounts[0].sub }
   }
   (accounts, owner)
 }
@@ -678,7 +685,13 @@ fn new_workspace_body(v : view::View, src : sfbase::Source, close : () -> Unit) 
   }, loc="src/sfpages/workspace.pion@stillfail")
   v.show(fn() { accounts().length() > 1 }, fn(s) {
     sf::field_node(s, fn() { sf::t("web-pages.workspace.owner") }, fn(b) {
-      sf::one_of_node(b, fn() { new_ws_owner(src).1 }, fn() { collections::arr_map(accounts(), fn(a) { (settings::text(Some(a), "sub"), settings::text(Some(a), "email")) }) }, fn(x) { new_ws.owner.set(x) }, label=fn() { sf::t("web-pages.workspace.owner") }, loc="src/sfpages/workspace.pion@stillfail")
+      sf::one_of_node(
+        b, fn() { new_ws_owner(src).1 },
+        fn() { collections::arr_map(accounts(), fn(a) { (a.sub, a.email) }) },
+        fn(x) { new_ws.owner.set(x) },
+        label=fn() { sf::t("web-pages.workspace.owner") },
+        loc="src/sfpages/workspace.pion@stillfail",
+      )
     }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
   v.show(fn() { new_ws.asked.get() || wants_code() }, fn(s) {
@@ -769,22 +782,20 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
 pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], ready? : (view::View) -> Unit, desktop? : Bool) -> Unit {
   let desktop = desktop.unwrap_or(!sf::touch_input())
   let open = fn(s : view::View) { open_workspaces(src, sf::Anchor::Node(s), along=.End) }
-  let marks = fn() {
-    match workspace() {
-      Some(w) => settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), w.id)
-      Option::None => Option::None
-    }
-  }
   // (what the other workspaces have waiting, its mark's tone and its words; None before the first answer, Some(None)
   // while they have none. Told apart by what it says, so a change of a chat's own mark runs nothing of the key)
   let waits = signals::computed(fn(_) {
-    if src.topic("workspaceMarks", sfbase::marks_asked()).get().value is Option::None { return Option::None }
-    Some(match settings::field(marks(), "others") {
-      Some(codec::Json::String(tone)) => Some((tone, settings::text(marks(), "othersLabel")))
-      _ => Option::None
+    guard sfbase::marks_view_of(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) is Some(mv) else { return Option::None }
+    Some(match workspace() {
+      Some(w) => match mv.workspaces.get(w.id) {
+        Some(m) => match m.others { Some(tone) => Some((tone, m.others_label.unwrap_or(""))); Option::None => Option::None }
+        Option::None => Option::None
+      }
+      Option::None => Option::None
     })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/workspace.pion@stillfail")
   let others = fn() { collections::opt_map(waits.get().unwrap_or(Option::None), fn(w) { w.0 }) }
+  let others_label = fn() { collections::opt_map(waits.get().unwrap_or(Option::None), fn(w) { w.1 }).unwrap_or("") }
   let pill_h = if desktop { sf::bar_group_h() } else { 40.0 }
   let pill_pad = if desktop { sf::bar_group_pad } else { 3.0 }
   let key_h = if desktop { sf::bar_key_side() } else { 34.0 }
@@ -882,14 +893,14 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
         sf::words_node(s, name, fn() { ws_pill_desktop_words }, loc="src/sfpages/workspace.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
         |> sf::popover_morph_anchor_node
-        s.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
+        s.show(fn() { others() is Some(_) }, fn(m) {
           m
           .margin(.Is((2.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail")
-          .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+          .says(.By(fn() { Some(view::said(.Image, label=others_label())) }), loc="src/sfpages/workspace.pion@stillfail")
           |> ignore
           sf::popover_morph_chrome_node(m)
-          chat_mark_node(m, fn() { settings::text(marks(), "others") }, comma_side=12.0)
+          chat_mark_node(m, fn() { others().unwrap_or("") }, comma_side=12.0)
         }, loc="src/sfpages/workspace.pion@stillfail")
       } else {
         sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, most=key_h, loc="src/sfpages/workspace.pion@stillfail")

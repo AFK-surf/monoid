@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "core_bus"
 import "sf"
-import "settings"
 import "sfbase"
 import "signals"
 import "utf16"
@@ -202,12 +201,17 @@ fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, 
     body: fn(b) {
       let job = fn() {
         match sfbase::link_card_ask(to) {
-          Some((name, params)) => src.topic(name, params).get().value
+          Some((name, params)) => sfbase::job_view_of(src.topic(name, params).get().value)
           Option::None => Option::None
         }
       }
       sf::style_node(b, fn() { sfbase::peek_card_part })
-      sfbase::peek_change_node(b, false, fn() { service_state(job()) }, fn() { settings::text(job(), "word") }, fn() {
+      sfbase::peek_change_node(b, false, fn() { service_state(job()) }, fn() {
+        match job() {
+          Some(x) => x.word.unwrap_or("")
+          None => ""
+        }
+      }, fn() {
         // (its station and port: what service_card_of says before ` · ` and how it stands)
         let place = said().1
         match utf16::find(place, " · ") {
@@ -222,8 +226,9 @@ fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, 
 ///|
 /// The state a service's pill is coloured as (@sfbase.peek_state_colours'), by its tone as the core says it: up, green;
 /// restarting, amber; failed, red; else (stopped, ended, not yet said) quiet.
-fn service_state(job : Option[codec::Json]) -> String {
-  match settings::text(job, "tone") {
+fn service_state(job : Option[core_bus::TypedJob]) -> String {
+  guard job is Some(x) else { return "" }
+  match x.tone.unwrap_or("") {
     "up" | "live" => "open"
     "restart" => "pending"
     "fail" => "failed"
@@ -234,23 +239,31 @@ fn service_state(job : Option[codec::Json]) -> String {
 ///|
 /// What a service's line says after its word (its `meta` past the word: how long it has been up, as 已运行 3 小时; how
 /// often it restarted; when it stopped), without the ` · ` before it; "" where it says nothing more.
-fn service_since(job : Option[codec::Json]) -> String {
-  let parts = collections::arr_filter(settings::items(job, "meta"), fn(p) { settings::text(Some(p), "kind") != "word" })
-  let s = collections::arr_map(parts, fn(p) { settings::text(Some(p), "text") }).join("").trim()
+fn service_since(job : Option[core_bus::TypedJob]) -> String {
+  guard job is Some(x) else { return "" }
+  let parts = match x.meta {
+    Some(m) => collections::arr_filter(m.items.to_array(), fn(p) { p.kind.unwrap_or("") != "word" })
+    None => []
+  }
+  let s = collections::arr_map(parts, fn(p) { p.text }).join("").trim()
   let s = if s.starts_with("·") { utf16::exact_view(s, start=1).trim() } else { s }
   // (an up one's is how long it has been up: said so, not a bare 3 小时)
-  if s != "" && settings::text(job, "tone") == "up" { sf::t("android-chat.preview.service.up", args=[("time", s)]) } else { s }
+  if s != "" && x.tone == Some("up") {
+    sf::t("android-chat.preview.service.up", args=[("time", s)])
+  } else {
+    s
+  }
 }
 
 ///|
 /// A service's facts on its card: the command that runs it, and when it last wrote output, each where the core says one.
-fn service_facts(job : Option[codec::Json]) -> Array[sfbase::PeekFact] {
+fn service_facts(job : Option[core_bus::TypedJob]) -> Array[sfbase::PeekFact] {
   let out : Array[sfbase::PeekFact] = []
-  let command = settings::text(job, "command")
-  if command != "" {
-    out.push(sfbase::PeekFact::Chip(command))
+  guard job is Some(x) else { return out }
+  if x.command != "" {
+    out.push(sfbase::PeekFact::Chip(x.command))
   }
-  let output = settings::text(job, "outputSaid")
+  let output = x.output_said.unwrap_or("")
   if output != "" {
     out.push(sfbase::PeekFact::Chip(output))
   }

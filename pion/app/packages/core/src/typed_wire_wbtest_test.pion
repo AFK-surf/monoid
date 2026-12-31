@@ -71,6 +71,9 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Presets(_)) => "presets;" + head.stringify()
     Some(core_bus::TypedView::Preset(_)) => "preset;" + head.stringify()
     Some(core_bus::TypedView::OtherPresets(_)) => "otherPresets;" + head.stringify()
+    Some(core_bus::TypedView::Job(_)) => "job;" + head.stringify()
+    Some(core_bus::TypedView::ChatJobs(_)) => "chatJobs;" + head.stringify()
+    Some(core_bus::TypedView::LongJobs(_)) => "longJobs;" + head.stringify()
     Some(core_bus::TypedView::Connect(_)) => "connect;" + head.stringify()
     Some(core_bus::TypedView::Station(_)) => "station;" + head.stringify()
     Some(core_bus::TypedView::StationPart(_)) => "stationPart;" + head.stringify()
@@ -139,6 +142,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
     Some(core_bus::TypedView::SlackApp(_)) => "slackApp;" + head.stringify()
     Some(core_bus::TypedView::AgentCard(_)) => "agentCard;" + head.stringify()
+    Some(core_bus::TypedView::WorkspaceMarks(_)) => "workspaceMarks;" + head.stringify()
+    Some(core_bus::TypedView::Accounts(_)) => "accounts;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

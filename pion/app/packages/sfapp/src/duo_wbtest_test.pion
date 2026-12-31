@@ -1646,7 +1646,7 @@ test "Duo background-only chat hides page/chat/jobs in the system's column" {
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "chatJobs" {
-      return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null)]))) }
+      return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))]))) }
     }
     got
   } }

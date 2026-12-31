@@ -105,7 +105,7 @@ struct Remoting {
   procs : Map[Int64,TaskProc]
   ending_procs : Map[Int,EndingTaskProc]
   // Process groups already terminated and confirmed empty via Job Object handle; prevents
-  // `signal` / `on_end_group` from sending a stale PID-based `taskkill` after handle close.
+  // `signal` from sending a stale PID-based `taskkill` after handle close.
   handle_ended_pgids : Map[Int,Bool]
   // Process groups whose `emit_job_exited` RPC is in flight, keyed by `<job_id>:<pgid>` so
   // different jobs sharing a reused `pgid` remain isolated.
@@ -375,7 +375,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
 // Prompts `#jobs` to admit waiting queued jobs (e.g. at startup or once an adopted job finishes).
 fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])], fn(result : Result[base_codec::Json,String]) -> Unit {
+  let _ = hosts.actors.call_raw("#jobs","relaunch",[], fn(result : Result[base_codec::Json,String]) -> Unit {
     match result { Err(e) => match self.w { Some(ww) => io_eprintln(ww,"jobs: cannot resume queue: " + e); None => () }; _ => () }
   })
 }

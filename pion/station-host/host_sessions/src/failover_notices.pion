@@ -105,13 +105,15 @@ fn first_account_pick(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-// `asked`: a person chose it, which is always said.
+// `asked`: a person chose it, which is always said, and by a code of its own: every chat shows that one, none another
+// account taken for them.
 fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64, asked~ : Bool = false) -> Unit {
   if !asked && first_account_pick(db, key) { return }
   let lang = failover_words(w, data)
-  let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
+  let words_key = if asked { "station.notice.accountChosen" } else { "station.notice.runAccountChanged" }
+  let said = lang.tr(words_key, [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
-    "station.notice.runAccountChanged",
+    words_key,
     args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
   )
   insert_station_notice(db, key, said, station_store::EntryNotice::coded(code), now_ms)
@@ -365,7 +367,7 @@ fn post_run_changed_notice(w : Option[World], db : sql_db::Db, data : String, ke
   }
   let was_side = was_parts.join(" · ")
   let now_side = now_parts.join(" · ")
-  let words_key = if changed.length() == 1 && changed[0] == "profile" { "station.notice.runAccountChanged" } else { "station.notice.runChanged" }
+  let words_key = if changed.length() == 1 && changed[0] == "profile" { "station.notice.accountChosen" } else { "station.notice.runChanged" }
   let said = lang.tr(words_key, [("was", was_side), ("now", now_side)])
   let code = station_ops::notice_code(
     words_key,

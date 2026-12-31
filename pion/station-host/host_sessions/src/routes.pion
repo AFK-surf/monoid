@@ -202,6 +202,9 @@ pub enum Request {
   // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
   // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
   PlatformIdentityResolved(PlatformIdentityResolved)
+  // A remote/Hub platform person's NameBook entry (`slack-names.json` / `feishu-names.json`) was updated on disk:
+  // re-export this station's chats to Comma indexes and refresh shared chat lists.
+  NameBookUpdated
   // The platforms' users the chats kept here name whom no member is bound to yet, as `IdentityLooks` asked (identity_looks.pion).
   PlatformUsersFound(ImmArray[FoundPlatformUsers])
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through

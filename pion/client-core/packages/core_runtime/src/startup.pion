@@ -1129,7 +1129,7 @@ fn mount_startup_account(
       access_expires: ai.access_expires,
     })
   }
-  let accounts_json = base_codec::json_stringify(views::project_accounts_topic(core.auth_store))
+  let accounts_json = views::accounts_topic_json(core.auth_store)
   match store::get_account_doc(db, "accounts") {
     sql::SqlResult::Ok(Some(previous)) => if previous == accounts_json { return }
     _ => ()

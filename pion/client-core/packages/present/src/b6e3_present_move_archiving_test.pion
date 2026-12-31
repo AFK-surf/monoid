@@ -520,6 +520,18 @@ fn b6e3_jb_meta_texts(v : base_codec::Json) -> String {
   sb.to_string()
 }
 
+fn b6e3_jb_json(j : core_bus::TypedJob) -> base_codec::Json {
+  b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::Job(j)).1)
+}
+
+fn b6e3_cj_json(v : core_bus::TypedChatJobsView) -> base_codec::Json {
+  b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1)
+}
+
+fn b6e3_lj_json(v : core_bus::TypedLongJobsView) -> base_codec::Json {
+  b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::LongJobs(v)).1)
+}
+
 test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary and service/bg split and expiry" {
   let now = 1790467200000L
   let news = 86400000L
@@ -532,30 +544,30 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
   b6e3_pm_must(job_next_change(12000.0) == 500.0 && job_next_change(250000.0) == 49500.0, "job_next_change")
 
   // Test 2: a_job_is_shown_by_its_dot_its_word_and_its_line
-  let live = job_shown(b6e3_jb_make("w", now), clk)
+  let live = b6e3_jb_json(job_shown(b6e3_jb_make("w", now), clk))
   b6e3_pm_must(b6e3_pm_str(live, "tone") == "live" && b6e3_pm_str(live, "word") == "运行中" && b6e3_jb_meta_texts(live) == "运行中 · 3 秒" && b6e3_pm_str(cj_arr(live, "meta")[0], "kind") == "word", "live shown")
 
-  let said = job_shown(b6e3_jb_make("w", now, [("notices", base_codec::json_arr([base_codec::json_obj([("at", base_codec::json_int64(now - 60000L)), ("text", base_codec::json_str("CI 绿了"))])])), ("outputAt", base_codec::json_int64(now - 1000L))]), clk)
+  let said = b6e3_jb_json(job_shown(b6e3_jb_make("w", now, [("notices", base_codec::json_arr([base_codec::json_obj([("at", base_codec::json_int64(now - 60000L)), ("text", base_codec::json_str("CI 绿了"))])])), ("outputAt", base_codec::json_int64(now - 1000L))]), clk))
   b6e3_pm_must(b6e3_jb_meta_texts(said) == "CI 绿了 · 1 分钟前" && b6e3_pm_str(cj_arr(said, "meta")[0], "kind") == "notice", "notice meta")
   let n0 = cj_arr(said, "notices")[0]
   b6e3_pm_must(b6e3_pm_str(n0, "ago") == "1 分钟前" && b6e3_pm_str(n0, "clock") == "07:59" && b6e3_pm_str(said, "detail") == "运行中 · 3 秒 · 1 条通知", "notice clock + detail")
 
-  let quiet = job_shown(b6e3_jb_make("w", now, [("outputAt", base_codec::json_int64(now - 20000L))]), clk)
+  let quiet = b6e3_jb_json(job_shown(b6e3_jb_make("w", now, [("outputAt", base_codec::json_int64(now - 20000L))]), clk))
   b6e3_pm_must(b6e3_jb_meta_texts(quiet) == "暂无通知 · 最后输出 20 秒前" && b6e3_pm_str(quiet, "outputSaid") == "最后输出 · 20 秒前", "quiet shown")
 
-  let died = job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(2)), ("endedAt", base_codec::json_int64(now - 7200000L))]), clk)
+  let died = b6e3_jb_json(job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(2)), ("endedAt", base_codec::json_int64(now - 7200000L))]), clk))
   b6e3_pm_must(b6e3_pm_str(died, "tone") == "fail" && b6e3_jb_meta_texts(died) == "意外退出 · 退出码 2 · 2 小时前", "died shown")
 
-  let old_sig = job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("endedAt", base_codec::json_int64(now - 2L * news))]), clk)
+  let old_sig = b6e3_jb_json(job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("endedAt", base_codec::json_int64(now - 2L * news))]), clk))
   b6e3_pm_must(b6e3_jb_meta_texts(old_sig) == "意外退出 · 被信号结束 · 2 天前", "signal exit shown")
 
-  let done = job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0)), ("endedAt", base_codec::json_int64(now - 10000L))]), clk)
+  let done = b6e3_jb_json(job_shown(b6e3_jb_make("w", now, [("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0)), ("endedAt", base_codec::json_int64(now - 10000L))]), clk))
   b6e3_pm_must(b6e3_pm_str(done, "tone") == "off" && b6e3_jb_meta_texts(done) == "已结束 · 10 秒前", "done shown")
 
-  let up = job_shown(b6e3_jb_make("s", now, [("port", base_codec::json_int(4817)), ("startedAt", base_codec::json_int64(now - 7200000L))]), clk)
+  let up = b6e3_jb_json(job_shown(b6e3_jb_make("s", now, [("port", base_codec::json_int(4817)), ("startedAt", base_codec::json_int64(now - 7200000L))]), clk))
   b6e3_pm_must(b6e3_pm_str(up, "tone") == "up" && b6e3_jb_meta_texts(up) == "在线 · 2 小时" && cj_true(up, "open"), "service up shown")
 
-  let again = job_shown(b6e3_jb_make("s", now, [("port", base_codec::json_int(4817)), ("state", base_codec::json_str("exited")), ("restarts", base_codec::json_int(2))]), clk)
+  let again = b6e3_jb_json(job_shown(b6e3_jb_make("s", now, [("port", base_codec::json_int(4817)), ("state", base_codec::json_str("exited")), ("restarts", base_codec::json_int(2))]), clk))
   b6e3_pm_must(b6e3_pm_str(again, "tone") == "restart" && b6e3_jb_meta_texts(again) == "正在重启 · 第 2 次", "service restart shown")
 
   // Test 3: chat_jobs full ordering & filtering
@@ -577,19 +589,20 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
       ]))]),
     ]),
   )])
-  let (vf, next_f) = chat_jobs(chat_full, clk)
+  let (vf_t, next_f) = chat_jobs(chat_full, clk)
+  let vf = b6e3_cj_json(vf_t)
   let vf_jobs = cj_arr(vf, "jobs")
   b6e3_pm_must(vf_jobs.length() == 4 && b6e3_pm_str(vf_jobs[0], "id") == "x" && b6e3_pm_str(vf_jobs[1], "id") == "r" && b6e3_pm_str(vf_jobs[2], "id") == "w" && b6e3_pm_str(vf_jobs[3], "id") == "s", "chat_jobs order x,r,w,s")
   b6e3_pm_must(b6e3_pm_str(vf, "alarm") == "fail" && b6e3_pm_str(vf, "servicesNote") == "1 个在线，1 个在重启" && b6e3_pm_str(vf, "jobsNote") == "1 个运行中" && b6e3_pm_str(vf, "allText") == "全部 4 个", "chat_jobs notes")
   b6e3_pm_must(next_f.unwrap_or(9999.0) <= 1000.0, "next <= 1000")
-  let (v_none, next_none) = chat_jobs(b6e3_pm_parse("{\"agents\":[]}"), clk)
-  b6e3_pm_must(b6e3_pm_is_null(v_none, "alarm") && cj_arr(v_none, "jobs").length() == 0 && next_none.is_none(), "empty chat_jobs")
+  let (v_none_t, next_none) = chat_jobs(b6e3_pm_parse("{\"agents\":[]}"), clk)
+  b6e3_pm_must(v_none_t.alarm.is_none() && v_none_t.jobs.items.length() == 0 && next_none.is_none(), "empty chat_jobs")
 
   // Test 4 & 5: summary mode, service/bg split, ChatJobsView conform, and 24h NEWS expiry
-  let svc_only = chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("web", now, [("port", base_codec::json_int(3000))])]))])]))]), clk, summary=true).0
+  let svc_only = b6e3_cj_json(chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("web", now, [("port", base_codec::json_int(3000))])]))])]))]), clk, summary=true).0)
   b6e3_pm_must(cj_true(svc_only, "hasJobs") && cj_true(svc_only, "hasServices") && b6e3_pm_int(svc_only, "backgroundCount") == 0 && b6e3_conform_chat_jobs_view(svc_only), "svcOnly ChatJobsView conform")
 
-  let bg_only = chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("ci", now, [("watch", base_codec::json_bool(true))])]))])]))]), clk, summary=true).0
+  let bg_only = b6e3_cj_json(chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("ci", now, [("watch", base_codec::json_bool(true))])]))])]))]), clk, summary=true).0)
   b6e3_pm_must(cj_true(bg_only, "hasJobs") && !cj_true(bg_only, "hasServices") && b6e3_pm_int(bg_only, "backgroundCount") == 1 && b6e3_conform_chat_jobs_view(bg_only), "bgOnly ChatJobsView conform")
 
   let mixed_chat = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([
@@ -598,17 +611,19 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
     b6e3_jb_make("watch-ci", now, [("watch", base_codec::json_bool(true))]),
     b6e3_jb_make("bg-build", now),
   ]))])]))])
-  let (mixed, m_next) = chat_jobs(mixed_chat, clk, summary=true)
+  let (mixed_t, m_next) = chat_jobs(mixed_chat, clk, summary=true)
+  let mixed = b6e3_cj_json(mixed_t)
   b6e3_pm_must(cj_true(mixed, "hasJobs") && cj_true(mixed, "hasServices") && b6e3_pm_int(mixed, "backgroundCount") == 2 && b6e3_pm_str(mixed, "alarm") == "fail" && b6e3_pm_str(mixed, "serviceAlarm") == "fail" && m_next == Some(5000.0) && b6e3_conform_chat_jobs_view(mixed), "mixed ChatJobsView")
-  let after_exp = chat_jobs(mixed_chat, b6e3_jb_clock(now + 5000L), summary=true).0
+  let after_exp = b6e3_cj_json(chat_jobs(mixed_chat, b6e3_jb_clock(now + 5000L), summary=true).0)
   b6e3_pm_must(b6e3_pm_str(after_exp, "alarm") == "restart" && b6e3_pm_str(after_exp, "serviceAlarm") == "restart" && b6e3_pm_int(after_exp, "backgroundCount") == 2, "after expiry falls back to restart")
 
   let exp_only_svc = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([
     b6e3_jb_make("failed-svc", now, [("port", base_codec::json_int(8080)), ("state", base_codec::json_str("failed")), ("endedAt", base_codec::json_int64(now - news + 5000L))]),
     b6e3_jb_make("bg-only", now),
   ]))])]))])
-  let after_only = chat_jobs(exp_only_svc, b6e3_jb_clock(now + 5000L), summary=true).0
-  b6e3_pm_must(cj_true(after_only, "hasJobs") && !cj_true(after_only, "hasServices") && b6e3_pm_is_null(after_only, "serviceAlarm") && b6e3_pm_int(after_only, "backgroundCount") == 1, "expired only svc clears hasServices")
+  let after_only_t = chat_jobs(exp_only_svc, b6e3_jb_clock(now + 5000L), summary=true).0
+  let after_only = b6e3_cj_json(after_only_t)
+  b6e3_pm_must(cj_true(after_only, "hasJobs") && !cj_true(after_only, "hasServices") && after_only_t.service_alarm.is_none() && b6e3_pm_int(after_only, "backgroundCount") == 1, "expired only svc clears hasServices")
 }
 
 test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, LongJobsView and JobLogView conform" {
@@ -617,36 +632,36 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
   let clk = b6e3_jb_clock(now)
 
   // Test 6 & 7: grouping oldest first, watch excluded (`监控中`), bell seen / off
-  let v_grp = long_jobs([
+  let v_grp = b6e3_lj_json(long_jobs([
     ("w/s1", Some("orchard"), [
       b6e3_jb_make("new", now, [("startedAt", base_codec::json_int64(now - 60000L))]),
       b6e3_jb_make("j2", now, [("startedAt", base_codec::json_int64(now - 2L * hr)), ("chat", b6e3_pm_parse("{\"id\":\"7\",\"title\":\"修登录\",\"archived\":true}"))]),
       b6e3_jb_make("j1", now, [("startedAt", base_codec::json_int64(now - 3L * hr)), ("chat", b6e3_pm_parse("{\"id\":\"8\",\"title\":\"\",\"archived\":false}"))]),
     ]),
     ("w/s1", None, [b6e3_jb_make("s", now, [("port", base_codec::json_int(1)), ("startedAt", base_codec::json_int64(now - hr))])]),
-  ], clk)
+  ], clk))
   let gs = cj_arr(v_grp, "groups")
   b6e3_pm_must(b6e3_pm_str(gs[0], "key") == "services" && b6e3_pm_str(gs[0], "head") == "长时间运行的网页服务  1" && b6e3_pm_str(cj_arr(gs[0], "jobs")[0], "whereText") == "不属于任何对话", "services group")
   b6e3_pm_must(b6e3_pm_str(gs[1], "head") == "长时间运行的后台任务  2" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "id") == "j1" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "whereText") == "orchard · 对话" && b6e3_pm_str(cj_arr(gs[1], "jobs")[1], "whereText") == "orchard · 修登录 · 已归档", "jobs group")
 
   let watch_j = b6e3_jb_make("w", now, [("startedAt", base_codec::json_int64(now - 5L * hr)), ("watch", base_codec::json_bool(true))])
-  b6e3_pm_must(cj_arr(long_jobs([("w/s1", None, [watch_j])], clk), "groups").length() == 0 && b6e3_pm_str(job_shown(watch_j, clk), "word") == "监控中", "watch excluded from long_jobs")
+  b6e3_pm_must(cj_arr(b6e3_lj_json(long_jobs([("w/s1", None, [watch_j])], clk)), "groups").length() == 0 && b6e3_pm_str(b6e3_jb_json(job_shown(watch_j, clk)), "word") == "监控中", "watch excluded from long_jobs")
 
   // (`every`, 1:1 with jobs.ts `longJobs`: each running job and watch whatever its age, the watches their own group,
   // lighting nothing; long_next asked again as their ages say something else)
   let st_every = [("w/s1", None, [watch_j, b6e3_jb_make("new", now, [("startedAt", base_codec::json_int64(now - 60000L))]), b6e3_jb_make("q", now, [("startedAt", base_codec::json_int64(now - 60000L)), ("queued", base_codec::json_bool(true))])])]
-  let v_every = long_jobs(st_every, clk, every=true)
+  let v_every = b6e3_lj_json(long_jobs(st_every, clk, every=true))
   let ge = cj_arr(v_every, "groups")
   b6e3_pm_must(ge.length() == 3 && b6e3_pm_str(ge[0], "key") == "queued" && b6e3_pm_str(ge[0], "head") == "排队中  1" && b6e3_pm_str(cj_arr(ge[0], "jobs")[0], "id") == "q" && b6e3_pm_str(ge[1], "key") == "watches" && b6e3_pm_str(ge[1], "head") == "定时与监控  1" && b6e3_pm_str(ge[2], "key") == "jobs" && b6e3_pm_str(ge[2], "head") == "后台任务  1" && b6e3_pm_str(cj_arr(ge[2], "jobs")[0], "id") == "new", "every: queued apart and first, watches apart, a minute-old job listed")
   b6e3_pm_must(!cj_true(v_every, "lit") && cj_arr(v_every, "ids").length() == 0, "every lights nothing")
   b6e3_pm_must(long_next(st_every, [], now.to_double(), every=true) is Some(_), "every asked again as an age changes")
-  b6e3_pm_must(cj_arr(long_jobs(st_every, clk), "groups").length() == 0, "the bell's lists none of these")
+  b6e3_pm_must(cj_arr(b6e3_lj_json(long_jobs(st_every, clk)), "groups").length() == 0, "the bell's lists none of these")
 
   let st_bell = [("w/s1", None, [b6e3_jb_make("a", now, [("port", base_codec::json_int(1)), ("startedAt", base_codec::json_int64(now - 2L * hr))]), b6e3_jb_make("b", now, [("port", base_codec::json_int(1)), ("startedAt", base_codec::json_int64(now - 2L * hr))])])]
-  b6e3_pm_must(cj_true(long_jobs(st_bell, clk), "lit"), "bell lit initially")
-  b6e3_pm_must(!cj_true(long_jobs(st_bell, clk, seen_ids=["w/s1/a", "w/s1/b"]), "lit"), "bell unlit when both seen")
-  b6e3_pm_must(cj_true(long_jobs(st_bell, clk, seen_ids=["w/s1/a"]), "lit"), "bell lit when b is unseen")
-  b6e3_pm_must(!cj_true(long_jobs(st_bell, clk, bell_on=false), "lit"), "bell unlit when bell_on=false")
+  b6e3_pm_must(long_jobs(st_bell, clk).lit, "bell lit initially")
+  b6e3_pm_must(!long_jobs(st_bell, clk, seen_ids=["w/s1/a", "w/s1/b"]).lit, "bell unlit when both seen")
+  b6e3_pm_must(long_jobs(st_bell, clk, seen_ids=["w/s1/a"]).lit, "bell lit when b is unseen")
+  b6e3_pm_must(!long_jobs(st_bell, clk, bell_on=false).lit, "bell unlit when bell_on=false")
 
   // Test 8, 9, 10: simulators, terminals, views, queued excluded, long_next exact wake
   let mk_view = fn(id : String, extra : String) -> base_codec::Json {
@@ -671,28 +686,28 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
     base_codec::json_obj([("id", base_codec::json_str("desktop")), ("title", base_codec::json_str("Mac")), ("views", base_codec::json_arr([mk_view("v5", ",\"may\":false")]))]),
     b6e3_pm_parse("{\"id\":\"simulator:C\",\"title\":\"theirs\",\"since\":" + (now - 3L * hr).to_string() + "}"),
   ]
-  let v_stv = long_jobs(
+  let v_stv = b6e3_lj_json(long_jobs(
     [],
     clk,
     screens=[HeldScreens::{ address: "w/s1", name: Some("orchard"), screens: screens_arr, own: true }],
     terminals=[HeldTerminals::{ address: "w/s1", name: Some("orchard"), terminals: [b6e3_pm_parse("{\"id\":\"term-1\",\"cwd\":\"/Users/ann/monoid\",\"at\":" + (now - 2L * hr).to_string() + ",\"typing\":\"Ann\"}")] }],
-  )
+  ))
   let g_stv = cj_arr(v_stv, "groups")
   b6e3_pm_must(g_stv.length() == 3 && b6e3_pm_str(g_stv[0], "head") == "长时间开着的模拟器  2" && b6e3_pm_str(g_stv[1], "head") == "长时间开着的终端  1" && b6e3_pm_str(g_stv[2], "head") == "长时间开着的远程连接  1", "sim/term/view groups")
   b6e3_pm_must(b6e3_pm_str(cj_arr(g_stv[1], "jobs")[0], "name") == "monoid" && b6e3_pm_str(cj_arr(g_stv[1], "jobs")[0], "whereText") == "orchard · /Users/ann/monoid · Ann 正在输入", "terminal row")
   b6e3_pm_must(long_next([], [HeldScreens::{ address: "w/s1", name: None, screens: screens_arr, own: true }], now.to_double()) == Some((hr - 60000L).to_double()), "long_next screen")
 
   let queued_j = b6e3_jb_make("q", now, [("startedAt", base_codec::json_int64(now - 2L * hr)), ("queued", base_codec::json_bool(true))])
-  b6e3_pm_must(cj_arr(long_jobs([("w/s1", None, [queued_j])], clk), "groups").length() == 0 && long_next([("w/s1", None, [queued_j])], [], now.to_double()).is_none(), "queued ignored")
+  b6e3_pm_must(long_jobs([("w/s1", None, [queued_j])], clk).groups.items.length() == 0 && long_next([("w/s1", None, [queued_j])], [], now.to_double()).is_none(), "queued ignored")
 
   let at_90m = now - hr - 30L * 60000L
   let nx_90m = long_next([("w/s1", None, [b6e3_jb_make("j", now, [("startedAt", base_codec::json_int64(at_90m))])])], [], now.to_double()).unwrap_or(0.0)
   b6e3_pm_must(nx_90m == job_next_change((now - at_90m).to_double()), "long_next 90m")
-  b6e3_pm_must(b6e3_pm_str(cj_arr(cj_arr(long_jobs([("w/s1", None, [b6e3_jb_make("j", now, [("startedAt", base_codec::json_int64(at_90m))])])], b6e3_jb_clock(now + nx_90m.to_int64() - 1L)), "groups")[0], "jobs")[0], "age") == "1 小时", "age before boundary")
-  b6e3_pm_must(b6e3_pm_str(cj_arr(cj_arr(long_jobs([("w/s1", None, [b6e3_jb_make("j", now, [("startedAt", base_codec::json_int64(at_90m))])])], b6e3_jb_clock(now + nx_90m.to_int64())), "groups")[0], "jobs")[0], "age") == "2 小时", "age at boundary")
+  b6e3_pm_must(long_jobs([("w/s1", None, [b6e3_jb_make("j", now, [("startedAt", base_codec::json_int64(at_90m))])])], b6e3_jb_clock(now + nx_90m.to_int64() - 1L)).groups.items[0].jobs.items[0].age == Some("1 小时"), "age before boundary")
+  b6e3_pm_must(long_jobs([("w/s1", None, [b6e3_jb_make("j", now, [("startedAt", base_codec::json_int64(at_90m))])])], b6e3_jb_clock(now + nx_90m.to_int64())).groups.items[0].jobs.items[0].age == Some("2 小时"), "age at boundary")
 
   // Test 11 & 12: multi-member otherGroups folding, LongJobsView conform, and remote_owner
-  let v_mem = long_jobs(
+  let v_mem = b6e3_lj_json(long_jobs(
     [("w/s1", None, [
       b6e3_jb_make("svc", now, [("port", base_codec::json_int(1)), ("startedAt", base_codec::json_int64(now - 2L * hr)), ("mine", base_codec::json_bool(true))]),
       b6e3_jb_make("theirs", now, [("port", base_codec::json_int(2)), ("startedAt", base_codec::json_int64(now - 2L * hr)), ("mine", base_codec::json_bool(false))]),
@@ -709,13 +724,13 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
         base_codec::json_obj([("id", base_codec::json_str("simulator:C")), ("title", base_codec::json_str("here")), ("since", base_codec::json_int64(now - 3L * hr)), ("closable", base_codec::json_bool(true)), ("views", base_codec::json_arr([mk_view("v3", ",\"here\":true")]))]),
       ],
     }],
-  )
+  ))
   b6e3_pm_must(b6e3_pm_int(v_mem, "otherCount") == 4 && b6e3_pm_str(v_mem, "otherText") == "其他运行中 · 4", "otherCount=4")
   b6e3_pm_must(b6e3_conform_long_jobs_view(v_mem), "LongJobsView conform")
 
   b6e3_pm_must(remote_owner("remote:w:cedar:chat:c-1") == Some(("w/cedar", "chat:c-1")), "remote_owner valid")
   b6e3_pm_must(remote_owner("chat:c-1").is_none(), "remote_owner local")
-  let rem_chat = b6e3_pm_parse("{\"id\":\"chat:c-1\",\"title\":\"编译器\",\"archived\":false,\"station\":\"w/cedar\"}")
+  let rem_chat = core_bus::TypedJobChat::{ id: "chat:c-1", title: Some("编译器"), archived: false, working: None, station: Some("w/cedar") }
   let v_rem = long_jobs(
     [("w/orchard", Some("orchard"), [
       b6e3_jb_make("remote:w:cedar:chat:c-1", now, [("session", base_codec::json_str("remote:w:cedar:chat:c-1")), ("startedAt", base_codec::json_int64(now - 2L * hr))]),
@@ -733,8 +748,8 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
       }
     },
   )
-  let rjs = cj_arr(cj_arr(v_rem, "groups")[0], "jobs")
-  b6e3_pm_must(b6e3_pm_str(rjs[0], "whereText") == "orchard · 编译器 · 来自 cedar" && b6e3_pm_str(rjs[1], "whereText") == "orchard · 对话 · 来自 cedar" && b6e3_pm_str(rjs[2], "whereText") == "orchard · 不属于任何对话", "remote_owner whereText")
+  let rjs = v_rem.groups.items[0].jobs.items
+  b6e3_pm_must(rjs[0].where_text == Some("orchard · 编译器 · 来自 cedar") && rjs[1].where_text == Some("orchard · 对话 · 来自 cedar") && rjs[2].where_text == Some("orchard · 不属于任何对话"), "remote_owner whereText")
 
   // Test 13 & 14: job_log_view ANSI runs, asked=1, JobLogView conform
   let k1 = log_logged(None, "a\nbuilt ok\n", base_codec::json_int64(now - 3000L))

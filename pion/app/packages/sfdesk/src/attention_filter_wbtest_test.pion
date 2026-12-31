@@ -432,7 +432,7 @@ fn aft_jobs_source(lit : signals::Signal[Bool], calls : Array[(String, codec::Js
         let v = apv_obj([
           ("lit", if lit.get() { codec::Json::True } else { codec::Json::False }),
           ("ids", codec::Json::Array([apv_s("ws1/st1/j1")])),
-          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("title", apv_s("跑全量测试"))])]))])])),
+          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("name", apv_s("跑全量测试")), ("state", apv_s("running"))])]))])])),
         ])
         return sfbase::Topic::{ value: Some(v), error: Option::None, version: if lit.get() { 2 } else { 1 } }
       }
@@ -519,7 +519,7 @@ test "收件箱 beside a chat: under 最近通知记录 the pane asks to pick a 
   let shows = if aft_shows(t, sf::t("web-main.attention.pick")) { "pick" } else if aft_shows(t, sf::t("web-main.attention.clear")) { "clear" } else { "none" }
   if shows != "pick" { panic("最近通知记录 with a notice listed, the pane beside says " + shows) }
   // (a chat open beside it: ⌘⇧M and ⌥↓ taken by none, the chat left open)
-  let r = attention_chat(apv_item(2, "未读的"))
+  let r = attention_chat(tmi(apv_item(2, "未读的")))
   sfbase::app.nav.replace(.Place("attention"))
   sfbase::app.nav.push(.Chat(r))
   t.run_for(ui::move_most_ms)
@@ -598,7 +598,7 @@ test "收件箱 one stream: rows come at one moment ordered alike whatever order
     attention_reset()
     wide.attention_tab.set("all")
     wide.attention_ws.set("")
-    collections::arr_map(attention_flat_items(s.src, apv_ws()).0, fn(x) { settings::text(Some(x.2), "title") })
+    collections::arr_map(attention_flat_items(s.src, apv_ws()).0, fn(x) { x.2.title })
   }
   let a = order(rows)
   let b = order([rows[6], rows[3], rows[1], rows[5], rows[0], rows[4], rows[2]])
@@ -607,7 +607,7 @@ test "收件箱 one stream: rows come at one moment ordered alike whatever order
   if !(a[0] == "更新的完成" && a[1] == "出错丙" && a[6] == "更早的等你") { panic("not newest first, then alert first: " + a.join(",")) }
   if !(a[2].starts_with("等你") && a[3].starts_with("等你") && a[4].starts_with("完成") && a[5].starts_with("完成")) { panic("not wait before done at one moment: " + a.join(",")) }
   // (of one kind at one moment: by key)
-  let key_of = fn(title : String) { attention_key(collections::opt_unwrap(collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "title") == title }))) }
+  let key_of = fn(title : String) { attention_key(tmi(collections::opt_unwrap(collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "title") == title })))) }
   if !(key_of(a[2]) < key_of(a[3]) && key_of(a[4]) < key_of(a[5])) { panic("not by key at one moment: " + a.join(",")) }
   apv_done()
 }
@@ -688,5 +688,27 @@ test "收件箱: a space picked then gone from the core's spaces is let go of, i
   wide.attention_ws.set("ws2")
   t0.run_for(ui::move_most_ms)
   if wide.attention_ws.get() != "ws2" { panic("no space known yet: let go of ws2") }
+  apv_done()
+}
+
+///|
+test "bell_count saturates large u32 and negative Int64 values without wrapping" {
+  let s = aft_source(two=true)
+  let cases = [
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":4294967295}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648,\"actionCount\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648},\"ws2\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":-5,\"wait\":-1}}}", 0),
+  ]
+  for case in cases {
+    let (raw, want) = case
+    let marks = match codec::parse_json(raw) { Ok(j) => j; Err(e) => panic(e) }
+    s.marks.set(marks)
+    let got = bell_count(s.src)
+    if got != want {
+      panic("bell_count(" + raw + ") = " + got.to_string() + ", want " + want.to_string())
+    }
+  }
   apv_done()
 }

@@ -63,13 +63,13 @@ test "own_workspace_marks projects only the items answered in place iff prefs.ex
   })
 
   // 1. Default prefs (experimental.inbox absent/false): zero system items projected.
-  let off_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  let off_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   bp_must(!off_res.contains("\"source\":\"lock_pair\"") && !off_res.contains("\"source\":\"connect\""), "inbox=OFF must emit 0 system items: " + off_res)
 
   // 2. Enable prefs.experimental.inbox = true via real prefs.set RPC: projects the pairing alone; what leads to another
   // page (an invite, an account, a connect, a station down) is never an item.
   let _ = bp_call(core, 9, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
-  let on_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  let on_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   bp_must(on_res.contains("\"source\":\"lock_pair\"") && on_res.contains("MacBook Pro"), "inbox=ON projects the pairing: " + on_res)
   for src in ["invite", "connect", "profile", "station_trouble", "billed"] {
     bp_must(!on_res.contains("\"source\":\"" + src + "\""), "inbox=ON never projects " + src + ": " + on_res)
@@ -79,7 +79,7 @@ test "own_workspace_marks projects only the items answered in place iff prefs.ex
   // 3. Foreground wake: set_output_in_view(true) invokes inbox_check_moments without error.
   let _ = bp_call(core, 10, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + pair_key + "\",\"until\":1}")
   core.set_output_in_view(true)
-  let woke_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  let woke_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   bp_must(woke_res.contains("\"source\":\"lock_pair\""), "expired snooze wakes cleanly on foreground: " + woke_res)
 
   // 4. Notice persistence round-trip preserves stationName and target.
@@ -111,7 +111,7 @@ test "own_workspace_marks projects only the items answered in place iff prefs.ex
 
   // 5. P0-1: summary=true deducts snoozed/dismissed items from actionCount/alert/wait and returns items=[] + snoozedCount.
   let _ = bp_call(core, 11, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + pair_key + "\",\"until\":9999999999999}")
-  let sum_res = match core.own_workspace_marks(summary=true) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  let sum_res = match core.own_workspace_marks(summary=true) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   bp_must(sum_res.contains("\"items\":[]"), "summary=true returns empty items: " + sum_res)
   bp_must(sum_res.contains("\"snoozedCount\":1"), "summary=true reports snoozedCount=1: " + sum_res)
   bp_must(!sum_res.contains("\"snoozedItems\""), "summary=true omits snoozedItems: " + sum_res)
@@ -119,7 +119,7 @@ test "own_workspace_marks projects only the items answered in place iff prefs.ex
   // 6. A billed notice is kept as a notice (`notices`), never an item: it leads to the accounts page.
   core.notice_billed(CH_WS + "/st1", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("Work")), ("stationName", base_codec::json_str("Willow"))]))
   core.notices.hydrated.clear()
-  let billed_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  let billed_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   bp_must(!billed_res.contains("\"source\":\"billed\""), "billed notice stays out of workspaceMarks: " + billed_res)
   bp_must(core.notices_items(Some(CH_WS)).length() > 0, "billed notice still kept as a notice")
 }
@@ -173,7 +173,7 @@ test "a chat kept read is listed in full with the inbox on, read and counted now
   }
   put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
   let marks = fn(summary : Bool) -> String {
-    match core.own_workspace_marks(summary=summary) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+    match core.own_workspace_marks(summary=summary) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   }
   let _ = bp_call(core, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":12}")
   bp_must(!marks(false).contains("\"read\":true"), "inbox off: nothing kept is listed: " + marks(false))
@@ -186,8 +186,8 @@ test "a chat kept read is listed in full with the inbox on, read and counted now
   // (the same mark while nothing moved; one muted since, made again without it)
   let a = core.own_workspace_marks(summary=false)
   let b = core.own_workspace_marks(summary=false)
-  let ws_mark = fn(j : base_codec::Json) -> base_codec::Json {
-    base_codec::json_get(base_codec::json_get(j, "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
+  let ws_mark = fn(j : core_bus::TypedWorkspaceMarksView) -> core_bus::TypedWorkspaceMark {
+    match j.workspaces.get(OPS_WS) { Some(m) => m, None => panic("missing ws") }
   }
   match (a, b) {
     (Ok(x), Ok(y)) => bp_must(physical_equal(ws_mark(x), ws_mark(y)), "held while nothing moved")
@@ -303,7 +303,7 @@ test "a chat kept under its old station's key and where it went is listed once, 
   }
   let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
   let marks = fn() -> String {
-    match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+    match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => e }
   }
   let old_key = "chat:" + from + "/c1"
   let new_key = "chat:" + to + "/c1"

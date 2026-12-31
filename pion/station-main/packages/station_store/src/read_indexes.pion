@@ -364,6 +364,7 @@ fn install_sidebar_said(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     "CREATE TABLE IF NOT EXISTS sidebar_said(thread INTEGER PRIMARY KEY, head_n INTEGER NOT NULL, n INTEGER, other_n INTEGER, token TEXT) WITHOUT ROWID;\n" +
     "DROP TRIGGER IF EXISTS sidebar_said_insert;\n" +
     "DROP TRIGGER IF EXISTS sidebar_said_append;\n" +
+    "DROP TRIGGER IF EXISTS sidebar_said_edit;\n" +
     "DROP TRIGGER IF EXISTS sidebar_said_delete;\n" +
     "DROP TRIGGER IF EXISTS sidebar_said_update;\n" +
     "DELETE FROM sidebar_said;\n" +
@@ -384,6 +385,9 @@ fn install_sidebar_said(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     "        ELSE sidebar_said.n END\n" +
     "    FROM (SELECT " + builders_requested::SAID_INFORMATIONAL_SQL + " AS routine FROM entries WHERE thread=NEW.thread AND n=NEW.n)\n" +
     "  ) WHERE thread=NEW.thread;" +
+    "\nEND;\n" +
+    "CREATE TRIGGER sidebar_said_edit AFTER INSERT ON entries WHEN NEW.kind='edit' AND NEW.author_kind IN ('station','ember','stillfail') BEGIN\n" +
+    "  DELETE FROM sidebar_said WHERE thread=NEW.thread;" +
     "\nEND;\n" +
     "CREATE TRIGGER sidebar_said_delete BEFORE DELETE ON entries BEGIN\n" +
     "  DELETE FROM sidebar_said WHERE thread=OLD.thread;" +

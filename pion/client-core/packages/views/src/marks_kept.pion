@@ -3,6 +3,7 @@
 // said it went, there), by `chat`'s key and `chat_session`/`chat_thread`, never a station's chats read whole.
 
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "sql"
 import "store"
@@ -131,7 +132,7 @@ pub fn marks_kept_read_item(
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   let head = "chat:" + ws + "/"
   if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
   let rest = key.slice(head.length(), key.length())
@@ -182,7 +183,7 @@ fn marks_kept_build_item(
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   if memo.kept_station_name(ws, address) is None { return sql::SqlResult::Ok(None) }
   marks_kept_item_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq, me~, assigned~)
 }
@@ -414,7 +415,7 @@ fn marks_kept_item_of(
   entry_seq : Option[Int64],
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   let station_name = match memo.kept_station_name(ws, address) {
     Some(n) => n
     None => return sql::SqlResult::Ok(None)
@@ -447,29 +448,33 @@ fn marks_kept_item_of(
       None => entry_at
     }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("kind", base_codec::json_str("done")),
-    ("workspace", base_codec::json_str(ws)),
-    ("station", base_codec::json_str(address)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("session", base_codec::json_str(id)),
-  ]
-  match k.thread {
-    Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
-    _ => ()
+  let thread : Option[Int64] = match k.thread {
+    Some(th) => if th >= 0 { Some(th.to_int64()) } else { None }
+    None => None
   }
-  fields.push(("title", base_codec::json_str(k.title)))
-  fields.push(("what", base_codec::json_str(k.what)))
-  match seq {
-    Some(s) => fields.push(("seq", base_codec::json_int64(s)))
-    None => ()
-  }
-  // (the chat it is now, whatever key kept it: where it went, its key there)
-  fields.push(("dismissKey", base_codec::json_str("chat:" + address + "/" + id)))
-  fields.push(("at", base_codec::json_int64(at)))
-  // (after `at`, as MarkItem says its fields: its last)
-  fields.push(("read", base_codec::json_bool(true)))
-  sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
+  sql::SqlResult::Ok(Some(core_bus::TypedMarkItem::{
+    kind: "done",
+    workspace: ws,
+    station: address,
+    station_name,
+    session: Some(id),
+    thread,
+    title: k.title,
+    what: k.what,
+    seq,
+    failure: None,
+    login: None,
+    login_ends: None,
+    options: None,
+    option_details: None,
+    source: None,
+    dismiss_key: Some("chat:" + address + "/" + id),
+    snoozed_until: None,
+    target: None,
+    at,
+    read: Some(true),
+    last_seq: None,
+  }))
 }
 
 struct MarksKeptAsk {
@@ -493,7 +498,7 @@ pub fn marks_kept_read_items(
   entries : Array[(String, Int64, Option[Int64])],
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
-) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
+) -> sql::SqlResult[Array[(String, core_bus::TypedMarkItem)]] {
   match marks_kept_read_items_with_meta(db, memo, ws, entries, lang, me~) {
     sql::SqlResult::Ok(batch) => sql::SqlResult::Ok(batch.items)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -502,7 +507,7 @@ pub fn marks_kept_read_items(
 
 /// Keep the lookup even when an archive overlay hides its result.
 pub struct MarksKeptBatchMeta {
-  pub items : Array[(String, base_codec::Json)]
+  pub items : Array[(String, core_bus::TypedMarkItem)]
   pub any_moved : Option[Bool]
   pub resolved_moves : Map[String, Option[(String, String, Option[Int])]]
   pub archive_deps : Map[String, (String, String, String, Option[Int])]
