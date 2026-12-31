@@ -330,31 +330,49 @@ fn ClientCore::chat_opened_summary(
   match store::chat_opened_summary_active(self.db, ask) {
     sql::SqlResult::Ok(found) => {
       self.record_opened_summary_stats(ask, found)
+      let fallback : Array[(String, String, String, String, base_codec::Json)] = []
       for pair in ask {
         let (at, req) = pair
         let tk = at + "\u{1}" + req
         let hit = match found.get(store::listed_target_key(at, req)) { Some(h) => h; None => continue }
         if hit.id != "" { h.alias(tk, at + "\u{1}" + hit.id) }
-        let mark = match hit.record {
-          None => ""
+        match hit.record {
+          None => ()
           Some(doc) => match self.opened_kept.parsed(tk, doc) {
             Some(row) => match present::opened_row_summary_tone(row) {
-              Some(t) => t
-              None => {
-                let o = match source.get(tk) { Some(x) => x; None => continue }
-                let c = match ctx {
-                  Some(c) => c
-                  None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
-                }
-                h.item_toned.set(tk, o)
-                let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
-                opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
-              }
+              Some(t) => if t != "" { h.active_tones.set(tk, t) }
+              None => fallback.push((at, req, tk, hit.id, row))
             }
-            None => ""
+            None => ()
           }
         }
-        if mark != "" { h.active_tones.set(tk, mark) }
+      }
+      if fallback.length() > 0 {
+        // Cold boundary: re-check misses against the legacy `summary_plain` predicate in one PK batch so
+        // `led=0`/NULL rows with e.g. `last:{}` and top-level `tone:"alert"` stay plain without hot-path SQL.
+        let check : Array[(String, String)] = []
+        for item in fallback {
+          if item.3 != "" { check.push((item.0, item.3)) }
+        }
+        let plain = if check.length() > 0 {
+          match store::chat_summary_plain_match_ids(self.db, check) {
+            sql::SqlResult::Ok(m) => m
+            sql::SqlResult::Err(_) => { failed[0] = true; Map::new() }
+          }
+        } else { Map::new() }
+        for item in fallback {
+          let (at, req, tk, actual, row) = item
+          if actual != "" && plain.contains(store::listed_target_key(at, actual)) { continue }
+          let o = match source.get(tk) { Some(x) => x; None => continue }
+          let c = match ctx {
+            Some(c) => c
+            None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
+          }
+          h.item_toned.set(tk, o)
+          let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
+          let mark = opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
+          if mark != "" { h.active_tones.set(tk, mark) }
+        }
       }
       (valid, led.length(), h.tone())
     }
@@ -453,16 +471,47 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
   for key in h.dirty_reqs.keys() { if h.req_pairs.get(key) is Some(pair) { pairs.push(pair) } }
   guard store::chat_opened_summary_active(self.db, pairs) is sql::SqlResult::Ok(found) else { return false }
   self.record_opened_summary_stats(pairs, found)
+  let pending : Array[(String, String, String)] = []
+  let updates : Array[(String, String, String, String)] = []
   for pair in pairs {
     let tk = pair.0 + "\u{1}" + pair.1
     let hit = found.get(store::listed_target_key(pair.0, pair.1))
-    h.alias(tk, match hit { Some(n) if n.id != "" => pair.0 + "\u{1}" + n.id; _ => "" })
+    let actual = match hit { Some(n) => n.id; None => "" }
+    let mut mark = ""
+    if hit is Some(n) && n.record is Some(doc) {
+      match self.opened_kept.parsed(tk, doc) {
+        Some(row) => match present::opened_row_summary_tone(row) {
+          Some(t) => mark = t
+          None => {
+            if actual == "" { return false }
+            pending.push((pair.0, actual, tk))
+            continue
+          }
+        }
+        None => {
+          if actual == "" { return false }
+          pending.push((pair.0, actual, tk))
+          continue
+        }
+      }
+    }
+    updates.push((pair.0, tk, actual, mark))
+  }
+  if pending.length() > 0 {
+    let check : Array[(String, String)] = []
+    for p in pending { check.push((p.0, p.1)) }
+    guard store::chat_summary_plain_match_ids(self.db, check) is sql::SqlResult::Ok(plain) else { return false }
+    for p in pending {
+      if !plain.contains(store::listed_target_key(p.0, p.1)) { return false }
+      updates.push((p.0, p.2, p.1, ""))
+    }
+  }
+  for u in updates {
+    let (at, tk, actual, mark) = u
+    h.alias(tk, if actual != "" { at + "\u{1}" + actual } else { "" })
     h.active_tones.remove(tk)
     h.item_toned.remove(tk)
-    if hit is Some(n) && n.record is Some(doc) {
-      guard self.opened_kept.parsed(tk, doc) is Some(row) && present::opened_row_summary_tone(row) is Some(mark) else { return false }
-      if mark != "" { h.active_tones.set(tk, mark) }
-    }
+    if mark != "" { h.active_tones.set(tk, mark) }
   }
   h.result = (h.result.0, h.result.1, h.tone())
   h.dirty_reqs.clear()

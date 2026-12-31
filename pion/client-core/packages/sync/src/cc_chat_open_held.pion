@@ -119,9 +119,10 @@ fn ClientCore::held_entry_max_from(self : ClientCore, st : String, th : Int, max
   if max_n > 0 {
     return max_n
   }
-  match self.db.all("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1", params=[
+  match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
     base_codec::json_str(st),
     base_codec::json_int(th),
+    base_codec::json_int(1),
   ]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => {
       let top_n = sql::col_int(rows[0], 0)

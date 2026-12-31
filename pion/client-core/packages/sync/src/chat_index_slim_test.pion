@@ -49,7 +49,7 @@ fn cis_slim_made(db : sql::Sql) -> Bool {
 fn cis_seed(db : sql::Sql) -> Unit {
   mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<159) INSERT INTO chat (station, id, session, title, thread, archived, ord, last_active, mine, unread, json) " +
     "SELECT CASE i%2 WHEN 0 THEN 'ws/a' ELSE 'ws/b' END, 'c'||i, CASE i%4 WHEN 0 THEN 's'||i ELSE 'c'||i END, 'T'||i, i+1, i>=120, i, 1790000000000+i, i%3=0, i%7=0, " +
-    "json_object('id','c'||i,'title','T'||i,'project','p'||(i%5),'led',CASE i%3 WHEN 1 THEN json('true') ELSE json('false') END,'createdAt',1780000000000+i) FROM n")
+    "json_object('id','c'||i,'title','T'||i,'project','p'||(i%5),'opener',json_object('led',CASE i%3 WHEN 1 THEN json('true') ELSE json('false') END),'createdAt',1780000000000+i) FROM n")
   mt_must(store::derive_chat_step_in(db, 1000) is sql::SqlResult::Ok(false), "derived")
   mt_run(db, "UPDATE chat SET state = CASE WHEN CAST(substr(id, 2) AS INTEGER) % 5 = 0 THEN 'run' END")
 }
@@ -323,26 +323,49 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   let old_lines = old.split("\n")
   let row_lines = by_row.split("\n")
   cis_must(old_lines.length() == row_lines.length(), "by_row line count")
+  let mut saw_led_plain = false
+  let mut saw_led_nonplain = false
   let mut saw_plain_fallback = false
-  let unled_plain : Map[String, String] = Map::new()
-  for r in mt_rows(both.db, "SELECT id, json FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0 AND state IS NULL") {
-    unled_plain.set(sql::col_text(r, 0), sql::col_text(r, 1))
+  let frozen : Map[String, (Bool, String, Option[String])] = Map::new()
+  let frozen_sql = "SELECT station, id, coalesce(led, 0) = 1, json, CASE WHEN state IS NULL AND made IN (8,-8) AND substr(ltrim(json, ' \t\r\n'),1,1)='{' AND NOT instr(json,'\\u') AND (NOT (instr(json,'\"card\"') OR instr(json,'\"decision\"') OR instr(json,'\"need\"')) OR (NOT instr(json,'\"statusLead\"') AND json_valid(json) AND json_extract(json,'$.card','$.decision','$.need') = '[null,null,null]')) THEN NULL ELSE json END FROM chat WHERE archived = 0"
+  for r in mt_rows(both.db, frozen_sql) {
+    frozen.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), (sql::col_int(r, 2) == 1, sql::col_text(r, 3), sql::col_opt_text(r, 4)))
   }
   for i in 0..<old_lines.length() {
     let ol = old_lines[i]
     let rl = row_lines[i]
-    if ol == rl { continue }
+    if ol == "" {
+      cis_must(rl == "", "trailing empty line parity")
+      continue
+    }
     let eq = ol.index_of("=")
-    cis_must(eq >= 0, "by_row mismatch without record: " + ol + " vs " + rl)
+    if eq < 0 {
+      cis_must(ol == rl && ol.ends_with(":none"), "absent row parity: " + ol + " vs " + rl)
+      continue
+    }
     let prefix = ol.slice(0, eq + 1)
+    let st = if ol.starts_with("ws/a/") { "ws/a" } else if ol.starts_with("ws/b/") { "ws/b" } else { panic("chat index slim: unexpected station in " + ol) }
     let colon = ol.index_of(":")
     let id = ol.slice(colon + 1, eq)
     let tail = if ol.ends_with(" listed") { " listed" } else { "" }
-    let old_rec = ol.slice(eq + 1, ol.length() - tail.length())
-    cis_must(rl == prefix + "-" + tail && unled_plain.get(id) == Some(old_rec), "by_row fallback mismatch: " + ol + " vs " + rl)
-    saw_plain_fallback = true
+    let ol_rec = ol.slice(eq + 1, ol.length() - tail.length())
+    cis_must(rl.starts_with(prefix) && rl.ends_with(tail), "by_row key/tail mismatch: " + ol + " vs " + rl)
+    let rl_rec = rl.slice(prefix.length(), rl.length() - tail.length())
+    let (is_led, raw_json, frozen_rec) = match frozen.get(st + "\u{1}" + id) {
+      Some(v) => v
+      None => panic("chat index slim: missing frozen row " + st + "/" + id)
+    }
+    let want_no_idx = frozen_rec.unwrap_or("-")
+    cis_must(rl_rec == want_no_idx, "by_row frozen mismatch: " + ol + " vs " + rl)
+    if is_led {
+      cis_must(ol_rec == want_no_idx && ol == rl, "led=1 byte-identical mismatch: " + ol + " vs " + rl)
+      if frozen_rec.is_none() { saw_led_plain = true } else { saw_led_nonplain = true }
+    } else {
+      cis_must(ol_rec == raw_json, "led=0 indexed raw json mismatch: " + ol)
+      if frozen_rec.is_none() { saw_plain_fallback = true }
+    }
   }
-  cis_must(saw_plain_fallback, "expected at least one led=0 plain fallback row")
+  cis_must(saw_led_plain && saw_led_nonplain && saw_plain_fallback, "expected led plain, led nonplain, and unled fallback rows")
   s.dispose()
 }
 

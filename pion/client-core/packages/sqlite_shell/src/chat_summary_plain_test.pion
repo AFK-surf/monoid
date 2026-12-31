@@ -234,25 +234,30 @@ test "a database without chat_summary_plain, or with another of that name, reads
   s.dispose()
 }
 
-fn csp_meter_steps(s : SqliteShell) -> Int64 {
+fn csp_meter_summary_steps(s : SqliteShell) -> (Int64, Int64) {
+  let mut calls = 0L
   let mut steps = 0L
   match base_codec::json_get(cor_ok(sql::meter(s.sh, take=true)), "entries") {
     Some(base_codec::Json::Arr(entries)) => {
       for e in entries {
-        match base_codec::json_get(e, "steps") {
-          Some(n) => steps += sql::col_int64([n], 0)
-          None => ()
+        let text = match base_codec::json_get(e, "text") {
+          Some(base_codec::Json::Str(t)) => t
+          _ => ""
         }
+        if !text.contains("INDEXED BY " + CSP_INDEX) { continue }
+        calls += sql::col_int64([base_codec::json_get(e, "calls").unwrap_or(base_codec::json_null())], 0)
+        steps += sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
       }
     }
     _ => ()
   }
-  steps
+  (calls, steps)
 }
 
 fn csp_seed_mixed_wal(db : sql::Sql, bystanders : Int) -> (Array[(String, String)], Map[String, String]) {
-  let mut pad24k = "0123456789abcdef"
-  for _ in 0..<11 { pad24k = pad24k + pad24k }
+  let mut pad32k = "0123456789abcdef"
+  for _ in 0..<11 { pad32k = pad32k + pad32k }
+  let pad24k = pad32k.slice(0, 24 * 1024 - 128)
   let pad512 = pad24k.slice(0, 440)
   let expected : Map[String, String] = Map::new()
   let targets : Array[(String, String)] = []
@@ -317,12 +322,13 @@ test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 
     // Cold empty-cache reopen on real 4 KiB WAL file.
     let cold = csp_open(sh, "mix")
     let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
-    let _ = csp_meter_steps(sh)
+    let _ = cor_ok(sql::meter(sh.sh, take=true))
     let m0 = file.cache_misses()
     let at = sh.ran.length()
     let found = cor_ok(store::chat_opened_summary_active(cold, targets))
     let misses = file.cache_misses() - m0
-    let steps = csp_meter_steps(sh)
+    let (summary_calls, steps) = csp_meter_summary_steps(sh)
+    csp_must(summary_calls == 1L && steps > 0L, "metered target SQL: calls=" + summary_calls.to_string() + " steps=" + steps.to_string())
     let mut main_sql = ""
     for i in at..<sh.ran.length() { main_sql = sh.ran[i] }
     csp_must(main_sql.contains("INDEXED BY " + CSP_INDEX) && !main_sql.contains("c.made"), "skips c.made when index ready: " + main_sql)

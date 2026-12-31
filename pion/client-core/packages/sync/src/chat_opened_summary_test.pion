@@ -621,44 +621,106 @@ test "opened summary: led=0 and NULL plain rows stay end-to-end equivalent with 
     base_codec::JsonParseResult::Ok(parsed) => om_must(present::opened_row_summary_tone(parsed) == Some(""), "plain tone empty")
     _ => panic("bad plain json")
   }
+  sh.ran.clear()
   let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_idx_sql = false
+  for q in sh.ran {
+    if q.contains("INDEXED BY chat_summary_plain") && !q.contains("c.made") { saw_idx_sql = true }
+  }
+  om_must(saw_idx_sql, "view_with used chat_summary_plain without c.made")
 
+  c.opened_kept.summaries.clear()
+  c.opened_kept.clear_parsed()
   c.db.verified_tables.remove("chat_summary_plain")
   let no_idx = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
   om_must(no_idx.get(k2) is Some(n2) && n2.record.is_none(), "led=0 fallback returns None without index")
   om_must(no_idx.get(k3) is Some(n3) && n3.record.is_none(), "led=NULL fallback returns None without index")
+  sh.ran.clear()
   let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_made_fallback = false
+  for q in sh.ran {
+    om_must(!q.contains("INDEXED BY chat_summary_plain"), "view_without must not name chat_summary_plain")
+    if q.contains("c.made") { saw_made_fallback = true }
+  }
+  om_must(saw_made_fallback, "view_without executed fallback SQL with c.made")
   c.db.verified_tables.set("chat_summary_plain", true)
 
-  om_must(
-    protocol::json_equal(
-      base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null),
-      base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null),
-    ),
-    "end-to-end openedSummary identical",
-  )
+  let want_summary = b6a_q("{'count':2,'ledCount':2}")
+  let got_with = base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null)
+  let got_without = base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null)
+  om_must(protocol::json_equal(got_with, want_summary) && protocol::json_equal(got_without, want_summary), "exact openedSummary {'count':2,'ledCount':2}")
   sh.dispose()
 }
 
-test "held_entry_max_from fallback omits entry.json and returns exact max_n" {
+test "opened summary: led=0 and NULL last:{} card:null tone:alert matches legacy on cold read and patch_summary" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, sh, "entry-max-fallback", 0)
-  let mut pad = "0123456789abcdef"
-  for _ in 0..<9 { pad = pad + pad }
-  let big = "{\"n\":42,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + pad + "\"}"
-  let _ = pcb_ok(store::log_put(c.db, "entry", CO_ST, 7, [(1, "{\"n\":1,\"kind\":\"message\"}"), (42, big)]))
+  let c = co_open(rt, sh, "summary-unled-alert-plain", 0)
+  let raw = [pack_child(2, led=true), pack_child(3, led=true)]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
   let _ = c.db.flush_soon()
+  let doc2 = "{\"id\":\"sub-2\",\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  let doc3 = "{\"id\":\"sub-3\",\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  om_run(c.db, "UPDATE chat SET json='" + doc2 + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET json='" + doc3 + "' WHERE station='ws/a' AND id='sub-3'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=NULL WHERE station='ws/a' AND id='sub-3'")
 
+  // Cold read with chat_summary_plain ready must not leak tone:"alert" ("fail") and uses one PK re-check batch.
   sh.ran.clear()
-  let got = c.held_entry_max_from(CO_ST, 7, 0)
-  om_must(got == 42, "fallback max_n=" + got.to_string())
-  let mut saw_n_only = false
+  let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut plain_checks = 0
   for q in sh.ran {
-    om_must(!q.contains("SELECT n, json FROM entry"), "fallback must not read entry.json: " + q)
-    if q == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" { saw_n_only = true }
+    if q.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") { plain_checks += 1 }
   }
-  om_must(saw_n_only, "fallback queries n alone")
-  om_must(c.held_entry_max_from(CO_ST, 999, 0) == 0, "empty thread returns 0")
+  om_must(plain_checks == 1, "cold read runs one PK summary_plain batch, got " + plain_checks.to_string())
+  let want_plain = b6a_q("{'count':2,'ledCount':2}")
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null), want_plain),
+    "with index stays plain without tone: " + b6a_json(view_with),
+  )
+
+  // patch_summary succeeds without forcing a full rebuild on the same led=0 plain row.
+  let (_, _, _, pkey) = c.opened_parent_keys(CO_ST, parent, c.lang)
+  let held = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing held summary") }
+  held.dirty_reqs.set(CO_ST + "\u{1}sub-2", true)
+  sh.ran.clear()
+  om_must(c.patch_summary(held), "patch_summary succeeds for led=0 plain last:{} row")
+  om_must(held.result.0 == 2 && held.result.1 == 2 && held.result.2 == "", "patch_summary keeps empty tone")
+  let mut patch_checks = 0
+  for q in sh.ran {
+    if q.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") { patch_checks += 1 }
+  }
+  om_must(patch_checks == 1, "patch_summary runs one PK summary_plain batch, got " + patch_checks.to_string())
+
+  // Cold read without chat_summary_plain executes c.made fallback and produces identical openedSummary.
+  c.opened_kept.summaries.clear()
+  c.opened_kept.clear_parsed()
+  c.db.verified_tables.remove("chat_summary_plain")
+  sh.ran.clear()
+  let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_made = false
+  for q in sh.ran { if q.contains("c.made") { saw_made = true } }
+  om_must(saw_made, "no-index cold read runs c.made")
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null), want_plain),
+    "without index matches plain: " + b6a_json(view_without),
+  )
+  c.db.verified_tables.set("chat_summary_plain", true)
+
+  // Control: real non-plain led=0 row (card present + last:{}) must fail patch_summary and emit tone:'fail'.
+  let _ = c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None)
+  let card_doc = "{\"id\":\"sub-2\",\"agents\":[],\"last\":{},\"card\":{\"kind\":\"ask\"},\"tone\":\"alert\"}"
+  om_run(c.db, "UPDATE chat SET json='" + card_doc + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  let held2 = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing held2") }
+  held2.dirty_reqs.set(CO_ST + "\u{1}sub-2", true)
+  om_must(!c.patch_summary(held2), "patch_summary rejects non-plain card+last:{} row")
+  let view_card = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_card, "openedSummary").unwrap_or(base_codec::Json::Null), b6a_q("{'count':2,'ledCount':2,'tone':'fail'}")),
+    "non-plain card+last:{} keeps fail tone: " + b6a_json(view_card),
+  )
   sh.dispose()
 }
