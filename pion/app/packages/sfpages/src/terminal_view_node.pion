@@ -337,7 +337,7 @@ pub fn terminal_node(v : view::View, src : sfbase::Source, at : sfbase::Terminal
 /// Station `at.station`'s terminal `at.terminal` (`new`: one opened for this page, in `at.cwd` where said), looked at
 /// only where `at.watch`, in `v` (all of the window: the shell's), its bar's way back `back`'s words, `on_back` as it is
 /// pressed, under `top` (a phone's status bar).
-pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::TerminalAt, back~ : () -> String, on_back~ : () -> Unit, top~ : () -> Double, width? : () -> Double, in_tab? : Bool, bar_pads? : sf::BarEnds, on_window? : () -> Unit, tips? : sf::TipLayer, keep_open? : () -> Bool, on_resolved? : (String, String) -> Unit, on_switch_page? : (sfbase::Page) -> Unit, back_to_main? : () -> Unit) -> Unit {
+pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::TerminalAt, back~ : () -> String, on_back~ : () -> Unit, top~ : () -> Double, width? : () -> Double, height? : () -> Double, in_tab? : Bool, bar_pads? : sf::BarEnds, on_window? : () -> Unit, tips? : sf::TipLayer, keep_open? : () -> Bool, on_resolved? : (String, String) -> Unit, on_switch_page? : (sfbase::Page) -> Unit, back_to_main? : () -> Unit) -> Unit {
   let in_tab = match in_tab { Some(v2) => v2, None => false }
   let keep_open = match keep_open { Some(v2) => v2, None => fn() { false } }
   let on_resolved = match on_resolved { Some(v2) => v2, None => fn(_, _) { } }
@@ -353,6 +353,12 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       Option::None => v.window_w()
     }
     sf::dmax(0.0, w - sf::native_clear())
+  }
+  let pane_h = fn() {
+    match height {
+      Some(hf) => sf::dmax(0.0, hf())
+      Option::None => v.window_h()
+    }
   }
   // (the cell as the pane is made: the faces read once, not followed)
   let base_cell = signals::untracked(fn() { terminal_cell() })
@@ -489,11 +495,12 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   let deck_shown = fn() { (if wide { keys_open.get() } else { sf::soft_keyboard() }) && typing_here.get() && !full.get() }
   let size_now = fn() { terminal_size * font_scale() }
   let line_now = fn() { terminal_line * font_scale() }
+  let strip_shown = fn() { s() is Some(_) && may() && !types() && !ended() }
   let head_h = fn() {
     if full.get() {
       0.0
     } else if in_tab {
-      let strip = if may() && !types() && !ended() { terminal_strip_h } else { 0.0 }
+      let strip = if strip_shown() { terminal_strip_h } else { 0.0 }
       let bar_h = match bar_pads {
         Some(pads) => sf::wide_bar_h() + (pads.over)()
         Option::None => terminal_tab_bar_h
@@ -501,7 +508,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       bar_h + strip
     } else {
       let bar = top() + (if wide { sf::viewer_bar_h_now() } else { terminal_narrow_bar_h })
-      let strip = if may() && !types() && !ended() { terminal_strip_h } else { 0.0 }
+      let strip = if strip_shown() { terminal_strip_h } else { 0.0 }
       bar + strip
     }
   }
@@ -511,6 +518,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       (if wide { terminal_keys_wide_h } else { terminal_keys_narrow_h }) + clear
     } else if deck_shown() {
       (if kb_shown() { 54.0 } else { terminal_foot_h }) + clear
+    } else if height is Some(_) {
+      0.0
     } else {
       clear
     }
@@ -519,7 +528,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let sz = size_now()
     let lh = line_now()
     let (cw, _, _) = ui::terminal_grid_metrics(sz)
-    let (c, r) = terminal_cells(pane_w(), v.window_h(), top(), cell=cw, head=head_h(), foot=foot_h(), line_h=lh)
+    let (c, r) = terminal_cells(pane_w(), pane_h(), top(), cell=cw, head=head_h(), foot=foot_h(), line_h=lh)
     let scale = v.pixel_scale()
     let px_cw = sf::dmax(1.0, dmath::round_half_up((cw * scale))).to_int()
     let px_ch = sf::dmax(1.0, dmath::round_half_up((lh * scale))).to_int()
@@ -1266,7 +1275,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         more_btn.v = mb
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
-      hd.show(fn() { may() && !types() && !ended() }, fn(st_bar) {
+      hd.show(strip_shown, fn(st_bar) {
         st_bar
         .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
         .height(.Is(Some(terminal_strip_h)), loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1292,7 +1301,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     } else {
       sf::opened_head_node(hd, back, title, meta, cwd, top, wide, fn(m) { open_center_panel(.Node(m)) }, on_back, fn() {
-        if !may() || types() || ended() {
+        if !strip_shown() {
           ""
         } else if typing() != "" {
           sf::t("web-pages.screen.controlling", args=[("names", typing())])

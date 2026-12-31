@@ -421,9 +421,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
           if on {
             sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
               sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
-            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k))
+            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k))
           } else {
-            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k), keep_screen=fn(st, sc) {
               side_screen_shown(src, st, sc) ||
               (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
             })

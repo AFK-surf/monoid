@@ -1606,7 +1606,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         // (as wide as the panel on the tape is laid out now)
         side_station_node(s, src, station, tips, fn() { tape_room_now().panel_w }, true)
       } else if side_terminal_tab(agent) {
-        side_terminal_node(s, src, r, agent)
+        side_terminal_node(s, src, r, agent, fn() { sf::dmax(0.0, tape_room_now().panel_h - side_bar_h(true)) })
       } else if web_tab(agent) is Some(_) {
         side_web_node(s, src, r, agent)
       } else if sfpages::side_tab(agent) {

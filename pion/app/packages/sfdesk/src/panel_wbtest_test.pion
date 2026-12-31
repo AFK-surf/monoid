@@ -323,3 +323,43 @@ test "the panel's switch draws how far the panel has come: none closed, all of i
   }
   side_slide_reset()
 }
+
+///|
+test "side_bar_h matches laid-out side_bar_node height within 1pt across tape, off-tape, default, and comma looks" {
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  for comma in [false, true] {
+    for on_tape in [false, true] {
+      for tabs in [["files"], ["files", "jobs"]] {
+        let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+        let bar_h_measured = signals::ref_new(-1.0)
+        let t = ui::Tester::tree(fn(root) {
+          ui::set_tree_theme(sf::ui_theme_now)
+          sf::set_words(sfbase::fill)
+          if comma { sf::set_comma_look(true) }
+          let src = sfbase::made_source()
+          let tips = sf::TipLayer::new(fn() { Option::None })
+          root.width(.Is(Some(420.0)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          root.box(fn(holder) {
+            side_bar_node(holder, src, r, fn() { (tabs, tabs[0]) }, on_tape, tips)
+          }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          root.box(fn(below) {
+            below.grow(.Is(1.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail").ground(.Is(0x112233FFL), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+        }, w=420.0, h=600.0, platform=if comma { 0 } else { 1 }, presses_held=false, corners_held=false, env=env, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+        t.draw()
+        // The `below` box sits directly under the bar; its `y` equals the bar's laid-out height
+        let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+        for d in t.drawn_instances() {
+          if near(d[8], 0x11) && near(d[9], 0x22) && near(d[10], 0x33) && near(d[11], 0xFF) {
+            bar_h_measured.v = d[1]
+          }
+        }
+        let want = side_bar_h(on_tape)
+        if bar_h_measured.v < 0.0 || (bar_h_measured.v - want).abs() > 1.0 {
+          panic("comma=\{comma} on_tape=\{on_tape} tabs=\{tabs.length()}: measured=\{bar_h_measured.v} side_bar_h=\{want}")
+        }
+        t.dispose()
+      }
+    }
+  }
+}

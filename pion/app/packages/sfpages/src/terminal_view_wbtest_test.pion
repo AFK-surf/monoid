@@ -272,3 +272,119 @@ test "a terminal made as the app runs draws the words an input method composes r
   }
   terminal_sessions.clear()
 }
+
+///|
+test "terminal_pane_node height parameter avoids double bottom-inset subtraction when deck is hidden" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int)] = []
+  let base = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(r, _)) => recorded.push(("resize", r.to_int()))
+          _ => ()
+        }
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(r, _)) => recorded.push(("view", r.to_int()))
+          _ => ()
+        }
+        on_val(codec::Json::Object(collections::ordered_map_from_array([
+          ("terminal", codec::Json::String("term-h")),
+          ("state", codec::Json::Object(collections::ordered_map_from_array([
+            ("phase", codec::Json::String("live")),
+            ("cols", codec::Json::Number(80.0, Option::None)),
+            ("rows", codec::Json::Number(24.0, Option::None)),
+            ("may", codec::Json::True),
+            ("types", codec::Json::True),
+          ]))),
+        ])), Option::None)
+      }
+      1
+    },
+  }
+  let want_rows = fn(h : Double, foot : Double) -> Int {
+    ((h - terminal_tab_bar_h - foot - 2.0 * terminal_over) / terminal_line).to_int()
+  }
+  // 1. Bounded height with v.clear().2 = 34.0 and deck hidden: no double bottom deduction
+  let h_sig = signals::signal(600.0)
+  let t1 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.By(fn() { Some(h_sig.get()) }), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-h", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { h_sig.get() }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t1.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t1.run_for(ui::move_most_ms)
+  let exp_600 = want_rows(600.0, 0.0)
+  let last1 = recorded[recorded.length() - 1]
+  if last1.1 != exp_600 {
+    panic("bounded deck-hidden h=600: got \{last1.0}:\{last1.1} want=\{exp_600}")
+  }
+  // Update height reactively -> terminal.resize must reflect new height without subtracting 34
+  let before_chg = recorded.length()
+  h_sig.set(500.0)
+  t1.run_for(ui::move_most_ms)
+  let exp_500 = want_rows(500.0, 0.0)
+  if recorded.length() <= before_chg {
+    panic("bounded h change 600->500 sent no terminal.resize")
+  }
+  let last2 = recorded[recorded.length() - 1]
+  if last2.0 != "resize" || last2.1 != exp_500 {
+    panic("bounded deck-hidden h=500: got \{last2.0}:\{last2.1} want=resize:\{exp_500}")
+  }
+  t1.dispose()
+  terminal_sessions.clear()
+  // 2. Bounded height with keys_open (deck_shown=true on wide): rows must match actual drawn terminal box height
+  recorded.clear()
+  let t2 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    terminal_fixture_ask("keys")
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(605.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      p.box(fn(inner) {
+        terminal_pane_node(inner, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-k", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 605.0 }, in_tab=true)
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t2.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t2.run_for(ui::move_most_ms)
+  let near_c = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+  let mut k_box_h = 0.0
+  for d in t2.drawn_instances() {
+    if d[2] > 200.0 && d[3] > k_box_h && near_c(d[8], 0x16) && near_c(d[9], 0x17) && near_c(d[10], 0x1A) && near_c(d[11], 0xFF) {
+      k_box_h = d[3]
+    }
+  }
+  let fit_k = ((k_box_h - 2.0 * terminal_over) / terminal_line).to_int()
+  let last_k = recorded[recorded.length() - 1]
+  if k_box_h <= 0.0 || last_k.1.to_double() * terminal_line + 2.0 * terminal_over > k_box_h || last_k.1 != fit_k {
+    panic("bounded keys_open h=605 clear=34: got \{last_k.0}:\{last_k.1} fit=\{fit_k} box_h=\{k_box_h}")
+  }
+  t2.dispose()
+  terminal_sessions.clear()
+  // 3. Unbounded (height=None): keeps legacy v.window_h() and subtracts v.clear().2 when deck hidden
+  recorded.clear()
+  let t3 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-u", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t3.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t3.run_for(ui::move_most_ms)
+  let exp_legacy = want_rows(844.0, 34.0)
+  let last_u = recorded[recorded.length() - 1]
+  if last_u.1 != exp_legacy {
+    panic("unbounded legacy h=844 clear=34: got \{last_u.0}:\{last_u.1} want=\{exp_legacy}")
+  }
+  t3.dispose()
+  terminal_sessions.clear()
+}

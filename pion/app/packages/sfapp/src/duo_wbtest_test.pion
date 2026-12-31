@@ -2876,3 +2876,200 @@ test "tape layout keeps bar_actions for Members across Comma/classic looks, role
     org_no_guest.dispose()
   }
 }
+
+///|
+fn tape_remote_tester(mode : String, w : Double, h : Double, able : Bool, rw_on : Bool, comma? : Bool, corners_held? : Bool) -> (ui::Tester, sfbase::Source, Array[(String, Int)]) {
+  let comma = comma.unwrap_or(false)
+  let corners_held = corners_held.unwrap_or(!comma)
+  let term_sizes : Array[(String, Int)] = []
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() -> sfbase::Source {
+    match src_ref.v {
+      Some(s) => s
+      Option::None => {
+        new_run()
+        let base = sffixture::fixture(mode)
+        let rec_rows = fn(kind : String, params : codec::Json) {
+          match settings::field(Some(params), "rows") {
+            Some(codec::Json::Number(r, _)) if r > 0.0 => term_sizes.push((kind, r.to_int()))
+            _ => ()
+          }
+        }
+        let s = sfbase::Source::{
+          ..base,
+          call: fn(name, params, done) {
+            if name == "terminal.resize" {
+              rec_rows("resize", params)
+            }
+            (base.call)(name, params, done)
+          },
+          stream: fn(name, params, bytes, on_val, done) {
+            if name == "terminal.view" {
+              rec_rows("view", params)
+            }
+            (base.stream)(name, params, bytes, on_val, done)
+          },
+        }
+        open_fixture_over(mode, s)
+        src_ref.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=1, nav_able=able, corners_held=corners_held, env=env, loc="src/sfapp/duo_wbtest_test.pion:2750@stillfail")
+  let src = made()
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", if rw_on { codec::Json::True } else { codec::Json::Null })]))]), fn(_) { })
+  t.post(hostapi::system_channel, safe_port_bars())
+  t.run_for(ui::move_most_ms)
+  (t, src, term_sizes)
+}
+
+///|
+fn tape_remote_terminal_box_h(t : ui::Tester) -> Double {
+  let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+  let mut best = 0.0
+  for d in t.drawn_instances() {
+    if d[2] > 200.0 && d[3] > best && near(d[8], 0x16) && near(d[9], 0x17) && near(d[10], 0x1A) && near(d[11], 0xFF) {
+      best = d[3]
+    }
+  }
+  best
+}
+
+///|
+fn tape_remote_launchpad_inner_h(t : ui::Tester) -> (Int, Double) {
+  let mut cx = -1.0
+  let mut cy = -1.0
+  let mut best_area = 0.0
+  for d in t.drawn_instances() {
+    let area = d[2] * d[3]
+    if d[0] > 20.0 && d[2] > 200.0 && d[11] > 0.99 && area > best_area {
+      cx = d[0]
+      cy = d[1]
+      best_area = area
+    }
+  }
+  if best_area == 0.0 {
+    return (0, 0.0)
+  }
+  let mut count = 0
+  let mut min_h = 100000.0
+  for d in t.drawn_instances() {
+    if (d[0] - cx).abs() < 2.0 && (d[1] - cy).abs() < 2.0 && d[2] > 200.0 && d[11] > 0.99 {
+      count += 1
+      if d[3] < min_h {
+        min_h = d[3]
+      }
+    }
+  }
+  (count, min_h)
+}
+
+///|
+test "tape_remote_height: taped_shell Place(remote) fills card height for screen, terminal, and launchpad" {
+  let screen_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }
+  // 1. Remote screen (.Screen) in both remoteWorkspace modes across Duo portrait and Comma widths
+  for sz in [(669.0, 951.0, true), (700.0, 844.0, false)] {
+    for rw_on in [false, true] {
+      let mode = if rw_on { "place-remote-folders" } else { "place-remote" }
+      let (t, src, _sizes) = tape_remote_tester(mode, sz.0, sz.1, sz.2, rw_on)
+      let control_btn = sf::t("web-pages.screen.panel")
+      let kb = sf::t("android-misc.screen.keyboard")
+      let paste = sf::t("android-misc.screen.paste")
+      let tag = "\{sz.0.to_int()}x\{sz.1.to_int()} rw=\{rw_on}"
+      if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { panic("\{tag}: expected taped_shell") }
+      if !rw_on { sfbase::remote_tab_open(src, "ws1", .Screen(screen_at)) |> ignore }
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.run_for(ui::move_most_ms)
+      let mut top_bar_bottom = -1.0
+      let mut foot_y = -1.0
+      for s in t.semantics() {
+        if s.hidden { continue }
+        let (_, sy, _, sh) = s.rect
+        if s.label == control_btn && sy + sh > top_bar_bottom { top_bar_bottom = sy + sh }
+        if (s.label == kb || s.label == paste) && sy > foot_y { foot_y = sy }
+      }
+      if top_bar_bottom < 0.0 { panic("\{tag}: top bar control button missing") }
+      if foot_y < sz.1 * 0.65 || foot_y >= sz.1 { panic("\{tag}: foot controls outside card bottom y=\{foot_y} win_h=\{sz.1}") }
+      if foot_y - top_bar_bottom < 400.0 { panic("\{tag}: screen stage collapsed gap=\{foot_y - top_bar_bottom}") }
+      t.dispose()
+    }
+  }
+  // 2. Remote terminal (.Terminal): exact rows match actual terminal box height in both Comma and default looks
+  let term_cases : Array[(String, Double, Double, Bool, Bool, Bool, Int)] = [
+    ("place-remote-tabs", 700.0, 844.0, false, false, true, 37),
+    ("place-remote-tabs", 669.0, 844.0, true, false, true, 36),
+    ("place-remote-arc", 669.0, 844.0, true, true, true, 36),
+    ("place-remote-tabs", 669.0, 951.0, true, false, true, 41),
+    ("place-remote-tabs", 700.0, 844.0, false, false, false, 36),
+    ("place-remote-tabs", 669.0, 844.0, true, false, false, 35),
+    ("place-remote-arc", 669.0, 844.0, true, true, false, 35),
+    ("place-remote-tabs", 669.0, 951.0, true, false, false, 40),
+  ]
+  for tc in term_cases {
+    let (mode, w, h, able, rw_on, comma, want_rows) = tc
+    let tag = "term \{w.to_int()}x\{h.to_int()} rw=\{rw_on} comma=\{comma}"
+    let (t, _src, sizes) = tape_remote_tester(mode, w, h, able, rw_on, comma=comma)
+    if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { panic("\{tag}: expected taped_shell") }
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    let box_h = tape_remote_terminal_box_h(t)
+    if box_h < 400.0 {
+      panic("\{tag}: terminal box collapsed h=\{box_h}")
+    }
+    if sizes.is_empty() {
+      panic("\{tag}: no terminal.view/resize recorded")
+    }
+    let eff_rows = sizes[sizes.length() - 1].1
+    let fit_rows = ((box_h - 20.0) / 19.0).to_int()
+    if eff_rows.to_double() * 19.0 + 20.0 > box_h || eff_rows != fit_rows || eff_rows != want_rows {
+      panic("\{tag}: rows=\{eff_rows} want=\{want_rows} fit=\{fit_rows} box_h=\{box_h} first=\{sizes[0].0}:\{sizes[0].1} last=\{sizes[sizes.length() - 1].0}:\{sizes[sizes.length() - 1].1}")
+    }
+    t.dispose()
+  }
+  // 2b. Fresh terminal opened after bars are already known: initial terminal.view itself must send exact 36/35 rows
+  // (no resize fallback and no phantom 52pt takeover strip while state is still pending).
+  for pair in [(true, 36), (false, 35)] {
+    let (comma, want_rows) = pair
+    let (tf, _sf, f_sizes) = tape_remote_tester("place-remote", 669.0, 844.0, true, true, comma=comma, corners_held=false)
+    if !sfdesk::is_wide(tf.ctx()) || !sfdesk::wide.tape.get() { panic("fresh term: expected taped_shell") }
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    tf.run_for(ui::move_most_ms)
+    let before_open = f_sizes.length()
+    let tid = sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }))
+    sfbase::remote_space_select("ws1", tid)
+    tf.run_for(ui::move_most_ms)
+    if f_sizes.length() <= before_open { panic("fresh term comma=\{comma}: no terminal.view sent after opening tab") }
+    let init_req = f_sizes[before_open]
+    let fresh_box_h = tape_remote_terminal_box_h(tf)
+    if init_req.0 != "view" || init_req.1 != want_rows {
+      panic("fresh term 669x844 rw=true comma=\{comma}: initial \{init_req.0} rows=\{init_req.1} want=\{want_rows} box_h=\{fresh_box_h}")
+    }
+    tf.dispose()
+  }
+  // 3. Empty / launchpad state (remoteWorkspace=true, no active tab): inner canvas rect fills card height
+  let (tl, _sl, _lsizes) = tape_remote_tester("place-remote", 700.0, 844.0, false, true, comma=true)
+  if !sfdesk::is_wide(tl.ctx()) || !sfdesk::wide.tape.get() { panic("launchpad: expected taped_shell") }
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  tl.run_for(ui::move_most_ms)
+  if tl.find("Willow") is Option::None { panic("launchpad missing station content") }
+  let (lp_layers, lp_min_h) = tape_remote_launchpad_inner_h(tl)
+  if lp_layers < 2 || lp_min_h < 400.0 {
+    panic("launchpad collapsed: layers=\{lp_layers} min_h=\{lp_min_h}")
+  }
+  tl.dispose()
+  // 4. paned_shell (1194x834, nav_able=false, bars={47,34}) remote terminal rows match actual box height
+  let (tp, _sp, p_sizes) = tape_remote_tester("place-remote-tabs", 1194.0, 834.0, false, false, comma=true)
+  if !sfdesk::is_wide(tp.ctx()) || sfdesk::wide.tape.get() { panic("paned_shell: expected non-tape wide shell") }
+  let p_box_h = tape_remote_terminal_box_h(tp)
+  if p_box_h < 400.0 || p_sizes.is_empty() {
+    panic("paned_shell 1194x834: box_h=\{p_box_h} sizes=\{p_sizes.length()}")
+  }
+  let p_rows = p_sizes[p_sizes.length() - 1].1
+  let p_fit = ((p_box_h - 20.0) / 19.0).to_int()
+  if p_rows.to_double() * 19.0 + 20.0 > p_box_h || p_rows != p_fit {
+    panic("paned_shell 1194x834: rows=\{p_rows} fit=\{p_fit} box_h=\{p_box_h}")
+  }
+  tp.dispose()
+}
