@@ -102,26 +102,33 @@ struct HandedNotice {
   text : String
   run : String
   at : Int64
+  // The write that its agent has it by, "" none (vibe_handover.pion): yet to be read, or `WRITE_READ`.
+  write : String
 }
 
-fn handed_notice(text : String, run~ : String = "", at~ : Int64 = 0L) -> HandedNotice {
-  HandedNotice::{ text, run, at }
+fn handed_notice(text : String, run~ : String = "", at~ : Int64 = 0L, write~ : String = "") -> HandedNotice {
+  HandedNotice::{ text, run, at, write }
 }
 
 fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[HandedNotice] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false, silent_retries~ : Int = 0, net_failures~ : Int = 0, open_retries~ : Int = 0, exited_failures~ : Int = 0, refill_failures~ : Int = 0, net_waiting~ : Option[Bool] = None, live~ : Option[base_codec::Json] = None) -> base_codec::Json {
   // (each said as it is told, and beside them the job run each carries, "" none: `noticeRuns`, which a station from
-  // before passes over; sessions_actors' snapshot says them alike; `noticeAts`: when)
+  // before passes over; sessions_actors' snapshot says them alike; `noticeAts`: when; `noticeWrites`: by which write its
+  // agent has it)
   let told : Array[base_codec::Json] = []
   let runs : Array[base_codec::Json] = []
   let ats : Array[base_codec::Json] = []
+  let writes : Array[base_codec::Json] = []
   let mut carried = false
   let mut has_ats = false
+  let mut written = false
   for n in notices {
     told.push(base_codec::json_str(n.text))
     runs.push(base_codec::json_str(n.run))
     ats.push(base_codec::json_int64(n.at))
+    writes.push(base_codec::json_str(n.write))
     if n.run != "" { carried = true }
     if n.at > 0L { has_ats = true }
+    if n.write != "" { written = true }
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
@@ -138,6 +145,7 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
   ]
   if carried { fields.push(("noticeRuns", base_codec::json_arr(runs))) }
   if has_ats { fields.push(("noticeAts", base_codec::json_arr(ats))) }
+  if written { fields.push(("noticeWrites", base_codec::json_arr(writes))) }
 
   match mid_waiting {
     Some((ms, secs, decl_seq)) => {
@@ -183,8 +191,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
 }
 
 // Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
-fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = [], owed_ends~ : Array[base_codec::Json] = [], chat_stops~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends, notices_kept: true, chat_stops })
+fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = [], owed_ends~ : Array[base_codec::Json] = [], chat_stops~ : Array[base_codec::Json] = [], notices_gone~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends, notices_kept: true, chat_stops, notices_gone })
   station_sessions_host::validate_handover_file_size(text)?
   // Both processes share a kernel, so rename makes the snapshot visible to the next station.
   // Skip fsync so a journal commit cannot stall shutdown past the watchdog deadline.
@@ -370,12 +378,13 @@ pub fn redact_password_notice_for_handover(text : String) -> String {
 }
 
 // The notices told each session and not taken yet, by session, as a handover carries them (their texts, in order).
-// `workspace`: the directory of a session, where a call's long answer is kept; `at`: what sets this process' files apart.
-fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : String) { "" }, at~ : Int64 = 0L) -> Map[String, Array[HandedNotice]] {
+// `workspace`: the directory of a session, where a call's long answer is kept; `at`: what sets this process' files apart;
+// `write_of`: the write by which a session's agent has one, by its place among what the session is told.
+fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : String) { "" }, at~ : Int64 = 0L, write_of~ : (String, Int64) -> String = fn(_ : String, _ : Int64) { "" }) -> Map[String, Array[HandedNotice]] {
   let out : Map[String, Array[HandedNotice]] = Map::new()
   for key in n.pending.keys() {
     let texts : Array[HandedNotice] = []
-    for x in n.pending[key] { texts.push(HandedNotice::{ text: redact_password_notice_for_handover(x.text), run: x.run_said(), at: x.at }) }
+    for x in n.pending[key] { texts.push(HandedNotice::{ text: redact_password_notice_for_handover(x.text), run: x.run_said(), at: x.at, write: write_of(key, x.id) }) }
     if texts.length() > 0 { out.set(key, texts) }
   }
   // (a call in the background answers this process alone: one that has not is told so, never left waited for)
@@ -443,7 +452,10 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   let sessions : Map[String, (String, Int64)] = Map::new()
   let retry_snap = retry_handover_snapshot(owner)
   flush_pending_held_stamps(db, owner)
-  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now), mid_waiting=Some(retry_snap.mid_waiting), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, pending_held=owner.failover.pending_held_stamps, silent_retries=retry_snap.silent_retries, silent_waiting=retry_snap.silent_waiting, net_retries=retry_snap.net_retries, net_starts=retry_snap.net_starts, exited_retries=retry_snap.exited_retries, refill_failures=owner.failover.refill_failures, sessions~, watch~, live_now~)
+  let write_of = fn(k : String, id : Int64) -> String { match owner.active.get(k) { Some(r) => r.vibe_write_of(id); None => "" } }
+  let notices = pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now, write_of~)
+  vibe_owed_on(owner, notices)
+  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices~, mid_waiting=Some(retry_snap.mid_waiting), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, pending_held=owner.failover.pending_held_stamps, silent_retries=retry_snap.silent_retries, silent_waiting=retry_snap.silent_waiting, net_retries=retry_snap.net_retries, net_starts=retry_snap.net_starts, exited_retries=retry_snap.exited_retries, refill_failures=owner.failover.refill_failures, sessions~, watch~, live_now~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, with_changed_runs(owner, out))
   let out_afresh = with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
   with_pending_held_stamps(db, out_afresh, owner.failover.pending_held_stamps, now, loaded=Some(sessions))
@@ -616,7 +628,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
   let sessions = handover_sessions(db, data, owner, handed, told, now_ms, watch~, live_now~)
   watch_sub(watch, SUB_STOP_HANDOVER_WRITE)
   if let Err(e) = handed_unread_keep(db, owner) { io_eprintln(w, "handover: messages not read not named: " + e.message) }
-  let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~, chat_stops=owner.notices.stops_to_hand()) {
+  let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~, chat_stops=owner.notices.stops_to_hand(), notices_gone=owner.notices.gone_to_hand()) {
     Ok(_) => true
     Err(e) => { io_eprintln(w, "handover: " + e); false }
   }
@@ -687,6 +699,7 @@ struct ClaimedHandover {
   notices_kept : Bool
   // When a person stopped each chat, where the store lacks it (notices_rest.pion).
   chat_stops : Array[base_codec::Json]
+  notices_gone : Array[base_codec::Json]
   // (run_changed.pion)
   changed_runs : Map[String, RunChanged]
   // Running live steps and phase per handed-over session, paired with its turn id (`live_now.pion`).
@@ -694,7 +707,7 @@ struct ClaimedHandover {
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_failures: Map::new(), open_retries: Map::new(), exited_failures: Map::new(), refill_failures: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), pending_held_stamps: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false, chat_stops: [] }
+  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_failures: Map::new(), open_retries: Map::new(), exited_failures: Map::new(), refill_failures: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), pending_held_stamps: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false, chat_stops: [], notices_gone: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -999,6 +1012,7 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Hande
     let texts : Array[HandedNotice] = []
     let runs = match base_codec::json_get(snap, "noticeRuns") { Some(Arr(rs)) => rs; _ => [] }
     let ats = match base_codec::json_get(snap, "noticeAts") { Some(Arr(xs)) => xs; _ => [] }
+    let writes = match base_codec::json_get(snap, "noticeWrites") { Some(Arr(xs)) => xs; _ => [] }
     match base_codec::json_get(snap, "notices") {
       Some(Arr(xs)) => {
         for i, x in xs {
@@ -1006,7 +1020,8 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Hande
             Str(t) if t != "" => {
               let r = if i < runs.length() { match runs[i] { Str(s) => s; _ => "" } } else { "" }
               let nat = if i < ats.length() { match ats[i] { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L } } else { 0L }
-              texts.push(HandedNotice::{ text: t, run: r, at: nat })
+              let write = if i < writes.length() { match writes[i] { Str(s) => s; _ => "" } } else { "" }
+              texts.push(HandedNotice::{ text: t, run: r, at: nat, write })
             }
             _ => ()
           }
@@ -1020,19 +1035,21 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Hande
 }
 
 // What was told each handed-over session and not taken, told it again here, in order: each delivered as this station
-// delivers what waits (`inbox_changed`).
+// delivers what waits (`inbox_changed`), but for what its agent has by a write that it has yet to read.
 fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Array[HandedNotice]], at : Int64) -> Unit {
   for key in notices.keys() {
-    for marked in notices[key] {
+    for marked in vibe_notices_again(db, owner, key, notices[key], at) {
       // (the job run each carries kept with it, bound to the turn that takes it here)
       let text = marked.text
       let run = marked.run
       let told = if marked.at > 0L { marked.at } else { owner.notices.told_since(key, at) }
-      if owner.notices.owed_unread(run) { continue }
-      if owner.notices.kept_unread(key, run, text, told) { owner.inbox_changed = true; continue }
+      // (its agent had it by a write that nothing waits for any more, and may have read it)
+      let again = marked.write != ""
+      if owner.notices.owed_unread(marked, again~) { continue }
+      if owner.notices.kept_unread(key, run, text, told, again~) { owner.inbox_changed = true; continue }
       // (one whose row is gone is any other)
       owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }
-      match owner.notices.push(db, key, text, told, before=true) { Ok(true) => owner.inbox_changed = true; _ => () }
+      match owner.notices.push(db, key, text, told, before=true, again~) { Ok(true) => owner.inbox_changed = true; _ => () }
       owner.notices.waking = ""
     }
   }
@@ -1276,7 +1293,7 @@ fn claim_handover_file(run : String, now~ : Int64 = 0L) -> (ClaimedHandover, Opt
         let (sr, nw, nf) = handed_silent_state(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
         let wall = if now > 0L { now } else { host_shim::wall_ms() }
-        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_failures: nf, open_retries: handed_counts(file.sessions, "openRetries"), exited_failures: handed_counts(file.sessions, "exitedFailures"), refill_failures: handed_counts(file.sessions, "refillFailures"), net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), pending_held_stamps: handed_pending_held_stamps(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept, chat_stops: file.chat_stops }, None)
+        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_failures: nf, open_retries: handed_counts(file.sessions, "openRetries"), exited_failures: handed_counts(file.sessions, "exitedFailures"), refill_failures: handed_counts(file.sessions, "refillFailures"), net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), pending_held_stamps: handed_pending_held_stamps(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept, chat_stops: file.chat_stops, notices_gone: file.notices_gone }, None)
       }
     }
   }

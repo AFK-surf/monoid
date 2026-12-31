@@ -41,7 +41,8 @@ fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, Vibe
 }
 
 fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0, mark~ : String = "") -> Result[Unit, String] {
-  let sid = acp_new_id("vibe")
+  // (the station's own reminder comes with none)
+  let sid = match mark_name(mark) { "" => acp_new_id("vibe"); given => given }
   if mark != "" { (p.warm.vibe_names.write)(mark_known(mark, sid)) }
   acp_call(
     p.io,
@@ -148,7 +149,8 @@ fn vibe_marks_taken(p : AcpProcess, input : RunnerInput, raw : String) -> Bool {
     if t.seq <= 0 { continue }
     if !t.id.starts_with("vibe:") { let _ = input.receipt(t.seq, BatchReceipt::Echo); continue }
     p.warm.vibe_sequences.set(t.id, t.seq)
-    p.warm.vibe_pending_reads.push((t.id, false))
+    // (one handed over with its process is waited for already)
+    if !vibe_waits_read(p, t.id) { p.warm.vibe_pending_reads.push((t.id, false)) }
   }
   true
 }
