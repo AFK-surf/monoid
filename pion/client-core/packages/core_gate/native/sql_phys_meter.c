@@ -394,6 +394,10 @@ int phys_sql_reset(void *stmt) {
   return stmt != NULL ? sqlite3_reset((sqlite3_stmt *)stmt) : 0;
 }
 
+int64_t phys_sql_take_steps(void *stmt) {
+  return stmt != NULL ? (int64_t)sqlite3_stmt_status((sqlite3_stmt *)stmt, SQLITE_STMTSTATUS_VM_STEP, 1) : 0;
+}
+
 int phys_sql_clear_bindings(void *stmt) {
   return stmt != NULL ? sqlite3_clear_bindings((sqlite3_stmt *)stmt) : 0;
 }

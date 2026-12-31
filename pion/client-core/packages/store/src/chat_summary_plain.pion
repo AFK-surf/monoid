@@ -22,8 +22,10 @@ pub fn chat_summary_plain_match_ids(
     uniq.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
   }
   if uniq.length() == 0 { return sql::SqlResult::Ok(out) }
+  // Use CROSS JOIN so json_each drives chat's primary key (station, archived, id)
+  // instead of SQLite flipping the join onto chat_recent (archived=?).
   let stmt = "SELECT c.station, c.id FROM json_each(?1) AS k " +
-  "JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1 " +
+  "CROSS JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1 " +
   "WHERE " + summary_plain("c.")
   match db.query_each(
     stmt,
