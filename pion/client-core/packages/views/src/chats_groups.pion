@@ -37,6 +37,10 @@ fn j_bool(j : base_codec::Json, k : String) -> Bool {
   }
 }
 
+pub fn j_json_unread(j : base_codec::Json) -> Bool {
+  j_bool(j, "unread")
+}
+
 fn j_opt_bool(j : base_codec::Json, k : String) -> Option[Bool] {
   match base_codec::json_get(j, k) {
     Some(base_codec::Json::Bool(b)) => Some(b)

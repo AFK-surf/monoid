@@ -184,7 +184,7 @@ fn close_image_in_chat(platform : Int, w : Double, dark : Bool) -> (ui::Tester, 
   }
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, dark=true, loc="src/sfapp/preview_close_corners_wbtest_test.pion:184@stillfail")
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("dark"))])), sfbase::answer_unread)
   nav_rested(t)

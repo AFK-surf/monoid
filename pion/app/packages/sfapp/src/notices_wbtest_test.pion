@@ -173,7 +173,7 @@ test "a chat on top as the app goes behind: a notification of it come meanwhile 
   let calls : Array[Made] = []
   let sys = fake_system()
   let t = notify_core(calls, sys)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(sys.cancelled, fn(tag) { tag == "ws1/st1/s-c2" }).length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:185") }
   // behind (a push of it shown by the system meanwhile), then shown again on the same chat

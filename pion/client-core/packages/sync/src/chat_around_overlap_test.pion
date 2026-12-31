@@ -85,7 +85,7 @@ fn quote_events(core : ClientCore) -> (String, String) {
   for ev in core.outbox.take() {
     match ev {
       CoreEvent::EntryAdded(st, 7, entry, _) if st == core.station => added.push(entry.n.to_string())
-      CoreEvent::OutboxResolved(st, 7, key, n) if st == core.station => resolved.push(key + "=" + n.to_string())
+      CoreEvent::OutboxResolved(st, 7L, key, n) if st == core.station => resolved.push(key + "=" + n.to_string())
       _ => ()
     }
   }

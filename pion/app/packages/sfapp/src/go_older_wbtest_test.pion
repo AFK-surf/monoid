@@ -14,7 +14,7 @@ import "utf16"
 test "a chat opened at a message older than its first page: the pages before brought in, the list at the message under the bar, nothing jumping as the last comes" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   // (the page before's second message: seq -98, not among those the chat opens with)
   let words = "第 1 页之前的第 2 条：检查了构建脚本的第 4 步。"
   open_chat_at(r, -98.0)

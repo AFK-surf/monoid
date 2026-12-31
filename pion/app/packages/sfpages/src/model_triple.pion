@@ -641,7 +641,7 @@ fn pick_move_refused(src : sfbase::Source, station : String, of : String, chat :
   guard of.starts_with("session:") else { return false }
   if chat is Some(r) { return sfbase::chat_moving_refused(src, r) }
   let session = utf16::substr(of, start=utf16::len("session:"), end=utf16::len(of))
-  sfbase::chat_moving_refused(src, sfbase::ChatRef::{ station, session, title: "", station_name: "" })
+  sfbase::chat_moving_refused(src, sfbase::ChatRef::{ station, session, title: "", station_name: "", chat_id: "" })
 }
 
 ///|

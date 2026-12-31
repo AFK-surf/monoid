@@ -1187,7 +1187,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     // (both only counting up: another as either does)
     keyed_gen.get() + made_whole.v
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
-  let chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "", chat_id: "" }
   let by_key_of = fn(m : sfbase::ChatMessages) {
     // (the last card that words sent from here answer, answered: sfbase's chat_sent_here; found of the messages and
     // what is on its way alone, none of the head, and answered again only as that card is another)
@@ -2523,7 +2523,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       }
       KNoticeGroup => {
         picked_of_by(p, key)
-        let empty_group = sfbase::NoticeGroupInfo::{ first_ts: "", first_seq: -1.0, last_seq: -1.0, last_notice_seq: -1.0, total: 0, count: 0, failed: false, last_said: false, opened_chats: false, items: [] }
+        let empty_group = sfbase::NoticeGroupInfo::{ first_ts: "", first_seq: -1.0, last_seq: -1.0, last_notice_seq: -1.0, total: 0, count: 0, failed: false, last_said: false, opened_chats: false, items: [], last_notice_seq_i64: 0L }
         let g0 = match signals::untracked(entry) {
           sfbase::Entry::NoticeGroup(g) => g
           _ => empty_group

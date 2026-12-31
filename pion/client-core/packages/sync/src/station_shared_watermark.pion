@@ -114,7 +114,7 @@ enum BurstSharedOp {
   Hold(String, Option[base_codec::Json], Option[String])
   Forget(String)
   ForgetSession(String)
-  ForgetThread(Int)
+  ForgetThread(Int64)
   Pending(String, LeftTold)
   ForgetPending(String)
 }
@@ -166,11 +166,11 @@ fn StationEvents::forget_shared_events_for_session(self : StationEvents, key : S
 }
 
 /// A thread gone: what is held of chats of it let go of, each marked touched.
-fn StationEvents::forget_shared_events_for_thread(self : StationEvents, thread : Int) -> Unit {
+fn StationEvents::forget_shared_events_for_thread(self : StationEvents, thread : Int64) -> Unit {
   let drop : Array[String] = []
   for id in self.shared_events.keys() {
     match self.shared_events.get(id) {
-      Some(Some(row)) => if j_opt_u64(row, "thread") == Some(thread.to_int64()) { drop.push(id) }
+      Some(Some(row)) => if j_opt_u64(row, "thread") == Some(thread) { drop.push(id) }
       _ => ()
     }
   }

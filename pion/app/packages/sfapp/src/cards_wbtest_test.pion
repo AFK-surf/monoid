@@ -32,7 +32,7 @@ fn cards_core(calls : Array[Made], mode? : String, platform? : Int, op? : Option
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   open_cards_fixture(mode)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/cards_wbtest.mbt:33:11-33:99@stillfail")
   // the chat pushed in over Home
@@ -45,7 +45,7 @@ fn cards_core(calls : Array[Made], mode? : String, platform? : Int, op? : Option
     ui::fake_autofill.v = autofill
     t.back()
     t.run_for(ui::move_most_ms)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.run_for(ui::move_most_ms)
   }
   t
@@ -56,7 +56,7 @@ fn cards_core(calls : Array[Made], mode? : String, platform? : Int, op? : Option
 fn out_of_sight(t : ui::Tester) -> Unit {
   t.back()
   t.run_for(ui::move_most_ms)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   // (the chat's pictures brushed in once decoded: sfpages message_files.mbt)
   t.run_for(sfpages::reveal_ms)

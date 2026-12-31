@@ -215,7 +215,12 @@ test "r9 P1-3: confirmed->SSE->scoped/whole clear restores mentionedSeq in host 
     } else {
       let _ = pcb_ok(c.events.apply_marks_to_db(nr_json("{\"reads\":{},\"pins\":{},\"mentioned\":{\"7\":3}}"), false, scoped_sessions=["s-x"], scoped_threads=[7L]))
     }
-    r9t_must(c.viewer_marks.reads.get(st + ":7").is_none(), "raw read cleared whole=" + is_whole.to_string())
+    if is_whole {
+      r9t_must(c.viewer_marks.reads.get(st + ":7").is_none(), "raw read cleared whole=true")
+    } else {
+      // Round 17 P1-6: partial (`is_whole=false`) replies omitting a thread preserve persisted disk `shared_mark` read floor (1; SSE chat-mark 3 was memory-only).
+      r9t_must(c.viewer_marks.reads.get(st + ":7") == Some(1), "partial preserves disk read floor whole=false")
+    }
     let v = r7b_view_r9(c, "{}")
     let mut host_m = 0
     for it in present::cj_arr(v, "hostRows") {
@@ -257,11 +262,18 @@ test "r9 P1-5 & P1-6: large thread chat.read offline queue, order, stale whole, 
   for tid in ["7", "2147483648", "4294967297"] {
     // Offline park -> reconnect PUT
     let rt = effect::Runtime::new()
+    let put_mode = [0]
     let sent : Array[String] = []
     let put : Array[(effect::Exit[HttpReply]) -> Unit] = []
     let tr = StationTransport::{
       request_k: fn(m, p, _h, body, k) -> Unit {
-        if m == "PUT" && p.ends_with("/read") { sent.push(p + "=" + bytes_to_str(body)); put.push(k) }
+        if m == "PUT" && p.ends_with("/read") {
+          sent.push(p + "=" + bytes_to_str(body))
+          put.push(k)
+          if put_mode[0] == 403 {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [], body: "{\"error\":\"denied\"}".to_bytes() }))
+          }
+        }
         else { k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() })) }
       },
       stream_k: fn(_p, _h, chunk, _k) -> Unit { chunk(": ok\n\n".to_bytes()) },
@@ -282,11 +294,28 @@ test "r9 P1-5 & P1-6: large thread chat.read offline queue, order, stale whole, 
     r9t_must(sent.length() == 1 && sent[0].contains("/threads/" + tid + "/read"), "reconnected PUT " + tid)
     put[0](effect::Exit::Failed(effect::EffectError::IoError("read-fail")))
     rhr_pump(rt, 20)
-    r9t_must(c.viewer_marks.reads.get("ws/s1:" + tid).is_none(), "rollback cleared raw " + tid)
+    // Transient IoError keeps optimistic read and parks (or immediately retries on missed reconnect).
+    let vmk = views::viewer_mark_key("ws/s1", tid)
+    r9t_must(c.viewer_marks.reads.get("ws/s1:" + tid) == Some(3), "IoError kept optimistic read " + tid)
+    r9t_must(c.viewer_marks.pending_reads.get(vmk) == Some(3) && c.viewer_marks.pending_reads_i64.get(vmk) == Some(3L), "IoError kept pending_reads & pending_reads_i64 " + tid)
+    r9t_must(c.read_recovery.parked.length() == 1 || c.read_recovery.in_flight.length() == 1, "IoError kept parked or in_flight " + tid)
+    // Terminal 403 on reconnect resend accurately clears viewer_marks.reads (wide Int64 rollback preserved).
+    put_mode[0] = 403
+    if c.read_recovery.parked.length() > 0 {
+      c.station_stream_opened("ws/s1", resumed=true)
+      rhr_pump(rt, 50)
+    } else if put.length() >= 2 {
+      put[1](effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [], body: "{\"error\":\"denied\"}".to_bytes() }))
+      rhr_pump(rt, 50)
+    }
+    r9t_must(sent.length() >= 2 && sent[1].contains("/threads/" + tid + "/read"), "403 resend PUT " + tid)
+    r9t_must(c.viewer_marks.reads.get("ws/s1:" + tid).is_none(), "terminal 403 cleared raw " + tid)
+    r9t_must(c.viewer_marks.pending_reads.get(vmk).is_none() && c.viewer_marks.pending_reads_i64.get(vmk).is_none(), "terminal 403 cleared pending_reads & pending_reads_i64 " + tid)
+    r9t_must(rop_count(c.db, "SELECT unread FROM chat WHERE station='ws/s1' AND id='hit'") == 1, "terminal 403 restored real chat.unread column " + tid)
     let _ = ev
     c.stop()
 
-    // Trigger reject on online 200 returns sql_error and rolls back memory
+    // Trigger reject on online 200 returns sql_error and keeps optimistic read (station already accepted 200).
     let rt2 = effect::Runtime::new()
     let put2 : Array[(effect::Exit[HttpReply]) -> Unit] = []
     let tr2 = StationTransport::{
@@ -309,8 +338,18 @@ test "r9 P1-5 & P1-6: large thread chat.read offline queue, order, stale whole, 
     let mut saw_sql_err = false
     for s in ev2 { if s.contains("\"id\":331,") && s.contains("sql_error") { saw_sql_err = true } }
     r9t_must(saw_sql_err, "trigger reject returned sql_error for " + tid)
-    r9t_must(c2.viewer_marks.reads.get("ws/s1:" + tid).is_none(), "trigger reject rolled back raw for " + tid)
+    r9t_must(c2.viewer_marks.reads.get("ws/s1:" + tid) == Some(3), "200+sql_error kept optimistic read for " + tid)
+    r9t_must(rop_count(db2, "SELECT unread FROM chat WHERE station='ws/s1' AND id='hit'") == 0, "200+sql_error kept chat.unread=0 for " + tid)
+    // Drop trigger, restart core on same DB, verify next commit settles without resending PUT.
+    let _ = pcb_ok(db2.run("DROP TRIGGER reject_read"))
     c2.stop()
+    let (c3, _db3, _ev3) = r9t_core_with_tr(rt2, "r9-trg-re-" + tid, "ws/s1", tr2)
+    let _ = c3.switch_account_db(db2, "u-alice", emit_auth_boundary=false)
+    c3.start()
+    rhr_pump(rt2, 50)
+    r9t_must(put2.length() == 1, "200+sql_error restart did not resend PUT for " + tid)
+    r9t_must(rop_count(db2, "SELECT unread FROM chat WHERE station='ws/s1' AND id='hit'") == 0, "200+sql_error restart kept chat.unread=0 for " + tid)
+    c3.stop()
   }
 }
 

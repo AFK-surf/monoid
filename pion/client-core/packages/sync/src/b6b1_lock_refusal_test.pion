@@ -501,25 +501,24 @@ test "handshake refusals preserve structured CoreError across station RPCs and r
       None => panic("adb_ask_k did not answer")
     }
 
-    // 4) cc_read_recovery (pump_read_thread_k)
-    let rr_res : Array[Option[protocol::CoreError]] = [None]
+    // 4) cc_read_recovery (pump_read_thread_k): temporary lock_unconfirmed / lock_station(waiting) parks & retries
+    let rr_res : Array[Option[(Int64, Bool)]] = [None]
     let rk = rr_thread_key(addr, 7)
-    core.read_recovery.queued_target.set(rk, 3)
+    core.read_recovery.queued_target.set(rk, 3L)
     core.read_recovery.waiters.set(rk, [ReadCallWaiter::{
+      id: 0L,
       target: 3L,
-      done: fn(r : Result[Int64, protocol::CoreError]) -> Unit {
+      done: fn(r : Result[Int64, protocol::CoreError], waiting : Bool) -> Unit {
         match r {
-          Err(e) => rr_res[0] = Some(e)
-          Ok(_) => panic("pump_read_thread_k unexpectedly succeeded")
+          Ok(n) => rr_res[0] = Some((n, waiting))
+          Err(e) => panic("pump_read_thread_k unexpectedly failed on temporary lock refusal: " + e.code)
         }
       },
     }])
-    core.pump_read_thread_k(addr, 7, st.transport(), false)
+    core.local_outbox.set_online(true)
+    core.pump_read_thread_k(addr, 7L, false)
     pt_settle(rt)
-    match rr_res[0] {
-      Some(e) => hr_expect_err("pump_read_thread_k " + key, e, want)
-      None => panic("pump_read_thread_k did not settle waiter")
-    }
+    lw_must(rr_res[0] == Some((3L, true)) && core.read_recovery.parked.get(rk) == Some(7L), "pump_read_thread_k parks on " + key)
 
     // 5) cc_xshare (xshare_request_k)
     let xs_res : Array[Option[protocol::CoreError]] = [None]
@@ -735,13 +734,13 @@ test "non-handshake transport failures keep existing CoreError behavior" {
   pt_settle(rt)
   hr_must_err("choose offline", choose_off[0], offline_want)
 
-  let rr_off : Array[Option[protocol::CoreError]] = [None]
+  let rr_off : Array[Option[(Int64, Bool)]] = [None]
   let rk = rr_thread_key(addr, 8)
-  core.read_recovery.queued_target.set(rk, 1)
-  core.read_recovery.waiters.set(rk, [ReadCallWaiter::{ target: 1L, done: fn(r) { match r { Err(e) => rr_off[0] = Some(e); Ok(_) => panic("unexpected ok") } } }])
-  core.pump_read_thread_k(addr, 8, st.transport(), false)
+  core.read_recovery.queued_target.set(rk, 1L)
+  core.read_recovery.waiters.set(rk, [ReadCallWaiter::{ id: 0L, target: 1L, done: fn(r, waiting) { match r { Ok(n) => rr_off[0] = Some((n, waiting)); Err(e) => panic("unexpected err: " + e.code) } } }])
+  core.pump_read_thread_k(addr, 8L, false)
   pt_settle(rt)
-  hr_must_err("read_recovery offline", rr_off[0], offline_want)
+  lw_must(rr_off[0] == Some((1L, true)) && core.read_recovery.parked.get(rk) == Some(8L), "read_recovery offline parks with waiting=true")
 
   let xs_off : Array[Option[protocol::CoreError]] = [None]
   core.xshare_request_k(addr, "POST", "/xshare/test", base_codec::json_obj([]), fn(ans : XshareAnswer) -> Unit {

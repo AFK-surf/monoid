@@ -62,7 +62,7 @@ test "a chat read up to its top: the page before is there at once, nothing in it
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_older_wbtest.mbt:61:11-61:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -108,7 +108,7 @@ test "the page before come in at the chat's top: nothing more asked for until it
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_older_wbtest.mbt:111:11-111:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -168,7 +168,7 @@ test "the page before that could not be read says why in its place, not asked fo
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_older_wbtest.mbt:175:11-175:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -243,7 +243,7 @@ test "a chat opened at its unread line too short to scroll asks for the page bef
         (base.call)(name, params, done)
       }
     } }
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_older_wbtest.pion:180:11-180:100@stillfail")
     for _ in 0..<4 {

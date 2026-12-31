@@ -208,12 +208,14 @@ pub fn ClientCore::set_viewer(
   }
   if viewer_changed {
     self.events.set_viewer_email(next_me)
+    self.events.viewer_id = next_sub
     self.events.set_viewer_selves(next_selves)
     let eks = self.extra_events.keys()
     for i in 0..<eks.length() {
       match self.extra_events.get(eks[i]) {
         Some(ev) => {
           ev.set_viewer_email(next_me)
+          ev.viewer_id = next_sub
           ev.set_viewer_selves(next_selves)
         }
         None => ()

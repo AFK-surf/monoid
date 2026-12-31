@@ -457,7 +457,7 @@ test "steady hotspots: a chat's id by its thread read of chat_thread alone, held
   let quiet = s.ran.length()
   shs_must(core.effective_read_position(st, 8, thread_read=Some(Some(3))) == Some(3), "marks not loaded: its own read")
   core.read_recovery.marks_loaded.set(st, true)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(st, 9), 2)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(st, 9), 2L)
   shs_must(core.effective_read_position(st, 9, thread_read=Some(Some(5))) == Some(2), "a confirmed read clamps")
   shs_must(s.ran.length() == quiet, "neither asks a statement")
   mt_run(core.db, "UPDATE chat SET json = json WHERE id = 'c-8'")

@@ -833,7 +833,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
 
   let tips = match tips { Some(t) => t, None => sf::panel_tips_of(row).unwrap_or(sf::window_tips()) }
   let none : sfbase::OpenedChat = sfbase::OpenedChat::{
-    chat: sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "" },
+    chat: sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "", chat_id: "" },
     mark: "",
     state_lead: "",
     state_text: "",

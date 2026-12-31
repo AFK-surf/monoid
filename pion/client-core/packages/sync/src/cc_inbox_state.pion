@@ -151,8 +151,10 @@ fn inbox_empty() -> InboxState {
 
 fn inbox_count(v : Option[base_codec::Json], least : Int64) -> Option[Int64] {
   match v {
-    Some(base_codec::Json::Num(n, _)) =>
-    if n == n.floor() && n >= least.to_double() && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+    Some(j) => match parse_exact_non_neg_i64(j) {
+      Some(n) if n >= least => Some(n)
+      _ => None
+    }
     _ => None
   }
 }

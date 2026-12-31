@@ -107,9 +107,16 @@ fn found_chat_typed(t : core_bus::TypedChatItem) -> FoundChat {
   }
 }
 
+fn note_found_chat_sessions(chats : Array[FoundChat]) -> Unit {
+  if chats.length() >= 2 {
+    note_chat_items_sessions(collections::arr_map(chats, fn(c) { c.item }))
+  }
+}
+
 fn found_chats_typed(xs : core_bus::Rows[core_bus::TypedChatItem]) -> Array[FoundChat] {
   let out : Array[FoundChat] = Array::with_capacity(xs.length())
   for x in xs.items { out.push(found_chat_typed(x)) }
+  note_found_chat_sessions(out)
   out
 }
 
@@ -130,7 +137,9 @@ fn found_messages_typed(ms : core_bus::Rows[core_bus::TypedFoundMessage]) -> Arr
 /// The chats the `@` menu's `chatSearch` value `v` found.
 pub fn chat_search_items_of(v : Option[codec::Json]) -> Array[FoundChat] {
   if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatSearch(snap)) { return found_chats_typed(snap.items) }
-  collections::arr_map(settings::items(v, "items"), found_chat_of)
+  let out = collections::arr_map(settings::items(v, "items"), found_chat_of)
+  note_found_chat_sessions(out)
+  out
 }
 
 ///|
@@ -138,9 +147,17 @@ pub fn search_view(v : codec::Json) -> SearchView {
   let s = Some(v)
   let wait = settings::field(s, "wait")
   let typed = match (chats_typed_lookup.v)(v) { Some(core_bus::TypedView::Search(snap)) => Some(snap); _ => Option::None }
+  let chats = match typed {
+    Some(t) => found_chats_typed(t.items)
+    Option::None => {
+      let out = collections::arr_map(settings::items(s, "items"), found_chat_of)
+      note_found_chat_sessions(out)
+      out
+    }
+  }
   SearchView::{
     recent_queries: match typed { Some(t) => match t.recent_queries { Some(rs) => rs.items.to_array(); None => [] }; None => collections::arr_map(settings::items(s, "recentQueries"), fn(w) { match w { codec::Json::String(t) => t; _ => "" } }) },
-    chats: match typed { Some(t) => found_chats_typed(t.items); Option::None => collections::arr_map(settings::items(s, "items"), found_chat_of) },
+    chats,
     chats_more: match typed { Some(t) => t.chats_more; None => settings::flag(s, "chatsMore") },
     words: match typed { Some(t) => t.words.items.to_array(); None => collections::arr_map(settings::items(s, "words"), fn(w) { match w { codec::Json::String(t) => t; _ => "" } }) },
     messages: if typed is Some(t) { found_messages_typed(t.messages) } else { collections::arr_map(settings::items(s, "messages"), fn(m) {
@@ -188,7 +205,7 @@ pub fn search_view(v : codec::Json) -> SearchView {
 ///|
 /// The chat a row lists, as a page opens it.
 pub fn chat_ref_of(item : ChatItem) -> ChatRef {
-  ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
+  ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id }
 }
 
 ///|
@@ -213,7 +230,7 @@ pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
     Option::None => return
   }
   let chat : Option[ChatRef] = match o.chat {
-    Some(k) => Some(ChatRef::{ station: o.station, session: k, title: it.chat_title.unwrap_or(""), station_name: it.station_name })
+    Some(k) => Some(ChatRef::{ station: o.station, session: k, title: it.chat_title.unwrap_or(""), station_name: it.station_name, chat_id: "" })
     Option::None => Option::None
   }
   match o.to {

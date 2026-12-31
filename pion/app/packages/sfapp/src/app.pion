@@ -381,7 +381,7 @@ fn open_in_window_where(p : sfbase::Page) -> Bool {
 fn open_over_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   if wide {
     match (sfbase::app.nav.top(), p) {
-      (.Chat(open), .Chat(r)) if open.station != r.station || open.session != r.session => {
+      (.Chat(open), .Chat(r)) if !sfbase::chat_same_row(open, r) => {
         sfbase::app.nav.push_over(p)
         sfdesk::show_page()
         return
@@ -411,7 +411,7 @@ fn new_chat_beside() -> Unit {
 fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
   if sfdesk::page_goes_on() {
     match sfbase::app.nav.top() {
-      .Chat(open) if open.station == r.station && open.session == r.session => ()
+      .Chat(open) if sfbase::chat_same_row(open, r) => ()
       _ => sfbase::app.nav.push_over(sfbase::Page::Chat(r))
     }
     return
@@ -422,7 +422,7 @@ fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
     let pages = sfbase::app.nav.pages()
     for let mut k = pages.length() - 1; k >= 0; k = k - 1 {
       match pages[k] {
-        .Chat(open) if open.station == r.station && open.session == r.session => return
+        .Chat(open) if sfbase::chat_same_row(open, r) => return
         .Chat(_) | .NewChat => break
         _ => ()
       }

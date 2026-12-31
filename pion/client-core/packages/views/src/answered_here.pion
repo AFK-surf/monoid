@@ -167,8 +167,8 @@ fn listed_asks(row : core_bus::TypedChatItem) -> Bool {
 /// Whether a message sent here (`item`, as its outbox keeps it, not failed) answers what was asked at `seq` (said at
 /// `ts`): taken by its station after it (`seq`); else sent knowing it (`after` at or past it, read as it was made or
 /// first sent: `afterKnown`), or quoting it. One whose `after` an older core never read answers as it always did.
-pub fn outbox_answers(item : base_codec::Json, seq : Int, ts : String) -> Bool {
-  match j_opt_int(item, "seq") {
+pub fn outbox_answers_i64(item : base_codec::Json, seq : Int64, ts : String) -> Bool {
+  match j_opt_int64(item, "seq") {
     Some(n) => return n > seq
     None => ()
   }
@@ -177,8 +177,12 @@ pub fn outbox_answers(item : base_codec::Json, seq : Int, ts : String) -> Bool {
       if j_opt_str(q, "ts") == Some(ts) { return true }
     }
   }
-  let after = j_opt_int(item, "after").unwrap_or(0)
-  if j_bool(item, "afterKnown") || after > 0 { after >= seq } else { true }
+  let after = j_opt_int64(item, "after").unwrap_or(0L)
+  if j_bool(item, "afterKnown") || after > 0L { after >= seq } else { true }
+}
+
+pub fn outbox_answers(item : base_codec::Json, seq : Int, ts : String) -> Bool {
+  outbox_answers_i64(item, seq.to_int64(), ts)
 }
 
 /// A row 待处理 read (`read_marked_row`) as the station settles what it asks: read again answered where a person's
@@ -186,7 +190,7 @@ pub fn outbox_answers(item : base_codec::Json, seq : Int, ts : String) -> Bool {
 /// What a row 待处理 read asks that words answer: its thread and seq, where it waits on a card not the system's.
 fn marked_asks(row : MarkedRow) -> Option[(Int, Int)] {
   match (row.waits && !row.system, row.thread, row.decision_seq) {
-    (true, Some(th), Some(seq)) => Some((th, seq))
+    (true, Some(th), Some(seq)) if seq >= -2147483648L && seq <= 2147483647L => Some((th, seq.to_int()))
     _ => None
   }
 }
@@ -203,9 +207,28 @@ fn MarksMemo::marked_ahead[T](self : MarksMemo, db : sql::Sql, station : String,
 fn MarksMemo::marked_answered(self : MarksMemo, db : sql::Sql, station : String, row : MarkedRow, id : String, last_active : Int64, text : String,
   unread : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   match marked_asks(row) {
-    Some((th, seq)) if answered_after(db, self, station, th, seq, false) =>
-    // (its record as a list reads it, `opened` counted where it stands, so what is written and read again is small)
-    read_marked_row(station, id, last_active, base_codec::json_stringify(row_answered(parse_json_or_null(text))), unread, me, lang, said)
+    Some((th, seq)) if answered_after(db, self, station, th, seq, false) => {
+      // (its record as a list reads it, `opened` counted where it stands, so what is written and read again is small)
+      let vr = if unread.is_none() {
+        match row.thread_i64 {
+          Some(t64) if t64 >= 0L => {
+            let th_s = t64.to_string()
+            let has_pos_seq = row.last_seq_i64.unwrap_or(0L) > 0L
+            let mut best : Option[Int64] = match self.viewer_marks { Some(vm) => if has_pos_seq { viewer_read_of_i64(vm, station, th_s) } else { viewer_confirmed_read_of_i64(vm, station, th_s) }; None => None }
+            if db.verified_tables.contains("shared_mark") {
+              if let sql::SqlResult::Ok(Some(v)) = store::row_typed(db, "SELECT v FROM shared_mark WHERE station = ? AND kind = 'read' AND k = ? LIMIT 1", [sql::SqlParam::Text(station), sql::SqlParam::Text(th_s)], fn(rw : sql::SqlRow) -> String { rw.col_text(0) }) {
+                if let Some(dn) = store::parse_strict_non_neg_i64_str(v) {
+                  if dn > best.unwrap_or(-1L) { best = Some(dn) }
+                }
+              }
+            }
+            best
+          }
+          _ => None
+        }
+      } else { None }
+      read_marked_row(station, id, last_active, base_codec::json_stringify(row_answered(parse_json_or_null(text))), unread, me, lang, said, viewer_read=vr)
+    }
     _ => Some(row)
   }
 }

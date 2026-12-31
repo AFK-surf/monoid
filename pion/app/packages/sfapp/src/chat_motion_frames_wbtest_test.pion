@@ -157,7 +157,7 @@ fn mf_open(screen : (String, Double, Double, Int)) -> (ui::Tester, sfbase::Sourc
   new_run()
   // (its composer made as nodes too: what these frames hold of it)
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_motion_frames_wbtest.mbt:145:11-145:89@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
@@ -356,7 +356,7 @@ fn mf_open_dual(mode? : String) -> (ui::Tester, sfbase::Source) {
 
   new_run()
   let src = sffixture::fixture(mode)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, words_over_held=true, loc="src/sfapp/chat_motion_frames_wbtest.mbt:334:11-334:122@stillfail")
   t.set_rows_on_pixels(true)
   t.set_frame_period(1000.0 / 60.0)

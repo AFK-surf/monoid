@@ -24,7 +24,7 @@ fn desk_tester(mode : String, platform? : Int, window_corner? : Double, window_i
   let src = sffixture::fixture(mode)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=platform, window_corner=window_corner, window_inset=window_inset, loc="src/sfapp/viewers_desk_wbtest.mbt:15:11-15:131@stillfail")
   if mode.starts_with("chat-preview") {
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   }
   t.draw()
   if mode.starts_with("reader") || mode.starts_with("player") {
@@ -99,7 +99,7 @@ test "desk: Esc closes a chat's film as it flies in, before its player is up" {
   new_run()
   let src = sffixture::fixture("chat-preview-video")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/viewers_desk_wbtest.mbt:91:11-91:101@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms / 4.0)
   if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at viewers_desk_wbtest.mbt:95: expected true") }
@@ -352,7 +352,7 @@ fn desk_viewer_three() -> ui::Tester {
   } }
   let first = collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "对照草图.png" })).0
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/viewers_desk_wbtest.mbt:340:11-340:101@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   sfbase::open_preview("ws1/st1", "s-c1", first, beside=false, steps=.InChat(Some(1.0), "s-c1"))
   t.draw()
   t.run_for(ui::move_most_ms)

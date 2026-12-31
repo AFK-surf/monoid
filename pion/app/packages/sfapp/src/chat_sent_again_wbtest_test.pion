@@ -32,7 +32,7 @@ test "a chat's page made as nodes, 小屏 and 大屏: words sent and taken by th
     sffixture::fix_sent_for.v = -1.0
     sffixture::fix_core_for.v = 0.0
     let src = sffixture::fixture("chat")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     let rk = r.station + "\u{1}" + r.session
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_sent_again_wbtest.mbt:32:13-32:91@stillfail")
@@ -75,7 +75,7 @@ test "a chat's page made as nodes, 小屏: more words sent than its window holds
   sffixture::fix_core_for.v = 0.0
   // (through the app's own client of its core, which tells the core a chat's window before each time it asks it)
   let src = sffixture::round_trip_again(sffixture::fixture("chat"), 0.0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_sent_again_wbtest.mbt:69:11-69:100@stillfail")
   t.run_for(ui::move_most_ms)

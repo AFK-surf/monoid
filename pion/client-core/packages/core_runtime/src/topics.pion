@@ -505,9 +505,9 @@ fn emit_topic_refresh_sliced_body(
           // Match against the subscription's resolved destination `(station, thread)` so moved
           // chats receive live replies on their destination; fail-open when target is unknown
           // (e.g. pending/waiting or session-only subscription before thread resolution).
-          match sess.core.chat_sub_resolved_target(sub.id) {
+          match sess.core.chat_sub_resolved_target_i64(sub.id) {
             Some((res_st, Some(res_th))) => {
-              let tk = sync::chat_thread_key(res_st, res_th)
+              let tk = sync::chat_thread_key_i64(res_st, res_th)
               if tmap.get(tk).is_none() {
                 continue
               }

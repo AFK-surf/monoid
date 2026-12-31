@@ -184,7 +184,7 @@ test "bounded press waits settle at the answer or deadline and release at most o
 
 ///|
 test "independent window press_wait ignores main window nav changes and cancels on own page, overlay, or close" {
-  let chat = ChatRef::{ station: "ws1/st1", session: "s-ind", title: "Detached", station_name: "Willow" }
+  let chat = ChatRef::{ station: "ws1/st1", session: "s-ind", title: "Detached", station_name: "Willow", chat_id: "" }
   for reason in ["main nav ignored", "own lone_shown changed", "own overlay", "own window closed", "main window nav cancels"] {
     reset()
     sf::presenters_reset()

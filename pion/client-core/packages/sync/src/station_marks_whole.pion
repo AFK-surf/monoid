@@ -205,10 +205,6 @@ fn StationEvents::backfill_unread_null_in_burst(
     match store::parse_strict_non_neg_i64_str(row.1) {
       Some(n) => {
         let c_params = [sql::SqlParam::Int64(n), sql::SqlParam::Text(self.station), sql::SqlParam::Int64(th)]
-        let c1 = match burst.run_typed(store::sql_chat_set_unread(), params=c_params) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(cnt) => cnt
-        }
         let skip_mat = (self.woke.local_pending_read_i64)(th) > n
         if skip_mat { if let Some(sp) = skipped_pending_out { sp[0] = true } }
         let c2 = if skip_mat {
@@ -219,7 +215,7 @@ fn StationEvents::backfill_unread_null_in_burst(
             sql::SqlResult::Ok(cnt) => cnt
           }
         }
-        if c1 + c2 > 0 && !filled_seen.contains(th) {
+        if c2 > 0 && !filled_seen.contains(th) {
           filled_seen.set(th, true)
           filled.push(th)
           push_unique_str(affected, seen, "thread:" + th.to_string())
@@ -269,8 +265,55 @@ fn StationEvents::apply_whole_marks_in_burst(
   }
   let mentioned_known = shared_field(payload, "mentioned") is base_codec::Json::Obj(_)
   let changes : Array[SharedMarkChange] = []
+  let read_floor_meta : Map[String, (Int64, Bool)] = Map::new()
+  let hw_to_persist : Array[(Int64, Int64)] = []
+  let hw_seen : Map[Int64, Bool] = Map::new()
+  let record_hw = fn(th : Int64, ms : Int64) -> Unit {
+    self.woke.seen_confirmed_high_water.set(th, ms)
+    if burst.db.has_soon_open() {
+      self.woke.soon_confirmed_box.ensure_hook(burst.db)
+      let e = self.woke.soon_confirmed_box.entry_for(burst.db.soon_batch(), self.station, th)
+      if ms > e.confirmed_hw.unwrap_or(-1L) { e.confirmed_hw = Some(ms) }
+    }
+    let cb = self.woke.on_read_hw_i64
+    cb(th, ms)
+    if !hw_seen.contains(th) {
+      hw_seen.set(th, true)
+      hw_to_persist.push((th, ms))
+    }
+  }
   for key in wanted.keys() {
     match wanted.get(key) {
+      Some(mark) if mark.kind == "read" => {
+        match (store::parse_strict_non_neg_i64_str(mark.value.unwrap_or("")), mark_thread(mark)) {
+          (Some(incoming), Some(th)) => {
+            let disk_n = store::parse_strict_non_neg_i64_str(previous.get(key).unwrap_or(""))
+            let m1 = self.woke.reads_confirmed.get(th)
+            let m2 = (self.woke.confirmed_read_floor_i64)(th)
+            let prev_hw = self.woke.seen_confirmed_high_water.get(th)
+            let mut max_seen : Option[Int64] = disk_n
+            for opt in [m1, m2, prev_hw] {
+              if let Some(v) = opt {
+                if v > max_seen.unwrap_or(-1L) { max_seen = Some(v) }
+              }
+            }
+            if let Some(ms) = max_seen {
+              if ms > incoming {
+                record_hw(th, ms)
+              }
+            }
+            let is_past = match max_seen {
+              Some(p) => incoming <= p
+              None => false
+            }
+            read_floor_meta.set(mark.key, (incoming, is_past))
+            if previous.get(key) != Some(incoming.to_string()) {
+              changes.push(SharedMarkChange::{ kind: "read", key: mark.key, value: Some(incoming.to_string()) })
+            }
+          }
+          _ => if previous.get(key) != mark.value { changes.push(mark) }
+        }
+      }
       Some(mark) if previous.get(key) != mark.value => {
         if mark.kind == "mentioned" {
           let prev_n = base_codec::parse_int64_str(previous.get(key).unwrap_or("")).unwrap_or(0L)
@@ -289,7 +332,43 @@ fn StationEvents::apply_whole_marks_in_burst(
       let kind = key.slice(0, sep)
       let id = key.slice(sep + 1, key.length())
       if kind == "mentioned" && !mentioned_known { continue }
+      // R17 P1-7: authoritative whole snapshot deleting a `read` mark persists its prior high water in `meta`.
+      if kind == "read" {
+        if let Some(th) = base_codec::parse_int64_str(id) {
+          let disk_n = store::parse_strict_non_neg_i64_str(previous.get(key).unwrap_or(""))
+          let m1 = self.woke.reads_confirmed.get(th)
+          let m2 = (self.woke.confirmed_read_floor_i64)(th)
+          let prev_hw = self.woke.seen_confirmed_high_water.get(th)
+          let mut max_seen : Option[Int64] = disk_n
+          for opt in [m1, m2, prev_hw] {
+            if let Some(v) = opt {
+              if v > max_seen.unwrap_or(-1L) { max_seen = Some(v) }
+            }
+          }
+          if let Some(ms) = max_seen {
+            record_hw(th, ms)
+          }
+        }
+      }
       changes.push(SharedMarkChange::{ kind, key: id, value: None })
+    }
+  }
+  if hw_to_persist.length() > 0 && !burst.db.is_read_only() && !burst.db.is_closed() {
+    for pair in hw_to_persist {
+      let (th, ms) = pair
+      match read_asked_get_in_burst(burst, self.station, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => ()
+        sql::SqlResult::Ok(lk) => {
+          let entry = match lk { ReadAskedLookup::Found(e) => e; _ => ReadAskedEntry::empty() }
+          if ms > entry.confirmed_hw.unwrap_or(-1L) {
+            entry.confirmed_hw = Some(ms)
+            if let sql::SqlResult::Err(e) = read_asked_put_in_burst(burst, self.station, th, entry) {
+              return sql::SqlResult::Err(e)
+            }
+          }
+        }
+      }
     }
   }
   let sessions : Array[String] = []
@@ -318,8 +397,10 @@ fn StationEvents::apply_whole_marks_in_burst(
       threads.push(th)
     }
   }
-  // Distinct wire keys may parse to the same thread. Read it again after its first change.
+  // Distinct wire keys may parse to the same thread. Monotonically floor `read` marks by confirmed disk/mem state (P1-7).
   let read_seen : Map[Int64, Bool] = Map::new()
+  let read_batch : Array[(Int64, Int64)] = []
+  let prior_past : Map[Int64, Bool] = Map::new()
   for change in changes {
     if change.kind == "pin" || change.kind == "pinFolder" {
       sessions.push(change.key)
@@ -335,12 +416,15 @@ fn StationEvents::apply_whole_marks_in_burst(
       push_unique_str(affected, seen, "thread:" + thread_key)
     }
     if change.kind == "read" {
-      let held = if read_seen.contains(th) { None } else { prior }
+      let _ = read_seen.contains(th)
       read_seen.set(th, true)
-      match store::parse_strict_non_neg_i64_str(change.value.unwrap_or("")) {
-        Some(n) => match self.set_read_i64_in_burst(burst, self.station, th, n, prior=held) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
+      match read_floor_meta.get(change.key) {
+        Some((eff_conf, is_past)) => {
+          read_batch.push((th, eff_conf))
+          match prior_past.get(th) {
+            Some(true) => ()
+            _ => prior_past.set(th, is_past)
+          }
         }
         None => ()
       }
@@ -350,6 +434,20 @@ fn StationEvents::apply_whole_marks_in_burst(
         match self.patch_chats_for_thread_bool_in_burst(burst, th, change.kind, change.value.is_some(), only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => { for id in ids { push_unique_str(affected, seen, id) } }
+        }
+      }
+    }
+  }
+  if read_batch.length() > 0 {
+    match self.clear_batch_read_marks_in_burst(burst, self.station, read_batch, prior, prior_past=Some(prior_past)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(cleared_list) => {
+        for pair in cleared_list {
+          if pair.0 >= -2147483648L && pair.0 <= 2147483647L {
+            self.note_unread_cleared(pair.1, pair.0.to_int())
+          } else {
+            self.note_unread_cleared(pair.1, 0)
+          }
         }
       }
     }
@@ -450,64 +548,21 @@ fn StationEvents::set_read_i64_in_burst(
   n : Int64,
   prior : Option[ReadPositions] = None,
   record_absent : Bool = false,
+  prior_was_past : Option[Bool] = None,
 ) -> sql::SqlResult[Option[(Int64, Int)]] {
   let local_pending = (self.woke.local_pending_read_i64)(thread)
-  if thread >= -2147483648L && thread <= 2147483647L {
-    return match set_read_counted(b, station, thread.to_int(), n, record_absent, prior=prior, local_pending=local_pending) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok((pos, c)) => {
-        self.note_unread_cleared(c, thread.to_int())
-        sql::SqlResult::Ok(pos)
-      }
-    }
-  }
-  let mut result_pos : Option[(Int64, Int)] = None
-  let current = match prior {
-    Some(rows) => sql::SqlResult::Ok(rows.values.get(thread))
-    None => store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
-      (r.col_opt_int64(0), r.col_opt_int64(1))
-    })
-  }
-  match current {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some((cur_read, cur_last))) => {
-      let already_past = match cur_read { Some(r) => r >= n; None => false }
-      if !already_past {
-        let covers_last = match cur_last { None => true; Some(l) => n >= l }
-        let (sql_stmt, params, un) = if covers_last {
-          ("UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", [sql::SqlParam::Int64(n), sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], 0)
-        } else {
-          ("UPDATE thread SET read = ? WHERE station = ? AND id = ?", [sql::SqlParam::Int64(n), sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], -1)
-        }
-        match b.run_typed(sql_stmt, params~) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => result_pos = Some((n, un))
-        }
-      }
-    }
-    sql::SqlResult::Ok(None) => ()
-  }
-  let c_params = [sql::SqlParam::Int64(n), sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)]
-  let _ = match b.run_typed(store::sql_chat_set_unread(), params=c_params) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
-  }
-  if local_pending <= n {
-    let _ = match b.run_typed(store::sql_chat_materialize_unread_null(), params=c_params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
-    }
-  }
-  match b.run_typed(store::sql_chat_set_unread_legacy_json(), params=c_params) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(legacy) => {
-      if legacy > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
-        match b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND (req_id IN (SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2) OR req_id IN (SELECT session FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2 AND session IS NOT NULL))", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
+  self.sync_soon_confirmed_null_sigs(notify=false)
+  match set_read_counted(b, station, thread, n, record_absent, prior=prior, local_pending=local_pending, skip_clear=true, check_shared_mark=prior_was_past.is_none()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((pos, _, ap)) => {
+      let strict_null = self.is_strict_null_read(thread, n, ap || prior_was_past.unwrap_or(false))
+      match self.clear_thread_chat_covered_in_burst(b, station, thread, n, prior_has_sc=None, strict_null=strict_null, local_pending=local_pending) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => {
+          self.note_unread_cleared(c, if thread >= -2147483648L && thread <= 2147483647L { thread.to_int() } else { 0 })
+          sql::SqlResult::Ok(pos)
         }
       }
     }
   }
-  sql::SqlResult::Ok(result_pos)
 }

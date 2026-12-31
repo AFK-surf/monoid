@@ -22,7 +22,7 @@ test "desk: a web service asked as a page is its chat with the service beside it
   sfapp::new_run()
   // (its agent's services known to the chat: the core keeps only a tab of one of them)
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   // (a window whose side panel holds the whole of its bar, a press's room round each key: a 1280's leaves its size and
   // how far it came to its ⋯)
@@ -75,7 +75,7 @@ test "desk: a web service asked as a page is its chat with the service beside it
 test "desk: a visualization opened aside is a tab beside its chat, served from here with its name in the bar" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-viz")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:65:11-65:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -268,7 +268,7 @@ fn press_full(t : ui::Tester) -> Unit {
 test "desk: a web service beside its chat goes over the whole window by the panel's 全屏, the same page and site view across it, and back by Escape and by 移到侧边, its tab staying" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:107:11-107:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -314,7 +314,7 @@ test "desk: a web service beside its chat goes over the whole window by the pane
 test "desk: a web service or a visualization asked opens over the whole window as its chat's tab, closed with it; with ⌘ held, beside" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-viz")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:153:11-153:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -362,7 +362,7 @@ test "desk: a web service or a visualization asked opens over the whole window a
 test "desk: viz_open_side and viz_open(full=false) open HTML visualization in side panel without full-window" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-viz")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.pion:214@stillfail")
   t.run_for(ui::move_most_ms)
@@ -389,7 +389,7 @@ test "desk: a service up pressed in 任务 beside the chat opens over the whole 
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-jobs-side"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:201:11-201:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -432,7 +432,7 @@ test "desk: a service up pressed in 任务 beside the chat opens over the whole 
 test "desk: wherever the pointer shows the side panel's edge's ↔, a drag from there sets its width (its room round it as the pointer lights it)" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:221:11-221:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -485,7 +485,7 @@ test "desk: a web service beside its chat laid out at a size through its sizes b
   sf::presenters_reset()
   sfapp::new_run()
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   // (its corners said by desk_corners: the one known)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, corners_held=false, loc="src/sfapp_pages_test/desk_service_test.mbt:278:11-278:121@stillfail")
@@ -544,7 +544,7 @@ test "desk: a web service beside its chat laid out at a size through its sizes b
 test "desk: a web service beside its chat sent to a window of its own and back by its 移到侧边: the same page and site view all along, opened once and never closed, drawn by one window at a time" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:335:11-335:101@stillfail")
   t.set_window_opens(true)
@@ -618,7 +618,7 @@ test "desk: a web service in a window of its own on a Mac and on Windows, its bu
     let at = "platform \{platform}"
     sfapp::new_run()
     let src = sffixture::fixture("chat-info")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=platform, window_inset=true, window_corner=if platform == 3 { 8.0 } else { 16.0 }, loc="src/sfapp_pages_test/desk_service_test.mbt:409:13-417:6@stillfail")
     t.set_window_opens(true)
@@ -678,7 +678,7 @@ test "desk: a visualization over the whole window alone, the panel closed: the p
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-viz"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:487:11-487:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -735,7 +735,7 @@ test "desk: closing a fullscreen service tab via side_change while chat.tabs.clo
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:552:11-552:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -784,7 +784,7 @@ test "desk: closing a fullscreen service tab via side_change while chat.tabs.clo
 test "desk: replacing a lone fullscreen service with another tab closes the service without leaking it" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-jobs-side")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:599:11-599:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -803,7 +803,7 @@ test "desk: replacing a lone fullscreen service with another tab closes the serv
   if !(site_opens() == 1) { panic("assert_eq failed at desk_service_test.mbt:613: one site view opened") }
   if !(site_closes() == 0) { panic("assert_eq failed at desk_service_test.mbt:614: none closed yet") }
   // Reopening the same lone fullscreen tab with a ChatRef missing title/station_name keeps it open.
-  let bare : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let bare : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   sfbase::tab_full_open(bare, "service:j-web", lone=true)
   t.frame()
   t.frame()
@@ -834,7 +834,7 @@ test "desk: closing a lone fullscreen service opened from 任务 leaves the pane
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-jobs-side"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:657:11-657:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -872,7 +872,7 @@ test "desk: a web service asked with the panel closed opens over the whole windo
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-info"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:700:11-700:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -907,7 +907,7 @@ test "desk: a web service over the whole window alone put beside by 移到侧边
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-info"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:740:11-740:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -936,7 +936,7 @@ test "desk: a web service over the whole window alone sent to a window of its ow
   sfapp::new_run()
   let said : Array[String] = []
   let src = calls_noted(sffixture::fixture("chat-info"), said)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:770:11-770:101@stillfail")
   t.set_window_opens(true)
@@ -994,7 +994,7 @@ fn open_held(base : sfbase::Source, held : Array[(String) -> Unit]) -> sfbase::S
 ///|
 /// A Tester on `src` (chat-info's) with ws1/st1's web service j-web over the whole window alone, as a press asks it.
 fn lone_service(src : sfbase::Source, loc : String) -> ui::Tester {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc=loc)
   t.run_for(ui::move_most_ms)
@@ -1011,7 +1011,7 @@ test "desk: 移到侧边 of a web service over the whole window alone keeps it t
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:820:11-820:101@stillfail")
   let site = service_site_id("j-web")
   let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
@@ -1044,7 +1044,7 @@ test "desk: 移到侧边 refused by the core leaves the web service over the who
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:860:11-860:101@stillfail")
   let svc_key = sfbase::service_key("ws1/st1", "j-web")
   let site_closes = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("close ") }).length() }
@@ -1076,7 +1076,7 @@ test "desk: 移到侧边 waiting, the web service closed and opened over the who
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:890:11-890:101@stillfail")
   t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
   t.frame()
@@ -1114,7 +1114,7 @@ test "desk: 移到侧边 answered before the core's tabs say it, the layer close
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:930:11-930:101@stillfail")
   t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
   t.frame()
@@ -1159,7 +1159,7 @@ test "desk: 移到侧边 answered but left out of the core's tabs (a job ended):
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:980:11-980:101@stillfail")
   t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
   t.frame()
@@ -1185,7 +1185,7 @@ test "desk: 移到侧边 refused leaves the panel's front as it was: a page of t
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1005:11-1005:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -1224,7 +1224,7 @@ test "desk: 移到侧边 answered two frames before the core's tabs say it: the 
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:1040:11-1040:101@stillfail")
   let site = service_site_id("j-web")
   let site_opens = fn() { collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length() }
@@ -1251,7 +1251,7 @@ test "desk: 移到侧边 answered two frames before the core's tabs say it: the 
 /// its 移到侧边 pressed and held (`held`), then sent to a window of its own, the core's open let through after: the
 /// Tester and that window's id.
 fn beside_then_window(src : sfbase::Source, held : Array[(String) -> Unit], loc : String) -> (ui::Tester, Int) {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc=loc)
   t.set_window_opens(true)
@@ -1292,7 +1292,7 @@ test "desk: 移到侧边 waiting, the web service sent to a window of its own, t
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-info"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let (t, wid) = beside_then_window(src, held, "src/sfapp_pages_test/desk_service_test.mbt:1070:11-1070:101@stillfail")
   // (the window draws it; the panel here none of it, not opened blank)
   if !(bars_in(t, wid) == 1) { panic("assert_eq failed: its bar in its window") }
@@ -1313,7 +1313,7 @@ test "desk: 任务 beside the chat, the web service over the whole window sent b
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat-jobs-side"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let (t, wid) = beside_then_window(src, held, "src/sfapp_pages_test/desk_service_test.mbt:1100:11-1100:101@stillfail")
   if !(bars_in(t, wid) == 1) { panic("assert_eq failed: its bar in its window") }
   if !(t.all(.Button, label="刷新").length() == 0) { panic("assert_eq failed: none of its bar here") }
@@ -1337,7 +1337,7 @@ test "desk: a web service beside its chat sent to a window of its own, the core 
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1130:11-1130:101@stillfail")
   t.set_window_opens(true)
@@ -1369,7 +1369,7 @@ test "desk: a picture over the whole window alone, 移到侧边 answered, closed
   sfapp::new_run()
   let held : Array[(String) -> Unit] = []
   let src = open_held(sffixture::fixture("chat"), held)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1110:11-1110:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -1403,7 +1403,7 @@ test "desk: a picture over the whole window alone, 移到侧边 answered, closed
 test "desk: a web service over the whole window alone, the same tab come live in the panel meanwhile: closed over the whole window, the panel keeps it and draws it" {
   sfapp::new_run()
   let src = sffixture::fixture("chat-info")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = lone_service(src, "src/sfapp_pages_test/desk_service_test.mbt:920:11-920:101@stillfail")
   let svc_key = sfbase::service_key("ws1/st1", "j-web")
   // (as a change raced it there: the core's tabs alone told)
@@ -1433,7 +1433,7 @@ test "desk: on the tape (中屏), a web service beside 任务 sent to a window o
       (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=900.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.mbt:1200:11-1200:101@stillfail")
   t.set_window_opens(true)

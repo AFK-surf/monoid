@@ -246,8 +246,12 @@ fn marks_fingerprint(
         Some(v) => v.to_string()
         None => "-"
       }
+      let crd = match viewer_confirmed_read_of_i64(marks, station, th.to_string()) {
+        Some(v) => v.to_string()
+        None => "-"
+      }
       let h = if marks.hidden.get(tk).is_some() { "1" } else { "0" }
-      "P:" + pin_s + "|R:" + rd + "|H:" + h + "|S:" + slack
+      "P:" + pin_s + "|R:" + rd + "|C:" + crd + "|H:" + h + "|S:" + slack
     }
   }
 }
@@ -364,17 +368,16 @@ fn build_listed_chat(
   // Prefer SQL `chat.unread` column over stripped `chat.json` (matches `client/core-ts/src/db/chats.ts`).
   let mut unread = match db_unread {
     Some(u) => u != 0
-    None => j_bool(raw, "unread")
+    None => j_json_unread(raw)
   }
   let mut hidden = j_opt_bool(raw, "hidden")
   match thread {
     Some(th) => {
       let tk = station_brief.address + ":" + th.to_string()
-      match (db_unread, viewer_read_of_i64(marks, station_brief.address, th.to_string())) {
-        (None, Some(read_seq)) => {
-          unread = parse_strict_last_seq_i64(raw) > read_seq
-        }
-        _ => ()
+      if db_unread is None {
+        let lseq = parse_strict_last_seq_i64(raw)
+        let rm = if lseq > 0L { viewer_read_of_i64(marks, station_brief.address, th.to_string()) } else { viewer_confirmed_read_of_i64(marks, station_brief.address, th.to_string()) }
+        if rm is Some(read_seq) { unread = lseq > read_seq }
       }
       if marks.hidden.get(tk).is_some() {
         hidden = Some(true)
@@ -430,7 +433,12 @@ fn build_listed_chat(
             }
           }
         }
-        Some(core_bus::TypedRowMessage::{ seq: last_seq, by: Some(core_bus::TypedLastBy::{ mine: last_mine }), preview })
+        let last_ts = match j_opt_str(last_obj, "ts") { Some(s) if s.length() > 0 => Some(s); _ => None }
+        let last_ck = match j_opt_str(last_obj, "clientKey") {
+          Some(s) if s.length() > 0 => Some(s)
+          _ => match j_opt_str(last_obj, "idem") { Some(s) if s.length() > 0 => Some(s); _ => None }
+        }
+        Some(core_bus::TypedRowMessage::{ seq: last_seq, by: Some(core_bus::TypedLastBy::{ mine: last_mine }), preview, ts: last_ts, client_key: last_ck })
       }
       _ => None
     }

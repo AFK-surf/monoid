@@ -114,10 +114,10 @@ test "大屏, at 60 and 120 frames a second: the workspace in view sent to a win
     if ws_seen(t, src, 0).0 != other { panic("\{at}: the first still shows \{ws_seen(t, src, 0).0}") }
     if t.window_title(wid=wid) != first_name { panic("\{at}: titled \{t.window_title(wid=wid)}") }
     // a chat of it on top there: titled by it and the workspace
-    t.in_window(wid, fn() { sfbase::open_page(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "" })) })
+    t.in_window(wid, fn() { sfbase::open_page(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "", chat_id: "" })) })
     t.run_for(ui::move_most_ms)
     if t.window_title(wid=wid) != "整理发布清单 — " + first_name { panic("\{at}: titled \{t.window_title(wid=wid)} with a chat on top") }
-    if ws_seen(t, src, 0).1.contains(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "" })) { panic("\{at}: its chat opened in the first") }
+    if ws_seen(t, src, 0).1.contains(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "", chat_id: "" })) { panic("\{at}: its chat opened in the first") }
     // the prefs keep it
     if !wsw_kept(calls).contains("\"" + first + "\"") { panic("\{at}: not kept: \{wsw_kept(calls)}") }
     // the first's list of workspaces (its rail's key pressed) marks it; its row pressed brings that window to the
@@ -253,7 +253,7 @@ test "大屏, at 60 and 120 frames a second: a notice's chat, a link's and one o
     t.run_for(ui::move_most_ms)
     let wid = t.windows_beside()[0].0
     let before = ws_seen(t, src, 0)
-    let r = sfbase::ChatRef::{ station: other + "/st1", session: "s-notice", title: "", station_name: "" }
+    let r = sfbase::ChatRef::{ station: other + "/st1", session: "s-notice", title: "", station_name: "", chat_id: "" }
     // a notice tapped in the first: opened in the workspace's window, at its message
     let fronted = t.window_ids_fronted().length()
     sfbase::open_item(src, other, r.station, r.session, None, Some(3.0))
@@ -398,7 +398,7 @@ test "大屏, at 60 and 120 frames a second: the chat read in the workspace sent
     let src = ws_calls(sffixture::fixture("home"), [])
     let t = wsw_tester(src, fps)
     let first = ws_seen(t, src, 0).0
-    let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-review", title: "Review", station_name: "" })
+    let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-review", title: "Review", station_name: "", chat_id: "" })
     sfbase::open_page(p)
     t.run_for(ui::move_most_ms)
     if !ws_seen(t, src, 0).1.contains(p) { panic("\{at}: setup failed") }
@@ -409,7 +409,7 @@ test "大屏, at 60 and 120 frames a second: the chat read in the workspace sent
     let new_view = ws_seen(t, src, wid).1.contains(p)
     if old_view || !new_view { panic("\{at}: split: chat in previous window=\{old_view}, in new owner=\{new_view}") }
     // another chat read there, then taken back: the first shows it
-    let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-merge", title: "Merge", station_name: "" })
+    let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-merge", title: "Merge", station_name: "", chat_id: "" })
     t.in_window(wid, fn() { sfbase::open_page(q) })
     t.run_for(ui::move_most_ms)
     if !ws_seen(t, src, wid).1.contains(q) { panic("\{at}: setup failed") }
@@ -431,12 +431,12 @@ test "大屏: a chat link parsed in the first window, of a workspace in a window
   t.run_for(ui::move_most_ms)
   let wid = sfbase::workspace_window_of(other).unwrap_or(0)
   let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "chat", workspace: other, station: "st1", chat: "s-review" }
-  let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-review", title: "", station_name: "" })
+  let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-review", title: "", station_name: "", chat_id: "" })
   sfbase::open_target(src, target, false, None) |> ignore
   t.run_for(ui::move_most_ms)
   if ws_seen(t, src, 0).1.contains(p) || !ws_seen(t, src, wid).1.contains(p) { panic("internal chat link missed its workspace owner") }
   // over the page in view (a chat's link in a message): the same
-  let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-over", title: "", station_name: "" })
+  let q = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-over", title: "", station_name: "", chat_id: "" })
   sfbase::open_page_over(q)
   t.run_for(ui::move_most_ms)
   if ws_seen(t, src, 0).1.contains(q) || !ws_seen(t, src, wid).1.contains(q) { panic("a chat opened over the page missed its workspace owner") }
@@ -529,7 +529,7 @@ test "大屏: the workspace the first window shows sent to a window of its own f
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
   let other = if first == "ws1" { "ws2" } else { "ws1" }
-  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "" })
+  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "", chat_id: "" })
   sfbase::open_page(page)
   sfbase::workspace_window_open(other) |> ignore
   t.run_for(ui::move_most_ms)
@@ -549,7 +549,7 @@ test "大屏: a notice's item of a chat in a window of its own brings that chat'
   let src = ws_calls(sffixture::fixture("home"), [])
   let t = wsw_tester(src, 60.0)
   let ws = "ws1"
-  let r = sfbase::ChatRef::{ station: ws + "/st1", session: "s-c1", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: ws + "/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   sfbase::workspace_window_open(ws) |> ignore
   t.run_for(ui::move_most_ms)
   guard sfbase::workspace_window_of(ws) is Some(work) else { panic("setup: no workspace window") }
@@ -597,7 +597,7 @@ test "大屏: back to an entry of a workspace in a window of its own brings it i
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
   let other = if first == "ws1" { "ws2" } else { "ws1" }
-  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "History", station_name: "" })
+  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "History", station_name: "", chat_id: "" })
   sfbase::open_page(page)
   t.run_for(ui::move_most_ms)
   sfbase::switch_workspace_to(src, other)
@@ -651,7 +651,7 @@ test "大屏: forward to a workspace in a window of its own reaches it only whil
     let t = wsw_tester(src, 60.0)
     let first = ws_seen(t, src, 0).0
     let other = if first == "ws1" { "ws2" } else { "ws1" }
-    let chat = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "" })
+    let chat = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "", chat_id: "" })
     sfbase::open_page(chat)
     t.run_for(ui::move_most_ms)
     sfbase::switch_workspace_to(src, other)

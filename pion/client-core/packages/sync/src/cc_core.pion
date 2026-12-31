@@ -236,6 +236,7 @@ pub struct ClientCore {
   history : HistoryState
   // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
   read_recovery : ReadRecoveryState
+  deferred_read_terminals_by_sub : Map[String, DeferredReadTerminals]
   // chat opening sync, visited-open jump/backfill, F2a boost, and live `said` motion (cc_chat_open_sync.pion)
   chat_open_sync : ChatOpenSyncState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
@@ -843,6 +844,7 @@ pub fn ClientCore::new(
     station_wants: None,
     history: HistoryState::new(),
     read_recovery: ReadRecoveryState::new(),
+    deferred_read_terminals_by_sub: Map::new(),
     chat_open_sync: ChatOpenSyncState::new(),
     releases_told: 0L,
     asks: AsksState::new(),
@@ -1213,6 +1215,7 @@ pub fn ClientCore::new(
   core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
+  core.restore_persisted_reads_on_start()
   core
 }
 

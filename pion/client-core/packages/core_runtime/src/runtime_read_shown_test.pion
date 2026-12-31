@@ -58,7 +58,7 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
   // Stateful in-memory table backing `chat`, `thread`, `entry`, and `meta` (`read-asked`).
   let unread = [1]
   let tone : Array[Option[String]] = [Some("done")]
-  let read_asked_meta : Array[Option[String]] = [None]
+  let read_asked_meta : Map[String, String] = Map::new()
   let chat_json = fn() -> String {
     "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Chat 7\",\"agents\":[{\"key\":\"k1\",\"runtime\":\"claude\"}],\"last\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"New update\",\"createdAt\":3},\"mine\":true,\"lastActiveAt\":1790000000000,\"by\":\"alice@example.com\",\"messages\":3}"
   }
@@ -81,13 +81,18 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
     if stmt == store::sql_chat_rows_read_asked() {
       if unread[0] == 1 {
         let t = match tone[0] { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
-        return Some([base_codec::json_arr([base_codec::json_str("k1"), t])])
+        return Some([base_codec::json_arr([base_codec::json_str("k1"), t, base_codec::json_int(3)])])
       }
       return Some([])
     }
-    if stmt == store::sql_chat_set_unread() || stmt == store::sql_chat_set_unread_legacy_json() {
-      let th_ok = match p[2] { base_codec::Json::Num(n, _) => n.to_int() == 7; _ => false }
-      if param_text(p, 1) == station && th_ok {
+    if stmt == store::sql_chat_set_unread() || stmt == store::sql_chat_set_unread_legacy_json() || (stmt.contains("UPDATE chat SET unread = 0") && stmt.contains("json_each(?2)")) {
+      let th_ok = if stmt.contains("json_each(?2)") {
+        param_text(p, 0) == station && param_text(p, 1).contains("k1")
+      } else {
+        let th_match = match p[2] { base_codec::Json::Num(n, _) => n.to_int() == 7; _ => false }
+        param_text(p, 1) == station && th_match
+      }
+      if th_ok {
         unread[0] = 0
         if tone[0] == Some("done") {
           tone[0] = None
@@ -98,7 +103,8 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
     }
     if stmt == store::sql_chat_row_unread_again() {
       if param_text(p, 1) == station && param_text(p, 2) == "k1" {
-        unread[0] = 1
+        let is_null = p.length() >= 10 && match p[9] { base_codec::Json::Num(n, _) => n.to_int() == 1; _ => false }
+        unread[0] = if is_null { 1 } else if p.length() >= 9 { match p[8] { base_codec::Json::Num(n, _) => n.to_int(); _ => 1 } } else { 1 }
         if tone[0].is_none() {
           tone[0] = match p[0] { base_codec::Json::Str(v) => Some(v); _ => None }
         }
@@ -107,17 +113,40 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
       return Some([])
     }
     if stmt == store::sql_meta_get() {
-      return match read_asked_meta[0] {
+      return match read_asked_meta.get(param_text(p, 0)) {
         Some(v) => Some([base_codec::json_arr([base_codec::json_str(v)])])
         None => Some([])
       }
     }
+    if stmt == "SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2" {
+      let lo = param_text(p, 0)
+      let hi = param_text(p, 1)
+      let out_r : Array[base_codec::Json] = []
+      for k in read_asked_meta.keys() {
+        if k >= lo && k < hi {
+          if let Some(v) = read_asked_meta.get(k) { out_r.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])) }
+        }
+      }
+      return Some(out_r)
+    }
+    if stmt == "SELECT key, value FROM meta WHERE key = ?1 OR (key >= ?2 AND key < ?3)" {
+      let eq_k = param_text(p, 0)
+      let lo = param_text(p, 1)
+      let hi = param_text(p, 2)
+      let out_r : Array[base_codec::Json] = []
+      for k in read_asked_meta.keys() {
+        if k == eq_k || (k >= lo && k < hi) {
+          if let Some(v) = read_asked_meta.get(k) { out_r.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])) }
+        }
+      }
+      return Some(out_r)
+    }
     if stmt == store::sql_meta_put() {
-      read_asked_meta[0] = Some(param_text(p, 1))
+      read_asked_meta.set(param_text(p, 0), param_text(p, 1))
       return Some([base_codec::json_int(1)])
     }
     if stmt == store::sql_meta_delete() {
-      read_asked_meta[0] = None
+      read_asked_meta.remove(param_text(p, 0))
       return Some([base_codec::json_int(1)])
     }
     if stmt == store::sql_chat_window() {
@@ -159,12 +188,21 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
   let marks1 = emitted_view(91L, previous=marks0)
   rgn_must(rrs_find_row_unread(chats1, "k1") == Some(false), "while PUT is held, chats must emit k1 read: " + base_codec::json_stringify(chats1))
   rgn_must(rrs_ws_mark_unread(marks1, IT_WS1) == 0, "while PUT is held, workspaceMarks must clear unread: " + base_codec::json_stringify(marks1))
-  // 3. Refuse PUT /threads/7/read with 503: emitted values roll back to unread and workspace mark restored.
+  // 3. Transient 503 keeps k1 read and parked (never flips back to unread).
   unsafe { pion_rt_test_emitted_clear() }
   let _ = st.answer("PUT", "/threads/7/read", 503, "{}")
   rgn_settle(h, sess)
+  rgn_must(unread[0] == 0, "after 503, chat row stays read (unread=0)")
+  rgn_must(sess.core.read_recovery.parked.length() == 1, "after 503, read is parked for retry")
+  // 4. Reconnect replays PUT /threads/7/read; permanent 403 refusal rolls back to unread and restores workspace mark.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_reached_again(station)
+  rgn_settle(h, sess)
+  rgn_must(st.count("PUT", "/threads/7/read") == 2, "reconnect replayed parked PUT")
+  let _ = st.answer("PUT", "/threads/7/read", 403, "{}")
+  rgn_settle(h, sess)
   let chats2 = emitted_view(90L, previous=chats1)
   let marks2 = emitted_view(91L, previous=marks1)
-  rgn_must(rrs_find_row_unread(chats2, "k1") == Some(true), "after 503 refusal, chats must roll back k1 unread: " + base_codec::json_stringify(chats2))
-  rgn_must(rrs_ws_mark_unread(marks2, IT_WS1) == 1, "after 503 refusal, workspaceMarks must restore 1 unread: " + base_codec::json_stringify(marks2))
+  rgn_must(rrs_find_row_unread(chats2, "k1") == Some(true), "after 403 refusal, chats must roll back k1 unread: " + base_codec::json_stringify(chats2))
+  rgn_must(rrs_ws_mark_unread(marks2, IT_WS1) == 1, "after 403 refusal, workspaceMarks must restore 1 unread: " + base_codec::json_stringify(marks2))
 }

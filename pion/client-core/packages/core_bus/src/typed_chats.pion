@@ -224,10 +224,15 @@ pub struct TypedRowTime {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedRowMessage {
   pub seq : Int64
   pub by : Option[TypedLastBy]
   pub preview : String
+  #json(default = None)
+  pub ts : Option[String]
+  #json(default = None)
+  pub client_key : Option[String]
 }
 
 #derive(Eq, Json)

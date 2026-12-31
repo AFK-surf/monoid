@@ -258,7 +258,7 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
   for m in core.local_outbox.queued_messages.values() {
     let mut n = -1
     for e in server { if e.1 == m.client_key { n = e.0 } }
-    return Some(prop::failure(CU_OUTBOX, "outbox still holds " + m.client_key + " " + m.state + " seq=" + m.seq.unwrap_or(-1).to_string() + " (station n=" + n.to_string() + ", entries kept here for thread 7: " + (match store::log_max_n(core.db, "entry", "ws/s1", 7) { sql::SqlResult::Ok(x) => x.to_string(); _ => "?" }) + ") raw=" + base_codec::json_stringify(m.raw_json)))
+    return Some(prop::failure(CU_OUTBOX, "outbox still holds " + m.client_key + " " + m.state + " seq=" + m.seq.unwrap_or(-1L).to_string() + " (station n=" + n.to_string() + ", entries kept here for thread 7: " + (match store::log_max_n(core.db, "entry", "ws/s1", 7) { sql::SqlResult::Ok(x) => x.to_string(); _ => "?" }) + ") raw=" + base_codec::json_stringify(m.raw_json)))
   }
   if sent.length() > 0 && seen.parts == 0 { return Some(prop::failure(CU_PARTS, "no file part was ever sent")) }
   core.stop()

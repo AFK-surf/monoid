@@ -416,7 +416,10 @@ pub fn ensure_moved(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
   match db.exec(sql_ensure_shared_sidecar()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ensure_sync_tag(db)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("shared_mark", true)
+      ensure_sync_tag(db)
+    }
   }
 }
 

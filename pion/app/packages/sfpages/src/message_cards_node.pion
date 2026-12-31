@@ -722,7 +722,7 @@ fn security_from_card(core : settings::Core, here : MessageNodeHere, kind : Stri
   let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
   let ws = settings::workspace_of(th_st)
   let account = signals::untracked(fn() { settings::here_of(core, ws, "") })
-  let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "" }
+  let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "", chat_id: "" }
   sfbase::security_return.set(Some(sfbase::SecurityReturn::{
     kind, chat, request, title: if title == "" { chat.title } else { title }, station: th_st, ws, sub: account.sub,
   }))

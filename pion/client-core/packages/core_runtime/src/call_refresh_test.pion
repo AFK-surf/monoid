@@ -134,10 +134,11 @@ test "call refresh: bad parameters leave pages alone, offline reads park and ove
     unsafe { pion_rt_test_emitted_clear() }
     pf_send("{\"id\":92,\"call\":\"" + pair.0 + prefix + pair.1 + "}}")
     fsl_wakes(sess)
-    must_hold(emitted_text().contains("offline"), pair.0 + emitted_text())
     if pair.0 == "chat.read" {
+      must_hold(emitted_text().contains("\"waiting\":true") && !emitted_text().contains("\"error\""), pair.0 + emitted_text())
       must_hold(sess.core.read_recovery.parked.length() == 1, "parked")
     } else {
+      must_hold(emitted_text().contains("offline"), pair.0 + emitted_text())
       must_hold(fus_lines(11L).length() >= 2, "applied and rolled back " + emitted_text())
     }
     unsafe { pion_rt_test_emitted_clear() }

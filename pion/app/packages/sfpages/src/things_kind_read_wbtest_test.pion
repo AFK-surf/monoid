@@ -56,7 +56,7 @@ fn things_picture(name : String, width? : Double, height? : Double, thumbhash? :
 /// station's thumbnail of it `thumb` ("" none yet), pictures of `images` known to the host.
 fn things_tile_tester(file : core_bus::TypedThingFile, w : Double, h : Double, thumb : String, images : Array[(String, Int, Int)]) -> ui::Tester {
   let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(_, _, _) { thumb } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "st", session: "ag", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "st", session: "ag", title: "", station_name: "", chat_id: "" }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() {

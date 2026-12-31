@@ -233,10 +233,15 @@ pub struct TypedChatLastBy {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatRowMessage {
   pub seq : Int64
   pub by : Option[TypedChatLastBy]
   pub preview : String
+  #json(default = None)
+  pub ts : Option[String]
+  #json(default = None)
+  pub client_key : Option[String]
 }
 
 #derive(Eq, Json)
@@ -904,6 +909,7 @@ pub struct TypedChatView {
   #json(default = false)
   pub pending : Bool
   pub key : Option[String]
+  pub chat_id : Option[String]
   pub failed : Option[String]
   pub connection : Option[TypedLinkShown]
   pub station_update : Option[TypedStationUpdateNotice]

@@ -74,7 +74,7 @@ fn chat_open_place(list : ChatBodyList, v : sfbase::ChatView, kept : Option[sfba
     return Some(("line", 0, .UnderBar(gap("line") - (top - cover) - lead)))
   }
   // (its last message, looked for from its end, walking across any trailing joined cards)
-  let newest = chat_read_max_seq_through(rows, rows.keys.length() - 1)
+  let newest = chat_read_max_seq_through(rows, rows.keys.length() - 1).0
   if kept is Some(p) && p.bottom >= 0.0 && p.bottom == newest {
     return Option::None
   }

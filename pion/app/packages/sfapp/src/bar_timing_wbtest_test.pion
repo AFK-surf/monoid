@@ -190,7 +190,7 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   t.frame()
   if !(told == ["placed stations → profiles"]) { panic("assert_eq failed at bar_timing_wbtest.mbt:197: cancelled timer must not fire later") }
   // 4. Archive Chat y -> Chats Chat z while Chat z first value is held: old Chat y must NOT satisfy built("chats")
-  let chat_y : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "归档对话", station_name: "Willow" }
+  let chat_y : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "归档对话", station_name: "Willow", chat_id: "" }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     sfbase::app.nav.replace_above(1, [.Archived, .Chat(chat_y)])
   })
@@ -215,7 +215,7 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.frame()
   if !(told == ["placed archive → chats"]) { panic("assert_eq failed at bar_timing_wbtest.mbt:223") }
-  let chat_x : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一对话", station_name: "Willow" }
+  let chat_x : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一对话", station_name: "Willow", chat_id: "" }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(sfbase::Page::Chat(chat_x)) })
   t.run_for(ui::move_most_ms)
   if !(sfbase::bar_timed.v is Option::None) { panic("assertion failed at bar_timing_wbtest.mbt:227: pushing another ready Chat must cancel pending bar_timed for held Chat z") }

@@ -91,7 +91,7 @@ fn wide_budget_open(w : Double, h : Double, platform : Int, a11y? : Bool, local_
         station: first.station,
         session: first.session,
         title: first.title,
-        station_name: first.station_name,
+        station_name: first.station_name, chat_id: "",
       }
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([sfbase::Page::Chat(r)]) })
       t.run_for(sfapptest::kept_switch_over_ms)
@@ -751,7 +751,7 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
         station: first.station,
         session: first.session,
         title: first.title,
-        station_name: first.station_name,
+        station_name: first.station_name, chat_id: "",
       }
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([sfbase::Page::Chat(r)]) })
       t.run_for(sfapptest::kept_switch_over_ms)

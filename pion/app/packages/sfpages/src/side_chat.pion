@@ -45,7 +45,7 @@ pub fn side_tab_chat(tab : String) -> Option[sfbase::ChatRef] {
   let station = utf16::exact_view(rest, end=i)
   let session = utf16::exact_view(rest, start=i + 1)
   guard station != "" && session != "" else { return Option::None }
-  Some(sfbase::ChatRef::{ station, session, title: "", station_name: "" })
+  Some(sfbase::ChatRef::{ station, session, title: "", station_name: "", chat_id: "" })
 }
 
 ///|

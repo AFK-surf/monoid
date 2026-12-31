@@ -695,19 +695,10 @@ pub fn parse_strict_last_seq_i64(doc : base_codec::Json) -> Int64 {
   }
 }
 
-/// Exact non-negative `Int64` effective read position:
-/// `pending_reads_i64` -> `pending_reads` -> `db_reads_i64` -> `db_reads` -> `extra_db_reads` -> unmirrored `reads`.
-/// Negative values are ignored to stay aligned with SQL `CAST(sm_rd.v AS INTEGER) >= 0`.
-pub fn viewer_read_of_i64(marks : ViewerMarks, station : String, th_s : String) -> Option[Int64] {
+/// Confirmed-only non-negative `Int64` read position (excludes unconfirmed optimistic `pending_reads*`).
+/// Used for NULL-seq rows with `unread IS NULL` so an optimistic thread read never hides an excluded row (R20 P1-2).
+pub fn viewer_confirmed_read_of_i64(marks : ViewerMarks, station : String, th_s : String) -> Option[Int64] {
   let mk = viewer_mark_key(station, th_s)
-  match marks.pending_reads_i64.get(mk) {
-    Some(seq) => return if seq >= 0L { Some(seq) } else { None }
-    None => ()
-  }
-  match marks.pending_reads.get(mk) {
-    Some(seq) => return if seq >= 0 { Some(seq.to_int64()) } else { None }
-    None => ()
-  }
   match marks.db_reads_i64.get(mk) {
     Some(seq) => return if seq >= 0L { Some(seq) } else { None }
     None => ()
@@ -727,11 +718,26 @@ pub fn viewer_read_of_i64(marks : ViewerMarks, station : String, th_s : String) 
   }
 }
 
-/// True when none of the pending, confirmed DB, extra DB, or unmirrored read maps holds `(station, th_s)`.
-pub fn viewer_read_uncovered(marks : ViewerMarks, station : String, th_s : String) -> Bool {
+/// Exact non-negative `Int64` effective read position:
+/// `pending_reads_i64` -> `pending_reads` -> `db_reads_i64` -> `db_reads` -> `extra_db_reads` -> unmirrored `reads`.
+/// Negative values are ignored to stay aligned with SQL `CAST(sm_rd.v AS INTEGER) >= 0`.
+pub fn viewer_read_of_i64(marks : ViewerMarks, station : String, th_s : String) -> Option[Int64] {
   let mk = viewer_mark_key(station, th_s)
-  if marks.pending_reads_i64.contains(mk) || marks.pending_reads.contains(mk) ||
-  marks.db_reads_i64.contains(mk) || marks.db_reads.contains(mk) || marks.extra_db_reads.contains(mk) {
+  match marks.pending_reads_i64.get(mk) {
+    Some(seq) => return if seq >= 0L { Some(seq) } else { None }
+    None => ()
+  }
+  match marks.pending_reads.get(mk) {
+    Some(seq) => return if seq >= 0 { Some(seq.to_int64()) } else { None }
+    None => ()
+  }
+  viewer_confirmed_read_of_i64(marks, station, th_s)
+}
+
+/// True when none of the confirmed DB, extra DB, or unmirrored read maps holds `(station, th_s)` (ignores `pending_reads*`).
+pub fn viewer_confirmed_read_uncovered(marks : ViewerMarks, station : String, th_s : String) -> Bool {
+  let mk = viewer_mark_key(station, th_s)
+  if marks.db_reads_i64.contains(mk) || marks.db_reads.contains(mk) || marks.extra_db_reads.contains(mk) {
     return false
   }
   let raw_k = station + ":" + th_s
@@ -739,6 +745,15 @@ pub fn viewer_read_uncovered(marks : ViewerMarks, station : String, th_s : Strin
     Some(seq) => marks.raw_reads_mirror.get(raw_k) == Some(seq)
     None => true
   }
+}
+
+/// True when none of the pending, confirmed DB, extra DB, or unmirrored read maps holds `(station, th_s)`.
+pub fn viewer_read_uncovered(marks : ViewerMarks, station : String, th_s : String) -> Bool {
+  let mk = viewer_mark_key(station, th_s)
+  if marks.pending_reads_i64.contains(mk) || marks.pending_reads.contains(mk) {
+    return false
+  }
+  viewer_confirmed_read_uncovered(marks, station, th_s)
 }
 
 pub fn viewer_read_of(marks : ViewerMarks, station : String, th_s : String) -> Option[Int] {

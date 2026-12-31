@@ -727,19 +727,23 @@ fn tv_chat_people(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::Type
   core_bus::Rows::of(out)
 }
 
-fn tv_thread_shown(id : Int, surface : String, unread : Int, summary : base_codec::Json) -> core_bus::TypedThreadShown {
+fn tv_thread_shown_i64(id : Int64, surface : String, unread : Int, summary : base_codec::Json) -> core_bus::TypedThreadShown {
   let last_message = match base_codec::json_get(summary, "lastMessage") {
     Some(lm) => Some(core_bus::TypedThreadLast::{ time: tv_said_at_map(base_codec::json_get(lm, "time")) })
     None => None
   }
   core_bus::TypedThreadShown::{
-    id: id.to_int64(),
+    id,
     surface,
     creator: ca_creator(base_codec::json_get(summary, "creator")),
     unread: unread.to_int64(),
     last_message,
     time: tv_said_at_map(base_codec::json_get(summary, "time")),
   }
+}
+
+fn tv_thread_shown(id : Int, surface : String, unread : Int, summary : base_codec::Json) -> core_bus::TypedThreadShown {
+  tv_thread_shown_i64(id.to_int64(), surface, unread, summary)
 }
 
 fn tv_row_watch(agents : Array[session_state::RawSession], lang : String) -> Option[core_bus::TypedChatRowWatch] {
@@ -774,6 +778,68 @@ fn pin_folder_typed(raw : base_codec::Json, ov : ChatChangeOverlay) -> (Option[S
   (Some(fid), at)
 }
 
+/// Full lossless `Int64` chat projection backed by the single `PublishProjectStepper` renderer (R20 Pillar A).
+/// Preserves attachments, quotes, cards, markdown, edits, notices, `TypedThreadShown.id`, and exact `Int64` seq/thread.
+pub fn project_chat_i64(
+  db : sql::Sql,
+  md_store : store::MdStore,
+  station : String,
+  thread : Int64,
+  viewer_email : String,
+  now_ms : Int64,
+  tag_changes : Array[TagChange] = [],
+  rows : Int = 30,
+  page_entries_i64 : Option[Array[(Int64, base_codec::Json)]] = None,
+  edits_past_i64 : Array[(Int64, base_codec::Json)] = [],
+  message_memo : Option[ChatMessages] = None,
+  settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  settle_i64 : Option[(String, Int64, SettledOutbox, Array[(String, Int64)]) -> sql::SqlResult[Unit]] = None,
+  refused_keys : Option[Map[String, Bool]] = None,
+  newer : Bool = false,
+  at_i64 : Option[Int64] = None,
+  at_offset : Option[Double] = None,
+  utc_offset_min : Int = 0,
+  lang : String = "zh",
+  online : Bool = true,
+  station_name : String = "",
+  chat_meta : Option[base_codec::Json] = None,
+  suppress_chat_id : Bool = false,
+  archived_row : Bool = false,
+  compact : Bool = false,
+  notices : Option[NoticeContext] = None,
+  reads : ChatReads = ChatReads::none(),
+  out_thread_read : Option[Array[Option[Int64]]] = None,
+  out_chat_row : Option[Array[base_codec::Json]] = None,
+  held_thread : Option[store::ThreadRead] = None,
+  out_thread : Option[Array[store::ThreadRead]] = None,
+  answered : Option[(String, Int, Int) -> Bool] = None,
+  out_handoff : Option[Array[base_codec::Json]] = None,
+  apart~ : Option[Int64] = None,
+) -> sql::SqlResult[core_bus::TypedChatView] {
+  let stepper = match PublishProjectStepper::new_i64(
+    db, md_store, station, thread, viewer_email, now_ms,
+    tag_changes=tag_changes, rows=rows, page_entries_i64=page_entries_i64, edits_past_i64=edits_past_i64,
+    message_memo=message_memo, settle=settle, settle_i64=settle_i64, refused_keys=refused_keys, newer=newer,
+    at_i64=at_i64, at_offset=at_offset, utc_offset_min=utc_offset_min, lang=lang, online=online,
+    station_name=station_name, chat_meta=chat_meta, suppress_chat_id=suppress_chat_id, archived_row=archived_row, compact=compact,
+    notices=notices, reads=reads, out_thread_read_i64=out_thread_read,
+    out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
+    answered=answered, out_handoff=out_handoff, apart~,
+  ) {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let never = fn() -> Bool { false }
+  while true {
+    match stepper.step(never) {
+      sql::SqlResult::Ok(Some(v)) => return sql::SqlResult::Ok(v)
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(empty_chat_view(viewer_email, "", online, false))
+}
+
 /// Project a chat's detail view (`TypedChatView`) from SQLite with **zero SQL writes** on cold open.
 pub fn project_chat(
   db : sql::Sql,
@@ -788,6 +854,7 @@ pub fn project_chat(
   edits_past : Array[(Int, base_codec::Json)] = [],
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  settle_i64 : Option[(String, Int64, SettledOutbox, Array[(String, Int64)]) -> sql::SqlResult[Unit]] = None,
   refused_keys : Option[Map[String, Bool]] = None,
   newer : Bool = false,
   at : Option[Int] = None,
@@ -797,6 +864,7 @@ pub fn project_chat(
   online : Bool = true,
   station_name : String = "",
   chat_meta : Option[base_codec::Json] = None,
+  suppress_chat_id : Bool = false,
   archived_row : Bool = false,
   compact : Bool = false,
   notices : Option[NoticeContext] = None,
@@ -814,9 +882,9 @@ pub fn project_chat(
   let stepper = match PublishProjectStepper::new(
     db, md_store, station, thread, viewer_email, now_ms,
     tag_changes=tag_changes, rows=rows, page_entries=page_entries, edits_past=edits_past,
-    message_memo=message_memo, settle=settle, refused_keys=refused_keys, newer=newer,
+    message_memo=message_memo, settle=settle, settle_i64=settle_i64, refused_keys=refused_keys, newer=newer,
     at=at, at_offset=at_offset, utc_offset_min=utc_offset_min, lang=lang, online=online,
-    station_name=station_name, chat_meta=chat_meta, archived_row=archived_row, compact=compact,
+    station_name=station_name, chat_meta=chat_meta, suppress_chat_id=suppress_chat_id, archived_row=archived_row, compact=compact,
     notices=notices, reads=reads, given=given, out_thread_read=out_thread_read,
     out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
     answered=answered, out_handoff=out_handoff, out_quota_superseded=out_quota_superseded, apart~,

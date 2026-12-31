@@ -64,7 +64,7 @@ pub fn LocalOutbox::chat_of_client_key(
 // seeing the current batch, and rollback discards its membership sets too.
 struct OutboxStage {
   pending : Array[StagedPendingReconcile]
-  entries : Array[(String, Int, String, Int)]
+  entries : Array[(String, Int, String, Int64)]
   pending_keys : Map[String, Bool]
   transferred : Map[String, Bool]
   acked : Map[String, Bool]
@@ -82,7 +82,7 @@ fn OutboxStage::add_pending(self : OutboxStage, item : StagedPendingReconcile) -
   }
 }
 
-fn OutboxStage::add_entry(self : OutboxStage, item : (String, Int, String, Int)) -> Unit {
+fn OutboxStage::add_entry(self : OutboxStage, item : (String, Int, String, Int64)) -> Unit {
   self.entries.push(item)
   self.acked.set(outbox_message_key(item.0, item.1, item.2), true)
 }
@@ -346,12 +346,27 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
   sql::SqlResult::Ok(())
 }
 
+pub fn LocalOutbox::reconcile_entry_in_burst_i64(self : LocalOutbox, b : sql::Burst, thread : Int, server_n : Int64, client_key : String, station : Option[String] = None) -> sql::SqlResult[Unit] {
+  self.stage_entry_reconcile_in_burst_i64(b, resolve_station(self.station, station), thread, server_n, client_key)
+}
+
 fn LocalOutbox::stage_entry_reconcile_in_burst(
   self : LocalOutbox,
   b : sql::Burst,
   st : String,
   thread : Int,
   server_n : Int,
+  client_key : String,
+) -> sql::SqlResult[Unit] {
+  self.stage_entry_reconcile_in_burst_i64(b, st, thread, server_n.to_int64(), client_key)
+}
+
+fn LocalOutbox::stage_entry_reconcile_in_burst_i64(
+  self : LocalOutbox,
+  b : sql::Burst,
+  st : String,
+  thread : Int,
+  server_n : Int64,
   client_key : String,
 ) -> sql::SqlResult[Unit] {
   let key = outbox_message_key(st, thread, client_key)
@@ -483,7 +498,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
     let (st, th, ck, server_n) = entry_batch[i]
     self.late_end(ck, "settled")
     let _ = self.remove_queued_message_in_thread(st, th, ck)
-    self.outbox.tell(CoreEvent::OutboxResolved(st, th, ck, server_n))
+    self.outbox.tell(CoreEvent::OutboxResolved(st, th.to_int64(), ck, server_n))
     push_pump(st, th)
   }
   if self.online {

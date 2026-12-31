@@ -73,6 +73,8 @@ pub struct Sql {
   /// rollback, or close. Callbacks take `Sql` as an argument instead of capturing it to avoid reference cycles.
   soon_flush_checks : Array[(String, (Sql) -> Bool)]
   mut checking_soon_flush_due : Bool
+  /// Per-batch settlement hooks `(batch_id, committed)` fired after `COMMIT` or `ROLLBACK`.
+  soon_on_settled : Array[(String, (Int64, Bool) -> Unit)]
   // (deferred batches opened on this connection: which one is open, `soon_batch`)
   mut soon_batches : Int64
   /// Held read-only (a database another, newer program wrote): writes are suppressed and transactions tainted.
@@ -102,7 +104,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_on_settled: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
@@ -420,7 +422,7 @@ pub fn Sql::observe_errors(self : Sql, f : (String) -> Unit) -> Unit { self.on_f
 pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit { self.on_write = Some(f) }
 
 fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
-  if !(self.tx_owner is TxOwner::Soon(_, _)) { return }
+  let rolled_batch = match self.tx_owner { TxOwner::Soon(_, batch) => batch; _ => return }
   self.tx_owner = TxOwner::Idle
   self.soon_before_commit.clear()
   self.soon_flush_checks.clear()
@@ -428,6 +430,7 @@ fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
   self.host_sp_stack.clear()
   self.soon_write_count = 0L
   self.stop_soon_timer()
+  self.notify_soon_settled(rolled_batch, false)
   self.soon_losses += 1L
   self.run_savepoint_undo(1)
 }
@@ -1015,6 +1018,7 @@ fn Sql::finish_deferred_close(self : Sql) -> Unit {
   self.wal_dirty_bytes = 0L
   self.soon_before_commit.clear()
   self.soon_flush_checks.clear()
+  self.soon_on_settled.clear()
   self.on_failure = None
   self.on_write = None
   self.watches.clear()

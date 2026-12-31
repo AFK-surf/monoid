@@ -500,10 +500,14 @@ fn SyncScheduler::thread_entries_next_i64(
   if rows.length() == 0 {
     return (entries_path_i64(thread, TRead::Latest), 0, None, None)
   }
-  let held = sql::col_int(rows[0], 0)
-  if held <= 0 {
+  let held64 = sql::col_int64(rows[0], 0)
+  if held64 <= 0L {
     return (entries_path_i64(thread, TRead::Latest), 0, None, None)
   }
+  if held64 > 2147483647L {
+    return (entries_path_i64(thread, TRead::AfterI64(held64)), 0, None, None)
+  }
+  let held = held64.to_int()
   let summary_last = match store::get_thread_read_i64(self.events.db, self.events.station, thread) {
     sql::SqlResult::Ok(Some((Some(last), _, _))) => last
     _ => 0
@@ -564,12 +568,12 @@ pub fn thread_entries_more(payload : base_codec::Json) -> Bool {
     _ => return false
   }
   if entries.length() < ENTRIES_PAGE { return false }
-  let mut top = 0
+  let mut top : Int64 = 0L
   for e in entries {
-    let n = j_int(e, "n")
+    let n = j_opt_int64(e, "n").unwrap_or(0L)
     if n > top { top = n }
   }
-  let last = match j_opt_u64(payload, "last") { Some(v) => v.to_int(); None => 0 }
+  let last = j_opt_int64(payload, "last").unwrap_or(0L)
   top < last
 }
 

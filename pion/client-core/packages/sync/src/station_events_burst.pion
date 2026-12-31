@@ -530,6 +530,11 @@ fn upsert_chat_change_in_burst(
   diffs : Option[HotChatRows] = None,
   source : ChatWriteSource = ChatWriteSource::Unsaid,
   ord_batch : Option[Array[(String, Double)]] = None,
+  reads_asked : Option[Map[Int64, Int64]] = None,
+  reads_confirmed : Option[Map[Int64, Int64]] = None,
+  reads_local_only : Option[Map[Int64, Int64]] = None,
+  reads_local_only_sigs : Option[Map[Int64, Map[String, Map[String, Bool]]]] = None,
+  reads_clicked_sigs : Option[Map[Int64, Map[String, Map[String, Int64]]]] = None, confirmed_null_sig_match : Option[(Int64, String, String) -> Bool] = None, mark_cache : Option[Map[Int64, Option[Int64]]] = None,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -560,7 +565,7 @@ fn upsert_chat_change_in_burst(
   }
   let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
-  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source, ord_batch=if texts.is_none() { ord_batch } else { None }) {
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source, ord_batch=if texts.is_none() { ord_batch } else { None }, reads_asked~, reads_confirmed~, reads_local_only~, reads_local_only_sigs~, reads_clicked_sigs~, confirmed_null_sig_match~, mark_cache~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -584,6 +589,11 @@ fn finish_chat_change(
   diffs : Option[HotChatRows],
   source : ChatWriteSource,
   ord_batch : Option[Array[(String, Double)]] = None,
+  reads_asked : Option[Map[Int64, Int64]] = None,
+  reads_confirmed : Option[Map[Int64, Int64]] = None,
+  reads_local_only : Option[Map[Int64, Int64]] = None,
+  reads_local_only_sigs : Option[Map[Int64, Map[String, Map[String, Bool]]]] = None,
+  reads_clicked_sigs : Option[Map[Int64, Map[String, Map[String, Int64]]]] = None, confirmed_null_sig_match : Option[(Int64, String, String) -> Bool] = None, mark_cache : Option[Map[Int64, Option[Int64]]] = None,
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -641,12 +651,16 @@ fn finish_chat_change(
       None => match inherited { Some(r) => r.pinned_at; None => None }
     }
   }
-  let unread = match base_codec::json_get(merged, "unread") {
+  let raw_unread = match base_codec::json_get(merged, "unread") {
     Some(base_codec::Json::Bool(true)) => Some(1.to_int64())
     Some(base_codec::Json::Bool(false)) => Some(0.to_int64())
     Some(base_codec::Json::Num(v, _)) => Some(v.to_int64())
     Some(base_codec::Json::Null) => None
     _ => match inherited { Some(r) => r.unread; None => None }
+  }
+  let (unread, cleared_by_asked, keep_snap, incoming_sig, mask_floor) = match mask_legacy_unread_in_burst(b, station, cid, raw_unread, thread, merged, ord.to_int64(), reads_confirmed, reads_asked, reads_local_only, reads_local_only_sigs, reads_clicked_sigs, confirmed_null_sig_match=confirmed_null_sig_match, mark_cache=mark_cache) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
   }
   let mine = match base_codec::json_get(merged, "mine") {
     Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
@@ -694,29 +708,33 @@ fn finish_chat_change(
       }
     }
   }
+  let is_failed = match state { Some("failed") => true; _ => false }
+  let is_run_or_block = running != 0 || (match state { Some("run") | Some("block") => true; _ => false })
+  let prev_tone : Option[String] = match existing { Some(r) => r.tone; None => None }
+  let calc_tone = fn(is_u1 : Bool) -> Option[String] {
+    if mine != 1 { None } else if is_failed { Some("alert") } else if is_u1 && !is_run_or_block { Some("done") } else if cleared_by_asked && prev_tone == Some("done") { None } else if has_agents || unread_explicit || has_ask_fields { None } else { prev_tone }
+  }
   let tone : Option[String] = if archived != 0 || is_led {
     None
   } else {
     match base_codec::json_get(merged, "tone") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       Some(base_codec::Json::Null) => None
-      _ => {
-        let prev_tone : Option[String] = match existing { Some(r) => r.tone; None => None }
-        let is_unread_one = match unread { Some(u) => u != 0.to_int64(); None => false }
-        let is_failed = match state { Some("failed") => true; _ => false }
-        let is_run_or_block = running != 0 || (match state { Some("run") | Some("block") => true; _ => false })
-        if mine != 1 {
-          None
-        } else if is_failed {
-          Some("alert")
-        } else if is_unread_one && !is_run_or_block {
-          Some("done")
-        } else if has_agents || unread_explicit || has_ask_fields {
-          None
-        } else {
-          prev_tone
-        }
-      }
+      _ => calc_tone(match unread { Some(u) => u != 0L; None => false })
+    }
+  }
+  if archived == 0 && thread is Some(th) {
+    if cleared_by_asked {
+      let raw_is_unr = match raw_unread { Some(u) => u != 0L; None => false }
+      let unmasked_tone = if is_led { None } else { match base_codec::json_get(merged, "tone") { Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }; Some(base_codec::Json::Null) => None; _ => calc_tone(raw_is_unr) } }
+      let last_seq = match base_codec::json_get(merged, "last") { Some(lj) => j_opt_int64(lj, "seq"); None => None }
+      let prev_u = match raw_unread { Some(u) if u != 0L => u.to_int(); _ => 1 }
+      let prev_u_null = raw_unread.is_none()
+      if let sql::SqlResult::Err(e) = record_masked_legacy_row_in_burst(b, station, th, cid, unmasked_tone, last_seq, Some(ord.to_int64()), base_floor=Some(mask_floor), sig=incoming_sig, prev_unread=prev_u, prev_unread_is_null=prev_u_null) { return sql::SqlResult::Err(e) }
+    } else if !keep_snap && (replace || (unread_explicit && raw_unread == Some(0L))) && (match reads_asked { Some(m) => m.contains(th); None => false }) {
+      let last_seq_rm = match base_codec::json_get(merged, "last") { Some(lj) => j_opt_int64(lj, "seq"); None => None }
+      let rm_sig = if !replace && unread_explicit && raw_unread == Some(0L) && last_seq_rm.is_none() { Some(legacy_row_activity_sig(merged, ord.to_int64())) } else { incoming_sig }
+      if let sql::SqlResult::Err(e) = remove_masked_legacy_row_in_burst(b, station, th, cid, sig=rm_sig) { return sql::SqlResult::Err(e) }
     }
   }
   let desk = match base_codec::json_get(merged, "desk") {
@@ -728,7 +746,7 @@ fn finish_chat_change(
   let clean = j_without_keys(merged, ["unread"])
   let raw = base_codec::json_stringify(clean)
   let after = match unread {
-    Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
+    Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u != 0L))
     None => clean
   }
   let same_row = match existing {
@@ -805,11 +823,11 @@ fn finish_chat_change(
     None
   } else {
     let next = Some(views::ListCountRow::{
-      ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: unread == Some(1L),
+      ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: match unread { Some(u) => u != 0L; None => false },
       mine: mine == 1, watched, waiting, old_tags: None, hidden: j_bool(merged, "hidden"), led: is_led,
       run: state == Some("run"), group_run: state == Some("run") || (state.is_none() && running == 1),
       ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"),
-      active: state.is_some() || asks == 1 || pinned_at.is_some() || (mine == 1 && unread == Some(1L)), latest: last_active,
+      active: state.is_some() || asks == 1 || pinned_at.is_some() || (mine == 1 && match unread { Some(u) => u != 0L; None => false }), latest: last_active,
     })
     Some(views::ListCountDelta::{ old, next })
   }
@@ -1329,90 +1347,22 @@ fn StationEvents::set_read_in_burst(
   n : Int,
   prior : Option[ReadPositions] = None,
   record_absent : Bool = false,
+  prior_was_past : Option[Bool] = None,
 ) -> sql::SqlResult[Option[(Int, Int)]] {
-  match set_read_counted(b, station, thread, n.to_int64(), record_absent, prior~, local_pending=(self.woke.local_pending_read_i64)(thread.to_int64())) {
+  let local_pending = (self.woke.local_pending_read_i64)(thread.to_int64())
+  match set_read_counted(b, station, thread.to_int64(), n.to_int64(), record_absent, prior~, local_pending=local_pending, skip_clear=true, check_shared_mark=prior_was_past.is_none()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((pos, c)) => {
-      self.note_unread_cleared(c, thread)
-      sql::SqlResult::Ok(match pos { Some((p, u)) => Some((p.to_int(), u)); None => None })
-    }
-  }
-}
-
-/// 1:1 with `SessionsThreadsStore.setRead` + `ChatsStore.readRows` (`sessions-threads.ts:524-540`, `chats.ts:581-591`).
-/// Never inserts a synthetic/zeroed `thread` row if none exists.
-fn set_read_in_burst(
-  b : sql::Burst,
-  station : String,
-  thread : Int,
-  n : Int,
-  record_absent : Bool = false,
-) -> sql::SqlResult[Option[(Int, Int)]] {
-  match set_read_counted(b, station, thread, n.to_int64(), record_absent, local_pending=-1L) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((pos, _)) => sql::SqlResult::Ok(match pos { Some((p, u)) => Some((p.to_int(), u)); None => None })
-  }
-}
-
-fn set_read_counted(
-  b : sql::Burst,
-  station : String,
-  thread : Int,
-  n : Int64,
-  record_absent : Bool,
-  prior : Option[ReadPositions] = None,
-  local_pending~ : Int64,
-) -> sql::SqlResult[(Option[(Int64, Int)], store::ChatUnreadCleared)] {
-  let mut result_pos : Option[(Int64, Int)] = None
-  let current = match prior {
-    Some(rows) => sql::SqlResult::Ok(rows.values.get(thread.to_int64()))
-    None => store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
-      (r.col_opt_int64(0), r.col_opt_int64(1))
-    })
-  }
-  match current {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => {
-      if found is Some((cur_read, cur_last)) {
-        let already_past = match cur_read {
-          Some(r) => r >= n
-          None => false
+    sql::SqlResult::Ok((pos, _, ap)) => {
+      let th64 = thread.to_int64()
+      let strict_null = ap || prior_was_past.unwrap_or(false) || self.woke.reads_confirmed.get(th64).unwrap_or(-1L) >= n.to_int64() || (self.woke.confirmed_read_floor_i64)(th64).unwrap_or(-1L) >= n.to_int64() || self.woke.seen_confirmed_high_water.get(th64).unwrap_or(-1L) >= n.to_int64() || self.woke.reads_asked.contains(th64) || self.woke.reads_null_scoped_up_to.contains(th64)
+      match self.clear_thread_chat_covered_in_burst(b, station, th64, n.to_int64(), prior_has_sc=None, strict_null=strict_null, local_pending=local_pending) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => {
+          self.note_unread_cleared(c, thread)
+          sql::SqlResult::Ok(match pos { Some((p, u)) => Some((p.to_int(), u)); None => None })
         }
-        if !already_past {
-          let covers_last = match cur_last {
-            None => true
-            Some(l) => n >= l
-          }
-          if covers_last {
-            match store::thread_run(b, station, thread, "water", "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", params=[
-              base_codec::json_int64(n),
-              base_codec::json_str(station),
-              base_codec::json_int(thread),
-            ]) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-            result_pos = Some((n, 0))
-          } else {
-            match store::thread_run(b, station, thread, "water", "UPDATE thread SET read = ? WHERE station = ? AND id = ?", params=[
-              base_codec::json_int64(n),
-              base_codec::json_str(station),
-              base_codec::json_int(thread),
-            ]) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-            result_pos = Some((n, -1))
-          }
-        }
-      } else if record_absent && n >= -2147483648L && n <= 2147483647L {
-        store::thread_missing_read(b.db, station, thread, n.to_int())
       }
     }
-  }
-  match store::clear_thread_chat_unread_split_i64_seq(b, station, thread.to_int64(), n, local_pending=local_pending) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(c) => sql::SqlResult::Ok((result_pos, c))
   }
 }
 
