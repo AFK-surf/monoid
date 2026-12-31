@@ -127,9 +127,106 @@ pub fn RemoteHost::rnode_k(
   self : RemoteHost,
   f : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   (self.rnode_fn)(f, args, k)
+}
+
+/// The same calls for a function that waits for them with `.await`.
+fn RemoteHost::ask(
+  self : RemoteHost,
+  station : String,
+  request : base_codec::Json,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  (self.ask_k)(station, request, k)
+}
+
+fn RemoteHost::write_whole_after(
+  self : RemoteHost,
+  path : String,
+  wait_for : Option[effect::Deferred[Unit]],
+  make : () -> String,
+  async k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  (self.write_whole_after_k)(path, wait_for, make, k)
+}
+
+fn RemoteHost::write_json(
+  self : RemoteHost,
+  path : String,
+  value : base_codec::Json,
+  async k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  (self.write_json_k)(path, value, k)
+}
+
+fn RemoteHost::read_text(self : RemoteHost, path : String, async k : (effect::Exit[Option[String]]) -> Unit) -> Unit {
+  (self.read_text_k)(path, k)
+}
+
+fn RemoteHost::read_json(self : RemoteHost, path : String, async k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+  (self.read_json_k)(path, k)
+}
+
+fn RemoteHost::file_path(
+  self : RemoteHost,
+  root : String,
+  rel : String,
+  create : Bool,
+  allow_leaf_link : Bool,
+  async k : (effect::Exit[String]) -> Unit,
+) -> Unit {
+  (self.file_path_k)(root, rel, create, allow_leaf_link, k)
+}
+
+fn RemoteHost::lstat(
+  self : RemoteHost,
+  path : String,
+  async k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
+) -> Unit {
+  (self.lstat_k)(path, k)
+}
+
+fn RemoteHost::mkdirs(self : RemoteHost, path : String, async k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  (self.mkdirs_k)(path, k)
+}
+
+fn RemoteHost::remove(
+  self : RemoteHost,
+  path : String,
+  recursive : Bool,
+  async k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  (self.remove_k)(path, recursive, k)
+}
+
+fn RemoteHost::rename(self : RemoteHost, from : String, to : String, async k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  (self.rename_k)(from, to, k)
+}
+
+fn RemoteHost::fs(
+  self : RemoteHost,
+  op : String,
+  args : Array[(String, base_codec::Json)],
+  bytes : Option[Bytes],
+  async k : (effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit,
+) -> Unit {
+  (self.fs_k)(op, args, bytes, k)
+}
+
+fn RemoteHost::proc_shell(
+  self : RemoteHost,
+  op : String,
+  args : base_codec::Json,
+  bytes : Option[Bytes],
+  async k : (effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit,
+) -> Unit {
+  (self.proc_shell_k)(op, args, bytes, k)
+}
+
+fn RemoteHost::remote_now(self : RemoteHost, async k : (effect::Exit[Double]) -> Unit) -> Unit {
+  (self.remote_now_k)(k)
 }
 
 /// Complete 12-method `DirsyncPort` covering every call from `remote*.mbt` into
