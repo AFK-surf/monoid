@@ -596,7 +596,7 @@ test "builtin telegram parity: oversized file (>20MB) passes effect_policy with 
           if req_off <= 201L {
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + big_upd + "]}")
           } else {
-            let _ = off_after_202.send(true)
+            let _ = off_after_202.try_send(true)
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
           }
         } else {
