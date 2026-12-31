@@ -526,8 +526,12 @@ fn ClientCore::choose_auto_source_for(
   first : Option[(AutoSource, Bool, String, base_codec::Json)],
 ) -> (AutoSource, Bool, String, base_codec::Json) {
   match first {
-    Some((src, src_used, src_mk, src_mraw)) if joined == present::cj_true(src.row, "joined") && (physical_equal(raw, src.raw) || json_text_same(raw, src.raw)) =>
-    return (AutoSource::{ row, addr, raw, served: src.served, now: src.now, lang: self.lang, options: src.options, ix: self.choose_ov_index_cached(addr, raw), caps: src.caps, lazy_accounts: src.lazy_accounts }, src_used, src_mk, src_mraw)
+    Some((src, src_used, src_mk, src_mraw)) if joined == present::cj_true(src.row, "joined") && (physical_equal(raw, src.raw) || json_text_same(raw, src.raw)) => {
+      let src_vb = sync_next_pool_expiry_overview(src.served, src.now)
+      if src_vb == 0L || self.choose_now() < src_vb {
+        return (AutoSource::{ row, addr, raw, served: src.served, now: src.now, lang: self.lang, options: src.options, ix: self.choose_ov_index_cached(addr, raw), caps: src.caps, lazy_accounts: src.lazy_accounts }, src_used, src_mk, src_mraw)
+      }
+    }
     _ => ()
   }
   match self.choose_cached_sourced_entry(addr, ws, joined, raw, minute, stations, allow_thin=true) {

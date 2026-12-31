@@ -1304,6 +1304,7 @@ fn pick_choices_key(opt : base_codec::Json) -> String {
 
 struct ChooseBorrowMade {
   minute : Int64
+  valid_before : Int64
   lang : String
   runtime : Option[String]
   own : Array[String]
@@ -1410,7 +1411,7 @@ fn ClientCore::choose_borrowable_with(
   let keys : Array[String] = []
   for o in own { keys.push(present::model_key(match cj_string(o, "model") { Some(id) => id; None => "" })) }
   match self.choose.borrow_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang && m.runtime == runtime &&
+    Some(m) => if m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang && m.runtime == runtime &&
     m.own.length() == keys.length() && same_borrow_stations(m.stations, stations) {
       let mut same = true
       for i in 0..<keys.length() { if m.own[i] != keys[i] { same = false } }
@@ -1445,6 +1446,12 @@ fn ClientCore::choose_borrowable_with(
     station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep_with(s, ov, edited) }),
   )
   if self.choose.borrow_made.length() >= 64 { self.choose.borrow_made.clear() }
-  self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, lang: self.lang, runtime, own: keys, stations, order, reads, list })
+  let mut valid_before = 0L
+  for pair in reads {
+    valid_before = sync_min_expiry(valid_before, sync_next_pool_expiry_overview(pair.1, now))
+  }
+  if valid_before == 0L || self.choose_now() < valid_before {
+    self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, valid_before, lang: self.lang, runtime, own: keys, stations, order, reads, list })
+  }
   list
 }

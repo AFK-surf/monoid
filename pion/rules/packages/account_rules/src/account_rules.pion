@@ -226,6 +226,286 @@ pub fn quota_windows_within_limit(state : String, windows : Array[(Int, Option[I
   quota_windows_used_max(state, windows, now_ms) < 100
 }
 
+fn ar_window_non_recurring(w : base_codec::Json) -> Bool {
+  match w {
+    base_codec::Json::Obj(fields) => {
+      for i in 0..<fields.length() {
+        if fields[i].0.length() == 4 && fields[i].0 == "kind" {
+          return match fields[i].1 {
+            base_codec::Json::Str("trial") | base_codec::Json::Str("bonus") => true
+            _ => false
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn ar_ok_pool_expiries(quota : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  match quota {
+    base_codec::Json::Obj(fields) => {
+      let mut state_ok = false
+      let mut steps : Option[Array[base_codec::Json]] = None
+      for i in 0..<fields.length() {
+        let kl = fields[i].0.length()
+        if kl == 12 && fields[i].0 == "poolExpiries" {
+          match fields[i].1 {
+            base_codec::Json::Arr(xs) if xs.length() > 0 => steps = Some(xs)
+            _ => ()
+          }
+        } else if kl == 5 && fields[i].0 == "state" {
+          match fields[i].1 {
+            base_codec::Json::Str("ok") => state_ok = true
+            _ => ()
+          }
+        }
+      }
+      if state_ok { steps } else { None }
+    }
+    _ => None
+  }
+}
+
+/// Effective pool `usedPercent` from `pool_expiries` (`(at_ms, used_pct)` sorted ascending by `at_ms`)
+/// at `now_ms`, or `None` when no step has elapsed or a recurring window (`minutes > 0`) has already reset.
+pub fn quota_pool_expiry_used_pct_ms(
+  pool_expiries : Array[(Int64, Int)],
+  windows : Array[(Int, Option[Int64], Option[Int])],
+  now_ms : Int64,
+) -> Option[Int] {
+  if pool_expiries.length() == 0 {
+    return None
+  }
+  for i in 0..<windows.length() {
+    let (_, resets_at, minutes) = windows[i]
+    match (minutes, resets_at) {
+      (Some(m), Some(ra)) if m > 0 && ra <= now_ms => return None
+      _ => ()
+    }
+  }
+  let mut eff : Option[Int] = None
+  let mut best_at = -1L
+  for i in 0..<pool_expiries.length() {
+    let (at, pct) = pool_expiries[i]
+    if at > 0L && at <= now_ms && at >= best_at {
+      best_at = at
+      eff = Some(if pct < 0 { 0 } else if pct > 100 { 100 } else { pct })
+    }
+  }
+  eff
+}
+
+/// Whether any recurring window (`minutes > 0`, not `trial`/`bonus`) on `quota` has reset at `now_ms`.
+pub fn quota_recurring_reset_json(quota : base_codec::Json, now_ms : Double) -> Bool {
+  match ar_at(quota, "windows") {
+    base_codec::Json::Arr(ws) => {
+      for i in 0..<ws.length() {
+        if !ar_window_non_recurring(ws[i]) {
+          match (ar_num(ws[i], "minutes"), ar_num(ws[i], "resetsAt")) {
+            (Some(m), Some(ra)) if m > 0.0 && ra <= now_ms => return true
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+/// Active elapsed `poolExpiries` step `(clamped usedPercent, optional balance)` at `now_ms`, or `None`.
+pub fn quota_pool_step_json(quota : base_codec::Json, now_ms : Double) -> Option[(Int, Option[String])] {
+  if now_ms <= 0.0 {
+    return None
+  }
+  let steps = match ar_ok_pool_expiries(quota) {
+    Some(xs) => xs
+    None => return None
+  }
+  if quota_recurring_reset_json(quota, now_ms) {
+    return None
+  }
+  let mut eff : Option[(Int, Option[String])] = None
+  let mut best_at = -1.0
+  for i in 0..<steps.length() {
+    match (ar_num(steps[i], "at"), ar_num(steps[i], "usedPercent")) {
+      (Some(at), Some(p)) if at > 0.0 && at <= now_ms && at >= best_at => {
+        best_at = at
+        let pct = p.round().to_int()
+        let clamped = if pct < 0 { 0 } else if pct > 100 { 100 } else { pct }
+        eff = Some((clamped, ar_str(steps[i], "balance")))
+      }
+      _ => ()
+    }
+  }
+  eff
+}
+
+/// JSON counterpart of `quota_pool_expiry_used_pct_ms` reading `poolExpiries: [{ at, usedPercent }]`.
+pub fn quota_pool_expiry_used_pct_json(quota : base_codec::Json, now_ms : Double) -> Option[Int] {
+  match quota_pool_step_json(quota, now_ms) {
+    Some((pct, _)) => Some(pct)
+    None => None
+  }
+}
+
+/// Distinct transition epoch across `poolExpiries` steps and recurring window resets at `now_ms`.
+/// Non-`poolExpiries` snapshots return `0` to preserve standard minute-bucket caching.
+/// Post-reset epochs stay distinct from pre-expiry epoch 0 so caches never resurrect stale snapshots.
+pub fn quota_pool_epoch_json(quota : base_codec::Json, now_ms : Double) -> Int {
+  if now_ms <= 0.0 {
+    return 0
+  }
+  let steps = match ar_ok_pool_expiries(quota) {
+    Some(xs) => xs
+    None => return 0
+  }
+  let mut resets = 0
+  for field in ["windows", "scoped"] {
+    match ar_at(quota, field) {
+      base_codec::Json::Arr(ws) => {
+        for i in 0..<ws.length() {
+          if !ar_window_non_recurring(ws[i]) && ar_window_reset(ar_num(ws[i], "resetsAt"), now_ms) {
+            resets += 1
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let stride = steps.length() + 2
+  if quota_recurring_reset_json(quota, now_ms) {
+    return (steps.length() + 1) + resets * stride
+  }
+  let mut idx = 0
+  for i in 0..<steps.length() {
+    match ar_num(steps[i], "at") {
+      Some(at) if at > 0.0 && at <= now_ms => idx = i + 1
+      _ => ()
+    }
+  }
+  idx + resets * stride
+}
+
+/// Earliest future quota state transition (`min(next poolExpiries[i].at, next recurring resetsAt)`) strictly after `now_ms`, or `0L`.
+/// Scoped to snapshots with `poolExpiries` so regular profiles keep standard minute-bucket caching.
+pub fn quota_next_transition_after_json(quota : base_codec::Json, now_ms : Int64) -> Int64 {
+  if now_ms <= 0L {
+    return 0L
+  }
+  let steps = match ar_ok_pool_expiries(quota) {
+    Some(xs) => xs
+    None => return 0L
+  }
+  let mut next = 0L
+  let consider = fn(at : Double) -> Unit {
+    if at > 0.0 {
+      let at_i = at.ceil().to_int64()
+      if at_i > now_ms && (next == 0L || at_i < next) {
+        next = at_i
+      }
+    }
+  }
+  for i in 0..<steps.length() {
+    match ar_num(steps[i], "at") {
+      Some(at) => consider(at)
+      None => ()
+    }
+  }
+  for field in ["windows", "scoped"] {
+    match ar_at(quota, field) {
+      base_codec::Json::Arr(ws) => {
+        for i in 0..<ws.length() {
+          if !ar_window_non_recurring(ws[i]) {
+            match ar_num(ws[i], "resetsAt") {
+              Some(ra) => consider(ra)
+              None => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  next
+}
+
+/// Project `poolExpiries` to boolean exhaustion-state transitions (`>= 100` vs `< 100`) in ascending `at` order.
+/// Preserves intermediate recovery windows (`95% -> 100% -> 94% -> 100%`) without volatile `< 100%` or `balance` churn.
+pub fn quota_project_borrow_expiries_json(quota : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  if !ar_is_obj(quota) {
+    return out
+  }
+  let steps = match ar_at(quota, "poolExpiries") {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => xs
+    _ => return out
+  }
+  let mut initially_full = false
+  match ar_at(quota, "windows") {
+    base_codec::Json::Arr(ws) => {
+      for i in 0..<ws.length() {
+        match ar_num(ws[i], "usedPercent") {
+          Some(u) if u >= 100.0 => initially_full = true
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let parsed : Array[(Double, Bool)] = []
+  for i in 0..<steps.length() {
+    match (ar_num(steps[i], "at"), ar_num(steps[i], "usedPercent")) {
+      (Some(at), Some(pct)) if at > 0.0 => {
+        let mut pos = parsed.length()
+        while pos > 0 && parsed[pos - 1].0 > at {
+          pos -= 1
+        }
+        parsed.push((at, pct >= 100.0))
+        let mut q = parsed.length() - 1
+        while q > pos {
+          parsed[q] = parsed[q - 1]
+          q -= 1
+        }
+        parsed[pos] = (at, pct >= 100.0)
+      }
+      _ => ()
+    }
+  }
+  let mut cur_full = initially_full
+  let mut i = 0
+  while i < parsed.length() {
+    let at = parsed[i].0
+    let mut next_full = parsed[i].1
+    while i + 1 < parsed.length() && parsed[i + 1].0 == at {
+      i += 1
+      next_full = parsed[i].1
+    }
+    if next_full != cur_full {
+      out.push(base_codec::json_obj([
+        ("at", base_codec::json_num(at)),
+        ("usedPercent", base_codec::json_int(if next_full { 100 } else { 0 })),
+      ]))
+      cur_full = next_full
+    }
+    i += 1
+  }
+  out
+}
+
+fn ar_window_effective_used(w : base_codec::Json, pool_pct : Option[Int], now_ms : Double) -> Option[Double] {
+  let non_rec = ar_window_non_recurring(w)
+  if !non_rec && ar_window_reset(ar_num(w, "resetsAt"), now_ms) {
+    return Some(0.0)
+  }
+  match pool_pct {
+    Some(p) => Some(p.to_double())
+    None => ar_num(w, "usedPercent")
+  }
+}
+
 fn ar_model_words(m : String) -> Array[String] {
   let lower = base_codec::mn_lower(m)
   let out : Array[String] = []
@@ -354,9 +634,17 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   if overage_credits_json(quota) {
     return false
   }
-  for w in quota_windows_for_model(quota, model) {
-    match ar_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) => return true
+  let pool_pct = quota_pool_expiry_used_pct_json(quota, now_ms)
+  let ws = quota_windows_for_model(quota, model)
+  if ws.length() == 0 {
+    match pool_pct {
+      Some(p) if p >= 100 => return true
+      _ => ()
+    }
+  }
+  for w in ws {
+    match ar_window_effective_used(w, pool_pct, now_ms) {
+      Some(u) if u >= 100.0 => return true
       _ => ()
     }
   }
@@ -364,18 +652,23 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
 }
 
 /// When `quota`, used up for `model`, is given again: the latest of its used-up windows' resets.
-/// `None` when not used up, covered by overage credits, or any used-up window omits `resetsAt`.
+/// `None` when not used up, covered by overage credits, or any used-up window is non-recurring or omits `resetsAt`.
 pub fn quota_refill_at(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
   if !ar_is_obj(quota) || overage_credits_json(quota) {
     return None
   }
+  let pool_pct = quota_pool_expiry_used_pct_json(quota, now_ms)
   let mut at = 0.0
   for w in quota_windows_for_model(quota, model) {
-    match ar_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) =>
-      match ar_num(w, "resetsAt") {
-        Some(ra) => if ra > at { at = ra }
-        None => return None
+    match ar_window_effective_used(w, pool_pct, now_ms) {
+      Some(u) if u >= 100.0 => {
+        if ar_window_non_recurring(w) {
+          return None
+        }
+        match ar_num(w, "resetsAt") {
+          Some(ra) if ra > now_ms => if ra > at { at = ra }
+          _ => return None
+        }
       }
       _ => ()
     }
@@ -389,14 +682,14 @@ pub fn quota_left_percent(quota : base_codec::Json, model : String, now_ms : Dou
   if !ar_is_obj(quota) || ar_str(quota, "state") != Some("ok") {
     return None
   }
+  let pool_pct = quota_pool_expiry_used_pct_json(quota, now_ms)
   let mut left : Option[Double] = None
   for w in quota_windows_for_model(quota, model) {
-    let used = match ar_num(w, "usedPercent") {
+    let used = match ar_window_effective_used(w, pool_pct, now_ms) {
       Some(u) => u
       None => continue
     }
-    let reset = ar_window_reset(ar_num(w, "resetsAt"), now_ms)
-    let here = if reset || used <= 0.0 { 100.0 } else { 100.0 - used }
+    let here = if used <= 0.0 { 100.0 } else { 100.0 - used }
     left = match left {
       Some(l) if l <= here => Some(l)
       _ => Some(here)

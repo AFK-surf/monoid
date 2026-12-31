@@ -314,27 +314,44 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
     Some(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n)
     _ => None
   }
+  let has_pool_expiries = present::cj_arr(quota, "poolExpiries").length() > 0
   let shown : Array[base_codec::Json] = []
   let refill_sig : Array[String] = []
   for w in windows {
-    let sw = present::kept_window_refills(w, clock)
+    let sw = present::kept_window_at(quota, w, clock)
     shown.push(sw)
     let mut got_refills : Option[base_codec::Json] = None
     let mut got_refill_short : Option[base_codec::Json] = None
+    let mut got_left : Option[base_codec::Json] = None
+    let mut got_level : Option[base_codec::Json] = None
     if sw is base_codec::Json::Obj(fields) {
       for pair in fields {
         match pair.0 {
           "refills" => if got_refills.is_none() { got_refills = Some(pair.1) }
           "refillShort" => if got_refill_short.is_none() { got_refill_short = Some(pair.1) }
+          "left" => if has_pool_expiries && got_left.is_none() { got_left = Some(pair.1) }
+          "level" => if has_pool_expiries && got_level.is_none() { got_level = Some(pair.1) }
           _ => ()
         }
       }
     }
     refill_sig.push(match got_refills { Some(base_codec::Json::Str(s)) => s; _ => "" })
     refill_sig.push(match got_refill_short { Some(base_codec::Json::Str(s)) => s; _ => "" })
+    if has_pool_expiries {
+      refill_sig.push(match got_left { Some(base_codec::Json::Num(n, _)) => n.to_int64().to_string(); _ => "" })
+      refill_sig.push(match got_level { Some(base_codec::Json::Str(s)) => s; _ => "" })
+    }
   }
-  let said_quota = present::quota_row_last_said(quota, clock, refill_sig)
-  let has_last = !physical_equal(said_quota, quota)
+  let mut said_quota = present::quota_row_last_said(quota, clock, refill_sig)
+  let mut has_last = !physical_equal(said_quota, quota)
+  match present::kept_quota_credits_text(quota, clock) {
+    Some(ct) => {
+      refill_sig.push(ct)
+      said_quota = present::cj_with(said_quota, "creditsText", base_codec::json_str(ct))
+      has_last = true
+    }
+    None => ()
+  }
   let reauth_str = match reauth_at {
     Some(at) => {
       let rt = present::reauth_text(at, clock)

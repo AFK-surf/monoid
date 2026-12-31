@@ -292,15 +292,17 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
   let mut latest_reset : Option[Int64] = None
   match eff_quota {
     Some(q) => {
-      if !quota_overage_credits(eff_quota) {
+      if !quota_overage_credits(eff_quota) && !q.non_recurring {
+        let pool_pct = quota_pool_expiry_used_pct(eff_quota, now_ms)
         for w in q.windows {
-          if w.used_percent >= 100 && !account_rules::window_reset_ms(w.resets_at, now_ms) {
+          let eff_used = window_effective_used_for(q, w, pool_pct, now_ms)
+          if eff_used >= 100 && !account_rules::window_reset_ms(w.resets_at, now_ms) {
             match w.resets_at {
-              Some(ra) => match latest_reset {
+              Some(ra) if ra > now_ms => match latest_reset {
                 Some(cur) => if ra > cur { latest_reset = Some(ra) }
                 None => latest_reset = Some(ra)
               }
-              None => ()
+              _ => ()
             }
           }
         }

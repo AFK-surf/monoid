@@ -1495,7 +1495,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000"), balance_num: None, overage: false }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1510,7 +1510,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300"), balance_num: None, overage: false }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1523,7 +1523,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("0 / 300"), balance_num: None, overage: true }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1724,7 +1724,7 @@ test "quota_has_headroom and spent_cleared_by_quota guard near-exhausted 96-99% 
       windows: ws,
       scoped: [],
       credits: credits,
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: checked_at,
     })
@@ -1802,7 +1802,7 @@ test "pick_profile prefers reachable host over host_unreachable and falls back w
 
   let h_up_unavail = ProfileHealth::{
     check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
-    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
+    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], credits: None, extra_usage: None, pool_expiries: [], non_recurring: false, detail: None, checked_at: 0L }),
     spent: false,
     host_unreachable: false,
   }
@@ -2344,4 +2344,41 @@ test "keep_local and drivers always keep loopback out of OS system proxies even 
   let p_cl = make_profile("p-cl-np", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
   let s_cl = match build_claude_launch(test_opts("chat:cl-np", p_cl, "/ws/1", "http://127.0.0.1:4750/mcp", "tok-1")) { Ok(s) => s; Err(e) => panic(e) }
   expect(opt_str_eq(s_cl.env_var("NO_PROXY"), Some("localhost,127.0.0.1,::1")), "claude posix NO_PROXY")
+}
+
+test "Kiro poolExpiries drive overage notice epoch, refill ETA, and partial-expiry headroom" {
+  // Overage notice fires when cached pool expires before monthly reset with matching monthly epoch key.
+  let cached_ov = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":73,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 1500\",\"overage\":true},\"checkedAt\":1798700000000}")
+  expect(overage_window_since_ms(cached_ov, 1798740000000L) is None, "no overage notice before pool expiry")
+  match overage_window_since_ms(cached_ov, 1798750000000L) {
+    Some((ek, since, _)) => {
+      expect(ek == "1798900000000", "cached overage epoch key matches monthly resetsAt")
+      expect(since == 1798900000000L - 43200L * 60000L, "since_ms matches monthly window start")
+    }
+    None => panic("expected overage notice once cached supplemental pool expires")
+  }
+  // Zero-base trial with overage uses stable label:none epoch key across cached and refreshed expired snapshots.
+  let trial_ov = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":20,\"resetsAt\":1798750000000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 500\",\"overage\":true},\"checkedAt\":1798700000000}")
+  match overage_window_since_ms(trial_ov, 1798750000000L) {
+    Some((ek, _, _)) => expect(ek == "试用:none", "non-recurring overage epoch key matches refreshed snapshot")
+    None => panic("expected overage notice for expired trial with overage")
+  }
+  // Refill ETA uses monthly reset on expired cached pool instead of 5-minute fallback,
+  // and does not treat non-recurring trial expiry as a refill time.
+  let monthly_exp = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"},\"checkedAt\":1798700000000}")
+  let h_monthly = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: monthly_exp, spent: false, host_unreachable: false }
+  let monthly_eta = refill_of_profile(h_monthly, Some("claude-opus-5.5"), 1798750000000L, 1798750000000L, None)
+  expect(monthly_eta == 1798900000000L, "expired monthly pool refill ETA points to monthly reset")
+
+  let trial_spent = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":1798750000000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"},\"checkedAt\":1798700000000}")
+  let h_trial = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: trial_spent, spent: false, host_unreachable: false }
+  let trial_eta = refill_of_profile(h_trial, Some("claude-opus-5.5"), 1798749940000L, 1798749940000L, None)
+  expect(trial_eta != 1798750000000L, "exhausted non-recurring trial must not report expiry as refill ETA")
+
+  // Partial expiry leaving 1% base denies cap-move room and return-to-paid headroom while staying usable.
+  let partial_q = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":99}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"1010 / 2000\"},\"checkedAt\":1798700000000}")
+  let h_partial = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: partial_q, spent: false, host_unreachable: false }
+  expect(profile_usable(h_partial, 1798750000000L), "1% remaining base stays usable")
+  expect(quota_used_max(partial_q, 1798750000000L) == 99, "partial expiry reports 99% used")
+  expect(!quota_has_headroom(partial_q, 1798750000000L), "99% used after partial expiry has no headroom")
 }

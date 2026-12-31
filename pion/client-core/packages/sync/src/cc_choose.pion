@@ -160,6 +160,7 @@ struct ChooseModelsMade {
   raw : base_codec::Json
   minute : Int64
   now : Int64
+  valid_before : Int64
   lang : String
   has_accounts : Bool
   list : Array[base_codec::Json]
@@ -181,6 +182,7 @@ struct ChooseLentMade {
   raw : base_codec::Json
   profile_json : String
   minute : Int64
+  valid_before : Int64
   lang : String
   list : Array[base_codec::Json]
 }
@@ -1420,13 +1422,13 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   let mut same_thin = false
   let mut use_now = now
   match self.choose.models_made.get(key) {
-    Some(m) if m.minute == minute && m.lang == self.lang => {
+    Some(m) if m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang => {
       if m.has_accounts {
         if physical_equal(m.raw, raw) {
           return (m.list, key)
         }
         if json_text_same(m.raw, raw) {
-          self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, lang: m.lang, has_accounts: true, list: m.list })
+          self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, valid_before: m.valid_before, lang: m.lang, has_accounts: true, list: m.list })
           return (m.list, key)
         }
       } else if physical_equal(m.raw, raw) || json_text_same(m.raw, raw) {
@@ -1443,7 +1445,7 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   self.choose.models_runs += 1
   let served = choose_served_overview(raw, ws, effective_joined)
   let list = present::station_models(served, use_now, self.lang)
-  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, lang: self.lang, has_accounts: true, list })
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, valid_before: sync_next_pool_expiry_overview(served, use_now), lang: self.lang, has_accounts: true, list })
   (list, key)
 }
 
@@ -1467,7 +1469,7 @@ fn ClientCore::choose_lent_models(
   // (the profile read as the same object: kept without saying it in words; another, said and compared)
   let mut profile_json = ""
   match self.choose.lent_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang {
+    Some(m) => if m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang {
       if physical_equal(m.raw, profile) {
         return m.list
       }
@@ -1475,7 +1477,7 @@ fn ClientCore::choose_lent_models(
       let prior = if m.profile_json == "" { base_codec::json_stringify(m.raw) } else { m.profile_json }
       if prior == profile_json {
         // (kept by this object from now on, so the next read of it is not said in words either)
-        self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: m.lang, list: m.list })
+        self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before: m.valid_before, lang: m.lang, list: m.list })
         return m.list
       }
     }
@@ -1492,6 +1494,6 @@ fn ClientCore::choose_lent_models(
   if self.choose.lent_made.length() >= 1024 {
     self.choose.lent_made.clear()
   }
-  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: self.lang, list })
+  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before: present::quota_next_transition_after(present::cj_at(profile, "quota"), now), lang: self.lang, list })
   list
 }
