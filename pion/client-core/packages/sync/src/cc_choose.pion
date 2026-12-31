@@ -71,6 +71,8 @@ struct ChooseState {
   auto_recent : Map[String, Array[String]]
   auto_shown : Map[String, String]
   auto_pick_stations : Map[String, Bool]
+  /// In-memory manual narrowing/override while a preset is active in `scope_ws` (zero persistence; cleared on preset switch or reset).
+  preset_override : Map[String, present::StationTarget]
   /// The same of a preset's automatic control (`connect-new:preset-auto`), whose pool is not the new chat page's.
   auto_preset_stations : Map[String, Bool]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
@@ -210,6 +212,7 @@ fn ChooseState::new() -> ChooseState {
     auto_recent: Map::new(),
     auto_shown: Map::new(),
     auto_pick_stations: Map::new(),
+    preset_override: Map::new(),
     auto_preset_stations: Map::new(),
     placements: Map::new(),
     place_routes: Map::new(),
@@ -273,6 +276,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.auto_recent.clear()
   self.auto_shown.clear()
   self.auto_pick_stations.clear()
+  self.preset_override.clear()
   self.auto_preset_stations.clear()
   self.placements.clear()
   self.place_routes.clear()
@@ -372,6 +376,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  self.preset_override.remove(ws)
   maps_drop(choose_keys_where(self.auto_pick_stations, of_ws), fn(k : String) -> Unit { self.auto_pick_stations.remove(k) })
   maps_drop(choose_keys_where(self.auto_preset_stations, of_ws), fn(k : String) -> Unit { self.auto_preset_stations.remove(k) })
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
@@ -912,11 +917,15 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
               r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
             }
+            let has_modern_labels = match present::cj_get(present::cj_at(ov, "scheduling"), "station") {
+              Some(base_codec::Json::Obj(_)) => true
+              _ => present::cj_get(ov, "shareSelector").is_some()
+            }
             match present::cj_get(r, "labels") {
-              Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => ()
+              Some(base_codec::Json::Obj(_)) => ()
               _ => match present::station_labels_of(ov) {
-                base_codec::Json::Obj(fs) if fs.length() > 0 => r = present::cj_with(r, "labels", base_codec::Json::Obj(fs))
-                _ => ()
+                base_codec::Json::Obj(fs) if fs.length() > 0 || has_modern_labels => r = present::cj_with(r, "labels", base_codec::Json::Obj(fs))
+                _ => if has_modern_labels { r = present::cj_with(r, "labels", base_codec::json_obj([])) }
               }
             }
             if !present::cj_is_obj(present::cj_at(r, "overview")) {

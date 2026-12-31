@@ -227,3 +227,98 @@ test "station target: old-station same-rev stripped reply preserves local labels
     None => panic("expected rev+1 clear to update presets_merged")
   }
 }
+
+test "station target: narrowed subset under label preset intersects strictly and never widens back" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{\"gpu\":\"true\"}")
+  ov("st3", "{\"gpu\":\"true\"}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"GpuABC\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  // st2 loses gpu label; st3 still has gpu label -> pool must shrink to [st1], NEVER widen to st3
+  ov("st2", "{}")
+  let v1 = ch_new_chat(core, 4)
+  ch_must(ch_s(v1, "stationMode") == "station" && ch_text(v1, ["station", "id"]) == "st1", "narrowed stays on st1, never widens to st3: " + base_codec::json_stringify(v1))
+  // st1 also loses gpu label -> empty intersection fails with stations_empty, never widens to st3
+  ov("st1", "{}")
+  let v2 = ch_new_chat(core, 5)
+  ch_must(ch_s(v2, "blocked") == "stations_empty", "empty intersection returns stations_empty: " + base_codec::json_stringify(v2))
+}
+
+test "station target: active preset edits take effect immediately and resetPresetScope keeps cached record" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{}")
+  ov("st3", "{}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"Editable\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let v0 = ch_new_chat(core, 3)
+  ch_must(ch_s(v0, "stationMode") == "station" && ch_text(v0, ["station", "id"]) == "st1", "initially single st1")
+  // Edit preset st1 -> [st1, st2] -> takes effect immediately without stale ws:last lock
+  let _ = ch_ok(core, 4, "preset.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"" + pid + "\",\"name\":\"Editable\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}")
+  let v1 = ch_new_chat(core, 5)
+  ch_must(ch_s(v1, "stationMode") == "stations", "edited preset immediately switches to stations: " + base_codec::json_stringify(v1))
+  // Edit preset [st1, st2] -> All -> takes effect immediately
+  let _ = ch_ok(core, 6, "preset.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"" + pid + "\",\"name\":\"Editable\",\"instructions\":\"\",\"dirs\":[]}")
+  let v2 = ch_new_chat(core, 7)
+  ch_must(ch_s(v2, "stationMode") == "all", "edited preset immediately switches to all: " + base_codec::json_stringify(v2))
+  // Manual override + resetPresetScope preserves ws:<ws>:preset.record
+  let other_rec = search_decode("{\"id\":\"other1\",\"owner\":\"u-bob\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"bob@example.com\",\"home\":\"st2\",\"name\":\"OtherGpu\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  core.choose_put("ws:" + CH_WS + ":preset", Some(base_codec::json_obj([("id", base_codec::json_str("other1")), ("station", base_codec::json_str(ch_st("st2"))), ("record", other_rec)])))
+  core.choose.preset_override.set(CH_WS, present::StationTarget::Stations(["st1"]))
+  let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"resetPresetScope\":true}")
+  ch_must(!core.choose.preset_override.contains(CH_WS), "resetPresetScope clears preset_override")
+  match core.choose_record("ws:" + CH_WS + ":preset") {
+    Some(r) => ch_must(present::cj_text(present::cj_at(r, "record"), "name") == Some("OtherGpu"), "resetPresetScope preserves cached preset record")
+    None => panic("resetPresetScope must not drop ws:preset")
+  }
+}
+
+test "station target: full projection chain preserves empty labels on modern station" {
+  let raw_ov = search_decode("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{}}}}")
+  let info = present::StationInfo::{
+    address: ch_st("st1"),
+    id: "st1",
+    name: "Modern",
+    emoji: None,
+    icon: None,
+    os_icon: false,
+    online: true,
+    last_seen: None,
+    version: base_codec::Json::Null,
+    joined: true,
+  }
+  let page_in = present::StationPageIn::{
+    ws: CH_WS,
+    station: info,
+    stations: [info],
+    overview: None,
+    link_state: "online",
+    link_last: None,
+    link_cause: None,
+    link_late: 0,
+    link_message: None,
+    legacy_lock_wait: false,
+    link_retrying: false,
+    link_old: None,
+    safe_mode_block: base_codec::Json::Null,
+    mine: true,
+    in_beta: false,
+    home: None,
+    host: None,
+    host_unreadable: false,
+    way: base_codec::Json::Null,
+    silent: fn(_u : Bool) -> Bool { false },
+  }
+  let row = present::station_row_view(present::StationRowIn::{ page: page_in, row: Some(raw_ov), overview_unreadable: false, updatable: false }, present::PresentClock::{ now: 1000L, offset_min: 0, lang: "zh", origin: "" })
+  ch_must(!present::station_labels_match_row(present::whitelist_labels(), row), "projected modern row with empty labels must NOT match whitelist")
+}

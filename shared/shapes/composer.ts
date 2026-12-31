@@ -90,6 +90,7 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["presetModel", "bool", { default: true, doc: "The picked preset names the model its chats run (choose.ts `presetBinds`): `pick` is the preset's, and the\nmodel control shows it and does not open (to run another is to edit the preset or pick none)." }],
     ["presetStations", "bool", { default: true, doc: "The picked preset names the stations its chats start on: `stations` are those alone." }],
     ["presetOwn", opt("bool"), { doc: "Whether the picked preset belongs to the current member (editable here rather than copy-only)." }],
+    ["presetNarrowed", opt("bool"), { doc: "Whether the active selection differs from the picked restricted preset's full target." }],
     ["autoStation", "bool", { default: true, doc: "Whether new chats in this workspace are automatically load-balanced across a station pool." }],
     ["autoPoolCount", "i64", { default: true, client: "I54", doc: "How many online non-tasks stations in this workspace are in the effective automatic pool." }],
     ["stationMode", opt("String"), { doc: "Effective station target mode: \"all\", \"labels\", \"stations\", or \"station\"." }],

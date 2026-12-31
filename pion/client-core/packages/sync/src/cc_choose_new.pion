@@ -602,6 +602,18 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let has_binds = picked.is_some()
   set("autoStation", base_codec::json_bool(auto_mode))
   set_view_target_fields(set, target, auto_mode)
+  let shown_base : Array[base_codec::Json] = match binds_restricted {
+    Some(rt) => {
+      let filtered : Array[base_codec::Json] = []
+      for row in online {
+        if target_allows_row(rt, present::choose_station_id(row_text(row, "id")), row) {
+          filtered.push(row)
+        }
+      }
+      filtered
+    }
+    None => online
+  }
   let mut station : Option[base_codec::Json] = None
   let mut agg : Option[AutoOptions] = None
   let mut stations_shown : Array[base_codec::Json] = []
@@ -614,18 +626,24 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       station = self.choose_pick_best(auto_pool, scope_ws, binds_model)
     }
     set("down", base_codec::json_bool(false))
-    stations_shown = online
+    stations_shown = shown_base
   } else {
     // The station a person picked stays picked while it is down; only one never picked, or no longer the workspace's,
     // gives way to the first up.
     let held_id = present::station_target_single(target).unwrap_or(raw_kept)
     let held = self.choose_held(scope_ws, kept=held_id)
-    station = match held { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
+    station = match held { Some(h) => Some(h); None => if shown_base.length() > 0 { Some(shown_base[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
     set("down", base_codec::json_bool(down))
-    for row in online { stations_shown.push(row) }
+    for row in shown_base { stations_shown.push(row) }
     if down {
-      if let Some(s) = station { stations_shown.push(s) }
+      if let Some(s) = station {
+        let keep_down = match binds_restricted {
+          Some(rt) => target_allows_row(rt, present::choose_station_id(row_text(s, "id")), s)
+          None => true
+        }
+        if keep_down { stations_shown.push(s) }
+      }
     }
   }
   let preset_fields = fn() {
@@ -647,6 +665,13 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     set("presetMarks", base_codec::json_arr(pmarks))
     set("presetModel", base_codec::json_bool(has_binds && binds_model.is_some()))
     set("presetStations", base_codec::json_bool(has_binds && binds_restricted.is_some()))
+    let preset_narrowed = match binds_restricted {
+      Some(rt) => !station_targets_equal(target, rt)
+      None => false
+    }
+    if preset_narrowed {
+      set("presetNarrowed", base_codec::json_bool(true))
+    }
   }
   set("stations", base_codec::json_arr(stations_shown))
   let mut st = match station {

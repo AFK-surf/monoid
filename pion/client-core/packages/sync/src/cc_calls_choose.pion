@@ -265,6 +265,13 @@ fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) 
 /// new chat starts on, the preset it is opened with, and what it runs there.
 fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let lang = self.lang
+  if present::cj_true(params, "resetPresetScope") {
+    if self.choose.preset_override.contains(scope_ws) {
+      self.choose.preset_override.remove(scope_ws)
+      self.choose_changed()
+    }
+    return Ok(())
+  }
   let req_target = match pick_params_target(params) {
     Ok(t) => t
     Err(msg) => return Err(invalid_params(msg))
@@ -273,7 +280,6 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     Some(t) => present::station_target_single(t)
     None => present::cj_text(params, "station")
   }
-  let changing_target = req_target.is_some()
   let any_field = ch_any_field(params, present::CHOOSE_FIELDS)
   // (what the preset picked binds is not changed here: one asked for is refused saying how to have it)
   let bound = match present::cj_get(params, "preset") {
@@ -306,31 +312,52 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     None => ()
   }
-  let picking_preset = match present::cj_get(params, "preset") {
-    Some(base_codec::Json::Str(ps)) => ps.length() > 0
+  let has_preset_param = match present::cj_get(params, "preset") {
+    Some(base_codec::Json::Str(_)) => true
     _ => false
   }
-  if !picking_preset {
+  if !has_preset_param {
     match req_target {
-      Some(t) => self.choose_keep_target(scope_ws, t)
+      Some(t) => {
+        if self.choose_picked_one(scope_ws).is_some() {
+          self.choose.preset_override.set(scope_ws, t)
+          self.choose_changed()
+        } else {
+          self.choose_keep_target(scope_ws, t)
+        }
+      }
       None => ()
     }
   }
   // the preset, whichever station it is of (`presetStation`, its address; "" for none)
   match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(preset)) => {
-      let prev = match self.choose_record("ws:" + scope_ws + ":preset") {
+      let existing_kept = self.choose_record("ws:" + scope_ws + ":preset")
+      let prev = match existing_kept {
         Some(r) => match present::cj_text(r, "id") { Some(x) => x; None => "" }
         None => ""
+      }
+      let prev_record = match existing_kept {
+        Some(r) if preset.length() > 0 && preset == prev => {
+          let rec = present::cj_at(r, "record")
+          if present::cj_is_obj(rec) && cj_string(rec, "id") == Some(preset) { Some(rec) } else { None }
+        }
+        _ => None
       }
       let preset_station = match present::cj_text(params, "presetStation") {
         Some(x) => x
         None => ""
       }
       // (someone else's: kept with its content as read now, so that the page and what it binds hold with its station
-      // away)
+      // away; re-selecting the same preset merges with the cached record so an unready `others` read never drops it)
       let records = self.choose_presets_held(scope_ws)
-      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
+      let fresh_other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
+      let other = match (prev_record, fresh_other) {
+        (Some(old_r), Some(new_r)) => Some(views::newer_record_json(old_r, new_r))
+        (Some(old_r), None) => Some(old_r)
+        (None, Some(new_r)) => Some(new_r)
+        (None, None) => None
+      }
       let kept : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(preset)), ("station", base_codec::json_str(preset_station))]
       match other {
         Some(o) => kept.push(("record", o))
@@ -339,6 +366,11 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       self.choose_put("ws:" + scope_ws + ":preset", Some(base_codec::json_obj(kept)))
       if preset.length() > 0 && preset != prev {
         self.choose_record_preset_usage(scope_ws, preset, 1)
+      }
+      // Always clear stale manual override on preset switch; never copy preset target into `ws:<scope>:last`.
+      if self.choose.preset_override.contains(scope_ws) {
+        self.choose.preset_override.remove(scope_ws)
+        self.choose_changed()
       }
       if preset.length() > 0 {
         let picked_now = self.choose_picked_one(scope_ws)
@@ -352,21 +384,17 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         match req_target {
           Some(t) => {
             let skip = picked_pool && present::cj_get(params, "station").is_some() && present::station_target_single(t).is_some()
-            if skip {
-              match picked_now {
-                Some((p, _)) => self.choose_keep_target(scope_ws, present::preset_station_target(p))
-                None => ()
-              }
-            } else {
-              self.choose_keep_target(scope_ws, t)
+            if !skip {
+              self.choose.preset_override.set(scope_ws, t)
+              self.choose_changed()
             }
           }
-          None => if !changing_target && !any_field {
-            match picked_now {
-              Some((p, _)) => self.choose_keep_target(scope_ws, present::preset_station_target(p))
-              None => ()
-            }
-          }
+          None => ()
+        }
+      } else {
+        match req_target {
+          Some(t) => self.choose_keep_target(scope_ws, t)
+          None => ()
         }
       }
     }

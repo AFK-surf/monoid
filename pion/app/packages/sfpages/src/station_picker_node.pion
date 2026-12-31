@@ -467,9 +467,10 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let ids_sig = signals::signal(init_ids)
   let multi_on = signals::signal(init_mode == "stations", same=fn(a, b) { a == b })
   let restricted = settings::flag(v, "presetStations") && settings::text(v, "preset") != ""
+  let init_label_preset = restricted && init_mode == "labels"
   let list_fn = fn() { if restricted { settings::items(v, "stations") } else { sp_picker_stations_of(src, w, v) } }
   let init_stations = signals::untracked(list_fn)
-  let narrowed = signals::signal(restricted && (init_mode == "station" || (init_mode == "stations" && init_ids.length() < init_stations.length())), same=fn(a, b) { a == b })
+  let narrowed = signals::signal(restricted && (settings::flag(v, "presetNarrowed") || init_mode == "station"), same=fn(a, b) { a == b })
   let closing_foot : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let show_done = fn() {
     match closing_foot.v {
@@ -546,6 +547,14 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     } else {
       collections::arr_concat(cur, [id])
     }
+    if next.is_empty() && restricted {
+      narrowed.set(false)
+      multi_on.set(false)
+      sfbase::pick_new(src, w.id, collections::ordered_map_from_array([
+        ("resetPresetScope", codec::Json::True),
+      ]))
+      return
+    }
     ids_sig.set(next)
     labels_sig.set([])
     if next.is_empty() {
@@ -556,7 +565,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       narrowed.set(restricted)
     } else {
       mode_sig.set("stations")
-      narrowed.set(restricted && next.length() < signals::untracked(list_fn).length())
+      narrowed.set(restricted && (init_label_preset || settings::flag(v, "presetNarrowed") || next.length() < signals::untracked(list_fn).length()))
     }
     sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
   }
@@ -582,8 +591,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       narrowed.set(false)
       multi_on.set(false)
       sfbase::pick_new(src, w.id, collections::ordered_map_from_array([
-        ("preset", codec::Json::String(settings::text(v, "preset"))),
-        ("presetStation", codec::Json::String(settings::text(v, "presetStation"))),
+        ("resetPresetScope", codec::Json::True),
       ]))
       close()
     }

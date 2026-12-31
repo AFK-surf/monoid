@@ -31,10 +31,11 @@ pub fn station_target_single(t : StationTarget) -> Option[String] {
 }
 
 /// Whether `t` selects a pool of stations (eligible for model union, ranking, and `/scheduling/place`).
+/// `Stations([])` represents an empty restricted intersection and stays a pool so it fails with `stations_empty`.
 pub fn station_target_is_pool(t : StationTarget) -> Bool {
   match t {
     All | Labels(_) => true
-    Stations(ids) => ids.length() >= 2
+    Stations(ids) => ids.length() == 0 || ids.length() >= 2
   }
 }
 

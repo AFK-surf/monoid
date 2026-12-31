@@ -252,7 +252,9 @@ test "real SQLite P1-1: transient sql_workspace_one failure inside read scope ne
   let _ = rt.run_ready()
   ncp_must(ch_s(made, "station") == addr, "p1-1 create ok")
   ncp_must(meter.fails == 1, "p1-1 injected failure fired once, got " + meter.fails.to_string())
-  ncp_must(core.choose_kept(OPS_WS) == present::AUTO_STATION, "p1-1 preserved AUTO_STATION, got " + core.choose_kept(OPS_WS))
+  let kept_raw = core.choose_kept_raw(OPS_WS)
+  let kept_target = station_target_from_last_json(kept_raw)
+  ncp_must(match kept_target { present::StationTarget::Labels(ls) => views::station_labels_equal(ls, present::whitelist_labels()); _ => false }, "p1-1 preserved whitelist labels, got " + base_codec::json_stringify(match kept_raw { Some(v) => v; None => base_codec::Json::Null }))
   match core.local_outbox.pending_of("new:p1-1") {
     Some(op) => ncp_must(op.place_ask.is_some(), "p1-1 persisted place_ask")
     None => panic("p1-1 missing pending op")
