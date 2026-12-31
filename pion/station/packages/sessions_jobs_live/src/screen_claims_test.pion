@@ -87,9 +87,14 @@ fn Screen::new() -> Screen {
 
 /// What `method` answers, as JSON, or `refused: <why>`.
 fn Screen::ask(self : Screen, name : String, args : Array[base_codec::Json]) -> String {
+  self.answer_of(async fn() -> effect::Exit[base_codec::Json] { self.ctx.jobs_called_k(name, args).await })
+}
+
+/// What `work` ends with once all that it asks is answered, as `ask` says it.
+fn Screen::answer_of(self : Screen, work : ((effect::Exit[base_codec::Json]) -> Unit) -> Unit) -> String {
   let mut said = "no answer"
   self.ctx.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.ctx.jobs_called_k(name, args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    work(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       said = match ex {
         effect::Exit::Succeeded(v) => base_codec::json_stringify(v)
         effect::Exit::Failed(e) => "refused: " + sessions_core::error_message(e)
@@ -118,7 +123,18 @@ fn Screen::command(self : Screen, job : String, ask : String, pid : Int) -> Stri
   self.ask("screenAsked", [sessions_core::jstr("tok-" + job), sessions_core::jstr(ask), sessions_core::jint(pid)])
 }
 
-fn Screen::holder(self : Screen, except : base_codec::Json) -> String { self.ask("screenHolder", [except]) }
+/// Who has the screen, but for the job `except`.
+fn Screen::holder(self : Screen, except : base_codec::Json) -> String {
+  self.answer_of(async fn() -> effect::Exit[base_codec::Json] {
+    let who = self.ctx.screen_holder_k(sessions_core::str_of(Some(except))).await?
+    effect::Exit::Succeeded(match who { Some(s) => sessions_core::jstr(s); None => base_codec::json_null() })
+  })
+}
+
+/// What a job in the queue waits for.
+fn Screen::queue_of(self : Screen, id : String) -> String {
+  self.answer_of(async fn() -> effect::Exit[base_codec::Json] { self.ctx.queue_of_locked_k(id).await })
+}
 
 fn sc_same(got : String, want : String, msg : String) -> Unit {
   debug_assert(got == want, msg + "\n got: " + got + "\nwant: " + want)
@@ -215,13 +231,13 @@ test "screen: a whole-screen task's own command has it at once, and a task queue
   s.look()
   s.look()
   sc_same(s.store.started.join(","), "", "the later task is not started, however often the queue looks")
-  let place = match base_codec::json_parse(s.ask("queueOf", [sessions_core::jstr("later")])) { Ok(j) => j; Err(e) => panic(e) }
+  let place = match base_codec::json_parse(s.queue_of("later")) { Ok(j) => j; Err(e) => panic(e) }
   sc_same(sessions_core::text_of(place, "why"), "screen", "what it waits for")
   sc_same(sessions_core::text_of(place, "holder"), "one (j1) of chat chat:a, for 1 min", "who has it")
 
   sc_same(s.command("j1", "give", 11), "{\"screen\":\"given\"}", "given back")
   sc_same(s.store.started.join(","), "later", "the later task's turn")
-  sc_same(s.ask("queueOf", [sessions_core::jstr("later")]), "null", "queued no more")
+  sc_same(s.queue_of("later"), "null", "queued no more")
 }
 
 test "screen: the next process reads who holds it from what was kept, and gives it on once that command is gone" {
