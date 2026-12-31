@@ -89,6 +89,13 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let eff_by = if by != "" { by } else { author }
   let mut next_text = text
   let cur_text = text_column(last.unwrap_or(row), "text")
+  let cur_q = match as_edited(row, last, "quotes") { Str(s) => s; _ => "" }
+  if cur_q != "" && cur_text.starts_with("> ") && !text.starts_with("> ") {
+    let qp = handoff_connect_leading_quote_prefix(cur_text)
+    if qp != "" && station_store::message_number_at(t, tid, cur_q)?.is_none() {
+      next_text = qp + "\n\n" + text
+    }
+  }
   if event_at > 0L && msg_ts != "" {
     let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {

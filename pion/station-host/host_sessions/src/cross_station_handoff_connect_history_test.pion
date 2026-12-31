@@ -33,6 +33,7 @@ fn chh_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> St
 
 fn chh_ensure_extra_tables(db : sql_db::Db) -> Unit {
   let ddl = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, state TEXT NOT NULL, record TEXT) WITHOUT ROWID;" +
+  "CREATE INDEX IF NOT EXISTS handed_in_said ON handed_in(state, session) WHERE record IS NOT NULL;" +
   "CREATE TABLE IF NOT EXISTS deferred_files (thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, url TEXT, ord INTEGER NOT NULL, resolved_at INTEGER, thumb_url TEXT, width INTEGER, height INTEGER, upload_name TEXT, PRIMARY KEY (thread, n, file_id));" +
   "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
   "CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +

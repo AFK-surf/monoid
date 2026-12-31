@@ -122,7 +122,7 @@ fn handoff_connect_compose_hop_n_map(
           let c_floor = dst_map.get(floor_key).unwrap_or(b_n)
           let best = if b_n > c_floor { b_n } else { c_floor }
           if best > out.get(floor_key).unwrap_or(0L) { out.set(floor_key, best) }
-        } else if suffix != "_last_dst" {
+        } else if !suffix.starts_with("_") {
           let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           out.set(dst_prefix + suffix, c_n)
         }
@@ -132,7 +132,7 @@ fn handoff_connect_compose_hop_n_map(
       for k in dst_map.keys() {
         if !k.starts_with(dst_prefix) { continue }
         let suffix = k.slice(dst_prefix.length(), k.length())
-        if suffix == "_src_max" || suffix == "_bf_max" || suffix == "_floor" || suffix == "_last_dst" { continue }
+        if suffix.starts_with("_") { continue }
         match suffix.to_int64() {
           Some(bn) if bn > 0L && bn <= ab_src_max && !mid_src.contains(mid_prefix + suffix) => {
             if let Some(cn) = dst_map.get(k) { out.set(k, cn) }

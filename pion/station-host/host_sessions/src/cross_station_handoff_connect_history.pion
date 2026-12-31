@@ -417,6 +417,17 @@ fn handoff_connect_insert_row_in_tx(
     }
     let (raw_att, raw_q, raw_text) = (opt(row, "attachments"), opt(row, "quotes"), opt(row, "text"))
     row = handoff_connect_inherit_edit_meta_in_tx(t, tid, row)?
+    let is_edit = field(row, "kind") == "edit"
+    let tgt_n = if is_edit { handoff_json_i64(row, "target", 0L) } else { 0L }
+    let ed_src_key = if is_edit && tgt_n > 0L { tid_s + ":_ed_src:" + tgt_n.to_string() } else { "" }
+    let ed_dst_key = if is_edit && tgt_n > 0L { tid_s + ":_ed_dst:" + tgt_n.to_string() } else { "" }
+    let has_prior_imp_ed = ed_src_key != "" && entry_n_map.contains(ed_src_key)
+    let note_ed = fn(dst_n : Int64, upd_dst : Bool) -> Unit {
+      if ed_src_key != "" && src_n > 0L {
+        if src_n > entry_n_map.get(ed_src_key).unwrap_or(0L) { entry_n_map.set(ed_src_key, src_n) }
+        if upd_dst && dst_n > 0L { entry_n_map.set(ed_dst_key, dst_n) }
+      }
+    }
     let ts = field(row, "ts")
     if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
     if ts != "" {
@@ -424,7 +435,7 @@ fn handoff_connect_insert_row_in_tx(
         Ok(Some(ex)) => {
           let ex_n = int_column(ex, "n")
           let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L))?
-          note_dedup(entry_n_map, src_n, ex_n, is_bf)
+          note_dedup(entry_n_map, src_n, ex_n, is_bf); note_ed(ex_n, true)
           if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
           return Ok(())
         }
@@ -448,7 +459,7 @@ fn handoff_connect_insert_row_in_tx(
               if !ok_v { same = false; break }
             }
             if same {
-              note_last_dst(entry_n_map, src_n); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf)
+              note_last_dst(entry_n_map, src_n); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed(src_n, true)
               if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
               return Ok(())
             }
@@ -470,7 +481,7 @@ fn handoff_connect_insert_row_in_tx(
         Ok(Some(ex)) => {
           let ex_n = int_column(ex, "n")
           if !ins_entries.contains(ex_n) {
-            note_dedup(entry_n_map, src_n, ex_n, is_bf)
+            note_dedup(entry_n_map, src_n, ex_n, is_bf); note_ed(ex_n, true)
             if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
             return Ok(())
           }
@@ -479,8 +490,6 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     }
-    let is_edit = field(row, "kind") == "edit"
-    let tgt_n = if is_edit { handoff_json_i64(row, "target", 0L) } else { 0L }
     let max_ed_n = if is_edit && tgt_n > 0L {
       match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND kind='edit' AND target=?2", [tid_j, sql_db::int64_to_json(tgt_n)]) {
         Ok(Some(er)) => int_column(er, "n")
@@ -490,7 +499,12 @@ fn handoff_connect_insert_row_in_tx(
     } else {
       0L
     }
-    let edit_behind = is_edit && handoff_connect_should_push_edit_behind_in_tx(t, tid_j, tgt_n, src_n, max_ed_n, row)?
+    let incoming_wins = if is_edit && max_ed_n > 0L {
+      handoff_connect_imported_edit_wins_in_tx(t, tid_j, tgt_n, src_n, max_ed_n, row, raw_text, raw_q, entry_n_map, tid_s, has_prior_imp_ed)?
+    } else {
+      true
+    }
+    let edit_behind = is_edit && max_ed_n > 0L && incoming_wins && (src_n <= 0L || src_n <= max_ed_n)
     let active_res = ix(handoff_connect_unconfirmed_reserve_in_tx(t, tid))?
     let sm_dst = if is_bf { entry_n_map.get(tid_s + ":" + src_max0.to_string()).unwrap_or(src_max0) } else { 0L }
     let reserve_ceil = if is_edit { 0L } else if active_res > 0L && sm_dst > 0L && sm_dst < active_res { sm_dst } else if active_res > 0L { active_res } else { sm_dst }
@@ -508,7 +522,7 @@ fn handoff_connect_insert_row_in_tx(
             if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
           }
           if same {
-            note_last_dst(entry_n_map, src_n); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf)
+            note_last_dst(entry_n_map, src_n); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed(src_n, true)
             if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
             return Ok(())
           }
@@ -534,10 +548,10 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     }
-    if is_edit && tgt_n > 0L && max_ed_n > 0L && inserted_n > max_ed_n && !edit_behind {
+    if is_edit && tgt_n > 0L && max_ed_n > 0L && !incoming_wins && inserted_n > max_ed_n {
       handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, max_ed_n, inserted_n)?
     }
-    note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf)
+    note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed(inserted_n, max_ed_n == 0L || incoming_wins)
     let msg_ts = field(row, "ts")
     if flush_pending && field(row, "kind") == "message" && msg_ts != "" && inserted_n > 0L {
       let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, inserted_n, handoff_json_i64(row, "at", 0L)))?
@@ -689,9 +703,10 @@ fn handoff_handle_connect_rows(
   if st == "active" && !is_chain_hop && handoff_connect_history_confirmed(meta) {
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   }
+  let stage_only = st == "prepared" || stuck_active_coming
   let page = field(request, "page")
-  if !is_chain_hop && page != "" && field(meta, "lastPage") == page {
-    if st == "prepared" { handoff_lease(owner, session_key) }
+  let is_delta_page = prop(request, "isDelta") is Bool(true) || page.starts_with("delta:")
+  if !is_chain_hop && !stage_only && page != "" && field(meta, "lastPage") == page {
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   }
   let mut target_tid = handoff_json_i64(request, "targetThread", 0L)
@@ -720,7 +735,6 @@ fn handoff_handle_connect_rows(
   let here = field(meta, "here")
   let link = field(meta, "link")
   let (dst_entry_map, dst_letter_map) = handoff_connect_load_maps_with_db(db, meta)?
-  let stage_only = st == "prepared" || stuck_active_coming
   let base_entry_map = if is_chain_hop {
     let hop = values(prop(meta, "chain"))[chain_hop_idx]
     handoff_connect_compose_hop_n_map(prop(hop, "resolvedEntryNMap"), prop(hop, "entryNMap"), dst_entry_map, target_tid, hop_mid_tid)
@@ -742,7 +756,7 @@ fn handoff_handle_connect_rows(
       }
     }
     if stage_only {
-      return handoff_connect_stage_page_in_tx(t, handoff_id, session_key, target_tid, page, tables, peer, here, link)
+      return handoff_connect_stage_page_in_tx(t, handoff_id, session_key, target_tid, page, tables, peer, here, link, is_delta=is_delta_page)
     }
     let e_map = handoff_n_map_clone(base_entry_map)
     let l_map = handoff_n_map_clone(base_letter_map)
@@ -754,7 +768,7 @@ fn handoff_handle_connect_rows(
     }
     let row_touched : Array[Int64] = []
     handoff_connect_reconcile_edit_versions_in_tx(t, session_key, row_touched, now_ms)?
-    handoff_connect_apply_live_edits_in_tx(t, field(meta, "handoffId"), row_touched, now_ms)?
+    handoff_connect_apply_live_edits_in_tx(t, field(meta, "handoffId"), row_touched, now_ms, rec_opt=Some(meta))?
     final_entry_map = e_map
     final_letter_map = l_map
     Ok(())
@@ -769,7 +783,7 @@ fn handoff_handle_connect_rows(
     hops[chain_hop_idx] = with_key(with_key(prev_hop, "resolvedEntryNMap", next_e), "resolvedLetterNMap", next_l)
     updated = with_key(updated, "chain", base_codec::json_arr(hops))
   } else if stage_only {
-    updated = with_key(updated, "lastPage", base_codec::json_str(page))
+    updated = with_key(updated, "lastStagedPage", base_codec::json_str(page))
   } else {
     updated = with_key(with_key(with_key(updated, "lastPage", base_codec::json_str(page)), "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map))
   }

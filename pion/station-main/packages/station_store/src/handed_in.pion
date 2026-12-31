@@ -113,9 +113,10 @@ pub fn unconfirmed_connect_reserve_in_tx(t : sql_db::Db, tid : Int64) -> Result[
   if tid <= 0L || !t.has_schema("table", "handed_in")? || !t.has_schema("table", "sessions")? { return Ok(0L) }
   let tid_s = tid.to_string()
   let mut best = 0L
+  let from_tbl = if t.has_schema("index", "handed_in_said")? { "handed_in h INDEXED BY handed_in_said" } else { "handed_in h" }
   for r in t.all(
-    "SELECT h.record FROM handed_in h JOIN sessions s ON s.key=h.session WHERE h.state='connect_nmap' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'retired:%')) ORDER BY h.handoff ASC",
-    [],
+    "SELECT h.record FROM " + from_tbl + " JOIN sessions s ON s.key = h.session WHERE h.state = 'connect_nmap' AND h.record IS NOT NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'retired:%')) AND (EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = ?1 AND m.session = h.session AND m.left_at IS NULL) OR EXISTS (SELECT 1 FROM threads th WHERE th.id = ?1 AND th.home = h.session))",
+    [sql_db::int64_to_json(tid)],
   )? {
     match base_codec::json_parse(row_str(r, "record")) {
       Ok(j) => match base_codec::json_get(j, "reserveStart") {

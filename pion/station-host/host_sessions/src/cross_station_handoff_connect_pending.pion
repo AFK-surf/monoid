@@ -295,26 +295,30 @@ fn stash_pending_edit_in_tx(
     ("verSeq", sql_db::int64_to_json(ver_seq)),
   ])
   let sorted : Array[base_codec::Json] = []
-  if event_at > 0L {
-    let mut inserted = false
-    for ex in prev {
+  let item_up = ver_hop != ""
+  let mut inserted = false
+  for ex in prev {
+    if !inserted {
+      let ex_up = field(ex, "verHop") != ""
       let ex_ea = handoff_json_i64(ex, "eventAt", 0L)
-      let same_seq_before = ex_ea == event_at && ver_stream != "" && field(ex, "verStream") == ver_stream && ver_seq > 0L && handoff_json_i64(ex, "verSeq", 0L) > ver_seq
-      if !inserted && ex_ea > 0L && (event_at < ex_ea || same_seq_before) { sorted.push(item); inserted = true }
-      sorted.push(ex)
+      let before = if event_at > 0L && ex_ea > 0L {
+        if event_at < ex_ea {
+          true
+        } else if event_at > ex_ea {
+          false
+        } else if ver_stream != "" && field(ex, "verStream") == ver_stream && ver_seq > 0L && handoff_json_i64(ex, "verSeq", 0L) > 0L {
+          ver_seq < handoff_json_i64(ex, "verSeq", 0L)
+        } else {
+          item_up && !ex_up
+        }
+      } else {
+        item_up && !ex_up
+      }
+      if before { sorted.push(item); inserted = true }
     }
-    if !inserted { sorted.push(item) }
-  } else if ver_hop != "" {
-    let mut inserted = false
-    for ex in prev {
-      if !inserted && field(ex, "verHop") == "" { sorted.push(item); inserted = true }
-      sorted.push(ex)
-    }
-    if !inserted { sorted.push(item) }
-  } else {
-    for ex in prev { sorted.push(ex) }
-    sorted.push(item)
+    sorted.push(ex)
   }
+  if !inserted { sorted.push(item) }
   let rec = base_codec::json_obj([
     ("tid", sql_db::int64_to_json(tid)),
     ("ts", base_codec::json_str(ts)),

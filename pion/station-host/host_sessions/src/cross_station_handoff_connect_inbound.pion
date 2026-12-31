@@ -307,14 +307,16 @@ fn handoff_connect_read_live_edits(db : sql_db::Db, session_key : String) -> Res
       let tid = handoff_json_i64(ed, "tid", 0L)
       let ts = field(ed, "ts")
       if tid <= 0L || ts == "" { continue }
-      out.push(with_key(without_key(ed, "tid"), "sourceThreadId", sql_db::int64_to_json(tid)))
+      let cleaned = without_key(without_key(without_key(ed, "tid"), "deliveredBy"), "fromUpstream")
+      out.push(with_key(cleaned, "sourceThreadId", sql_db::int64_to_json(tid)))
     }
   }
   Ok(out)
 }
 
-/// Merges upstream `liveEdits` / `deltaLiveEdits` into `connect_live:<rec_hid>`: keeps this station's
-/// local decision if one already exists for `(dst_tid, ts)`, otherwise places upstream entries before local ones.
+/// Merges upstream `liveEdits` / `deltaLiveEdits` into `connect_live:<rec_hid>`.
+/// When `has_field` is true (even for an empty array), replaces/prunes direct or confirmed upstream entries
+/// while keeping local decisions and preventing older chain hops from overwriting downstream upstream entries.
 fn handoff_connect_ingest_live_edits_in_tx(
   t : sql_db::Db,
   rec_hid : String,
@@ -322,20 +324,39 @@ fn handoff_connect_ingest_live_edits_in_tx(
   tmap : Array[base_codec::Json],
   hop_opt : Option[base_codec::Json],
   live_edits : Array[base_codec::Json],
+  has_field~ : Bool = true,
+  replace_direct~ : Bool = false,
+  arrived_hid~ : String = "",
+  confirmed_ids~ : Array[String] = [],
+  rec_before~ : Option[base_codec::Json] = None,
 ) -> Result[Unit, String] {
-  if rec_hid == "" || live_edits.length() == 0 || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  if rec_hid == "" || !has_field || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let lkey = handoff_connect_live_key(rec_hid)
-  let prev = match ix(station_store::handed_in(t, lkey))? {
+  let had_row = ix(station_store::handed_in(t, lkey))?
+  let prev = match had_row {
     Some(h) if h.state == HANDOFF_CONNECT_LIVE_EDIT_STATE => values(prop(h.record, "edits"))
     _ => []
+  }
+  if prev.length() == 0 && live_edits.length() == 0 { return Ok(()) }
+  let delta_hops : Map[String, Bool] = Map::new()
+  for ed in live_edits {
+    let oh = field(ed, "originHop")
+    if oh != "" { delta_hops.set(oh, true) }
   }
   let local_has : Map[String, Bool] = Map::new()
   let up_idx : Map[String, Int] = Map::new()
   let upstream : Array[base_codec::Json] = []
   let locals : Array[base_codec::Json] = []
+  let mut changed = false
   for ex in prev {
     let k = handoff_json_i64(ex, "tid", 0L).to_string() + ":" + field(ex, "ts")
     if prop(ex, "fromUpstream") is Bool(true) {
+      let oh = field(ex, "originHop")
+      let db_by = field(ex, "deliveredBy")
+      let drop_direct = replace_direct && arrived_hid != "" && db_by == arrived_hid
+      let drop_hop = !replace_direct && arrived_hid != "" && oh == arrived_hid
+      let drop_conf = oh != "" && confirmed_ids.contains(oh) && !delta_hops.contains(oh)
+      if drop_direct || drop_hop || drop_conf { changed = true; continue }
       up_idx.set(k, upstream.length())
       upstream.push(ex)
     } else {
@@ -343,14 +364,24 @@ fn handoff_connect_ingest_live_edits_in_tx(
       locals.push(ex)
     }
   }
-  let mut changed = false
   for ed in live_edits {
+    let oh_raw = field(ed, "originHop")
+    if let Some(rb) = rec_before {
+      if oh_raw != "" && oh_raw != arrived_hid && handoff_connect_hop_confirmed_in_chain(rb, oh_raw) && !confirmed_ids.contains(oh_raw) { continue }
+    }
     let dst_tid = handoff_connect_map_edit_dst_tid(ed, tmap, hop_opt)
     let ts = field(ed, "ts")
     if dst_tid <= 0L || ts == "" { continue }
     let k = dst_tid.to_string() + ":" + ts
     if local_has.contains(k) { continue }
-    let mapped = with_key(with_key(without_key(ed, "sourceThreadId"), "tid", sql_db::int64_to_json(dst_tid)), "fromUpstream", base_codec::json_bool(true))
+    let eff_hop = if oh_raw != "" { oh_raw } else { arrived_hid }
+    let mapped = with_key(
+      with_key(
+        with_key(with_key(without_key(ed, "sourceThreadId"), "tid", sql_db::int64_to_json(dst_tid)), "originHop", base_codec::json_str(eff_hop)),
+        "deliveredBy", base_codec::json_str(arrived_hid),
+      ),
+      "fromUpstream", base_codec::json_bool(true),
+    )
     match up_idx.get(k) {
       Some(i) => { if hop_opt.is_none() { upstream[i] = mapped } else { continue } }
       None => { up_idx.set(k, upstream.length()); upstream.push(mapped) }
@@ -361,6 +392,12 @@ fn handoff_connect_ingest_live_edits_in_tx(
   let next : Array[base_codec::Json] = []
   for u in upstream { next.push(u) }
   for l in locals { next.push(l) }
+  if next.length() == 0 {
+    if had_row.is_some() {
+      let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(lkey)]))?
+    }
+    return Ok(())
+  }
   ix(station_store::handed_in_keep(t, lkey, session_key, HANDOFF_CONNECT_LIVE_EDIT_STATE, record=base_codec::json_obj([("edits", base_codec::json_arr(next))])))
 }
 
@@ -391,6 +428,8 @@ fn handoff_connect_record_live_edit_in_tx(
     ("at", sql_db::int64_to_json(at)), ("eventAt", sql_db::int64_to_json(event_at)),
     ("verStream", base_codec::json_str(ver_stream)), ("verSeq", sql_db::int64_to_json(ver_seq)),
     ("baseVer", sql_db::int64_to_json(base_ver)), ("baseLocalRev", sql_db::int64_to_json(base_lrev)),
+    ("originHop", base_codec::json_str("")), ("deliveredBy", base_codec::json_str("")),
+    ("fromUpstream", base_codec::json_bool(false)),
   ])
   for r in rows {
     let sk = text_column(r, "session")
@@ -431,99 +470,135 @@ fn handoff_connect_leading_quote_prefix(cur_text : String) -> String {
   head
 }
 
-/// Replays explicit `connect_live_edit` records in acceptance order after staged/delta/pending edits land,
-/// preserving completed quote prefixes and keeping `connect_edit_ver` aligned.
-fn handoff_connect_apply_live_edits_in_tx(t : sql_db::Db, handoff_id : String, touched : Array[Int64], now_ms : Int64) -> Result[Unit, String] {
-  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let edits = match ix(station_store::handed_in(t, handoff_connect_live_key(handoff_id)))? {
-    Some(h) if h.state == HANDOFF_CONNECT_LIVE_EDIT_STATE => values(prop(h.record, "edits"))
-    _ => return Ok(())
+/// Replays a single explicit `connect_live_edit` record, preserving missing-parent quote prefixes
+/// inside `edit_message_in_tx` and keeping `connect_edit_ver.text` aligned.
+fn handoff_connect_apply_one_live_edit_in_tx(t : sql_db::Db, ed : base_codec::Json, touched : Array[Int64], now_ms : Int64) -> Result[Unit, String] {
+  let tid = handoff_json_i64(ed, "tid", 0L)
+  let ts = field(ed, "ts")
+  if tid <= 0L || ts == "" { return Ok(()) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [tid_j, base_codec::json_str(ts)]))? {
+    Some(r) => r
+    None => return Ok(())
   }
-  for ed in edits {
-    let tid = handoff_json_i64(ed, "tid", 0L)
-    let ts = field(ed, "ts")
-    if tid <= 0L || ts == "" { continue }
-    let tid_j = sql_db::int64_to_json(tid)
-    let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [tid_j, base_codec::json_str(ts)]))? {
-      Some(r) => r
-      None => continue
-    }
-    let orig_n = ix(row_id(orig, "n"))?
-    let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
-    let cur_text = text_column(last.unwrap_or(orig), "text")
-    let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
-    let ed_text = field(ed, "text")
-    let eff_text = if cur_q != "" && cur_text.starts_with("> ") && !ed_text.starts_with("> ") {
-      let qp = handoff_connect_leading_quote_prefix(cur_text)
-      if qp != "" { qp + "\n\n" + ed_text } else { ed_text }
-    } else {
-      ed_text
-    }
-    let ed_at = { let a = handoff_json_i64(ed, "at", 0L); if a > 0L { a } else { now_ms } }
-    let ed_author = field(ed, "author")
-    let ed_ea = handoff_json_i64(ed, "eventAt", 0L)
-    if ed_ea > 0L {
-      let ed_stream = field(ed, "verStream")
-      let ed_seq = handoff_json_i64(ed, "verSeq", 0L)
-      let (cv, _, cl, _, cs, cq, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
-      let same_stream_newer = cv == ed_ea && ed_stream != "" && cs == ed_stream && ed_seq > 0L && cq > ed_seq
-      if cv > ed_ea || same_stream_newer { continue }
-      let strictly_advances = cv < ed_ea || (cv == ed_ea && ed_stream != "" && cs == ed_stream && ed_seq > cq)
-      if strictly_advances {
-        if ix(edit_message_in_tx(t, tid, orig, eff_text, ed_at, author=ed_author, event_at=ed_ea, allow_equal_ver=false, ver_stream=ed_stream, ver_seq=ed_seq))? {
-          if !touched.contains(tid) { touched.push(tid) }
-        }
-      } else if cur_text != eff_text {
-        if ix(edit_message_in_tx(t, tid, orig, eff_text, ed_at, author=ed_author, event_at=0L, bump_local_rev=(cl > 0L)))? {
-          if !touched.contains(tid) { touched.push(tid) }
-        }
-      }
-      if cv > 0L && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
-        ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, bump_rev=(cl > 0L && cur_text == eff_text)))?
-      }
-    } else {
-      let (cv, _, cl, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
-      let base_ver = handoff_json_i64(ed, "baseVer", 0L)
-      let base_lr = handoff_json_i64(ed, "baseLocalRev", 0L)
-      if cv > 0L && cv > base_ver && cv > ed_at { continue }
-      let bump = !(cv == base_ver && base_lr > 0L && cl >= base_lr)
-      if ix(edit_message_in_tx(t, tid, orig, eff_text, ed_at, author=ed_author, event_at=0L, bump_local_rev=bump))? {
+  let orig_n = ix(row_id(orig, "n"))?
+  let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
+  let cur_text = text_column(last.unwrap_or(orig), "text")
+  let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
+  let ed_text = field(ed, "text")
+  let eff_text = if cur_q != "" && cur_text.starts_with("> ") && !ed_text.starts_with("> ") {
+    let qp = handoff_connect_leading_quote_prefix(cur_text)
+    if qp != "" && ix(station_store::message_number_at(t, tid, cur_q))?.is_none() { qp + "\n\n" + ed_text } else { ed_text }
+  } else {
+    ed_text
+  }
+  let ed_at = { let a = handoff_json_i64(ed, "at", 0L); if a > 0L { a } else { now_ms } }
+  let ed_author = field(ed, "author")
+  let ed_ea = handoff_json_i64(ed, "eventAt", 0L)
+  if ed_ea > 0L {
+    let ed_stream = field(ed, "verStream")
+    let ed_seq = handoff_json_i64(ed, "verSeq", 0L)
+    let (cv, _, cl, _, cs, cq, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
+    let same_stream_newer = cv == ed_ea && ed_stream != "" && cs == ed_stream && ed_seq > 0L && cq > ed_seq
+    if cv > ed_ea || same_stream_newer { return Ok(()) }
+    let strictly_advances = cv < ed_ea || (cv == ed_ea && ed_stream != "" && cs == ed_stream && ed_seq > cq)
+    if strictly_advances {
+      if ix(edit_message_in_tx(t, tid, orig, ed_text, ed_at, author=ed_author, event_at=ed_ea, allow_equal_ver=false, ver_stream=ed_stream, ver_seq=ed_seq))? {
         if !touched.contains(tid) { touched.push(tid) }
       }
-      if cv > 0L && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
-        ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, bump_rev=bump))?
+    } else if cur_text != eff_text {
+      if ix(edit_message_in_tx(t, tid, orig, ed_text, ed_at, author=ed_author, event_at=0L, bump_local_rev=(cl > 0L)))? {
+        if !touched.contains(tid) { touched.push(tid) }
       }
+    }
+    if cv > 0L && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
+      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, bump_rev=(cl > 0L && cur_text == eff_text)))?
+    }
+  } else {
+    let (cv, _, cl, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
+    let base_ver = handoff_json_i64(ed, "baseVer", 0L)
+    let base_lr = handoff_json_i64(ed, "baseLocalRev", 0L)
+    if cv > 0L && cv > base_ver && cv > ed_at { return Ok(()) }
+    let bump = !(cv == base_ver && base_lr > 0L && cl >= base_lr)
+    if ix(edit_message_in_tx(t, tid, orig, ed_text, ed_at, author=ed_author, event_at=0L, bump_local_rev=bump))? {
+      if !touched.contains(tid) { touched.push(tid) }
+    }
+    if cv > 0L && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
+      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, bump_rev=bump))?
     }
   }
   Ok(())
 }
 
-/// Returns true when an incoming `kind='edit'` row at `src_n <= max_ed_n` should be pushed past
-/// `max_ed_n`: either the latest edit only added metadata without changing text, or the incoming edit
-/// is at least as recent by `at`.
-fn handoff_connect_should_push_edit_behind_in_tx(
+/// Replays explicit `connect_live_edit` records (optionally sorted by causal hop rank when `rec_opt` is given).
+fn handoff_connect_apply_live_edits_in_tx(t : sql_db::Db, handoff_id : String, touched : Array[Int64], now_ms : Int64, rec_opt~ : Option[base_codec::Json] = None) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let raw = match ix(station_store::handed_in(t, handoff_connect_live_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_LIVE_EDIT_STATE => values(prop(h.record, "edits"))
+    _ => return Ok(())
+  }
+  let edits = match rec_opt { Some(r) => handoff_connect_sort_edits(r, raw); None => raw }
+  for ed in edits { handoff_connect_apply_one_live_edit_in_tx(t, ed, touched, now_ms)? }
+  Ok(())
+}
+
+/// Walks the destination thread's full edit chain for `tgt_n` to distinguish same-source ascending
+/// edits from reused-room external edits and real text changes (incl. reversion to orig) from meta-only edits.
+fn handoff_connect_imported_edit_wins_in_tx(
   t : sql_db::Db,
   tid_j : base_codec::Json,
   tgt_n : Int64,
   src_n : Int64,
   max_ed_n : Int64,
   row : base_codec::Json,
+  raw_text : base_codec::Json,
+  raw_q : base_codec::Json,
+  entry_n_map : Map[String, Int64],
+  tid_s : String,
+  has_prior_imp_ed : Bool,
 ) -> Result[Bool, String] {
-  if max_ed_n <= 0L || (src_n > 0L && src_n > max_ed_n) { return Ok(false) }
-  let orig_text = match ix(t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
-    Some(r) => text_column(r, "text")
-    None => return Ok(false)
+  let rows = match t.all(
+    "SELECT n, text, quotes, at FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND kind='edit')) ORDER BY n ASC",
+    [tid_j, sql_db::int64_to_json(tgt_n)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
   }
-  let last_ed = match ix(t.first("SELECT text, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(max_ed_n)]))? {
-    Some(r) => r
-    None => return Ok(false)
+  if rows.length() == 0 { return Ok(true) }
+  let mut orig_text = ""
+  let mut prev_text = ""
+  let mut has_real_edit = false
+  let mut last_real_n = -1L
+  let mut last_real_at = 0L
+  let mut last_ed_at = 0L
+  for r in rows {
+    let cur_n = int_column(r, "n")
+    let cur_t = text_column(r, "text")
+    let cur_q = text_column(r, "quotes")
+    let cur_at = int_column(r, "at")
+    if cur_n == tgt_n {
+      orig_text = cur_t; prev_text = cur_t
+      continue
+    }
+    let is_quote_wrap = cur_q != "" && !prev_text.starts_with("> ") && cur_t.starts_with("> ") && cur_t.ends_with("\n\n" + prev_text)
+    if cur_t != prev_text && !is_quote_wrap {
+      has_real_edit = true
+      last_real_n = cur_n
+      last_real_at = cur_at
+    }
+    last_ed_at = cur_at; prev_text = cur_t
   }
-  let last_text = text_column(last_ed, "text")
-  let last_q = text_column(last_ed, "quotes")
-  let last_at = int_column(last_ed, "at")
-  let meta_only = last_text == orig_text || (last_q != "" && last_text.starts_with("> ") && last_text.ends_with("\n\n" + orig_text))
-  if meta_only && field(row, "text") != orig_text { return Ok(true) }
-  Ok(handoff_json_i64(row, "at", 0L) >= last_at)
+  let ed_src_key = tid_s + ":_ed_src:" + tgt_n.to_string()
+  let ed_dst_key = tid_s + ":_ed_dst:" + tgt_n.to_string()
+  let ed_dst = entry_n_map.get(ed_dst_key).unwrap_or(-1L)
+  if ed_dst > 0L && (last_real_n == ed_dst || max_ed_n == ed_dst) {
+    return Ok(src_n > entry_n_map.get(ed_src_key).unwrap_or(0L))
+  }
+  let raw_t_s = match raw_text { Str(s) => s; _ => "" }
+  let raw_q_s = match raw_q { Str(s) => s; _ => "" }
+  let in_meta = !has_prior_imp_ed && (raw_t_s == orig_text || (raw_q_s != "" && raw_t_s.starts_with("> ") && raw_t_s.ends_with("\n\n" + orig_text)))
+  let in_at = handoff_json_i64(row, "at", 0L)
+  if has_real_edit { Ok(!in_meta && in_at >= last_real_at) } else { Ok(!in_meta || in_at >= last_ed_at) }
 }
 
 /// Restores a newer pre-prepare local edit (`max_ed_n`) when an older imported edit collided at
@@ -560,16 +635,58 @@ fn handoff_connect_restore_overtaken_edit_in_tx(
   Ok(())
 }
 
-/// Runs the final confirmed-state reconciliation sequence inside a transaction before `connect_live_edit` cleanup.
+/// Runs unified confirmed-state reconciliation: reconciles `connect_edit_ver`, flushes `pending_edit`,
+/// merges `connect_edit` + `connect_live_edit` in causal hop order, replays each once, and clears both.
 fn handoff_connect_settle_confirmed_in_tx(
   t : sql_db::Db,
   session_key : String,
-  handoff_id : String,
+  rec_after : base_codec::Json,
   touched : Array[Int64],
   now_ms : Int64,
   data~ : String = "",
 ) -> Result[Unit, String] {
+  let handoff_id = field(rec_after, "handoffId")
   handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, now_ms)?;
-  handoff_connect_replay_staged_edits_in_tx(t, handoff_id, touched, drop_unmatched=true, session_key~, now_ms~, flush_pending=true, data~)?;
-  handoff_connect_apply_live_edits_in_tx(t, handoff_id, touched, now_ms)
+  if !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  if session_key != "" {
+    handoff_connect_flush_session_pending_edits_in_tx(t, session_key, touched, now_ms, data~)?
+  }
+  if handoff_id == "" { return Ok(()) }
+  let ekey = handoff_connect_edit_key(handoff_id)
+  let lkey = handoff_connect_live_key(handoff_id)
+  let e_rec = ix(station_store::handed_in(t, ekey))?
+  let l_rec = ix(station_store::handed_in(t, lkey))?
+  let e_sess = match e_rec { Some(h) => h.session; None => session_key }
+  let combined : Array[base_codec::Json] = []
+  if let Some(h) = e_rec {
+    for ed in values(prop(h.record, "edits")) { combined.push(with_key(ed, "_kind", base_codec::json_str("staged"))) }
+  }
+  if let Some(h) = l_rec && h.state == HANDOFF_CONNECT_LIVE_EDIT_STATE {
+    for ed in values(prop(h.record, "edits")) { combined.push(with_key(ed, "_kind", base_codec::json_str("live"))) }
+  }
+  for ed in handoff_connect_sort_edits(rec_after, combined) {
+    if field(ed, "_kind") == "live" {
+      handoff_connect_apply_one_live_edit_in_tx(t, ed, touched, now_ms)?
+      continue
+    }
+    let tid = handoff_json_i64(ed, "tid", 0L)
+    let ts = field(ed, "ts")
+    if tid <= 0L || ts == "" { continue }
+    let ed_at = handoff_json_i64(ed, "at", 0L)
+    let ed_ea = handoff_json_i64(ed, "eventAt", 0L)
+    let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
+      Some(r) => r
+      None => {
+        ix(stash_pending_edit_in_tx(t, tid, ts, field(ed, "author"), field(ed, "text"), ed_at, ed_ea, session_key=e_sess, edit_id=field(ed, "editId"), ver_hop=field(ed, "originHop"), ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L)))?
+        continue
+      }
+    }
+    let oh = field(ed, "originHop")
+    if ix(edit_message_in_tx(t, tid, orig, field(ed, "text"), ed_at, author=field(ed, "author"), event_at=ed_ea, allow_equal_ver=(oh == ""), ver_hop=oh, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L)))? {
+      if !touched.contains(tid) { touched.push(tid) }
+    }
+  }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(ekey)]))?
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(lkey)]))?
+  Ok(())
 }
