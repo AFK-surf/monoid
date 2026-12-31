@@ -92,6 +92,8 @@ pub struct PublishProjectStepper {
   mut has_any_install : Bool
   mut has_any_notice : Bool
   mut compacted_at : Int64
+  mut afreshed_at : Int64
+  mut afreshed_at_ms : Int64
   mut msg_idx : Int
   mut md_idx : Int
   mut stage : Int
@@ -468,10 +470,19 @@ pub fn PublishProjectStepper::new(
     has_any_install: false,
     has_any_notice: false,
     compacted_at: 0L,
+    afreshed_at: 0L,
+    afreshed_at_ms: 0L,
     msg_idx: 0,
     md_idx: 0,
     stage: 0,
   })
+}
+
+fn is_afresh_or_clear_notice_key(key : String) -> Bool {
+  match key {
+    "station.notice.afresh" | "station.notice.afreshCold" | "station.notice.afreshCompactions" | "station.notice.afreshContinuing" | "station.notice.afreshRefused" | "station.notice.afreshWaiting" | "station.notice.cleared" => true
+    _ => false
+  }
 }
 
 fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : Int) -> Unit {
@@ -494,7 +505,19 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     }
     None => (raw, fields)
   }
-  if system_flag && notice_hidden(raw) { return }
+  if system_flag && notice_hidden(raw) {
+    if author_kind != "system" && fields.ts.is_some() &&
+    (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())) {
+      match notice_code_for_reader(raw, self.now_ms, self.utc_offset_min, self.notice_ctx.offset_at) {
+        Some(c) if is_afresh_or_clear_notice_key(j_str(c, "key")) => {
+          self.afreshed_at = n.to_int64()
+          self.afreshed_at_ms = fields.at
+        }
+        _ => ()
+      }
+    }
+    return
+  }
   let mut text = fields.text
   let mut legacy_sender : Option[String] = None
   match self.edit_overlays.get(n) {
@@ -704,13 +727,20 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
         } else if is_borrow_retry_code(c) {
           self.borrow_choices.push(n.to_int64())
         } else {
-          match j_str(c, "key") {
-            "station.notice.compacted" => self.compacted_at = n.to_int64()
-            "station.notice.accountCapChoiceUnavailable" => self.cap_answers.push(n.to_int64())
-            "station.notice.accountRateCapStopped" => self.cut_short.push(n.to_int64())
-            "station.notice.rateLimitWhen" | "station.notice.rateLimitWithWhy" => if nn.then.is_some() && quota_needs_manual_retry(c) { self.manual_quota.push(n.to_int64()) }
-            "station.move.stoppedChat" | "station.move.stoppedChatHere" => self.stops.push(n.to_int64())
-            _ => ()
+          let ckey = j_str(c, "key")
+          if ckey == "station.notice.compacted" {
+            self.compacted_at = n.to_int64()
+          } else if is_afresh_or_clear_notice_key(ckey) {
+            self.afreshed_at = n.to_int64()
+            self.afreshed_at_ms = created_at
+          } else {
+            match ckey {
+              "station.notice.accountCapChoiceUnavailable" => self.cap_answers.push(n.to_int64())
+              "station.notice.accountRateCapStopped" => self.cut_short.push(n.to_int64())
+              "station.notice.rateLimitWhen" | "station.notice.rateLimitWithWhy" => if nn.then.is_some() && quota_needs_manual_retry(c) { self.manual_quota.push(n.to_int64()) }
+              "station.move.stoppedChat" | "station.move.stoppedChatHere" => self.stops.push(n.to_int64())
+              _ => ()
+            }
           }
         }
       }
@@ -863,7 +893,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   } else { None }
   let slots : Array[Int64] = []
   let quota_superseded : Array[String] = []
-  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, manual_quota=self.manual_quota, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, model_changed_seq=self.model_changed_seq, quota_superseded~, agents_out=self.chat_agents_out, slots~, held~, failure~, failure_dismissed=self.reads.failure_dismissed, lang=self.lang)
+  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, manual_quota=self.manual_quota, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, afreshed_at=self.afreshed_at, afreshed_at_ms=self.afreshed_at_ms, model_changed_seq=self.model_changed_seq, quota_superseded~, agents_out=self.chat_agents_out, slots~, held~, failure~, failure_dismissed=self.reads.failure_dismissed, lang=self.lang)
   match self.out_quota_superseded {
     Some(cell) => { for k in quota_superseded { cell.push(k) } }
     None => ()

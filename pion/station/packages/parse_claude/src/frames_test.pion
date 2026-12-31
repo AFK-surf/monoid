@@ -149,6 +149,8 @@ test "parse_claude: a failure's reason, as the TypeScript station told it" {
     ),
     ("error_during_execution", "model", false, 22),
     ("prompt is too long", "context", false, 18),
+    ("400 request body too large", "context", false, 26),
+    ("HTTP 413 Payload Too Large", "context", false, 26),
     ("FORBIDDEN by policy", "refused", true, 19),
     ("forbiddenfruit", "model", false, 14),
     ("access_forbidden", "model", false, 16),

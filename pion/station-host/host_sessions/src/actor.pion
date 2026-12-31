@@ -380,6 +380,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     starting.to(SUB_START_MCP)
     match owner.mcp { Some(m) => m.reconcile_startup(w, db, data); None => () }
+    sync_owner_compact_acp(Some(w), db, owner)
     signal_ready(true)
     // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
     // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
@@ -1408,7 +1409,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let open_wait = open_deadline_delay(db, owner, owner.mono_ms())
         if open_wait == 0L {
           for item in open_deadlines_due(db, owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, Some(OPEN_TIMED_OUT), TurnFailKind::OpenTimeout) }
-          drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+          drain_cancelled_deferred_launches(w, s, db, owner, settle_ended)
           continue
         }
         if open_wait > 0L && (wait_ms < 0L || open_wait < wait_ms) { wait_ms = open_wait }
@@ -2072,7 +2073,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(s, key, turn, err_opt, TurnFailKind::Other) }
+              Some(RunnerReady(key, turn, bin)) => match handle_runner_ready(w, s, db, owner, key, turn, bin) {
+                Some(err_opt) => settle_ended(s, key, turn, err_opt, TurnFailKind::Other)
+                None => ()
+              }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -2372,6 +2376,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
               Some(ProfilesConfigChanged) => {
                 retire_withdrawn_profiles_from_disk(w, db, owner)
+                sync_owner_compact_acp(Some(w), db, owner)
                 let keys = profiles_came(Some(w), db, owner)
                 if serving && keys.length() > 0 { match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () } }
               }
@@ -2660,7 +2665,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(other) => { let _ = dispatch_actor_owner_request(owner, other) }
               None => ()
             }
-            drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+            drain_cancelled_deferred_launches(w, s, db, owner, settle_ended)
             drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             drain_link_starts(s)
           }

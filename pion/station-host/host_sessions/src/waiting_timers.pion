@@ -872,6 +872,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let mut drain = false
   let untaken : Array[String] = []
+  let checked_keys : Array[String] = []
   let mut tried = 0
   for item in due {
     // (the rest stay due in `owner.waiting`, so the actor's loop comes back for them at once: `waiting_delay_ms`)
@@ -880,6 +881,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let (key, timer) = item
     if own_start_held(owner, key) { continue }
     if net_put_off(db, owner, key, owner.wall_ms(w), now_mono_ms) { continue }
+    checked_keys.push(key)
     let net = net_try_of(owner, key).is_some()
     // (the next due makes room for it: `net_put_off`)
     let tried_now = fn() -> Unit { if net { owner.retries.tried_mono_ms = Some(now_mono_ms) } }
@@ -959,6 +961,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   if untaken.length() > 0 { give_due(w, s, e, db, owner, untaken) }
   if drain { let _ = deliver_pending(w, s, e, db, owner) }
+  for key in checked_keys { let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w)) }
 }
 
 fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn) -> Unit {
@@ -970,10 +973,12 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     OwnTurn::NotYet(why, _) => { if why != "" { look_failed(owner) }; return }
     OwnTurn::Away => {
       if is_locked { abort_locked_async_attempt(owner, key) }
+      let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
       return
     }
     OwnTurn::Gone => {
       if is_locked { abort_locked_async_attempt(owner, key) } else { wait_let_go(owner, key) }
+      let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
       return
     }
   }
@@ -987,6 +992,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       let _ = owner.waiting.remove(key)
       // (one that waits yet, for a login or usage, has its timer, which puts it in its place again)
       let _ = run_waiting_wake(w, s, e, db, owner, key, row, last, secs, owner.mono_ms())
+      let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
     }
     ResumeWake(tid, _, _, _, restart, locked_target, _) if restart != "" => {
       // Parking for a loan publishes an active run, which would evict this FIFO entry.
@@ -1002,6 +1008,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       } else if locked_target.is_some() {
         abort_locked_async_attempt(owner, key)
       }
+      let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
     }
     ResumeWake(tid, words, strict, pending, _, locked_target, failed_turn) => {
       let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, locked_target~, pending~, failed_turn~)
@@ -1011,12 +1018,14 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
           Ok(ResumeTurnOutcome::Started) | Ok(ResumeTurnOutcome::Waiting) => ()
           Ok(ResumeTurnOutcome::TerminalNotice) | Err(_) => abort_locked_async_attempt(owner, key)
         }
+        let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
         return
       }
       // (a turn that waits, queued as its settings changed: `after_session_configured`)
       keep_own_try(db, owner, key)
       // (refused, and nothing but its place says that it goes on)
       if went.is_err() && !goes_on_here(owner, key) { own_start_put_off(db, owner, key, "", intent) }
+      let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
     }
   }
 }

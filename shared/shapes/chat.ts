@@ -674,6 +674,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["againSession", opt("String"), { doc: "The session whose turn failed for the provider or the connection, or is queued at its account's concurrency\ncap, while this exact notice can try it again (Retry: `session.retry`)." }],
     ["continueSession", opt("String"), { doc: "The session stopped with its work not done, or whose turn failed for a known external limit, context or refusal\n(`rate_limit`, `blocked`, `denied`, `context`), while this exact notice can have it go on (Continue: `session.retry`)." }],
     ["compactSession", opt("String"), { doc: "The session whose turn was more than its model takes (`context`), while this exact notice can have its context\ncompacted (Compact context: `session.compact`), before it is gone on from (`continueSession`, once it is)." }],
+    ["afreshSession", opt("String"), { doc: "The session whose turn was too large for its model (`context`) and cannot be compacted in place, while this exact\nnotice can rotate to a fresh context and continue (`session.clear` with `readBack` and `continue`)." }],
     ["linkAt", opt("i64"), { client: opt("I54"), doc: "One about a profile: where in `words` (UTF-16 units) what went wrong begins, after its ：: the link to that\nprofile's page. Absent otherwise." }],
     ["profileAction", opt("String"), { said: true, doc: "The action label that opens the affected profile." }],
     ["proxyAction", opt("String"), { said: true, doc: "The action label that opens the station's agent environment variables to set a proxy." }],

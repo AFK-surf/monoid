@@ -257,3 +257,29 @@ test "entries tight_range reads a page's numbers as one range only where they li
   assert(tight_range([base_codec::json_int(1), base_codec::json_str("2")]) is None)
   assert(tight_range([base_codec::json_int(1), base_codec::json_num(1.5)]) is None)
 }
+
+test "summaries context_actions_for includes compact for compact-capable acp sessions and omits it otherwise" {
+  let empty : Map[String, String] = Map::new()
+  let capable : Map[String, String] = Map::new()
+  capable.set("acp-1\u{0}ws-a", "1")
+  let want_compact = "[\"compact\",\"clear\",\"afresh\",\"afreshContinue\"]"
+  let want_no_compact = "[\"clear\",\"afresh\",\"afreshContinue\"]"
+  for rt in ["claude", "codex", "mar", "copilot"] {
+    assert(
+      base_codec::json_stringify(context_actions_for(base_codec::json_str(rt), base_codec::json_str("p"), base_codec::json_str("ws-a"), empty)) == want_compact,
+    )
+  }
+  assert(
+    base_codec::json_stringify(context_actions_for(base_codec::json_str("grok"), base_codec::json_str("g"), base_codec::json_str("ws-a"), empty)) == want_no_compact,
+  )
+  assert(
+    base_codec::json_stringify(context_actions_for(base_codec::json_str("acp"), base_codec::json_str("acp-1"), base_codec::json_str("ws-a"), empty)) == want_no_compact,
+  )
+  assert(
+    base_codec::json_stringify(context_actions_for(base_codec::json_str("acp"), base_codec::json_str("acp-1"), base_codec::json_str("ws-a"), capable)) == want_compact,
+  )
+  // Different workspace for the same ACP profile does not inherit compact capability.
+  assert(
+    base_codec::json_stringify(context_actions_for(base_codec::json_str("acp"), base_codec::json_str("acp-1"), base_codec::json_str("ws-b"), capable)) == want_no_compact,
+  )
+}

@@ -1,6 +1,7 @@
 // Core domain types, failure classification, speaking-tool guards, and
 // environment sanitization for `station_drivers`.
 
+import "account_rules"
 import "base_codec"
 import "station_common"
 import "crypto"
@@ -815,7 +816,14 @@ pub fn slack_spoken() -> Array[String] {
   out
 }
 
+pub fn is_request_body_too_large(text : String) -> Bool {
+  account_rules::is_request_body_too_large(text)
+}
+
 pub fn failure_rest(text : String) -> FailureReason {
+  if is_request_body_too_large(text) {
+    return FailureReason::Context
+  }
   let lower = station_common::ascii_lower(text)
   let context_words = [
     "context window",

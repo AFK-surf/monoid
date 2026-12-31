@@ -10,6 +10,7 @@
 // read. What comes of it (`standing`, `note` and every offer) holds only while its agent still stands there, or, of one
 // no turn names, until the chat goes on: a notice that is only history never says what will happen or what to do.
 
+import "account_rules"
 import "base_codec"
 import "core_bus"
 import "i18n"
@@ -279,6 +280,7 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     again_session: None,
     continue_session: None,
     compact_session: None,
+    afresh_session: None,
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
     proxy_action: tv_str(j, "proxyAction"),
@@ -465,7 +467,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.afresh_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false
@@ -581,6 +583,7 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
     "againSession" => core_bus::TypedNoticeShown::{ ..n, again_session: Some(key) }
     "continueSession" => core_bus::TypedNoticeShown::{ ..n, continue_session: Some(key) }
     "compactSession" => core_bus::TypedNoticeShown::{ ..n, compact_session: Some(key) }
+    "afreshSession" => core_bus::TypedNoticeShown::{ ..n, afresh_session: Some(key) }
     "reassignSession" => core_bus::TypedNoticeShown::{ ..n, reassign_session: Some(key) }
     _ => n
   }
@@ -660,6 +663,8 @@ pub fn mark_turn_notices(
   manual_quota : Array[Int64] = [],
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
+  afreshed_at : Int64 = 0L,
+  afreshed_at_ms~ : Int64 = 0L,
   model_changed_seq : Int64 = 0L,
   quota_superseded : Array[String] = [],
   agents_out : Array[ShownChatAgent] = [],
@@ -726,7 +731,12 @@ pub fn mark_turn_notices(
     if state == "" {
       left.push(about_seq)
     } else {
+      let body_too_large = failed && any_of(["context"]) && account_rules::is_request_body_too_large(detail)
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
+      let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq && (match nv_int(turn, "endedAt") {
+        Some(ended) if afreshed_at_ms > 0L => afreshed_at_ms >= ended
+        _ => true
+      })
       let marks : Array[String] = match state {
         "retry" => if !any_of(["overloaded", "network", "exited_retry"]) {
           []
@@ -747,9 +757,12 @@ pub fn mark_turn_notices(
           ["againSession"]
         } else if detail.starts_with("limit:") {
           ["reassignSession"]
-        } else if any_of(["context"]) && !compacted && context_compacts(session) {
+        } else if any_of(["context"]) && !body_too_large && !compacted && context_compacts(session) {
           // (it fits no better tried again: made shorter first, then gone on from)
           ["compactSession"]
+        } else if any_of(["context"]) && (body_too_large || !context_compacts(session)) && !afreshed && context_afresh_continues(session) {
+          // (in-place compaction is unavailable or the request body itself is too large: rotate to a fresh context)
+          ["afreshSession"]
         } else {
           let out : Array[String] = []
           if continue_failed && any_of(NOTICE_CONTINUE) { out.push("continueSession") }
@@ -767,8 +780,14 @@ pub fn mark_turn_notices(
       }
       notice = core_bus::TypedNoticeShown::{
         ..notice,
-        // (what it said to do first is done)
-        note: if compacted { None } else { notice.note },
+        // (what it said to do first is done, replaced by rotating to a fresh context, or unavailable here)
+        note: if marks.contains("afreshSession") {
+          Some(i18n::tr(lang, "core-views.notice.contextAfreshNote"))
+        } else if compacted || afreshed || (any_of(["context"]) && !marks.contains("compactSession") && (body_too_large || j_arr(session, "contextActions").length() > 0)) {
+          None
+        } else {
+          notice.note
+        },
         standing: Some(core_bus::TypedNoticeStanding::{
           session: key,
           state,
