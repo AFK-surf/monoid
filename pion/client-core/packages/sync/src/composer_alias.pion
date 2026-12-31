@@ -143,10 +143,6 @@ fn done_of_json(j : base_codec::Json, name : String = "", size : Int64 = 0L) -> 
   present::image_att_of_json(j, fallback=Some((name, size)))
 }
 
-fn opt_done_of_json(j : Option[base_codec::Json], name : String = "", size : Int64 = 0L) -> Option[core_bus::TypedChatAttachment] {
-  match j { Some(v) => done_of_json(v, name, size); None => None }
-}
-
 fn opt_pasted_of_json(j : Option[base_codec::Json]) -> Option[core_bus::TypedPastedInfo] {
   match j {
     Some(v) => match v {

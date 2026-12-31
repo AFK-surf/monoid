@@ -388,7 +388,7 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
                 let pname = cm_str(pj, "name")
                 let psize = cm_int64(pj, "size")
                 let raw_done = base_codec::json_get(pj, "done")
-                let done = opt_done_of_json(raw_done, pname, psize)
+                let done = match raw_done { Some(v) => done_of_json(v, pname, psize); None => None }
                 let done_raw = if done.is_none() { raw_done } else { None }
                 s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), pname, psize), done, done_raw, ref_: Some(r) })
               }
@@ -1070,7 +1070,7 @@ pub fn ComposerManager::add(
       ..empty_composer_file(fid, fname, fsize),
       width: cm_opt_int(fj, "width"),
       height: cm_opt_int(fj, "height"),
-      done: opt_done_of_json(done_opt, fname, fsize),
+      done: match done_opt { Some(v) => done_of_json(v, fname, fsize); None => None },
       error: if too_big { Some(i18n::tr(lang, "core-misc.composer.too_big")) } else { None },
       waits: !too_big && wait,
       pasted: opt_pasted_of_json(base_codec::json_get(fj, "pasted")),

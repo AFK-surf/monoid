@@ -3524,8 +3524,8 @@ fn quote_still_node(b : view::View, src : sfbase::Source, station_at : () -> Str
 ///|
 /// One file waiting in `item` (composer_file's, a node's): its picture's tile, or its card; its ✕ hung on its corner.
 fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, v : () -> Option[core_bus::TypedComposerFile], inner : () -> Double, stand : Stand) -> Unit {
-  let id = match signals::untracked(v) { Some(f) => f.id; Option::None => "" }
-  let name = fn() { match v() { Some(f) => f.name; Option::None => "" } }
+  let id = if signals::untracked(v) is Some(f) { f.id } else { "" }
+  let name = fn() { if v() is Some(f) { f.name } else { "" } }
   let remove = fn() { sfbase::writing_remove(src, w, id) }
   // (its picture as it is told while the draft holds it; taken out, the one it showed then: a tile leaving fades as
   // it stood, whatever its picture does as it goes, pop_leave.mbt)
@@ -3558,9 +3558,9 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
           fn() { file_kind(name()) == "video" },
           fn() { going_now(v()) },
           fn() { gone_up(v()) },
-          fn() { match v() { Some(f) => f.error.unwrap_or("") != ""; Option::None => false } },
+          fn() { if v() is Some(f) { f.error.unwrap_or("") != "" } else { false } },
           fn() { sfbase::writing_retry(src, w, id) },
-          retries=fn() { match v() { Some(f) => f.retryable.unwrap_or(false); Option::None => false } },
+          retries=fn() { if v() is Some(f) { f.retryable.unwrap_or(false) } else { false } },
           corner=inner,
         )
         sf::tip_node(tips, tile, fn() {
@@ -3601,11 +3601,11 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         // (its mark, its name and what it says under it, the last made of each: where they stand in it as it is sent)
         let inside : Array[(sf::FileCardPart, view::View)] = []
         let as_ = fn() { waiting_as(v()) }
-        let ref_ = fn() { match v() { Some(f) => f.file_ref; Option::None => Option::None } }
-        let link_ = fn() { match v() { Some(f) => f.link; Option::None => Option::None } }
-        let pasted_ = fn() { match v() { Some(f) => f.pasted; Option::None => Option::None } }
-        let error = fn() { match v() { Some(f) => f.error.unwrap_or(""); Option::None => "" } }
-        let is_dir = fn() { match ref_() { Some(x) => x.dir; Option::None => false } }
+        let ref_ = fn() { if v() is Some(f) { f.file_ref } else { Option::None } }
+        let link_ = fn() { if v() is Some(f) { f.link } else { Option::None } }
+        let pasted_ = fn() { if v() is Some(f) { f.pasted } else { Option::None } }
+        let error = fn() { if v() is Some(f) { f.error.unwrap_or("") } else { "" } }
+        let is_dir = fn() { if ref_() is Some(x) { x.dir } else { false } }
         card.v = Some(sfbase::file_waiting_node(at, tips, fn() {
           if as_() is WaitingAs::Link {
             match link_() { Some(l) => l.url; Option::None => "" }
@@ -3655,10 +3655,10 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             .AnyFile => name()
           }
         }, dir=is_dir, fails=fn() { error() != "" }, spins=fn() {
-          going_now(v()) && (match v() { Some(f) => f.sent is Option::None; Option::None => true }) &&
-          (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false })
+          going_now(v()) && (if v() is Some(f) { f.sent is Option::None } else { true }) &&
+          (as_() is .AnyFile || as_() is WaitingAs::Pasted)
         }, retry=fn() {
-          error() != "" && (match v() { Some(f) => f.retryable.unwrap_or(false); Option::None => false }) &&
+          error() != "" && (if v() is Some(f) { f.retryable.unwrap_or(false) } else { false }) &&
           (as_() is .AnyFile || as_() is WaitingAs::Pasted)
         }, restore=fn() {
           as_() is WaitingAs::Pasted && restorable(w, v())
