@@ -151,12 +151,20 @@ test "log.bytes orphan cleanup skips 50k valid rows and deletes mixed-type ids" 
   let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES ('w/a', 's0', 0, '{\"a\":1}')"))
   let _ = cor_ok(db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', 'w/a')"))
   lbc_seed_orphans(db, "transcript", "w/a", 50000)
-  let _ = cor_ok(db.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/z', 1, 10), ('transcript', 'w/z', '1', 20), ('transcript', 'w/z', X'41', 30)"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/z', 1, 10), ('transcript', 'w/z', '1', 20), ('transcript', 'w/z', X'31', 30), ('transcript', 'w/z', 1.5, 40)"))
 
   sh.ran.clear()
   sh.ran_steps.clear()
   let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
-  let (steps, outs, _) = lbc_step_until_done(db, budget, 20)
+  // With cap=1, each step must delete strictly one mixed-type key without touching the others.
+  for expected_left in [3L, 2L, 1L, 0L] {
+    match store::maint_log_bytes(db, Some(budget), 1) {
+      store::MaintStepped::More(true) => ()
+      _ => panic("log_bytes_cleanup_test: expected More(true) at cap=1 with left=" + expected_left.to_string())
+    }
+    lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/z'") == expected_left, "mixed-type cap=1 left=" + expected_left.to_string())
+  }
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 20, init_n=1)
   let mut total_steps = 0L
   for n in sh.ran_steps {
     total_steps = total_steps + n
@@ -192,6 +200,113 @@ test "log.bytes orphan cleanup resumes cleanly and recounts a revived station wi
   lbc_must(steps > 0 && outs == 0, "resumed and recounted cleanly")
   lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan'") == 1L, "only revived row remains")
   lbc_must(lbc_int(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan' AND id = 's0'") == 11L, "exact byte count without double-counting")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
+  sh.dispose()
+}
+
+test "log.bytes finalizes 16k counted stations with zero orphans within 2M step budget" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-16k-valid")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  let _ = cor_ok(db.run(
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 15999) " +
+    "INSERT INTO transcript (station, session, i, json) SELECT 'a/' || printf('%05d', i), 's', 0, '{}' FROM r",
+  ))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes_done SELECT 'transcript', station FROM transcript"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes SELECT 'transcript', station, 's', 2 FROM transcript"))
+
+  sh.ran.clear()
+  sh.ran_steps.clear()
+  let budget = Some(sql::budget(steps=Some(store::MAINT_STEP_STEPS)))
+  let size = match store::maint_spec_of("log.bytes") {
+    Some(spec) => store::MaintSize::new(spec)
+    None => panic("log_bytes_cleanup_test: missing log.bytes spec")
+  }
+  let mut steps = 0
+  let mut outs = 0
+  let mut finished = false
+  for _i in 0..<10 {
+    match store::maint_log_bytes(db, budget, size.n) {
+      store::MaintStepped::More(false) => {
+        steps += 1
+        finished = true
+        break
+      }
+      store::MaintStepped::More(true) => {
+        steps += 1
+        size.held()
+      }
+      store::MaintStepped::Out => {
+        outs += 1
+        if size.ran_out() { panic("log_bytes_cleanup_test: out at cap=1 on 16k valid stations") }
+      }
+      store::MaintStepped::Failed(why) => panic("log_bytes_cleanup_test: failed: " + why)
+      store::MaintStepped::Refused(why) => panic("log_bytes_cleanup_test: refused: " + why)
+    }
+  }
+  let mut total_steps = 0L
+  for n in sh.ran_steps { total_steps = total_steps + n }
+  lbc_must(finished && outs == 0, "expected 0 budget rollbacks on 16k valid stations, got outs=" + outs.to_string())
+  lbc_must(steps == 2, "expected finalize + done in 2 steps, got steps=" + steps.to_string())
+  lbc_must(total_steps < store::MAINT_STEP_STEPS, "expected < 2M total steps, got " + total_steps.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND id = 's' AND bytes = 2") == 16000L, "all 16k valid counts preserved")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station <> ''") == 0L, "per-station done rows cleaned")
+  sh.dispose()
+}
+
+test "log.bytes finalizes 16k counted stations plus trailing orphan within 2M step budget" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-16k-plus-orphan")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  let _ = cor_ok(db.run(
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 15999) " +
+    "INSERT INTO transcript (station, session, i, json) SELECT 'a/' || printf('%05d', i), 's', 0, '{}' FROM r",
+  ))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes_done SELECT 'transcript', station FROM transcript"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes SELECT 'transcript', station, 's', 2 FROM transcript"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'z/orphan', 'x', 9)"))
+
+  sh.ran.clear()
+  sh.ran_steps.clear()
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 10)
+  let mut total_steps = 0L
+  for n in sh.ran_steps { total_steps = total_steps + n }
+  lbc_must(outs == 0, "expected 0 budget rollbacks on 16k valid + 1 orphan, got outs=" + outs.to_string())
+  lbc_must(steps == 2, "expected finalize + done in 2 steps, got steps=" + steps.to_string())
+  lbc_must(total_steps < store::MAINT_STEP_STEPS, "expected < 2M total steps, got " + total_steps.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'z/orphan'") == 0L, "orphan deleted")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript'") == 16000L, "all 16k valid counts preserved")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
+  sh.dispose()
+}
+
+test "log.bytes deletes invalid UTF-8 orphan station without touching valid U+FFFD station" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-invalid-utf8")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  // Valid counted station named U+FFFD alongside orphan station with raw invalid UTF-8 byte 0x80.
+  let fffd = "\u{FFFD}"
+  let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES (?, 'ok', 0, '{\"a\":1}')", params=[base_codec::json_str(fffd)]))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', ?)", params=[base_codec::json_str(fffd)]))
+  let _ = cor_ok(db.run("INSERT OR REPLACE INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', ?, 'ok', 7)", params=[base_codec::json_str(fffd)]))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', CAST(X'80' AS TEXT), 'bad', 99)"))
+
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 10, init_n=1)
+  lbc_must(steps > 0 && outs == 0, "completed cleanly with cap=1, steps=" + steps.to_string() + " outs=" + outs.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND CAST(station AS BLOB) = X'80'") == 0L, "invalid UTF-8 orphan deleted")
+  lbc_must(lbc_int(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND CAST(station AS BLOB) = X'EFBFBD' AND id = 'ok'") == 7L, "valid U+FFFD station count preserved")
   lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
   sh.dispose()
 }

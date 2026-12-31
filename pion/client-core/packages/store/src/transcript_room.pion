@@ -424,29 +424,25 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           "WITH RECURSIVE s(station) AS (SELECT min(station) FROM " + table +
           " UNION ALL SELECT (SELECT min(t.station) FROM " + table +
           " t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
-          "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS " +
-          "(SELECT 1 FROM log_bytes_done d WHERE d.tbl = ? AND d.station IN ('', s.station)) LIMIT 1",
+          "SELECT s.station FROM s LEFT JOIN log_bytes_done d ON d.tbl = ? AND d.station = s.station " +
+          "WHERE s.station IS NOT NULL AND d.station IS NULL LIMIT 1",
           params=params,
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ss) => ss
         }
         if stations.length() == 0 {
-          // (every station of the table counted: drop orphan counts a page at a time before marking all counted)
-          let mut left = cap
-          while left > 0 {
-            let os = match db.all(
-              "WITH RECURSIVE s(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1 " +
-              "UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
-              "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', s.station)) LIMIT 1",
-              params=params,
-            ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
-            if os.length() == 0 { break }
-            let n = match log_bytes_drop_page(db, tbl, os[0][0], left) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(k) => k }
-            if n == 0 { return sql::SqlResult::Err(shell::ShellError::{ message: "log_bytes orphan delete made no progress" }) }
-            left -= n
-            if left == 0 { return done() }
-          }
+          // (every station of the table counted: drop orphan counts a page at a time in SQL before marking all counted)
+          match db.run(
+            "DELETE FROM log_bytes WHERE (tbl, station, id) IN (" +
+            "WITH RECURSIVE o(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1 " +
+            "UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > o.station) FROM o WHERE o.station IS NOT NULL) " +
+            "SELECT ?1, o.station, lb.id FROM o " +
+            "LEFT JOIN log_bytes_done d ON d.tbl = ?1 AND d.station = o.station " +
+            "CROSS JOIN log_bytes lb ON lb.tbl = ?1 AND lb.station = o.station " +
+            "WHERE o.station IS NOT NULL AND d.station IS NULL LIMIT ?2)",
+            params=[tbl, base_codec::json_int(cap)],
+          ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => if n >= cap { return done() } }
           for st in [
             ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
             ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),
