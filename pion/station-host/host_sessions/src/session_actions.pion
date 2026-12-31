@@ -38,14 +38,13 @@ fn session_notice_thread(db : sql_db::Db, key : String) -> Result[Option[Int64],
   }
 }
 
-fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words_key : String, failed : Bool, at : Int64, args~ : Array[(String,String)] = [], change~ : Option[String] = None) -> Result[Bool,sql_db::SqlError] {
+fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words_key : String, failed : Bool, at : Int64, args~ : Array[(String,String)] = []) -> Result[Bool,sql_db::SqlError] {
   let thread = match session_notice_thread(db,key)? { Some(id) => id; None => return Ok(false) }
   let text = if failed { "⚠️ " + said } else { said }
   let values : Array[(String,base_codec::Json)] = []
   for a in args { values.push((a.0,base_codec::json_str(a.1))) }
   let code = station_ops::notice_code(words_key,args=values,failed=failed)
-  let entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), change }
-  let _ = station_says_in_tx(db,key,thread,text,at,notice=Some(entry))?
+  let _ = station_says_in_tx(db,key,thread,text,at,notice=Some(station_store::EntryNotice::coded(code)))?
   Ok(true)
 }
 

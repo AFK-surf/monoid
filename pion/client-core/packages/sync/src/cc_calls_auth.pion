@@ -176,7 +176,7 @@ fn ClientCore::call_auth_complete(self : ClientCore, req : protocol::CoreRequest
     self.auth_store.register_account(new_acct)
     self.set_viewer(email, sub=sub, role=self.viewer_role_now())
     self.login_flow.mark_completed(sub, outcome.return_to)
-    let _ = store::put_account_doc(self.db, "accounts", base_codec::json_stringify(views::project_accounts_topic(self.auth_store)))
+    let _ = store::put_account_doc(self.db, "accounts", views::accounts_topic_json(self.auth_store))
   }
   // NEVER expose `verifier`, `access`, or `refresh`!
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

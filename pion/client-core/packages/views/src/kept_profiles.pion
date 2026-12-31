@@ -295,7 +295,7 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + of_overview(part_of("sj.json")) + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
-  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
+  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,r.meta" }) +
   ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
   // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read;
   // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
@@ -396,32 +396,6 @@ fn profile_items_put(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]
   sql::SqlResult::Ok(())
 }
 
-/// Fail-closed cap on `profiled.profiles` slots allocated by `items_made`: prevents corrupted `profiled` counts or
-/// adversarial sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
-/// the full-read path).
-let ITEMS_MADE_MAX_SLOTS : Int64 = 4096L
-
-let ITEMS_MADE_CTE : String =
-"WITH t(address,cnt) AS MATERIALIZED (" +
-"SELECT p.address,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END " +
-"FROM station_part_profiles p JOIN station s ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2) " +
-"WHERE p.address IN (SELECT value FROM json_each(?2))) "
-
-let ITEMS_MADE_TAIL : String =
-"FROM t LEFT JOIN profile_item pi ON pi.key=?1 AND pi.address=t.address " +
-"WHERE t.cnt > 0 AND t.cnt <= " + ITEMS_MADE_MAX_SLOTS.to_string() + " AND (" +
-"(SELECT count(*) FROM profile_item pi2 WHERE pi2.key=?1 AND pi2.address=t.address AND pi2.ord>=0 AND pi2.ord<t.cnt) = t.cnt " +
-"OR (CASE WHEN EXISTS (SELECT 1 FROM profile_item pi3 WHERE pi3.key=?1 AND pi3.address=t.address AND pi3.ord>=0 AND pi3.ord<t.cnt) " +
-"THEN (NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord < 0) " +
-"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord >= t.cnt) " +
-"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord = t.cnt - 1)) " +
-"ELSE (SELECT count(*) = t.cnt AND min(sp.ord) = 0 AND max(sp.ord) = t.cnt - 1 AND sum(typeof(sp.ord) = 'integer') = t.cnt " +
-"FROM station_profile sp WHERE sp.address=t.address) END))"
-
-let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest " + ITEMS_MADE_TAIL
-
-let ITEMS_MADE_COLD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " + ITEMS_MADE_TAIL
-
 fn profile_writes(db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]], run_writes : ((String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
   // A plain run_typed would commit a pending deferred batch after its first write.
   match db.in_transaction() {
@@ -503,7 +477,7 @@ fn flush_yield(
 
 fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> Bool {
   match (base_codec::json_parse(text), crypto::sha256(text.to_bytes())) {
-    (base_codec::JsonParseResult::Ok(j), b) if base_codec::hex_encode(b) == digest => {
+    (base_codec::JsonParseResult::Ok(j), b) if digest_hex_eq(b, digest) => {
       st.items[ord] = Some(j)
       st.digests[ord] = Some(b)
       st.parsed = true
@@ -515,14 +489,15 @@ fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> 
 }
 
 /// Of each of `addresses` kept slim by the split writer (`made` 2 or -2), its rows made of its slots into `out`:
-/// held stations read `profile_item_key` covering alone (no `pi.row`, no `station_profile` interior scan) and reuse
-/// matching memo slots; cold stations read `profile_item` directly; only mismatched or missing slots are point-queried
-/// by primary key. Stations with out-of-range `station_profile` slots, counts above `ITEMS_MADE_MAX_SLOTS`, or holes
-/// fail closed and are omitted from `out`.
-/// Trust boundary: the covering `count(*) = t.cnt` shortcut and interior-hole fail-closed check rely on
-/// `profile_item` v3's `station_profile` triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob`)
-/// deleting modified slots and clearing a station on out-of-range or non-integer `ord` writes. Unverified or read-only
-/// legacy handles return early below without running `ITEMS_MADE_*_SQL`.
+/// held stations read `profile_item_key` covering alone in a single bounded range scan (no `pi.row`, no correlated
+/// `pi2`/`pi3`/`station_profile` subqueries) and reuse matching memo slots; cold stations read `profile_item` directly;
+/// only stations missing at least one integer `0..<cnt` slot run one batched `ITEMS_MADE_VALIDATE_SQL` check against
+/// `station_profile`, and only mismatched or missing slots are point-queried by primary key. Stations with out-of-range
+/// `station_profile` slots, counts above `ITEMS_MADE_MAX_SLOTS`, or holes fail closed and are omitted from `out`.
+/// Trust boundary: skipping `station_profile` checks when all `cnt` integer slots exist relies on `profile_item` v3's
+/// `station_profile` triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob`) deleting
+/// modified slots and clearing a station on out-of-range or non-integer `ord` writes. Unverified or read-only legacy
+/// handles return early below without running `ITEMS_MADE_*_SQL`.
 fn items_made(
   db : sql::Sql, key : String, addresses : Array[String], memo : Option[ProfilePartsMemo], lang : String, served : (String) -> Bool,
   decorate : (base_codec::Json) -> base_codec::Json, out : Map[String, ItemRows],
@@ -573,12 +548,12 @@ fn items_made(
             if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
             let a = r.col_text(0)
             if !cnts.contains(a) { cnts.set(a, c.to_int()) }
-            match r.col_opt_text(3) {
-              Some(digest) => {
+            match (items_made_slot_ord(r, c), r.col_opt_text(3)) {
+              (Some(ord), Some(digest)) => {
                 let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
-                m.set(r.col_int(2), (digest, if held { None } else { r.col_opt_text(4) }))
+                m.set(ord, (digest, if held { None } else { r.col_opt_text(4) }))
               }
-              None => ()
+              _ => ()
             }
             true
           },
@@ -586,9 +561,25 @@ fn items_made(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
+        let missing : Array[(String, Int, Bool)] = []
+        let missing_seen : Map[String, Bool] = Map::new()
+        for a in addrs {
+          if fresh.stations.contains(a) || missing_seen.contains(a) { continue }
+          let cnt = match cnts.get(a) { Some(c) if c > 0 => c; _ => continue }
+          let have = match pi_maps.get(a) { Some(m) => m.length(); None => 0 }
+          if have < cnt {
+            missing_seen.set(a, true)
+            missing.push((a, cnt, have > 0))
+          }
+        }
+        let valid_missing = match items_made_validate_missing(db, missing) {
+          sql::SqlResult::Ok(m) => m
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
         for a in addrs {
           if fresh.stations.contains(a) { continue }
           let cnt = match cnts.get(a) { Some(c) if c > 0 => c; _ => continue }
+          if missing_seen.contains(a) && !valid_missing.contains(a) { continue }
           let items : Array[Option[base_codec::Json]] = Array::make(cnt, None)
           let digests : Array[Option[Bytes]] = Array::make(cnt, None)
           let st = StationSlots::{ cnt, items, digests, puts: Map::new(), ok: true, parsed: false, row_dirty: false }
@@ -601,7 +592,7 @@ fn items_made(
             match entry {
               Some((digest, row_opt)) => {
                 let reused = match memo_entry {
-                  Some((_, was, ds)) if ord < ds.length() && ord < was.length() && ds[ord].length() > 0 && base_codec::hex_encode(ds[ord]) == digest => {
+                  Some((_, was, ds)) if ord < ds.length() && ord < was.length() && ds[ord].length() > 0 && digest_hex_eq(ds[ord], digest) => {
                     st.items[ord] = Some(was[ord])
                     st.digests[ord] = Some(ds[ord])
                     true

@@ -224,7 +224,7 @@ fn catalog_sweep_seq(t : station_replica::NormalizedS3Target, ws : String, origi
 }
 
 fn catalog_note_sweep(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) }); catalog_note_sweep_retire_key(k)
 }
 
 fn catalog_note_remote_replay(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, at : Int64) -> Unit {

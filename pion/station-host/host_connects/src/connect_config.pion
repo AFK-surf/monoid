@@ -817,7 +817,7 @@ pub fn build_connects_overview(
     } else if st == "NoTokens" || st == "no_tokens" {
       // (slack/index.ts `state`: a connect with no tokens yet has none to connect)
       "no_tokens"
-    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" || st == "StoppedAuth" {
+    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" || st == "stopped_conflict" || st == "StoppedAuth" {
       "error"
     } else if st == "Reconnecting" || st == "reconnecting" || st == "Connecting" || st == "connecting" {
       // (connects/connections.ts:134-138: before botUserId is learned, a failed connect is "error", else "starting")

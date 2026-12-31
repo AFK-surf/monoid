@@ -1,0 +1,589 @@
+// Regression tests for cooperative cancellation in `search.query`:
+// 1. Bounded reap + detached reaper handoff with event-driven completion (zero `sleep_ms`)
+// 2. Pre-, mid-loop, and post-`walk_left` cancellation in `file_search_rank_group` / `file_search_rank_verified_group` / `file_search_finish_preflight`
+// 3. Post-search index step and corpus query skip in `run_local_search_with` (with positive control)
+// 4. Live `stop_fn` and `client.stopped()` checks in `ActiveQuery::step` / `ReadingStepper::step`, including multi-skill and multi-profile loops
+
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "proc"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn upkeep_pipe_cloexec(out_rfd : Ptr, out_wfd : Ptr) -> Int
+extern "C" fn upkeep_poll_byte(rfd : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_close_fd(fd : Int) -> Unit
+
+test "search cancel: run_nul_lines_streaming kills signal-trapping child promptly" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rf_tmp("nul-trap-cancel")
+  let ready_fifo = dir + "/ready.fifo"
+  let pid_file = dir + "/child.pid"
+  ms_mkfifo(w, ready_fifo)
+  let tok = host_runtime::CancelToken::new()
+  let seen_pid = AtomicInt::new(-1)
+  let mut res_opt : Option[NulStreamResult] = None
+  let t0 = clock_monotonic_us()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let waiter = ms_spawn_fifo_waiter(w, ready_fifo)
+      let st = proc::child_wait(w, waiter)
+      proc::child_close(w, waiter)
+      if st is Ok(Exited(0)) {
+        let p = ms_read_pidfile(w, pid_file)
+        seen_pid.store(p)
+        if p > 0 { host_runtime::cancel(tok) }
+      }
+    })
+    res_opt = Some(run_nul_lines_streaming(
+      w,
+      ["/bin/sh", "-c", "trap '' TERM INT; echo $$ > \"$1\"; printf 'ready\\n' > \"$2\"; exec sleep 60", "_", pid_file, ready_fifo],
+      100,
+      tok,
+      15000L,
+    ))
+  })
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  let res = match res_opt { Some(r) => r; None => panic("missing result") }
+  let pid_val = seen_pid.load()
+  debug_assert(pid_val > 0, "child started and recorded pid")
+  debug_assert(elapsed_ms < 5000L, "cancel returned promptly, took " + elapsed_ms.to_string() + "ms")
+  debug_assert(res.paths.length() == 0 && !res.incomplete && !res.timed_out && !res.hit_limit, "clean cancelled result")
+  debug_assert(ms_pid_gone_or_zombie(w, pid_val), "signal-trapping child killed")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "search cancel: reap_nul_child_with hands stuck child to detached reaper and signals after close" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let (child, held) = match host_runtime::spawn_held(w, ["/bin/sh", "-c", "read x"], proc::spawn_options()) {
+    Ok(pair) => pair
+    Err(e) => panic("spawn_held failed: " + e)
+  }
+  let pid = proc::child_pid(child)
+  let rfd_p = unsafe { ptr_alloc(4L) }
+  let wfd_p = unsafe { ptr_alloc(4L) }
+  let pipe_rc = unsafe { upkeep_pipe_cloexec(rfd_p, wfd_p) }
+  let rfd = if pipe_rc == 0 { unsafe { ptr_read_i32(rfd_p, 0L) } } else { -1 }
+  let wfd = if pipe_rc == 0 { unsafe { ptr_read_i32(wfd_p, 0L) } } else { -1 }
+  unsafe { ptr_free(rfd_p) }
+  unsafe { ptr_free(wfd_p) }
+  if pipe_rc != 0 {
+    proc::child_close_stdin(w, child)
+    let _ = proc::child_kill_tree(w, child)
+    held.reaping()
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
+    panic("upkeep_pipe_cloexec failed")
+  }
+  let t0 = clock_monotonic_us()
+  let handed = reap_nul_child_with(w, child, held, 50L, false, fallback_wait=false, notify_fd=wfd)
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  if !handed {
+    unsafe { upkeep_close_fd(wfd) }
+    unsafe { upkeep_close_fd(rfd) }
+    proc::child_close_stdin(w, child)
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
+    debug_assert(handed, "stuck child must be handed to detached reaper")
+    return
+  }
+  let nowait_before = unsafe { upkeep_child_exited_nowait(pid) }
+  proc::child_close_stdin(w, child)
+  let got = unsafe { upkeep_poll_byte(rfd, 5000) }
+  unsafe { upkeep_close_fd(rfd) }
+  debug_assert(elapsed_ms < 1000L, "reap handoff must return within bound, took " + elapsed_ms.to_string() + "ms")
+  debug_assert(nowait_before == 0, "child still alive before unblocking, got " + nowait_before.to_string())
+  debug_assert(got == 1, "detached reaper must signal completion after pion_proc_close, got " + got.to_string())
+  debug_assert(proc::child_try_wait(w, child).is_err(), "pion_proc_close must release slot and invalidate old handle")
+  debug_assert(unsafe { upkeep_child_exited_nowait(pid) } == -1, "detached reaper must reap unblocked child")
+}
+
+test "search cancel: file_search_rank_group and file_search_rank_verified_group short-circuit" (w : World) {
+  station_sys::set_world(w)
+  let base = rf_tmp("rank-cancel")
+  let f1 = rf_mkfile(base + "/needle-1.txt", "a")
+  let f2 = rf_mkfile(base + "/needle-2.txt", "b")
+
+  // Pre-cancelled rank_group: zero walk_left, zero listable.
+  let pre_walks = [0]
+  let pre_lists = [0]
+  let (g_pre, dh_pre, csu_pre) = file_search_rank_group(
+    base, [], ["needle"], 5, true, [f1, f2], false,
+    fn(_p) { pre_lists[0] = pre_lists[0] + 1; true },
+    true,
+    fn() -> Int64 { pre_walks[0] = pre_walks[0] + 1; 1000L },
+    is_cancelled=Some(fn() -> Bool { true }),
+  )
+  debug_assert(g_pre.is_none() && !dh_pre && !csu_pre, "pre-cancelled rank_group returns empty")
+  debug_assert(pre_walks[0] == 0 && pre_lists[0] == 0, "pre-cancelled rank_group skips walk_left and listable")
+
+  // Mid-loop cancelled rank_group: stops after first candidate listable flips cancel.
+  let mid_cancel = [false]
+  let mid_lists = [0]
+  let (g_mid, dh_mid, csu_mid) = file_search_rank_group(
+    base, [], ["needle"], 5, true, [f1, f2], false,
+    fn(_p) { mid_lists[0] = mid_lists[0] + 1; mid_cancel[0] = true; true },
+    true,
+    fn() -> Int64 { 1000L },
+    is_cancelled=Some(fn() -> Bool { mid_cancel[0] }),
+  )
+  debug_assert(g_mid.is_none() && !dh_mid && !csu_mid, "mid-cancelled rank_group returns empty")
+  debug_assert(mid_lists[0] == 1, "mid-cancelled rank_group stops before second candidate, got " + mid_lists[0].to_string())
+
+  // Cancel flipped inside walk_left(): must not invoke listable() for that candidate.
+  let wl_cancel = [false]
+  let wl_walks = [0]
+  let wl_lists = [0]
+  let (g_wl, dh_wl, csu_wl) = file_search_rank_group(
+    base, [], ["needle"], 5, true, [f1, f2], false,
+    fn(_p) { wl_lists[0] = wl_lists[0] + 1; true },
+    true,
+    fn() -> Int64 {
+      wl_walks[0] = wl_walks[0] + 1
+      if wl_walks[0] == 2 { wl_cancel[0] = true }
+      1000L
+    },
+    is_cancelled=Some(fn() -> Bool { wl_cancel[0] }),
+  )
+  debug_assert(g_wl.is_none() && !dh_wl && !csu_wl, "walk_left-cancelled rank_group returns empty")
+  debug_assert(wl_walks[0] == 2 && wl_lists[0] == 1, "walk_left cancel skips listable on 2nd candidate, walks=" + wl_walks[0].to_string() + " lists=" + wl_lists[0].to_string())
+
+  // Pre-cancelled rank_verified_group.
+  let h1 = VerifiedFileHit::{ path: f1, canon: f1, dir: false, size: 1L, at: 1L, parent_id: (1L, 1L), entry: "needle-1.txt" }
+  let h2 = VerifiedFileHit::{ path: f2, canon: f2, dir: false, size: 1L, at: 1L, parent_id: (1L, 1L), entry: "needle-2.txt" }
+  let vp_walks = [0]
+  let vp_lists = [0]
+  let (vg_pre, vdh_pre, vcsu_pre, vcs_pre) = file_search_rank_verified_group(
+    base, [], ["needle"], 5, true, [h1, h2], false,
+    fn(_p, _c) { vp_lists[0] = vp_lists[0] + 1; true },
+    true,
+    fn() -> Int64 { vp_walks[0] = vp_walks[0] + 1; 1000L },
+    is_cancelled=Some(fn() -> Bool { true }),
+  )
+  debug_assert(vg_pre.is_none() && !vdh_pre && !vcsu_pre && vcs_pre.length() == 0, "pre-cancelled verified rank empty")
+  debug_assert(vp_walks[0] == 0 && vp_lists[0] == 0, "pre-cancelled verified rank skips walk_left and listable")
+
+  // Mid-loop cancelled rank_verified_group.
+  let vm_cancel = [false]
+  let vm_lists = [0]
+  let (vg_mid, vdh_mid, vcsu_mid, vcs_mid) = file_search_rank_verified_group(
+    base, [], ["needle"], 5, true, [h1, h2], false,
+    fn(_p, _c) { vm_lists[0] = vm_lists[0] + 1; vm_cancel[0] = true; true },
+    true,
+    fn() -> Int64 { 1000L },
+    is_cancelled=Some(fn() -> Bool { vm_cancel[0] }),
+  )
+  debug_assert(vg_mid.is_none() && !vdh_mid && !vcsu_mid && vcs_mid.length() == 0, "mid-cancelled verified rank empty")
+  debug_assert(vm_lists[0] == 1, "mid-cancelled verified rank stops before second candidate, got " + vm_lists[0].to_string())
+
+  // Cancel flipped inside walk_left() on verified rank: must not invoke listable_verified() for that candidate.
+  // Calls 1-3 happen before the loop (top, after building cands, after sorting); call 4 is inside the loop before listable_verified.
+  let vwl_cancel = [false]
+  let vwl_walks = [0]
+  let vwl_lists = [0]
+  let (vg_wl, vdh_wl, vcsu_wl, vcs_wl) = file_search_rank_verified_group(
+    base, [], ["needle"], 5, true, [h1, h2], false,
+    fn(_p, _c) { vwl_lists[0] = vwl_lists[0] + 1; true },
+    true,
+    fn() -> Int64 {
+      vwl_walks[0] = vwl_walks[0] + 1
+      if vwl_walks[0] == 4 { vwl_cancel[0] = true }
+      1000L
+    },
+    is_cancelled=Some(fn() -> Bool { vwl_cancel[0] }),
+  )
+  debug_assert(vg_wl.is_none() && !vdh_wl && !vcsu_wl && vcs_wl.length() == 0, "walk_left-cancelled verified rank empty")
+  debug_assert(vwl_walks[0] == 4 && vwl_lists[0] == 1, "walk_left cancel skips listable_verified on 2nd candidate, walks=" + vwl_walks[0].to_string() + " lists=" + vwl_lists[0].to_string())
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), base)
+}
+
+test "search cancel: file_search_finish_preflight observes turn_tok preemption in final now_ms call" (w : World) {
+  station_sys::set_world(w)
+  let base = rf_tmp("finish-preflight-cancel")
+  let f1 = rf_mkfile(base + "/needle-1.txt", "a")
+  let state = FileSearchState::new()
+  let (turn_id, turn_tok) = state.begin_typing(Some("u"), "needle")
+  let pre = FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id, turn_tok,
+    key: "k-cancel", t_now: 1000L, req_seq: 1L, home: base, writer: true,
+    pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
+    norm_protect: ImmArray::from_array([]), personal_on: false,
+    words: ImmArray::from_array(["needle"]), limit: 5,
+    raw_paths: ImmArray::from_array([f1]), left: false, cut: false, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 1, max_depth: 1, read_bytes: 1L, hit_visit_cap: false, content_skipped: false,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L,
+    used_spot: false, spot_timed_out: false, spot_deadline_hit: false,
+  }
+  let stop = host_runtime::CancelToken::new()
+  let now_calls = [0]
+  let (res, dhit, stats) = file_search_finish_preflight(
+    pre, [], false, stop, 5000L,
+    fn() -> Int64 {
+      now_calls[0] = now_calls[0] + 1
+      if now_calls[0] == 2 {
+        let _ = state.begin_typing(Some("u"), "needle2")
+      }
+      1000L
+    },
+    state=state,
+  )
+  debug_assert(now_calls[0] == 2, "expected final now_ms call on 2nd invocation, got " + now_calls[0].to_string())
+  debug_assert(host_runtime::cancelled(turn_tok), "turn_tok must be preempted by newer typing turn")
+  debug_assert(res.is_none() && !dhit && !stats.complete, "final now_ms preemption returns None, deadline_hit=false, complete=false")
+  debug_assert(state.found.with_lock(fn(m) { m.get("k-cancel").is_none() }), "preempted preflight must not populate found cache")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), base)
+}
+
+test "search cancel: run_local_search_with skips post-search index steps and corpus query on cancel" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("local-post-cancel")
+  host_native::release_shell()
+  let db = spd_open_mem()
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s','ember','t','claude','cc','/w','s',1,1,'mine')", [])?
+        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,auto_title,created_at,home) VALUES(1,'chat','ember','t1','needle',1,'mine')", [])?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1)", [])?
+        let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s','needle','run','/w','j1','exited',1,'')", [])?
+        for i in 0..<70 {
+          let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','t','claude','cc','/w',?1,1,1,'away')", [base_codec::json_str("away-" + i.to_string())])?
+        }
+        let _ = t.run("UPDATE session_list_meta SET complete = 0, last_rowid = NULL, end_rowid = (SELECT MAX(rowid) FROM sessions) WHERE id = 1", [])?
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed db",
+  )
+  let viewer = UpkeepViewer::{ workspace: "mine", home: false, scopes: ImmArray::from_array([]), email: "lin@example.com", lang: "en", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("enoent") }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) }
+  let noop_log = fn(_m : String) -> Unit { () }
+
+  // Case A: cancel during first search_scope_step round -> stops after round 1, skips session_list_step and search corpus.
+  let stop_a = host_runtime::CancelToken::new()
+  let scope_rounds = [0]
+  let list_calls = [0]
+  let corpus_pragmas_a = [0]
+  let corpus_logs_a = [0]
+  let log_a = fn(msg : String, _fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search corpus" { corpus_logs_a[0] = corpus_logs_a[0] + 1 }
+  }
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT CAST(thread_after AS TEXT) AS thread_after") {
+      scope_rounds[0] = scope_rounds[0] + 1
+      host_runtime::cancel(stop_a)
+    }
+    if sql.contains("INSERT INTO session_list_rows") { list_calls[0] = list_calls[0] + 1 }
+  }))
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+    if sql.contains("PRAGMA page_count") { corpus_pragmas_a[0] = corpus_pragmas_a[0] + 1 }
+  }))
+  let ra = match run_local_search_with(db, dir, stop_a, viewer, "{\"query\":\"needle\",\"kinds\":[\"chat\",\"job\"]}", noop_read, noop_files, noop_log, log_info=log_a, corpus_state=SearchCorpusState::new()) {
+    Ok(s) => s
+    Err(e) => panic("case A unexpected err: " + e)
+  }
+  db.set_query_observer(None)
+  db.set_timing_hook(None)
+  debug_assert(ra.contains("\"building\":true"), "case A keeps building=true: " + ra)
+  debug_assert(scope_rounds[0] == 1, "case A stops after 1 scope round, got " + scope_rounds[0].to_string())
+  debug_assert(list_calls[0] == 0, "case A skips session_list_step, got " + list_calls[0].to_string())
+  debug_assert(corpus_pragmas_a[0] == 0 && corpus_logs_a[0] == 0, "case A skips search corpus, pragmas=" + corpus_pragmas_a[0].to_string() + " logs=" + corpus_logs_a[0].to_string())
+
+  // Case B: cancel during session_list_step -> skips session_list_audit and search corpus.
+  let db_b = spd_open_mem()
+  debug_assert(
+    db_b.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s','ember','t','claude','cc','/w','s',1,1,'mine')", [])?
+        let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s','needle','run','/w','j1','exited',1,'')", [])?
+        for i in 0..<70 {
+          let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','t','claude','cc','/w',?1,1,1,'away')", [base_codec::json_str("away-" + i.to_string())])?
+        }
+        let _ = t.run("UPDATE session_list_meta SET complete = 0, last_rowid = NULL, end_rowid = (SELECT MAX(rowid) FROM sessions) WHERE id = 1", [])?
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed db_b",
+  )
+  let stop_b = host_runtime::CancelToken::new()
+  let list_step_calls = [0]
+  let audit_calls = [0]
+  let corpus_pragmas_b = [0]
+  let corpus_logs_b = [0]
+  let log_b = fn(msg : String, _fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search corpus" { corpus_logs_b[0] = corpus_logs_b[0] + 1 }
+  }
+  db_b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("INSERT INTO session_list_rows") {
+      list_step_calls[0] = list_step_calls[0] + 1
+      host_runtime::cancel(stop_b)
+    }
+    if sql.contains("search_job_session_audit") { audit_calls[0] = audit_calls[0] + 1 }
+  }))
+  db_b.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+    if sql.contains("PRAGMA page_count") { corpus_pragmas_b[0] = corpus_pragmas_b[0] + 1 }
+  }))
+  let rb = match run_local_search_with(db_b, dir, stop_b, viewer, "{\"query\":\"needle\",\"kinds\":[\"job\"]}", noop_read, noop_files, noop_log, log_info=log_b, corpus_state=SearchCorpusState::new()) {
+    Ok(s) => s
+    Err(e) => panic("case B unexpected err: " + e)
+  }
+  db_b.set_query_observer(None)
+  db_b.set_timing_hook(None)
+  debug_assert(rb.contains("\"building\":true"), "case B keeps building=true: " + rb)
+  debug_assert(list_step_calls[0] >= 1, "case B cancelled on session_list_step, got " + list_step_calls[0].to_string())
+  debug_assert(audit_calls[0] == 0, "case B skips session_list_audit, got " + audit_calls[0].to_string())
+  debug_assert(corpus_pragmas_b[0] == 0 && corpus_logs_b[0] == 0, "case B skips search corpus, pragmas=" + corpus_pragmas_b[0].to_string() + " logs=" + corpus_logs_b[0].to_string())
+  db_b.close()
+
+  // Case C (positive control): uncancelled run with fresh SearchCorpusState DOES run session_list_step and emit "search corpus" + PRAGMA page_count.
+  let list_calls_c = [0]
+  let corpus_pragmas_c = [0]
+  let corpus_logs_c = [0]
+  let log_c = fn(msg : String, _fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search corpus" { corpus_logs_c[0] = corpus_logs_c[0] + 1 }
+  }
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("INSERT INTO session_list_rows") { list_calls_c[0] = list_calls_c[0] + 1 }
+  }))
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+    if sql.contains("PRAGMA page_count") { corpus_pragmas_c[0] = corpus_pragmas_c[0] + 1 }
+  }))
+  let rc = match run_local_search_with(db, dir, host_runtime::CancelToken::new(), viewer, "{\"query\":\"needle\",\"kinds\":[\"chat\",\"job\"]}", noop_read, noop_files, noop_log, log_info=log_c, corpus_state=SearchCorpusState::new()) {
+    Ok(s) => s
+    Err(e) => panic("case C unexpected err: " + e)
+  }
+  db.set_query_observer(None)
+  db.set_timing_hook(None)
+  debug_assert(rc.contains("\"groups\""), "case C returned search result: " + rc)
+  debug_assert(list_calls_c[0] >= 1, "case C positive control must run session_list_step INSERT INTO session_list_rows, got " + list_calls_c[0].to_string())
+  debug_assert(corpus_pragmas_c[0] >= 1 && corpus_logs_c[0] == 1, "case C positive control must log search corpus and PRAGMA page_count, pragmas=" + corpus_pragmas_c[0].to_string() + " logs=" + corpus_logs_c[0].to_string())
+
+  db.close()
+}
+
+test "search cancel: ActiveQuery::step and ReadingStepper::step stop immediately on stop_fn and client.stopped" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = spd_tmp("reading-stop")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "s1", Some("mine"))
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER)").is_ok(), "create profile_status")
+  debug_assert(db.exec("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES ('p1', '{}', '{\"state\":\"ok\"}'), ('p2', '{}', '{\"state\":\"ok\"}')").is_ok(), "seed profile_status")
+  let cfg_json = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"needle one\",\"home\":\"/tmp/p1\",\"runtime\":\"claude\"},{\"id\":\"p2\",\"name\":\"needle two\",\"home\":\"/tmp/p2\",\"runtime\":\"claude\"}]}"
+  let _ = rf_mkfile(dir + "/config.json", cfg_json)
+  let _ = rf_mkfile(dir + "/agent/skills/skill-a/SKILL.md", "---\ndescription: needle a\n---\nalpha needle")
+  let _ = rf_mkfile(dir + "/agent/skills/skill-b/SKILL.md", "---\ndescription: needle b\n---\nbeta needle")
+
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  let told = base_codec::json_obj([
+    ("kinds", base_codec::json_arr([base_codec::json_str("skill"), base_codec::json_str("memory"), base_codec::json_str("profile")])),
+    ("asker", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(false)), ("scopes", base_codec::json_arr([base_codec::json_str("write")]))])),
+  ])
+  let finder_client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(finder_client, "/")
+  let cancelled : Map[String, Bool] = Map::new()
+
+  // 1) ActiveQuery::step with stop_fn already true before first yield -> 0 SQL queries.
+  let sql_count1 = [0]
+  db.set_timing_hook(Some(fn(_who : String, _s : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    sql_count1[0] = sql_count1[0] + 1
+  }))
+  let q1 = builders_search::ActiveQuery::new(base_codec::json_int(1), dir, "/", told, builders_search::terms("needle"))
+  match q1.step(db, finder_client, finder, cancelled, stop_fn=Some(fn() -> Bool { true })) {
+    builders_search::QueryStepResult::Failed(e) => debug_assert(e == "the search took too long", "unexpected err: " + e)
+    _ => panic("expected immediate stop failure on ActiveQuery::step")
+  }
+  q1.cleanup(finder_client)
+  debug_assert(sql_count1[0] == 0, "stop_fn pre-cancel must run 0 SQL queries, got " + sql_count1[0].to_string())
+
+  // 2) ReadingStepper::step with client.stopped() already true -> 0 SQL queries.
+  let sql_count2 = [0]
+  db.set_timing_hook(Some(fn(_who : String, _s : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    sql_count2[0] = sql_count2[0] + 1
+  }))
+  let stopped_client = builders_core::ShellClient::new(stopped=fn() -> Bool { true })
+  let st2 = builders_search::ReadingStepper::new(dir, "/", Some(["chat", "skill", "memory"]), asker, false, builders_search::terms("needle"), 5, 0)
+  match st2.step(db, stopped_client) {
+    builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the search took too long", "unexpected err: " + e)
+    _ => panic("expected immediate stop failure on ReadingStepper::step")
+  }
+  debug_assert(sql_count2[0] == 0, "client.stopped pre-cancel must run 0 SQL queries, got " + sql_count2[0].to_string())
+
+  // 3) ReadingStepper::step mid-Init: flip stop_fn after 1st SQL statement (via timing hook) + positive control.
+  let mid_stop = [false]
+  let sql_count3 = [0]
+  let post_init3 = [0]
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    sql_count3[0] = sql_count3[0] + 1
+    if sql.contains("FROM threads") || sql.contains("profile_status") {
+      post_init3[0] = post_init3[0] + 1
+    }
+    mid_stop[0] = true
+  }))
+  let st3 = builders_search::ReadingStepper::new(dir, "/", Some(["chat", "skill", "memory", "profile"]), asker, false, builders_search::terms("needle"), 5, 0)
+  match st3.step(db, finder_client, stop_fn=Some(fn() -> Bool { mid_stop[0] })) {
+    builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the search took too long", "unexpected err: " + e)
+    _ => panic("expected mid-step stop failure on ReadingStepper::step")
+  }
+  debug_assert(sql_count3[0] >= 1 && post_init3[0] == 0, "mid-step stop_fn must stop before post-Init queries, sql=" + sql_count3[0].to_string() + " post_init=" + post_init3[0].to_string())
+
+  let sql_count3_ok = [0]
+  let post_init3_ok = [0]
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    sql_count3_ok[0] = sql_count3_ok[0] + 1
+    if sql.contains("FROM threads") || sql.contains("profile_status") {
+      post_init3_ok[0] = post_init3_ok[0] + 1
+    }
+  }))
+  let st3_ok = builders_search::ReadingStepper::new(dir, "/", Some(["chat", "skill", "memory", "profile"]), asker, false, builders_search::terms("needle"), 5, 0)
+  let mut steps3 = 0
+  while steps3 < 32 {
+    steps3 += 1
+    match st3_ok.step(db, finder_client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("positive control step failed: " + e)
+    }
+  }
+  debug_assert(post_init3_ok[0] >= 1 && sql_count3_ok[0] > sql_count3[0], "positive control must run post-Init queries, sql_ok=" + sql_count3_ok[0].to_string() + " post_init_ok=" + post_init3_ok[0].to_string())
+
+  // 4) ReadingStepper::step profile quota_json loop: cancel after 1st profile query -> 2nd skipped; positive control queries both.
+  let quota_stop = [false]
+  let quota_calls = [0]
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    if sql.contains("SELECT quota_json FROM profile_status") {
+      quota_calls[0] = quota_calls[0] + 1
+      quota_stop[0] = true
+    }
+  }))
+  let st_prof = builders_search::ReadingStepper::new(dir, "/", Some(["profile"]), asker, false, builders_search::terms("needle"), 5, 0)
+  let mut prof_failed = false
+  let mut psteps = 0
+  while psteps < 16 {
+    psteps += 1
+    match st_prof.step(db, finder_client, stop_fn=Some(fn() -> Bool { quota_stop[0] })) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => {
+        debug_assert(e == "the search took too long", "unexpected profile stop err: " + e)
+        prof_failed = true
+        break
+      }
+      builders_search::ReadStepResult::Finished => break
+    }
+  }
+  debug_assert(prof_failed && quota_calls[0] == 1, "profile loop must stop after 1st quota_json query, failed=" + prof_failed.to_string() + " calls=" + quota_calls[0].to_string())
+
+  let quota_calls_ok = [0]
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    if sql.contains("SELECT quota_json FROM profile_status") {
+      quota_calls_ok[0] = quota_calls_ok[0] + 1
+    }
+  }))
+  let st_prof_ok = builders_search::ReadingStepper::new(dir, "/", Some(["profile"]), asker, false, builders_search::terms("needle"), 5, 0)
+  let mut pok_steps = 0
+  while pok_steps < 16 {
+    pok_steps += 1
+    match st_prof_ok.step(db, finder_client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("profile positive control failed: " + e)
+    }
+  }
+  debug_assert(quota_calls_ok[0] == 2, "profile positive control must query both profiles, got " + quota_calls_ok[0].to_string())
+
+  // 5) ReadingStepper::step multi-skill loop (true-negative on `memory_docs` internal stop checks;
+  // lives here because `pionc test --package builders_search` does not link `host_shim`/`sqlite_ffi` C symbols).
+  db.set_timing_hook(None)
+  let home_asker = builders_search::Asker::{ workspace: "mine", home: true, scopes: ["write"] }
+  let skill_io_ok = [0]
+  let ok_skill_client = builders_core::ShellClient::new(
+    stopped=fn() -> Bool {
+      skill_io_ok[0] = skill_io_ok[0] + 1
+      false
+    },
+    stops_sync=true,
+  )
+  let st_sk_ok = builders_search::ReadingStepper::new(dir, "/", Some(["skill"]), home_asker, false, builders_search::terms("needle"), 5, 0)
+  let mut skok_steps = 0
+  while skok_steps < 16 {
+    skok_steps += 1
+    match st_sk_ok.step(db, ok_skill_client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("skill positive control failed: " + e)
+    }
+  }
+  let sk_raw = host_shim::join_strings(st_sk_ok.result_raw(), ",")
+  debug_assert(sk_raw.contains("skill-a") && sk_raw.contains("skill-b"), "skill positive control must find both skills: " + sk_raw)
+
+  // Flip independent `is_stopped` right during `skill-a/SKILL.md` read (while `client.stopped()` stays false):
+  // `memory_docs` must return immediately before `skill-a` sub_entries and `skill-b`.
+  let skill_io_cancel = [0]
+  let skill_stopped = [false]
+  let cancel_skill_client = builders_core::ShellClient::new(
+    stopped=fn() -> Bool {
+      skill_io_cancel[0] = skill_io_cancel[0] + 1
+      if skill_io_cancel[0] >= 15 { skill_stopped[0] = true }
+      false
+    },
+    stops_sync=true,
+  )
+  let st_sk = builders_search::ReadingStepper::new(dir, "/", Some(["skill"]), home_asker, false, builders_search::terms("needle"), 5, 0)
+  let mut sk_failed = false
+  let mut sk_steps = 0
+  while sk_steps < 16 {
+    sk_steps += 1
+    match st_sk.step(db, cancel_skill_client, stop_fn=Some(fn() -> Bool { skill_stopped[0] })) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => {
+        debug_assert(e == "the search took too long", "unexpected skill stop err: " + e)
+        sk_failed = true
+        break
+      }
+      builders_search::ReadStepResult::Finished => break
+    }
+  }
+  debug_assert(sk_failed, "skill loop must fail with stop error when is_stopped flips mid-memory_docs")
+  debug_assert(skill_io_cancel[0] == 17 && skill_io_ok[0] == 29, "memory_docs must stop immediately after skill-a/SKILL.md, cancel_io=" + skill_io_cancel[0].to_string() + " ok_io=" + skill_io_ok[0].to_string())
+
+  // 6) scan_index_val maps live cancel during ActiveQuery::step to Err("search cancelled").
+  let stop4 = host_runtime::CancelToken::new()
+  db.set_timing_hook(Some(fn(_who : String, _s : String, _ms : Int64, _r : Int, _e : Option[String]) -> Unit {
+    host_runtime::cancel(stop4)
+  }))
+  let catalog = SearchCatalog::{
+    files: None,
+    index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
+    chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
+  }
+  let told4 = base_codec::json_obj([
+    ("kinds", base_codec::json_arr([base_codec::json_str("chat"), base_codec::json_str("skill"), base_codec::json_str("memory"), base_codec::json_str("profile")])),
+    ("asker", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(false)), ("scopes", base_codec::json_arr([base_codec::json_str("write")]))])),
+  ])
+  let res4 = scan_index_val(db, stop4, dir, builders_search::terms("needle"), told4, catalog, clock_monotonic_us() / 1000L + 60000L)
+  db.set_timing_hook(None)
+  match res4 {
+    Err(e) => debug_assert(e == "search cancelled", "expected 'search cancelled', got: " + e)
+    Ok((groups, _, _, _, _)) => panic("expected Err(search cancelled), got Ok with groups=" + groups.length().to_string())
+  }
+
+  db.close()
+  host_native::release_shell()
+}

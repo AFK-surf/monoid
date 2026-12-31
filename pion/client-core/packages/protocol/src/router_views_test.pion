@@ -2343,3 +2343,187 @@ test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps n
     _ => rv_must(false, "expected native TypedView::StationRates update")
   }
 }
+
+fn rv_chats_40(tag : String) -> core_bus::TypedView {
+  let items : Array[core_bus::TypedChatItem] = []
+  for i in 0..<40 {
+    items.push(rv_chat_item("c" + i.to_string(), "Chat " + i.to_string() + " " + tag))
+  }
+  rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of(items) }])
+}
+
+fn rv_sub_last_value(r : Slice1Router, id : Int64) -> base_codec::Json {
+  match r.subs.get(id) {
+    Some(s) => match s.last_value { Some(v) => v; None => panic("missing last_value") }
+    None => panic("missing sub")
+  }
+}
+
+fn rv_sub_wire_from(r : Slice1Router, id : Int64) -> Option[core_bus::TypedView] {
+  match r.subs.get(id) {
+    Some(s) => s.wire_from
+    None => panic("missing sub")
+  }
+}
+
+test "router views: wire_from reuses Json on same-pointer and value-equal TypedView refreshes" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [rv_chats_40("v0")]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  let chats_t = Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws1"))] }
+  let station_t = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  let jl_t = rv_jl_topic(lines=40)
+  // 1. Chats: 20 same-pointer refreshes return None with identical last_value pointer.
+  rv_must(r.handle(CoreRequest::Subscribe(1L, chats_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "chats first")
+  let c_j0 = rv_sub_last_value(r, 1L)
+  rv_must(rv_sub_wire_from(r, 1L).is_some(), "chats wire_from set")
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(1L).is_none(), "chats same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 1L), c_j0), "chats same-ptr zero rebuild")
+  }
+  // Freshly constructed value-equal Chats hits same_view and reuses pj.
+  for _i in 0..<20 {
+    cur[0] = rv_chats_40("v0")
+    rv_must(r.refresh_sub(1L).is_none(), "chats fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 1L), c_j0), "chats fresh-eq zero rebuild")
+  }
+  // 2. Station: same-pointer and fresh value-equal refreshes reuse last_value pointer.
+  cur[0] = rv_station_view("one", true)
+  rv_must(r.handle(CoreRequest::Subscribe(2L, station_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "station first")
+  let s_j0 = rv_sub_last_value(r, 2L)
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(2L).is_none(), "station same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 2L), s_j0), "station same-ptr zero rebuild")
+  }
+  for _i in 0..<20 {
+    cur[0] = rv_station_view("one", true)
+    rv_must(r.refresh_sub(2L).is_none(), "station fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 2L), s_j0), "station fresh-eq zero rebuild")
+  }
+  // 3. JobLog: same-pointer and fresh value-equal refreshes reuse last_value pointer.
+  cur[0] = rv_jl(0, 40, 100L, "line 39", "now")
+  rv_must(r.handle(CoreRequest::Subscribe(3L, jl_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(3L, _, None)), "joblog first")
+  let j_j0 = rv_sub_last_value(r, 3L)
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(3L).is_none(), "joblog same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 3L), j_j0), "joblog same-ptr zero rebuild")
+  }
+  for _i in 0..<20 {
+    cur[0] = rv_jl(0, 40, 100L, "line 39", "now")
+    rv_must(r.refresh_sub(3L).is_none(), "joblog fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 3L), j_j0), "joblog fresh-eq zero rebuild")
+  }
+}
+
+test "router views: wire_from clears cleanly across Value, Err, Waiting, force, auth_gen, and typed_whole flips" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let v0 = rv_station_view("alpha", true)
+  let v0_json = rv_parse_json(core_bus::view_text(v0).1)
+  let mode = [0]
+  let cur = [v0]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match mode[0] {
+      0 => Some(CoreEvent::View(id, cur[0]))
+      1 => Some(CoreEvent::Value(id, base_codec::Json::Null, None))
+      2 => Some(CoreEvent::Err(id, CoreError::{ code: "err", message: "boom" }))
+      _ => Some(CoreEvent::Waiting(id))
+    }
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { gens[0] })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "station" }, fn(_) { () })
+  let topic = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  rv_must(r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "initial")
+  let j0 = rv_sub_last_value(r, 1L)
+  // View -> Waiting -> View preserves wire_from and reuses pj.
+  mode[0] = 3
+  rv_must(r.refresh_sub(1L).is_none(), "waiting silent")
+  rv_must(rv_sub_wire_from(r, 1L).is_some(), "waiting keeps wire_from")
+  mode[0] = 0
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j0), "after waiting reuses pj")
+  // View -> Value(Null) -> View clears wire_from and never returns stale Null.
+  mode[0] = 1
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::Value(1L, base_codec::Json::Null, None)), "null value")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "null clears wire_from")
+  mode[0] = 0
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, v0_json), "view after null matches json")
+    Some(CoreEvent::Delta(1L, _, _, _)) => rv_must(json_equal(rv_sub_last_value(r, 1L), v0_json), "delta after null matches json")
+    _ => rv_must(false, "expected View restore after Null")
+  }
+  let j1 = rv_sub_last_value(r, 1L)
+  rv_must(rv_sub_wire_from(r, 1L).is_some() && r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j1), "re-anchored after null")
+  // View -> Err -> View clears wire_from and restores cleanly.
+  mode[0] = 2
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::Err(1L, _)), "err")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "err clears wire_from")
+  mode[0] = 0
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, v0_json), "view after err matches json")
+    _ => rv_must(false, "expected whole Value after Err")
+  }
+  let j2 = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j2), "re-anchored after err")
+  // refresh_sub_force clears old wire_from, emits whole Value, and re-anchors cleanly.
+  cur[0] = rv_station_view("beta", true)
+  match r.refresh_sub_force(1L) {
+    Some((_, CoreEvent::Value(1L, v, None))) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "force whole")
+    _ => rv_must(false, "expected whole Value from force")
+  }
+  let jf = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jf), "after force reuses pj")
+  // auth_gen change forces whole Value with fresh conversion (no stale gen reuse).
+  gens[0] = (2L, 0L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "auth_gen whole")
+    _ => rv_must(false, "expected whole Value on auth_gen change")
+  }
+  let jg = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jg), "after auth_gen reuses pj")
+  // is_typed_whole false -> true clears wire_from; true -> false re-anchors cleanly.
+  whole_flag[0] = true
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::View(1L, _)), "false->true sends View")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "false->true clears wire_from")
+  whole_flag[0] = false
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "true->false whole")
+    _ => rv_must(false, "expected whole Value on true->false")
+  }
+  let jw = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jw), "after true->false reuses pj")
+}
+
+test "router views: off-bus Chats single-row rename reuses unchanged row pointers and emits exact Delta" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let a = rv_chat_item("c1", "One")
+  let b = rv_chat_item("c2", "Two")
+  let c = rv_chat_item("c3", "Three")
+  let v0 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b, c]) }])
+  let cur = [v0]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  let topic = Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws1"))] }
+  rv_must(r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "chats first")
+  let j0 = rv_sub_last_value(r, 1L)
+  let b2 = rv_chat_item("c2", "Two renamed")
+  let v1 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b2, c]) }])
+  let want1 = view_as_json(v1)
+  cur[0] = v1
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j0, ops), want1), "chats rename delta matches")
+      let i0 = rv_day_items(j0)
+      let i1 = rv_day_items(rv_sub_last_value(r, 1L))
+      rv_must(physical_equal(i0[0], i1[0]) && physical_equal(i0[2], i1[2]) && !physical_equal(i0[1], i1[1]), "unchanged rows keep Json pointers")
+    }
+    _ => rv_must(false, "expected Delta on single-row Chats rename")
+  }
+  rv_must(r.refresh_sub(1L).is_none(), "post-rename unchanged is silent")
+}

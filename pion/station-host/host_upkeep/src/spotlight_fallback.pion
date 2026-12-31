@@ -43,9 +43,23 @@ fn strip_apfs_data_segs_ci(segs : Array[String]) -> Array[String] {
   segs
 }
 
+let DARWIN_TCC_WALK_TOP : Array[String] = ["Documents", "Desktop", "Downloads", "Movies", "Library"]
+let DARWIN_TCC_BUNDLE_SUFFIXES : Array[String] = [
+  ".photoslibrary", ".photolibrary", ".migratedphotolibrary",
+  ".musiclibrary", ".tvlibrary", ".aplibrary",
+]
+
 fn is_darwin_tcc_top_name(name : String) -> Bool {
   let lc = station_common::ascii_lower(name)
-  lc == "documents" || lc == "desktop" || lc == "downloads"
+  lc == "documents" || lc == "desktop" || lc == "downloads" || lc == "movies" || lc == "library"
+}
+
+fn is_darwin_tcc_bundle_name(name : String) -> Bool {
+  let lc = station_common::ascii_lower(name)
+  for sfx in DARWIN_TCC_BUNDLE_SUFFIXES {
+    if lc.ends_with(sfx) { return true }
+  }
+  false
 }
 
 fn stat_raw_dir_id(path : String) -> Option[(String, String)] {
@@ -75,13 +89,13 @@ fn spotlight_segs_under_tcc(path_segs : Array[String], home_segs : Array[String]
 }
 
 /// Pure string check (never calls `real()`) for whether `path` falls under macOS TCC-protected
-/// `Documents`, `Desktop`, or `Downloads` beneath `user_home` or `resolved_user_home`, folding
-/// `/System/Volumes/Data` firmlink aliases case-insensitively. Rejects any `..` segment.
+/// top dirs (`Documents`, `Desktop`, `Downloads`, `Movies`, `Library`) or contains an Apple media
+/// library bundle segment, folding `/System/Volumes/Data` firmlink aliases. Rejects `..`.
 fn file_search_is_tcc_protected_path(path : String, user_home : String, resolved_user_home : String) -> Bool {
   if path == "" || !path.starts_with("/") { return false }
   let raw_segs = spotlight_path_segments(path)
   for seg in raw_segs {
-    if seg == ".." { return true }
+    if seg == ".." || is_darwin_tcc_bundle_name(seg) { return true }
   }
   let p_segs = strip_apfs_data_segs_ci(raw_segs)
   if user_home != "" && user_home.starts_with("/") {
@@ -95,8 +109,8 @@ fn file_search_is_tcc_protected_path(path : String, user_home : String, resolved
   false
 }
 
-/// Extends `protect` with macOS TCC-protected top directories (`Documents`, `Desktop`, `Downloads`)
-/// under both `user_home` and `resolved_user_home`, including APFS Data aliases, without calling `real()`.
+/// Extends `protect` with `DARWIN_TCC_WALK_TOP` and `FILE_SEARCH_PERSONAL` under both
+/// `user_home` and `resolved_user_home`, including APFS Data aliases, without calling `real()`.
 fn file_search_darwin_walk_protect(
   user_home : String,
   resolved_user_home : String,
@@ -111,16 +125,18 @@ fn file_search_darwin_walk_protect(
     let ch = normalize_mount_path(h)
     if ch == "" { return }
     let stripped_h = strip_apfs_data_prefix(ch)
-    for top in FILE_SEARCH_PROTECTED_TOP {
-      let full = ch + "/" + top
+    let add_rel = fn(rel : String) -> Unit {
+      let full = ch + "/" + rel
       add(full)
       if is_darwin_data_firmlink(full) {
         add("/System/Volumes/Data" + full)
       }
       if stripped_h != ch {
-        add(stripped_h + "/" + top)
+        add(stripped_h + "/" + rel)
       }
     }
+    for top in DARWIN_TCC_WALK_TOP { add_rel(top) }
+    for rel in FILE_SEARCH_PERSONAL { add_rel(rel) }
   }
   add_home(user_home)
   add_home(resolved_user_home)
@@ -527,7 +543,7 @@ fn walk_darwin_apps(
       let entry = pair.0
       let is_plain = pair.1
       if !is_plain || entry == "" || entry.starts_with(".") { continue }
-      if in_tcc_home && is_darwin_tcc_top_name(entry) { continue }
+      if (in_tcc_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
       let path = clean_dir + "/" + entry
       let canonical = target + "/" + entry
       if file_search_is_tcc_protected_path(path, user_home, resolved_user_home) ||

@@ -1191,7 +1191,7 @@ pub fn ClientCore::apply_refreshed_tokens(
       let _ = store::put_account_doc(
         self.db,
         "accounts",
-        base_codec::json_stringify(views::project_accounts_topic(self.auth_store)),
+        views::accounts_topic_json(self.auth_store),
       )
       Ok(access)
     }
@@ -1277,7 +1277,7 @@ pub fn ClientCore::invalidate_session(
   let _ = store::put_account_doc(
     self.db,
     "accounts",
-    base_codec::json_stringify(views::project_accounts_topic(self.auth_store)),
+    views::accounts_topic_json(self.auth_store),
   )
   true
 }

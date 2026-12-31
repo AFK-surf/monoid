@@ -277,7 +277,7 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
   let gen = self.app.gen()
   let db = match gen.resources.db { Some(db) if !gen.counters.sealed => db; _ => return Err("sessions store unavailable") }
-  match turn_store_write(db, self.data, name, args, gen.counters.now) {
+  match turn_store_write(db, name, args, gen.counters.now) {
     Ok(Some(changes)) => {
       if changes.length() > 0 { gen.say_node([("changes", base_codec::json_arr(changes))]) }
       written()

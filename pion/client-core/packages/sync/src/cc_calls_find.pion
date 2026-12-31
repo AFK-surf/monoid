@@ -101,6 +101,30 @@ fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
   })
 }
 
+/// `found` without the notices no chat shows (`views::notice_hidden`): its page has no row of theirs to go to.
+fn ClientCore::found_shown(self : ClientCore, st : String, th : Int, found : Array[(Int, String)]) -> Array[(Int, String)] {
+  let seqs : Array[Int] = []
+  for f in found { seqs.push(f.0) }
+  let hidden : Map[Int, Bool] = Map::new()
+  match store::entry_rows_at(self.db, st, th, seqs, coded=true) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        match base_codec::json_parse(r.1) {
+          base_codec::JsonParseResult::Ok(raw) if views::notice_hidden(raw) => hidden.set(r.0, true)
+          _ => ()
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  if hidden.length() == 0 { return found }
+  let shown : Array[(Int, String)] = []
+  for f in found {
+    if !hidden.contains(f.0) { shown.push(f) }
+  }
+  shown
+}
+
 /// What a search in a chat answers of what is held now (`found`): `find`'s `{words, held, of, whole, hits}`, or the
 /// outline's (`outlineFound`).
 fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int, query : String, outline : Bool) -> protocol::CoreEvent {
@@ -111,7 +135,7 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
     post_filter=unicode_terms_filter(words),
     char_groups=views::unicode_search_char_groups(words),
   ) {
-    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Ok(rows) => self.found_shown(st, th, rows)
     sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
   let agy_agents = if words.length() > 0 || outline {

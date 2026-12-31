@@ -625,26 +625,18 @@ pub fn new_workspace_put(src : sfbase::Source, name~ : String, code~ : String, e
 
 ///|
 /// The account it is made by: the one chosen, else the first signed in.
-fn new_ws_owner(src : sfbase::Source) -> (Array[codec::Json], String) {
-  let accounts = match src.topic("accounts", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+fn new_ws_owner(src : sfbase::Source) -> (Array[core_bus::TypedWorkspaceAccountInfo], String) {
+  let accounts = match sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) {
+    Some(a) => a.to_array()
+    None => []
   }
   let cur_owner = new_ws.owner.get()
-  let mut matched_acc : Option[codec::Json] = Option::None
-  for let mut i = 0; i < accounts.length(); i = i + 1 {
-    if settings::text(Some(accounts[i]), "sub") == cur_owner {
-      matched_acc = Some(accounts[i])
-      break
-    }
+  let mut owner = ""
+  for a in accounts {
+    if a.sub == cur_owner { owner = a.sub; break }
   }
-  let owner = match matched_acc {
-    Some(a) => settings::text(Some(a), "sub")
-    Option::None =>
-    match collections::arr_get(accounts, 0) {
-      Some(a) => settings::text(Some(a), "sub")
-      Option::None => ""
-    }
+  if owner == "" {
+    if accounts.length() > 0 { owner = accounts[0].sub }
   }
   (accounts, owner)
 }
@@ -678,7 +670,13 @@ fn new_workspace_body(v : view::View, src : sfbase::Source, close : () -> Unit) 
   }, loc="src/sfpages/workspace.pion@stillfail")
   v.show(fn() { accounts().length() > 1 }, fn(s) {
     sf::field_node(s, fn() { sf::t("web-pages.workspace.owner") }, fn(b) {
-      sf::one_of_node(b, fn() { new_ws_owner(src).1 }, fn() { collections::arr_map(accounts(), fn(a) { (settings::text(Some(a), "sub"), settings::text(Some(a), "email")) }) }, fn(x) { new_ws.owner.set(x) }, label=fn() { sf::t("web-pages.workspace.owner") }, loc="src/sfpages/workspace.pion@stillfail")
+      sf::one_of_node(
+        b, fn() { new_ws_owner(src).1 },
+        fn() { collections::arr_map(accounts(), fn(a) { (a.sub, a.email) }) },
+        fn(x) { new_ws.owner.set(x) },
+        label=fn() { sf::t("web-pages.workspace.owner") },
+        loc="src/sfpages/workspace.pion@stillfail",
+      )
     }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
   v.show(fn() { new_ws.asked.get() || wants_code() }, fn(s) {

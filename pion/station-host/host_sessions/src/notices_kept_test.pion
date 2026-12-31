@@ -141,6 +141,30 @@ test "notices_kept: a job's end and its words are one write: both or neither" {
   db.close()
 }
 
+test "notices_kept: what its own write kept is told though nothing more can be read of its chat, and no other is" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let ahead = fn(text : String) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { n.ahead_in_tx(t, "live", text, "", 1000L) }).is_ok(), text) }
+  let unread = fn(go : () -> Unit) -> Unit {
+    debug_assert(db.exec("ALTER TABLE handed_over RENAME TO not_here").is_ok(), "nothing says where the chat is")
+    go()
+    debug_assert(db.exec("ALTER TABLE not_here RENAME TO handed_over").is_ok(), "read again")
+  }
+  ahead("ended")
+  unread(fn() -> Unit { nk_push(db, n, "ended") })
+  debug_assert(nk_waiting(n) == "ended" && nk_rows(db) == 1 && n.ahead is None, "told, as the row that its write kept: " + nk_waiting(n))
+  // (another chat's, other words and a call's answer, whose chat was not looked at by then)
+  let call = n.call_kept("live", "not answered", 1000L)
+  ahead("ended again")
+  unread(fn() -> Unit { debug_assert(n.push(db, "gone", "ended again", 1000L).is_err() && n.push(db, "live", "other words", 1000L).is_err(), "looked at") })
+  nk_push(db, n, "ended again")
+  n.call_answered("live", "answered", call)
+  unread(fn() -> Unit { debug_assert(n.push(db, "live", "answered", 1000L).is_err(), "its chat is looked at") })
+  nk_push(db, n, "answered")
+  debug_assert(nk_waiting(n) == "ended|ended again|answered" && nk_rows(db) == 3, nk_waiting(n))
+  db.close()
+}
+
 test "notices_kept: a call in the background is said not to have answered only where the station was cut off before it did" {
   let db = notices_store()
   let n = nk_open(db)

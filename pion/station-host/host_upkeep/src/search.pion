@@ -558,7 +558,10 @@ fn scan_index_val(
     if flags != 0 { (source.index_pending)((flags & 1) != 0,(flags & 2) != 0) }
     match next {
       Yielded => ()
-      Failed(e) => { result = Err(e); break }
+      Failed(e) => {
+        if e != "the search took too long" || !host_runtime::cancelled(t) { result = Err(e) }
+        break
+      }
       Done(raw) => {
         result = match base_codec::json_parse(raw) { Ok(Arr(xs)) => Ok(xs); _ => Err("invalid search group") }
         break

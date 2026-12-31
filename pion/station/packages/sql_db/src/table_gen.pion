@@ -2097,14 +2097,14 @@ fn Db::has_pending_usage_range(self : Db) -> Bool {
 let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
 let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
 
-// outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime` and `model`, and of
-// `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at` (plus `home`
-// for `readops_chats` `search_chats_cache.pion`). The triggers
+// outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime`, `model` and
+// `archived_at`, and of `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at`,
+// `hidden_at` and `home`. The triggers
 // on them that write what an answer reads fire on the other columns these name: `outflow_session_before`/`_after` on
 // `sessions`'s `key`, `ws` and `token` (`outflow_chat_order`), `outflow_thread_before`/`_after` on `threads`'s `id`,
 // `surface`, `channel`, `thread_ts` and `created_at` (the same), `sessions_original_runtime` on `runtime`. Every other
 // trigger on either writes only tables no answer reads.
-let OUTFLOW_CHATS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
+let OUTFLOW_CHATS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "created_by", "runtime", "model", "token", "archived_at", "rowid", "_rowid_", "oid"]
 let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
   "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "home", "rowid", "_rowid_", "oid",
 ]
