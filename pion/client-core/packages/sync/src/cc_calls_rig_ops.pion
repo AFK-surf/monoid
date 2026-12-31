@@ -82,24 +82,18 @@ fn rig_safe_seq(n : Double) -> Bool {
 }
 
 /// The devices of `ws`'s rigs as the `devices` topic says them (`rigs.devices`).
-fn ClientCore::rig_devices(self : ClientCore, ws : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let all = present::cj_arr(self.rigs_devices_value(ws, false), "devices")
-  for i in 0..<all.length() {
-    if present::cj_text(all[i], "via") == Some("rig") {
-      out.push(all[i])
-    }
+fn ClientCore::rig_devices(self : ClientCore, ws : String) -> Array[core_bus::TypedDeviceRow] {
+  let out : Array[core_bus::TypedDeviceRow] = []
+  for d in self.devices_value(ws).devices.items {
+    if d.via == "rig" { out.push(d) }
   }
   out
 }
 
 /// The device `device` of rig `rig` as `rigs.devices` says it, None where it is not.
-fn ClientCore::rig_device_of(self : ClientCore, ws : String, rig : String, device : String) -> Option[base_codec::Json] {
-  let ds = self.rig_devices(ws)
-  for i in 0..<ds.length() {
-    if present::cj_text(ds[i], "station") == Some(rig) && present::cj_text(ds[i], "id") == Some(device) {
-      return Some(ds[i])
-    }
+fn ClientCore::rig_device_of(self : ClientCore, ws : String, rig : String, device : String) -> Option[core_bus::TypedDeviceRow] {
+  for d in self.rig_devices(ws) {
+    if d.station == rig && d.id == device { return Some(d) }
   }
   None
 }
@@ -710,7 +704,7 @@ fn ClientCore::rig_settings_k(
     Some(d) => {
       fields.push(("device", base_codec::json_str(d)))
       let dname = match self.rig_device_of(ws, rig, d) {
-        Some(x) => present::cj_text(x, "name").unwrap_or("")
+        Some(x) => x.name
         None => ""
       }
       i18n::tr(self.lang, "core-misc.device.reason.settings", [("name", dname)])

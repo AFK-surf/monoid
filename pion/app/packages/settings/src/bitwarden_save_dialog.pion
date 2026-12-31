@@ -37,7 +37,7 @@ pub fn bitwarden_initial_uri(host : String) -> String {
 ///|
 /// Whether the Bitwarden plugin is enabled and connected in workspace `ws` on this device.
 pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
-  let pv = (core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value
+  let pv = ws_topic(core, "passwords", ws)
   flag(pv, "enabled") && flag(pv, "connected")
 }
 
@@ -45,7 +45,7 @@ pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
 /// Whether the person's Bitwarden is unlocked here (the core's `passwords` `unlocked`): only then can anything be
 /// written to it; locked, what would save there says so and leads to where it is unlocked, as the save dialog does.
 pub fn bitwarden_unlocked(core : Core, ws : String) -> Bool {
-  flag((core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value, "unlocked")
+  flag(ws_topic(core, "passwords", ws), "unlocked")
 }
 
 ///|
@@ -65,7 +65,7 @@ pub fn bitwarden_save_dialog(
   let initial_notes = match initial_notes { Some(v) => v, None => "" }
   let on_gone = match on_gone { Some(v) => v, None => fn() { () } }
   let pw = fn() {
-    (core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value
+    ws_topic(core, "passwords", ws)
   }
   let unlocked = fn() { flag(pw(), "unlocked") }
   let initial_folder = signals::untracked(fn() { text(pw(), "folderName") })

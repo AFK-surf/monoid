@@ -186,7 +186,7 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace, marks? :
 fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[core_bus::TypedNotice] {
   let ws_filter = attention_effective_ws(src, w)
   let params = if ws_filter != "" {
-    collections::ordered_map_from_array([("workspace", codec::Json::String(ws_filter))])
+    settings::ws_params(ws_filter)
   } else {
     collections::ordered_map_new()
   }

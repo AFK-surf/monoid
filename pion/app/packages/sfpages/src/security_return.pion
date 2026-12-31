@@ -90,7 +90,7 @@ fn security_return_node(b : view::View, core : settings::Core, here : () -> sett
     let read = if r.kind == "phone" {
       (core.topic)("adbShare", collections::ordered_map_new()).get()
     } else {
-      (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, collections::ordered_map_from_array([("workspace", settings::str(r.ws))])).get()
+      (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, settings::ws_params(r.ws)).get()
     }
     let stations = settings::stations_of(core, here())
     request_state(r, if read.is_confirmed() { read.value } else { None }, if stations.is_confirmed() { stations.value } else { None })

@@ -910,8 +910,8 @@ test "w188 bench single arm" {
   let t0 = clock_monotonic_us()
   let rigs_out = present::rigs_value(viewer, view, rigs_said)
   let rigs_us = clock_monotonic_us() - t0
-  let rigs_str = base_codec::json_stringify(rigs_out)
-  rdc_must(!(rigs_out is base_codec::Json::Null) && rigs_str.contains("\"host\"") && rigs_str.contains("\"managed\":\"org\""), "w188b rigs shape/org/host")
+  let rigs_str = core_bus::view_text(core_bus::TypedView::Rigs(rigs_out)).1
+  rdc_must(!rigs_out.rigs.items.is_empty() && rigs_str.contains("\"host\"") && rigs_str.contains("\"managed\":\"org\""), "w188b rigs shape/org/host")
   let (rigs_bytes, rigs_hash) = w188b_fnv1a64(rigs_str)
   cw_say("W188_BENCH|arm=" + arm + "|metric=algo_rigs_value|us=" + rigs_us.to_string() + "|bytes=" + rigs_bytes.to_string() + "|hash=" + rigs_hash)
 
@@ -919,8 +919,8 @@ test "w188 bench single arm" {
   let t1 = clock_monotonic_us()
   let devs_out = present::devices_value(viewer, view, rigs_said, devs_said)
   let devs_us = clock_monotonic_us() - t1
-  let devs_str = base_codec::json_stringify(devs_out)
-  rdc_must(!(devs_out is base_codec::Json::Null) && devs_str.contains("u0-d0") && devs_str.contains("\"via\":\"phone\""), "w188b devices shape/unlisted/phone")
+  let devs_str = core_bus::view_text(core_bus::TypedView::Devices(devs_out)).1
+  rdc_must(!devs_out.devices.items.is_empty() && devs_str.contains("u0-d0") && devs_str.contains("\"via\":\"phone\""), "w188b devices shape/unlisted/phone")
   let (devs_bytes, devs_hash) = w188b_fnv1a64(devs_str)
   cw_say("W188_BENCH|arm=" + arm + "|metric=algo_devices_value|us=" + devs_us.to_string() + "|bytes=" + devs_bytes.to_string() + "|hash=" + devs_hash)
 

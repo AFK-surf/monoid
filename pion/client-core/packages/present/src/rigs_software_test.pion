@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 fn rsw_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("check failed: " + msg) }
@@ -33,19 +34,21 @@ test "rigs_value: projects software through present_software with Station name a
     },
   ]
   let out = rigs_value(viewer, view, said, lang="zh", name="still.fail")
-  let rigs = cj_arr(out, "rigs")
+  let rigs = out.rigs.items
   rsw_must(rigs.length() == 3, "three rigs")
-  let sw0 = cj_get(rigs[0], "software").unwrap_or(base_codec::json_null())
-  rsw_must(cj_text(sw0, "name") == Some("Station"), "name forced to Station")
-  rsw_must(cj_text(sw0, "shownText") == Some("0.1.15800"), "shownText formatted")
-  rsw_must(cj_text(sw0, "latest") == Some("0.1.16289"), "latest preserved")
-  rsw_must(cj_true(sw0, "newer"), "newer preserved")
-  rsw_must(cj_get(sw0, "auto") is Some(base_codec::Json::Bool(false)), "auto preserved")
-  rsw_must(cj_true(sw0, "updatable"), "updatable preserved")
+  guard rigs[0].software is Some(sw0) else { panic("sw0 missing") }
+  rsw_must(sw0.name == "Station", "name forced to Station")
+  rsw_must(sw0.shown_text == "0.1.15800", "shownText formatted")
+  rsw_must(sw0.latest == Some("0.1.16289"), "latest preserved")
+  rsw_must(sw0.newer, "newer preserved")
+  rsw_must(sw0.auto == Some(false), "auto preserved")
+  rsw_must(sw0.updatable, "updatable preserved")
   // Offline rig still retains cached software read-only.
-  let sw1 = cj_get(rigs[1], "software").unwrap_or(base_codec::json_null())
-  rsw_must(cj_text(sw1, "shownText") == Some("0.1.16289"), "offline rig software preserved")
-  rsw_must(cj_text(sw1, "tipText").unwrap_or("") != "", "up-to-date tipText populated")
+  guard rigs[1].software is Some(sw1) else { panic("sw1 missing") }
+  rsw_must(sw1.shown_text == "0.1.16289", "offline rig software preserved")
+  rsw_must(sw1.tip_text != "", "up-to-date tipText populated")
   // Old rig without software leaves field absent.
-  rsw_must(cj_get(rigs[2], "software").is_none(), "old rig has no software field")
+  rsw_must(rigs[2].software is None, "old rig has no software field")
+  let wire = core_bus::view_text(core_bus::TypedView::Rigs(out)).1
+  rsw_must(wire.contains("\"shownText\":\"0.1.15800\"") && !wire.contains("\"software\":null"), "wire omits absent software")
 }

@@ -19,6 +19,19 @@ fn bind_joinable_read() -> Unit {
   }
 }
 
+fn bind_rigs_read() -> Unit {
+  rigs_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedRigsView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("rigs", j.stringify()) {
+        Some(core_bus::TypedView::Rigs(rv)) => Some(rv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
+}
+
 fn join_item_typed(j : codec::Json) -> core_bus::TypedJoinableStation {
   let raw = obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([j]))]).stringify()
   match core_bus::view_read("joinable", raw) {
@@ -332,6 +345,7 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "rig-owner", email: "lin@example.com", person: "Lin", picture: "" }
+  bind_rigs_read()
   let flow = adding_new([], tasks=false, workspace=here.workspace)
   let count = signals::signal(1.0)
   let steps : Array[String] = []
@@ -368,6 +382,7 @@ fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, cod
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  bind_rigs_read()
   let flow = adding_new([], tasks=false, workspace=here.workspace)
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let joinable = signals::computed(fn(_) {

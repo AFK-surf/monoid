@@ -514,7 +514,7 @@ fn vd_mine_editable(core : settings::Core, ws : String, vault : String) -> Bool 
   if vault == "plain" {
     return false
   }
-  let rows = settings::items((core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value, "vaults")
+  let rows = settings::items((core.topic)("vaults", settings::ws_params(ws)).get().value, "vaults")
   match collections::arr_iter(rows).find_first(fn(x) { settings::text(Some(x), "id") == vault }) {
     Some(row) => settings::flag(Some(row), "mine") && !vault_is_workspace(Some(row))
     None => false

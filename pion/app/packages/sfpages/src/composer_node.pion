@@ -4260,7 +4260,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
     let (topic, found) = sfbase::refs_search(src, w.key, params)
     let chat_offers = collections::arr_map(found, fn(x) { ChatRefRow(x) })
     let member_offers = if into != "" && station_supports_member_mentions(sfbase::station_rows(src, into), station_at()) {
-      let ws_state = src.topic("workspace", collections::ordered_map_from_array([("workspace", codec::Json::String(into))])).get()
+      let ws_state = src.topic("workspace", settings::ws_params(into)).get()
       let me_email = workspace_me_email(src, into)
       member_ref_offers(ws_state, me_email, utf16::to_lower(query))
     } else {

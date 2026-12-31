@@ -1941,6 +1941,24 @@ pub let terminals_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core
 /// What waits on this device from new devices (`lockPrompts`, sensitive), read typed (`sfbase::lock_prompts_view` fills this once linked).
 pub let lock_prompts_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView]] = signals::ref_new(fn(_) { Option::None })
 
+/// A workspace's rigs (`rigs`, sensitive), read typed (`sfbase::rigs_view_of` fills this once linked).
+pub let rigs_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedRigsView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A workspace's devices (`devices`, sensitive), read typed (`sfbase::devices_view_of` fills this once linked).
+pub let devices_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedDevicesView]] = signals::ref_new(fn(_) { Option::None })
+
+pub fn ws_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("workspace", str(ws))])
+}
+
+fn ws_topic(core : Core, name : String, ws : String) -> Option[codec::Json] {
+  (core.topic)(name, ws_params(ws)).get().value
+}
+
+pub fn rigs_view_now(core : Core, here : Here) -> Option[core_bus::TypedRigsView] {
+  (rigs_view_read.v)(ws_topic(core, "rigs", here.workspace))
+}
+
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {
-  (joinable_view_read.v)((core.topic)("joinable", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value)
+  (joinable_view_read.v)(ws_topic(core, "joinable", here.workspace))
 }
