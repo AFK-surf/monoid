@@ -237,11 +237,11 @@ test "a new chat's drive file waits with its draft and is staged where its messa
   let station = ch_st("st1")
   let key = "new:" + station
   core.note_station_link(station, ConnectionState::Connected)
-  let before_stage = crv_of("empty", core.composers.value(key))
+  let before_stage = crv_of("empty", cv_json(core.composers.value(key)))
   let _ = cg_ref_add(core, 1, key, station, "n1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"a.txt\"}")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 0 && cg_file(core, key, "n1").waits, "waits with its draft")
-  cg_must(crv_of("waiting", core.composers.value(key)).1 == before_stage.1 + 1, "only adding the file advances content")
+  cg_must(crv_of("waiting", cv_json(core.composers.value(key))).1 == before_stage.1 + 1, "only adding the file advances content")
   let got = cg_uploaded(core, station, [("n1", "report.pdf")], false)
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 1, "staged as its message names its station")
@@ -270,12 +270,12 @@ test "a drive file added while its station is down waits, and is staged as the s
   let _ = rt.run_ready()
   cg_must(cg_file(core, key, "w1").error.is_some(), "its refusal said")
   // (failed: the message waits for it to go up again or be taken out, and it says it can go up again)
-  let failed = base_codec::json_stringify(core.composers.value(key))
+  let failed = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(failed.contains("\"retryable\":true") && failed.contains("\"ready\":false"), "held back, retryable: " + failed)
   let _ = core.composer_retry(key, "w1")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "w1").error.is_none(), "staged again")
-  let again = base_codec::json_stringify(core.composers.value(key))
+  let again = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(!again.contains("\"retryable\"") && again.contains("\"ready\":true"), "going up again: " + again)
   // one that never went (over the most a file may be) is only taken out
   let big_line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
@@ -283,7 +283,7 @@ test "a drive file added while its station is down waits, and is staged as the s
   let big = match core.handle_wire(big_line, bytes=Some(Bytes::new(0))) { Some((t, _)) => t; None => "" }
   let _ = rt.run_ready()
   cg_must(big.contains("\"ok\""), "added: " + big)
-  let never = base_codec::json_stringify(core.composers.value(key))
+  let never = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(cg_file(core, key, "big").error.is_some() && !never.contains("\"retryable\"") && never.contains("\"ready\":false"), "too big, only taken out: " + big + " " + never)
 }
 
@@ -424,7 +424,7 @@ test "files of a message taken back are put back as the station keeps them" {
   let files = core.composers.state_for(key).files
   // the one the station has, once; the one not up yet is not put (the page says so)
   cg_must(put.contains("\"ok\"") && files.length() == 1 && files[0].name == "report.pdf" && files[0].done.is_some() && files[0].error.is_none(), "put back: " + put)
-  cg_must(base_codec::json_stringify(core.composers.value(key)).contains("\"ready\":true"), "ready with it")
+  cg_must(base_codec::json_stringify(cv_json(core.composers.value(key))).contains("\"ready\":true"), "ready with it")
   let _ = cg_call(core, "{\"id\":2,\"call\":\"composer.attach\",\"params\":{\"key\":\"" + key + "\",\"files\":[" + kept + "]}}")
   cg_must(core.composers.state_for(key).files.length() == 1, "held already: not twice")
 }

@@ -2760,7 +2760,7 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
   let quote_had = signals::untracked(fn() {
     let mut had = false
     for q in w.quotes.get() {
-      if collections::opt_map(collections::ordered_map_get_mapkey(composing.comments, settings::text(Some(q), "id")), fn(f) { f.focused() }).unwrap_or(false) {
+      if collections::opt_map(collections::ordered_map_get_mapkey(composing.comments, q.id), fn(f) { f.focused() }).unwrap_or(false) {
         had = true
         break
       }
@@ -3149,7 +3149,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               }
             }), loc="src/sfpages/composer_node.pion@stillfail")
             |> ignore
-            qs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.quotes.get() }, fn(q) { settings::text(Some(q), "id") }, fn(row, q) {
+            qs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.quotes.get() }, fn(q) { q.id }, fn(row, q) {
               track_live(row)
               quote_live_count.v = quote_live_count.v + 1
               quote_rows_alive.set(true)
@@ -3165,7 +3165,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                 Some(m) => m.moves_with(row)
                 Option::None => q_first.push(row)
               }
-              let id = settings::text(Some(signals::untracked(fn() { q.get() })), "id")
+              let id = signals::untracked(fn() { q.get() }).id
               let v = fn() { Some(q.get()) }
               // (its comment's field, kept by the quote's id; a new one where the one kept is still another row's, that row
               // still leaving as this one comes in (the same quote put in again within its way out): a field is one editor's)
@@ -3174,7 +3174,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               let f = match collections::ordered_map_get_mapkey(composing.comments, id) {
                 Some(f) if live == 0 => f
                 _ => {
-                  let f = ui::Field::new(text=settings::text(signals::untracked(v), "comment"))
+                  let f = ui::Field::new(text=signals::untracked(fn() { q.get() }).comment)
                   composing.comments.set(id, f)
                   f
                 }
@@ -3227,7 +3227,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                   Option::None => 0.0
                 }
               }, fn(wrap) {
-                sf::composer_quote_card_node(wrap, tips, fn() { settings::text(v(), "author") }, fn() { settings::text(v(), "text") }, fn() { settings::text(v(), "role") }, fn(line) {
+                sf::composer_quote_card_node(wrap, tips, fn() { q.get().author }, fn() { q.get().text }, fn() { q.get().role.unwrap_or("") }, fn(line) {
                   // (round its words the field's to a press too: a tap its caret and 粘贴)
                   ui::field_backdrop(line, f)
                   ui::field(line, f, placeholder=signals::untracked(fn() { sf::t("web-main.quote.commentPlaceholder") }), font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=4, enter_sends=true, colors_by=fn() {
@@ -3256,7 +3256,19 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                       Some(k) => k
                       None => ""
                     }
-                  }, fn() { collections::opt_map(quote_picture_now(src, w, station_at(), v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") }, corner=inner)
+                  }, fn() {
+                    collections::opt_map(quote_picture_now(src, w, station_at(), v()), fn(p) { p.1 }).unwrap_or(false)
+                  }, fn() {
+                    going_now(q.get().own)
+                  }, fn() {
+                    gone_up(q.get().own)
+                  }, fn() {
+                    match q.get().own { Some(o) => o.error.unwrap_or("") != ""; Option::None => false }
+                  }, fn() {
+                    if q.get().own is Some(o) { sfbase::writing_retry(src, w, o.id) }
+                  }, retries=fn() {
+                    match q.get().own { Some(o) => o.retryable.unwrap_or(false); Option::None => false }
+                  }, corner=inner)
                   // (its square, for what is sent to fly from: composer_sent_parts)
                   composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id + "\u{1}picture", tile)
                 }, corner=inner, whole=fn(h) {
@@ -3311,7 +3323,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
           |> ignore
         }, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
-        let qm = motion::moves_for(qs_room, fn() { collections::arr_map(w.quotes.get(), fn(q) { settings::text(Some(q), "id") }) })
+        let qm = motion::moves_for(qs_room, fn() { collections::arr_map(w.quotes.get(), fn(q) { q.id }) })
         for p in q_first {
           qm.moves_with(p)
         }
@@ -3347,7 +3359,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
             }
           }), loc="src/sfpages/composer_node.pion@stillfail")
           |> ignore
-          fs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.files.get() }, fn(f) { settings::text(Some(f), "id") }, fn(item, f) {
+          fs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.files.get() }, fn(f) { f.id }, fn(item, f) {
             track_live(item)
             match f_moves.v {
               Some(m) => m.moves_with(item)
@@ -3359,7 +3371,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
           }, loc="src/sfpages/composer_node.pion@stillfail")
         }, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
-        let fm = motion::moves_for(fs_room, fn() { collections::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") }) })
+        let fm = motion::moves_for(fs_room, fn() { collections::arr_map(w.files.get(), fn(f) { f.id }) })
         for p in f_first {
           fm.moves_with(p)
         }
@@ -3441,17 +3453,17 @@ fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, 
 /// A quote's own picture as the composer shows it now (quote_picture's, a node's): its key and whether it is a video's
 /// still; the device's own while it holds it (a mark's screenshot), else the station's image of a message quoted. Read
 /// by a node: told as any of them comes.
-fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String, q : Option[codec::Json]) -> Option[(String, Bool)] {
-  let own = settings::field(q, "own")
-  let kind = file_kind(settings::text(own, "name"))
-  guard own is Some(_) && (kind == "image" || kind == "video") else { return Option::None }
-  match sfbase::writing_picture_told(settings::text(own, "id")) {
+fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String, q : Option[core_bus::TypedComposerQuote]) -> Option[(String, Bool)] {
+  guard q is Some(qv) && qv.own is Some(own) else { return Option::None }
+  let kind = file_kind(own.name)
+  guard kind == "image" || kind == "video" else { return Option::None }
+  match sfbase::writing_picture_told(own.id) {
     Some(picture) => Some((picture, kind == "video"))
     Option::None => {
-      match settings::field(own, "done") {
+      match own.done {
         Some(j) => {
-          let a = sfbase::attachment_of(j)
-          let owner = settings::text(Some(j), "owner")
+          let a = sfbase::attachment_of_typed(j)
+          let owner = j.owner.unwrap_or("")
           match sfbase::sent_picture_told(station, a) {
             Some(k) => return Some((k, kind == "video"))
             Option::None => ()
@@ -3466,7 +3478,7 @@ fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String
         }
         Option::None => ()
       }
-      collections::opt_map(waiting_picture_told(src, w, own), fn(p) { (p, kind == "video") })
+      collections::opt_map(waiting_picture_told(src, w, Some(own)), fn(p) { (p, kind == "video") })
     }
   }
 }
@@ -3476,25 +3488,32 @@ fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String
 /// with its session `owner`), for its tile in node `b` (video_still_node: as a message's file shows it), "" while it is
 /// not made or where it is none such. Followed as the quote comes to be one (its own video gone up while it is quoted),
 /// or its station another: made again for the message it names.
-fn quote_still_node(b : view::View, src : sfbase::Source, station_at : () -> String, q : () -> Option[codec::Json]) -> () -> String {
+fn quote_still_node(b : view::View, src : sfbase::Source, station_at : () -> String, q : () -> Option[core_bus::TypedComposerQuote]) -> () -> String {
   let still : signals::Signal[String] = signals::signal("")
   let named = fn() -> Option[(String, String, String)] {
-    let own = settings::field(q(), "own")
-    let done = settings::field(own, "done")
-    let owner = settings::text(done, "owner")
-    if done is Some(_) && owner != "" && file_kind(settings::text(own, "name")) == "video" {
-      Some((station_at(), owner, settings::text(done, "path")))
-    } else {
-      Option::None
+    match q() {
+      Some(qv) => match qv.own {
+        Some(own) => match own.done {
+          Some(done) => {
+            let owner = done.owner.unwrap_or("")
+            if owner != "" && file_kind(own.name) == "video" { Some((station_at(), owner, done.path)) } else { Option::None }
+          }
+          Option::None => Option::None
+        }
+        Option::None => Option::None
+      }
+      Option::None => Option::None
     }
   }
   b.pick(at_once=true, named, fn(p, which) {
     p.over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail").presses(.Is(false)) |> ignore
-    match (which, settings::field(settings::field(signals::untracked(q), "own"), "done")) {
-      (Some((station, owner, _)), Some(j)) => {
-        let a = sfbase::attachment_of(j)
-        let made = sfbase::video_still_node(p, src, station, owner, a, station + "/" + owner + "/" + a.path)
-        p.reacts(made, fn(k) { still.set(k) })
+    match (which, signals::untracked(q)) {
+      (Some((station, owner, _)), Some(qv)) => {
+        if qv.own is Some(own) && own.done is Some(j) {
+          let a = sfbase::attachment_of_typed(j)
+          let made = sfbase::video_still_node(p, src, station, owner, a, station + "/" + owner + "/" + a.path)
+          p.reacts(made, fn(k) { still.set(k) })
+        }
       }
       _ => p.reacts(fn() { "" }, fn(k) { still.set(k) })
     }
@@ -3504,14 +3523,14 @@ fn quote_still_node(b : view::View, src : sfbase::Source, station_at : () -> Str
 
 ///|
 /// One file waiting in `item` (composer_file's, a node's): its picture's tile, or its card; its ✕ hung on its corner.
-fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, v : () -> Option[codec::Json], inner : () -> Double, stand : Stand) -> Unit {
-  let id = settings::text(signals::untracked(v), "id")
-  let name = fn() { settings::text(v(), "name") }
+fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, v : () -> Option[core_bus::TypedComposerFile], inner : () -> Double, stand : Stand) -> Unit {
+  let id = match signals::untracked(v) { Some(f) => f.id; Option::None => "" }
+  let name = fn() { match v() { Some(f) => f.name; Option::None => "" } }
   let remove = fn() { sfbase::writing_remove(src, w, id) }
   // (its picture as it is told while the draft holds it; taken out, the one it showed then: a tile leaving fades as
   // it stood, whatever its picture does as it goes, pop_leave.mbt)
   let shown : signals::Ref[Option[String]] = signals::ref_new(Option::None)
-  let held_now = fn() { collections::arr_iter(w.files.get()).any(fn(f) { settings::text(Some(f), "id") == id }) }
+  let held_now = fn() { collections::arr_iter(w.files.get()).any(fn(f) { f.id == id }) }
   let picture_told = fn() {
     let held = held_now()
     if held {
@@ -3533,8 +3552,23 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             Option::None => ""
           }
         }
-        let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") }, corner=inner)
-        sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
+        let tile = waiting_tile_of(
+          at,
+          picture,
+          fn() { file_kind(name()) == "video" },
+          fn() { going_now(v()) },
+          fn() { gone_up(v()) },
+          fn() { match v() { Some(f) => f.error.unwrap_or("") != ""; Option::None => false } },
+          fn() { sfbase::writing_retry(src, w, id) },
+          retries=fn() { match v() { Some(f) => f.retryable.unwrap_or(false); Option::None => false } },
+          corner=inner,
+        )
+        sf::tip_node(tips, tile, fn() {
+          match v() {
+            Some(f) => { let e = f.error.unwrap_or(""); if e != "" { e } else { name() } }
+            Option::None => name()
+          }
+        }) |> ignore
         composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile, look=fn() {
           sfbase::SentLook::{ corner: inner(), from_start: file_kind(name()) != "video" && tile_start_crop(picture()) is Some(_), mark: "", inside: [] }
         })
@@ -3567,35 +3601,33 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         // (its mark, its name and what it says under it, the last made of each: where they stand in it as it is sent)
         let inside : Array[(sf::FileCardPart, view::View)] = []
         let as_ = fn() { waiting_as(v()) }
-        let ref_ = fn() { settings::field(v(), "ref") }
-        let error = fn() { settings::text(v(), "error") }
+        let ref_ = fn() { match v() { Some(f) => f.file_ref; Option::None => Option::None } }
+        let link_ = fn() { match v() { Some(f) => f.link; Option::None => Option::None } }
+        let pasted_ = fn() { match v() { Some(f) => f.pasted; Option::None => Option::None } }
+        let error = fn() { match v() { Some(f) => f.error.unwrap_or(""); Option::None => "" } }
+        let is_dir = fn() { match ref_() { Some(x) => x.dir; Option::None => false } }
         card.v = Some(sfbase::file_waiting_node(at, tips, fn() {
           if as_() is WaitingAs::Link {
-            settings::text(settings::field(v(), "link"), "url")
-          } else if as_() is .AnyFile && settings::field(ref_(), "dir") is Some(codec::Json::True) {
+            match link_() { Some(l) => l.url; Option::None => "" }
+          } else if as_() is .AnyFile && is_dir() {
             name() + ".zip"
           } else {
             name()
           }
         }, fn() {
           match as_() {
-            WaitingAs::Link =>
-            match settings::text(settings::field(v(), "link"), "title") {
-              "" => settings::text(settings::field(v(), "link"), "url")
-              t => t
-            }
-            WaitingAs::Pasted =>
-            match settings::text(settings::field(v(), "pasted"), "preview") {
-              "" => sf::t("web-main.composer.pastedText")
-              first => first
+            WaitingAs::Link => match link_() { Some(l) => l.title.unwrap_or(l.url); Option::None => "" }
+            WaitingAs::Pasted => match pasted_() {
+              Some(p) => if p.preview != "" { p.preview } else { sf::t("web-main.composer.pastedText") }
+              Option::None => sf::t("web-main.composer.pastedText")
             }
             _ => ""
           }
         }, fn() { waiting_meta(v()) }, inner, fn(on) {
           match (as_(), on) {
-            (.Link, .Opened) => sfbase::open_link(settings::text(settings::field(v(), "link"), "url"))
+            (.Link, .Opened) => if link_() is Some(l) { sfbase::open_link(l.url) }
             (.Pasted, .Back) => {
-              let back = settings::text(settings::field(v(), "pasted"), "text")
+              let back = match pasted_() { Some(p) => p.text.unwrap_or(""); Option::None => "" }
               let now = w.text.get()
               let words = if now == "" { back } else { now + "\n" + back }
               sfbase::refs_put(w.key, w.field, words)
@@ -3605,8 +3637,8 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             }
             (.Pasted, .Again) => sfbase::writing_paste_again(src, w, id)
             (ByPath, .Opened) | (AnyFile, .Opened) =>
-            match (settings::field(v(), "ref"), card.v) {
-              (Some(.Object(_)), Some(c)) =>
+            match (ref_(), card.v) {
+              (Some(_), Some(c)) =>
               sf::panel_nodes(sf::t("web-main.composer.refTitle"), fn(pv, close) { ref_panel_body(pv, close, src, w.key, station_at(), id, name=name()) }, from=.Node(c))
               // (a file of this device's, a document or code as well as a picture: read before it is sent, in the
               // viewer, from the bytes held here or as the station keeps it)
@@ -3617,12 +3649,23 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
           }
         }, tip=fn() {
           match as_() {
-            .ByPath => settings::text(ref_(), "path")
-            WaitingAs::Link => settings::text(settings::field(v(), "link"), "url")
+            .ByPath => match ref_() { Some(x) => x.path; Option::None => "" }
+            WaitingAs::Link => match link_() { Some(l) => l.url; Option::None => "" }
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, part_made=fn(part, made) {
+        }, dir=is_dir, fails=fn() { error() != "" }, spins=fn() {
+          going_now(v()) && (match v() { Some(f) => f.sent is Option::None; Option::None => true }) &&
+          (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false })
+        }, retry=fn() {
+          error() != "" && (match v() { Some(f) => f.retryable.unwrap_or(false); Option::None => false }) &&
+          (as_() is .AnyFile || as_() is WaitingAs::Pasted)
+        }, restore=fn() {
+          as_() is WaitingAs::Pasted && restorable(w, v())
+        }, opens=fn() {
+          (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) ||
+          (as_() is .AnyFile && (ref_() is Some(_) || waiting_preview(station_at(), id, name(), "", v()) is Some(_)))
+        }, part_made=fn(part, made) {
           match collections::arr_search_by(inside, fn(p) { p.0 == part }) {
             Some(i) => inside[i] = (part, made)
             Option::None => inside.push((part, made))
@@ -3635,7 +3678,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             sfbase::SentLook::{
               corner: inner(),
               from_start: false,
-              mark: if settings::field(ref_(), "dir") is Some(codec::Json::True) { "folder" } else { sf::file_mark(name()) },
+              mark: if is_dir() { "folder" } else { sf::file_mark(name()) },
               inside: collections::arr_filter_map(inside, fn(p) {
                 guard p.1.alive() else { return Option::None }
                 let (x, y, pw, ph) = p.1.rect()
@@ -3655,26 +3698,27 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
 /// What a file waiting's card says under its name (file_card's `meta` as waiting_card asks it): why it failed; going up,
 /// how far; a station's file named by its path, its station and that it goes so; a link, its site; pasted words, how
 /// many characters; else its size.
-fn waiting_meta(v : Option[codec::Json]) -> String {
-  let error = settings::text(v, "error")
+fn waiting_meta(v : Option[core_bus::TypedComposerFile]) -> String {
+  guard v is Some(f) else { return "" }
+  let error = f.error.unwrap_or("")
   if error != "" {
     return error
   }
   match waiting_as(v) {
-    .ByPath => settings::text(settings::field(v, "ref"), "stationName") + " · " + sf::t("web-main.file.modePath")
-    WaitingAs::Link => settings::text(settings::field(v, "link"), "site")
+    .ByPath => (match f.file_ref { Some(x) => x.station_name; Option::None => "" }) + " · " + sf::t("web-main.file.modePath")
+    WaitingAs::Link => match f.link { Some(l) => l.site.unwrap_or(""); Option::None => "" }
     WaitingAs::Pasted =>
     if going_now(v) {
       waiting_going(v)
     } else {
-      sf::t("web-main.composer.pasteAttachment", args=[("count", sf::grouped(settings::number(settings::field(v, "pasted"), "characters")))])
+      sf::t("web-main.composer.pasteAttachment", args=[("count", sf::grouped(match f.pasted { Some(p) => p.characters.to_double(); Option::None => 0.0 }))])
     }
     .AnyFile =>
     if going_now(v) {
       waiting_going(v)
     } else {
-      let done = settings::field(v, "done")
-      sf::file_size(settings::number(done, "size") + (if done is Option::None { settings::number(v, "size") } else { 0.0 }))
+      let sz = match f.done { Some(d) => d.size; Option::None => f.size }
+      sf::file_size(sz.to_double())
     }
   }
 }
@@ -3682,13 +3726,21 @@ fn waiting_meta(v : Option[codec::Json]) -> String {
 ///|
 /// How far a file waiting has gone up (file_card's `pending`): every byte gone, its station not yet saying it has them,
 /// not 100%.
-fn waiting_going(v : Option[codec::Json]) -> String {
-  let size = settings::number(v, "size")
-  match settings::field(v, "sent") {
-    Some(codec::Json::Number(s, _)) if size > 0.0 && s >= size => sf::t("common.uploadConfirming")
-    Some(codec::Json::Number(s, _)) if size > 0.0 =>
-    sf::t("web-main.file.uploadingPart", args=[("percent", (s / size * 100.0).floor().to_int().to_string()), ("size", sf::file_size(size))])
-    _ => sf::t("common.uploading")
+fn waiting_going(v : Option[core_bus::TypedComposerFile]) -> String {
+  match v {
+    Some(f) => match f.sent {
+      Some(s) => {
+        if f.size > 0L && s >= f.size {
+          sf::t("common.uploadConfirming")
+        } else if f.size > 0L {
+          sf::t("web-main.file.uploadingPart", args=[("percent", (s.to_double() / f.size.to_double() * 100.0).floor().to_int().to_string()), ("size", sf::file_size(f.size.to_double()))])
+        } else {
+          sf::t("common.uploading")
+        }
+      }
+      Option::None => sf::t("common.uploading")
+    }
+    Option::None => sf::t("common.uploading")
   }
 }
 
@@ -3697,10 +3749,22 @@ fn waiting_going(v : Option[codec::Json]) -> String {
 /// (none: it is in the draft) and the file, with the bytes picked or kept where it has them (`draft:<id>`), else a
 /// quoted message's file on the station (`done` with its session `owner`), else the picture its tile shows; none where
 /// it has nothing to show.
-fn waiting_preview(station : String, id : String, name : String, picture : String, v : Option[codec::Json]) -> Option[(String, String, sfbase::Attachment, Option[Bytes])] {
-  let done = settings::field(v, "done")
-  let width = if settings::number(done, "width") > 0.0 { settings::number(done, "width") } else { settings::number(v, "width") }
-  let height = if settings::number(done, "height") > 0.0 { settings::number(done, "height") } else { settings::number(v, "height") }
+fn waiting_preview(station : String, id : String, name : String, picture : String, v : Option[core_bus::TypedComposerFile]) -> Option[(String, String, sfbase::Attachment, Option[Bytes])] {
+  let done = match v { Some(f) => f.done; Option::None => Option::None }
+  let width = match done {
+    Some(d) => {
+      let dw = d.width.unwrap_or(0L)
+      if dw > 0L { dw.to_double() } else { match v { Some(f) => f.width.unwrap_or(0L).to_double(); Option::None => 0.0 } }
+    }
+    Option::None => match v { Some(f) => f.width.unwrap_or(0L).to_double(); Option::None => 0.0 }
+  }
+  let height = match done {
+    Some(d) => {
+      let dh = d.height.unwrap_or(0L)
+      if dh > 0L { dh.to_double() } else { match v { Some(f) => f.height.unwrap_or(0L).to_double(); Option::None => 0.0 } }
+    }
+    Option::None => match v { Some(f) => f.height.unwrap_or(0L).to_double(); Option::None => 0.0 }
+  }
   let drafted = fn(size : Double) -> sfbase::Attachment {
     sfbase::Attachment::{
       name: name,
@@ -3721,14 +3785,25 @@ fn waiting_preview(station : String, id : String, name : String, picture : Strin
       let s = if station != "" { station } else { went_station }
       Some((s, "", drafted(bytes.length().to_double()), Some(bytes)))
     }
-    Option::None =>
-    match done {
-      Some(j) if settings::text(done, "owner") != "" => Some((station, settings::text(done, "owner"), sfbase::attachment_of(j), Option::None))
-      _ if picture != "" && picture != "!" => {
-        let size = if settings::number(done, "size") > 0.0 { settings::number(done, "size") } else { settings::number(v, "size") }
-        Some((station, "", drafted(size), Option::None))
+    Option::None => {
+      let owned : Option[(String, String, sfbase::Attachment, Option[Bytes])] = match done {
+        Some(j) => { let own = j.owner.unwrap_or(""); if own != "" { Some((station, own, sfbase::attachment_of_typed(j), Option::None)) } else { Option::None } }
+        Option::None => Option::None
       }
-      _ => Option::None
+      match owned {
+        Some(x) => Some(x)
+        Option::None => {
+          if picture != "" && picture != "!" {
+            let size = match done {
+              Some(d) => if d.size > 0L { d.size.to_double() } else { match v { Some(f) => f.size.to_double(); Option::None => 0.0 } }
+              Option::None => match v { Some(f) => f.size.to_double(); Option::None => 0.0 }
+            }
+            Some((station, "", drafted(size), Option::None))
+          } else {
+            Option::None
+          }
+        }
+      }
     }
   }
 }
@@ -3746,7 +3821,7 @@ fn waiting_seen(preview : Option[(String, String, sfbase::Attachment, Option[Byt
 ///|
 /// A picture waiting tapped (preview_composer_picture's): it opens in the viewer (waiting_preview's), growing out of
 /// its tile, the bytes it has kept for the viewer to read by its id.
-fn preview_waiting(station : String, id : String, name : String, picture : String, v : Option[codec::Json]) -> Unit {
+fn preview_waiting(station : String, id : String, name : String, picture : String, v : Option[core_bus::TypedComposerFile]) -> Unit {
   let preview = waiting_preview(station, id, name, picture, v)
   match preview {
     Some((s, owner, a, bytes)) => {
@@ -4087,7 +4162,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     // scrolled out of it not seen as they set out. In Comma's look, what is said of its one quote and nothing more is
     // its message's words (comma_lifted_message): from where they stand in that quote's field, else the composer's)
     let lifted_field = if comma && held_quotes.length() == 1 && sent_words(w).trim() == "" {
-      match collections::ordered_map_get_mapkey(composer_comment_fields, box_key + "\u{1}" + settings::text(Some(held_quotes[0]), "id")) {
+      match collections::ordered_map_get_mapkey(composer_comment_fields, box_key + "\u{1}" + held_quotes[0].id) {
         Some(f) if f.text().trim() != "" => Some(f)
         _ => Option::None
       }
@@ -4111,7 +4186,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     } else {
       let sent = signals::untracked(fn() { draft_sent_into(w.key) }) + 1
       draft_sent_counts.set(w.key, sent)
-      collections::arr_map(held_quotes, fn(q) { sent_quote_id(w.key + "\u{1}" + settings::text(Some(q), "id"), sent) })
+      collections::arr_map(held_quotes, fn(q) { sent_quote_id(w.key + "\u{1}" + q.id, sent) })
     }
     // (each of its files from its tile there, as the old composer's: its picture's or its card's, by what its row keys
     // it by (flying_key); each quote's own picture from its square in its card)
@@ -4125,16 +4200,15 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
       }
     }
     let going_now = signals::untracked(fn() { going_files(w) })
-    let going = collections::arr_map(going_now, fn(f) { settings::text(Some(f), "id") })
+    let going = collections::arr_map(going_now, fn(f) { f.id })
     for f in signals::untracked(fn() { w.files.get() }) {
       let v = Some(f)
-      let id = settings::text(v, "id")
       let pictured = waiting_picture(src, w, v) is Some(_)
-      let key = flying_key(v, going.contains(id), pictured)
-      match composer_sent_part_at(box_key + "\u{1}" + id, keep_bottom=!pictured) {
+      let key = flying_key(v, going.contains(f.id), pictured)
+      match composer_sent_part_at(box_key + "\u{1}" + f.id, keep_bottom=!pictured) {
         Some(at) if key != "" => {
           parts.push((key, at))
-          look_noted(key, id)
+          look_noted(key, f.id)
         }
         _ => ()
       }
@@ -4145,16 +4219,14 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     if comma {
       let mut up_i = 0
       for f in going_now {
-        let v = Some(f)
-        let name = settings::text(v, "name")
-        if (match sfbase::preview_kind(name).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
+        if (match sfbase::preview_kind(f.name).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
           continue
         }
-        match composer_sent_part_at(box_key + "\u{1}" + settings::text(v, "id"), keep_bottom=true) {
+        match composer_sent_part_at(box_key + "\u{1}" + f.id, keep_bottom=true) {
           Some(at) => {
-            let key = "up:" + up_i.to_string() + "\u{1}" + name
+            let key = "up:" + up_i.to_string() + "\u{1}" + f.name
             parts.push((key, at))
-            look_noted(key, settings::text(v, "id"))
+            look_noted(key, f.id)
           }
           Option::None => ()
         }
@@ -4163,20 +4235,19 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     }
     let held = held_quotes
     for i, _ in signals::untracked(fn() { sent_quotes(w) }) {
-      let q = Some(held[i])
+      let q = held[i]
       if comma {
         // (the card whole, its picture in it: sent_quote_part, message_quotes_node)
-        match composer_sent_part_at(box_key + "\u{1}" + settings::text(q, "id") + "\u{1}quote") {
+        match composer_sent_part_at(box_key + "\u{1}" + q.id + "\u{1}quote") {
           Some(at) => parts.push((sent_quote_part(i), at))
           Option::None => ()
         }
         continue
       }
-      let own = settings::field(q, "own")
-      let key = flying_key(own, going.contains(settings::text(own, "id")), true)
-      match composer_sent_part_at(box_key + "\u{1}" + settings::text(q, "id") + "\u{1}picture") {
-        Some(at) if own is Some(_) && key != "" => parts.push((sfbase::quote_picture_key(i), at))
-        _ => ()
+      let key = flying_key(q.own, (match q.own { Some(o) => going.contains(o.id); Option::None => false }), true)
+      match composer_sent_part_at(box_key + "\u{1}" + q.id + "\u{1}picture") {
+        Some(at) => { if q.own is Some(_) && key != "" { parts.push((sfbase::quote_picture_key(i), at)) } }
+        Option::None => ()
       }
     }
     Some(sfbase::SentFrom::{ words: words, words_room: words_room, quote_ids: quote_ids, parts: parts, delay: 0.0, looks: looks })
@@ -4206,33 +4277,24 @@ fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
 /// The pictures a composer made as nodes shows going with its message (remember_sent_pictures'), each by its upload
 /// and, once up, by the station's path, so its row draws the same picture.
 fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station : String) -> Unit {
-  let remember = fn(v : Option[codec::Json], picture : String) {
-    if picture == "" || picture == "!" {
-      return
-    }
-    let id = settings::text(v, "id")
-    if id != "" {
-      sfbase::sent_picture_kept("upload\u{1}" + id, picture)
-    }
-    let path = settings::text(settings::field(v, "done"), "path")
-    if station != "" && path != "" {
-      sfbase::sent_picture_kept(sfbase::sent_key(station, path), picture)
+  let remember = fn(f : core_bus::TypedComposerFile, picture : String) {
+    if picture == "" || picture == "!" { return }
+    if f.id != "" { sfbase::sent_picture_kept("upload\u{1}" + f.id, picture) }
+    if station != "" && (match f.done { Some(d) => d.path != ""; Option::None => false }) {
+      if f.done is Some(d) { sfbase::sent_picture_kept(sfbase::sent_key(station, d.path), picture) }
     }
   }
   for file in signals::untracked(fn() { w.files.get() }) {
-    let v = Some(file)
-    remember(v, waiting_picture(src, w, v).unwrap_or(""))
+    remember(file, waiting_picture(src, w, Some(file)).unwrap_or(""))
   }
-  // (a quote's own picture where this device has it: picked here, or kept as the draft was (composer.picture); a
-  // station's has the same source in both places already, its reveal not stopped half way as its message takes over)
   for q in signals::untracked(fn() { w.quotes.get() }) {
-    let own = settings::field(Some(q), "own")
-    match collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(own, "id")) {
-      Some(p) => remember(own, p)
-      // (a message's on the station quoted: its picture the station's, never one kept for a draft under its name)
-      // (a message's on the station quoted: its picture the station's, never one kept for a draft under its name)
-      Option::None if settings::text(settings::field(own, "done"), "owner") == "" => remember(own, waiting_picture(src, w, own).unwrap_or(""))
-      Option::None => ()
+    if q.own is Some(own) {
+      match collections::ordered_map_get_mapkey(sfbase::writing_pictures, own.id) {
+        Some(p) => remember(own, p)
+        Option::None if (match own.done { Some(d) => d.owner.unwrap_or("") == ""; Option::None => true }) =>
+        remember(own, waiting_picture(src, w, Some(own)).unwrap_or(""))
+        Option::None => ()
+      }
     }
   }
 }
@@ -4761,15 +4823,13 @@ fn sent_words(w : sfbase::Writing) -> String {
   }
   let files = signals::untracked(fn() { sfbase::writing_files(w) })
   for f in files {
-    match settings::field(Some(f), "link") {
-      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => parts.push(if settings::text(l, "title") != "" { settings::text(l, "title") + "\n" + settings::text(l, "url") } else { settings::text(l, "url") })
-      _ => ()
+    if f.link is Some(l) && l.url != "" {
+      parts.push(match l.title { Some(t) => if t != "" { t + "\n" + l.url } else { l.url }; Option::None => l.url })
     }
   }
   for f in files {
-    match settings::field(Some(f), "ref") {
-      r if (match r { Some(codec::Json::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => parts.push(sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))]))
-      _ => ()
+    if f.file_ref is Some(r) && r.mode == "path" {
+      parts.push(sf::t(if r.dir { "common.folderOn" } else { "common.pathOn" }, args=[("station", r.station_name), ("path", r.path)]))
     }
   }
   parts.join("\n")

@@ -29,14 +29,18 @@ pub struct TypedComposerRef {
   pub station : String
   pub station_name : String
   pub path : String
+  #json(default = false)
   pub dir : Bool
   pub mode : String
 }
 
 #derive(Eq, Json)
 pub struct TypedComposerFile {
+  #json(default = "")
   pub id : String
+  #json(default = "")
   pub name : String
+  #json(default = 0L)
   pub size : Int64
   pub sent : Option[Int64]
   pub width : Option[Int64]
@@ -49,6 +53,82 @@ pub struct TypedComposerFile {
   #json(rename = "ref")
   pub file_ref : Option[TypedComposerRef]
   pub link : Option[TypedComposerLink]
+}
+
+#derive(Eq, Json)
+pub struct TypedComposerQuote {
+  #json(default = "")
+  pub id : String
+  #json(default = "")
+  pub author : String
+  #json(default = "")
+  pub text : String
+  #json(default = "")
+  pub comment : String
+  pub ts : Option[String]
+  pub role : Option[String]
+  pub mark : Option[String]
+  pub own : Option[TypedComposerFile]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedComposerView {
+  #json(default = "")
+  pub text : String
+  #json(default = 0L)
+  pub rev : Int64
+  #json(default = Rows::of([]))
+  pub quotes : Rows[TypedComposerQuote]
+  pub focus : Option[String]
+  #json(default = Rows::of([]))
+  pub files : Rows[TypedComposerFile]
+  #json(default = false)
+  pub uploading : Bool
+  #json(default = false)
+  pub ready : Bool
+  #json(default = false)
+  pub starting : Bool
+  pub error : Option[String]
+  #json(default = 0L)
+  pub version : Int64
+  pub draft_id : Option[String]
+  pub content_rev : Option[Int64]
+  pub encoding : Option[Int64]
+}
+
+fn cf_strip_pv(f : TypedComposerFile) -> TypedComposerFile {
+  match f.done {
+    Some(d) => if d.pv.is_some() { TypedComposerFile::{ ..f, done: Some(TypedChatAttachment::{ ..d, pv: None }) } } else { f }
+    None => f
+  }
+}
+
+pub fn typed_composer_strip_pv(v : TypedComposerView) -> TypedComposerView {
+  let mut dirty = false
+  for f in v.files.items {
+    if f.done is Some(d) && d.pv.is_some() {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    for q in v.quotes.items {
+      if q.own is Some(o) && o.done is Some(d) && d.pv.is_some() {
+        dirty = true
+        break
+      }
+    }
+  }
+  if !dirty { return v }
+  let files = Array::with_capacity(v.files.items.length())
+  for f in v.files.items { files.push(cf_strip_pv(f)) }
+  let quotes = Array::with_capacity(v.quotes.items.length())
+  for q in v.quotes.items {
+    let own = match q.own { Some(o) => Some(cf_strip_pv(o)); None => None }
+    quotes.push(TypedComposerQuote::{ ..q, own })
+  }
+  TypedComposerView::{ ..v, quotes: Rows::of(quotes), files: Rows::of(files) }
 }
 
 #derive(Eq, Json)

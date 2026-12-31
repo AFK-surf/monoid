@@ -105,9 +105,9 @@ test "a person's image held: quoted (whose, the file named), its file once in th
   let d = chat_draft()
   if !(d.quotes.get().length() == 1) { panic("assert_eq failed at quote_image_wbtest.mbt:95") }
   let q = Some(d.quotes.get()[0])
-  if !(settings::text(q, "author") == "Ana") { panic("assert_eq failed at quote_image_wbtest.mbt:97") }
-  if !(settings::text(q, "role") == "person") { panic("assert_eq failed at quote_image_wbtest.mbt:98") }
-  if !(settings::text(settings::field(q, "own"), "name") == "插画参考.png") { panic("assert_eq failed at quote_image_wbtest.mbt:99") }
+  if !((match q { Some(x) => x.author; Option::None => "" }) == "Ana") { panic("assert_eq failed at quote_image_wbtest.mbt:97") }
+  if !((match q { Some(x) => x.role.unwrap_or(""); Option::None => "" }) == "person") { panic("assert_eq failed at quote_image_wbtest.mbt:98") }
+  if !((match q { Some(x) => (match x.own { Some(o) => o.name; Option::None => "" }); Option::None => "" }) == "插画参考.png") { panic("assert_eq failed at quote_image_wbtest.mbt:99") }
   if !(d.files.get().length() == 0) { panic("assert_eq failed at quote_image_wbtest.mbt:100") }
   // held again: another quote
   hold_quote(t, x, y)
@@ -657,8 +657,8 @@ test "an agent's video and file card right clicked: 引用 quotes each, its file
   }
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at quote_image_wbtest.mbt:716: expected true") }
   let d = chat_draft()
-  if !(collections::arr_map(d.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }) == ["演示录屏.mp4", "发布包.zip"]) { panic("assert_eq failed at quote_image_wbtest.mbt:718") }
-  if !(settings::text(Some(d.quotes.get()[0]), "role") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:719") }
+  if !(collections::arr_map(d.quotes.get(), fn(q) { (match q.own { Some(o) => o.name; Option::None => "" }) }) == ["演示录屏.mp4", "发布包.zip"]) { panic("assert_eq failed at quote_image_wbtest.mbt:718") }
+  if !(d.quotes.get()[0].role.unwrap_or("") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:719") }
   if !(d.files.get().length() == 0) { panic("assert_eq failed at quote_image_wbtest.mbt:720") }
 }
 
@@ -669,8 +669,8 @@ test "an agent's image held: quoted, not a passage of its words picked; whose it
   if !(sfbase::pk.ts == "") { panic("assert_eq failed at quote_image_wbtest.mbt:727") }
   let d = chat_draft()
   if !(d.quotes.get().length() == 1) { panic("assert_eq failed at quote_image_wbtest.mbt:729") }
-  if !(settings::text(Some(d.quotes.get()[0]), "role") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:730") }
-  if !(settings::text(settings::field(Some(d.quotes.get()[0]), "own"), "name") == "compare.png") { panic("assert_eq failed at quote_image_wbtest.mbt:731") }
+  if !(d.quotes.get()[0].role.unwrap_or("") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:730") }
+  if !((match d.quotes.get()[0].own { Some(o) => o.name; Option::None => "" }) == "compare.png") { panic("assert_eq failed at quote_image_wbtest.mbt:731") }
 }
 
 ///|

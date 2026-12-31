@@ -699,7 +699,7 @@ test "async place: cross-station rebind writes moved, routes chat/chatRow/chat.s
   ch_must(match core.local_outbox.pending_of(k1) { Some(op) => op.station == ch_st("st1"); None => false }, "pending rebound to st1")
   ch_must(oak.count("POST", "/sessions") == 0 && maple.count("POST", "/sessions") == 1, "POST /sessions sent only to st1")
   ch_must(core.local_outbox.pending_thread(ch_st("st3"), k1) == Some(None), "pending_thread follows moved from st3 to st1")
-  ch_must(core.composers.value(ch_st("st1") + ":" + k1) |> fn(v : base_codec::Json) { present::cj_text(v, "text").unwrap_or("") == "草稿随迁移" }, "draft moved to st1")
+  ch_must(core.composers.value(ch_st("st1") + ":" + k1).text == "草稿随迁移", "draft moved to st1")
   // Reconcile chat moves with server_complete=true on st3 must NOT drop our local pending moved row.
   core.reconcile_chat_moves(ch_st("st3"), ChatMoveRead::{ rows: Map::new(), newer: Map::new() }, true)
   ch_must(store::get_moved(core.db, ch_st("st3"), k1) is sql::SqlResult::Ok(Some(_)), "reconcile keeps came pending moved row")

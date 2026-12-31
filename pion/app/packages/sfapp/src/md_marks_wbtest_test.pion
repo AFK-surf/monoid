@@ -37,8 +37,8 @@ test "words picked are found in the file: their lines, through the marks round t
 
 ///|
 /// The quotes of the chat's draft said of a file (a Markdown file's notes among them).
-fn md_draft_quotes() -> Array[codec::Json] {
-  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { settings::text(Some(q), "role") == "file" })
+fn md_draft_quotes() -> Array[core_bus::TypedComposerQuote] {
+  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { q.role.unwrap_or("") == "file" })
 }
 
 ///|
@@ -73,14 +73,14 @@ test "wide: 批注 puts a quote in the draft at once; its note stands beside the
   // (in the draft as it is made: the file, its line and heading, the words, where in the file)
   let quotes = md_draft_quotes()
   if !(quotes.length() == 1) { panic("assert_eq failed at md_marks_wbtest.mbt:67: in the draft at once") }
-  if !(settings::text(Some(quotes[0]), "author") == "说明.md 第 4 行 · 发布前要做的") { panic("assert_eq failed at md_marks_wbtest.mbt:68") }
-  if !(settings::text(Some(quotes[0]), "text") == "安卓和 mac 的包都签名") { panic("assert_eq failed at md_marks_wbtest.mbt:69") }
-  if !(settings::text(Some(quotes[0]), "mark").starts_with("md:")) { panic("assertion failed at md_marks_wbtest.mbt:70: where: \{settings::text(Some(quotes[0]), "mark")}") }
+  if !(quotes[0].author == "说明.md 第 4 行 · 发布前要做的") { panic("assert_eq failed at md_marks_wbtest.mbt:68") }
+  if !(quotes[0].text == "安卓和 mac 的包都签名") { panic("assert_eq failed at md_marks_wbtest.mbt:69") }
+  if !(quotes[0].mark.unwrap_or("").starts_with("md:")) { panic("assertion failed at md_marks_wbtest.mbt:70: where: " + quotes[0].mark.unwrap_or("")) }
   t.type_text("改成三个平台")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
-  if !(settings::text(Some(md_draft_quotes()[0]), "comment") == "改成三个平台") { panic("assert_eq failed at md_marks_wbtest.mbt:75: what is said of it, the quote's comment") }
+  if !(md_draft_quotes()[0].comment == "改成三个平台") { panic("assert_eq failed at md_marks_wbtest.mbt:75: what is said of it, the quote's comment") }
   if !(collections::arr_map(v.md_notes(), fn(x) { (x.lines, x.comment) }) == [((4, 4), "改成三个平台")]) { panic("assert_eq failed at md_marks_wbtest.mbt:76") }
   // (the column at the side: its head, the card's place and note, its keys)
   if !(t.find("1 条标注") is Some(_)) { panic("assertion failed at md_marks_wbtest.mbt:78: the column's head") }
@@ -103,7 +103,7 @@ test "wide: 批注 puts a quote in the draft at once; its note stands beside the
   if !(t.find("改成三个平台") is Some(_)) { panic("assertion failed at md_marks_wbtest.mbt:95: listed again") }
   if !(v.md_lits(0).length() == 1) { panic("assertion failed at md_marks_wbtest.mbt:96: marked again") }
   // (taken out of the draft in the composer: gone from the words)
-  sfbase::writing_unquote(src, sfbase::writing(src, "ws1/st1:s-c1"), settings::text(Some(md_draft_quotes()[0]), "id"))
+  sfbase::writing_unquote(src, sfbase::writing(src, "ws1/st1:s-c1"), md_draft_quotes()[0].id)
   t.draw()
   if !(v.md_notes().length() == 0) { panic("assert_eq failed at md_marks_wbtest.mbt:100: gone with its quote") }
   if !(v.md_lits(0).length() == 0) { panic("assertion failed at md_marks_wbtest.mbt:101: its words no longer marked") }
@@ -142,8 +142,8 @@ test "引用 puts what is picked into the draft at once, with its lines" {
   t.draw()
   let quotes = sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get()
   if !(quotes.length() == 1) { panic("assert_eq failed at md_marks_wbtest.mbt:136") }
-  if !(settings::text(Some(quotes[0]), "author") == "说明.md 第 3 行 · 发布前要做的") { panic("assert_eq failed at md_marks_wbtest.mbt:137") }
-  if !(settings::text(Some(quotes[0]), "comment") == "") { panic("assert_eq failed at md_marks_wbtest.mbt:138") }
+  if !(quotes[0].author == "说明.md 第 3 行 · 发布前要做的") { panic("assert_eq failed at md_marks_wbtest.mbt:137") }
+  if !(quotes[0].comment == "") { panic("assert_eq failed at md_marks_wbtest.mbt:138") }
   if !(ui::picked_now() == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:139: let go") }
 }
 
@@ -287,8 +287,8 @@ test "Markdown viewer: 引用 over all of it picked by Cmd+A quotes its words as
   t.draw()
   let quotes = md_draft_quotes()
   if !(quotes.length() == 1) { panic("assert_eq failed at md_marks_wbtest.mbt:281") }
-  if !(settings::text(Some(quotes[0]), "author") == "说明.md 第 1–9 行") { panic("assert_eq failed at md_marks_wbtest.mbt:282") }
-  if !(settings::text(Some(quotes[0]), "text") == dragged) { panic("assert_eq failed at md_marks_wbtest.mbt:283") }
+  if !(quotes[0].author == "说明.md 第 1–9 行") { panic("assert_eq failed at md_marks_wbtest.mbt:282") }
+  if !(quotes[0].text == dragged) { panic("assert_eq failed at md_marks_wbtest.mbt:283") }
 }
 
 ///|

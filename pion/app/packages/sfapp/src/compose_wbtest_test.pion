@@ -52,13 +52,13 @@ test "a draft's quotes: added with the focus on its comment line, said about, le
   sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位")), ("ts", codec::Json::String("ts8"))])))
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   if !(w.quotes.get().length() == 1) { panic("assert_eq failed at compose_wbtest.mbt:45") }
-  let id = settings::text(Some(w.quotes.get()[0]), "id")
+  let id = w.quotes.get()[0].id
   if !(w.focus.get() == id) { panic("assert_eq failed at compose_wbtest.mbt:47") }
   sfbase::writing_focused(src, w)
   sfbase::writing_comment(src, w, id, "这里改成量过再记")
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   if !(w.focus.get() == "") { panic("assert_eq failed at compose_wbtest.mbt:51") }
-  if !(settings::text(Some(w.quotes.get()[0]), "comment") == "这里改成量过再记") { panic("assert_eq failed at compose_wbtest.mbt:52") }
+  if !(w.quotes.get()[0].comment == "这里改成量过再记") { panic("assert_eq failed at compose_wbtest.mbt:52") }
   sfbase::writing_unquote(src, w, id)
   if !(sfbase::writing(src, "ws1/st1:s-c1").quotes.get().length() == 0) { panic("assert_eq failed at compose_wbtest.mbt:54") }
 }
@@ -74,11 +74,11 @@ test "an image of a message quoted is its quote's own picture, not among the fil
   sfbase::writing_quote(src, w, quote, file=image)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   if !(w.files.get().length() == 0) { panic("assert_eq failed at compose_wbtest.mbt:67") }
-  if !(collections::arr_map(w.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }) == ["shot.png", "shot.png"]) { panic("assert_eq failed at compose_wbtest.mbt:68") }
-  sfbase::writing_unquote(src, w, settings::text(Some(w.quotes.get()[0]), "id"))
+  if !(collections::arr_map(w.quotes.get(), fn(q) { (match q.own { Some(o) => o.name; Option::None => "" }) }) == ["shot.png", "shot.png"]) { panic("assert_eq failed at compose_wbtest.mbt:68") }
+  sfbase::writing_unquote(src, w, w.quotes.get()[0].id)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   if !([w.quotes.get().length(), w.files.get().length()] == [1, 0]) { panic("assert_eq failed at compose_wbtest.mbt:71") }
-  if !(settings::text(settings::field(Some(w.quotes.get()[0]), "own"), "name") == "shot.png") { panic("assert_eq failed at compose_wbtest.mbt:72") }
+  if !((match w.quotes.get()[0].own { Some(o) => o.name; Option::None => "" }) == "shot.png") { panic("assert_eq failed at compose_wbtest.mbt:72") }
 }
 
 ///|
@@ -123,7 +123,7 @@ test "a picture sent and not taken in is put back whole, its bytes and its pictu
   let key = "ws1/st1:s-c1"
   sfbase::writing_add(src, sfbase::writing(src, key), "ws1/st1", "a.png", compose_png())
   let w = sfbase::writing(src, key)
-  let id = settings::text(Some(w.files.get()[0]), "id")
+  let id = w.files.get()[0].id
   let picture = "mem:writing/" + id
   if !(sfbase::writing_picture_told(id) == Some(picture)) { panic("assert_eq failed at compose_wbtest.mbt:119") }
   // taken, then not taken in (refused): put back whole, the bytes it goes up with again and its picture
@@ -132,7 +132,7 @@ test "a picture sent and not taken in is put back whole, its bytes and its pictu
   if !(sfbase::writing_went_to(id) is Some(_)) { panic("assertion failed at compose_wbtest.mbt:123: kept while it may yet come back") }
   sfbase::writing_restore(src, w, "发不出去")
   let w = sfbase::writing(src, key)
-  if !(collections::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") }) == [id]) { panic("assert_eq failed at compose_wbtest.mbt:126") }
+  if !(collections::arr_map(w.files.get(), fn(f) { f.id }) == [id]) { panic("assert_eq failed at compose_wbtest.mbt:126") }
   if !(sfbase::writing_went_to(id) is Some((_, "a.png", _))) { panic("assertion failed at compose_wbtest.mbt:127: expected true") }
   if !(sfbase::writing_picture_told(id) == Some(picture)) { panic("assert_eq failed at compose_wbtest.mbt:128") }
   if !(ui::has_image(picture)) { panic("assertion failed at compose_wbtest.mbt:129: expected true") }
@@ -154,7 +154,7 @@ test "pictures of what was sent beyond 64: the least lately kept let go of, a se
   let key = "ws1/st1:s-c1"
   sfbase::writing_add(src, sfbase::writing(src, key), "ws1/st1", "a.png", compose_png())
   let w = sfbase::writing(src, key)
-  let id = settings::text(Some(w.files.get()[0]), "id")
+  let id = w.files.get()[0].id
   let picture = "mem:writing/" + id
   sfbase::writing_take(src, w, fn(_) { })
   sfbase::writing_committed(w)
@@ -172,7 +172,7 @@ test "a picture of a draft still being written is kept, however many pictures of
   let src = sffixture::fixture("chat")
   let key = "ws1/st1:s-c1"
   sfbase::writing_add(src, sfbase::writing(src, key), "ws1/st1", "a.png", compose_png())
-  let id = settings::text(Some(sfbase::writing(src, key).files.get()[0]), "id")
+  let id = sfbase::writing(src, key).files.get()[0].id
   for i in 0..<70 {
     sfbase::sent_picture_kept("upload\u{1}other\{i}", "mem:other/\{i}")
   }

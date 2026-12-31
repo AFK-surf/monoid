@@ -60,8 +60,8 @@ fn code_marks_tester(w? : Double, platform? : Int) -> (ui::Tester, sfbase::Viewe
 }
 
 ///|
-fn code_draft_quotes() -> Array[codec::Json] {
-  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { settings::text(Some(q), "role") == "file" })
+fn code_draft_quotes() -> Array[core_bus::TypedComposerQuote] {
+  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { q.role.unwrap_or("") == "file" })
 }
 
 ///|
@@ -80,14 +80,14 @@ test "code viewer shows pinned non-selectable line numbers and wide-stage 批注
   t.tap_text("批注")
   let quotes = code_draft_quotes()
   if !(quotes.length() == 1) { panic("assert_eq failed at code_marks_wbtest.mbt:77: in the draft at once") }
-  if !(settings::text(Some(quotes[0]), "author") == "list.ts 第 8 行") { panic("assert_eq failed at code_marks_wbtest.mbt:78") }
-  if !(settings::text(Some(quotes[0]), "text") == "export const estimate = 66;") { panic("assert_eq failed at code_marks_wbtest.mbt:79") }
-  if !(settings::text(Some(quotes[0]), "mark").starts_with("lines:")) { panic("assertion failed at code_marks_wbtest.mbt:80: where: \{settings::text(Some(quotes[0]), "mark")}") }
+  if !(quotes[0].author == "list.ts 第 8 行") { panic("assert_eq failed at code_marks_wbtest.mbt:78") }
+  if !(quotes[0].text == "export const estimate = 66;") { panic("assert_eq failed at code_marks_wbtest.mbt:79") }
+  if !(quotes[0].mark.unwrap_or("").starts_with("lines:")) { panic("assertion failed at code_marks_wbtest.mbt:80: where: " + quotes[0].mark.unwrap_or("")) }
   t.type_text("改成常量配置")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
-  if !(settings::text(Some(code_draft_quotes()[0]), "comment") == "改成常量配置") { panic("assert_eq failed at code_marks_wbtest.mbt:85") }
+  if !(code_draft_quotes()[0].comment == "改成常量配置") { panic("assert_eq failed at code_marks_wbtest.mbt:85") }
   if !(collections::arr_map(v.lines_notes(), fn(x) { (x.lines, x.comment) }) == [((8, 8), "改成常量配置")]) { panic("assert_eq failed at code_marks_wbtest.mbt:86") }
   if !(t.find("1 条标注") is Some(_)) { panic("assertion failed at code_marks_wbtest.mbt:87: side column head") }
   if !(t.find("第 8 行") is Some(_) && t.find("改成常量配置") is Some(_)) { panic("assertion failed at code_marks_wbtest.mbt:88: side column card") }
@@ -108,7 +108,7 @@ test "code viewer shows pinned non-selectable line numbers and wide-stage 批注
   if !(collections::arr_map(v.lines_notes(), fn(x) { (x.lines, x.comment) }) == [((8, 8), "改成常量配置")]) { panic("assert_eq failed at code_marks_wbtest.mbt:103: restored on reopen") }
   if !(t.find("改成常量配置") is Some(_)) { panic("assertion failed at code_marks_wbtest.mbt:104: card listed again") }
   // Removing quote from draft removes note from viewer
-  sfbase::writing_unquote(src, sfbase::writing(src, "ws1/st1:s-c1"), settings::text(Some(code_draft_quotes()[0]), "id"))
+  sfbase::writing_unquote(src, sfbase::writing(src, "ws1/st1:s-c1"), code_draft_quotes()[0].id)
   t.draw()
   if !(v.lines_notes().length() == 0) { panic("assert_eq failed at code_marks_wbtest.mbt:108: gone with its quote") }
 }
@@ -146,8 +146,8 @@ test "code viewer 引用 puts exact line range into draft immediately and releas
   t.draw()
   let file_quotes = code_draft_quotes()
   if !(file_quotes.length() == 1) { panic("assert_eq failed at code_marks_wbtest.mbt:143") }
-  if !(settings::text(Some(file_quotes[0]), "author") == "list.ts 第 8 行") { panic("assert_eq failed at code_marks_wbtest.mbt:144") }
-  if !(settings::text(Some(file_quotes[0]), "comment") == "") { panic("assert_eq failed at code_marks_wbtest.mbt:145") }
+  if !(file_quotes[0].author == "list.ts 第 8 行") { panic("assert_eq failed at code_marks_wbtest.mbt:144") }
+  if !(file_quotes[0].comment == "") { panic("assert_eq failed at code_marks_wbtest.mbt:145") }
   if !(ui::picked_now() == Option::None) { panic("assert_eq failed at code_marks_wbtest.mbt:146") }
 }
 
@@ -168,7 +168,7 @@ test "Markdown 源码 shows line numbers and supports line notes" {
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
   if !(collections::arr_map(v.lines_notes(), fn(n) { (n.lines, n.comment) }) == [((3, 3), "补充版本号规则")]) { panic("assert_eq failed at code_marks_wbtest.mbt:165") }
-  if !(settings::text(Some(code_draft_quotes()[0]), "author") == "说明.md 第 3 行") { panic("assert_eq failed at code_marks_wbtest.mbt:166") }
+  if !(code_draft_quotes()[0].author == "说明.md 第 3 行") { panic("assert_eq failed at code_marks_wbtest.mbt:166") }
 }
 
 ///|
@@ -227,7 +227,7 @@ test "code viewer multi-line selection quotes exact line range and Escape clears
   // (the gutter's numbers are not picked with the lines beside them)
   if !(collections::opt_map(ui::picked_now(), fn(p) { p.text.contains("\u{2007}") || p.text.contains("\n4\n") }) == Some(false)) { panic("assertion failed at code_marks_wbtest.mbt:223: expected true") }
   t.tap_text("批注")
-  if !(settings::text(Some(code_draft_quotes()[0]), "author") == "list.ts 第 3–5 行") { panic("assert_eq failed at code_marks_wbtest.mbt:225") }
+  if !(code_draft_quotes()[0].author == "list.ts 第 3–5 行") { panic("assert_eq failed at code_marks_wbtest.mbt:225") }
   t.type_text("合并循环")
   // Escape finishes the active note
   t.key(ui::key_escape)

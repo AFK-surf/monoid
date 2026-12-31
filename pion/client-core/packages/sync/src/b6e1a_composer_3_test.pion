@@ -308,7 +308,7 @@ test "b6e1a composer 42/56: files_named_by_their_paths_survive_a_restart_in_exis
 
   let (again, st2, _, _) = b6e1a_cm_open(rt, sim, kept, B6CmNet::new(), "cm-42")
   for key in [st2 + ":k", "new:" + CH_WS] {
-    let rest = again.composers.value(key)
+    let rest = cv_json(again.composers.value(key))
     let rfs = present::cj_arr(rest, "files")
     b6e1a_cm_must(rfs.length() == 2 && present::cj_true(rest, "ready") && !present::cj_true(rest, "uploading"), "restored paths on " + key)
     let dir_id = b6e1a_cm_str(rfs[1], "id")
@@ -323,7 +323,7 @@ test "b6e1a composer 42/56: files_named_by_their_paths_survive_a_restart_in_exis
 
   let (cleared, st3, _, _) = b6e1a_cm_open(rt, sim, kept, B6CmNet::new(), "cm-42")
   for key in [st3 + ":k", "new:" + CH_WS] {
-    b6e1a_cm_must(present::cj_arr(cleared.composers.value(key), "files").length() == 0, "cleared after take & restart")
+    b6e1a_cm_must(present::cj_arr(cv_json(cleared.composers.value(key)), "files").length() == 0, "cleared after take & restart")
   }
 }
 
@@ -377,7 +377,7 @@ test "b6e1a composer 43/56: restored_paths_stay_distinct_from_old_draft_attachme
   })
   let (again, st2, _, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-43")
   let key2 = st2 + ":k"
-  let v_rest = again.composers.value(key2)
+  let v_rest = cv_json(again.composers.value(key2))
   b6e1a_cm_must(base_codec::json_stringify(present::cj_arr(v_rest, "quotes")[0]).contains("\"/u/shot.png\""), "quote kept shot.png")
   let taken = b6e1a_cm_ok(again, "{\"id\":201,\"call\":\"composer.take\",\"params\":{\"key\":\"" + key2 + "\",\"station\":\"" + st2 + "\"}}")
   b6e1a_cm_must(
@@ -386,7 +386,7 @@ test "b6e1a composer 43/56: restored_paths_stay_distinct_from_old_draft_attachme
     "taken with link + 3 paths: " + b6e1a_cm_str(taken, "text"),
   )
   let _ = b6e1a_cm_wire(again, "{\"id\":202,\"call\":\"composer.restore\",\"params\":{\"key\":\"" + key2 + "\",\"error\":null,\"unlessWritten\":false}}")
-  for f in present::cj_arr(again.composers.value(key2), "files") {
+  for f in present::cj_arr(cv_json(again.composers.value(key2)), "files") {
     if base_codec::json_get(f, "ref").is_some() {
       let fid = b6e1a_cm_str(f, "id")
       let _ = b6e1a_cm_wire(again, "{\"id\":203,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key2 + "\",\"id\":\"" + fid + "\",\"mode\":\"file\"}}")
@@ -429,7 +429,7 @@ test "b6e1a composer 44/56: restored_path_sources_can_be_switched_to_files_and_f
   })
   let (again, st2, other2, mini2) = b6e1a_cm_open(rt, sim, kept, net2, "cm-44")
   for pair in [(st2 + ":k", st2, "/st/a.txt"), ("new:" + CH_WS, other2, "/other/a.txt")] {
-    let fid = b6e1a_cm_str(present::cj_arr(again.composers.value(pair.0), "files")[0], "id")
+    let fid = b6e1a_cm_str(present::cj_arr(cv_json(again.composers.value(pair.0)), "files")[0], "id")
     let _ = b6e1a_cm_wire(again, "{\"id\":201,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + pair.0 + "\",\"id\":\"" + fid + "\",\"mode\":\"file\"}}")
     b6e1a_cm_settle(rt)
     let taken = b6e1a_cm_ok(again, "{\"id\":202,\"call\":\"composer.take\",\"params\":{\"key\":\"" + pair.0 + "\",\"station\":\"" + pair.1 + "\"}}")

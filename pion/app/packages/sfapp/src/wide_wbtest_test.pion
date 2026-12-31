@@ -407,11 +407,11 @@ test "wide: where this machine is no station of the chat's workspace, files from
       collections::arr_map(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() })
         .unwrap_or([]), fn(f) {
           let one = Some(f)
-          let bytes = match sfbase::writing_went_to(settings::text(one, "id")) {
+          let bytes = match sfbase::writing_went_to((match one { Some(f) => f.id; Option::None => "" })) {
             Some((_, _, b)) => b
             Option::None => "".to_bytes()
           }
-          (settings::text(one, "name"), bytes, settings::field(one, "ref") is Option::None)
+          ((match one { Some(f) => f.name; Option::None => "" }), bytes, (match one { Some(f) => f.file_ref is Option::None; Option::None => true }))
       })
 
     }
@@ -449,7 +449,7 @@ test "wide: files from the Finder let go on a new chat's page beside its compose
       t.drop_files(fx, fy - 120.0, [("esp32.log", "boot".to_bytes()), ("logs/", "".to_bytes())], paths=["/Users/lin/esp32.log", "/Users/lin/logs"])
       t.run_for(ui::move_most_ms)
 
-      let names = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "new:ws1"), fn(d) { collections::arr_map(d.files.get(), fn(f) { settings::text(Some(f), "name") + (if settings::field(Some(f), "ref") is Option::None { "" } else { "/ref" }) }) })
+      let names = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "new:ws1"), fn(d) { collections::arr_map(d.files.get(), fn(f) { f.name + (if f.file_ref is Option::None { "" } else { "/ref" }) }) })
       .unwrap_or([])
       if !(names == ["esp32.log"]) { panic("assert_eq failed at wide_wbtest.mbt:431: the field \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
       if !(t.ime().1 == "") { panic("assert_eq failed at wide_wbtest.mbt:432") }
@@ -471,10 +471,10 @@ test "wide: where this machine is a station, files from the Finder let go on the
   t.frame()
   t.frame()
   if !(refs().length() == 2) { panic("assert_eq failed at wide_wbtest.mbt:447") }
-  if !(settings::text(settings::field(collections::arr_get(refs(), 0), "ref"), "station") == "ws1/st1") { panic("assert_eq failed at wide_wbtest.mbt:448") }
-  if !(settings::text(settings::field(collections::arr_get(refs(), 0), "ref"), "stationName") == "Willow") { panic("assert_eq failed at wide_wbtest.mbt:449") }
-  if !(settings::text(settings::field(collections::arr_get(refs(), 0), "ref"), "path") == "/Users/lin/报告.pdf") { panic("assert_eq failed at wide_wbtest.mbt:450") }
-  if !(settings::text(settings::field(collections::arr_get(refs(), 0), "ref"), "mode") == "path") { panic("assert_eq failed at wide_wbtest.mbt:451") }
+  if !((match collections::arr_get(refs(), 0) { Some(f) => (match f.file_ref { Some(r) => r.station; Option::None => "" }); Option::None => "" }) == "ws1/st1") { panic("assert_eq failed at wide_wbtest.mbt:448") }
+  if !((match collections::arr_get(refs(), 0) { Some(f) => (match f.file_ref { Some(r) => r.station_name; Option::None => "" }); Option::None => "" }) == "Willow") { panic("assert_eq failed at wide_wbtest.mbt:449") }
+  if !((match collections::arr_get(refs(), 0) { Some(f) => (match f.file_ref { Some(r) => r.path; Option::None => "" }); Option::None => "" }) == "/Users/lin/报告.pdf") { panic("assert_eq failed at wide_wbtest.mbt:450") }
+  if !((match collections::arr_get(refs(), 0) { Some(f) => (match f.file_ref { Some(r) => r.mode; Option::None => "" }); Option::None => "" }) == "path") { panic("assert_eq failed at wide_wbtest.mbt:451") }
   // (where the station reads it from, should it go as a file: its folder, its name there)
   let added = named(calls, "composer.add")
   if !(added.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:454") }
@@ -484,7 +484,7 @@ test "wide: where this machine is a station, files from the Finder let go on the
   if !(settings::text(settings::field(handed, "drive"), "station") == "ws1/st1") { panic("assert_eq failed at wide_wbtest.mbt:459") }
   if !(settings::text(settings::field(handed, "drive"), "root") == "/Users/lin") { panic("assert_eq failed at wide_wbtest.mbt:460") }
   if !(settings::text(settings::field(handed, "drive"), "path") == "报告.pdf") { panic("assert_eq failed at wide_wbtest.mbt:461") }
-  if !(settings::flag(settings::field(collections::arr_get(refs(), 1), "ref"), "dir")) { panic("assertion failed at wide_wbtest.mbt:462: expected true") }
+  if !((match collections::arr_get(refs(), 1) { Some(f) => (match f.file_ref { Some(r) => r.dir; Option::None => false }); Option::None => false })) { panic("assertion failed at wide_wbtest.mbt:462: expected true") }
   if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }) == Some("")) { panic("assert_eq failed at wide_wbtest.mbt:463") }
   // on the composer's field itself: the same, its words untouched
   let (fx, fy) = collections::opt_unwrap(t.find("发消息"))
@@ -492,7 +492,7 @@ test "wide: where this machine is a station, files from the Finder let go on the
   t.frame()
   t.frame()
   if !(refs().length() == 3) { panic("assert_eq failed at wide_wbtest.mbt:469") }
-  if !(settings::text(settings::field(collections::arr_get(refs(), 2), "ref"), "path") == "/Users/lin/a.txt") { panic("assert_eq failed at wide_wbtest.mbt:470") }
+  if !((match collections::arr_get(refs(), 2) { Some(f) => (match f.file_ref { Some(r) => r.path; Option::None => "" }); Option::None => "" }) == "/Users/lin/a.txt") { panic("assert_eq failed at wide_wbtest.mbt:470") }
   if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.text.get() }) == Some("")) { panic("assert_eq failed at wide_wbtest.mbt:471") }
   // (none was read: they go as the station has them)
   if !(collections::arr_iter(named(calls, "composer.add")).all(fn(m) { m.bytes is Option::None })) { panic("assertion failed at wide_wbtest.mbt:473: expected true") }
@@ -1231,7 +1231,7 @@ test "wide: a right click on the composer's words as the desktop app's: 剪切, 
   t.tap_text("粘贴")
   t.frame()
   t.frame()
-  if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { collections::arr_map(d.files.get(), fn(f) { settings::text(Some(f), "name") }) }) == Some(["image.png"])) { panic("assert_eq failed at wide_wbtest.mbt:1221") }
+  if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { collections::arr_map(d.files.get(), fn(f) { f.name }) }) == Some(["image.png"])) { panic("assert_eq failed at wide_wbtest.mbt:1221") }
 }
 
 ///|
@@ -2360,7 +2360,7 @@ test "wide: ⌘V with a picture or files on the clipboard puts them in as files 
   match collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)) {
     Some(d) => {
       if !(d.files.get().length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:2365") }
-      if !(settings::text(Some(d.files.get()[0]), "name") == "image.png") { panic("assert_eq failed at wide_wbtest.mbt:2366") }
+      if !(d.files.get()[0].name == "image.png") { panic("assert_eq failed at wide_wbtest.mbt:2366") }
       if !(d.text.get() == "") { panic("assert_eq failed at wide_wbtest.mbt:2367") }
     }
     Option::None => { panic("abort: fail at wide_wbtest.mbt:2369: no draft") }
@@ -2378,7 +2378,7 @@ test "wide: ⌘V with a picture or files on the clipboard puts them in as files 
   t.frame()
   match collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)) {
     Some(d) => {
-      if !(collections::arr_map(d.files.get(), fn(f) { settings::text(Some(f), "name") }) == ["image.png", "发布清单.pdf", "截图.jpg"]) { panic("assert_eq failed at wide_wbtest.mbt:2384") }
+      if !(collections::arr_map(d.files.get(), fn(f) { f.name }) == ["image.png", "发布清单.pdf", "截图.jpg"]) { panic("assert_eq failed at wide_wbtest.mbt:2384") }
       if !(d.text.get() == "再看一眼签名") { panic("assert_eq failed at wide_wbtest.mbt:2385") }
     }
     Option::None => { panic("abort: fail at wide_wbtest.mbt:2387: no draft") }
@@ -2438,10 +2438,10 @@ test "wide: a folder copied in the Finder and pasted goes into the draft by this
     Some(d) => {
       let files = d.files.get()
       if !(files.length() == 2 && d.text.get() == "") { panic("pasted: \{files.length()} files, words \{d.text.get()}") }
-      let folder = collections::arr_filter(files, fn(f) { !(settings::field(Some(f), "ref") is Option::None) })
+      let folder = collections::arr_filter(files, fn(f) { f.file_ref is Some(_) })
       if !(folder.length() == 1) { panic("the folder is not one by its path") }
-      let at = settings::field(Some(folder[0]), "ref")
-      if !(settings::text(at, "station") == "ws1/st1" && settings::text(at, "path") == "/Users/lin/项目" && settings::text(at, "mode") == "path" && settings::flag(at, "dir")) { panic("the folder's station and path") }
+      guard folder[0].file_ref is Some(at) else { panic("the folder's station and path") }
+      if !(at.station == "ws1/st1" && at.path == "/Users/lin/项目" && at.mode == "path" && at.dir) { panic("the folder's station and path") }
     }
     Option::None => panic("no draft")
   }

@@ -74,10 +74,10 @@ test "大屏: 侧边问 over picked words opens the side NewChat with the chat's
   let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
   if !(draft.field.text() == "@整理发布清单 ") { panic("the side NewChat's draft is \{draft.field.text()}") }
   let quotes = signals::untracked(fn() { draft.quotes.get() })
-  if !(quotes.length() == 1 && settings::text(Some(quotes[0]), "text").contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
+  if !(quotes.length() == 1 && quotes[0].text.contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
   // (whose words and what they say, of no message: its message is the chat beside it's, nowhere to go to from the new
   // chat (a quote's card with a ts jumps within its own chat))
-  if !(settings::text(Some(quotes[0]), "author") != "" && settings::text(Some(quotes[0]), "ts") == "") { panic("the side quote: \{quotes[0].stringify()}") }
+  if !(quotes[0].author != "" && quotes[0].ts.unwrap_or("") == "") { panic("the side quote: " + quotes[0].author + " ts=" + quotes[0].ts.unwrap_or("")) }
   if !(sfbase::writing(src, "ws1/st1:s-c1").quotes.untracked().is_empty()) { panic("the chat's own draft got the quote") }
   if !(named(calls, "chat.ref").length() == 0 && named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("made or sent something") }
   // (the NewChat page's own UI beside the chat: its composer at the window's right)

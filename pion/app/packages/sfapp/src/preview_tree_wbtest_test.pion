@@ -4478,7 +4478,7 @@ test "a film flying into the viewer from a quote's video carries its length in a
                   let (d, src) = film_page("chat", "timeout 20000\nuntil 发消息\nwait 600\ntap 发消息\nwait 900\nexit\n")
                   let w = sfbase::writing(src, "ws1/st1:s-c1")
                   sfbase::writing_add(src, w, "ws1/st1", "视频.mov", "video".to_bytes())
-                  let id = settings::text(Some(w.files.get()[0]), "id")
+                  let id = w.files.get()[0].id
                   // (its still, as one drawn here of its bytes is kept)
                   sfbase::writing_picture_put(id, sffixture::fixture_file("演示录屏.mp4"))
                   d.run_for(ui::move_most_ms)

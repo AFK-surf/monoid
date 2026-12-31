@@ -14,6 +14,7 @@
 // station instead (`composer_stage.pion`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -375,23 +376,8 @@ fn ClientCore::upload_slot_key(self : ClientCore, st : String) -> String {
 }
 
 /// `f` with what is said of it changed (`#patch`'s `{ ...x, ...patch }`).
-fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[base_codec::Json], error : Option[String], waits : Bool) -> ComposerFile {
-  ComposerFile::{
-    id: f.id,
-    name: f.name,
-    size: f.size,
-    sent,
-    width: f.width,
-    height: f.height,
-    done,
-    error,
-    waits,
-    pasted: f.pasted,
-    ref_: f.ref_,
-    drive: f.drive,
-    link: f.link,
-    quote: f.quote,
-  }
+fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[core_bus::TypedChatAttachment], error : Option[String], waits : Bool) -> ComposerFile {
+  ComposerFile::{ ..f, sent, done, error, waits }
 }
 
 /// What is said of file `id`, in whichever composer it is in by then and in what was taken of it to be put back
@@ -1009,10 +995,7 @@ fn ClientCore::composer_upload(
                   ("done", file),
                 ]))
               }
-              let sent_path = match cm_opt_str(file, "path") {
-                Some(p) if p.length() > 0 => Some(p)
-                _ => None
-              }
+              let sent_path = cm_nonempty_str(file, "path")
               if !is_remote {
                 match sent_path {
                   Some(p) => self.record_uploaded_here(st, p, id)
@@ -1029,7 +1012,7 @@ fn ClientCore::composer_upload(
                 self.composer_uploads.sources.remove(id)
                 self.composer_uploads.held.remove(id)
                 (src.release)()
-                change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
+                change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, done_of_json(file, f.name, f.size), None, false) })
                 finish(Ok(file))
               }
               match sent_path {
@@ -1449,21 +1432,6 @@ pub fn ComposerManager::add_held_file(self : ComposerManager, key : String, id :
       return false
     }
   }
-  s.files.push(ComposerFile::{
-    id,
-    name,
-    size,
-    sent: None,
-    width: None,
-    height: None,
-    done: None,
-    error: None,
-    waits: false,
-    pasted: None,
-    ref_: None,
-    drive: None,
-    link: None,
-    quote: None,
-  })
+  s.files.push(empty_composer_file(id, name, size))
   true
 }

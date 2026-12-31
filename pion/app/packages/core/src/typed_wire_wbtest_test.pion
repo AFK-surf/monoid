@@ -46,6 +46,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
       sb.to_string()
     }
     Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
+    Some(core_bus::TypedView::Composer(_)) => "composer;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
