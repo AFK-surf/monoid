@@ -94,13 +94,14 @@ fn cap_action_code(code : Option[String]) -> Bool {
   cap_choice_code(code) || code == Some("station.notice.accountCapPaused") || code == Some("station.notice.accountCapProtectionPaused")
 }
 
-// Whether a switch was refused in the chat ?1 since its entry ?2 told of a pause of ?3, where no other of its agents stood by a pause that
-// offers one then: nothing tells whose was asked.
+// Whether a switch was refused in the chat ?1 since its entry ?2 told of a pause of ?3, and it can only have been asked of that one, as
+// nothing says of whom it was: any other switch that the chat was offered before was offered by ?3 too, or its agent went on before.
 let CAP_REFUSED_ALONE_SQL : String =
 "SELECT 1 FROM entries e WHERE e.thread=?1 AND e.n>?2 AND e.notice LIKE '%.accountCapChoiceUnavailable\"%' " +
-"AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN turns o ON o.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session " +
-"WHERE u.session_key=m.session AND u.kind!='title' AND u.started_at<=e.at ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) " +
-"JOIN entries p ON p.thread=o.about_thread AND p.n=o.about_n WHERE m.thread=e.thread AND m.session!=?3 AND p.notice LIKE '%Choice\"%') LIMIT 1"
+"AND NOT EXISTS (SELECT 1 FROM entries p WHERE p.thread=?1 AND p.n<e.n AND p.kind='message' AND p.letter IS NULL AND p.author_kind='station' " +
+"AND p.notice LIKE '%Choice\"%' AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN turns o ON o.session_key=m.session AND o.started_at=p.at " +
+"AND o.about_thread=?1 AND o.about_n=p.n WHERE m.thread=?1 AND (m.session=?3 OR EXISTS (SELECT 1 FROM turns v WHERE v.session_key=m.session " +
+"AND v.kind!='title' AND v.started_at>o.started_at AND v.started_at<e.at)))) LIMIT 1"
 
 // Whether the switch that the pause `turn` of `key` offers, told of by the entry `n` of `thread`, was asked for and refused: the
 // pause says so itself, as several agents may wait in one chat and a notice there tells of none by name. `offers`: its chat was

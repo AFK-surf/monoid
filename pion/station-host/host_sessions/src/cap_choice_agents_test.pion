@@ -106,7 +106,13 @@ test "cap choice: of two agents that wait in one chat, only one whose switch was
 }
 
 test "cap choice: what a station from before refused was asked of the one agent that stood there with a switch on offer, else of none" (w : World) {
-  for c in [("alone", "", "cc2"), ("alone, by a pause that is over", "", "waits"), ("both", "other", "waits"), ("the other went on", "chat", "cc2"), ("the other went on since", "other", "waits"), ("the other is offered none", "chat", "cc2")] {
+  for c in [
+    ("alone", "", "cc2"), ("alone, by a pause that is over", "", "waits"), ("alone, the other at once after", "", "cc2"),
+    ("both", "other", "waits"), ("both, at one moment", "other", "waits"), ("the other is offered none", "chat", "cc2"),
+    ("the other went on", "chat", "cc2"), ("the other went on since", "other", "waits"),
+    // (the store does not say when it was stopped, nor of whom one was that is deleted)
+    ("the other was stopped", "chat", "waits"), ("the other was deleted since", "other", "waits"),
+  ] {
     let (stood, asked, goes) = c
     let (store, owner) = cap_two_waiting(w, refused=stood.contains("alone"))
     let db = store.db
@@ -115,10 +121,14 @@ test "cap choice: what a station from before refused was asked of the one agent 
     let went_on = fn(at : Int) -> Unit {
       debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,outcome,profile,thread,started_at,ended_at) VALUES('other-next','other','message','completed','cc',1,\{at},\{at}); UPDATE deliveries SET delivered_at=\{at} WHERE session='other'").is_ok(), "went on")
     }
+    if stood.contains("at once") { debug_assert(db.exec("UPDATE entries SET at=110 WHERE n=3").is_ok(), "in one moment") }
+    if stood.contains("at one moment") { debug_assert(db.exec("UPDATE entries SET at=100 WHERE n=3; UPDATE turns SET started_at=100 WHERE about_n=3").is_ok(), "in one look") }
     if stood == "the other went on" { went_on(115) }
+    if stood == "the other was stopped" { debug_assert(stop_waiting_session(db, owner, "other"), "stopped") }
     if stood == "the other is offered none" { debug_assert(db.exec("UPDATE entries SET notice=replace(notice,'Choice','Paused') WHERE n=3").is_ok(), "none") }
     if asked != "" { cap_two_refused(w, db, owner, asked, 120L) }
     if stood == "the other went on since" { went_on(125) }
+    if stood.contains("deleted") { debug_assert(start_delete_local_session_at(None, 125L, db, waiting_jobs(owner.data), owner, "other", None, None, None).is_ok(), "deleted") }
     cap_two_from_before(db, "chat other")
     let upgraded = cap_two_restarted(w, db, owner)
     debug_assert(upgraded.failover.cap_queue.get("chat") is Some(i) && i.offered == (goes == "waits"), stood)
