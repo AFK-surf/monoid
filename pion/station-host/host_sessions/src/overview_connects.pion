@@ -97,6 +97,7 @@ fn admin_put_connect(
 
 fn admin_delete_connect_begin(
   w : World,
+  s : Scope,
   db : sql_db::Db,
   data : String,
   connect_id : String,
@@ -108,6 +109,7 @@ fn admin_delete_connect_begin(
   match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
   let prev_weixin : Array[host_connects::LiveConnectConfig] = []
   let prev_telegram : Array[host_connects::LiveConnectConfig] = []
+  let prev_plugin : Array[host_connects::LiveConnectConfig] = []
   for c in host_connects::read_connects_config_path(data) {
     if c.id == connect_id && c.kind == "weixin" {
       prev_weixin.push(c)
@@ -115,11 +117,25 @@ fn admin_delete_connect_begin(
     if c.id == connect_id && c.kind == "telegram" {
       prev_telegram.push(c)
     }
+    if c.id == connect_id && c.kind == "plugin" {
+      prev_plugin.push(c)
+    }
+  }
+  let home_ws = field(remote_connects_here(data), "workspace")
+  let plugin_plans : Array[PluginDeleteCleanupPlan] = []
+  for pc in prev_plugin {
+    let p_ws = if pc.workspace != "" { pc.workspace } else { home_ws }
+    if p_ws != "" && pc.plugin_id != "" {
+      plugin_plans.push(begin_plugin_delete_cleanup(w, data, p_ws, pc.plugin_id, pc.id, remove_spool=true))
+    }
   }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {
-    Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    Err(e) => {
+      for plan in plugin_plans { abort_plugin_delete_cleanup(plan) }
+      return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    }
     Ok(_) => ()
   }
   host_connects::connect_run_cancel(data, connect_id)
@@ -134,6 +150,10 @@ fn admin_delete_connect_begin(
   owner.group_bridge.mark_pending_delete(connect_id)
   let grp_ended = owner.group_bridge.begin_disconnect(connect_id)
   match connects { Some(h) => h.unregister_channel(connect_id); None => () }
+  let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(connect_id)])
+  for plan in plugin_plans {
+    finish_plugin_delete_cleanup(w, s, plan)
+  }
   Ok(grp_ended)
 }
 
