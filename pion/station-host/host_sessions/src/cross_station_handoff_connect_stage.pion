@@ -306,7 +306,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let in_name = { let nm = field(row, "name"); if nm != "" { nm } else { "file" } }
   let in_unresolved = handoff_json_opt_val(row, "resolved_at") is Null
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
-    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~))? {
+    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~, in_fid=raw_fid, in_upload_name=field(row, "upload_name")))? {
       fid = ix(handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, n, ex_fid, raw_url, in_name, in_size))?; matched_existing = true
     } else if fid != "" { fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))? }
   }
