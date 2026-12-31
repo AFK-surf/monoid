@@ -448,19 +448,53 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
 
 // ── through a hub that keeps records ──
 
-/// A `records` item the hub told (an event, or a sync's answer): kept where it wins, as a peer's row.
-fn Plane::hub_take_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool) -> Unit {
+/// Validates a `records` item from the hub, records what the hub keeps of it, and queues it for batch merge.
+fn Plane::hub_stage_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool, batch : Array[base_codec::Json]) -> Unit {
   if deleted { return }
   match ws_records::record_from_wire(value) {
     Some(w) if ws_records::record_key(w.kind, w.realm, w.owner, w.id) == key => {
       self.hub.records.hub.set(ws + "\n" + key, (w.updated_at, w.updated_by))
-      match self.hub.records.store.merge(ws, [value]) {
-        Ok((changed, rev)) => if changed > 0 { self.records_changed(ws, rev) }
-        Err(_) => ()
-      }
+      batch.push(value)
     }
     _ => ()
   }
+}
+
+/// Merges queued hub `records` items in chunks up to `WS_RECORDS_READ_MOST` and notifies members once if any changed.
+fn Plane::hub_take_records_batch(self : Plane, ws : String, values : Array[base_codec::Json]) -> Unit {
+  if values.length() == 0 { return }
+  let chunk_size = ws_records::WS_RECORDS_READ_MOST
+  let mut total_changed = 0
+  let mut last_rev = 0L
+  let mut offset = 0
+  while offset < values.length() {
+    let end = if offset + chunk_size < values.length() { offset + chunk_size } else { values.length() }
+    let chunk = if offset == 0 && end == values.length() {
+      values
+    } else {
+      let c : Array[base_codec::Json] = []
+      for i in offset..<end { c.push(values[i]) }
+      c
+    }
+    match self.hub.records.store.merge(ws, chunk) {
+      Ok((changed, rev)) => {
+        if changed > 0 {
+          total_changed += changed
+          last_rev = rev
+        }
+      }
+      Err(_) => ()
+    }
+    offset = end
+  }
+  if total_changed > 0 { self.records_changed(ws, last_rev) }
+}
+
+/// A `records` item the hub told (an event, or a sync's answer): kept where it wins, as a peer's row.
+fn Plane::hub_take_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool) -> Unit {
+  let batch : Array[base_codec::Json] = []
+  self.hub_stage_record(ws, key, value, deleted, batch)
+  self.hub_take_records_batch(ws, batch)
 }
 
 /// Every row of `ws` the hub lacks or keeps older, put to it: one `state.put` a row.

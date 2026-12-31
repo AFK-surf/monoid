@@ -11,7 +11,7 @@ fn PlaneDiskGate::new() -> PlaneDiskGate {
     block_mask: AtomicInt::new(0), fail_mask: AtomicInt::new(0), fail_once_mask: AtomicInt::new(0),
     entered: Channel::new(32), completed: Channel::new(32), release: Channel::new(32),
     trust_writes: AtomicInt::new(0), peers_writes: AtomicInt::new(0), relay_writes: AtomicInt::new(0),
-    presence_writes: AtomicInt::new(0),
+    mesh_relay_writes: AtomicInt::new(0), presence_writes: AtomicInt::new(0),
   }
 }
 
@@ -79,6 +79,35 @@ fn pdw_assert_mode_if_posix(path : String, want : Int, label : String) -> Unit {
     }
     None => panic(label + " missing file")
   }
+}
+
+test "plane disk writer: mesh/relay-token.json coalesces v1->v2->v3 into 1 write with mode 0600" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("mesh-relay-coalesce")
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(dir + "/rescue", "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) {
+      Ok(Some(b)) if b == SLOT_PEERS => ()
+      _ => panic("worker did not reach peers gate")
+    }
+    for v in [1, 2, 3] {
+      dw.submit_mesh_relay_token(dir, station_cloud::relay_token_file_text("tok-v" + v.to_string(), (WR_SECS + v.to_int64() * 100L)))
+    }
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "no stop failures expected")
+  })
+
+  debug_assert(gate.mesh_relay_writes.load() == 1, "mesh relay token coalesced v1->v2->v3 into 1 write")
+  let want = station_cloud::relay_token_file_text("tok-v3", WR_SECS + 300L)
+  debug_assert(rescue_file_capped(dir + "/mesh/relay-token.json").unwrap_or("") == want, "latest mesh relay token won")
+  pdw_assert_mode_if_posix(dir + "/mesh/relay-token.json", 384, "mesh/relay-token.json mode 0600")
+  pdw_cleanup(dir)
 }
 
 test "plane disk writer: non-blocking submit coalesces v1->v2->v3 across all 4 slots" (w : World) {
