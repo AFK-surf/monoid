@@ -664,7 +664,7 @@ test "w5e thread_ext R3: 6-agent shared dedup+covering EQP, BLOB REAL explicit p
     pairs.push((k, [1, 2, 3]))
   }
   let _ = w197_ok(db1.exec("COMMIT"))
-  let eqp_m = w197_ok(db1.all("EXPLAIN QUERY PLAN SELECT m.session, t.id, (typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647) FROM json_each('[\"a0\"]') AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread WHERE m.station = 'ws/sh' AND m.session = k.value AND (t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail'))"))
+  let eqp_m = w197_ok(db1.all("EXPLAIN QUERY PLAN SELECT m.session, CASE WHEN typeof(t.id) = 'integer' THEN t.id END FROM json_each('[\"a0\"]') AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread WHERE m.station = 'ws/sh' AND m.session = k.value AND (t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail'))"))
   let mut saw_cov = false
   for row in eqp_m {
     if sql::col_text(row, 3).contains("USING COVERING INDEX thread_ext") { saw_cov = true }
@@ -676,7 +676,7 @@ test "w5e thread_ext R3: 6-agent shared dedup+covering EQP, BLOB REAL explicit p
   let mut fetch_cnt = 0
   for i in f0..<s1.ran.length() {
     let q = s1.ran[i]
-    if q.contains("INDEXED BY thread_ext") && q.contains("SELECT m.session, t.id") {
+    if q.contains("INDEXED BY thread_ext") && q.contains("SELECT m.session, CASE WHEN typeof(t.id)") {
       w197_must(!q.contains("t.json"), "m_id_sql must not touch t.json")
       mid_cnt += 1
     }
@@ -758,10 +758,86 @@ test "w5e thread_ext R3: 6-agent shared dedup+covering EQP, BLOB REAL explicit p
   db4_0.close()
   let db4 = w197_ok(store::open_account_db(s4.sh, "w5e-r3-foreign")).db
   w197_must(!db4.verified_tables.contains(store::THREAD_EXT_SEEN), "foreign writable thread_ext must not be marked seen")
+  w197_must(!store::maint_log_indexes_left(db4).contains(store::THREAD_EXT_NAME), "maint_log_indexes_left skips foreign thread_ext")
   let _ = store::maint_log_index(db4, None, store::THREAD_EXT_NAME)
   w197_must(!db4.verified_tables.contains(store::THREAD_EXT_SEEN), "maint_log_index must not mark foreign thread_ext seen")
   let ft = w197_ok(db4.all("SELECT tbl_name FROM main.sqlite_master WHERE type = 'index' AND name = 'thread_ext'"))
   w197_must(ft.length() == 1 && sql::col_text(ft[0], 0) == "foreign_t", "foreign index must stay intact")
   db4.close()
   s4.dispose()
+}
+
+test "w5e thread_ext R4: dual-table warm caches survive unrelated entry writes and invalidate on rollback, surface flip, and member edit" {
+  let (s, db) = w197_open("w5e-r4-cache")
+  let st = "ws/c"
+  let is_own = fn(v : String) -> Bool { v == "chat" || v == "ember" || v == "stillfail" }
+  w197_thread_row(db, st, 1L, 30L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 2L, 20L, 1L, Some("slack"), "{\"id\":2,\"surface\":\"slack\"}", None, None, None)
+  w197_session(db, st, "a_own", "{\"threadIds\":[]}")
+  w197_session(db, st, "a_ext", "{\"threadIds\":[]}")
+  w197_member(db, st, "a_own", 1)
+  w197_member(db, st, "a_ext", 2)
+
+  // Cold reads populate elsewhere_ext_probe and elsewhere_ext_ids (never legacy caches).
+  let p0 = store::elsewhere_probes_many(db, st, ["a_own", "a_ext"], true, is_own, own_default=true)
+  w197_must(!p0.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "cold a_own false")
+  w197_must(p0.get("a_ext").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "cold a_ext true")
+  let d0 = store::session_detail_threads_many(db, st, [("a_own", []), ("a_ext", [])], external_only=true)
+  w197_must(d0.get("a_own").unwrap_or([]).length() == 0 && w197_ids_sig(d0.get("a_ext").unwrap_or([])) == "2", "cold detail parity")
+  w197_must(!db.row_caches.contains("elsewhere_members") && !db.row_caches.contains("elsewhere_thread"), "legacy caches untouched")
+
+  // Unrelated entry write (simulating chat_entry_changed) preserves warm caches: 0 probe SQL, 0 m_id_sql.
+  let _ = w197_ok(db.run("INSERT INTO entry(station,thread,n,json) VALUES ('ws/c',1,1,'{\"n\":1,\"text\":\"hi\"}')"))
+  let f_warm = s.ran.length()
+  let pw = store::elsewhere_probes_many(db, st, ["a_own", "a_ext"], true, is_own, own_default=true)
+  w197_must(!pw.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "warm a_own false")
+  w197_must(pw.get("a_ext").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "warm a_ext true")
+  let mut probe_sql = 0
+  for i in f_warm..<s.ran.length() {
+    if s.ran[i].contains("thread_ext") { probe_sql += 1 }
+  }
+  w197_must(probe_sql == 0, "warm probes must run 0 thread_ext SQL, got " + probe_sql.to_string())
+  let f_dw = s.ran.length()
+  let dw = store::session_detail_threads_many(db, st, [("a_own", []), ("a_ext", [])], external_only=true)
+  w197_must(dw.get("a_own").unwrap_or([]).length() == 0 && w197_ids_sig(dw.get("a_ext").unwrap_or([])) == "2", "warm detail parity")
+  let mut mid_sql = 0
+  for i in f_dw..<s.ran.length() {
+    if s.ran[i].contains("SELECT m.session, CASE WHEN typeof(t.id)") { mid_sql += 1 }
+  }
+  w197_must(mid_sql == 0, "warm detail must skip m_id_sql, got " + mid_sql.to_string())
+
+  // Raw SQL tx + ROLLBACK keeps cache coherent with committed state.
+  let _ = w197_ok(db.exec("BEGIN"))
+  let _ = w197_ok(db.run("UPDATE thread SET surface = 'slack', json = '{\"id\":1,\"surface\":\"slack\"}' WHERE station = 'ws/c' AND id = 1"))
+  let p_tx = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  w197_must(p_tx.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "in-tx flip visible")
+  let _ = w197_ok(db.exec("ROLLBACK"))
+  let p_rb = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  w197_must(!p_rb.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "post-rollback restored")
+
+  // Committed thread.surface flip invalidates both caches.
+  let _ = w197_ok(store::thread_run(sql::Burst::in_step(db), st, 1, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":1,\"surface\":\"slack\"}' WHERE station = 'ws/c' AND id = 1"))
+  let p_f1 = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  let d_f1 = store::session_detail_threads_many(db, st, [("a_own", [])], external_only=true)
+  w197_must(p_f1.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "flip chat->slack probe")
+  w197_must(w197_ids_sig(d_f1.get("a_own").unwrap_or([])) == "1", "flip chat->slack detail")
+  let _ = w197_ok(store::thread_run(sql::Burst::in_step(db), st, 1, "row", "UPDATE thread SET surface = 'chat', json = '{\"id\":1,\"surface\":\"chat\"}' WHERE station = 'ws/c' AND id = 1"))
+  let p_f2 = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  let d_f2 = store::session_detail_threads_many(db, st, [("a_own", [])], external_only=true)
+  w197_must(!p_f2.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "flip slack->chat probe")
+  w197_must(d_f2.get("a_own").unwrap_or([]).length() == 0, "flip slack->chat detail")
+
+  // thread_member insert/delete invalidates both caches.
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/c', 'a_own', 2)"))
+  let p_m1 = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  let d_m1 = store::session_detail_threads_many(db, st, [("a_own", [])], external_only=true)
+  w197_must(p_m1.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "member insert probe")
+  w197_must(w197_ids_sig(d_m1.get("a_own").unwrap_or([])) == "2", "member insert detail")
+  let _ = w197_ok(db.run("DELETE FROM thread_member WHERE station = 'ws/c' AND session = 'a_own' AND thread = 2"))
+  let p_m2 = store::elsewhere_probes_many(db, st, ["a_own"], true, is_own, own_default=true)
+  let d_m2 = store::session_detail_threads_many(db, st, [("a_own", [])], external_only=true)
+  w197_must(!p_m2.get("a_own").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "member delete probe")
+  w197_must(d_m2.get("a_own").unwrap_or([]).length() == 0, "member delete detail")
+  db.close()
+  s.dispose()
 }

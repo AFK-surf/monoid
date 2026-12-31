@@ -182,6 +182,8 @@ fn elsewhere_params(st : String, keys : Array[String]) -> Array[sql::SqlParam] {
   [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))), sql::SqlParam::Text(st)]
 }
 
+let CACHE_ELSEWHERE_EXT_PROBE : String = "elsewhere_ext_probe"
+let CACHE_ELSEWHERE_EXT_IDS : String = "elsewhere_ext_ids"
 let THREAD_EXT_INT32 : String = "typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647"
 let THREAD_EXT_PRED : String = "(t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail'))"
 let THREAD_EXT_MATCH : String =
@@ -189,23 +191,71 @@ THREAD_EXT_PRED + " AND (t.surface IS NOT NULL OR (" +
 "json_valid(t.json) AND json_type(t.json, '$.surface') = 'text'" +
 " AND json_extract(t.json, '$.surface') NOT IN ('chat', 'ember', 'stillfail')))"
 
-fn elsewhere_probes_ext(db : sql::Sql, st : String, need : Array[String], out : Map[String, ElsewhereProbe]) -> Bool {
-  let mut has_any = false
-  let any_sql = "SELECT 1 FROM thread AS t INDEXED BY thread_ext WHERE t.station = ?1 AND " + THREAD_EXT_PRED + " LIMIT 1"
-  if !(db.query_each(any_sql, [sql::SqlParam::Text(st)], fn(_ : sql::SqlRow) -> Bool { has_any = true; false }) is sql::SqlResult::Ok(_)) { return false }
-  if !has_any { return true }
-  let one = need.length() == 1
-  let join_t = "FROM thread_member AS tm CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = tm.station AND t.id = tm.thread "
-  let sql_text = if one {
-    "SELECT 1 " + join_t + "WHERE tm.station = ?1 AND tm.session = ?2 AND " + THREAD_EXT_MATCH + " LIMIT 1"
-  } else {
-    "SELECT k.value FROM json_each(?1) AS k WHERE EXISTS (SELECT 1 " + join_t + "WHERE tm.station = ?2 AND tm.session = k.value AND " + THREAD_EXT_MATCH + ")"
+fn ext_guard_open(db : sql::Sql) -> (DbGuard, Bool, Int64, Int64, String) {
+  let g = DbGuard::new(["thread", "thread_member"])
+  let ok = match g.settle(db) {
+    DbSettle::Unusable => false
+    _ => true
   }
-  let res = db.query_each(sql_text, elsewhere_params(st, need), fn(r : sql::SqlRow) -> Bool {
-    if out.get(if one { need[0] } else { r.col_text(0) }) is Some(p) { p.heard = true }
-    true
-  })
-  if !(res is sql::SqlResult::Ok(_)) { return false }
+  if !ok { return (g, false, -1L, -1L, "") }
+  (g, true, g.gen_at(0), g.gen_at(1), db.soon_rollback_count().to_string())
+}
+
+fn ext_cache_val_strip(raw : String, losses : String) -> Option[String] {
+  let prefix = losses + ":"
+  if raw.starts_with(prefix) { Some(raw.slice(prefix.length(), raw.length())) } else { None }
+}
+
+fn elsewhere_probes_ext(db : sql::Sql, st : String, need : Array[String], out : Map[String, ElsewhereProbe]) -> Bool {
+  let (g, usable, tg, mg, losses) = ext_guard_open(db)
+  let cold_need : Array[String] = []
+  if usable {
+    for key in need {
+      match projection_hit_pair(db, CACHE_ELSEWHERE_EXT_PROBE, tg, mg, open_reads_key(st, key)) {
+        Some(raw) => match ext_cache_val_strip(raw, losses) {
+          Some("1") => if out.get(key) is Some(p) { p.heard = true }
+          Some("0") => ()
+          _ => cold_need.push(key)
+        }
+        None => cold_need.push(key)
+      }
+    }
+  } else {
+    for key in need { cold_need.push(key) }
+  }
+  if cold_need.length() > 0 {
+    let mut has_any = false
+    let any_sql = "SELECT 1 FROM thread AS t INDEXED BY thread_ext WHERE t.station = ?1 AND " + THREAD_EXT_PRED + " LIMIT 1"
+    if !(db.query_each(any_sql, [sql::SqlParam::Text(st)], fn(_ : sql::SqlRow) -> Bool { has_any = true; false }) is sql::SqlResult::Ok(_)) { return false }
+    if !has_any {
+      if usable && g.is_current(db) {
+        let zero_val = losses + ":0"
+        for key in cold_need { projection_put_pair(db, CACHE_ELSEWHERE_EXT_PROBE, tg, mg, open_reads_key(st, key), zero_val) }
+      }
+      return true
+    }
+    let one = cold_need.length() == 1
+    let join_t = "FROM thread_member AS tm CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = tm.station AND t.id = tm.thread "
+    let sql_text = if one {
+      "SELECT 1 " + join_t + "WHERE tm.station = ?1 AND tm.session = ?2 AND " + THREAD_EXT_MATCH + " LIMIT 1"
+    } else {
+      "SELECT k.value FROM json_each(?1) AS k WHERE EXISTS (SELECT 1 " + join_t + "WHERE tm.station = ?2 AND tm.session = k.value AND " + THREAD_EXT_MATCH + ")"
+    }
+    let hit_tm : Map[String, Bool] = Map::new()
+    let res = db.query_each(sql_text, elsewhere_params(st, cold_need), fn(r : sql::SqlRow) -> Bool {
+      let key = if one { cold_need[0] } else { r.col_text(0) }
+      hit_tm.set(key, true)
+      if out.get(key) is Some(p) { p.heard = true }
+      true
+    })
+    if !(res is sql::SqlResult::Ok(_)) { return false }
+    if usable && g.is_current(db) {
+      for key in cold_need {
+        let tag = if hit_tm.contains(key) { "1" } else { "0" }
+        projection_put_pair(db, CACHE_ELSEWHERE_EXT_PROBE, tg, mg, open_reads_key(st, key), losses + ":" + tag)
+      }
+    }
+  }
   let waiting : Map[Int, Array[ElsewhereProbe]] = Map::new()
   let ids : Array[base_codec::Json] = []
   for key in need {
@@ -235,6 +285,14 @@ fn elsewhere_probes_ext(db : sql::Sql, st : String, need : Array[String], out : 
 fn sort_by_after[T](xs : Array[T], after : (T, T) -> Bool) -> Unit {
   let n = xs.length()
   if n <= 1 { return }
+  let mut ordered = true
+  for idx in 1..<n {
+    if after(xs[idx - 1], xs[idx]) {
+      ordered = false
+      break
+    }
+  }
+  if ordered { return }
   let buf : Array[T] = []
   for x in xs { buf.push(x) }
   let mut width = 1
@@ -297,21 +355,74 @@ fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array
   }
   let non_int_seen : Map[String, Bool] = Map::new()
   let non_int_sessions : Array[String] = []
-  let m_id_sql = "SELECT m.session, t.id, (" + THREAD_EXT_INT32 + ")" +
-  " FROM json_each(?1) AS k CROSS JOIN thread_member AS m" +
-  " CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread" +
-  " WHERE m.station = ?2 AND m.session = k.value AND " + THREAD_EXT_PRED
-  let m_res = db.query_each(m_id_sql, [json_array_param(unique_keys(raw_keys)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-    let key = r.col_text(0)
-    if r.col_int(2) == 1 {
-      add_id(key, r.col_int(1), false)
-    } else if !non_int_seen.contains(key) {
+  let mark_non_int = fn(key : String) -> Unit {
+    if !non_int_seen.contains(key) {
       non_int_seen.set(key, true)
       non_int_sessions.push(key)
     }
-    true
-  })
-  if !(m_res is sql::SqlResult::Ok(_)) { return None }
+  }
+  let (g, usable, tg, mg, losses) = ext_guard_open(db)
+  let asked_keys = unique_keys(raw_keys)
+  let cold_keys : Array[String] = []
+  if usable {
+    for key in asked_keys {
+      match projection_hit_pair(db, CACHE_ELSEWHERE_EXT_IDS, tg, mg, open_reads_key(st, key)) {
+        Some(raw) => match ext_cache_val_strip(raw, losses) {
+          Some(body) => {
+            if body.starts_with("0:") || body.starts_with("1:") {
+              match elsewhere_decode_member_ids(body.slice(2, body.length())) {
+                Some(ids) => {
+                  for id in ids { add_id(key, id, false) }
+                  if body.starts_with("1:") { mark_non_int(key) }
+                }
+                None => cold_keys.push(key)
+              }
+            } else {
+              cold_keys.push(key)
+            }
+          }
+          None => cold_keys.push(key)
+        }
+        None => cold_keys.push(key)
+      }
+    }
+  } else {
+    for key in asked_keys { cold_keys.push(key) }
+  }
+  if cold_keys.length() > 0 {
+    let cold_ids_by_key : Map[String, Array[Int]] = Map::new()
+    let m_id_sql = "SELECT m.session, CASE WHEN typeof(t.id) = 'integer' THEN t.id END" +
+    " FROM json_each(?1) AS k CROSS JOIN thread_member AS m" +
+    " CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread" +
+    " WHERE m.station = ?2 AND m.session = k.value AND " + THREAD_EXT_PRED
+    let m_res = db.query_each(m_id_sql, [json_array_param(cold_keys), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      match r.col_opt_int64(1) {
+        Some(id64) => {
+          let id32 = id64.to_int()
+          if id32.to_int64() == id64 {
+            add_id(key, id32, false)
+            match cold_ids_by_key.get(key) {
+              Some(xs) => xs.push(id32)
+              None => cold_ids_by_key.set(key, [id32])
+            }
+          } else {
+            mark_non_int(key)
+          }
+        }
+        None => mark_non_int(key)
+      }
+      true
+    })
+    if !(m_res is sql::SqlResult::Ok(_)) { return None }
+    if usable && g.is_current(db) {
+      for key in cold_keys {
+        let ni = if non_int_seen.contains(key) { "1:" } else { "0:" }
+        let enc = elsewhere_encode_member_ids(cold_ids_by_key.get(key).unwrap_or([]))
+        projection_put_pair(db, CACHE_ELSEWHERE_EXT_IDS, tg, mg, open_reads_key(st, key), losses + ":" + ni + enc)
+      }
+    }
+  }
   for pair in key_ids {
     for id in pair.1 { add_id(pair.0, id, true) }
   }
