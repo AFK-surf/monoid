@@ -696,7 +696,7 @@ fn live_publish(
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
           if outcome is Ok(Retry(true)) || outcome is Ok(RetryKeepPacks) { if let Some(vp) = verified_packs { vp.step.clear() } }
-          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat, ws=ws, origin=head.origin, flush_pending=pw_committed && del_res.is_ok()); note_commit()
+          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {

@@ -535,9 +535,7 @@ fn live_prewrite_pass(
       if pw.aborted {
         if let Some(pe) = pw.put_err {
           if catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
-            if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths) {
-              live_note_pending_pw_cleanup(level.client.target, head.workspace, head.origin, pw.all_paths)
-            }
+            live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
             snap.release_caches()
             return Err(pe)
           }
@@ -552,9 +550,7 @@ fn live_prewrite_pass(
         for batch in stager.logs_by_batch.keys() { z_keys.push("z:" + stager.logs_by_batch[batch].path) }
         for zk in z_keys {
           if stop() {
-            if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths) {
-              live_note_pending_pw_cleanup(level.client.target, head.workspace, head.origin, pw.all_paths)
-            }
+            live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
             snap.release_caches()
             return Err(S3_STOPPED)
           }
@@ -575,16 +571,12 @@ fn live_prewrite_pass(
       Ok(pw)
     }
     Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
-      if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths) {
-        live_note_pending_pw_cleanup(level.client.target, head.workspace, head.origin, pw.all_paths)
-      }
+      live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(S3_STOPPED)
     }
     Err(e) if adopt_precheck_err.is_some() && !live_is_stale_read_error(e) => {
-      if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths) {
-        live_note_pending_pw_cleanup(level.client.target, head.workspace, head.origin, pw.all_paths)
-      }
+      live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(e)
     }
@@ -601,9 +593,6 @@ fn live_finish_prewrite(
   prewrite : LivePrewrite,
   outcome_ok : Bool,
   cstats_cat : Option[Catalog],
-  ws : String = "",
-  origin : String = "",
-  flush_pending : Bool = false,
 ) -> Unit {
   if let Some(sp) = prewrite.snap { sp.release_caches() }
   let cleanup_paths = if !outcome_ok && !prewrite.commit_uncertain {
@@ -615,19 +604,7 @@ fn live_finish_prewrite(
     dcu_unused_paths(prewrite.all_paths, prewrite.adopted_paths)
   }
   let cleanup_cat = match cstats_cat { Some(c) => Some(c); None => prewrite.snap }
-  let ok = live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=cleanup_paths)
-  if !ok {
-    let (eff_ws, eff_origin) = match cleanup_cat {
-      Some(c) if ws == "" => (c.ws, c.origin)
-      _ => (ws, origin)
-    }
-    live_note_pending_pw_cleanup(level.client.target, eff_ws, eff_origin, cleanup_paths)
-  }
-  if let Some(cat) = cleanup_cat {
-    if flush_pending || (ok && host_runtime::cancelled(level.stop) && level.client.abort_send.is_some()) {
-      live_flush_pending_pw_cleanup(level, cat)
-    }
-  }
+  live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=cleanup_paths)
 }
 
 fn live_delete_prewritten_once(
@@ -686,22 +663,24 @@ fn live_delete_prewritten_once(
   }
 }
 
+// Best-effort immediate cleanup (with abort_send fallback on stop); any object whose delete fails
+// under transient 503/network/handoff is reclaimed authoritatively by Catalog::sweep, matching
+// seal_batch_commit and archive_gc.
 fn live_delete_prewritten_best_effort(
   level : S3Level,
   open_cat_opt : Option[Catalog] = None,
   paths : Array[String] = [],
-) -> Bool {
-  if paths.length() == 0 { return true }
+) -> Unit {
+  if paths.length() == 0 { return }
   let unique : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for p in paths {
     if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
   }
-  if unique.length() == 0 { return true }
+  if unique.length() == 0 { return }
   let stopped0 = host_runtime::cancelled(level.stop)
   let ok = live_delete_prewritten_once(level, open_cat_opt, unique, stopped0)
   if !ok && !stopped0 && host_runtime::cancelled(level.stop) && level.client.abort_send.is_some() {
-    return live_delete_prewritten_once(level, open_cat_opt, unique, true)
+    let _ = live_delete_prewritten_once(level, open_cat_opt, unique, true)
   }
-  ok
 }

@@ -261,6 +261,11 @@ test "T2: prewrite_dirty_leaves early-stops on mod_seq change and rebase accumul
     "T2 ss.pw_leaf_puts must strictly equal transport P1 leaf PUTs: reported=" + ss.pw_leaf_puts.to_string() + " transport_leaves=" + leaf_puts.length().to_string() + " roots=" + root_puts.length().to_string())
   debug_assert(vcat.pages.get(unchanged_prefix) == Some(unchanged_leaf_id),
     "T2 unchanged leaf kept round-1 ID for " + unchanged_prefix + ": want=" + unchanged_leaf_id + " got=" + vcat.pages.get(unchanged_prefix).unwrap_or("none"))
+  let final_root_id = match vcat.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let mut final_root_hits = 0
+  for k in root_puts { if dcu_idx_id(k) == final_root_id { final_root_hits += 1 } }
+  debug_assert(final_root_id != "" && final_root_hits == 1,
+    "T2 final root must come from unlocked prewrite C1 PUT exactly once: root=" + final_root_id + " hits=" + final_root_hits.to_string())
   w8d_assert_no_orphan_idx(vcat, live_objs, idx_puts, "T2-pub")
   brd_rm_rf(rig.root)
 }

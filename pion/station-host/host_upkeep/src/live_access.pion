@@ -551,10 +551,7 @@ fn live_open_and_drain_init(
     }
     if host_runtime::cancelled(level.stop) { return Ok(Some(init)) }
     match init.cat.drain_unconfirmed_previous_classified() {
-      Ok(CatalogDrainOutcome::Drained) => {
-        if !host_runtime::cancelled(level.stop) { live_flush_pending_pw_cleanup(level, init.cat) }
-        return Ok(Some(init))
-      }
+      Ok(CatalogDrainOutcome::Drained) => return Ok(Some(init))
       Ok(CatalogDrainOutcome::StalePin) => {
         init.cat.release_caches()
         if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
