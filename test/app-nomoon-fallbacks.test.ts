@@ -143,7 +143,7 @@ test("pion/app/scripts/assets without MoonBit extracts every carried file valid"
     assert.deepEqual([...ttf.subarray(0, 4)], [0x00, 0x01, 0x00, 0x00], "TTF header magic");
     assert.ok(lines.includes(`jetbrains_mono.ttf ${ttf.length}`));
 
-    for (const gzName of ["math_glyphs.gz", "color_icons_cold.gz", "share_400.gz", "share_600.gz"]) {
+    for (const gzName of ["math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz"]) {
       const gz = readFileSync(join(outDir, gzName));
       assert.ok(gz.length > 10_000, `${gzName} too small: ${gz.length}`);
       assert.deepEqual([...gz.subarray(0, 2)], [0x1f, 0x8b], `${gzName} gzip magic`);

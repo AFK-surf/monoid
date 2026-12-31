@@ -119,8 +119,8 @@ test "glyph_drawn_node preserves filled dot layers for fallback monochrome icons
 }
 
 ///|
-test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux and chrome without overlap" {
-  let hot_keys = [
+test "color icon unified table covers all 89 invar_icons_color keys plus linux and chrome without overlap" {
+  let device_keys = [
     "color:mini-pc",
     "color:mini-pc-studio",
     "color:laptop-pro",
@@ -132,7 +132,7 @@ test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux 
     "color:foldable-phone",
     "color:foldable-phone-open",
   ]
-  let cold_keys = [
+  let all_asset_keys = [
     "color:mail",
     "color:chat",
     "color:bell",
@@ -172,13 +172,23 @@ test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux 
     "color:terminal",
     "color:cpu",
     "color:database",
+    "color:server",
     "color:hard-drive",
     "color:battery",
     "color:laptop",
+    "color:monitor",
     "color:smartphone",
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:monitor-windows",
+    "color:laptop-pro",
+    "color:smartphone-island",
+    "color:smartphone-android",
     "color:calculator",
+    "color:foldable-phone",
     "color:foldable-phone-back",
     "color:foldable-phone-half",
+    "color:foldable-phone-open",
     "color:foldable-phone-open-back",
     "color:foldable-phone-laptop",
     "color:foldable-phone-tent",
@@ -213,59 +223,27 @@ test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux 
     "color:comma-logo",
     "color:comma-logo-tile",
   ]
-  if hot_keys.length() != 10 {
-    panic("expected 10 hot keys, got \{hot_keys.length()}")
+  if device_keys.length() != 10 {
+    panic("expected 10 automatic device keys, got \{device_keys.length()}")
   }
-  if cold_keys.length() != 79 {
-    panic("expected 79 cold keys, got \{cold_keys.length()}")
+  if all_asset_keys.length() != 89 {
+    panic("expected 89 asset keys, got \{all_asset_keys.length()}")
   }
-  for k in hot_keys {
-    if !is_color_hot_icon(k) {
-      panic("is_color_hot_icon(\{k}) must be true")
+  match color_icon_table() {
+    Some(tbl) => if color_icon_table_count(tbl) != 89 {
+      panic("expected 89 icons in color_icon_table, got \{color_icon_table_count(tbl)}")
     }
-    if is_color_picker_icon(k) {
-      panic("hot key \{k} must not match is_color_picker_icon")
+    None => panic("expected color_icon_table to decode")
+  }
+  for k in all_asset_keys {
+    if !is_color_asset_icon(k) {
+      panic("is_color_asset_icon(\{k}) must be true")
     }
     if is_color_logo(k) {
-      panic("hot key \{k} must not match is_color_logo")
+      panic("asset key \{k} must not match is_color_logo")
     }
     if !is_color_icon(k) {
       panic("is_color_icon(\{k}) must be true")
-    }
-    if !(color_icon_hot_of(k) is Some(_)) {
-      panic("color_icon_hot_of(\{k}) must return Some")
-    }
-    if !(color_icon_of(k) is Some(_)) {
-      panic("color_icon_of(\{k}) must return Some")
-    }
-    if color_icon_shapes(k, 16.0).length() == 0 {
-      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
-    }
-  }
-  match cold_color_icon_table() {
-    Some(tbl) => if cold_color_table_count(tbl) != 79 {
-      panic("expected 79 cold icons in cold_color_icon_table, got \{cold_color_table_count(tbl)}")
-    }
-    None => panic("expected cold_color_icon_table to decode")
-  }
-  for k in cold_keys {
-    if is_color_hot_icon(k) {
-      panic("cold key \{k} must not match is_color_hot_icon")
-    }
-    if !is_color_picker_icon(k) {
-      panic("is_color_picker_icon(\{k}) must be true")
-    }
-    if is_color_logo(k) {
-      panic("cold key \{k} must not match is_color_logo")
-    }
-    if !is_color_icon(k) {
-      panic("is_color_icon(\{k}) must be true")
-    }
-    if color_icon_hot_of(k) is Some(_) {
-      panic("color_icon_hot_of(\{k}) must return None for cold key")
-    }
-    if color_icon_of(k) is Some(_) {
-      panic("color_icon_of(\{k}) must return None for cold key in sf")
     }
     if color_icon_shapes(k, 16.0).length() == 0 {
       panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
@@ -276,11 +254,8 @@ test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux 
     if !is_color_logo(k) || !is_color_icon(k) {
       panic("logo \{k} must be recognized as color logo and color icon")
     }
-    if is_color_hot_icon(k) || is_color_picker_icon(k) {
-      panic("logo \{k} must not be classified as hot or picker icon")
-    }
-    if color_icon_of(k) is Some(_) || color_icon_hot_of(k) is Some(_) {
-      panic("logo \{k} must not resolve through color_icon_of")
+    if is_color_asset_icon(k) {
+      panic("logo \{k} must not be classified as asset icon")
     }
     if color_icon_shapes(k, 16.0).length() == 0 {
       panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
@@ -288,14 +263,114 @@ test "color icon hot/cold split covers all 89 invar_icons_color keys plus linux 
   }
   let unknowns = ["color:does-not-exist", "laptop", ""]
   for k in unknowns {
-    if is_color_icon(k) || is_color_hot_icon(k) || is_color_picker_icon(k) || is_color_logo(k) {
+    if is_color_icon(k) || is_color_asset_icon(k) || is_color_logo(k) {
       panic("unknown key \{k} must not match any color icon predicate")
-    }
-    if color_icon_of(k) is Some(_) || color_icon_hot_of(k) is Some(_) {
-      panic("unknown key \{k} must return None from color_icon_of")
     }
     if color_icon_shapes(k, 16.0).length() != 0 {
       panic("color_icon_shapes(\{k}, 16.0) must be empty")
     }
   }
+}
+
+///|
+test "color_icon_shapes avoids color_icons_ver subscription when native hook or decoded table is ready" {
+  // 1. Ensure table is already decoded (from 00_test_assets_test.pion)
+  let prev_fn = asset_state.v.color_icons_fn
+  let prev_provider = asset_state.v.color_icons_provider
+  let prev_drop = asset_state.v.color_icons_drop
+  let prev_table = asset_state.v.color_icons_table
+  let tbl = match color_icon_table() {
+    Some(t) => t
+    None => panic("expected pre-registered color_icon_table")
+  }
+  asset_state.v.color_icons_fn = None
+  asset_state.v.color_icons_table = Some(tbl)
+  let table_runs = signals::ref_new(0)
+  let table_comp = signals::computed(fn(_) {
+    table_runs.v = table_runs.v + 1
+    color_icon_shapes("color:monitor", 16.0).length()
+  })
+  if table_comp.get() == 0 || table_runs.v != 1 {
+    panic("expected decoded table computed to evaluate once")
+  }
+  color_icons_ver.update(fn(n) { n + 1 })
+  let _ = table_comp.get()
+  if table_runs.v != 1 {
+    panic("decoded table lookup must not subscribe to color_icons_ver (runs=\{table_runs.v})")
+  }
+
+  // 2. Native direct renderer must also avoid color_icons_ver subscription
+  let sample = color_shapes_from_table(tbl, "color:monitor", 16.0, dark=false)
+  register_color_icons(fn(_name, _size, _dark) { sample })
+  let native_runs = signals::ref_new(0)
+  let native_comp = signals::computed(fn(_) {
+    native_runs.v = native_runs.v + 1
+    color_icon_shapes("color:monitor", 16.0).length()
+  })
+  if native_comp.get() == 0 || native_runs.v != 1 {
+    panic("expected native hook computed to evaluate once")
+  }
+  color_icons_ver.update(fn(n) { n + 1 })
+  let _ = native_comp.get()
+  if native_runs.v != 1 {
+    panic("native hook lookup must not subscribe to color_icons_ver (runs=\{native_runs.v})")
+  }
+
+  // Restore previous asset state
+  asset_state.v.color_icons_fn = prev_fn
+  asset_state.v.color_icons_provider = prev_provider
+  asset_state.v.color_icons_drop = prev_drop
+  asset_state.v.color_icons_table = prev_table
+}
+
+///|
+test "color_icon_shapes falls back to non-empty monochrome icons for all 10 automatic device icons when asset is absent" {
+  let prev_fn = asset_state.v.color_icons_fn
+  let prev_provider = asset_state.v.color_icons_provider
+  let prev_drop = asset_state.v.color_icons_drop
+  let prev_table = asset_state.v.color_icons_table
+  let prev_ver = signals::untracked(fn() { color_icons_ver.get() })
+
+  asset_state.v.color_icons_fn = None
+  asset_state.v.color_icons_provider = empty_bytes
+  asset_state.v.color_icons_drop = noop_unit
+  asset_state.v.color_icons_table = None
+
+  let devices = [
+    ("color:server", "server"),
+    ("color:monitor", "monitor"),
+    ("color:mini-pc", "monitor"),
+    ("color:mini-pc-studio", "monitor"),
+    ("color:monitor-windows", "monitor"),
+    ("color:laptop-pro", "laptop"),
+    ("color:smartphone-island", "phone"),
+    ("color:smartphone-android", "phone"),
+    ("color:foldable-phone", "phone"),
+    ("color:foldable-phone-open", "phone"),
+  ]
+  for pair in devices {
+    let (ckey, mono) = pair
+    for dark in [false, true] {
+      let got = color_icon_shapes(ckey, 16.0, dark=dark)
+      if got.length() == 0 {
+        panic("absent color icon \{ckey} (dark=\{dark}) must return non-empty monochrome fallback")
+      }
+      let pal_ink = if dark { palette_dark().muted } else { palette_light().muted }
+      let ink = if pal_ink != 0L { pal_ink } else if dark { 0xA8AAAEFFL } else { 0x565B62FFL }
+      let want = icon_drawn(mono, 16.0, ink)
+      if got != want {
+        panic("absent color icon \{ckey} (dark=\{dark}) fallback must match icon_drawn(\{mono})")
+      }
+    }
+  }
+  if color_icon_shapes("color:rocket", 16.0).length() != 0 {
+    panic("picker-only icon color:rocket should stay empty when asset is absent")
+  }
+
+  // Restore previous asset state
+  asset_state.v.color_icons_fn = prev_fn
+  asset_state.v.color_icons_provider = prev_provider
+  asset_state.v.color_icons_drop = prev_drop
+  asset_state.v.color_icons_table = prev_table
+  color_icons_ver.set(prev_ver)
 }

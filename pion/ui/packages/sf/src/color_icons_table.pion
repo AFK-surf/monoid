@@ -1,8 +1,8 @@
-// Binary decoder and renderer for the deferred cold colour picker icon table (`color_icons_cold.gz`).
-// Mirrors `invar_icons_color/src/draw.pion` verbatim so Web renders the 79 picker-only icons
-// identically to Native without statically embedding ~348 KB of rail strings in `stillfail_web.wasm`.
+// Binary decoder and renderer for the deferred colour icon table (`color_icons.gz`).
+// Mirrors `invar_icons_color/src/draw.pion` verbatim so Web renders all 89 colour icons
+// identically to Native without statically embedding ~388 KB of rail strings in `stillfail_web.wasm`.
 //
-// Format ("CICO" v1, generated deterministically by `pion/ui/scripts/gen-color-icons-cold.mjs`):
+// Format ("CICO" v1, generated deterministically by `pion/ui/scripts/gen-color-icons.mjs`):
 //   [0..4]   ASCII magic "CICO" (0x43, 0x49, 0x43, 0x4F)
 //   [4..8]   u32 LE version == 1
 //   [8..12]  u32 LE paint_count (> 0)
@@ -13,11 +13,11 @@
 import "dmath"
 import "paint"
 
-let cold_color_side : Double = 16.0
-let cold_color_fine_from : Double = 24.0
-let cold_color_tol : Double = 0.03
+let color_table_side : Double = 16.0
+let color_table_fine_from : Double = 24.0
+let color_table_tol : Double = 0.03
 
-pub struct ColdColorTable {
+pub struct ColorIconTable {
   paints : Array[Int64]
   rails : Map[String, (Int, Int)]
   raw : Bytes
@@ -52,7 +52,7 @@ fn cico_ascii(b : Bytes, start : Int, len : Int) -> String {
 }
 
 /// Bounds-check one loop list inside `b[at .. end)` and return its end offset, or `-1` on invalid data.
-fn valid_cold_loops(b : Bytes, at : Int, end : Int) -> Int {
+fn valid_color_loops(b : Bytes, at : Int, end : Int) -> Int {
   if at >= end {
     return -1
   }
@@ -88,7 +88,7 @@ fn valid_cold_loops(b : Bytes, at : Int, end : Int) -> Int {
 }
 
 /// Validate every byte and layer/loop/arc boundary in `b[start .. start + len)`.
-fn valid_cold_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool {
+fn valid_color_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool {
   if len < 2 {
     return false
   }
@@ -113,7 +113,7 @@ fn valid_cold_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool
     if kind < 0 || kind > 5 || paint_idx < 0 || paint_idx >= paint_count {
       return false
     }
-    let next = valid_cold_loops(b, at + 3, end)
+    let next = valid_color_loops(b, at + 3, end)
     if next < 0 {
       return false
     }
@@ -128,7 +128,7 @@ fn valid_cold_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool
       }
       at = at + 1
       for _ in 0..<bands {
-        let bnext = valid_cold_loops(b, at, end)
+        let bnext = valid_color_loops(b, at, end)
         if bnext < 0 {
           return false
         }
@@ -139,8 +139,8 @@ fn valid_cold_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool
   at == end
 }
 
-/// Decode and strictly validate a gunzipped `"CICO"` v1 cold colour icon table.
-pub fn decode_cold_color_table(t : Bytes) -> Option[ColdColorTable] {
+/// Decode and strictly validate a gunzipped `"CICO"` v1 colour icon table.
+pub fn decode_color_icon_table(t : Bytes) -> Option[ColorIconTable] {
   let len = t.length()
   if len < 16 {
     return None
@@ -192,7 +192,7 @@ pub fn decode_cold_color_table(t : Bytes) -> Option[ColdColorTable] {
     }
     let key = cico_ascii(t, pos, key_len)
     pos = pos + key_len
-    if !valid_cold_rail(t, pos, rail_len, paint_count) {
+    if !valid_color_rail(t, pos, rail_len, paint_count) {
       return None
     }
     match rails.get(key) {
@@ -204,20 +204,20 @@ pub fn decode_cold_color_table(t : Bytes) -> Option[ColdColorTable] {
   if pos != len {
     return None
   }
-  Some(ColdColorTable::{ paints, rails, raw: t })
+  Some(ColorIconTable::{ paints, rails, raw: t })
 }
 
-struct ColdColorLoop {
+struct ColorTableLoop {
   from : (Double, Double)
   pieces : Array[(Double, Double, Double)]
 }
 
-struct ColdColorLayer {
+struct ColorTableLayer {
   paint : Int
-  loops : Array[ColdColorLoop]
+  loops : Array[ColorTableLoop]
 }
 
-fn cold_color_arc(out : Array[Double], x : Double, y : Double, u : Double, v : Double, t : Double) -> Unit {
+fn color_table_arc(out : Array[Double], x : Double, y : Double, u : Double, v : Double, t : Double) -> Unit {
   let sweep = 4.0 * dmath::atan2(t, 1.0)
   let chord = ((u - x) * (u - x) + (v - y) * (v - y)).sqrt()
   let sine = dmath::sin(sweep / 2.0)
@@ -230,7 +230,7 @@ fn cold_color_arc(out : Array[Double], x : Double, y : Double, u : Double, v : D
   let h = r * dmath::cos(sweep / 2.0)
   let (nx, ny) = (-(v - y) / chord, (u - x) / chord)
   let (cx, cy) = ((x + u) / 2.0 + nx * h, (y + v) / 2.0 + ny * h)
-  let n = paint::curve_pieces(r.abs(), sweep.abs(), cold_color_tol)
+  let n = paint::curve_pieces(r.abs(), sweep.abs(), color_table_tol)
   let a = dmath::atan2(y - cy, x - cx)
   for k in 1..<n {
     let q = a + sweep * k.to_double() / n.to_double()
@@ -241,8 +241,8 @@ fn cold_color_arc(out : Array[Double], x : Double, y : Double, u : Double, v : D
   out.push(v)
 }
 
-fn cold_color_loops(b : Bytes, at : Int) -> (Array[ColdColorLoop], Int) {
-  let loops : Array[ColdColorLoop] = []
+fn color_table_loops(b : Bytes, at : Int) -> (Array[ColorTableLoop], Int) {
+  let loops : Array[ColorTableLoop] = []
   let mut i = at + 1
   for _ in 0..<((b[at].to_int() & 0xFF) - 35) {
     let n = cico_word(b, i)
@@ -258,50 +258,50 @@ fn cold_color_loops(b : Bytes, at : Int) -> (Array[ColdColorLoop], Int) {
         i = i + 2
       }
     }
-    loops.push(ColdColorLoop::{ from, pieces })
+    loops.push(ColorTableLoop::{ from, pieces })
   }
   (loops, i)
 }
 
-fn cold_color_layers(b : Bytes, start : Int, size : Double) -> Array[ColdColorLayer] {
-  let out : Array[ColdColorLayer] = []
+fn color_table_layers(b : Bytes, start : Int, size : Double) -> Array[ColorTableLayer] {
+  let out : Array[ColorTableLayer] = []
   let mut at = start + 2
   for _ in 0..<cico_word(b, start) {
     let kind = (b[at].to_int() & 0xFF) - 35
     let paint = 5 * cico_word(b, at + 1)
-    let (body, next) = cold_color_loops(b, at + 3)
+    let (body, next) = color_table_loops(b, at + 3)
     at = next
     let when = kind % 3
-    let shown = when == 0 || (when == 1) == (size >= cold_color_fine_from)
+    let shown = when == 0 || (when == 1) == (size >= color_table_fine_from)
     if kind >= 3 {
       let bands = (b[at].to_int() & 0xFF) - 35
       at = at + 1
       for _ in 0..<bands {
-        let (inner, bnext) = cold_color_loops(b, at)
+        let (inner, bnext) = color_table_loops(b, at)
         at = bnext
         if shown {
           let loops = body.copy()
           for one in inner {
             loops.push(one)
           }
-          out.push(ColdColorLayer::{ paint, loops })
+          out.push(ColorTableLayer::{ paint, loops })
         }
       }
     } else if shown {
-      out.push(ColdColorLayer::{ paint, loops: body })
+      out.push(ColorTableLayer::{ paint, loops: body })
     }
   }
   out
 }
 
-fn cold_color_points(one : ColdColorLoop, k : Double) -> Array[Double] {
+fn color_table_points(one : ColorTableLoop, k : Double) -> Array[Double] {
   let mut x = one.from.0 * k
   let mut y = one.from.1 * k
   let pts = [x, y]
   for piece in one.pieces {
     let (u, v) = (piece.0 * k, piece.1 * k)
     if piece.2 != 0.0 {
-      cold_color_arc(pts, x, y, u, v, piece.2)
+      color_table_arc(pts, x, y, u, v, piece.2)
     } else {
       pts.push(u)
       pts.push(v)
@@ -312,9 +312,9 @@ fn cold_color_points(one : ColdColorLoop, k : Double) -> Array[Double] {
   pts
 }
 
-/// Render icon `name` from a validated `ColdColorTable` at `size` points square.
-pub fn cold_color_shapes_from_table(
-  table : ColdColorTable,
+/// Render icon `name` from a validated `ColorIconTable` at `size` points square.
+pub fn color_shapes_from_table(
+  table : ColorIconTable,
   name : String,
   size : Double,
   dark~ : Bool = false,
@@ -323,16 +323,16 @@ pub fn cold_color_shapes_from_table(
     Some(r) => r
     None => return []
   }
-  let k = size / cold_color_side
+  let k = size / color_table_side
   let out : Array[paint::Shape] = []
-  for layer in cold_color_layers(table.raw, start, size) {
+  for layer in color_table_layers(table.raw, start, size) {
     let side = if dark { 3 } else { 1 }
     let angle = table.paints[layer.paint].to_double()
     let from = table.paints[layer.paint + side]
     let to = table.paints[layer.paint + side + 1]
     let outlines : Array[(Array[Double], Bool)] = []
     for one in layer.loops {
-      outlines.push((cold_color_points(one, k), true))
+      outlines.push((color_table_points(one, k), true))
     }
     out.push(if from == to {
       paint::shape_of(outlines, fill=from)
@@ -343,7 +343,7 @@ pub fn cold_color_shapes_from_table(
   out
 }
 
-/// Number of cold colour icons decoded in `table`.
-pub fn cold_color_table_count(table : ColdColorTable) -> Int {
+/// Number of colour icons decoded in `table`.
+pub fn color_icon_table_count(table : ColorIconTable) -> Int {
   table.rails.length()
 }
