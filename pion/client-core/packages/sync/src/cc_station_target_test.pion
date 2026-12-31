@@ -582,20 +582,16 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
   let core_g = ch_core(rt_g, st_a)
   core_g.attach_station_transport(ch_st("st2"), st_b.transport(), workspace=CH_WS)
   let _ = core_g.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
-  let _ = store::put_workspace_pref(core_g.db, CH_WS, "presetRecords", "{\"presetStationTargets\":true,\"records\":{\"pg\":{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"owed\":[],\"met\":[]}")
+  let _ = store::put_workspace_pref(core_g.db, CH_WS, "presetRecords", "{\"presetStationTargets\":true,\"records\":{\"pg\":{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"owed\":[\"st2\"],\"met\":[]}")
   core_g.carry_presets(ch_st("st1"))
   let _ = rt_g.run_ready()
   st_a.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}]}")
   let _ = rt_g.run_ready()
   let g_state = core_g.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
   let gm_live = present::cj_at(present::cj_at(g_state, "records"), "pg")
+  let expected_gone = search_decode("{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}")
   ch_must(
-    present::cj_true(gm_live, "gone") &&
-    present::cj_get(gm_live, "stationLabels").is_none() &&
-    present::cj_get(gm_live, "targetLegacy").is_none() &&
-    present::cj_get(gm_live, "targetRev").is_none() &&
-    present::cj_get(gm_live, "targetGone").is_none() &&
-    present::cj_get(gm_live, "targetAt").is_none(),
+    views::preset_records_canonical(gm_live) == views::preset_records_canonical(expected_gone),
     "single-core merged gone has exact 5 fields: " + base_codec::json_stringify(gm_live),
   )
   // Tighten P2: st_b is reachable so carry_all_presets AUTOMATICALLY fetches st_b, sends 5-field gone, and clears st2 from owed on PUT 200
@@ -606,7 +602,13 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
     let (m, p, b, _) = item
     if m == "PUT" && p == "/presets/kept" { put_gone = b.to_string() }
   }
-  ch_must(put_gone.contains("\"gone\":true") && !put_gone.contains("stationLabels") && !put_gone.contains("targetLegacy") && !put_gone.contains("targetGone"), "single-core carry_presets sends 5-field gone to legacy station B: " + put_gone)
+  let put_recs = present::cj_arr(search_decode(put_gone), "records")
+  ch_must(
+    put_recs.length() == 1 && views::preset_records_canonical(put_recs[0]) == views::preset_records_canonical(expected_gone),
+    "single-core carry_presets sends exact 5-field gone to legacy station B: " + put_gone,
+  )
+  let g_state_before = core_g.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  ch_must(present::ch_has(present::ch_strings(present::cj_arr(g_state_before, "owed")), "st2"), "st2 still in owed before PUT 200: " + base_codec::json_stringify(g_state_before))
   st_b.answer("PUT", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}]}")
   let _ = rt_g.run_ready()
   let g_state_done = core_g.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
@@ -868,4 +870,60 @@ test "station target round11: legacy met->owed reread, recordTargets keeps v uns
   let fail_u = match core_c2.local_outbox.pending_of("new:r11-unr") { Some(x) => x.failed.unwrap_or(""); None => "" }
   ch_must(fail_u == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "cold-restart unrestricted+autoMode refuses with auto_empty: " + fail_u)
   ch_must(st_c2.count("POST", "/sessions") == 0, "cold-restart unrestricted+autoMode sends 0 POST /sessions")
+}
+
+test "station target round12: newChat.pick sets recordTargets and direct newChat.create off empty pool blocks with auto_empty" {
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+
+  // 1) P1 #1: two capable stations A & B (presetStationTargets:true); A returns cleared rev3 -> user calls newChat.pick -> lagging B returns rev2 GPU -> stays rev3 unrestricted
+  let rt1 = effect::Runtime::new()
+  let st_a = ChStation::new()
+  let st_b = ChStation::new()
+  let core1 = ch_core(rt1, st_a)
+  core1.attach_station_transport(ch_st("st2"), st_b.transport(), workspace=CH_WS)
+  let _ = core1.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  core1.read_other_presets_station(CH_WS, ch_st("st1"))
+  let _ = rt1.run_ready()
+  st_a.answer("GET", "/presets/others", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"po12\",\"owner\":\"u-bob\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"ann@example.com\",\"home\":\"st1\",\"name\":\"Cleared\",\"instructions\":\"\",\"dirs\":[]}]}")
+  let _ = rt1.run_ready()
+  let _ = ch_ok(core1, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"po12\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let kept_picked = core1.choose_record("ws:" + CH_WS + ":preset").unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_true(kept_picked, "recordTargets"), "newChat.pick writes recordTargets:true on others preset: " + base_codec::json_stringify(kept_picked))
+  core1.read_other_presets_station(CH_WS, ch_st("st2"))
+  let _ = rt1.run_ready()
+  st_b.answer("GET", "/presets/others", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"po12\",\"owner\":\"u-bob\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"ann@example.com\",\"home\":\"st1\",\"name\":\"Stale-GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}]}")
+  let _ = rt1.run_ready()
+  let kept_after = core1.choose_record("ws:" + CH_WS + ":preset").unwrap_or(base_codec::Json::Null)
+  let rec_after = present::cj_at(kept_after, "record")
+  ch_must(
+    present::cj_num(rec_after, "rev") == Some(3.0) &&
+    present::cj_text(rec_after, "name") == Some("Cleared") &&
+    present::cj_get(rec_after, "stationLabels").is_none(),
+    "lagging station B rev2 GPU does not resurrect cleared rev3: " + base_codec::json_stringify(rec_after),
+  )
+
+  // 2) P1 #2: direct newChat.create (no prior newChat.place, no place:true) -> both disable autoChats while /scheduling/place in flight -> off reply -> invalid_params + auto_empty, no pending op, 0 POST /sessions
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = ch_core(rt2, st2)
+  let _ = core2.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_on = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  let ov_off = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  ch_overview(core2, "st1", ov_on)
+  ch_overview(core2, "st2", ov_on)
+  ch_must(ch_call(core2, 1, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:r12-direct\"}").is_none(), "direct newChat.create asks scheduling/place")
+  let _ = rt2.run_ready()
+  ch_overview(core2, "st1", ov_off)
+  ch_overview(core2, "st2", ov_off)
+  st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\"}")
+  let _ = rt2.run_ready()
+  let ans = ch_later(core2, 1)
+  let err = present::cj_at(ans, "error")
+  ch_must(
+    present::cj_text(err, "code") == Some("invalid_params") &&
+    present::cj_text(err, "message") == Some(i18n::tr("zh", "core-logic.choose.error.auto_empty")),
+    "direct newChat.create off empty pool refuses with auto_empty: " + base_codec::json_stringify(ans),
+  )
+  ch_must(core2.local_outbox.pending_of("new:r12-direct").is_none(), "no pending outbox op created on refusal")
+  ch_must(st2.count("POST", "/sessions") == 0, "0 POST /sessions sent on refusal")
 }

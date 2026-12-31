@@ -301,7 +301,10 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
     self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
       match got {
         Ok(p) => if p.station == station {
-          deliver(Ok(Some(p)))
+          match self.choose_assert_create_station(station, of_name, Some(p), target_override=p.target) {
+            Ok(_) => deliver(Ok(Some(p)))
+            Err(e) => deliver(Err(e))
+          }
         } else {
           let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
           deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))

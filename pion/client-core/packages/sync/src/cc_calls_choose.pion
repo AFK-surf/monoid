@@ -343,7 +343,10 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
       let kept : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(preset)), ("station", base_codec::json_str(preset_station)), ("v", base_codec::json_int(2))]
       match other {
-        Some(o) => kept.push(("record", o))
+        Some(o) => {
+          kept.push(("record", o))
+          kept.push(("recordTargets", base_codec::json_bool(true)))
+        }
         None => ()
       }
       self.choose_put("ws:" + scope_ws + ":preset", Some(base_codec::json_obj(kept)))
