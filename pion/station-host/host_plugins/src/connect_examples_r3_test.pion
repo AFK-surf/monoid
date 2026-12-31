@@ -507,6 +507,32 @@ test "connect r3 (telegram P2): degraded recovers to connected on next healthy p
   ck(states.length() == 3 && states[0] == "connected" && states[1] == "degraded" && states[2] == "connected", "expected connected,degraded,connected got " + joined)
 }
 
+// After a week with no update Telegram counts on from a number of its own choosing, and another bot's token has other
+// numbers: an id smaller than the saved offset is followed, or every poll gives the same message again and none after it.
+test "connect r3 (telegram R5): ids counted from a smaller number are followed" (w : World) {
+  station_sys::set_world(w)
+  let env = r3_run_tg(
+    w,
+    "r3-tg-renumbered",
+    fn(n, body) {
+      let off = r3_offset_of(body)
+      if n == 1 {
+        Some((200, "{\"ok\":true,\"result\":[" + r3_msg(871234000, "42", "before") + "]}"))
+      } else if off == 512345679 {
+        Some((200, "{\"ok\":true,\"result\":[" + r3_msg(512345679, "44", "after 2") + "]}"))
+      } else if off == 512345680 {
+        None
+      } else {
+        // (an offset past the end of Telegram's queue is none: the queue is given from its head)
+        Some((200, "{\"ok\":true,\"result\":[" + r3_msg(512345678, "43", "after 1") + "]}"))
+      }
+    },
+    max_polls=6,
+  )
+  ck(env.polls.length() == 4 && r3_offset_of(env.polls[3]) == 512345680, "the offset follows the ids given: " + env.polls.join(" "))
+  ck(r3_count_events(env.events, "message") == 3, "each message once: " + r3_count_events(env.events, "message").to_string())
+}
+
 // R4 P1: Unreadable/oversized/deeply-nested/host-withheld poison updates are skipped without trapping,
 // emit `degraded`, advance offset past the poison update, and deliver the following normal message.
 test "connect r3 (telegram R4 poison-skip): oversized, deep JSON, http_body, and secret_echo_blocked skip cleanly" (w : World) {

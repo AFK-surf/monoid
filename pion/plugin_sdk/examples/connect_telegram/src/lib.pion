@@ -156,7 +156,7 @@ fn head_update_id(body : String) -> Option[Int64] {
 fn pass_unread(uid : Int64, why : String) -> proto::InvokeResult {
   let fx = sdk::effects()
   emit_status(fx, "degraded", "skipped a message that could not be read: " + why)
-  persist_offset(fx, advance_offset(ST.offset, uid))
+  persist_offset(fx, Some(uid + 1L))
   let _ = fx.timer(backoff_delay_ms())
   fx.finish()
 }
@@ -166,6 +166,9 @@ fn http_err(status : Int, body : String) -> proto::InvokeResult {
   sdk::fail("telegram_http", desc)
 }
 
+/// Keeps the next update to ask for: the one after the last given, a smaller one than before too. After a week with none
+/// Telegram counts on from a number of its own choosing (and another bot's token has other numbers), and an offset past
+/// the end of its queue is none to it: it gives the queue's first message again for as long as it is asked.
 fn persist_offset(fx : sdk::Effects, next_offset : Option[Int64]) -> Unit {
   if next_offset != ST.offset {
     ST.offset = next_offset
@@ -175,14 +178,6 @@ fn persist_offset(fx : sdk::Effects, next_offset : Option[Int64]) -> Unit {
       }
       None => ()
     }
-  }
-}
-
-fn advance_offset(cur : Option[Int64], uid : Int64) -> Option[Int64] {
-  let cand = uid + 1L
-  match cur {
-    Some(o) if o >= cand => cur
-    _ => Some(cand)
   }
 }
 
@@ -829,7 +824,13 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       Some((code, msg)) =>
       // Nothing of it was handed over, its id neither: it is the one after the last taken.
       match ST.offset {
-        Some(next) if code == "http_body" || code == "secret_echo_blocked" => return pass_unread(next, msg)
+        Some(next) if code == "http_body" || code == "secret_echo_blocked" => {
+          // (a page between here and Telegram that names the address is withheld alike: it is the update only where
+          // Telegram itself answers)
+          let fx = sdk::effects()
+          let _ = tg_post(fx, "getMe", proto::obj([]))
+          return fx.then("unread:" + next.to_string())
+        }
         _ => return retry_later("poll failed: " + msg)
       }
       None => ()
@@ -942,7 +943,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           match item {
             proto::Json::Arr(xs) if xs.length() >= 1 =>
             match xs[0] {
-              proto::Json::Int(uid) => next_offset = advance_offset(next_offset, uid)
+              proto::Json::Int(uid) => next_offset = Some(uid + 1L)
               _ => ()
             }
             _ => ()
@@ -954,6 +955,16 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         return fx.then("poll:" + pid.to_string())
       }
       None => return sdk::done(proto::Json::Null)
+    }
+  }
+  if state.starts_with("unread:") {
+    if ST.stopped || ST.auth_stopped {
+      return sdk::done(proto::Json::Null)
+    }
+    match (parse_i64(state.slice(7, state.length())), sdk::http_result(results, 1L)) {
+      (Some(next), Some((status, body))) if status >= 200 && status < 300 && parse_bot_info(body).is_some() =>
+      return pass_unread(next, "withheld from the plugin")
+      _ => return retry_later("poll failed: its answer was withheld")
     }
   }
   if state.starts_with("poll_ack:") {
@@ -977,7 +988,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           _ => ()
         }
       }
-      committed = advance_offset(committed, uid)
+      committed = Some(uid + 1L)
     }
     let fx = sdk::effects()
     persist_offset(fx, committed)

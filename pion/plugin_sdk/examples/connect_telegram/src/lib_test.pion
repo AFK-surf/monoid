@@ -713,3 +713,21 @@ test "connect_telegram R4: limit=1, card reply allow_sending_without_reply, and 
   ck(saw_reply_allow, "card reply includes allow_sending_without_reply: true")
   ck(hh.assert_no_secret_leak().is_ok(), "clean")
 }
+
+test "connect_telegram R5: a withheld answer is passed over only where Telegram itself answers" {
+  let hh = new_harness()
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"b\"}}")
+  hh.route("POST", tg_url("getUpdates"), 200, "{\"ok\":true,\"result\":[{\"update_id\":50,\"message\":{\"text\":\"" + BOT + "\"}}]}")
+  hh.kv.set("tg:offset", "50")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  ck(hh.kv.get("tg:offset") == Some("51") && last_status(hh) == "degraded", "a message holding the token is passed over: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
+  // A page between here and Telegram that names the address is withheld alike, for as long as it stands.
+  let page = "<p>Blocked: " + tg_url("getUpdates") + "</p>"
+  hh.route("POST", tg_url("getMe"), 403, page)
+  hh.route("POST", tg_url("getUpdates"), 403, page)
+  for _ in 0..<5 {
+    let _ = hh.advance(60000L)
+  }
+  ck(hh.kv.get("tg:offset") == Some("51") && last_status(hh) == "degraded" && hh.pending_timers() == 1, "a page in between moves no offset: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
+  ck(hh.assert_no_secret_leak().is_ok(), "clean")
+}
