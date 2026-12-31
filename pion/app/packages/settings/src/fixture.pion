@@ -5193,7 +5193,7 @@ pub fn fixture_cloud_call(mode : String, name : String, params : codec::Json) ->
   if (mode == "settings-first-station-cloud" || mode == "settings-stations-cloud-slot" || mode == "place-stations-cloud-slot" || mode == "place-stations-cloud-slot-list" || mode == "place-stations-cloud-team" || mode == "settings-cloud-slot") && name == "workspace.addServerless" {
     fx_cloud_starting.v = true
     fx_changed()
-    return Some(obj([("id", str("cloud-1"))]))
+    return Some(obj([("managed", obj([("id", str("cloud-1"))]))]))
   }
   if !mode.starts_with("settings-backup-cloud") { return None }
   let backup = field(fx.copies, "backup")

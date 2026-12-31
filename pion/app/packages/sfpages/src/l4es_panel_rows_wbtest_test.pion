@@ -133,6 +133,12 @@ test "cloud station: empty screen shows single 去开启 action card with zero s
       let cloud = t.rect_of("云端 Station").unwrap_or((0.0, 0.0, 0.0, 0.0))
       let local_mac = t.rect_of("添加这台 Mac").unwrap_or((0.0, h, 0.0, 0.0))
       if cloud.1 <= local_mac.1 { panic("desktop must place cloud card below local Mac card") }
+      t.click(.Button, label="去开启")
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != sfbase::Page::Setting(.CloudSlot(1)) { panic("tapping 去开启 on desktop must push CloudSlot(1)") }
+      t.click(.Switch, label="云端 Station")
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != sfbase::Page::Setting(.CloudPending("cloud-1")) { panic("enabling from desktop pushed CloudSlot(1) must replace with CloudPending(cloud-1)") }
     }
   }
 }
@@ -183,12 +189,13 @@ test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card
   let calls : Array[(String, codec::Json)] = []
   let t = setting_tester(.CloudSlot(1), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) { ws_changing(base, calls) })
   t.run_for(ui::move_most_ms)
-  for label in ["启用云端 Station", "未开启", "配置", "2 核 4 GB Linux", "数据与隐私", "运行在托管云端而非本地设备，关闭后会销毁云端实例与数据。"] {
+  for label in ["云端 Station", "未开启", "配置", "2 核 4 GB Linux", "数据与隐私", "运行在托管云端而非本地设备，关闭后会销毁云端实例与数据。"] {
     if t.find(label) is None { panic("missing Pro detail label: " + label) }
   }
+  if t.find("启用云端 Station") is Some(_) { panic("detail page must unify switch title to 云端 Station") }
   if t.find("套餐名额") is Some(_) { panic("Pro limit=1 must hide quota row") }
   cloud_audit(t, "cloud slot detail off")
-  t.click(.Switch, label="启用云端 Station")
+  t.click(.Switch, label="云端 Station")
   t.run_for(ui::move_most_ms)
   cloud_expect_create(calls, "platform", "linux", "standard")
   if t.find("正在启动…") is None { panic("detail page did not transition to starting") }
@@ -200,6 +207,14 @@ test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card
   t.run_for(ui::move_most_ms)
   let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
   if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" { panic("detail cancel did not call deleteServerless") }
+  // Late response guard: when user switched to another page, replace_page must not hijack it.
+  sfbase::app.nav.replace(.Setting(.Station("ws1/st1")))
+  if sfbase::replace_page(.Setting(.CloudSlot(1)), .Setting(.CloudPending("cloud-1"))) {
+    panic("late response must not hijack page user switched to")
+  }
+  if sfbase::app.nav.top() != sfbase::Page::Setting(.Station("ws1/st1")) {
+    panic("nav top changed despite guard")
+  }
   sf::presenters_reset()
 
   // Team (limit=3, used=0) shows quota row; safe mode locked shows safe mode approval notice
@@ -213,11 +228,11 @@ test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card
   })
   ts.run_for(ui::move_most_ms)
   if ts.find("套餐名额") is None || ts.find("已开启 0 / 3 台") is None { panic("missing Team quota row") }
-  if ts.find("当前工作区已开启安全模式，启动后需在受信任设备上批准加入。") is None { panic("missing safe mode note") }
+  if ts.find("安全模式已开启，启动后需在受信任设备上批准。") is None { panic("missing safe mode note") }
   cloud_audit(ts, "cloud slot detail team locked")
   sf::presenters_reset()
 
-  // Member read-only: no switch rendered
+  // Member read-only: no switch rendered (and no dead memberOffNote control card)
   let tm = setting_tester(.CloudSlot(1), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) {
     ws_changing(base, [], workspace=fn(w) { ws_said(w, "role", settings::str("member")) })
   })
@@ -225,28 +240,52 @@ test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card
   if !collections::arr_filter(tm.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
     panic("member must not see toggle switch on CloudSlot detail page")
   }
-  if tm.find("尚未开启。工作区的所有者或管理员开启后，这台云端 Station 会接入当前工作区。") is None {
-    panic("missing member read-only note")
-  }
   sf::presenters_reset()
 
-  // Failed pending detail page: full reason + Retry & Delete text buttons (Retry deletes then re-creates)
+  // Failed pending detail page: full reason + Retry & Delete text buttons; while Retry deletes, only Retry is busy.
   let r_calls : Array[(String, codec::Json)] = []
+  let del_done : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let del_inflight : signals::Signal[Bool] = signals::signal(false)
   let tf = setting_tester(.CloudPending("cloud-f"), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) {
     let wrapped = ws_changing(base, r_calls, workspace=fn(w) {
       let item = settings::obj([("id", settings::str("cloud-f")), ("name", settings::str("云端 Station")), ("station", settings::str("")), ("provider", settings::str("l4es")), ("pool", settings::str("platform")), ("size", settings::str("standard")), ("failed", codec::Json::True), ("failed_code", settings::str("ended"))])
       ws_said(w, "managed", codec::Json::Array([item]))
+    }, doing=fn() {
+      if del_inflight.get() {
+        Some(settings::obj([("doing", codec::Json::Array([settings::obj([("id", settings::str("d1")), ("call", settings::str("workspace.deleteServerless")), ("params", settings::obj([("workspace", settings::str("ws1")), ("id", settings::str("cloud-f"))])), ("at", codec::Json::Number(1.0, None)), ("state", settings::str("running"))])]))]))
+      } else {
+        Option::None
+      }
     })
     sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
       r_calls.push((name, params))
-      done(Ok(settings::obj([("id", settings::str("cloud-2"))])))
+      if name == "workspace.deleteServerless" {
+        del_inflight.set(true)
+        del_done.push(done)
+      } else {
+        done(Ok(settings::obj([("managed", settings::obj([("id", settings::str("cloud-2"))]))])))
+      }
     } }
   })
   tf.run_for(ui::move_most_ms)
   if tf.find("沙箱在加入工作区前停止了") is None || tf.find("重试") is None || tf.find("删除") is None {
     panic("failed CloudPending detail page missing reason, Retry or Delete")
   }
+  let retry_rect = tf.get(.Button, label="重试").rect
+  let del_rect = tf.get(.Button, label="删除").rect
   tf.click(.Button, label="重试")
+  tf.run_for(ui::move_most_ms)
+  if del_done.length() != 1 { panic("retry did not call deleteServerless") }
+  let arc_in = fn(r : (Double, Double, Double, Double)) {
+    collections::arr_any(tf.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 >= r.0 && a.0 <= r.0 + r.2 && a.1 >= r.1 && a.1 <= r.1 + r.3 })
+  }
+  if !arc_in(retry_rect) { panic("retry button must show spinner while retrying") }
+  if arc_in(del_rect) { panic("delete button must not spin while retrying") }
+  del_inflight.set(false)
+  match del_done.pop() {
+    Some(finish_del) => finish_del(Ok(settings::obj([])))
+    None => ()
+  }
   tf.run_for(ui::move_most_ms)
   let del_r = collections::arr_filter(r_calls, fn(c) { c.0 == "workspace.deleteServerless" })
   let add_r = collections::arr_filter(r_calls, fn(c) { c.0 == "workspace.addServerless" })

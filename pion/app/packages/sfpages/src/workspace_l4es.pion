@@ -73,7 +73,8 @@ fn cloud_workspace_quota(w : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
-/// Personal plan-included platform slots appear directly in the Station list as explicit opt-in switches.
+/// Personal plan-included platform slots appear as a single pure navigation entry in the Station list;
+/// the opt-in toggle lives on the detail page (`Route::CloudSlot` / `Route::CloudPending`).
 fn cloud_account_quota(w : Option[codec::Json]) -> Option[codec::Json] {
   match cloud_quota(w) {
     Some(q) if settings::text(Some(q), "scope") == "account" => Some(q)
@@ -112,7 +113,7 @@ pub fn cloud_account_offered(core : settings::Core, here : settings::Here) -> Bo
   !cloud_account_slots(core, here).is_empty() || !cloud_account_pending(core, here).is_empty()
 }
 
-fn cloud_slot_title(_limit : Int, _slot : Int) -> String {
+fn cloud_slot_title() -> String {
   sf::t("web-pages.settings.cloud.title")
 }
 
@@ -161,7 +162,7 @@ fn cloud_slot_enable_on(core : settings::Core, here : settings::Here, q : Option
   })
 }
 
-fn cloud_slot_retry(core : settings::Core, here : settings::Here, m : codec::Json, q : Option[codec::Json], on_id : (String) -> Unit) -> Unit {
+fn cloud_slot_retry(core : settings::Core, here : settings::Here, m : codec::Json, q : Option[codec::Json], retrying : signals::Signal[Bool], on_id : (String) -> Unit) -> Unit {
   if !l4es_manager(core, here) { return }
   let id = settings::text(Some(m), "id")
   let label = sf::t("web-pages.settings.cloud.retry")
@@ -169,8 +170,12 @@ fn cloud_slot_retry(core : settings::Core, here : settings::Here, m : codec::Jso
     cloud_slot_enable_on(core, here, q, on_id)
     return
   }
+  retrying.set(true)
   settings::act(core, label, "workspace.deleteServerless", l4es_params(here, [("id", settings::str(id))]), done="", then=fn(_) {
+    retrying.set(false)
     cloud_slot_enable_on(core, here, q, on_id)
+  }, failed=fn() {
+    retrying.set(false)
   })
 }
 
@@ -590,7 +595,7 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
   }) |> ignore
   g.each_of(fn() { cloud_account_slots(core, here()) }, fn(row, slot) {
     let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
-    let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
+    let title = fn() { cloud_slot_title() }
     sf::link_row_node(row, title, fn() { (core.push)(.CloudSlot(slot)) }, note=fn() { cloud_slot_list_note(q()) }, chevron=true, lead=.LeadLine(fn(ic) {
       sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }), loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -622,9 +627,9 @@ pub fn cloud_pending_side_item_node(line : view::View, _core : settings::Core, _
 
 ///|
 /// Pure navigation sidebar row for the single collapsed unopened account-scoped cloud station slot in desktop `stations_side_node`.
-pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, slot : Int, on~ : () -> Bool, press~ : () -> Unit, more~ : () -> Bool) -> Unit {
+pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, _slot : Int, on~ : () -> Bool, press~ : () -> Unit, more~ : () -> Bool) -> Unit {
   let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
-  let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
+  let title = fn() { cloud_slot_title() }
   let sub = fn() { cloud_slot_list_note(q()) }
   sf::nav_item_node(line, list_at, on, title, fn(_) { press() }, fn(ic) {
     sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, sf::nav_mark_side, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -647,7 +652,7 @@ pub fn cloud_account_first_card_node(b : view::View, core : settings::Core, here
       settings::peer_action_card_node(slot, fn() { sf::t("web-pages.settings.cloud.title") },
         fn() { cloud_slot_first_note(q()) },
         fn() { sf::t("web-pages.settings.cloud.goEnable") },
-        open_slot, primary, icon="server")
+        open_slot, primary, icon="cloud")
     }
   }, loc="src/sfpages/workspace_l4es.pion@stillfail")
 }
@@ -663,9 +668,11 @@ pub fn cloud_account_group_node(b : view::View, core : settings::Core, here : ()
 /// Detail page for an unopened account-scoped cloud station slot (`Route::CloudSlot`) or a pending/failed platform
 /// cloud station (`Route::CloudPending`). The switch lives here — never inside the Station list.
 pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, slot~ : Int, pending_id~ : String, open_station~ : (String) -> Unit, open_pending? : (String) -> Unit, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let _ = slot
   let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
   let manager = fn() { l4es_manager(core, here()) }
   let creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
+  let retrying : signals::Signal[Bool] = signals::signal(false)
   let lock = fn() {
     (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   }
@@ -711,7 +718,7 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
         let name = settings::text(Some(m), "name")
         if name != "" { name } else { sf::t("web-pages.settings.cloud.title") }
       }
-      None => cloud_slot_title(settings::number(q(), "limit").to_int(), slot)
+      None => cloud_slot_title()
     }
   }
   let state_key = fn() -> String {
@@ -720,53 +727,44 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
       None => if remaining() > 0 { "off" } else { "empty" }
     }
   }
-  let blocks = fn() {
-    match state_key() {
-      "starting" => ["head", "control", "progress"]
-      "failed" => ["head", "control", "actions"]
-      "empty" => ["head", "control"]
-      _ => ["head", "control", "info"]
+  let sub = fn() {
+    match current_item() {
+      Some(m) =>
+      if settings::flag(Some(m), "failed") {
+        sf::t("web-pages.settings.serverless.failedTitle")
+      } else {
+        sf::t("web-pages.settings.cloud.shortStarting")
+      }
+      None => sf::t(if remaining() > 0 { "web-pages.settings.cloud.offLabel" } else { "web-pages.settings.cloud.noSlotsLeft" })
     }
   }
-  sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, blocks, fn(b, key) {
-    if key == "head" {
-      sf::group_node(b, fn(g) {
-        g.box(fn(row) {
-          row.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          l4es_icon_first_line_node(row, 22.0, fn(ic_slot) {
-            ic_slot.pick(state_key, at_once=true, fn(ic, st) {
-              ic.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              if st == "failed" {
-                sf::icon_node(ic, "exclamation-triangle", 18.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              } else if st == "starting" {
-                sf::spinner_node(ic, size=16.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              } else {
-                sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 18.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-              }
-            }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-          })
-          row.box(fn(words) {
-            words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            sf::words_node(words, title, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            let sub = fn() {
-              match current_item() {
-                Some(m) =>
-                if settings::flag(Some(m), "failed") {
-                  sf::t("web-pages.settings.serverless.failedTitle")
-                } else {
-                  sf::t("web-pages.settings.cloud.shortStarting")
-                }
-                None => sf::t(if remaining() > 0 { "web-pages.settings.cloud.offLabel" } else { "web-pages.settings.cloud.noSlotsLeft" })
-              }
-            }
-            sf::words_node(words, sub, fn() {
-              if state_key() == "failed" { ui::text_style(size=.Meta, color=.Danger, w=.Full, leading=.L5) } else { l4es_card_note }
-            }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-        }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-      return
+  let blocks = fn() {
+    match state_key() {
+      "starting" => ["control", "progress"]
+      "failed" => ["control", "actions"]
+      "empty" => ["control"]
+      _ => if manager() { ["control", "info"] } else { ["info"] }
     }
+  }
+  let head = fn(h : view::View) {
+    sf::own_head_node(h, fn(m, side) {
+      let glyph = if side <= 32.0 { 18.0 } else { 22.0 }
+      m.pick(state_key, at_once=true, fn(k, st) {
+        if st == "failed" {
+          sf::icon_node(k, "exclamation-triangle", glyph, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        } else if st == "starting" {
+          sf::spinner_node(k, size=glyph, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        } else {
+          sf::station_mark_node(k, fn() { "" }, fn() { "glyph:cloud" }, glyph, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+        }
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, title, dot=fn() { "" }, state=fn(k) {
+      sf::words_node(k, sub, fn() {
+        if state_key() == "failed" { ui::text_style(size=.Meta, color=.Danger, w=.Full, leading=.L5) } else { l4es_card_note }
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    }, state_shown=fn() { true }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  }
+  sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=head, blocks, fn(b, key) {
     if key == "progress" {
       sf::group_node(b, fn(g) {
         let m = signals::untracked(current_item)
@@ -782,7 +780,7 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
       match signals::untracked(current_item) {
         Some(m) => {
           let deleting = fn() { serverless_deleting(core, here(), m) }
-          g_actions_cloud_failed(b, core, here, m, q, manager, creating, deleting, go_pending)
+          g_actions_cloud_failed(b, core, here, m, q, manager, creating, retrying, deleting, go_pending)
         }
         None => ()
       }
@@ -842,42 +840,34 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
             let base = sf::t("web-pages.settings.cloud.enableNote")
             if safe_mode_on() { base + "\n" + sf::t("web-pages.settings.cloud.safeModeNote") } else { base }
           }
-          box.pick(manager, at_once=true, fn(row, is_mgr) {
-            row.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            if is_mgr {
-              sf::control_row_node(row, fn() { sf::t("web-pages.settings.cloud.enableTitle") }, fn(c) {
-                sf::switch_node(c, fn() { false }, fn(next) {
-                  if next && !signals::untracked(creating) {
-                    cloud_slot_enable_on(core, signals::untracked(here), signals::untracked(q), go_pending)
-                  }
-                }, fn() { sf::t("web-pages.settings.cloud.enableTitle") }, busy=creating, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
-              }, note=note, loc="src/sfpages/workspace_l4es.pion@stillfail")
-            } else {
-              sf::link_row_node(row, fn() { sf::t("web-pages.settings.cloud.title") }, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.memberOffNote") }, goes=false, chevron=false, loc="src/sfpages/workspace_l4es.pion@stillfail")
-            }
-          }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          sf::control_row_node(box, fn() { sf::t("web-pages.settings.cloud.title") }, fn(c) {
+            sf::switch_node(c, fn() { false }, fn(next) {
+              if next && !signals::untracked(creating) {
+                cloud_slot_enable_on(core, signals::untracked(here), signals::untracked(q), go_pending)
+              }
+            }, fn() { sf::t("web-pages.settings.cloud.title") }, busy=creating, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          }, note=note, loc="src/sfpages/workspace_l4es.pion@stillfail")
         }
       }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }, loc="src/sfpages/workspace_l4es.pion@stillfail")
   })
 }
 
-fn g_actions_cloud_failed(b : view::View, core : settings::Core, here : () -> settings::Here, m : codec::Json, q : () -> Option[codec::Json], manager : () -> Bool, creating : () -> Bool, deleting : () -> Bool, go_pending : (String) -> Unit) -> Unit {
+fn g_actions_cloud_failed(b : view::View, core : settings::Core, here : () -> settings::Here, m : codec::Json, q : () -> Option[codec::Json], manager : () -> Bool, creating : () -> Bool, retrying : signals::Signal[Bool], deleting : () -> Bool, go_pending : (String) -> Unit) -> Unit {
   b.show(manager, fn(slot) {
     slot.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     sf::button_node(slot, fn() { sf::t("web-pages.settings.cloud.retry") }, fn() {
-      cloud_slot_retry(core, signals::untracked(here), m, signals::untracked(q), go_pending)
-    }, tone=.Primary, busy=creating, disabled=fn() { creating() || deleting() }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      cloud_slot_retry(core, signals::untracked(here), m, signals::untracked(q), retrying, go_pending)
+    }, tone=.Primary, busy=fn() { retrying.get() || creating() }, disabled=fn() { retrying.get() || creating() || deleting() }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     sf::button_node(slot, fn() { sf::t("common.delete") }, fn() {
       serverless_delete_ask(core, signals::untracked(here), m)
-    }, tone=.GhostDanger, busy=deleting, disabled=fn() { deleting() || creating() }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    }, tone=.GhostDanger, busy=fn() { deleting() && !retrying.get() }, disabled=fn() { retrying.get() || deleting() || creating() }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
 
 ///|
 /// The stations' list's serverless block in node `b`: account-scoped pure navigation rows, workspace-scoped
 /// starting/failed rows, and 新建无服务器 Station when own L4ES or workspace pool is ready.
-/// rows, workspace-scoped starting/failed rows, and 新建无服务器 Station when own L4ES or workspace pool is ready.
 fn serverless_block_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   sf::group_node(b, fn(g) {
     cloud_account_rows_node(g, core, here)

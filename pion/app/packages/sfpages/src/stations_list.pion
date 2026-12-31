@@ -492,12 +492,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
             slot.show(fn() { cloud_account_offered(core, here()) }, fn(acct) {
               acct.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               cloud_account_first_card_node(acct, core, here, connect_ink, open_slot=fn() {
-                if sf::look_node(acct) is .Narrow {
-                  (core.push)(.CloudSlot(1))
-                } else {
-                  sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::CloudSlot(1))
-                  sfbase::show_chosen()
-                }
+                (core.push)(.CloudSlot(1))
               })
             }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             slot.show(fn() { ws_l4es_offered(ws().value) || !serverless_legacy_pending(core, here()).is_empty() }, fn(l4es) {

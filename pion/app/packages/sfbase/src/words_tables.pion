@@ -4853,7 +4853,6 @@ let words_keys : String =
 "web-pages.settings.cloud.deleted\u{1e}" +
 "web-pages.settings.cloud.detailNote\u{1e}" +
 "web-pages.settings.cloud.enableNote\u{1e}" +
-"web-pages.settings.cloud.enableTitle\u{1e}" +
 "web-pages.settings.cloud.firstAccountNote\u{1e}" +
 "web-pages.settings.cloud.firstTeamNote\u{1e}" +
 "web-pages.settings.cloud.full\u{1e}" +
@@ -4861,7 +4860,6 @@ let words_keys : String =
 "web-pages.settings.cloud.included\u{1e}" +
 "web-pages.settings.cloud.large\u{1e}" +
 "web-pages.settings.cloud.mark\u{1e}" +
-"web-pages.settings.cloud.memberOffNote\u{1e}" +
 "web-pages.settings.cloud.noSlotsLeft\u{1e}" +
 "web-pages.settings.cloud.offLabel\u{1e}" +
 "web-pages.settings.cloud.own\u{1e}" +
@@ -4880,7 +4878,6 @@ let words_keys : String =
 "web-pages.settings.cloud.source\u{1e}" +
 "web-pages.settings.cloud.standard\u{1e}" +
 "web-pages.settings.cloud.startingDetail\u{1e}" +
-"web-pages.settings.cloud.startingNote\u{1e}" +
 "web-pages.settings.cloud.title\u{1e}" +
 "web-pages.settings.cloud.withUsage\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
@@ -10817,8 +10814,7 @@ let zh_packed : String =
 "将移除并清空该云端环境中的所有数据，无法恢复。若套餐包含名额，之后可随时重新开启。\u{1e}" +
 "已删除云端 Station\u{1e}" +
 "已接入当前工作区，空闲时自动休眠\u{1e}" +
-"开启后在托管云端启动并接入当前工作区，空闲时自动休眠。\u{1e}" +
-"启用云端 Station\u{1e}" +
+"开启后在云端启动并接入当前工作区，空闲自动休眠。\u{1e}" +
 "{spec}，空闲时自动休眠\u{1e}" +
 "{spec}，套餐包含 {limit} 台\u{1e}" +
 "已达上限\u{1e}" +
@@ -10826,8 +10822,7 @@ let zh_packed : String =
 "可创建 {limit} 台\u{1e}" +
 "4 核 8 GB Linux\u{1e}" +
 "云端\u{1e}" +
-"尚未开启。工作区的所有者或管理员开启后，这台云端 Station 会接入当前工作区。\u{1e}" +
-"当前没有可用的云端 Station 名额。\u{1e}" +
+"当前没有可用的云端 Station 名额，名额可能已被同一账号的其他工作区使用。\u{1e}" +
 "未开启\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 云端\u{1e}" +
@@ -10837,7 +10832,7 @@ let zh_packed : String =
 "已开启 {used} / {limit} 台\u{1e}" +
 "即开即用，{spec} 云端环境\u{1e}" +
 "重试\u{1e}" +
-"当前工作区已开启安全模式，启动后需在受信任设备上批准加入。\u{1e}" +
+"安全模式已开启，启动后需在受信任设备上批准。\u{1e}" +
 "正在启动…\u{1e}" +
 "{spec}，还可开启 {remaining} 台\u{1e}" +
 "{spec}，可用 {limit} 台\u{1e}" +
@@ -10845,7 +10840,6 @@ let zh_packed : String =
 "来源\u{1e}" +
 "2 核 4 GB Linux\u{1e}" +
 "正在启动 {spec} 云端环境，就绪后会自动加入当前工作区。\u{1e}" +
-"正在启动 {spec} 云端环境…\u{1e}" +
 "云端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
@@ -16782,8 +16776,7 @@ let zh_tw_packed : String =
 "將移除並清空此雲端環境中的所有資料，無法復原。若方案包含名額，之後可隨時重新開啟。\u{1e}" +
 "已刪除雲端 Station\u{1e}" +
 "已接入目前工作區，閒置時自動休眠\u{1e}" +
-"開啟後在託管雲端啟動並接入目前工作區，閒置時自動休眠。\u{1e}" +
-"啟用雲端 Station\u{1e}" +
+"開啟後在雲端啟動並接入目前工作區，閒置自動休眠。\u{1e}" +
 "{spec}，閒置時自動休眠\u{1e}" +
 "{spec}，方案包含 {limit} 台\u{1e}" +
 "已達上限\u{1e}" +
@@ -16791,8 +16784,7 @@ let zh_tw_packed : String =
 "可建立 {limit} 台\u{1e}" +
 "4 核心 8 GB Linux\u{1e}" +
 "雲端\u{1e}" +
-"尚未開啟。工作區的擁有者或管理員開啟後，這台雲端 Station 會接入目前工作區。\u{1e}" +
-"目前沒有可用的雲端 Station 名額。\u{1e}" +
+"目前沒有可用的雲端 Station 名額，名額可能已被同一帳號的其他工作區使用。\u{1e}" +
 "未開啟\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 雲端\u{1e}" +
@@ -16802,7 +16794,7 @@ let zh_tw_packed : String =
 "已開啟 {used} / {limit} 台\u{1e}" +
 "即開即用，{spec} 雲端環境\u{1e}" +
 "重試\u{1e}" +
-"目前工作區已開啟安全模式，啟動後需在受信任裝置上核准加入。\u{1e}" +
+"安全模式已開啟，啟動後需在受信任裝置上核准。\u{1e}" +
 "正在啟動…\u{1e}" +
 "{spec}，還可開啟 {remaining} 台\u{1e}" +
 "{spec}，可用 {limit} 台\u{1e}" +
@@ -16810,7 +16802,6 @@ let zh_tw_packed : String =
 "來源\u{1e}" +
 "2 核心 4 GB Linux\u{1e}" +
 "正在啟動 {spec} 雲端環境，就緒後會自動加入目前工作區。\u{1e}" +
-"正在啟動 {spec} 雲端環境…\u{1e}" +
 "雲端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
@@ -22747,8 +22738,7 @@ let en_packed : String =
 "This removes the cloud station and permanently erases all data in its environment. If your plan includes a slot, you can turn it back on anytime.\u{1e}" +
 "Cloud station deleted\u{1e}" +
 "Connected to this workspace; sleeps automatically when idle\u{1e}" +
-"Starts on managed cloud and connects to this workspace, sleeping automatically when idle.\u{1e}" +
-"Enable cloud station\u{1e}" +
+"Starts in the cloud and joins this workspace. Sleeps when idle.\u{1e}" +
 "{spec}, sleeps automatically when idle\u{1e}" +
 "{spec}, {limit} included in your plan\u{1e}" +
 "Limit reached\u{1e}" +
@@ -22756,8 +22746,7 @@ let en_packed : String =
 "Up to {limit} stations\u{1e}" +
 "Linux with 4 cores and 8 GB\u{1e}" +
 "Cloud\u{1e}" +
-"Not turned on yet. A workspace owner or admin can turn it on to connect it to this workspace.\u{1e}" +
-"No cloud station slots are currently available.\u{1e}" +
+"No cloud station slots are available. They may already be in use by another workspace on this account.\u{1e}" +
 "Off\u{1e}" +
 "Your L4ES\u{1e}" +
 "Monoid Cloud\u{1e}" +
@@ -22767,7 +22756,7 @@ let en_packed : String =
 "{used} of {limit} enabled\u{1e}" +
 "Ready to use in the cloud. {spec}\u{1e}" +
 "Retry\u{1e}" +
-"Safe mode is on for this workspace. Approve the cloud station from a trusted device after it starts.\u{1e}" +
+"Security mode is on. Approve joining from a trusted device after startup.\u{1e}" +
 "Starting…\u{1e}" +
 "{spec}, {remaining} more available\u{1e}" +
 "{spec}, {limit} available\u{1e}" +
@@ -22775,7 +22764,6 @@ let en_packed : String =
 "Source\u{1e}" +
 "Linux with 2 cores and 4 GB\u{1e}" +
 "Starting cloud environment ({spec}). It will join this workspace automatically once ready.\u{1e}" +
-"Starting cloud environment ({spec})…\u{1e}" +
 "Cloud station\u{1e}" +
 "{ready}. {usage}\u{1e}" +
 "Cancel\u{1e}" +
@@ -28712,8 +28700,7 @@ let ja_packed : String =
 "このクラウド環境を削除し、すべてのデータを消去します。元に戻せません。プランに枠が含まれている場合は、いつでも再びオンにできます。\u{1e}" +
 "クラウド Station を削除しました\u{1e}" +
 "このワークスペースに接続済みで、アイドル時に自動でスリープします\u{1e}" +
-"オンにするとマネージドクラウドで起動してこのワークスペースに接続し、アイドル時に自動でスリープします。\u{1e}" +
-"クラウド Station を有効化\u{1e}" +
+"クラウドで起動してこのワークスペースに参加します。アイドル時は自動スリープします。\u{1e}" +
 "{spec}、アイドル時に自動でスリープします\u{1e}" +
 "{spec}、プランに {limit} 台含まれています\u{1e}" +
 "上限に達しました\u{1e}" +
@@ -28721,8 +28708,7 @@ let ja_packed : String =
 "最大 {limit} 台\u{1e}" +
 "4 コア、8 GB の Linux\u{1e}" +
 "クラウド\u{1e}" +
-"まだオフです。ワークスペースのオーナーまたは管理者がオンにすると、このクラウド Station が接続されます。\u{1e}" +
-"現在利用できるクラウド Station 枠はありません。\u{1e}" +
+"利用可能なクラウド Station 枠がありません。同じアカウントの別のワークスペースで使用中の可能性があります。\u{1e}" +
 "オフ\u{1e}" +
 "自分の L4ES\u{1e}" +
 "Monoid クラウド\u{1e}" +
@@ -28732,7 +28718,7 @@ let ja_packed : String =
 "{used} / {limit} 台を有効化済み\u{1e}" +
 "すぐに使える {spec} クラウド環境\u{1e}" +
 "再試行\u{1e}" +
-"このワークスペースではセーフモードが有効です。起動後、信頼済みデバイスから参加を承認してください。\u{1e}" +
+"セキュリティモードがオンです。起動後に信頼済みデバイスで承認してください。\u{1e}" +
 "起動中…\u{1e}" +
 "{spec}、あと {remaining} 台有効化可能\u{1e}" +
 "{spec}、{limit} 台利用可能\u{1e}" +
@@ -28740,7 +28726,6 @@ let ja_packed : String =
 "提供元\u{1e}" +
 "2 コア、4 GB の Linux\u{1e}" +
 "{spec} のクラウド環境を起動しています。準備ができると自動でこのワークスペースに参加します。\u{1e}" +
-"{spec} のクラウド環境を起動中…\u{1e}" +
 "クラウド Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "キャンセル\u{1e}" +
@@ -34677,8 +34662,7 @@ let ko_packed : String =
 "이 클라우드 환경을 제거하고 모든 데이터를 영구적으로 삭제합니다. 요금제에 슬롯이 포함되어 있다면 언제든 다시 켤 수 있습니다.\u{1e}" +
 "클라우드 Station을 삭제했습니다\u{1e}" +
 "현재 워크스페이스에 연결되어 있으며 유휴 시 자동으로 절전됩니다\u{1e}" +
-"켜면 관리형 클라우드에서 시작해 현재 워크스페이스에 연결되며 유휴 시 자동으로 절전됩니다.\u{1e}" +
-"클라우드 Station 활성화\u{1e}" +
+"클라우드에서 시작해 이 워크스페이스에 참여하며, 유휴 시 자동으로 절전됩니다.\u{1e}" +
 "{spec}, 유휴 시 자동으로 절전됩니다\u{1e}" +
 "{spec}, 요금제에 {limit}대 포함됨\u{1e}" +
 "한도에 도달했습니다\u{1e}" +
@@ -34686,8 +34670,7 @@ let ko_packed : String =
 "최대 {limit}대\u{1e}" +
 "4코어 8 GB Linux\u{1e}" +
 "클라우드\u{1e}" +
-"아직 꺼져 있습니다. 워크스페이스 소유자나 관리자가 켜면 이 클라우드 Station이 연결됩니다.\u{1e}" +
-"현재 사용할 수 있는 클라우드 Station 슬롯이 없습니다.\u{1e}" +
+"사용 가능한 클라우드 Station 슬롯이 없습니다. 같은 계정의 다른 워크스페이스에서 사용 중일 수 있습니다.\u{1e}" +
 "꺼짐\u{1e}" +
 "내 L4ES\u{1e}" +
 "Monoid 클라우드\u{1e}" +
@@ -34697,7 +34680,7 @@ let ko_packed : String =
 "{used} / {limit}대 활성화됨\u{1e}" +
 "바로 쓸 수 있는 {spec} 클라우드 환경\u{1e}" +
 "다시 시도\u{1e}" +
-"현재 워크스페이스에 안전 모드가 켜져 있습니다. 시작 후 신뢰할 수 있는 기기에서 참여를 승인하세요.\u{1e}" +
+"보안 모드가 켜져 있습니다. 시작 후 신뢰할 수 있는 기기에서 승인하세요.\u{1e}" +
 "시작 중…\u{1e}" +
 "{spec}, {remaining}대 더 사용 가능\u{1e}" +
 "{spec}, {limit}대 사용 가능\u{1e}" +
@@ -34705,7 +34688,6 @@ let ko_packed : String =
 "공급자\u{1e}" +
 "2코어 4 GB Linux\u{1e}" +
 "{spec} 클라우드 환경을 시작하는 중입니다. 준비되면 현재 워크스페이스에 자동으로 참여합니다.\u{1e}" +
-"{spec} 클라우드 환경 시작 중…\u{1e}" +
 "클라우드 Station\u{1e}" +
 "{ready}. {usage}\u{1e}" +
 "취소\u{1e}" +

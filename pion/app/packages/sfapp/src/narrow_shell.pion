@@ -1079,11 +1079,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(.CloudSlot(slot)) =>
     made("cloud-slot/" + slot.to_string(), fn(p, core, here, frame, _stint, _acts) {
-      sfpages::cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) { sfbase::app.nav.replace(.Setting(.Station(addr))) }, open_pending=fn(id) { sfbase::app.nav.replace(.Setting(.CloudPending(id))) }, on_back=core.pop, frame=frame)
+      let own = sfbase::Page::Setting(.CloudSlot(slot))
+      sfpages::cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) { sfbase::replace_page(own, .Setting(.Station(addr))) |> ignore }, open_pending=fn(id) { sfbase::replace_page(own, .Setting(.CloudPending(id))) |> ignore }, on_back=core.pop, frame=frame)
     })
     .Setting(.CloudPending(id)) =>
     made("cloud-pending/" + id, fn(p, core, here, frame, _stint, _acts) {
-      sfpages::cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) { sfbase::app.nav.replace(.Setting(.Station(addr))) }, open_pending=fn(next_id) { sfbase::app.nav.replace(.Setting(.CloudPending(next_id))) }, on_back=core.pop, frame=frame)
+      let own = sfbase::Page::Setting(.CloudPending(id))
+      sfpages::cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) { sfbase::replace_page(own, .Setting(.Station(addr))) |> ignore }, open_pending=fn(next_id) { sfbase::replace_page(own, .Setting(.CloudPending(next_id))) |> ignore }, on_back=core.pop, frame=frame)
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, frame, _stint, acts) {

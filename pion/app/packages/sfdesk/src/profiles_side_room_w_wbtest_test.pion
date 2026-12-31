@@ -896,3 +896,71 @@ test "stations_side_node places cloud slot before task rigs and keeps it visible
   sf::presenters_reset()
   sf::set_comma_look(false)
 }
+
+///|
+test "cloud station desktop place_route avoids 0-station onboarding and late response never hijacks picked station" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let used : signals::Signal[Double] = signals::signal(0.0)
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("loaded", codec::Json::True),
+        ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com"))]))),
+        ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))])),
+      ]))]))
+      "prefs" => Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])))
+      "stations" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")),
+        ("name", codec::Json::String("Willow")), ("online", codec::Json::True),
+      ]))]))
+      "workspace" =>
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("ws1")),
+        ("role", codec::Json::String("owner")),
+        ("cloud_station", codec::Json::Object(collections::ordered_map_from_array([
+          ("limit", codec::Json::Number(1.0, Option::None)), ("used", codec::Json::Number(used.get(), Option::None)),
+          ("size", codec::Json::String("standard")), ("scope", codec::Json::String("account")),
+        ]))),
+        ("managed", codec::Json::Array([])),
+      ])))
+      "rigs" => Some(codec::Json::Object(collections::ordered_map_from_array([("rigs", codec::Json::Array([]))])))
+      "devices" => Some(codec::Json::Object(collections::ordered_map_from_array([("devices", codec::Json::Array([]))])))
+      _ => Option::None
+    }
+  })
+  let w = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "lin@example.com" }
+  // With remaining quota > 0, missing CloudPending falls back to CloudSlot(1).
+  let key = sfbase::place_key("ws1", "stations")
+  sfbase::place_pick.put(key, settings::Route::CloudPending("gone"))
+  if place_route(src, w, "stations") != Some(settings::Route::CloudSlot(1)) {
+    panic("missing CloudPending with remaining quota must fall back to CloudSlot(1)")
+  }
+  // With quota exhausted (used == limit) and Willow present, missing CloudPending / CloudSlot falls back to Willow, never None.
+  used.set(1.0)
+  if place_route(src, w, "stations") != Some(settings::Route::Station("ws1/st1")) {
+    panic("missing CloudPending with no quota must fall back to first station, not 0-station onboarding")
+  }
+  sfbase::place_pick.put(key, settings::Route::CloudSlot(1))
+  if place_route(src, w, "stations") != Some(settings::Route::Station("ws1/st1")) {
+    panic("CloudSlot with no quota must fall back to first station, not 0-station onboarding")
+  }
+  // Late response guard: if user switched to Willow, cloud_route_moved must not hijack the selection.
+  sfbase::place_pick.put(key, settings::Route::Station("ws1/st1"))
+  if cloud_route_moved("ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
+    panic("cloud_route_moved must return false when user navigated away")
+  }
+  if sfbase::place_pick.get(key) != Some(settings::Route::Station("ws1/st1")) {
+    panic("late cloud response hijacked user selection")
+  }
+  // When user is still on CloudSlot(1), cloud_route_moved transitions cleanly to CloudPending("cloud-1").
+  sfbase::place_pick.put(key, settings::Route::CloudSlot(1))
+  if !cloud_route_moved("ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
+    panic("cloud_route_moved must transition active CloudSlot(1)")
+  }
+  if sfbase::place_pick.get(key) != Some(settings::Route::CloudPending("cloud-1")) {
+    panic("cloud_route_moved did not store CloudPending(\"cloud-1\")")
+  }
+}
