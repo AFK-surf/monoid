@@ -4144,7 +4144,7 @@ function r29EvalRhs(src, p, lineOf, lookup) {
     const spans = [];
     let q = p;
     while (q < src.length) {
-      while (q < src.length && (src[q] === " " || src[q] === "\t")) q++;
+      while (q < src.length && /\s/.test(src[q])) q++;
       if (src[q] === '"') {
         const startLine = lineOf(q);
         let j = q + 1;
@@ -4153,6 +4153,12 @@ function r29EvalRhs(src, p, lineOf, lookup) {
         spans.push({ s: sql.length, e: sql.length + val.length, lineAt: () => startLine });
         sql += val;
         q = j + 1;
+      } else if (src[q] === "(") {
+        const close = r29MatchParen(src, q);
+        const ln = lineOf(q);
+        spans.push({ s: sql.length, e: sql.length + 1, lineAt: () => ln });
+        sql += SQL_VALUE;
+        q = close + 1;
       } else {
         const idm = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(src.slice(q));
         if (idm) {
@@ -5799,6 +5805,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       ["OK: EXISTS json_each beside JOIN", mq("SELECT c.id FROM chat c JOIN station s ON s.address = c.station WHERE EXISTS (SELECT 1 FROM json_each(?1) k WHERE k.value = c.id)"), 0],
       ["OK: unqualified local column arg", mq("FROM chat c, json_each(payload) j"), 0],
       ["OK: outer and inner qualified args together", mq("SELECT (SELECT count(*) FROM thread t, json_each(json_patch(o.json, t.json)) j) FROM chat o"), 0],
+      ["cut: json_each on the second line of a `let`", 'fn a() -> Unit {\n  let head = "WITH k AS (SELECT value AS id" +\n    " FROM json_each(?1)) "\n  run(head + "SELECT c.id FROM chat c JOIN k ON c.id = k.id")\n}\n', 1],
+      ["cut: the same in a top-level constant", 'let HEAD : String = "WITH k AS (" +\n"SELECT value AS id FROM json_each(?1)) "\nfn a() -> Unit {\n  run(HEAD + "SELECT c.id FROM chat c JOIN k ON c.id = k.id")\n}\n', 1],
+      ["cut: the same in a FROM part", 'fn a() -> Unit {\n  let from = " FROM" +\n    " json_each(?1) AS k"\n  run("SELECT c.id" + from + " JOIN chat c ON c.id = k.value")\n}\n', 1],
+      ["cut: json_each after an `(if …)` piece", 'fn a(b : Bool) -> Unit {\n  let base = "SELECT s.id" + (if b { ", s.bot" } else { "" }) + " FROM json_each(?1) AS j"\n  run(base + " JOIN slack_said s ON s.id = j.value")\n}\n', 1],
+      ["cut: on one line (baseline)", 'fn a() -> Unit {\n  let head = "WITH k AS (SELECT value AS id" + " FROM json_each(?1)) "\n  run(head + "SELECT c.id FROM chat c JOIN k ON c.id = k.id")\n}\n', 1],
     ];
     for (const [name, text, want] of r29Cases) {
       const got = jsonEachBareJoinsOf(text);
@@ -5835,6 +5846,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonEachBareJoinsOf(apartBack + belowSrc).length === 2, "rule 29 scope: later fn src must not hide chat_apart_filter");
     assert(jsonEachBareJoinsOf(formerBack + belowHead).length === 2, "rule 29 scope: later fn head must not hide former_records:96");
     assert(jsonEachBareJoinsOf(aboveHarmless + apartSrc).length === 0, "rule 29 scope: harmless fn above chat_apart_filter must not false-positive");
+    const r3Once = (t, a, b) => { assert(t.split(a).length === 2, "rule 29 r3 probe target missing: " + a); return t.replace(a, b); };
+    const formerSplit = r3Once(formerBack, ", owned AS (SELECT value AS ws FROM json_each(?1))", '," +\n  " owned AS (SELECT value AS ws FROM json_each(?1))');
+    assert(jsonEachBareJoinsOf(formerSplit).map((h) => h.line).join(",") === "97,97", "rule 29 r3: former_records split head must still report 97,97");
+    const archiveBad = r3Once(read("packages/views/src/archive_view.pion"), '(cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value', '(cols + "JOIN thread AS t ON t.station = c.station AND t.id = c.thread WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value');
+    assert(jsonEachBareJoinsOf(archiveBad).map((h) => h.line).join(",") === "1273", "rule 29 r3: archive_view:1273 bare JOIN after cols must report 1273");
   }
   console.log("check-structure self-test: ok");
 }
