@@ -2389,6 +2389,7 @@ test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps n
   })
   r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "stationRates" }, fn(_) { () })
   rv_must(wire_delta_view("stationRates", false) && wire_delta_view("stationRates", true), "wire_delta_view must cover stationRates keyed=false and keyed=true")
+  rv_must(wire_delta_view("passwords", false) && wire_delta_view("passwords", true), "wire_delta_view must cover passwords keyed=false and keyed=true")
   // 1. Off-bus unkeyed (`keyed=false`)
   match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
     Some(CoreEvent::Value(1L, v, None)) => {
@@ -2857,4 +2858,50 @@ test "view_as_json_from reuses unchanged Composer arrays, elements, and key orde
   rv_must(json_equal(j3, want3) && rv_field_keys(j3) == rv_field_keys(want3), "opt flip matches fresh and key order")
   let a3 = rv_arr_of(j3, "files")
   rv_must(physical_equal(a2[0], a3[0]) && physical_equal(a2[1], a3[1]), "opt flip reuses file elements")
+}
+
+test "view_as_json_from reuses unchanged Rigs, RigRequestRow, and Devices Json pointers" {
+  let req = fn(id : String, status : String) {
+    core_bus::TypedRigRequestRow::{
+      id, station: "w/s1", session: "ses", chat: "c1", title: "T", by: "b", reason: "r",
+      timeout_kind: "idle", timeout_seconds: Some(60L), at: Some(9007199254740993L), status, target_station: None,
+    }
+  }
+  let rig = fn(id : String, open : Bool, reqs : Array[core_bus::TypedRigRequestRow]) {
+    core_bus::TypedRigRow::{
+      id, name: id, owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: None,
+      mine: true, code: "C", vouched: true, reached: Some(true), known: true, open, offline: None,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of(reqs),
+      host: None, software: None, network: None,
+    }
+  }
+  let q0 = req("q0", "pending")
+  let q1 = req("q1", "pending")
+  let r0 = rig("r0", false, [q0, q1])
+  let r1 = rig("r1", false, [])
+  let rv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0, r1]) })
+  let rj0 = view_as_json(rv0)
+  let r0_ed = rig("r0", false, [q0, req("q1", "granted")])
+  let rv1 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0_ed, r1]) })
+  let rj1 = view_as_json_from(Some((rv0, rj0)), rv1)
+  rv_must(json_equal(rj1, view_as_json(rv1)), "patched rigs equals fresh")
+  guard base_codec::json_get(rj0, "rigs") is Some(base_codec::Json::Arr(ra0)) && base_codec::json_get(rj1, "rigs") is Some(base_codec::Json::Arr(ra1)) else { panic("rigs arr") }
+  rv_must(physical_equal(ra0[1], ra1[1]) && !physical_equal(ra0[0], ra1[0]), "unchanged rig reuses Json pointer")
+  guard base_codec::json_get(ra0[0], "requests") is Some(base_codec::Json::Arr(qa0)) && base_codec::json_get(ra1[0], "requests") is Some(base_codec::Json::Arr(qa1)) else { panic("reqs arr") }
+  rv_must(physical_equal(qa0[0], qa1[0]) && !physical_equal(qa0[1], qa1[1]), "unchanged request reuses Json pointer")
+  let dev = fn(id : String, open : Bool) {
+    core_bus::TypedDeviceRow::{
+      id, name: id, kind: "serial", target: "/dev/tty", baud: Some(115200L), model: None, protocols: None, paired: None,
+      via: "rig", station: "r0", station_name: "R0", owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      mine: true, online: Some(true), open, own_open: open, grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    }
+  }
+  let dv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", false), dev("d1", false)]) })
+  let dj0 = view_as_json(dv0)
+  let dv1 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", true), dev("d1", false)]) })
+  let dj1 = view_as_json_from(Some((dv0, dj0)), dv1)
+  rv_must(json_equal(dj1, view_as_json(dv1)), "patched devices equals fresh")
+  guard base_codec::json_get(dj0, "devices") is Some(base_codec::Json::Arr(da0)) && base_codec::json_get(dj1, "devices") is Some(base_codec::Json::Arr(da1)) else { panic("devs arr") }
+  rv_must(physical_equal(da0[1], da1[1]) && !physical_equal(da0[0], da1[0]), "unchanged device reuses Json pointer")
 }

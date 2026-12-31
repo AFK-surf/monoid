@@ -6,8 +6,28 @@ import "codecgen_rt"
 pub fn CardQuestion::to_json_value(self : CardQuestion) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("question", base_codec::json_str(self.question)))
+  match self.context {
+    Some(_v) => _fields.push(("context", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.quote {
+    Some(_v) => _fields.push(("quote", _v.to_json_value()))
+    None => ()
+  }
   match self.multiple {
     Some(_v) => _fields.push(("multiple", base_codec::json_bool(_v)))
+    None => ()
+  }
+  match self.optional {
+    Some(_v) => _fields.push(("optional", base_codec::json_bool(_v)))
+    None => ()
+  }
+  match self.allow_text {
+    Some(_v) => _fields.push(("allowText", base_codec::json_bool(_v)))
+    None => ()
+  }
+  match self.placeholder {
+    Some(_v) => _fields.push(("placeholder", base_codec::json_str(_v)))
     None => ()
   }
   _fields.push(("options", { let _arr0 : Array[base_codec::Json] = []; for _i0 in 0..<self.options.length() { _arr0.push(self.options[_i0].to_json_value()) }; base_codec::json_arr(_arr0) }))
@@ -31,11 +51,56 @@ fn CardQuestion::_from_json_at(v : base_codec::Json, path : String) -> Result[Ca
       Err(e) => return Err(e)
     }
   }
+  let f_context = match base_codec::json_obj_get(_fs, "context") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "context") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_quote = match base_codec::json_obj_get(_fs, "quote") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match CardQuote::_from_json_at(_raw, path + "." + "quote") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   let f_multiple = match base_codec::json_obj_get(_fs, "multiple") {
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
     match codecgen_rt::as_bool(_raw, path + "." + "multiple") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_optional = match base_codec::json_obj_get(_fs, "optional") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_bool(_raw, path + "." + "optional") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_allow_text = match base_codec::json_obj_get(_fs, "allowText") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_bool(_raw, path + "." + "allowText") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_placeholder = match base_codec::json_obj_get(_fs, "placeholder") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "placeholder") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
@@ -50,7 +115,12 @@ fn CardQuestion::_from_json_at(v : base_codec::Json, path : String) -> Result[Ca
   }
   Ok(CardQuestion::{
     question: f_question,
+    context: f_context,
+    quote: f_quote,
     multiple: f_multiple,
+    optional: f_optional,
+    allow_text: f_allow_text,
+    placeholder: f_placeholder,
     options: f_options,
   })
 }

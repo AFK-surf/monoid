@@ -108,6 +108,13 @@ pub struct Workbench {
   mut card_picks : Array[Int]
   mut card_question : Int
   mut card_answers : Array[Array[Int]]
+  mut card_notes : Array[String]
+  mut card_note_editing : Bool
+  mut card_submitting : Option[(Int64, codec::Json)]
+  mut card_options_visible : Bool
+  mut card_note_visible : Bool
+  mut card_ctx_scroll : Int
+  mut card_meta_cap : Int
   mut card_notice : String
   mut keymap_scroll : Int
   mut command_result : codec::Json
@@ -122,6 +129,7 @@ pub struct Workbench {
   hits : Array[Hit]
   mut mouse_drag : Option[(widgets::Pane, Int)]
   mut cols : Int
+  mut rows : Int
 }
 
 pub fn Workbench::new(client_prefix : String) -> Workbench {
@@ -139,8 +147,8 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
     cache: richtext::HistoryCache::new(), history_dirty: true, history_width: 0, transcript: [], seen_seq: 0L,
     arrivals: 0, visible_height: 0, selected_message: -1, anchor_seq: None, anchor_requested: false, draft_cleared: false, collapsed: Map::new(), quote: [], pending: [],
     send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: codec::Json::Null,
-    selection: 0, card_picks: [], card_question: 0, card_answers: [], card_notice: "", keymap_scroll: 0, command_result: codec::Json::Null, find_hits: [], find_index: -1, search_text: "",
-    completion_token: "", completion_remote: [], completion_extra: [], completion_skills: [], create: NewChatForm::new(), hits: [], mouse_drag: None, cols: 0,
+    selection: 0, card_picks: [], card_question: 0, card_answers: [], card_notes: [], card_note_editing: false, card_submitting: None, card_options_visible: true, card_note_visible: true, card_ctx_scroll: 0, card_meta_cap: 1, card_notice: "", keymap_scroll: 0, command_result: codec::Json::Null, find_hits: [], find_index: -1, search_text: "",
+    completion_token: "", completion_remote: [], completion_extra: [], completion_skills: [], create: NewChatForm::new(), hits: [], mouse_drag: None, cols: 0, rows: 0,
   }
 }
 
@@ -256,6 +264,7 @@ pub fn Workbench::save_draft(self : Workbench) -> Array[Action] {
 }
 
 fn Workbench::leave_workspace(self : Workbench, actions : Array[Action], save_draft : Bool = true) -> Unit {
+  self.reset_card_state()
   self.clear_chat(actions, save_draft=save_draft)
   if self.workspace != "" {
     actions.push(drop("chats", self.chat_scope()))
@@ -308,6 +317,7 @@ fn Workbench::choose_workspace(self : Workbench) -> Array[Action] {
 }
 
 pub fn Workbench::auth_link(self : Workbench, url : String, listening : Bool) -> Unit {
+  self.reset_card_state()
   self.mode = Mode::Auth
   self.auth_url = if http_url(url) { url } else { "" }
   self.auth_listening = listening
@@ -328,6 +338,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, v
       let accounts = richtext::items(value)
       if accounts.length() == 0 {
         let actions = []
+        self.reset_card_state()
         self.leave_workspace(actions, save_draft=false)
         self.mode = Mode::Auth
         self.account = ""
@@ -337,8 +348,10 @@ pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, v
         actions
       } else {
         let active = words(accounts[0], "sub")
+        let next_viewer = words(accounts[0], "email")
         let actions = []
         if self.account != "" && self.account != active {
+          self.reset_card_state()
           self.leave_workspace(actions, save_draft=false)
           self.workspaces = []
         }
@@ -351,7 +364,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, v
           self.result_error = false
         }
         self.account = active
-        self.viewer = words(accounts[0], "email")
+        self.viewer = first(words(field(self.chat, "me"), "email"), words(accounts[0], "email"))
         for action in self.choose_workspace() { actions.push(action) }
         actions
       }

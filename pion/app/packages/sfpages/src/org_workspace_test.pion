@@ -37,7 +37,7 @@ test "organization direct security open shows no draft or activation control" {
 }
 
 test "fleet excludes managed rigs and blank warnings add no lines" {
-  let managed = so_obj([("managed", settings::str("org")), ("open", codec::Json::True)])
+  let managed = so_rig("org", None, None, more=[("managed", settings::str("org")), ("open", codec::Json::True)])
   let rigs = [managed, so_rig("private", Some(false), None)]
   let fleet = so_fleet([], rigs, [], so_glance([], rigs))
   if fleet.rigs != 1 || fleet.rigs_open != 0 { panic("organization counted as personal") }

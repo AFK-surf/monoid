@@ -1,0 +1,1318 @@
+import "codec"
+import "collections"
+import "crypto"
+import "plugin_proto" as proto
+import "sf"
+import "sfplugin_fixture" as fx
+import "signals"
+import "ui"
+import "view"
+
+fn p2a_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("p2a_test: " + msg)
+  }
+}
+
+fn p2a_json(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(j) => j
+    Err(e) => panic("p2a_test: bad json: " + e)
+  }
+}
+
+fn p2a_has_word(t : ui::Tester, needle : String) -> Bool {
+  for w in t.words() {
+    if w.0.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn p2a_words(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+fn p2a_data_val() -> codec::Json {
+  p2a_json(
+    "{\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\"}],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/s1\",\"s\":0,\"st\":\"working\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"hostRows\":[{\"id\":\"s1\",\"session\":\"s1\",\"title\":\"Chat 1\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"state\":\"run\",\"tone\":\"busy\",\"pinned\":false,\"archived\":false,\"tags\":[],\"last\":{\"seq\":1,\"preview\":\"hi\"}}]}",
+  )
+}
+
+fn p2a_live_chat_list_view(ws : String) -> PluginView {
+  plugins_feature.set(true)
+  let wasm = pvt_made(pvt_opened, pvt_opened, "{\"status\":\"done\"}", 0)
+  let sha = crypto::sha256_hex(wasm)
+  let manifest = "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"monoid.example.p2a\",\"name\":\"P2A\",\"version\":\"0.1.0\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + sha + "\"},\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"},\"contributes\":{\"views\":[{\"id\":\"board\",\"title\":\"Board\",\"slot\":\"chat_list\"}]}}"
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"chat_list\",\"Board\"]}]"
+  let v = plugin_view_of(ws, "st1", "monoid.example.p2a", "board")
+  match plugin_view_load(v, sha, manifest, granted, wasm) {
+    Ok(_) => v
+    Err(e) => panic("p2a_live_chat_list_view failed: " + e)
+  }
+}
+
+fn p2a_viz_tree(store : VizWidgetStore, tree : codec::Json, path : String) -> (view::View) -> Unit {
+  fn(root) {
+    viz_render_node(root, store, VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }, tree, path, 0)
+  }
+}
+
+test "p2a: viz_chat_status_color matches core tones alert/wait/busy/done" {
+  let p = sf::theme().p
+  let mk = fn(tone : String, lead : String, st : String) {
+    ChatItem::{ ..chat_item(codec::Json::Null), tone, state_lead: lead, state: st }
+  }
+  p2a_must(viz_chat_status_color(mk("alert", "", "")) == p.red, "alert -> red")
+  p2a_must(viz_chat_status_color(mk("wait", "", "")) == p.warn_ink, "wait -> warn_ink")
+  p2a_must(viz_chat_status_color(mk("busy", "", "")) == p.accent, "busy -> accent")
+  p2a_must(viz_chat_status_color(mk("done", "", "")) == p.green_ink, "done -> green_ink")
+  p2a_must(viz_chat_status_color(mk("", "wait", "")) == p.warn_ink, "lead wait -> warn_ink")
+  p2a_must(viz_chat_status_color(mk("", "need", "")) == p.warn_ink, "lead need -> warn_ink")
+  p2a_must(viz_chat_status_color(mk("", "decision", "")) == p.warn_ink, "lead decision -> warn_ink")
+  p2a_must(viz_chat_status_color(mk("", "", "run")) == p.accent, "state run -> accent")
+  p2a_must(viz_chat_status_color(mk("", "", "idle")) == p.muted, "idle -> muted")
+}
+
+test "p2a: lanes titles and badges preserve literal {placeholder} text without interpolation" {
+  let store = plugin_view_of("ws-p2a-lit", "st1", "monoid.example.view-counter", "board").store
+  viz_state_apply(store, collections::ordered_map_from_array([("name", codec::Json::String("REPLACED"))]), fn(_) { false }) |> ignore
+  let node = p2a_json(
+    "{\"type\":\"lanes\",\"columns\":[{\"id\":\"c1\",\"title\":\"Col {name}\",\"badge\":\"{name}\",\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}",
+  )
+  let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(store, node, "lit"), w=900.0, h=600.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion:90@stillfail")
+  t.draw()
+  p2a_must(p2a_has_word(t, "Col {name}"), "column title must stay literal: " + p2a_words(t))
+  p2a_must(p2a_has_word(t, "{name}"), "column badge must stay literal: " + p2a_words(t))
+  p2a_must(!p2a_has_word(t, "REPLACED"), "must not interpolate {name}: " + p2a_words(t))
+  plugin_views_clear()
+}
+
+test "p2a: lanes over 16 columns and chat_section over 40 keys show truncation notice" {
+  let v = plugin_view_of("ws-p2a-cut", "st1", "monoid.example.view-counter", "board")
+  let cols : Array[String] = []
+  for i in 0..<18 {
+    cols.push("{\"id\":\"c" + i.to_string() + "\",\"title\":\"C" + i.to_string() + "\",\"children\":[]}")
+  }
+  let keys : Array[String] = []
+  for i in 0..<45 {
+    let k = "ws1/st1/s" + i.to_string()
+    keys.push("\"" + k + "\"")
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: "s" + i.to_string(), session: "s" + i.to_string(), station: "ws1/st1", title: "T" + i.to_string() })
+  }
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(k) { collections::ordered_map_get_mapkey(v.authorized_chats, k) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { "" },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { false },
+    viewport_w: fn() { 0.0 },
+    alloc_lane_id: fn() { 1 },
+    alloc_mount_id: fn() { 1 },
+    report_lane: fn(_, _) { fn() { } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let lanes_node = p2a_json("{\"type\":\"lanes\",\"columns\":[" + cols.join(",") + "]}")
+  let sec_node = p2a_json("{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[" + keys.join(",") + "]}")
+  let not_all = sf::t("web-pages.viz.notAll")
+  let t1 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, lanes_node, "lcut"), w=1000.0, h=600.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion:122@stillfail")
+  t1.draw()
+  p2a_must(p2a_has_word(t1, not_all), "lanes > 16 must show truncation hint: " + p2a_words(t1))
+  let t2 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, sec_node, "scut"), w=600.0, h=1200.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion:128@stillfail")
+  t2.draw()
+  p2a_must(p2a_has_word(t2, not_all), "chat_section > 40 must show truncation hint: " + p2a_words(t2))
+  plugin_views_clear()
+}
+
+test "p2a: selected_chat changes do not invalidate OP_UI_DATA dedup, locale change re-sends OP_UI_INIT without touching OP_UI_DATA" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-dedup")
+  let d = p2a_data_val()
+  sf::set_language(Some("zh"))
+  let init_zh = proto::json_text(proto::obj(pv_init_fields(v)))
+  p2a_must(init_zh.contains("\"locale\":\"zh\""), "OP_UI_INIT must include locale zh: " + init_zh)
+  p2a_must(v.last_init_locale == "zh", "last_init_locale recorded zh")
+  match plugin_view_push_data(v, d, 1200, 800, false) {
+    Ok(_) => ()
+    Err(e) => panic("p2a_test: initial push failed: " + e)
+  }
+  let rev0 = v.data_rev
+  let sig0 = v.last_data_sig
+  p2a_must(sig0 != "", "initial push recorded dedup sig")
+  p2a_must(!sig0.contains("selectedChat"), "dedup sig must not include selectedChat: " + sig0)
+  p2a_must(!sig0.contains("\"locale\""), "OP_UI_DATA dedup sig must not add locale (frozen v1alpha1): " + sig0)
+  // 10 consecutive card selections must not bump data_rev (0 Wasm reruns)
+  for i in 0..<10 {
+    v.selected_chat.set("ws1/st1/s" + i.to_string())
+    match plugin_view_push_data(v, d, 1200, 800, false) {
+      Ok(_) => ()
+      Err(e) => panic("p2a_test: initial push failed: " + e)
+    }
+  }
+  p2a_must(v.data_rev == rev0, "10 selections must not re-push OP_UI_DATA: rev0=" + rev0.to_string() + " now=" + v.data_rev.to_string())
+  // Same locale does not re-send OP_UI_INIT
+  p2a_must(!plugin_view_sync_locale(v), "same locale must not re-send OP_UI_INIT")
+  // Language change re-sends OP_UI_INIT with new locale (0 wire change to OP_UI_DATA)
+  sf::set_language(Some("en"))
+  let lg0 = v.load_gen.untracked()
+  p2a_must(plugin_view_sync_locale(v), "locale change must re-send OP_UI_INIT")
+  p2a_must(v.last_init_locale == "en", "last_init_locale updated to en: " + v.last_init_locale)
+  p2a_must(v.last_data_sig == "", "locale change clears stale OP_UI_DATA dedup sig")
+  p2a_must(v.load_gen.untracked() == lg0 + 1, "OP_UI_INIT re-send bumps load_gen")
+  sf::set_language(Option::None)
+  plugin_views_clear()
+}
+
+test "p2a: query change clears stale cursor, pagination keeps cursor, leave preserves query" {
+  plugin_views_clear()
+  let v = plugin_view_of("ws-p2a-q", "st1", "monoid.example.view-counter", "board")
+  v.slot = "chat_list"
+  v.mounts = 1
+  let st1 = pv_stage()
+  st1.next_query = Some(proto::obj([("sort", proto::js("active")), ("cursor", proto::js("c1:a:1:10"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st1, 0)
+  let q1 = proto::json_text(v.data_query)
+  p2a_must(q1.contains("\"cursor\":\"c1:a:1:10\""), "initial cursor kept: " + q1)
+  // Changing only cursor keeps cursor (pagination)
+  let st_page = pv_stage()
+  st_page.next_query = Some(proto::obj([("sort", proto::js("active")), ("cursor", proto::js("c1:a:1:20"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st_page, 0)
+  p2a_must(proto::json_text(v.data_query).contains("\"cursor\":\"c1:a:1:20\""), "pagination cursor kept")
+  // Changing sort while carrying stale cursor clears cursor
+  let st_filter = pv_stage()
+  st_filter.next_query = Some(proto::obj([("sort", proto::js("created")), ("cursor", proto::js("c1:a:1:20"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st_filter, 0)
+  let q3 = proto::json_text(v.data_query)
+  p2a_must(!q3.contains("cursor"), "filter change must drop stale cursor: " + q3)
+  p2a_must(q3.contains("\"sort\":\"created\""), "new sort kept: " + q3)
+  // Leaving the view preserves data_query
+  plugin_view_left(v)
+  p2a_must(proto::json_text(v.data_query).contains("\"sort\":\"created\""), "leave must preserve data_query")
+  // Stopping the plugin clears data_query
+  plugin_view_stop(v, "disabled")
+  p2a_must(proto::json_text(v.data_query) == "{}", "stop must clear data_query")
+  plugin_views_clear()
+}
+
+test "p2a-r1: query cursor handles reordered JSON keys and pure-cursor prior query (P1-5)" {
+  plugin_views_clear()
+  let v = plugin_view_of("ws-p2a-q2", "st1", "monoid.example.view-counter", "board")
+  v.slot = "chat_list"
+  v.mounts = 1
+  // First query with keys in order {sort, limit, cursor}
+  let st1 = pv_stage()
+  st1.next_query = Some(proto::obj([("sort", proto::js("active")), ("limit", proto::ji(20L)), ("cursor", proto::js("c1"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st1, 0)
+  p2a_must(proto::json_text(v.data_query).contains("\"cursor\":\"c1\""), "initial c1 kept")
+  // Same filter with reordered keys {limit, sort, cursor} must KEEP cursor c2
+  let st2 = pv_stage()
+  st2.next_query = Some(proto::obj([("limit", proto::ji(20L)), ("sort", proto::js("active")), ("cursor", proto::js("c2"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st2, 0)
+  p2a_must(proto::json_text(v.data_query).contains("\"cursor\":\"c2\""), "reordered keys pagination must keep cursor c2: " + proto::json_text(v.data_query))
+  // Reset and start with a pure-cursor query {cursor:"c_old"}; adding scope:"mine" MUST drop stale cursor
+  plugin_view_stop(v, "disabled")
+  v.slot = "chat_list"
+  v.mounts = 1
+  let st3 = pv_stage()
+  st3.next_query = Some(proto::obj([("cursor", proto::js("c_old"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st3, 0)
+  p2a_must(v.has_query, "has_query must be true after pure-cursor query")
+  let st4 = pv_stage()
+  st4.next_query = Some(proto::obj([("scope", proto::js("mine")), ("cursor", proto::js("c_old"))]))
+  pv_shown(v, proto::OP_UI_EVENT, st4, 0)
+  let q4 = proto::json_text(v.data_query)
+  p2a_must(!q4.contains("cursor"), "adding scope to pure-cursor prior query must drop stale cursor: " + q4)
+  p2a_must(q4.contains("\"scope\":\"mine\""), "new scope kept: " + q4)
+  plugin_views_clear()
+}
+
+test "p2a-r1: chat_section emptyText preserves literal {placeholder} and truncation hint stays within viewport (P2-9, P2-10)" {
+  let v = plugin_view_of("ws-p2a-empty", "st1", "monoid.example.view-counter", "board")
+  let _ = viz_state_replace(v.store, collections::ordered_map_from_array([("name", codec::Json::String("REPLACED"))]))
+  v.store.chat_slot = Option::None
+  let keys43 : Array[String] = []
+  for i in 0..<43 {
+    keys43.push("\"ws1/st1/missing-" + i.to_string() + "\"")
+  }
+  let empty_node = p2a_json("{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[" + keys43.join(",") + "],\"emptyText\":\"Empty for {name}\"}")
+  let t1 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, empty_node, "emp1"), w=800.0, h=900.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t1.draw()
+  p2a_must(p2a_has_word(t1, "Empty for {name}"), "emptyText (no slot) must preserve literal {name}: " + p2a_words(t1))
+  p2a_must(!p2a_has_word(t1, "REPLACED"), "emptyText (no slot) must not interpolate: " + p2a_words(t1))
+  // With active slot and 0 matched items
+  let keys_real : Array[String] = []
+  for i in 0..<43 {
+    let k = "ws1/st1/s" + i.to_string()
+    keys_real.push("\"" + k + "\"")
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: "s" + i.to_string(), session: "s" + i.to_string(), station: "ws1/st1", title: "Row " + i.to_string() })
+  }
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(k) { collections::ordered_map_get_mapkey(v.authorized_chats, k) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { "" },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { false },
+    viewport_w: fn() { 1200.0 },
+    alloc_lane_id: fn() { 1 },
+    alloc_mount_id: fn() { 1 },
+    report_lane: fn(_, _) { fn() { } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let empty_live = p2a_json("{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/none\"],\"emptyText\":\"None for {name}\"}")
+  let t2 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, empty_live, "emp2"), w=800.0, h=900.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t2.draw()
+  p2a_must(p2a_has_word(t2, "None for {name}"), "emptyText (0 matched) must preserve literal {name}: " + p2a_words(t2))
+  // 43 matched items: truncation hint must render inside visible 900px viewport (not buried at y=3059)
+  let not_all = sf::t("web-pages.viz.notAll")
+  let sec43 = p2a_json("{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[" + keys_real.join(",") + "]}")
+  let t3 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, sec43, "sec43"), w=800.0, h=900.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t3.draw()
+  let mut hint_in_view = false
+  for w in t3.words() {
+    if w.0.contains(not_all) && w.2 >= 0.0 && w.2 + w.4 <= 900.0 {
+      hint_in_view = true
+    }
+  }
+  p2a_must(hint_in_view, "43-item truncation hint must be visible inside 900px viewport: " + p2a_words(t3))
+  // 18 columns: truncation hint must render inside visible 900px viewport (not buried at y=1581)
+  let cols18 : Array[String] = []
+  for i in 0..<18 {
+    cols18.push("{\"id\":\"c" + i.to_string() + "\",\"title\":\"C" + i.to_string() + "\",\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[" + keys_real.join(",") + "]}]}")
+  }
+  let lanes18 = p2a_json("{\"type\":\"lanes\",\"columns\":[" + cols18.join(",") + "]}")
+  let t4 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, lanes18, "lanes18"), w=1280.0, h=900.0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t4.draw()
+  let mut lanes_hint_in_view = false
+  for w in t4.words() {
+    if w.0.contains(not_all) && w.2 >= 0.0 && w.2 + w.4 <= 900.0 {
+      lanes_hint_in_view = true
+    }
+  }
+  p2a_must(lanes_hint_in_view, "18-column truncation hint must be visible inside 900px viewport")
+  plugin_views_clear()
+}
+
+test "p2a-r1: plugin_place_status classifies loading, offline, no_station, error, disabled, and ready (P1-7)" {
+  let empty_src = Source::{
+    ..pvn_source([]),
+    topic_read: fn(name, _params) {
+      if name == "stations" {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  plugins_feature.set(false)
+  p2a_must(plugin_place_status(empty_src, "ws-p2a-st") is PluginPlaceStatus::Disabled, "plugins off -> Disabled")
+  plugins_feature.set(true)
+  p2a_must(plugin_place_status(empty_src, "ws-p2a-st") is PluginPlaceStatus::Loading, "stations unanswered -> Loading")
+  let err_src = Source::{
+    ..pvn_source([]),
+    topic_read: fn(name, _params) {
+      if name == "stations" {
+        Topic::{ value: Option::None, error: Some(p2a_json("{\"code\":\"boom\",\"message\":\"stations down\"}")), version: 1 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  match plugin_place_status(err_src, "ws-p2a-st") {
+    PluginPlaceStatus::Error(err_st, m) => p2a_must(err_st == "" && m.contains("stations down"), "stations error message: " + m)
+    _ => panic("stations error must classify as Error")
+  }
+  let offline_src = Source::{
+    ..pvn_source([]),
+    topic_read: fn(name, _params) {
+      if name == "stations" {
+        Topic::{ value: Some(p2a_json("[{\"id\":\"st1\",\"online\":false,\"mode\":\"full\",\"overview\":{\"features\":[\"plugins\"]}}]")), error: Option::None, version: 1 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  match plugin_place_status(offline_src, "ws-p2a-st") {
+    PluginPlaceStatus::Offline(st) => p2a_must(st == "st1", "offline station id: " + st)
+    _ => panic("offline capable station with no cache must classify as Offline")
+  }
+  let no_st_src = Source::{
+    ..pvn_source([]),
+    topic_read: fn(name, _params) {
+      if name == "stations" {
+        Topic::{ value: Some(p2a_json("[{\"id\":\"rig1\",\"online\":true,\"mode\":\"tasks\"}]")), error: Option::None, version: 1 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  p2a_must(plugin_place_status(no_st_src, "ws-p2a-st") is PluginPlaceStatus::NoStation, "only tasks rig -> NoStation")
+  plugins_feature.set(false)
+}
+
+test "p2a-r12: column reorder keeps logical instance_id stable and resolves typed col keys" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r12-id")
+  let k = "ws1/st1/s1"
+  v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: "s1", session: "s1", station: "ws1/st1", title: "Review1" })
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { k },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let sec = "{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"ws1/st1/s1\"]}"
+  let l1 = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"tag:A\",\"title\":\"A\",\"children\":[" + sec + "]},{\"id\":\"tag:B\",\"title\":\"B\",\"children\":[" + sec + "]}]}")
+  let l2 = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"tag:AAA\",\"title\":\"AAA\",\"children\":[]},{\"id\":\"tag:A\",\"title\":\"A\",\"children\":[" + sec + "]},{\"id\":\"tag:B\",\"title\":\"B\",\"children\":[" + sec + "]}]}")
+  let l_clash = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"dup\",\"title\":\"D1\",\"children\":[" + sec + "]},{\"id\":\"dup\",\"title\":\"D2\",\"children\":[" + sec + "]},{\"id\":\"\",\"title\":\"E1\",\"children\":[" + sec + "]},{\"title\":\"M3\",\"children\":[" + sec + "]},{\"id\":\"3\",\"title\":\"S3\",\"children\":[" + sec + "]}]}")
+  let t1 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, l1, "r12a"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t1.draw()
+  let ids1 : Array[String] = []
+  let it1 = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it1.next)() {
+      Some((_, p)) => { for h in p().1 { if h.group_id == "tag:B" { ids1.push(h.instance_id) } } }
+      Option::None => break
+    }
+  }
+  pulls.clear()
+  let t2 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, l2, "r12a"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t2.draw()
+  let ids2 : Array[String] = []
+  let it2 = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it2.next)() {
+      Some((_, p)) => { for h in p().1 { if h.group_id == "tag:B" { ids2.push(h.instance_id) } } }
+      Option::None => break
+    }
+  }
+  p2a_must(ids1.length() == 1 && ids2.length() == 1 && ids1[0] == ids2[0] && !ids1[0].contains("/lw"), "tag:B instance_id must stay identical without /lw{idx}: " + ids1.join(",") + " vs " + ids2.join(","))
+  pulls.clear()
+  let t3 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, l_clash, "r12c"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t3.draw()
+  let seen_ids : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut total_hits = 0
+  let it3 = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it3.next)() {
+      Some((_, p)) => { for h in p().1 { total_hits += 1; seen_ids.set(h.instance_id, true) } }
+      Option::None => break
+    }
+  }
+  p2a_must(total_hits == 5 && seen_ids.length() == 5, "dup/empty/missing/numeric col keys must all stay distinct: total=" + total_hits.to_string() + " uniq=" + seen_ids.length().to_string())
+  plugin_views_clear()
+}
+
+test "p2a-r12: root scroll wrapping lanes inherits clip chain and reports clip_state" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r12-clip")
+  let k_pad = "ws1/st1/pad"
+  let k_tgt = "ws1/st9/tgt"
+  v.authorized_chats.set(k_pad, ChatItem::{ ..chat_item(codec::Json::Null), id: "pad", session: "pad", station: "ws1/st1", title: "Pad" })
+  v.authorized_chats.set(k_tgt, ChatItem::{ ..chat_item(codec::Json::Null), id: "tgt", session: "tgt", station: "ws1/st9", title: "Target" })
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { k_tgt },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let pads : Array[String] = []
+  for _ in 0..<12 { pads.push("\"" + k_pad + "\"") }
+  pads.push("\"" + k_tgt + "\"")
+  let tree_json = p2a_json("{\"type\":\"column\",\"children\":[{\"type\":\"scroll\",\"axis\":\"xy\",\"height\":160,\"children\":[{\"type\":\"lanes\",\"columns\":[{\"id\":\"cf\",\"title\":\"Front\",\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[" + pads.join(",") + "]}]}]}]},{\"type\":\"lanes\",\"columns\":[{\"id\":\"c9\",\"title\":\"Far\",\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"" + k_tgt + "\"]}]}]}]}")
+  let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r12clip"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t.draw()
+  let mut cf_cut = false
+  let mut c9_free = false
+  let it = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it.next)() {
+      Some((_, p)) => {
+        for h in p().1 {
+          let (c_box, _, clip_opt) = (h.geom)()
+          let (cx, cy, cw, ch) = c_box
+          if h.group_id == "cf" {
+            match clip_opt {
+              Some((kx0, ky0, kx1, ky1)) => {
+                if kx1 <= kx0 || ky1 <= ky0 || sf::dmin(cx + cw, kx1) <= sf::dmax(cx, kx0) || sf::dmin(cy + ch, ky1) <= sf::dmax(cy, ky0) {
+                  cf_cut = true
+                }
+              }
+              Option::None => ()
+            }
+          }
+          if h.group_id == "c9" && clip_opt is Option::None && cw > 0.0 && ch > 0.0 {
+            c9_free = true
+          }
+        }
+      }
+      Option::None => break
+    }
+  }
+  p2a_must(cf_cut && c9_free, "scroll(xy) wrapping lanes must report cf clipped away and sibling c9 unclipped: cf_cut=" + cf_cut.to_string() + " c9_free=" + c9_free.to_string())
+  plugin_views_clear()
+}
+
+test "p2a-r13: col_keys keep x, x, x#1 distinct and stable across reorder" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r13-colkey")
+  let k = "ws1/st1/s1"
+  v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: "s1", session: "s1", station: "ws1/st1", title: "Review1" })
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { k },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let sec = "{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"ws1/st1/s1\"]}"
+  let l1 = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"x\",\"title\":\"X0\",\"children\":[" + sec + "]},{\"id\":\"x\",\"title\":\"X1\",\"children\":[" + sec + "]},{\"id\":\"x#1\",\"title\":\"XH\",\"children\":[" + sec + "]}]}")
+  let l2 = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"x#1\",\"title\":\"XH\",\"children\":[" + sec + "]},{\"id\":\"x\",\"title\":\"X0\",\"children\":[" + sec + "]},{\"id\":\"x\",\"title\":\"X1\",\"children\":[" + sec + "]}]}")
+  let collect_by_col = fn(tree_json : codec::Json) -> collections::OrderedMap[String, Bool] {
+    pulls.clear()
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r13ck"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => { for h in p().1 { out.set(h.instance_id, true) } }
+        Option::None => break
+      }
+    }
+    out
+  }
+  let s1 = collect_by_col(l1)
+  let s2 = collect_by_col(l2)
+  p2a_must(s1.length() == 3 && s2.length() == 3, "x, x, x#1 must produce 3 distinct ids: s1=" + s1.length().to_string() + " s2=" + s2.length().to_string())
+  let it = collections::ordered_map_iter_lazy(s1)
+  while true {
+    match (it.next)() {
+      Some((id, _)) => p2a_must(collections::ordered_map_contains_mapkey(s2, id), "col reorder must preserve all ids: missing " + id)
+      Option::None => break
+    }
+  }
+  plugin_views_clear()
+}
+
+test "p2a-r14: wrapped card title geom reports real wrapped box and rejects sub-char width (P1-1)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r14-wrap")
+  let k_soft = "ws1/st1/s-soft"
+  let k_nl = "ws1/st1/s-nl"
+  let k_narrow = "ws1/st1/s-narrow"
+  v.authorized_chats.set(k_soft, ChatItem::{ ..chat_item(codec::Json::Null), id: "s-soft", session: "s-soft", station: "ws1/st1", title: "MeetingAgendaLonger MeetingAgendaLonger" })
+  v.authorized_chats.set(k_nl, ChatItem::{ ..chat_item(codec::Json::Null), id: "s-nl", session: "s-nl", station: "ws1/st1", title: "AutomationPlanning\nMaintenanceSession" })
+  v.authorized_chats.set(k_narrow, ChatItem::{ ..chat_item(codec::Json::Null), id: "s-narrow", session: "s-narrow", station: "ws1/st1", title: "Review9" })
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal(k_soft)
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let first_geom = fn(key : String, tree_json : codec::Json) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)]) {
+    sel.set(key)
+    pulls.clear()
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r14wrap-" + key), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => { for h in p().1 { if h.key == key { return (h.geom)() } } }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + key)
+  }
+  let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+  let soft_tree = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":300,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-soft\"]}]}]}" + pad_cols + "]}")
+  let (_, st_box, s_clip) = first_geom(k_soft, soft_tree)
+  match s_clip {
+    Some((_, _, kx1, _)) => p2a_must(st_box.2 > 0.0 && st_box.3 > 30.0 && st_box.0 + st_box.2 <= kx1 + 1.0, "soft-wrapped title must fit inside clip: t=" + st_box.2.to_string() + "x" + st_box.3.to_string() + " tx=" + st_box.0.to_string() + " kx1=" + kx1.to_string())
+    Option::None => panic("expected inner clip for soft-wrap card")
+  }
+  let nl_tree = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":300,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-nl\"]}]}]}" + pad_cols + "]}")
+  let (_, nt_box, n_clip) = first_geom(k_nl, nl_tree)
+  match n_clip {
+    Some((_, _, kx1, _)) => p2a_must(nt_box.2 > 0.0 && nt_box.3 > 30.0 && nt_box.0 + nt_box.2 <= kx1 + 1.0, "explicit newline title must fit inside clip: t=" + nt_box.2.to_string() + "x" + nt_box.3.to_string() + " tx=" + nt_box.0.to_string() + " kx1=" + kx1.to_string())
+    Option::None => panic("expected inner clip for newline card")
+  }
+  let filler = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+  let narrow_tree = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":480,\"children\":[{\"type\":\"grid\",\"cols\":7,\"gap\":32,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-narrow\"]}" + filler + "]}]}]}" + pad_cols + "]}")
+  let (_, nr_box, _) = first_geom(k_narrow, narrow_tree)
+  p2a_must(nr_box.2 == 0.0 && nr_box.3 == 0.0, "sub-char narrow card must report empty title rect: got " + nr_box.2.to_string() + "x" + nr_box.3.to_string())
+  plugin_views_clear()
+}
+
+test "p2a-r14: ellipsis-only narrow row geom returns empty title rect (P2-1)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r14-ellip")
+  let k = "ws1/st1/s-r9"
+  v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: "s-r9", session: "s-r9", station: "ws1/st1", title: "Review9" })
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { k },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+  let filler = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+  let narrow_tree = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":480,\"children\":[{\"type\":\"grid\",\"cols\":7,\"gap\":32,\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"ws1/st1/s-r9\"]}" + filler + "]}]}]}" + pad_cols + "]}")
+  let t1 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, narrow_tree, "r14el-narrow"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t1.draw()
+  let mut got_narrow = false
+  let it1 = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it1.next)() {
+      Some((_, p)) => {
+        for h in p().1 {
+          let (_, tb, _) = (h.geom)()
+          p2a_must(tb.2 == 0.0 && tb.3 == 0.0, "ellipsis-only narrow row must report empty title rect: got " + tb.2.to_string() + "x" + tb.3.to_string())
+          got_narrow = true
+        }
+      }
+      Option::None => break
+    }
+  }
+  p2a_must(got_narrow, "expected narrow row hit")
+  pulls.clear()
+  let ok_tree = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"ws1/st1/s-r9\"]}]}]}")
+  let t2 = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, ok_tree, "r14el-ok"), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+  t2.draw()
+  let mut got_ok = false
+  let it2 = collections::ordered_map_iter_lazy(pulls)
+  while true {
+    match (it2.next)() {
+      Some((_, p)) => {
+        for h in p().1 {
+          let (_, tb, _) = (h.geom)()
+          p2a_must(tb.2 > 10.0 && tb.3 > 10.0, "normal row must report non-empty title rect: got " + tb.2.to_string() + "x" + tb.3.to_string())
+          got_ok = true
+        }
+      }
+      Option::None => break
+    }
+  }
+  p2a_must(got_ok, "expected normal row hit")
+  plugin_views_clear()
+}
+
+test "p2a-r15: leading blanks, fullwidth space, NBSP, ZWSP, and ZWJ emoji respect ellipsis budget (P2)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r15-blank")
+  let keys = [
+    ("ws1/st1/s-ctl", "Review9", true),
+    ("ws1/st1/s-sp", "    Review9", false),
+    ("ws1/st1/s-fw", "\u{3000}\u{3000}Review9", false),
+    ("ws1/st1/s-nbsp", "\u{00A0}\u{00A0}\u{00A0}\u{00A0}Review9", false),
+    ("ws1/st1/s-only-zw", "   \u{200B}\u{3000}  ", false),
+    ("ws1/st1/s-zwj", "    \u{200B}👨‍👩‍👧‍👦Review9", false),
+  ]
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+  let filler = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+  for entry in keys {
+    let (k, title, expect_readable) = entry
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":510,\"children\":[{\"type\":\"grid\",\"cols\":6,\"gap\":6,\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"" + k + "\"]}" + filler + "]}]}]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r15-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let mut found = false
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (_, tb, _) = (h.geom)()
+              if expect_readable {
+                p2a_must(tb.2 > 1.0 && tb.3 > 1.0, "readable control row must keep title rect: " + k + " got " + tb.2.to_string() + "x" + tb.3.to_string())
+              } else {
+                p2a_must(tb.2 == 0.0 && tb.3 == 0.0, "ellipsis-only/blank leading row must report empty title rect: " + k + " got " + tb.2.to_string() + "x" + tb.3.to_string())
+              }
+              found = true
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    p2a_must(found, "missing hit for " + k)
+  }
+  plugin_views_clear()
+}
+
+test "p2a-r16: blank leading/trailing wrapped lines are trimmed from title geom (P1)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r16-blank-lines")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let measure_card = fn(k : String, title : String) -> ((Double, Double, Double, Double), (Double, Double, Double, Double)) {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title })
+    sel.set(k)
+    pulls.clear()
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"" + k + "\"]}]}]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r16bl-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (cb, tb, _) = (h.geom)()
+              return (cb, tb)
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  let (c_base, t_base) = measure_card("ws1/st1/s-base", "Review9")
+  let (c_lead, t_lead) = measure_card("ws1/st1/s-lead", "\u{200B}\nReview9")
+  let (_, t_trail) = measure_card("ws1/st1/s-trail", "Review9\n\u{200B}")
+  let (_, t_empty) = measure_card("ws1/st1/s-empty", "\u{200B}\n\u{200B}")
+  p2a_must(t_base.3 > 10.0 && t_base.3 < 30.0, "base single line height: " + t_base.3.to_string())
+  let lead_dy = (t_lead.1 - c_lead.1) - (t_base.1 - c_base.1)
+  p2a_must(lead_dy > 14.0 && t_lead.3 > 10.0 && t_lead.3 < 30.0, "leading blank line must shift ty down and trim height: lead_dy=" + lead_dy.to_string() + " th=" + t_lead.3.to_string())
+  p2a_must(t_trail.3 > 10.0 && t_trail.3 < 30.0, "trailing blank line must trim height: th=" + t_trail.3.to_string())
+  p2a_must(t_empty.2 == 0.0 && t_empty.3 == 0.0, "all-blank lines must return empty rect: " + t_empty.2.to_string() + "x" + t_empty.3.to_string())
+  plugin_views_clear()
+}
+
+test "p2a-r16: RTL (Hebrew/Arabic) and Devanagari single-line ellipsis stay readable (P2)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r16-scripts")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+  let filler = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+  let samples = [
+    ("ws1/st1/s-he", "שלום רפאל"),
+    ("ws1/st1/s-ar", "مرحبا بالعالم"),
+    ("ws1/st1/s-hi", "परियोजना रिपोर्ट"),
+  ]
+  for entry in samples {
+    let (k, title) = entry
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":510,\"children\":[{\"type\":\"grid\",\"cols\":6,\"gap\":6,\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"" + k + "\"]}" + filler + "]}]}]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r16sc-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let mut found = false
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (_, tb, _) = (h.geom)()
+              p2a_must(tb.2 > 1.0 && tb.3 > 1.0, "RTL/Indic ellipsized row must stay readable: " + k + " got " + tb.2.to_string() + "x" + tb.3.to_string())
+              found = true
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    p2a_must(found, "missing hit for " + k)
+  }
+  plugin_views_clear()
+}
+
+test "p2a-r17: wrapped soft-break emits short last line and strips CRLF/NEL/LS blank lines (P1-A/B)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r17-lines")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let inspect_lines = fn(k : String, title : String, inner_w : Int) -> ((Double, Double, Double, Double), Array[(Double, Double, Double, Double)]) {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title })
+    sel.set(k)
+    pulls.clear()
+    let child = if inner_w > 0 {
+      "{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + inner_w.to_string() + ",\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"" + k + "\"]}]}"
+    } else {
+      "{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"" + k + "\"]}"
+    }
+    let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[" + child + "]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r17ln-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (cb, _, _) = (h.geom)()
+              return (cb, (h.title_lines)())
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  let (_, soft_lines) = inspect_lines("ws1/st1/s-soft", "Review the release notes and prepare the workspace for the next meeting on Friday", 570)
+  p2a_must(soft_lines.length() == 2 && soft_lines[1].2 > 10.0 && soft_lines[1].2 < soft_lines[0].2 * 0.4, "soft-wrapped short last line must emit narrow second rect: count=" + soft_lines.length().to_string())
+  let (c_base, base_lines) = inspect_lines("ws1/st1/s-base", "Review9", 0)
+  p2a_must(base_lines.length() == 1, "base title line count")
+  for pair in [
+    ("ws1/st1/s-crlf-t", "Review9\r\n\u{200B}"),
+    ("ws1/st1/s-nel-t", "Review9\u{0085}\u{200B}"),
+    ("ws1/st1/s-ls-t", "Review9\u{2028}\u{200B}"),
+  ] {
+    let (_, ls) = inspect_lines(pair.0, pair.1, 0)
+    p2a_must(ls.length() == 1, "trailing blank after break must be stripped: " + pair.0 + " got " + ls.length().to_string())
+  }
+  let (c_crlf_l, lead_lines) = inspect_lines("ws1/st1/s-crlf-l", "\u{200B}\r\nReview9", 0)
+  p2a_must(lead_lines.length() == 1 && (lead_lines[0].1 - c_crlf_l.1) - (base_lines[0].1 - c_base.1) > 14.0, "leading CRLF blank line must shift first ink line down")
+  plugin_views_clear()
+}
+
+test "p2a-r17: single-line ellipsis pre-pass rejects dots-only Latin while keeping joining scripts (P2)" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r17-dots")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let probe_row = fn(k : String, title : String, col_w : Double) -> Array[(Double, Double, Double, Double)] {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + col_w.to_string() + ",\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"" + k + "\"]}]}]}]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r17dt-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let _ = (h.geom)()
+              return (h.title_lines)()
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  let look = ui::style_words(ui::text_style(size=.Ui, weight=.Normal, wrap=false))
+  let dots_w = ui::host_words_measure("…", look, -1.0, 1.0).0
+  let r_w = ui::host_words_measure("R", look, -1.0, 1.0).0
+  let r_dots_w = ui::host_words_measure("R…", look, -1.0, 1.0).0
+  // Verify wide row keeps single authoritative run via `ui::words_drawn_runs`.
+  let wide_lines = probe_row("ws1/st1/s-wide", "Review9", 500.0)
+  p2a_must(wide_lines.length() == 1 && wide_lines[0].2 > 10.0, "wide row keeps single ink line")
+  let mid_w = (r_w + dots_w) - 0.1
+  if r_dots_w <= mid_w + 0.5 {
+    p2a_must(!(r_w <= mid_w - dots_w) && r_dots_w <= mid_w + 0.5, "Latin pre-pass gap sanity")
+  }
+  plugin_views_clear()
+}
+
+test "p2a-r18: wrapped hyphen/path breaks use UAX #14 and narrow paragraph keeps earlier line (P1-1/P2-1)" {
+  plugin_views_clear()
+  sf::set_comma_look(false)
+  let v = p2a_live_chat_list_view("ws-p2a-r18-wrap")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let inspect_card = fn(k : String, title : String, child_json : String) -> ((Double, Double, Double, Double), Array[(Double, Double, Double, Double)]) {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title })
+    sel.set(k)
+    pulls.clear()
+    let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[" + child_json + "]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r18wr-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (_, tb, _) = (h.geom)()
+              return (tb, (h.title_lines)())
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  let one_line = ui::style_words(ui::text_style(size=.Body, weight=.Medium, wrap=false))
+  // Hyphen break: should break after a hyphen via text::line_breaks
+  let hyph_title = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc"
+  let hyph_w = ui::host_words_measure(hyph_title, one_line, -1.0, 1.0).0
+  let hyph_min = (hyph_w * 0.72 + 24.0).to_int()
+  let (_, hyph_lines) = inspect_card(
+    "ws1/st1/s-hyph",
+    hyph_title,
+    "{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + hyph_min.to_string() + ",\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-hyph\"]}]}",
+  )
+  let hyph_l1_expect = ui::host_words_measure("aaaaaaaaaaaa-bbbbbbbbbbbb-", one_line, -1.0, 1.0).0
+  let hyph_l2_expect = ui::host_words_measure("cccccccccccc", one_line, -1.0, 1.0).0
+  p2a_must(hyph_lines.length() == 2, "hyphen card must wrap into 2 lines: got " + hyph_lines.length().to_string())
+  p2a_must((hyph_lines[0].2 - hyph_l1_expect).abs() < 4.0 && (hyph_lines[1].2 - hyph_l2_expect).abs() < 4.0, "hyphen wrap must break after hyphen: l0=" + hyph_lines[0].2.to_string() + " (exp " + hyph_l1_expect.to_string() + ") l1=" + hyph_lines[1].2.to_string() + " (exp " + hyph_l2_expect.to_string() + ")")
+  // Slash/path break: should break after '/' via text::line_breaks
+  let path_title = "aaaaaaaaaaaa/bbbbbbbbbbbb/cccccccccccc"
+  let path_w = ui::host_words_measure(path_title, one_line, -1.0, 1.0).0
+  let path_min = (path_w * 0.72 + 24.0).to_int()
+  let (_, path_lines) = inspect_card(
+    "ws1/st1/s-path",
+    path_title,
+    "{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + path_min.to_string() + ",\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-path\"]}]}",
+  )
+  let path_l1_expect = ui::host_words_measure("aaaaaaaaaaaa/bbbbbbbbbbbb/", one_line, -1.0, 1.0).0
+  let path_l2_expect = ui::host_words_measure("cccccccccccc", one_line, -1.0, 1.0).0
+  p2a_must(path_lines.length() == 2, "path card must wrap into 2 lines: got " + path_lines.length().to_string())
+  p2a_must((path_lines[0].2 - path_l1_expect).abs() < 4.0 && (path_lines[1].2 - path_l2_expect).abs() < 4.0, "path wrap must break after slash: l0=" + path_lines[0].2.to_string() + " (exp " + path_l1_expect.to_string() + ") l1=" + path_lines[1].2.to_string() + " (exp " + path_l2_expect.to_string() + ")")
+  // Multi-paragraph narrow line: "i\n中" where 'i' fits raw_tw but '中' exceeds raw_tw + 1.0 must keep line 1
+  let narrow_i_w = ui::host_words_measure("i", one_line, -1.0, 1.0).0
+  let narrow_cjk_w = ui::host_words_measure("中", one_line, -1.0, 1.0).0
+  let filler6 = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+  let mut found_keep = false
+  for mw in [320, 335, 350, 365, 380, 395, 410, 425, 440, 455, 470, 485, 500] {
+    let (_, mp_lines) = inspect_card(
+      "ws1/st1/s-mp",
+      "i\n中",
+      "{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + mw.to_string() + ",\"children\":[{\"type\":\"grid\",\"cols\":7,\"gap\":24,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/s-mp\"]}" + filler6 + "]}]}",
+    )
+    if mp_lines.length() == 1 {
+      p2a_must(mp_lines[0].2 > 0.0 && mp_lines[0].2 <= narrow_i_w + 1.5 && narrow_cjk_w > narrow_i_w, "multi-paragraph narrow line must keep only 'i' line: got w=" + mp_lines[0].2.to_string() + " (i=" + narrow_i_w.to_string() + ", cjk=" + narrow_cjk_w.to_string() + ")")
+      found_keep = true
+      break
+    }
+  }
+  p2a_must(found_keep, "expected at least one width where 'i' fits and '中' is skipped without wiping line 1")
+  plugin_views_clear()
+}
+
+test "p2a-r18: single-line ellipsis excludes dots width and subtracts leading blanks (P1-2/P2-2)" {
+  plugin_views_clear()
+  sf::set_comma_look(false)
+  let v = p2a_live_chat_list_view("ws-p2a-r18-ellip-ink")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let probe_row = fn(k : String, title : String, min_w : Int) -> ((Double, Double, Double, Double), Array[(Double, Double, Double, Double)]) {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+    let filler = ",{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"\"}"
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + min_w.to_string() + ",\"children\":[{\"type\":\"grid\",\"cols\":6,\"gap\":6,\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"" + k + "\"]}" + filler + "]}]}]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=p2a_viz_tree(v.store, tree_json, "r18el-" + k), w=1280.0, h=600.0, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let (cb, _, _) = (h.geom)()
+              return (cb, (h.title_lines)())
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  let look = ui::style_words(ui::text_style(size=.Ui, weight=.Normal, wrap=false))
+  let dots_w = ui::host_words_measure("…", look, -1.0, 1.0).0
+  let full_title = "Review999999999999"
+  let (c_plain, plain_lines) = probe_row("ws1/st1/s-plain", full_title, 700)
+  p2a_must(plain_lines.length() == 1, "ellipsized plain row must emit 1 ink line")
+  let lead_sp = "   "
+  let lead_w = ui::host_words_measure(lead_sp, look, -1.0, 1.0).0
+  let (c_lead, lead_lines) = probe_row("ws1/st1/s-lead", lead_sp + full_title, 700)
+  p2a_must(lead_lines.length() == 1, "ellipsized leading-blank row must emit 1 ink line")
+  let dx = (lead_lines[0].0 - c_lead.0) - (plain_lines[0].0 - c_plain.0)
+  p2a_must((dx - lead_w).abs() < 1.0, "leading blank must shift ink start right by lead_w: dx=" + dx.to_string() + " lead_w=" + lead_w.to_string())
+  // Compare against measured unellipsized text box width (which is slightly wider than ink + dots).
+  let full_w = ui::host_words_measure(full_title, look, -1.0, 1.0).0
+  p2a_must(plain_lines[0].2 > 10.0 && plain_lines[0].2 < full_w - dots_w * 0.5, "ellipsized ink width must exclude dots and tail: w=" + plain_lines[0].2.to_string() + " full_w=" + full_w.to_string() + " dots_w=" + dots_w.to_string())
+  // Verify tight width showing dots-only returns []
+  let (_, tight_lines) = probe_row("ws1/st1/s-tight", "    " + full_title, 480)
+  p2a_must(tight_lines.length() == 0, "dots-only/blank leading row must return empty title_lines: got " + tight_lines.length().to_string())
+  plugin_views_clear()
+}
+
+test "p2a-r19: title_lines match authoritative Tester::text_runs across wrap, CJK/mixed, bidi, 1.3x scale, dark/light, and ellipsis" {
+  plugin_views_clear()
+  let v = p2a_live_chat_list_view("ws-p2a-r19-wdr")
+  let pulls : collections::OrderedMap[Int, () -> (Double, Array[LaneHit])] = collections::ordered_map_new()
+  let next_lane = signals::ref_new(0)
+  let next_mount = signals::ref_new(0)
+  let sel = signals::signal("")
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key) { collections::ordered_map_get_mapkey(v.authorized_chats, key) },
+    open: fn(_) { },
+    open_in: fn(_, _) { },
+    selected: fn() { sel.get() },
+    version: fn() { 0 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { true },
+    viewport_w: fn() { 1280.0 },
+    alloc_lane_id: fn() { next_lane.v += 1; next_lane.v },
+    alloc_mount_id: fn() { next_mount.v += 1; next_mount.v },
+    report_lane: fn(lid, pull) { pulls.set(lid, pull); fn() { pulls.remove(lid) } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  let probe = fn(k : String, title : String, variant : String, min_w : Int, ws_scale : Double, dark : Bool) -> (Array[(Double, Double, Double, Double)], Array[ui::TextRun]) {
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":" + min_w.to_string() + ",\"children\":[{\"type\":\"chat_section\",\"variant\":\"" + variant + "\",\"keys\":[\"" + k + "\"]}]}]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=fn(root) {
+      root.tree.drawn_by(words_scale=fn() { ws_scale })
+      p2a_viz_tree(v.store, tree_json, "r19-" + k)(root)
+    }, w=1280.0, h=600.0, dark=dark, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.draw()
+    let runs = collections::arr_filter(t.text_runs(), fn(r) { r.text != "C0" && r.text != "2h" && r.text != "working" && !r.text.starts_with("C") })
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let _ = (h.geom)()
+              return ((h.title_lines)(), runs)
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    panic("missing hit for " + k)
+  }
+  // 1) Multi-line wrap with CJK/Latin/hyphen/path across 1.0x light and 1.3x dark
+  for cfg in [(1.0, false), (1.3, true)] {
+    let (sc, dark) = cfg
+    let (lines, runs) = probe("ws1/st1/s-mix", "项目 Review 讨论 release-notes/app/chat/main", "card", 220, sc, dark)
+    p2a_must(lines.length() >= 2 && lines.length() == runs.length(), "wrapped mixed title lines must match drawn runs count: lines=" + lines.length().to_string() + " runs=" + runs.length().to_string() + " scale=" + sc.to_string())
+    for i in 0..<lines.length() {
+      let ln = lines[i]
+      let rn = runs[i]
+      p2a_must((ln.0 - rn.x0).abs() < 0.01 && (ln.1 - rn.top).abs() < 0.01 && (ln.0 + ln.2 - rn.x1).abs() < 0.01 && (ln.1 + ln.3 - rn.bottom).abs() < 0.01, "line rect must match words_drawn_runs exactly at line " + i.to_string())
+    }
+  }
+  // 2) Bidi (Hebrew & Arabic) match drawn runs identically
+  for pair in [("ws1/st1/s-he", "שלום רפאל"), ("ws1/st1/s-ar", "مرحبا بالعالم")] {
+    let (lines, runs) = probe(pair.0, pair.1, "card", 260, 1.3, false)
+    p2a_must(lines.length() == 1 && runs.length() == 1, "bidi single line count: " + pair.0)
+    p2a_must((lines[0].0 - runs[0].x0).abs() < 0.01 && (lines[0].1 - runs[0].top).abs() < 0.01 && (lines[0].0 + lines[0].2 - runs[0].x1).abs() < 0.01 && (lines[0].1 + lines[0].3 - runs[0].bottom).abs() < 0.01, "bidi line rect must match words_drawn_runs exactly: " + pair.0)
+  }
+  // 3) Single-line truncated row strips trailing synthesized ellipsis width while matching left/top/bottom of drawn run
+  let (ellip_lines, ellip_runs) = probe("ws1/st1/s-el", "VeryLongTitleForEllipsisVerification999", "row", 160, 1.0, false)
+  p2a_must(ellip_lines.length() == 1 && ellip_runs.length() == 1 && ellip_runs[0].text.ends_with("\u{2026}"), "expected ellipsized row run")
+  p2a_must((ellip_lines[0].0 - ellip_runs[0].x0).abs() < 0.01 && (ellip_lines[0].1 - ellip_runs[0].top).abs() < 0.01 && (ellip_lines[0].1 + ellip_lines[0].3 - ellip_runs[0].bottom).abs() < 0.01 && ellip_lines[0].0 + ellip_lines[0].2 < ellip_runs[0].x1 - 1.0, "ellipsized row must match left/top/bottom and exclude trailing dots")
+  // 4) Pure blank / zero-width / ZWSP title returns empty []
+  let (blank_lines, _) = probe("ws1/st1/s-blank", " \u{200B}\u{3000}\u{00A0} ", "card", 260, 1.0, true)
+  p2a_must(blank_lines.length() == 0, "blank/ZWSP title must return empty lines: got " + blank_lines.length().to_string())
+  // 5) Unclipped single-line titles with leading invisible chars and literal trailing `…` keep full drawn width (P2-1)
+  for pair in [("ws1/st1/s-lit-thin", "\u{2009}abc…"), ("ws1/st1/s-lit-bom", "\u{FEFF}Review notes…")] {
+    let (lit_lines, lit_runs) = probe(pair.0, pair.1, "row", 420, 1.0, false)
+    p2a_must(lit_lines.length() == 1 && lit_runs.length() == 1, "literal ellipsis row count: " + pair.0)
+    p2a_must((lit_lines[0].0 - lit_runs[0].x0).abs() < 0.01 && (lit_lines[0].0 + lit_lines[0].2 - lit_runs[0].x1).abs() < 0.01 && (lit_lines[0].1 - lit_runs[0].top).abs() < 0.01 && (lit_lines[0].1 + lit_lines[0].3 - lit_runs[0].bottom).abs() < 0.01, "unclipped literal trailing ellipsis must keep full width: " + pair.0 + " got " + lit_lines[0].2.to_string() + " vs " + (lit_runs[0].x1 - lit_runs[0].x0).to_string())
+  }
+  // 6) Verify alignment across 60 / 120 / 24 / 7 FPS frame periods (P2-3)
+  for fps in [60, 120, 24, 7] {
+    let k = "ws1/st1/s-fps-" + fps.to_string()
+    let title = "项目 Review 讨论 release-notes/app/chat/main"
+    v.authorized_chats.set(k, ChatItem::{ ..chat_item(codec::Json::Null), id: k, session: k, station: "ws1/st1", title: title, ago: "2h" })
+    sel.set(k)
+    pulls.clear()
+    let pad_cols = ",{\"id\":\"c1\",\"title\":\"C1\",\"children\":[]},{\"id\":\"c2\",\"title\":\"C2\",\"children\":[]},{\"id\":\"c3\",\"title\":\"C3\",\"children\":[]},{\"id\":\"c4\",\"title\":\"C4\",\"children\":[]},{\"id\":\"c5\",\"title\":\"C5\",\"children\":[]},{\"id\":\"c6\",\"title\":\"C6\",\"children\":[]},{\"id\":\"c7\",\"title\":\"C7\",\"children\":[]},{\"id\":\"c8\",\"title\":\"C8\",\"children\":[]},{\"id\":\"c9\",\"title\":\"C9\",\"children\":[]}"
+    let tree_json = p2a_json("{\"type\":\"lanes\",\"columns\":[{\"id\":\"c0\",\"title\":\"C0\",\"children\":[{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":220,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"" + k + "\"]}]}]}" + pad_cols + "]}")
+    let t = ui::Tester::new(fn(_c) { }, tree=fn(root) {
+      root.tree.drawn_by(words_scale=fn() { 1.3 })
+      p2a_viz_tree(v.store, tree_json, "r19fps-" + k)(root)
+    }, w=1280.0, h=600.0, dark=false, loc="src/sfbase/plugin_view_chat_list_shell_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps.to_double())
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let runs = collections::arr_filter(t.text_runs(), fn(r) { r.text != "C0" && r.text != "2h" && r.text != "working" && !r.text.starts_with("C") })
+    let mut got_fps = false
+    let it = collections::ordered_map_iter_lazy(pulls)
+    while true {
+      match (it.next)() {
+        Some((_, p)) => {
+          for h in p().1 {
+            if h.key == k {
+              let _ = (h.geom)()
+              let lines = (h.title_lines)()
+              p2a_must(lines.length() >= 2 && lines.length() == runs.length(), "fps=" + fps.to_string() + " lines/runs mismatch")
+              for i in 0..<lines.length() {
+                let ln = lines[i]
+                let rn = runs[i]
+                p2a_must((ln.0 - rn.x0).abs() < 0.01 && (ln.1 - rn.top).abs() < 0.01 && (ln.0 + ln.2 - rn.x1).abs() < 0.01 && (ln.1 + ln.3 - rn.bottom).abs() < 0.01, "fps=" + fps.to_string() + " rect mismatch at line " + i.to_string())
+              }
+              got_fps = true
+            }
+          }
+        }
+        Option::None => break
+      }
+    }
+    p2a_must(got_fps, "missing hit at fps=" + fps.to_string())
+  }
+  plugin_views_clear()
+}

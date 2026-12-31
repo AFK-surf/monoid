@@ -441,7 +441,7 @@ fn ComposerManager::keys_waiting_for(self : ComposerManager, st : String) -> Arr
       Some(s) => {
         for j in 0..<s.files.length() {
           let f = s.files[j]
-          if f.waits && f.done.is_none() && f.error.is_none() && !is_named_file(f) {
+          if f.waits && !cf_has_done(f) && f.error.is_none() && !is_named_file(f) {
             out.push(k)
             break
           }
@@ -1118,7 +1118,7 @@ pub fn ClientCore::composer_station_back(self : ClientCore, st : String) -> Unit
     }
     for j in 0..<s.files.length() {
       let f = s.files[j]
-      if !f.waits || f.done.is_some() || f.error.is_some() || is_named_file(f) {
+      if !f.waits || cf_has_done(f) || f.error.is_some() || is_named_file(f) {
         continue
       }
       let live = match self.composer_uploads.uploads.get(f.id) {
@@ -1152,7 +1152,7 @@ fn ClientCore::composer_toward(self : ClientCore, key : String, st : String) -> 
     if f.waits {
       if !down {
         s.files[j] = file_with(f, f.sent, f.done, f.error, false)
-        self.composer_go(st, f)
+        if !cf_has_done(f) { self.composer_go(st, f) }
       }
       continue
     }

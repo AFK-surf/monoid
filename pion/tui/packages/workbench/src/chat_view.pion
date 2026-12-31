@@ -10,8 +10,16 @@ fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action
   let target = self.target.unwrap_or(ChatTarget::{station: "", session: "", thread: 0L})
   self.chat = value
   self.history_dirty = true
-  self.viewer = first(words(field(value, "me"), "email"), self.viewer)
+  let next_viewer = first(words(field(value, "me"), "email"), self.viewer)
+  let viewer_changed = self.viewer != "" && next_viewer != "" && self.viewer != next_viewer
+  self.viewer = next_viewer
   let rows = list(value, "messages")
+  if let Overlay::Card(active_seq) = self.overlay {
+    if viewer_changed || !card_waits(self.message_for(active_seq), self.viewer) {
+      self.overlay = Overlay::None
+      self.reset_card_state()
+    }
+  }
   let mut latest = self.seen_seq
   for message in rows {
     let seq = number(message, "seq")
@@ -153,6 +161,7 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     else if !resolved && message_kind == "options" {
       let ink = widgets::style(theme.warning_amber, -1, 0)
       self.push_line("!  " + tui_words::tr("tui.ui.common.pending"), ink, i)
+      self.push_card_header(message, muted, i, width)
       let options = options_of(message)
       for j in 0..<options.length() {
         self.push_wrapped(option_label(j, options[j]), ink, i, width)
@@ -163,9 +172,22 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
       let ink = widgets::style(theme.warning_amber, -1, 0)
       let qs = questions_of(message)
       self.push_line("!  " + tui_words::fill("tui.ui.chat.questionsCardHint", [("count", qs.length().to_string())]), ink, i)
+      self.push_card_header(message, muted, i, width)
       for j in 0..<qs.length() {
         self.push_wrapped("\{j + 1}. " + words(qs[j], "question"), muted, i, width)
+        let qctx = clean_card_images(words(qs[j], "context"))
+        if qctx != "" { self.push_wrapped("   " + qctx, muted, i, width) }
+        let qq = field(qs[j], "quote")
+        let qqt = words(qq, "text")
+        if qqt != "" {
+          let qa = words(qq, "author")
+          let qline = if qa != "" { "   │ " + qa + ": " + qqt } else { "   │ " + qqt }
+          self.push_wrapped(qline, widgets::style(theme.accent, -1, 0), i, width)
+        }
       }
+    } else if !resolved && message_kind == "text" {
+      self.push_line("!  " + tui_words::tr("tui.ui.chat.inputCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
+      self.push_card_header(message, muted, i, width)
     } else if !resolved && message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
     self.push_line("", text_ink, i)
   }

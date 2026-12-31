@@ -45,13 +45,17 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
 /// glass recipe keeps dark cards grounded near `p.card` so floating sheets above them preserve WCAG AA
 /// contrast without altering the global dark palette. Shared by `ask_glass_card_node`,
 /// `options_card_node` (`!history`), `login_step_card_node` (`glass && !in_sheet`), and `step_card_node`.
-pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::View {
+/// `active`: while it is a card, where it is one at times only: nothing on it is made anew as it comes to be one.
+pub fn ask_glass_surface_decorate(node : view::View, radius? : Double, active? : () -> Bool) -> view::View {
   let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
+  let shown = match active { Some(v) => v, None => fn() { true } }
 
-  if comma_look_now() {
-    return comma_ui::host_surface_decorate(node, radius=radius, ground=fn() { theme().p.raised }, level=.Sm, clips=true)
+  let node = if comma_look_now() {
+    comma_ui::host_surface_decorate(node, radius=radius, ground=fn() { theme().p.raised }, level=.Sm, active=shown)
+  } else {
+    glass::liquid_sheet_surface_decorate(node, radius=radius, active=shown, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) })
   }
-  glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
+  node.clips(match active { Some(v) => .By(v), None => .Is(true) }, loc="src/controls/ask_card_node.pion@ui")
 }
 
 ///|

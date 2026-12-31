@@ -60,7 +60,7 @@ test "stations_overview_summary counts stations homed here and shared elsewhere 
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
   let stations : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-shared")), ("online", codec::Json::True), ("joined", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-only")), ("online", codec::Json::False), ("joined", codec::Json::False)]))]
-  let rigs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("rig-shared")), ("reached", codec::Json::True)]))]
+  let rigs : Array[core_bus::TypedRigRow] = [so_rig("rig-shared", Some(true), None)]
   let ws_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station_memberships", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Lab")), ("home", codec::Json::False)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-only")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("rig-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Other")), ("home", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::False), ("here", codec::Json::True)]))]))]))]))]))
   if !(stations_overview_summary(stations, rigs, ws_view=Some(ws_view)) == "2/3 在线 · 2 台跨 workspace") { panic("assert_eq failed at stations_overview_wbtest.mbt:84") }
 }
@@ -205,25 +205,53 @@ fn so_calls_over(seen : signals::Ref[Array[(String, codec::Json)]]) -> (sfbase::
 ///|
 /// A rig of a synthetic list: `reached` (None: not said), whether it is this person's, its disk's percent left where it
 /// says its machine's (None: it says none), and more fields.
-fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> codec::Json {
-  let fields : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("vouched", codec::Json::True)]
-  match reached {
-    Some(b) => fields.push(("reached", if b { codec::Json::True } else { codec::Json::False }))
-    Option::None => ()
-  }
-  match disk_left {
+fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> core_bus::TypedRigRow {
+  let host = match disk_left {
     Some(left) => {
       let level = if 100 - left >= 90 { "red" } else if 100 - left >= 75 { "amber" } else { "ok" }
-      let meter = so_obj([("short", codec::Json::String("磁盘")), ("left", so_num(left)), ("level", codec::Json::String(level)), ("big", codec::Json::String("32.4")), ("unit", codec::Json::String("GB")), ("remaining", codec::Json::String("剩 32.4 G"))])
-      fields.push(("host", so_obj([("os", codec::Json::String("Ubuntu 22.04")), ("meters", codec::Json::Array([meter]))])))
+      let m = core_bus::TypedMeter::{ label: "磁盘", short: "磁盘", percent: (100 - left).to_int64(), left: left.to_int64(), level, value: "", remaining: "剩 32.4 G", big: "32.4", unit: "GB", title: "", title_short: Option::None, total: "", total_short: Option::None, note: Option::None }
+      Some(core_bus::TypedHostRow::{ identity: "", os: "Ubuntu 22.04", meters: core_bus::Rows::of([m]), egress_text: "" })
     }
-    Option::None => ()
+    Option::None => Option::None
+  }
+  let base = core_bus::TypedRigRow::{
+    id, name: id, owner: "", owner_email: "", owner_name: "",
+    managed: Option::None, pool_id: Option::None, pool_name: Option::None,
+    isolation_mode: Option::None, vault_allow: Option::None,
+    mine: false, code: "", vouched: true, reached, known: false, open: false, offline: Option::None,
+    grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    host, software: Option::None, network: Option::None,
   }
   match more {
-    Some(m) => fields.extend(m)
-    Option::None => ()
+    Some(m) => {
+      let mut out = base
+      for p in m {
+        match (p.0, p.1) {
+          ("mine", codec::Json::True) => out = core_bus::TypedRigRow::{ ..out, mine: true }
+          ("vouched", codec::Json::False) => out = core_bus::TypedRigRow::{ ..out, vouched: false }
+          ("open", codec::Json::True) => out = core_bus::TypedRigRow::{ ..out, open: true }
+          ("managed", codec::Json::String(s)) => out = core_bus::TypedRigRow::{ ..out, managed: Some(s) }
+          ("requests", codec::Json::Array(arr)) => {
+            let reqs : Array[core_bus::TypedRigRequestRow] = []
+            for item in arr {
+              reqs.push(core_bus::TypedRigRequestRow::{
+                id: settings::text(Some(item), "id"), station: settings::text(Some(item), "station"),
+                session: settings::text(Some(item), "session"), chat: settings::text(Some(item), "chat"),
+                title: settings::text(Some(item), "title"), by: settings::text(Some(item), "by"),
+                reason: settings::text(Some(item), "reason"), timeout_kind: settings::text(Some(item), "timeoutKind"),
+                timeout_seconds: match settings::field(Some(item), "timeoutSeconds") { Some(codec::Json::Number(n, _)) => Some(n.to_int64()); _ => Option::None },
+                at: Option::None, status: settings::text(Some(item), "status"), target_station: Option::None,
+              })
+            }
+            out = core_bus::TypedRigRow::{ ..out, requests: core_bus::Rows::of(reqs) }
+          }
+          _ => ()
+        }
+      }
+      out
+    }
+    Option::None => base
   }
-  so_obj(fields)
 }
 
 fn so_jobs_typed(v : codec::Json) -> core_bus::TypedLongJobsView {
@@ -249,8 +277,8 @@ test "stations overview strip: machines online with every state not up, rigs by 
   if !(so_station_state(Some(so_obj([("online", codec::Json::True), ("reconnecting", codec::Json::True)]))) == "reconnecting") { panic("reconnecting") }
   if !(so_station_state(Some(so_obj([("online", codec::Json::False)]))) == "offline") { panic("offline") }
   if !(so_station_state(Some(so_obj([]))) == "unknown") { panic("unknown") }
-  if !(so_rig_reach(Some(so_obj([("reached", codec::Json::True)]))) == "up") { panic("rig up") }
-  if !(so_rig_reach(Some(so_obj([("vouched", codec::Json::True)]))) == "unknown") { panic("rig unknown") }
+  if !(so_rig_reach(Some(so_rig("r", Some(true), None))) == "up") { panic("rig up") }
+  if !(so_rig_reach(Some(so_rig("r", None, None))) == "unknown") { panic("rig unknown") }
   let stations = [
     so_st("a", Some(true), Some(28), None, more=[("acceptAutoChats", codec::Json::True)]),
     so_st("b", Some(true), Some(9), None, more=[("acceptAutoChats", codec::Json::False)]),
@@ -375,7 +403,7 @@ test "stations overview needs-attention: requests first and answered in place, a
     so_rig("mine", Some(true), None, more=[("mine", codec::Json::True), ("requests", codec::Json::Array([ask("q1"), ask("q2"), so_obj([("id", codec::Json::String("q3")), ("status", codec::Json::String("allowed"))])]))]),
     so_rig("theirs", Some(true), None, more=[("requests", codec::Json::Array([ask("q4"), ask("q5")]))]),
     so_rig("gpu", Some(true), Some(7)),
-    so_obj([("id", codec::Json::String("new")), ("name", codec::Json::String("new")), ("vouched", codec::Json::False)]),
+    so_rig("new", None, None, more=[("vouched", codec::Json::False)]),
     so_rig("win", Some(false), None),
     so_rig("farm", None, None),
   ]
@@ -928,5 +956,19 @@ test "shared station warnings never list external workspace names or IDs" {
   let summary = so_warning_names([warning])
   if summary != "Studio · " + sfbase::fill("web-pages.stations.orgExternal", [("count", "2")]) {
     panic(summary)
+  }
+}
+
+test "so_rig_meter matches meters by name before falling back to index" {
+  let mk = fn(short : String) {
+    core_bus::TypedMeter::{ label: short, short, percent: 10L, left: 90L, level: "ok", value: "", remaining: "", big: "1", unit: "G", title: "", title_short: Option::None, total: "", total_short: Option::None, note: Option::None }
+  }
+  let rig = core_bus::TypedRigRow::{
+    ..so_rig("r-ord", Some(true), None),
+    host: Some(core_bus::TypedHostRow::{ identity: "", os: "Linux", meters: core_bus::Rows::of([mk("磁盘"), mk("CPU"), mk("Memory")]), egress_text: "" }),
+  }
+  match (so_rig_meter(Some(rig), 0, false), so_rig_meter(Some(rig), 1, false), so_rig_meter(Some(rig), 2, false)) {
+    (Some(c), Some(m), Some(d)) => if !(c.short == "CPU" && m.short == "Memory" && d.short == "磁盘") { panic("wrong order: " + c.short + "," + m.short + "," + d.short) }
+    _ => panic("missing meter")
   }
 }

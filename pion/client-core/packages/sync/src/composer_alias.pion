@@ -149,7 +149,7 @@ fn file_with_done(f : ComposerFile, raw : Option[base_codec::Json]) -> ComposerF
       base_codec::Json::Obj(_) => {
         let done = done_of_json(j, f.name, f.size)
         let done_raw = if done.is_none() { Some(j) } else { None }
-        ComposerFile::{ ..f, done, done_raw }
+        ComposerFile::{ ..f, done, done_raw, waits: false }
       }
       _ => f
     }
@@ -189,27 +189,24 @@ fn shown_composer_file(f : ComposerFile, retryable : Bool = false) -> core_bus::
   let done = match f.done {
     Some(d) => Some(if d.pv.is_some() { core_bus::TypedChatAttachment::{ ..d, pv: None } } else { d })
     None => match f.done_raw {
-      Some(raw) => match cm_nonempty_str(raw, "path") {
-        Some(p) => Some(core_bus::TypedChatAttachment::{
-          name: cm_nonempty_str(raw, "name").unwrap_or(f.name),
-          path: p,
-          size: if f.size > 0L { f.size } else { cm_int64(raw, "size") },
-          width: match f.width { Some(w) => Some(w.to_int64()); None => None },
-          height: match f.height { Some(h) => Some(h.to_int64()); None => None },
-          thumbhash: cm_opt_str(raw, "thumbhash"),
-          duration: None,
-          frames: None,
-          owner: cm_opt_str(raw, "owner"),
-          upload: cm_opt_str(raw, "upload"),
-          sub: cm_opt_str(raw, "sub"),
-          unsigned: None,
-          join: None,
-          old_station: None,
-          held: None,
-          pv: None,
-        })
-        None => None
-      }
+      Some(raw) => Some(core_bus::TypedChatAttachment::{
+        name: cm_nonempty_str(raw, "name").unwrap_or(f.name),
+        path: cm_str(raw, "path"),
+        size: if f.size > 0L { f.size } else { cm_int64(raw, "size") },
+        width: match f.width { Some(w) => Some(w.to_int64()); None => None },
+        height: match f.height { Some(h) => Some(h.to_int64()); None => None },
+        thumbhash: cm_opt_str(raw, "thumbhash"),
+        duration: None,
+        frames: None,
+        owner: cm_opt_str(raw, "owner"),
+        upload: cm_opt_str(raw, "upload"),
+        sub: cm_opt_str(raw, "sub"),
+        unsigned: None,
+        join: None,
+        old_station: None,
+        held: None,
+        pv: None,
+      })
       None => None
     }
   }
@@ -244,11 +241,7 @@ fn sent_quote_json(q : ComposerQuote, files : Array[ComposerFile], strip_mark : 
   for i in 0..<files.length() {
     match files[i].quote {
       Some(qid) => if qid == q.id {
-        let fname = match files[i].done {
-          Some(d) => if d.name.length() > 0 { d.name } else { files[i].name }
-          None => files[i].name
-        }
-        fs.push(("file", base_codec::json_str(fname)))
+        fs.push(("file", base_codec::json_str(cf_done_name(files[i]))))
         break
       }
       None => ()
@@ -259,6 +252,16 @@ fn sent_quote_json(q : ComposerQuote, files : Array[ComposerFile], strip_mark : 
 
 fn cf_has_done(f : ComposerFile) -> Bool {
   f.done.is_some() || f.done_raw.is_some()
+}
+
+fn cf_done_name(f : ComposerFile) -> String {
+  match f.done {
+    Some(d) => if d.name.length() > 0 { d.name } else { f.name }
+    None => match f.done_raw {
+      Some(raw) => cm_nonempty_str(raw, "name").unwrap_or(f.name)
+      None => f.name
+    }
+  }
 }
 
 fn up_push_once(out : Array[base_codec::Json], seen : Map[String, Bool], f : ComposerFile) -> Unit {

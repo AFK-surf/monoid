@@ -328,6 +328,7 @@ fn desk_shell_kept() -> Unit {
   sfbase::shell_kept_ref(attention_beside, fn() { Option::None })
   sfbase::shell_kept_ref(transfers_from, fn() { Option::None })
   desk_kept_map(board_kept_chat)
+  sfbase::shell_kept_ref(chat_view_notice_hook, fn() { (0, Option::None) })
   desk_kept_map(tape_chat_entries)
   desk_kept_map(tape_bars)
   // (the sidebar's and its attention's nodes as made, a chat's jobs' wait, the rail's and the right click's menus open)

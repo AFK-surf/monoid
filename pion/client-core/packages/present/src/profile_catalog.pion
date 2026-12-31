@@ -84,6 +84,18 @@ fn pp_catalog_out(entry : ProfileCatalog, selected : String, lang : String, cata
   ProfileModelsOut::{ makers: entry.makers, maker_names: entry.maker_names, catalog: Some(entry), extra_name, names, series: entry.series, text: entry.text, available: entry.available, disabled_models: entry.disabled_models }
 }
 
+fn pp_models_text(allowlist : Bool, enabled_len : Int, total : Int, lang : String) -> String {
+  if allowlist {
+    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled_len.to_string()), ("total", total.to_string())])
+  } else if total == 0 {
+    i18n::tr(lang, "core-views.present.profile.no_models")
+  } else if enabled_len == total {
+    i18n::tr(lang, "core-views.present.profile.models", args=[("n", total.to_string())])
+  } else {
+    i18n::tr(lang, "core-views.present.profile.models_enabled", args=[("enabled", enabled_len.to_string()), ("total", total.to_string())])
+  }
+}
+
 fn pp_models_typed(o : base_codec::Json, lang : String, allowlist : Bool, key_of : (String) -> String, catalogs : Option[ProfileCatalogs]) -> ProfileModelsOut {
   // The shared cache keys only on IDs. Two profiles with the same IDs
   // can report different names or manufacturers.
@@ -134,15 +146,7 @@ fn pp_models_typed(o : base_codec::Json, lang : String, allowlist : Bool, key_of
       None => { makers_index.set(id, makers.length()); makers.push(entry); maker_names.push(m) }
     }
   }
-  let models_text = if allowlist {
-    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-  } else if all.length() == 0 {
-    i18n::tr(lang, "core-views.present.profile.no_models")
-  } else if enabled.length() == all.length() {
-    i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
-  } else {
-    i18n::tr(lang, "core-views.present.profile.models_enabled", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-  }
+  let models_text = pp_models_text(allowlist, enabled.length(), all.length(), lang)
   let by_series = present_series_typed(sorted_set_all(all), lang)
   let index : Map[String, Int] = Map::new()
   let names : Array[core_bus::TypedStrEntry] = []

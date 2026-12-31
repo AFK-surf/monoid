@@ -254,7 +254,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
     if signals::untracked(fn() { checking.get() }) { return }
     checking.set(true)
     let before = signals::untracked(checks)
-    settings::act(core, what, "workspace.deviceCheck", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])), then=fn(v) {
+    settings::act(core, what, "workspace.deviceCheck", codec::Json::Object(settings::ws_params(ws)), then=fn(v) {
       checking.set(false)
       if !settings::flag(Some(v), "blocked") { return }
       if signals::untracked(code) == device_off_network {

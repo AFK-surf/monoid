@@ -135,3 +135,95 @@ test "publish_preview SQLite exact Markdown, stale fallback, eviction and SQL" {
     }
   }
 }
+
+test "publish_preview list populates placed for agent decision card images" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-preview-card-img"
+  let files = b6e1a_php_parse("[{\"name\":\"before.png\",\"path\":\"/w/before.png\",\"size\":42},{\"name\":\"other.pdf\",\"path\":\"/w/other.pdf\",\"size\":10}]")
+  let card = b6e1a_php_parse("{\"type\":\"options\",\"context\":\"Compare ![改前](before.png) [spec](other.pdf)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}")
+  let msg = present::cj_with(present::cj_with(ms_entry(1, "Review UI", true, 1L), "attachments", files), "card", card)
+  let core_s = ms_core(rt, shell, name)
+  co_must(store::ensure_md_kept_counted(core_s.db) is sql::SqlResult::Ok(_), "md table")
+  co_must(store::upsert_workspace(core_s.db, CO_WS, co_workspace(), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "workspace")
+  let parent_waiting = present::cj_with(co_parent("parent-0", 7, []), "decision", b6e1a_php_parse("{\"seq\":1,\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}"))
+  co_must(core_s.events.apply_snapshot(base_codec::json_arr([parent_waiting])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core_s, 7, "parent-0", 1)
+  co_must(core_s.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(1)), ("entries", base_codec::json_arr([msg]))])) is sql::SqlResult::Ok(_), "entries")
+  let _ = core_s.db.flush_soon()
+  let core = ms_core(rt, shell, name)
+  let got = pv_call(core, 0)
+  let list = present::cj_arr(got, "list")
+  co_must(list.length() == 1, "expected 1 preview list item")
+  let placed = present::cj_arr(list[0], "placed")
+  co_must(placed.length() == 1 && sp_s(placed[0]) == "\"before.png\"", "preview list placed must contain only before.png, got: " + sp_s(base_codec::json_arr(placed)))
+}
+
+test "publish_preview keeps exclusive card image out of placed when resolved/dismissed and merges edited attachment paths" {
+  // R9 Item #2: resolved and dismissed cards must NOT place exclusive card image so it stays in attachment bar.
+  for mode in ["resolved", "dismissed"] {
+    let rt = effect::Runtime::new()
+    let shell = sqlite_shell::SqliteShell::new(rt)
+    let name = "acct-pv-" + mode
+    let files = b6e1a_php_parse("[{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":42}]")
+    let card = b6e1a_php_parse("{\"type\":\"options\",\"context\":\"Card only ![pic](a.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}")
+    let msg = present::cj_with(present::cj_with(ms_entry(1, "Please review", true, 1L), "attachments", files), "card", card)
+    let rows = if mode == "dismissed" { [msg] } else { [msg, ms_entry(2, "OK", false, 2L)] }
+    let core_s = ms_core(rt, shell, name)
+    co_must(store::ensure_md_kept_counted(core_s.db) is sql::SqlResult::Ok(_), "md table")
+    co_must(store::upsert_workspace(core_s.db, CO_WS, co_workspace(), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "workspace")
+    let parent = if mode == "dismissed" {
+      present::cj_with(co_parent("parent-0", 7, []), "decision", b6e1a_php_parse("{\"seq\":1,\"dismissed\":true,\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}"))
+    } else {
+      co_parent("parent-0", 7, [])
+    }
+    co_must(core_s.events.apply_snapshot(base_codec::json_arr([parent])) is sql::SqlResult::Ok(_), "chat")
+    co_thread(core_s, 7, "parent-0", rows.length())
+    co_must(core_s.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(rows.length())), ("entries", base_codec::json_arr(rows))])) is sql::SqlResult::Ok(_), "entries")
+    let _ = core_s.db.flush_soon()
+    let core = ms_core(rt, shell, name)
+    let got = pv_call(core, 0)
+    let list = present::cj_arr(got, "list")
+    co_must(list.length() >= 1 && present::cj_arr(list[0], "placed").length() == 0, mode + " card must leave a.png unplaced: " + sp_s(list[0]))
+  }
+  // R9 Item #3: edit swaps shot.png from v1 to v2 while keeping card -> both `files` and `list` carry v2.
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let files_v1 = b6e1a_php_parse("[{\"name\":\"shot.png\",\"path\":\"/w/v1.png\",\"size\":42}]")
+  let card = b6e1a_php_parse("{\"type\":\"options\",\"context\":\"Check ![shot](shot.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}")
+  let m1 = present::cj_with(present::cj_with(ms_entry(1, "Initial", true, 1L), "attachments", files_v1), "card", card)
+  let e1 = b6e1a_php_parse("{\"n\":2,\"thread\":7,\"ts\":\"9.2\",\"kind\":\"edit\",\"target\":1,\"authorKind\":\"agent\",\"author\":\"parent-0\",\"text\":\"Updated\",\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/w/v2.png\",\"size\":88}],\"at\":2}")
+  pv_seed(ms_core(rt, shell, "acct-pv-edit-att"), [m1, e1], false)
+  let core = ms_core(rt, shell, "acct-pv-edit-att")
+  let got = pv_call(core, 0)
+  let p_files = present::cj_arr(got, "files")
+  let list = present::cj_arr(got, "list")
+  co_must(p_files.length() == 1 && ch_s(present::cj_at(p_files[0], "file"), "path") == "/w/v2.png", "preview files must carry edited v2 path: " + sp_s(p_files[0]))
+  let l_atts = present::cj_arr(list[0], "attachments")
+  co_must(l_atts.length() == 1 && ch_s(l_atts[0], "path") == "/w/v2.png", "preview list must carry edited v2 path: " + sp_s(l_atts[0]))
+}
+
+test "publish_preview keeps card edit v2 path aligned when raw text changes redact identically" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let p1 = ms_entry(1, "go", false, 1L)
+  let files_v1 = b6e1a_php_parse("[{\"name\":\"shot.png\",\"path\":\"/w/v1.png\",\"size\":42}]")
+  let card = b6e1a_php_parse("{\"type\":\"options\",\"context\":\"Check ![shot](shot.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}")
+  let m2 = present::cj_with(present::cj_with(ms_entry(2, "token=sample01", true, 2L), "attachments", files_v1), "card", card)
+  // Intervening text:null edit must NOT clear was.text or block textChanged on edit 4.
+  let e3 = b6e1a_php_parse("{\"n\":3,\"thread\":7,\"ts\":\"9.3\",\"kind\":\"edit\",\"target\":2,\"authorKind\":\"agent\",\"author\":\"parent-0\",\"text\":null,\"attachments\":[],\"at\":3}")
+  let e4 = b6e1a_php_parse("{\"n\":4,\"thread\":7,\"ts\":\"9.4\",\"kind\":\"edit\",\"target\":2,\"authorKind\":\"agent\",\"author\":\"parent-0\",\"text\":\"token=sample02\",\"card\":{\"type\":\"options\",\"context\":\"Check ![shot](shot.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]},\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/w/v2.png\",\"size\":88}],\"at\":4}")
+  pv_seed(ms_core(rt, shell, "acct-pv-redacted-card-edit"), [p1, m2, e3, e4], false)
+  let core = ms_core(rt, shell, "acct-pv-redacted-card-edit")
+  for turn in [0, 1] {
+    let got = pv_call(core, turn)
+    let raw_s = sp_s(got)
+    co_must(!raw_s.contains("sample01") && !raw_s.contains("sample02"), "turn=" + turn.to_string() + " must redact secrets: " + raw_s)
+    let p_files = present::cj_arr(got, "files")
+    let list = present::cj_arr(got, "list")
+    co_must(p_files.length() == 1 && ch_s(present::cj_at(p_files[0], "file"), "path") == "/w/v2.png", "turn=" + turn.to_string() + " files must carry v2: " + sp_s(p_files[0]))
+    co_must(list.length() == 2, "turn=" + turn.to_string() + " expected 2 list items")
+    let l_atts = present::cj_arr(list[1], "attachments")
+    co_must(l_atts.length() == 1 && ch_s(l_atts[0], "path") == "/w/v2.png", "turn=" + turn.to_string() + " list must carry v2: " + sp_s(l_atts[0]))
+  }
+}

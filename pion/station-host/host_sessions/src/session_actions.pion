@@ -1498,7 +1498,13 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       went
     }
     None => {
-      let may_wait = (is_limit || (is_rate_limit && !turn_produced_output_or_tools(db, owner, key, last_turn_id, detail))) && !pinned
+      if is_limit {
+        // (nothing brings it back by itself yet)
+        if let Err(err) = limit_waited_for(w, db, owner, key, last_turn_id, detail, now_ms) { return Err((500, err)) }
+        // (another account has it once a place there is free: its chat was told so instead)
+        if owner.failover.cap_queue.is_queued(key) { return Ok(()) }
+      }
+      let may_wait = is_rate_limit && !pinned && !turn_produced_output_or_tools(db, owner, key, last_turn_id, detail)
       if may_wait {
         let refill_at = session_refills_at(w, db, owner, srow, now_ms)
         if refill_at > now_ms {

@@ -561,6 +561,16 @@ pub fn composer_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedCompos
   match view_said("composer", v) { Some(core_bus::TypedView::Composer(x)) => Some(x); _ => Option::None }
 }
 
+/// A workspace's rigs (`rigs`, sensitive) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn rigs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedRigsView] {
+  match view_said("rigs", v) { Some(core_bus::TypedView::Rigs(x)) => Some(x); _ => Option::None }
+}
+
+/// A workspace's devices (`devices`, sensitive) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn devices_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDevicesView] {
+  match view_said("devices", v) { Some(core_bus::TypedView::Devices(x)) => Some(x); _ => Option::None }
+}
+
 /// Every workspace's marks (`workspaceMarks`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn marks_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceMarksView] {
   match view_said("workspaceMarks", v) { Some(core_bus::TypedView::WorkspaceMarks(x)) => Some(x); _ => Option::None }
@@ -594,4 +604,9 @@ pub fn mark_item_empty() -> core_bus::TypedMarkItem {
     options: Option::None, option_details: Option::None, source: Option::None, dismiss_key: Option::None,
     snoozed_until: Option::None, target: Option::None, at: 0L, read: Option::None, last_seq: Option::None,
   }
+}
+
+/// The `passwords` topic (Bitwarden plugin state and history).
+pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPasswordsView] {
+  match view_said("passwords", v) { Some(core_bus::TypedView::Passwords(x)) => Some(x); _ => None }
 }

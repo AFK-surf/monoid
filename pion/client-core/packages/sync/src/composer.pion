@@ -293,7 +293,7 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
       if cm_nonempty_str(qj, "file") is Some(fname) {
         let mut found_idx = -1
         for fi in 0..<s.files.length() {
-          if s.files[fi].name == fname {
+          if cf_done_name(s.files[fi]) == fname {
             found_idx = fi
             break
           }
