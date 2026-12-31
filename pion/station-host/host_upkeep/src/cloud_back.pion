@@ -336,7 +336,7 @@ fn worker_archive(
     },
     now: fn() -> Int64 { clock_now_ms(w) },
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      s3_send(w, stop, method, url, headers, b)
+      s3_send_settled(w, stop, if holder.length() > 0 { holder[0].store_stop } else { None }, method, url, headers, b)
     },
     abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       let send = fn(late : host_runtime::CancelToken) -> Result[station_replica::S3HttpResponse, String] { s3_send_abort(w, m, u, hs, b, late=late) }

@@ -257,6 +257,24 @@ pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url
   s3_send_with_timeout(w, stop, s3_request_timeout_ms(method, body.length()), method, url, headers, body)
 }
 
+/// Sends an S3 HTTP request using `s.late` while inside `CloudStoreStop::held`, so a handover stop does not cut an
+/// in-flight publish request before its bounded settle window; outside `held`, cancels immediately on `stop`.
+pub fn s3_send_settled(
+  w : World,
+  stop : host_runtime::CancelToken,
+  store : Option[CloudStoreStop],
+  method : String,
+  url : String,
+  headers : Map[String, String],
+  body : Bytes,
+) -> Result[station_replica::S3HttpResponse, String] {
+  let tok = match store {
+    Some(s) if s.is_held() => s.late
+    _ => stop
+  }
+  s3_send(w, tok, method, url, headers, body)
+}
+
 struct S3BatchJob {
   method : String
   url : String

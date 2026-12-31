@@ -515,7 +515,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
   let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
     match send {
       Some(f) => f(method, url, headers, body)
-      None => match w { Some(ww) => s3_step("request", fn() { s3_send(ww, stop, method, url, headers, body) }); None => Err("no world for s3_send") }
+      None => match w { Some(ww) => s3_step("request", fn() { s3_send_settled(ww, stop, store(), method, url, headers, body) }); None => Err("no world for s3_send") }
     }
   }
   let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() })

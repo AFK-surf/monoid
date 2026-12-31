@@ -1274,6 +1274,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
   })
   // (the sessions actor and every other part stopped and joined; then the whole stop from its beginning)
   host_upkeep::flush_catalog_lock_stats()
+  host_upkeep::flush_unsaved_catalog_pins_at(data + "/stillfail.db")
   let _ = host_upkeep::stop_step(w, "sessions and parts", stop_at[1])
   let _ = host_upkeep::stop_step(w, "all", stop_at[0])
   sessions.release(w)

@@ -385,7 +385,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             let sweep = !force && !skip_sweep && sweep_due(db,cat,now)?
             let sweep_complete : Array[Bool] = [true]
             if let Some((finish, uncertain)) = dcu_try_commit_prepared_compact(db, cat, cmp_contended, swept, sweep, pending,
-              force, now, warm, cursor0, adopted_uploads, unpublished_pages, sweep_complete, sweep_next_cursor, cmp_mark_stats)? {
+              force, now, warm, cursor0, adopted_uploads, unpublished_pages, sweep_complete, sweep_next_cursor, cmp_mark_stats, publish=fn(step) { self.settled(fn() { self.during("publish", step) }) })? {
               if uncertain { commit_uncertain = true }
               if finish.is_ok() { if sweep && sweep_complete[0] { swept_ok = true } else if sweep { sweep_partial = true } }
               if finish == Err(CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED) {
@@ -471,7 +471,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 let pw_now = cat.client.catalog_time()
                 let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, pw_now, swept=swept)
                 let valid_pw_root = catalog_filter_prewritten_root(cat, warm.prewritten_root, pw_now, swept=swept)
-                cat.commit([],now,prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) },defer_delete=true,prewritten_root=valid_pw_root)?
+                cat.commit([],now,prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) },defer_delete=true,prewritten_root=valid_pw_root,publish=fn(step) { self.settled(fn() { self.during("publish", step) }) })?
               } else { dcu_arm_deferred_if_needed(cat) }
               if sweep && sweep_complete[0] { swept_ok = true } else if sweep { sweep_partial = true }
               Ok(())
