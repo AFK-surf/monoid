@@ -321,7 +321,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
       Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
       Ok(_) => {
         match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
-        if del_tg_ws != "" { cleanup_builtin_telegram_media(self.data, del_tg_ws, cid) }
+        if del_tg_ws != "" { finish_builtin_telegram_delete_cleanup(s, self.data, del_tg_ws, cid) }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)

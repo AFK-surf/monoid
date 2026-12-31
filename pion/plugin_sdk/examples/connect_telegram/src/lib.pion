@@ -767,7 +767,7 @@ fn parse_bot_info(body : String) -> Option[(String, String)] {
   }
 }
 
-fn clean_utf8(s : String, max_b : Int, file : Bool) -> String {
+fn clean_utf8(s : String, max_b : Int, file : Bool, keep_nl~ : Bool = false) -> String {
   let n = s.length()
   let mut dot = -1
   if file && n > max_b {
@@ -783,7 +783,8 @@ fn clean_utf8(s : String, max_b : Int, file : Bool) -> String {
   let sb = StringBuilder::new()
   for i in 0..<lim {
     let b = s.code_unit_at(i) & 0xFF
-    sb.write_byte((if b < 32 || b == 127 || (file && (b == 47 || b == 92)) { if file { 95 } else { 32 } } else { b }) as Byte)
+    let bad = (b < 32 && !(keep_nl && b == 10)) || b == 127 || (file && (b == 47 || b == 92))
+    sb.write_byte((if bad { if file { 95 } else { 32 } } else { b }) as Byte)
   }
   if dot > 0 {
     for i in dot..<n {
@@ -839,7 +840,7 @@ fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit
       let s = tg_trim(proto::jstr_or(r, "text", proto::jstr_or(r, "caption", "")))
       if s.length() > 0 { s } else { tg_sticker_emoji(r) }
     }
-    push_meta(fs, "replyText", body, 1024)
+    if body.length() > 0 { fs.push(("replyText", proto::js(clean_utf8(body, 4096, false, keep_nl=true)))) }
     let from_bot = match proto::jget(r, "from") {
       Some(f) => proto::jbool(f, "is_bot") == Some(true) || proto::jint_or(f, "id", -1L).to_string() == ST.bot_id
       None => false
@@ -856,12 +857,17 @@ fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit
 }
 
 fn tg_att_json(f : TgFile) -> proto::Json {
-  proto::obj([
+  let fs : Array[(String, proto::Json)] = [
     ("id", proto::js(f.id)),
     ("name", proto::js(clean_utf8(f.name, 256, true))),
-    ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
     ("size", proto::ji(f.size)),
-  ])
+  ]
+  // Omit `ref` for files above `TG_MAX_DOWNLOAD_BYTES` (`f.url == None`) so the host emits native size errors.
+  match f.url {
+    Some(u) => fs.push(("ref", proto::js(u)))
+    None => ()
+  }
+  proto::obj(fs)
 }
 
 fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -> Array[(String, proto::Json)] {
@@ -1017,7 +1023,6 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               push_user_meta(fs, user)
               match title { Some(t) => push_meta(fs, "chatTitle", t, 200); None => () }
               if let Some(raw_msg) = proto::jget(upd, "message") {
-                push_meta(fs, "mediaGroupId", proto::jstr_or(raw_msg, "media_group_id", ""), 128)
                 if m.quoted.is_some() { push_reply_meta(fs, raw_msg) }
               }
               match m.quoted { Some(q) => fs.push(("replyTo", proto::js(q))); None => () }

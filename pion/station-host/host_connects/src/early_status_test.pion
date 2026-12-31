@@ -13,8 +13,7 @@ test "host_connects: early socket event before register_channel replays cleanly"
   let data = station_sys::tmpdir() + "/early-status-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(data)
   let handle = ConnectsHandle::{
-    links: Mutex::new(Map::new()),
-    pending_events: Mutex::new(Map::new()),
+    state: Mutex::new(ChannelLinksState::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),
@@ -50,11 +49,15 @@ test "host_connects: early socket event before register_channel replays cleanly"
   debug_assert(ov.contains("early 401"), "overview preserves early error detail")
   debug_assert(marks.try_recv() == Ok(Some(true)), "stops channel notified on replayed AuthFailed")
 
-  // Unregistering clears buffered events so a recreated connect with the same id starts clean.
+  // Unregistering clears buffered events and tombstones the id so dying-worker late events
+  // cannot pollute a subsequent `register_channel` with the same id.
   let _ = handle.apply_socket_event("stale-tg", SocketEvent::TransientError("stale err"))
   handle.unregister_channel("stale-tg")
+  let _ = handle.apply_socket_event("stale-tg", SocketEvent::AuthFailed("late dying err"))
   handle.register_channel("stale-tg", connects_proto::ConnectKind::Telegram, true, "tok", "")
   let ov2 = handle.overviews_json()
   debug_assert(!ov2.contains("stale err"), "unregister cleared pending early event")
+  debug_assert(!ov2.contains("late dying err"), "late event after unregister dropped")
+  debug_assert(marks.try_recv() == Err(()), "no stops signal from dropped late event")
   browser.stop()
 }

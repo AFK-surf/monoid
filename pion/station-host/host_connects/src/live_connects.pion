@@ -219,13 +219,14 @@ pub fn start_live_connects(
   comma_host : Option[CommaHostInfo] = None,
   group_bridge : Option[GroupBridge] = None,
   group_shell : Option[GroupShellTransport] = None,
+  plugin_handled_kinds~ : ImmArray[String] = [].to_imm(),
 ) -> Unit {
   let started : Channel[Bool] = Channel::new(1)
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connects", fn(s : Scope) -> Unit {
     let kept : Map[String, Worker] = Map::new()
     let held : Map[String, Bool] = Map::new()
     let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
-    run_connects(w, s, data, handle, inbound, on_change, kept, held, Some(comma))
+    run_connects(w, s, data, handle, inbound, on_change, kept, held, Some(comma), plugin_handled_kinds=plugin_handled_kinds)
     let _ = started.send(true)
     // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
     let reload = fn(s : Scope, wait_removed : Bool) -> Bool {
@@ -289,7 +290,7 @@ pub fn start_live_connects(
         }
       }
       // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
-      run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
+      run_connects(w, s, data, handle, inbound, on_change, kept, held, None, plugin_handled_kinds=plugin_handled_kinds)
       slack_reconcile_upgrades(w, s, data, handle, stop)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
       let _ = on_change.try_send(true)
@@ -590,6 +591,7 @@ fn run_connects(
   running : Map[String, Worker],
   paused : Map[String, Bool],
   comma : Option[CommaRun],
+  plugin_handled_kinds~ : ImmArray[String] = [].to_imm(),
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
@@ -658,7 +660,7 @@ fn run_connects(
     let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope
     let (tg_in_scope, _) = if cfg.kind == "telegram" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let telegram_want = cfg.enabled && cfg.kind == "telegram" && cfg.telegram_bot_token != "" && cfg.telegram_bot_id != "" && tg_in_scope
-    let telegram = telegram_want && !telegram_plugin_active(w)
+    let telegram = telegram_want && !plugin_handled_kinds.contains("telegram")
     let ended : Option[Channel[Bool]] = if slack || feishu || weixin || telegram { Some(Channel::new(1)) } else { None }
     running.set(cfg.id, Worker::{stop:own,ended:ended,fingerprint:fp})
     if cfg.kind == "telegram" {

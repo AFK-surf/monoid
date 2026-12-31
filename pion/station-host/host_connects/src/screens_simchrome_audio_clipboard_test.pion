@@ -266,8 +266,7 @@ test "desktop clipboard, Windows wire options, and real desktop_screen_route ent
   let screen_views = ScreenViews::new()
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   let handle = ConnectsHandle::{
-    links: Mutex::new(Map::new()),
-    pending_events: Mutex::new(Map::new()),
+    state: Mutex::new(ChannelLinksState::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),

@@ -89,12 +89,11 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     bot_id: "123",
     fingerprint: "",
     media_dir: d_ws + "/m",
-    inbox: host_plugins::ConnectInbox::new(),
+    inbox: Mutex::new(Some(host_plugins::ConnectInbox::new())),
     stop: e_stop,
     ended: Channel::new(1),
     in_inbound_wait: AtomicInt::new(0),
     conflict_stopped: AtomicInt::new(0),
-    albums: BuiltinTgAlbums::new(),
   }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-end", e_run) })
   builtin_tg_ended(e_run)
@@ -112,12 +111,11 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     bot_id: "123",
     fingerprint: "",
     media_dir: d_ws + "/m",
-    inbox: host_plugins::ConnectInbox::new(),
+    inbox: Mutex::new(Some(host_plugins::ConnectInbox::new())),
     stop: host_runtime::CancelToken::new(),
     ended: Channel::new(1),
     in_inbound_wait: AtomicInt::new(0),
     conflict_stopped: AtomicInt::new(0),
-    albums: BuiltinTgAlbums::new(),
   }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-col", c_run) })
   let got_all = collect_all_builtin_tg_runs()
@@ -247,8 +245,16 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in)
     let r2 = match builtin_tg_run("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r2 missing") }
     r4_tg_ck(r2.serial != r1.serial, "same-token reconnect rebuilt driver with new serial")
+    let out_dl = clock_monotonic_us() / 1000L + 3000L
+    let sl : Channel[Bool] = Channel::new(1)
+    let mut r2_inb : Option[host_plugins::ConnectInbox] = None
+    while r2_inb.is_none() && clock_monotonic_us() / 1000L < out_dl {
+      r2_inb = r2.active_inbox()
+      if r2_inb.is_none() { let _ = sl.recv_timeout(10L) }
+    }
+    let inb2 = match r2_inb { Some(v) => v; None => panic("tok-rc r2 active inbox missing") }
     r4_tg_ck(
-      builtin_tg_post(r2, tk_stop, "tg_9001", "tg_9001", "", "after token resave", None, []) is Ok(_),
+      builtin_tg_post(r2, inb2, tk_stop, "tg_9001", "tg_9001", "", "after token resave", None, []) is Ok(_),
       "rebuilt driver sends outbound message",
     )
     r4_tg_ck(drain_builtin_telegram_connects(budget_ms=5000L), "tok-rc drain ok")

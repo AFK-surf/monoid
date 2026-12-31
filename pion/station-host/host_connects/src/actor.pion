@@ -5,11 +5,25 @@ import "terminals_proto"
 // The handle on the connects, browser, terminals, screens and drive, and what each connect's link says: kept under a lock,
 // so whoever asks (the sessions actor on every message of a connect) reads it on their own thread and waits for no other.
 
+let PENDING_EVENTS_MAX_KEYS : Int = 64
+let PENDING_EVENTS_MAX_PER_KEY : Int = 8
+let UNREGISTERED_TOMBSTONES_MAX : Int = 256
+
+struct ChannelLinksState {
+  links : Map[String,ChannelRecord]
+  pending_events : Map[String,Array[SocketEvent]]
+  // Bounded tombstones so dying workers cannot buffer late events after `unregister_channel`.
+  unregistered : Map[String,Bool]
+}
+
+fn ChannelLinksState::new() -> ChannelLinksState {
+  ChannelLinksState::{ links: Map::new(), pending_events: Map::new(), unregistered: Map::new() }
+}
+
 pub struct ConnectsHandle {
-  // Each connect's link, as its worker last told it. Held to change one or copy them, never while words are made of them.
-  links : Mutex[Map[String,ChannelRecord]]
-  // Bounded socket events emitted before `register_channel` runs, replayed in order once registered.
-  pending_events : Mutex[Map[String,Array[SocketEvent]]]
+  // Each connect's link state, bounded pre-registration events, and unregister tombstones under one lock.
+  // Held to change one or copy them, never while words are made of them.
+  state : Mutex[ChannelLinksState]
   browser : host_runtime::Mailbox[BrowserCmd]
   browser_archives : Mutex[Map[String,Bool]]
   running_browsers : Mutex[ImmArray[(String,Int)]]
@@ -41,9 +55,9 @@ pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
 }
 
 pub fn ConnectsHandle::overviews_json(self : ConnectsHandle) -> String {
-  let links = self.links.with_lock(fn(m) {
+  let links = self.state.with_lock(fn(st) {
     let all : Array[connects_proto::ConnectOverview] = []
-    for id in m.keys() { if let Some(c) = m.get(id) { all.push(c.overview()) } }
+    for id in st.links.keys() { if let Some(c) = st.links.get(id) { all.push(c.overview()) } }
     all
   })
   let sb = StringBuilder()
@@ -64,19 +78,18 @@ pub fn ConnectsHandle::register_channel(
   bot_token : String,
   base_url : String,
 ) -> Unit {
-  let pending = self.pending_events.with_lock(fn(pm) {
-    match pm.get(id) {
-      Some(xs) => { let snap = xs.to_imm(); let _ = pm.remove(id); snap }
+  let mut stopped = false
+  self.state.with_lock(fn(st) {
+    let _ = st.unregistered.remove(id)
+    let pending = match st.pending_events.get(id) {
+      Some(xs) => { let snap = xs.to_imm(); let _ = st.pending_events.remove(id); snap }
       None => [].to_imm()
     }
-  })
-  let mut stopped = false
-  self.links.with_lock(fn(m) {
     let rec = ChannelRecord::new(id, kind, enabled, bot_token, base_url)
     for ev in pending {
       let _ = rec.on_socket_event(ev, fn() -> Unit { stopped = true })
     }
-    m.set(id, rec)
+    st.links.set(id, rec)
   })
   if stopped {
     let marks = self.stops.lock()
@@ -92,8 +105,15 @@ pub fn ConnectsHandle::register_group_status(self : ConnectsHandle, cfg : LiveCo
 
 // A connect no longer this station's (moved away or deleted): no longer listed.
 pub fn ConnectsHandle::unregister_channel(self : ConnectsHandle, id : String) -> Unit {
-  self.pending_events.with_lock(fn(pm) { let _ = pm.remove(id) })
-  self.links.with_lock(fn(m) { let _ = m.remove(id) })
+  self.state.with_lock(fn(st) {
+    let _ = st.pending_events.remove(id)
+    let _ = st.links.remove(id)
+    if !st.unregistered.contains(id) && st.unregistered.keys().length() >= UNREGISTERED_TOMBSTONES_MAX {
+      let keys = st.unregistered.keys()
+      if keys.length() > 0 { let _ = st.unregistered.remove(keys[0]) }
+    }
+    st.unregistered.set(id, true)
+  })
 }
 
 // Where a connect of any kind that stopped for good (its sign-in refused) puts its mark, once a stop: only a person brings
@@ -106,31 +126,31 @@ pub fn ConnectsHandle::tell_stops(self : ConnectsHandle, marks : host_runtime::B
 
 pub fn ConnectsHandle::apply_socket_event(self : ConnectsHandle, id : String, ev : SocketEvent) -> Bool {
   // (whether to connect again, and whether this event is the one that stopped it for good)
-  let (retry, stopped, missing) = self.links.with_lock(fn(m) {
+  let (retry, stopped) = self.state.with_lock(fn(st) {
     let mut stopped = false
-    match m.get(id) {
-      Some(c) => (c.on_socket_event(ev, fn() -> Unit { stopped = true }), stopped, false)
-      None => (match ev { AuthFailed(_) => false; _ => true }, false, true)
+    match st.links.get(id) {
+      Some(c) => (c.on_socket_event(ev, fn() -> Unit { stopped = true }), stopped)
+      None => {
+        if !st.unregistered.contains(id) {
+          let cur = match st.pending_events.get(id) { Some(xs) => xs; None => [] }
+          if !st.pending_events.contains(id) && st.pending_events.keys().length() >= PENDING_EVENTS_MAX_KEYS {
+            let keys = st.pending_events.keys()
+            if keys.length() > 0 { let _ = st.pending_events.remove(keys[0]) }
+          }
+          if cur.length() >= PENDING_EVENTS_MAX_PER_KEY {
+            let trimmed : Array[SocketEvent] = []
+            for i in 1..<cur.length() { trimmed.push(cur[i]) }
+            trimmed.push(ev)
+            st.pending_events.set(id, trimmed)
+          } else {
+            cur.push(ev)
+            st.pending_events.set(id, cur)
+          }
+        }
+        (match ev { AuthFailed(_) => false; _ => true }, false)
+      }
     }
   })
-  if missing {
-    self.pending_events.with_lock(fn(pm) {
-      let cur = match pm.get(id) { Some(xs) => xs; None => [] }
-      if !pm.contains(id) && pm.keys().length() >= 64 {
-        let keys = pm.keys()
-        if keys.length() > 0 { let _ = pm.remove(keys[0]) }
-      }
-      if cur.length() >= 8 {
-        let trimmed : Array[SocketEvent] = []
-        for i in 1..<cur.length() { trimmed.push(cur[i]) }
-        trimmed.push(ev)
-        pm.set(id, trimmed)
-      } else {
-        cur.push(ev)
-        pm.set(id, cur)
-      }
-    })
-  }
   if stopped {
     let marks = self.stops.lock()
     self.stops.unlock()
@@ -243,7 +263,7 @@ pub fn with_connects_with_sink(
         let ref_data = own_str(data_dir)
         spawn(s, fn() -> Unit { run_drive_roots_refresher(w, ref_data, ref_drive, roots_rx, stop) })
       }
-      run(ConnectsHandle::{ links: Mutex::new(Map::new()), pending_events: Mutex::new(Map::new()), browser, browser_archives, running_browsers, data_dir: data_dir, hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types, simulator_chrome_cache:Mutex::new(Map::new()), simulators, android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), stops:Mutex::new(None), watches, people:PeopleNames::new() })
+      run(ConnectsHandle::{ state: Mutex::new(ChannelLinksState::new()), browser, browser_archives, running_browsers, data_dir: data_dir, hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types, simulator_chrome_cache:Mutex::new(Map::new()), simulators, android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), stops:Mutex::new(None), watches, people:PeopleNames::new() })
     }
     host_runtime::cancel(stop)
     host_upkeep::pool_browser_engines_set([])

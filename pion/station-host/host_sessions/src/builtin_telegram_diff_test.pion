@@ -356,7 +356,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let out_inbox = host_plugins::ConnectInbox::new()
   let out_done : Channel[Bool] = Channel::new(1)
   let out_media_dir = d_out + "/telegram-media/" + TGDIFF_CID
-  let out_run = BuiltinTgRun::{ serial: 1L, connect_id: TGDIFF_CID, ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: out_media_dir, inbox: out_inbox, stop: out_stop, ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0), albums: BuiltinTgAlbums::new() }
+  let out_run = BuiltinTgRun::{ serial: 1L, connect_id: TGDIFF_CID, ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: out_media_dir, inbox: Mutex::new(Some(out_inbox)), stop: out_stop, ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0) }
   let out_ups = [
     tgdiff_msg_update(801L, 81L, 7777L, "private", 7777L, "/start BAD11111"),
     tgdiff_msg_update(802L, 82L, 7777L, "private", 7777L, "BAD22222"),
@@ -445,16 +445,16 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     tgdiff_ck(bad_7777 == 5, "5-miss limit blocked 6th pairing attempt from 7777, got " + bad_7777.to_string())
 
     // Outbound MarkdownV2 -> plain fallback, upload, typing, card_ended, and media_download.
-    let fb_res = builtin_tg_post(out_run, out_stop, "tg_8888", "tg_8888", "", "FALLBACK_ME **bold**", None, [])
+    let fb_res = builtin_tg_post(out_run, out_inbox, out_stop, "tg_8888", "tg_8888", "", "FALLBACK_ME **bold**", None, [])
     tgdiff_ck(fb_res is Ok(_), "outbound MarkdownV2 plain fallback succeeded")
-    let up_res = builtin_tg_post(out_run, out_stop, "tg_8888", "tg_8888", "", "photo cap", None, [up_file])
+    let up_res = builtin_tg_post(out_run, out_inbox, out_stop, "tg_8888", "tg_8888", "", "photo cap", None, [up_file])
     tgdiff_ck(up_res is Ok(_), "outbound photo upload succeeded")
-    let text_card_res = builtin_tg_post(out_run, out_stop, "tg_8888", "tg_8888", "", "Enter value", Some(base_codec::json_obj([("type", base_codec::json_str("text")), ("title", base_codec::json_str("Enter value"))])), [])
+    let text_card_res = builtin_tg_post(out_run, out_inbox, out_stop, "tg_8888", "tg_8888", "", "Enter value", Some(base_codec::json_obj([("type", base_codec::json_str("text")), ("title", base_codec::json_str("Enter value"))])), [])
     tgdiff_ck(text_card_res is Ok(_), "outbound cards.text post succeeded")
-    builtin_tg_working(out_run, out_stop, "tg_8888", "tg_8888", "Working")
-    let end_res = builtin_tg_card_ended(out_run, out_stop, "tg_8888", "tg_8888", "901", base_codec::json_obj([("type", base_codec::json_str("options"))]), "Ended", "")
+    builtin_tg_working(out_run, out_inbox, out_stop, "tg_8888", "tg_8888", "Working")
+    let end_res = builtin_tg_card_ended(out_run, out_inbox, out_stop, "tg_8888", "tg_8888", "901", base_codec::json_obj([("type", base_codec::json_str("options"))]), "Ended", "")
     tgdiff_ck(end_res is Ok(_), "outbound card_ended succeeded")
-    let dl_res = builtin_tg_download(out_run, "f9.png", "tg-file:F9", out_stop, host_upkeep::config_lang(w, d_out))
+    let dl_res = builtin_tg_download(out_run, out_inbox, "f9.png", "tg-file:F9", out_stop, host_upkeep::config_lang(w, d_out))
     tgdiff_ck(match dl_res { Ok(b) => b.to_string() == "DL-OK-BYTES"; Err(_) => false }, "outbound media_download returned exact bytes")
 
     host_runtime::cancel(out_stop)
@@ -604,7 +604,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let re_stop = host_runtime::CancelToken::new()
   let re_wait = AtomicInt::new(0)
   let re_inbox = host_plugins::ConnectInbox::new()
-  let re_run = BuiltinTgRun::{ serial: 99L, connect_id: "tg-reent", ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: d_re + "/m", inbox: re_inbox, stop: re_stop, ended: Channel::new(1), in_inbound_wait: re_wait, conflict_stopped: AtomicInt::new(0), albums: BuiltinTgAlbums::new() }
+  let re_run = BuiltinTgRun::{ serial: 99L, connect_id: "tg-reent", ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: d_re + "/m", inbox: Mutex::new(Some(re_inbox)), stop: re_stop, ended: Channel::new(1), in_inbound_wait: re_wait, conflict_stopped: AtomicInt::new(0) }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-reent", re_run) })
   let re_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
   let re_ps = BuiltinTgPairState::new()
@@ -694,7 +694,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
       rs_opened.close()
     })
     if let Some(h) = rs_opened.recv() {
-      host_connects::start_live_connects(w, s, d_rs, move h, rs_in, rs_on_change, rs_stop, rs_ctl)
+      host_connects::start_live_connects(w, s, d_rs, move h, rs_in, rs_on_change, rs_stop, rs_ctl, plugin_handled_kinds=["telegram"].to_imm())
       tgdiff_ck(!host_runtime::cancelled(telegram_call_stop(d_rs, "tg-rsave", rs_stop)), "initial placeholder token active")
       host_connects::connect_run_cancel(d_rs, "tg-rsave")
       tgdiff_ck(host_runtime::cancelled(telegram_call_stop(d_rs, "tg-rsave", rs_stop)), "token cancelled on resave")

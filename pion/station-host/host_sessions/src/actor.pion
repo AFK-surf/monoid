@@ -858,8 +858,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
       let start_connects = fn(s : Scope) -> Unit {
+        let plugin_kinds : ImmArray[String] = if host_connects::telegram_plugin_active(w) { ["telegram"].to_imm() } else { [].to_imm() }
         match connects {
-          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)
           None => ()
         }
       }
