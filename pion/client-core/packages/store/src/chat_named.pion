@@ -1173,10 +1173,12 @@ fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
 /// A child's record, or NULL where its summary needs none. The index answers without the row's overflow pages. What it
 /// lacks (a chat not led, or one to read) is tested on the row itself, so the answer is the same without it.
 fn summary_record_sql(db : sql::Sql) -> String {
-  let held = if chat_summary_plain_ready(db) {
+  let ready = chat_summary_plain_ready(db)
+  let held = if ready {
     "WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL "
   } else { "" }
-  "CASE " + held + "WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
+  let tail = if ready { "WHEN c.led IS NOT 1 AND " } else { "WHEN " }
+  "CASE " + held + tail + summary_plain("c.") + " THEN NULL ELSE c.json END"
 }
 
 /// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older

@@ -1,0 +1,190 @@
+// Regression checks for cold chat.open fixes:
+// - `linked_meta_draw` reads only requested `chat_linked_meta` keys instead of preloading up to 64 rows per station.
+// - `summary_record_sql` skips re-evaluating `SUMMARY_PLAIN` on `led = 1` rows when `chat_summary_plain` is ready,
+//   while preserving `led = 0` and `led IS NULL` semantics.
+// - `chat_reads_now` batches `transcript_room_opened` writes into one deferred savepoint.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "linked_meta_draw reads only requested keys without preloading the station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-lm-draw-keyed")
+  let db = core.db
+  for i in 0..<60 { dob_meta_put(db, CO_ST, "lm-" + i.to_string(), true, 1000L) }
+  let memo = DrawReads::new()
+  let found : Map[String, store::ChatNamed] = Map::new()
+  let from = s.ran.length()
+  core.linked_meta_draw(memo, [(CO_ST, "lm-2"), (CO_ST, "lm-7")], found)
+  dob_must(found.length() == 2 && found.contains(CO_ST + "\u{1}lm-2") && found.contains(CO_ST + "\u{1}lm-7"), "both requested links found")
+  dob_must(co_ran(s, from, store::sql_chat_linked_meta_bounded()) == 0, "must not run bounded station preload")
+  dob_must(co_ran(s, from, store::sql_chat_linked_meta_many()) == 1, "must run single keyed lookup")
+  dob_must(!core.linked_meta_asks.kept.stations.contains(CO_ST), "station must not be marked preloaded whole")
+  // Second draw hits memory cache with zero SQLite queries.
+  let from2 = s.ran.length()
+  let memo2 = DrawReads::new()
+  let found2 : Map[String, store::ChatNamed] = Map::new()
+  core.linked_meta_draw(memo2, [(CO_ST, "lm-2"), (CO_ST, "lm-7")], found2)
+  dob_must(s.ran.length() == from2 && found2.length() == 2, "second draw hits key cache")
+  s.dispose()
+}
+
+test "chat_reads_now batches transcript_room_opened into one deferred savepoint" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("thread", base_codec::json_int(42))] }
+  let from = s.ran.length()
+  core.chat_reads_now(chat_ident(topic), [(DL_ST, "a"), (DL_ST, "b"), (DL_ST, "c"), (DL_ST, "d"), (DL_ST, "e")])
+  let savepoints = co_ran(s, from, "SAVEPOINT ") - co_ran(s, from, "RELEASE SAVEPOINT ")
+  dob_must(savepoints == 1, "expected 1 savepoint for 5 reads, got " + savepoints.to_string())
+  dob_must(co_ran(s, from, "INSERT INTO log_use") == 5, "expected 5 log_use inserts")
+  dob_must(fst_commits(s, from, false) == 0 && core.db.has_soon_open(), "remains deferred")
+  let seen = rk_int(core.db, "SELECT count(*) FROM log_use WHERE kind = 'transcript' AND station = ? AND opened = ? AND evicted = 0", params=[base_codec::json_str(DL_ST), base_codec::json_int64(rt.now())])
+  dob_must(seen == 5L, "all 5 rows visible immediately in soon_batch: " + seen.to_string())
+  s.dispose()
+}
+
+test "chat_opened_summary_active keeps led=0 and led=NULL semantics with c.led IS NOT 1 guard" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "acct-summary-led0")
+  let db = match store::open_account_db(s.sh, "acct-summary-led0") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  dob_must(db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain"), "chat_summary_plain ready")
+  let insert = fn(id : String, led_sql : String, json : String) -> Unit {
+    match db.run_typed("INSERT INTO chat (station, id, session, archived, ord, mine, json, state, made, led) VALUES ('ws/a', ?1, ?1, 0, 1.0, 0, ?2, NULL, 8, " + led_sql + ")", params=[sql::SqlParam::Text(id), sql::SqlParam::Text(json)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("insert: " + e.message)
+    }
+  }
+  insert("led1-plain", "1", "{\"id\":\"led1-plain\"}")
+  insert("led1-card", "1", "{\"id\":\"led1-card\",\"card\":{\"kind\":\"ask\"}}")
+  insert("led0-plain", "0", "{\"id\":\"led0-plain\"}")
+  insert("led0-card", "0", "{\"id\":\"led0-card\",\"card\":{\"kind\":\"ask\"}}")
+  insert("lednull-plain", "NULL", "{\"id\":\"lednull-plain\"}")
+  insert("lednull-card", "NULL", "{\"id\":\"lednull-card\",\"card\":{\"kind\":\"ask\"}}")
+  let targets = [("ws/a", "led1-plain"), ("ws/a", "led1-card"), ("ws/a", "led0-plain"), ("ws/a", "led0-card"), ("ws/a", "lednull-plain"), ("ws/a", "lednull-card")]
+  let from = s.ran.length()
+  let got = match store::chat_opened_summary_active(db, targets) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("summary: " + e.message)
+  }
+  dob_must(co_ran(s, from, "WHEN c.led IS NOT 1 AND ") == 1, "expected c.led IS NOT 1 guard in query")
+  for pair in [("led1-plain", true), ("led1-card", false), ("led0-plain", true), ("led0-card", false), ("lednull-plain", true), ("lednull-card", false)] {
+    match got.get(store::listed_target_key("ws/a", pair.0)) {
+      Some(row) => dob_must(row.record.is_none() == pair.1, pair.0 + " plain mismatch")
+      None => panic("missing " + pair.0)
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+fn w5_put_linked_title(core : ClientCore, st : String, req : String, title : String, at : Int64) -> Unit {
+  let db = core.db
+  let pre = store::DbGuard::new(LINKED_META_TABLES)
+  let _ = pre.settle(db)
+  let gen_before = pre.gen_at(0)
+  let losses_before = pre.losses
+  let m = store::ChatLinkedMeta::{ found: true, archived: true, id: req, title: Some(title), thread: None, marked: true, json: Some("{}"), fetched_at: at, provisional: false }
+  match core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, st, req, m)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_linked_meta: " + e.message)
+  }
+  let after = store::DbGuard::new(LINKED_META_TABLES)
+  let _ = after.settle(db)
+  core.linked_meta_asks.kept.advance_over_put(db, st, [(req, m)], gen_before, after.gen_at(0), losses_before)
+}
+
+fn w5_check_linked_meta_promotion_no_stale(seed : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, if seed { "acct-lm-promo-seed" } else { "acct-lm-promo-miss" })
+  let db = core.db
+  if seed {
+    dob_meta_put(db, CO_ST, "x", true, 1000L)
+  }
+  dob_meta_put(db, CO_ST, "y", true, 1000L)
+  // 1. Cold draw populates by_key for (CO_ST, "x") with old value or None.
+  let found1 : Map[String, store::ChatNamed] = Map::new()
+  core.linked_meta_draw(DrawReads::new(), [(CO_ST, "x")], found1)
+  dob_must(found1.contains(CO_ST + "\u{1}x") == seed, "seed draw mismatch")
+  dob_must(core.linked_meta_asks.kept.keys.contains(CO_ST + "\u{1}x"), "by_key populated")
+  // 2. Default lookup promotes CO_ST into kept.stations and must drop by_key entries for CO_ST.
+  let _ = core.linked_meta_named_fallback([(CO_ST, "y")], Map::new())
+  dob_must(core.linked_meta_asks.kept.stations.contains(CO_ST), "CO_ST promoted")
+  dob_must(!core.linked_meta_asks.kept.keys.contains(CO_ST + "\u{1}x"), "by_key cleared on promotion")
+  // 3. Put new title for (CO_ST, "x") and carry forward via advance_over_put.
+  w5_put_linked_title(core, CO_ST, "x", "new title", 2000L)
+  // 4. Evict kept.stations by reading > LINKED_META_STATIONS_HELD other stations.
+  for i in 0..<(LINKED_META_STATIONS_HELD + 1) {
+    let st = "ws/other-" + i.to_string()
+    let _ = core.linked_meta_named_fallback([(st, "z")], Map::new())
+  }
+  dob_must(!core.linked_meta_asks.kept.stations.contains(CO_ST), "CO_ST evicted from stations")
+  // 5. Redraw must observe the new title, never stale old value or None.
+  let found2 : Map[String, store::ChatNamed] = Map::new()
+  core.linked_meta_draw(DrawReads::new(), [(CO_ST, "x")], found2)
+  match found2.get(CO_ST + "\u{1}x") {
+    Some(n) => dob_must(n.title == Some("new title"), "expected new title, got " + n.title.unwrap_or(""))
+    None => panic("missing updated (CO_ST, x) after station eviction")
+  }
+  // 6. Double-insurance: even if a stale key existed in by_key beside a whole station, advance_over_put updates it.
+  let _ = core.linked_meta_named_fallback([(CO_ST, "y")], Map::new())
+  core.linked_meta_asks.kept.put_key(CO_ST + "\u{1}x", None)
+  w5_put_linked_title(core, CO_ST, "x", "newer title", 3000L)
+  match core.linked_meta_asks.kept.keys.get(CO_ST + "\u{1}x") {
+    Some(Some(m)) => dob_must(m.title == Some("newer title"), "advance_over_put synced by_key")
+    _ => panic("advance_over_put failed to overwrite stale None in by_key")
+  }
+  s.dispose()
+}
+
+test "linked_meta promotion drops by_key and advance_over_put keeps stale by_key synced (seed=true)" {
+  w5_check_linked_meta_promotion_no_stale(true)
+}
+
+test "linked_meta promotion drops by_key and advance_over_put keeps stale by_key synced (seed=false)" {
+  w5_check_linked_meta_promotion_no_stale(false)
+}
+
+test "transcript_room_opened_many falls back per row on partial failure without drifting memory state" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let db = core.db
+  for id in ["a", "b", "c", "z"] {
+    match db.run("INSERT OR REPLACE INTO log_use (kind, station, id, opened, evicted) VALUES ('transcript', ?1, ?2, 1, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(id)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("seed log_use: " + e.message)
+    }
+    core.transcripts.room.evicted.set(tk(DL_ST, id), true)
+    core.transcripts.room.evicted_checked.set(tk(DL_ST, id), true)
+  }
+  match db.run("CREATE TRIGGER reject_b BEFORE INSERT ON log_use WHEN NEW.id = 'b' BEGIN SELECT RAISE(ABORT, 'reject b'); END") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("trigger: " + e.message)
+  }
+  core.transcript_room_opened_many([(DL_ST, "a", true), (DL_ST, "b", true), (DL_ST, "c", true), (DL_ST, "z", false)])
+  for ok_id in ["a", "c", "z"] {
+    let ev = rk_int(db, "SELECT evicted FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ?", params=[base_codec::json_str(DL_ST), base_codec::json_str(ok_id)])
+    dob_must(ev == 0L, ok_id + " must be written with evicted=0, got " + ev.to_string())
+    dob_must(!core.transcript_evicted(DL_ST, ok_id), ok_id + " memory must reflect evicted=0")
+  }
+  let ev_b = rk_int(db, "SELECT evicted FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ?", params=[base_codec::json_str(DL_ST), base_codec::json_str("b")])
+  dob_must(ev_b == 1L, "b must stay evicted=1 in db, got " + ev_b.to_string())
+  dob_must(core.transcript_evicted(DL_ST, "b"), "b must stay evicted=true in memory")
+  s.dispose()
+}
