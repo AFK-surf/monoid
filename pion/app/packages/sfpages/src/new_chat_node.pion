@@ -1,7 +1,5 @@
 import "codec"
 import "collections"
-import "comma_tokens"
-import "comma_ui"
 import "core_bus"
 import "hostapi"
 import "paint"
@@ -490,9 +488,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       }
     })
   }
-  // (the AI colleague's onboarding over the whole of it, while it has a step: nothing under it seen, pressed or read out)
-  let onboards = fn() { !own && on.frame.stays is Option::None && team_onboarding_step(on.src, on.frame.core, on.w) > 0 }
-  let composes = fn() { !(on.going)() && !onboards() && (own || !((on.held)() && on.address() == "")) }
+  let composes = fn() { !(on.going)() && (own || !((on.held)() && on.address() == "")) }
   ui::paths_into(v, w_draft.field, fn(paths) {
     if signals::untracked(composes) {
       sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, on.w.id, paths))
@@ -506,11 +502,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   |> ui::words_into(w_draft.field)
   |> ignore
   v.box(fn(col) {
-    let bare = comma_ui::eased_by(col, fn() { !onboards() }, 420.0, comma_tokens::ease_smooth_out)
     col
-    .alpha(.By(fn() { if onboards() { 0.0 } else { bare.shown(col) } }), loc="src/sfpages/new_chat_node.pion@stillfail")
-    .presses(.By(fn() { !onboards() }))
-    .hides(.By(onboards), loc="src/sfpages/new_chat_node.pion@stillfail")
     .width_share(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail")
     .max_width(.By(fn() { if wide() { Some(new_column_w) } else { Option::None } }), loc="src/sfpages/new_chat_node.pion@stillfail")
     .lines_up(.By(fn() { if wide() { Some(.Middle) } else { Option::None } }), loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -622,9 +614,6 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
     |> ignore
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
-  if !own && on.frame.stays is Option::None {
-    team_onboarding_stage_node(v, on.src, on.frame.core, on.w, on.frame.width, on.frame.ground)
-  }
 }
 
 ///|

@@ -88,3 +88,19 @@ test "account deep links parse /account and billing return query params on trust
     panic("foreign /account must be ignored")
   }
 }
+
+test "the AI colleague's onboarding opens by /onboarding, or by a workspace's own address, on the trusted origin alone" {
+  let origin = "https://still.fail"
+  for case in [
+    ("/onboarding", "onboarding", ""), ("/onboarding/", "onboarding", ""), (origin + "/onboarding?from=slack", "onboarding", ""),
+    ("/w/ws1/onboarding", "onboarding", "ws1"), (origin + "/w/ws1/onboarding", "onboarding", "ws1"),
+    ("/w/onboarding", "", ""), ("/w/ws1/onboarding/2", "", ""), ("/onboarding/ws1", "", ""), ("https://example.org/onboarding", "", ""),
+    ("https://example.org/w/ws1/onboarding", "", ""),
+  ] {
+    let (url, opens, workspace) = case
+    let got = parse_link_target_syntax(url, origin)
+    if j_str(got, "opens") == "onboarding" && opens == "" || opens != "" && (j_str(got, "opens") != opens || j_str(got, "workspace") != workspace) {
+      panic(url + ": " + base_codec::json_stringify(got))
+    }
+  }
+}

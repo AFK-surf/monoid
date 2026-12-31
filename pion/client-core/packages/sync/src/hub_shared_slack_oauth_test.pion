@@ -39,7 +39,7 @@ test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels a
   // 2) connect.hubSharedSlackOAuthStart forwards optional fields and returns authorizeUrl/redirectUri/state
   let ok_reply : Array[Option[Result[base_codec::Json, protocol::CoreError]]] = [None]
   let start_params = hub_test_json(
-    "{\"workspace\":\"" + CH_WS + "\",\"connectName\":\"Team Helper\",\"returnUrl\":\"https://app.example.com/return\",\"mode\":\"single-session\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\"}}",
+    "{\"workspace\":\"" + CH_WS + "\",\"connectName\":\"Team Helper\",\"returnUrl\":\"https://app.example.com/return\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"claude\"}}",
   )
   let sync_ev = core.call_hub_connect(12L, "connect.hubSharedSlackOAuthStart", start_params, then=fn(r) { ok_reply[0] = Some(r) })
   hub_must(sync_ev.is_none(), "async sharedOAuthStart call")
@@ -54,6 +54,7 @@ test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels a
     _ => false
   }
   hub_must(mention_false, "requireMention=false forwarded")
+  hub_must(base_codec::json_get(start_wire, "ambientTriage") is Some(base_codec::Json::Bool(true)), "ambientTriage=true forwarded")
   hub_must(j_str(present::cj_at(start_wire, "bind"), "runtime") == "claude", "bind forwarded")
   h.control("{\"type\":\"connect.slack.sharedOAuthStart.ok\",\"id\":\"" + j_str(start_wire, "id") + "\",\"authorizeUrl\":\"https://slack.com/oauth/v2/authorize?state=s1\",\"redirectUri\":\"https://hub.example.com/slack/cb\",\"state\":\"s1\"}")
   h.drain()
@@ -72,6 +73,7 @@ test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels a
   let _ = core.call_hub_connect(13L, "connect.hubSharedSlackOAuthStart", err_params, then=fn(r) { err_reply[0] = Some(r) })
   h.drain()
   let err_wire = h.text[h.text.length() - 1]
+  hub_must(base_codec::json_get(err_wire, "ambientTriage").is_none(), "ambientTriage not said where it is not asked for")
   h.control("{\"type\":\"error\",\"id\":\"" + j_str(err_wire, "id") + "\",\"code\":\"not_configured\",\"error\":\"Shared Slack app is not configured\"}")
   h.drain()
   match err_reply[0] {
@@ -86,6 +88,11 @@ test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels a
     None => ""
   }
   hub_must(bad_mode_code == "invalid_params", "invalid mode rejected: " + bad_mode_code)
+  let bad_triage = match ch_call(core, 16, "connect.hubSharedSlackOAuthStart", "{\"workspace\":\"" + CH_WS + "\",\"ambientTriage\":\"yes\"}") {
+    Some(f) => j_str(present::cj_at(f, "error"), "code")
+    None => ""
+  }
+  hub_must(bad_triage == "invalid_params", "ambientTriage that is no boolean rejected: " + bad_triage)
 
   // 5) Missing workspace permission rejected with hub_connectors_unavailable
   let no_perm = ch_call(core, 15, "connect.hubSharedSlackOAuthStart", "{\"workspace\":\"ws-unknown\"}")

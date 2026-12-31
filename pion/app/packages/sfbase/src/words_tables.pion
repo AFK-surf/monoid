@@ -1670,6 +1670,7 @@ let words_keys : String =
 "web-main.noel.recallOnly\u{1e}" +
 "web-main.noel.returnWork\u{1e}" +
 "web-main.noel.starLabel\u{1e}" +
+"web-main.onboarding.backTo\u{1e}" +
 "web-main.onboarding.channelsEmpty\u{1e}" +
 "web-main.onboarding.channelsLead\u{1e}" +
 "web-main.onboarding.channelsLimit\u{1e}" +
@@ -1682,31 +1683,25 @@ let words_keys : String =
 "web-main.onboarding.customBotQuiet\u{1e}" +
 "web-main.onboarding.defaultName\u{1e}" +
 "web-main.onboarding.demo.answer\u{1e}" +
+"web-main.onboarding.demo.app\u{1e}" +
 "web-main.onboarding.demo.ask\u{1e}" +
-"web-main.onboarding.demo.asking\u{1e}" +
 "web-main.onboarding.demo.brief\u{1e}" +
-"web-main.onboarding.demo.colleague\u{1e}" +
-"web-main.onboarding.demo.dm\u{1e}" +
+"web-main.onboarding.demo.call\u{1e}" +
 "web-main.onboarding.demo.give\u{1e}" +
-"web-main.onboarding.demo.ledger\u{1e}" +
-"web-main.onboarding.demo.noteDinner\u{1e}" +
-"web-main.onboarding.demo.noteLaunch\u{1e}" +
-"web-main.onboarding.demo.noteOwner\u{1e}" +
+"web-main.onboarding.demo.lunch1\u{1e}" +
+"web-main.onboarding.demo.lunch2\u{1e}" +
+"web-main.onboarding.demo.notYet\u{1e}" +
 "web-main.onboarding.demo.pick\u{1e}" +
 "web-main.onboarding.demo.quiet\u{1e}" +
-"web-main.onboarding.demo.ready\u{1e}" +
-"web-main.onboarding.demo.running\u{1e}" +
 "web-main.onboarding.demo.sample\u{1e}" +
-"web-main.onboarding.demo.slotBusy\u{1e}" +
-"web-main.onboarding.demo.slotOpen\u{1e}" +
-"web-main.onboarding.demo.slotOwner\u{1e}" +
+"web-main.onboarding.demo.source\u{1e}" +
+"web-main.onboarding.demo.station\u{1e}" +
 "web-main.onboarding.demo.taken\u{1e}" +
 "web-main.onboarding.demo.task1\u{1e}" +
 "web-main.onboarding.demo.task2\u{1e}" +
 "web-main.onboarding.demo.task3\u{1e}" +
-"web-main.onboarding.demo.unanswered\u{1e}" +
-"web-main.onboarding.demo.waiting\u{1e}" +
-"web-main.onboarding.enter\u{1e}" +
+"web-main.onboarding.demo.view\u{1e}" +
+"web-main.onboarding.entry\u{1e}" +
 "web-main.onboarding.handoffBody\u{1e}" +
 "web-main.onboarding.handoffTitle\u{1e}" +
 "web-main.onboarding.joinAndStart\u{1e}" +
@@ -1714,11 +1709,18 @@ let words_keys : String =
 "web-main.onboarding.later\u{1e}" +
 "web-main.onboarding.lead\u{1e}" +
 "web-main.onboarding.nameLabel\u{1e}" +
+"web-main.onboarding.needAdminBody\u{1e}" +
+"web-main.onboarding.needAdminTitle\u{1e}" +
 "web-main.onboarding.next\u{1e}" +
 "web-main.onboarding.notConfigured\u{1e}" +
 "web-main.onboarding.oauthOpened\u{1e}" +
+"web-main.onboarding.openSlack\u{1e}" +
+"web-main.onboarding.pickChannels\u{1e}" +
 "web-main.onboarding.pickFirst\u{1e}" +
+"web-main.onboarding.ready\u{1e}" +
 "web-main.onboarding.reopen\u{1e}" +
+"web-main.onboarding.search\u{1e}" +
+"web-main.onboarding.searchNone\u{1e}" +
 "web-main.onboarding.skip\u{1e}" +
 "web-main.onboarding.slackReady\u{1e}" +
 "web-main.onboarding.slackWaiting\u{1e}" +
@@ -7610,59 +7612,61 @@ let zh_packed : String =
 "按 Esc 退出历史消息，再单独输入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "圣诞小星\u{1e}" +
+"返回 {app}\u{1e}" +
 "还没读到频道，在 Slack 里建一个再来。\u{1e}" +
-"没人接的事，它才开口。\u{1e}" +
-"最多选两个，取消一个再换。\u{1e}" +
+"最多选 {n} 个，没人接的事它才开口。\u{1e}" +
+"最多选 {n} 个，取消一个再换。\u{1e}" +
 "正在读取 Slack 频道…\u{1e}" +
 "私密\u{1e}" +
 "重新读取频道\u{1e}" +
-"挑一两个频道，\n让它先旁听。\u{1e}" +
+"挑几个最忙的频道，\n让它先旁听。\u{1e}" +
 "连接 Slack\u{1e}" +
 "用配置码连接\u{1e}" +
 "用配置码建专属机器人\u{1e}" +
 "团队 AI 同事\u{1e}" +
-"查到了：昨晚换过签名密钥，回调服务还在用旧的。要我提修复吗？\u{1e}" +
-"支付回调从早上卡到现在，谁能看一眼？\u{1e}" +
-"等 Slack 授权\u{1e}" +
-"我读完了 {channels} 最近的讨论，支付上线是本周头等事。这三件我现在就能做：\u{1e}" +
-"AI 同事\u{1e}" +
-"私信\u{1e}" +
+"十分钟没人接，我先看了：昨晚改过重试间隔，超时是从那时开始的。要我改回来吗？\u{1e}" +
+"应用\u{1e}" +
+"支付回调从今早开始偶尔超时，有人在看吗？\u{1e}" +
+"我读完了 {channels} 近 14 天的讨论。最急的是支付回调超时，还没人接。这三件我现在就能做：\u{1e}" +
+"私信它，或在频道里喊它，就开工\u{1e}" +
 "交给它\u{1e}" +
-"团队账本\u{1e}" +
-"周四聚餐，Kai 在订位\u{1e}" +
-"支付上线是本周头等事\u{1e}" +
-"支付回调归 Lin 管\u{1e}" +
-"先查支付回调。\u{1e}" +
-"订餐闲聊，只记不回\u{1e}" +
-"已经到岗\u{1e}" +
-"正在比对昨晚的日志\u{1e}" +
+"中午吃什么？\u{1e}" +
+"楼下新开了家面馆\u{1e}" +
+"还没连上\u{1e}" +
+"第 1 件你来吧\u{1e}" +
+"日常闲聊不插嘴\u{1e}" +
 "示例\u{1e}" +
-"大家在忙什么\u{1e}" +
-"哪些事没人接\u{1e}" +
-"谁在负责什么\u{1e}" +
-"好，从昨晚的日志查起。\u{1e}" +
-"查清支付回调为什么失败\u{1e}" +
-"补齐上线检查清单\u{1e}" +
-"整理客户最常问的问题\u{1e}" +
-"两小时没人接\u{1e}" +
-"等你连上\u{1e}" +
-"进入工作区\u{1e}" +
-"摸完底，它会私信你。\u{1e}" +
-"回 Slack 忙吧，\n这边一直同步。\u{1e}" +
+"重试间隔先调到 30 秒，明早再看。\u{1e}" +
+"用你们现成的站点，不用另配机器\u{1e}" +
+"收到，正在改。PR 好了发在这里。\u{1e}" +
+"把支付重试间隔改回来，提个 PR\u{1e}" +
+"每周四整理好周五的发布清单\u{1e}" +
+"每天汇总一次产品反馈\u{1e}" +
+"查看原消息\u{1e}" +
+"接入 Slack 团队同事\u{1e}" +
+"10–15 分钟后它会在 Slack 私信发来摸底简报和能直接点单的活，改规矩、批权限也都在 Slack 里完成。\u{1e}" +
+"回 Slack 忙吧，\n有事它直接在那边找你。\u{1e}" +
 "进频道，开始摸底\u{1e}" +
 "正在进频道…\u{1e}" +
 "先不等，继续\u{1e}" +
 "起个名字，连上就能开工。\u{1e}" +
 "AI 同事名字\u{1e}" +
+"请工作区的管理员打开「连接」来接入 Slack，连上后你直接在 Slack 里喊它就行。\u{1e}" +
+"接入 Slack\n要管理员来做。\u{1e}" +
 "继续\u{1e}" +
 "这里还没开通一键连接，用配置码也能接上。\u{1e}" +
 "在浏览器里点允许，这里会自动继续。\u{1e}" +
+"打开 Slack\u{1e}" +
+"去挑频道\u{1e}" +
 "先选一个频道\u{1e}" +
-"重新打开\u{1e}" +
+"Slack 已连上，挑个频道就能开工。\u{1e}" +
+"重新打开网页\u{1e}" +
+"搜索频道\u{1e}" +
+"没有叫这个名字的频道\u{1e}" +
 "跳过\u{1e}" +
 "已连上\u{1e}" +
-"等你授权\u{1e}" +
-"云站还没准备好，过一会儿再按一次。\u{1e}" +
+"等你点允许\u{1e}" +
+"站点还没准备好，过一会儿再按一次。\u{1e}" +
 "第 {n} 步，共 {all} 步\u{1e}" +
 "把 AI 同事\n请进 Slack。\u{1e}" +
 "回到刚才的位置\u{1e}" +
@@ -13550,59 +13554,61 @@ let zh_tw_packed : String =
 "按 Esc 退出歷史訊息，再單獨輸入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "聖誕小星\u{1e}" +
+"返回 {app}\u{1e}" +
 "還沒讀到頻道，在 Slack 裡建一個再來。\u{1e}" +
-"沒人接的事，它才開口。\u{1e}" +
-"最多選兩個，取消一個再換。\u{1e}" +
+"最多選 {n} 個，沒人接的事它才開口。\u{1e}" +
+"最多選 {n} 個，取消一個再換。\u{1e}" +
 "正在讀取 Slack 頻道…\u{1e}" +
 "私密\u{1e}" +
 "重新讀取頻道\u{1e}" +
-"挑一兩個頻道，\n讓它先旁聽。\u{1e}" +
+"挑幾個最忙的頻道，\n讓它先旁聽。\u{1e}" +
 "連接 Slack\u{1e}" +
 "用設定碼連接\u{1e}" +
 "用設定碼建專屬機器人\u{1e}" +
 "團隊 AI 同事\u{1e}" +
-"查到了：昨晚換過簽名金鑰，回呼服務還在用舊的。要我提修復嗎？\u{1e}" +
-"付款回呼從早上卡到現在，誰能看一眼？\u{1e}" +
-"等 Slack 授權\u{1e}" +
-"我讀完了 {channels} 最近的討論，付款上線是本週頭等事。這三件我現在就能做：\u{1e}" +
-"AI 同事\u{1e}" +
-"私訊\u{1e}" +
+"十分鐘沒人接，我先看了：昨晚改過重試間隔，逾時是從那時開始的。要我改回來嗎？\u{1e}" +
+"應用程式\u{1e}" +
+"付款回呼從今早開始偶爾逾時，有人在看嗎？\u{1e}" +
+"我讀完了 {channels} 近 14 天的討論。最急的是付款回呼逾時，還沒人接。這三件我現在就能做：\u{1e}" +
+"私訊它，或在頻道裡喊它，就開工\u{1e}" +
 "交給它\u{1e}" +
-"團隊帳本\u{1e}" +
-"週四聚餐，Kai 在訂位\u{1e}" +
-"付款上線是本週頭等事\u{1e}" +
-"付款回呼歸 Lin 管\u{1e}" +
-"先查付款回呼。\u{1e}" +
-"訂餐閒聊，只記不回\u{1e}" +
-"已經到崗\u{1e}" +
-"正在比對昨晚的日誌\u{1e}" +
+"中午吃什麼？\u{1e}" +
+"樓下新開了家麵館\u{1e}" +
+"還沒連上\u{1e}" +
+"第 1 件你來吧\u{1e}" +
+"日常閒聊不插嘴\u{1e}" +
 "範例\u{1e}" +
-"大家在忙什麼\u{1e}" +
-"哪些事沒人接\u{1e}" +
-"誰在負責什麼\u{1e}" +
-"好，從昨晚的日誌查起。\u{1e}" +
-"查清付款回呼為什麼失敗\u{1e}" +
-"補齊上線檢查清單\u{1e}" +
-"整理客戶最常問的問題\u{1e}" +
-"兩小時沒人接\u{1e}" +
-"等你連上\u{1e}" +
-"進入工作區\u{1e}" +
-"摸完底，它會私訊你。\u{1e}" +
-"回 Slack 忙吧，\n這邊一直同步。\u{1e}" +
+"重試間隔先調到 30 秒，明早再看。\u{1e}" +
+"用你們現成的站點，不用另配機器\u{1e}" +
+"收到，正在改。PR 好了發在這裡。\u{1e}" +
+"把付款重試間隔改回來，提個 PR\u{1e}" +
+"每週四整理好週五的發布清單\u{1e}" +
+"每天彙整一次產品回饋\u{1e}" +
+"查看原訊息\u{1e}" +
+"接入 Slack 團隊同事\u{1e}" +
+"10–15 分鐘後它會在 Slack 私訊傳來摸底簡報和能直接點單的活，改規矩、批權限也都在 Slack 裡完成。\u{1e}" +
+"回 Slack 忙吧，\n有事它直接在那邊找你。\u{1e}" +
 "進頻道，開始摸底\u{1e}" +
 "正在進頻道…\u{1e}" +
 "先不等，繼續\u{1e}" +
 "取個名字，連上就能開工。\u{1e}" +
 "AI 同事名稱\u{1e}" +
+"請工作區的管理員開啟「連線」來接入 Slack，連上後你直接在 Slack 裡喊它就行。\u{1e}" +
+"接入 Slack\n要管理員來做。\u{1e}" +
 "繼續\u{1e}" +
 "這裡還沒開通一鍵連接，用設定碼也能接上。\u{1e}" +
 "在瀏覽器裡點允許，這裡會自動繼續。\u{1e}" +
+"開啟 Slack\u{1e}" +
+"去挑頻道\u{1e}" +
 "先選一個頻道\u{1e}" +
-"重新開啟\u{1e}" +
+"Slack 已連上，挑個頻道就能開工。\u{1e}" +
+"重新開啟網頁\u{1e}" +
+"搜尋頻道\u{1e}" +
+"沒有叫這個名字的頻道\u{1e}" +
 "略過\u{1e}" +
 "已連上\u{1e}" +
-"等你授權\u{1e}" +
-"雲站還沒準備好，過一會兒再按一次。\u{1e}" +
+"等你點允許\u{1e}" +
+"站點還沒準備好，過一會兒再按一次。\u{1e}" +
 "第 {n} 步，共 {all} 步\u{1e}" +
 "把 AI 同事\n請進 Slack。\u{1e}" +
 "回到剛才的位置\u{1e}" +
@@ -19490,59 +19496,61 @@ let en_packed : String =
 "Press Esc to leave message history, then enter /noel alone.\u{1e}" +
 "Back to work  ↩\u{1e}" +
 "Christmas star\u{1e}" +
+"Back to {app}\u{1e}" +
 "No channels yet. Create one in Slack, then read again.\u{1e}" +
-"It speaks up when no one else does.\u{1e}" +
-"Two at most. Clear one to switch.\u{1e}" +
+"Up to {n}. It speaks up when no one else does.\u{1e}" +
+"Up to {n}. Clear one to switch.\u{1e}" +
 "Reading Slack channels…\u{1e}" +
 "Private\u{1e}" +
 "Read channels again\u{1e}" +
-"Pick a channel\nor two.\u{1e}" +
+"Pick your\nbusiest channels.\u{1e}" +
 "Connect Slack\u{1e}" +
 "Use a config token\u{1e}" +
 "Create a bot with a config token\u{1e}" +
 "Team AI\u{1e}" +
-"Found it: the signing key changed last night and the callback service still uses the old one. Shall I open a fix?\u{1e}" +
-"Payment callbacks have been stuck since morning. Can anyone look?\u{1e}" +
-"Waiting for Slack\u{1e}" +
-"I read the latest in {channels}. Payments launch comes first this week. I can start on these now:\u{1e}" +
-"AI colleague\u{1e}" +
-"DM\u{1e}" +
+"No one picked this up for ten minutes, so I looked. The retry interval changed last night and the timeouts began then. Shall I change it back?\u{1e}" +
+"APP\u{1e}" +
+"Payment callbacks have been timing out on and off since this morning. Is anyone on it?\u{1e}" +
+"I read the last 14 days of {channels}. The most urgent: payment callbacks time out and no one has it yet. I can start on these now:\u{1e}" +
+"DM it or call it in a channel to start\u{1e}" +
 "Assign\u{1e}" +
-"Team ledger\u{1e}" +
-"Team dinner Thursday, Kai is booking\u{1e}" +
-"Payments launch comes first this week\u{1e}" +
-"Lin owns payment callbacks\u{1e}" +
-"Start with the callbacks.\u{1e}" +
-"Lunch talk, noted only\u{1e}" +
-"On the team\u{1e}" +
-"Comparing last night’s logs\u{1e}" +
+"What are we having for lunch?\u{1e}" +
+"A new noodle place opened downstairs\u{1e}" +
+"Not connected yet\u{1e}" +
+"Take number 1, please.\u{1e}" +
+"Stays out of small talk\u{1e}" +
 "Example\u{1e}" +
-"What everyone is on\u{1e}" +
-"What no one has taken\u{1e}" +
-"Who owns what\u{1e}" +
-"On it. I will start with last night’s logs.\u{1e}" +
-"Find why payment callbacks fail\u{1e}" +
-"Complete the launch checklist\u{1e}" +
-"Sort the top customer questions\u{1e}" +
-"No reply for two hours\u{1e}" +
-"Ready to connect\u{1e}" +
-"Enter workspace\u{1e}" +
-"It will DM you when it is ready.\u{1e}" +
-"Back to Slack.\nIt all syncs here.\u{1e}" +
+"Set the retry interval to 30 seconds for now. I will check in the morning.\u{1e}" +
+"Runs on the stations you already have\u{1e}" +
+"On it. I will post the PR here.\u{1e}" +
+"Change the payment retry interval back and open a PR\u{1e}" +
+"Prepare Friday’s release checklist every Thursday\u{1e}" +
+"Sum up product feedback every day\u{1e}" +
+"View message\u{1e}" +
+"Bring AI into Slack\u{1e}" +
+"In 10 to 15 minutes it sends you a brief in Slack, with work you can hand over in one tap. Rules and approvals stay in Slack too.\u{1e}" +
+"Back to Slack.\nIt finds you there.\u{1e}" +
 "Join and get up to speed\u{1e}" +
 "Joining…\u{1e}" +
 "Continue for now\u{1e}" +
 "Name it, connect, and go.\u{1e}" +
 "AI colleague name\u{1e}" +
+"Ask a workspace admin to connect Slack under Connects. After that, just call it in Slack.\u{1e}" +
+"An admin has to\nconnect Slack.\u{1e}" +
 "Continue\u{1e}" +
 "One-click connect is not set up here. A config token works too.\u{1e}" +
 "Allow it in your browser. This page moves on by itself.\u{1e}" +
+"Open Slack\u{1e}" +
+"Pick channels\u{1e}" +
 "Pick a channel first\u{1e}" +
-"Open again\u{1e}" +
+"Slack is connected. Pick a channel to get started.\u{1e}" +
+"Open the page again\u{1e}" +
+"Search channels\u{1e}" +
+"No channel by that name\u{1e}" +
 "Skip\u{1e}" +
 "Connected\u{1e}" +
-"Waiting for you\u{1e}" +
-"The cloud station is not ready yet. Press again in a moment.\u{1e}" +
+"Waiting for you to allow it\u{1e}" +
+"The station is not ready yet. Press again in a moment.\u{1e}" +
 "Step {n} of {all}\u{1e}" +
 "Bring your AI\ninto Slack.\u{1e}" +
 "Back to where you were\u{1e}" +
@@ -25430,59 +25438,61 @@ let ja_packed : String =
 "Esc で履歴表示を終了してから /noel を単独で入力してください。\u{1e}" +
 "仕事に戻る  ↩\u{1e}" +
 "クリスマスの星\u{1e}" +
+"{app} に戻る\u{1e}" +
 "チャンネルがありません。Slack で作ってから再読み込みしてください。\u{1e}" +
-"誰も答えないときだけ話します。\u{1e}" +
-"2 つまでです。1 つ外してから選んでください。\u{1e}" +
+"{n} つまで。誰も答えないときだけ話します。\u{1e}" +
+"{n} つまでです。1 つ外してから選んでください。\u{1e}" +
 "Slack チャンネルを読み込み中…\u{1e}" +
 "非公開\u{1e}" +
 "チャンネルを再読み込み\u{1e}" +
-"チャンネルを\n1 つか 2 つ\u{1e}" +
+"活発なチャンネルを\nいくつか選ぶ\u{1e}" +
 "Slack をつなぐ\u{1e}" +
 "設定トークンでつなぐ\u{1e}" +
 "設定トークンで専用ボットを作る\u{1e}" +
 "チームの AI\u{1e}" +
-"原因は昨夜の署名鍵の変更です。コールバック側が古い鍵のままでした。修正を出しましょうか？\u{1e}" +
-"朝から決済コールバックが止まっています。誰か見られますか？\u{1e}" +
-"Slack の承認待ち\u{1e}" +
-"{channels} の最近の話を読みました。今週は決済の公開が最優先ですね。すぐできるのはこの 3 つです。\u{1e}" +
-"AI の同僚\u{1e}" +
-"DM\u{1e}" +
+"10 分間返信がなかったので見ておきました。昨夜リトライ間隔が変わり、そこからタイムアウトが出ています。元に戻しましょうか？\u{1e}" +
+"アプリ\u{1e}" +
+"今朝から決済コールバックがときどきタイムアウトします。誰か見ていますか？\u{1e}" +
+"{channels} の直近 14 日分を読みました。急ぎは決済コールバックのタイムアウトで、まだ担当がいません。すぐできるのはこの 3 つです。\u{1e}" +
+"DM かチャンネルで呼べば動き出します\u{1e}" +
 "任せる\u{1e}" +
-"チームの記録\u{1e}" +
-"木曜の食事会は Kai が予約中\u{1e}" +
-"今週は決済の公開が最優先\u{1e}" +
-"決済コールバックは Lin の担当\u{1e}" +
-"まずコールバックからお願い。\u{1e}" +
-"ランチの話は記録だけ\u{1e}" +
-"参加しました\u{1e}" +
-"昨夜のログを照合中\u{1e}" +
+"お昼どうする？\u{1e}" +
+"下に新しい麺屋ができたよ\u{1e}" +
+"まだつながっていません\u{1e}" +
+"1 番をお願いします\u{1e}" +
+"雑談には口を出しません\u{1e}" +
 "例\u{1e}" +
-"みんなの仕事\u{1e}" +
-"手つかずのこと\u{1e}" +
-"誰が何を担当\u{1e}" +
-"了解です。昨夜のログから見ます。\u{1e}" +
-"決済コールバック失敗の原因調査\u{1e}" +
-"公開チェックリストの仕上げ\u{1e}" +
-"よくある質問の整理\u{1e}" +
-"2 時間返信なし\u{1e}" +
-"接続を待っています\u{1e}" +
-"ワークスペースへ\u{1e}" +
-"準備ができたら DM が届きます。\u{1e}" +
-"Slack へ戻ろう\nここも同じ会話\u{1e}" +
+"リトライ間隔をいったん 30 秒にします。明日の朝また見ます。\u{1e}" +
+"いまあるステーションで動きます\u{1e}" +
+"了解です。いま直しています。PR ができたらここに貼ります。\u{1e}" +
+"決済のリトライ間隔を戻して PR を出す\u{1e}" +
+"毎週木曜に金曜のリリースリストをまとめる\u{1e}" +
+"製品への声を毎日まとめる\u{1e}" +
+"元のメッセージを見る\u{1e}" +
+"AI の同僚を Slack に招く\u{1e}" +
+"10〜15 分後、Slack の DM に状況のまとめと、そのまま任せられる仕事が届きます。ルールの変更も権限の承認も Slack で済みます。\u{1e}" +
+"あとは Slack で。\n用があれば声をかけます。\u{1e}" +
 "参加して把握を始める\u{1e}" +
 "参加しています…\u{1e}" +
 "待たずに続ける\u{1e}" +
 "名前をつけて、つなぐだけ。\u{1e}" +
 "AI 同僚の名前\u{1e}" +
+"ワークスペースの管理者に「接続」から Slack をつないでもらってください。つながれば Slack で呼ぶだけです。\u{1e}" +
+"Slack の接続は\n管理者が行います\u{1e}" +
 "続ける\u{1e}" +
 "ワンクリック接続は未設定です。設定トークンでもつなげます。\u{1e}" +
 "ブラウザで許可すると、自動で次へ進みます。\u{1e}" +
+"Slack を開く\u{1e}" +
+"チャンネルを選ぶ\u{1e}" +
 "チャンネルを選択\u{1e}" +
-"もう一度開く\u{1e}" +
+"Slack につながりました。チャンネルを選べば始められます。\u{1e}" +
+"ページをもう一度開く\u{1e}" +
+"チャンネルを検索\u{1e}" +
+"その名前のチャンネルはありません\u{1e}" +
 "スキップ\u{1e}" +
 "接続済み\u{1e}" +
-"承認待ち\u{1e}" +
-"クラウドステーションの準備中です。少し待ってもう一度押してください。\u{1e}" +
+"許可を待っています\u{1e}" +
+"ステーションの準備中です。少し待ってもう一度押してください。\u{1e}" +
 "{all} ステップ中 {n}\u{1e}" +
 "AI の同僚を\nSlack に招く\u{1e}" +
 "元の位置に戻る\u{1e}" +
@@ -31370,59 +31380,61 @@ let ko_packed : String =
 "Esc 를 눌러 메시지 기록에서 나온 뒤 /noel 을 단독으로 입력해 주세요.\u{1e}" +
 "작업으로 돌아가기  ↩\u{1e}" +
 "크리스마스 별\u{1e}" +
+"{app}로 돌아가기\u{1e}" +
 "채널이 없습니다. Slack에서 만든 뒤 다시 읽어 주세요.\u{1e}" +
-"아무도 답하지 않을 때만 말합니다.\u{1e}" +
-"최대 두 개입니다. 하나를 해제하고 고르세요.\u{1e}" +
+"최대 {n}개. 아무도 답하지 않을 때만 말합니다.\u{1e}" +
+"최대 {n}개입니다. 하나를 해제하고 고르세요.\u{1e}" +
 "Slack 채널을 읽는 중…\u{1e}" +
 "비공개\u{1e}" +
 "채널 다시 읽기\u{1e}" +
-"채널을 한두 개\n골라 주세요\u{1e}" +
+"가장 활발한 채널을\n골라 주세요\u{1e}" +
 "Slack 연결\u{1e}" +
 "설정 토큰으로 연결\u{1e}" +
 "설정 토큰으로 전용 봇 만들기\u{1e}" +
 "팀 AI 동료\u{1e}" +
-"어젯밤 서명 키가 바뀌었는데 콜백 서비스가 옛 키를 쓰고 있어요. 수정안을 올릴까요?\u{1e}" +
-"아침부터 결제 콜백이 막혔어요. 봐 주실 분?\u{1e}" +
-"Slack 승인 대기\u{1e}" +
-"{channels}의 최근 대화를 읽었어요. 이번 주 최우선은 결제 출시네요. 바로 할 수 있는 일입니다:\u{1e}" +
-"AI 동료\u{1e}" +
-"DM\u{1e}" +
+"10분 동안 답이 없어 먼저 봤어요. 어젯밤 재시도 간격을 바꾼 뒤부터 시간 초과가 시작됐습니다. 되돌릴까요?\u{1e}" +
+"앱\u{1e}" +
+"오늘 아침부터 결제 콜백이 가끔 시간 초과돼요. 보고 계신 분 있나요?\u{1e}" +
+"{channels}의 최근 14일 대화를 읽었어요. 가장 급한 건 결제 콜백 시간 초과인데 아직 맡은 분이 없네요. 바로 할 수 있는 일입니다:\u{1e}" +
+"DM을 보내거나 채널에서 부르면 시작합니다\u{1e}" +
 "맡기기\u{1e}" +
-"팀 기록\u{1e}" +
-"목요일 회식, Kai가 예약 중\u{1e}" +
-"이번 주 최우선은 결제 출시\u{1e}" +
-"결제 콜백은 Lin 담당\u{1e}" +
-"결제 콜백부터 봐 주세요.\u{1e}" +
-"점심 이야기는 기록만\u{1e}" +
-"합류했습니다\u{1e}" +
-"어젯밤 로그를 비교하는 중\u{1e}" +
+"점심 뭐 먹을까요?\u{1e}" +
+"아래층에 국수집이 새로 생겼어요\u{1e}" +
+"아직 연결되지 않음\u{1e}" +
+"1번 부탁해요\u{1e}" +
+"잡담에는 끼어들지 않아요\u{1e}" +
 "예시\u{1e}" +
-"모두가 하는 일\u{1e}" +
-"아무도 맡지 않은 일\u{1e}" +
-"누가 무엇을 맡는지\u{1e}" +
-"네, 어젯밤 로그부터 볼게요.\u{1e}" +
-"결제 콜백 실패 원인 찾기\u{1e}" +
-"출시 체크리스트 완성\u{1e}" +
-"고객 질문 정리\u{1e}" +
-"두 시간째 답 없음\u{1e}" +
-"연결을 기다리는 중\u{1e}" +
-"워크스페이스로\u{1e}" +
-"준비되면 DM을 보냅니다.\u{1e}" +
-"Slack으로 돌아가\n일하세요\u{1e}" +
+"재시도 간격을 일단 30초로 바꿨어요. 내일 아침에 다시 볼게요.\u{1e}" +
+"이미 있는 스테이션에서 일합니다\u{1e}" +
+"네, 고치는 중이에요. PR이 준비되면 여기에 올릴게요.\u{1e}" +
+"결제 재시도 간격을 되돌리고 PR 올리기\u{1e}" +
+"매주 목요일에 금요일 배포 목록 정리하기\u{1e}" +
+"매일 제품 피드백 요약하기\u{1e}" +
+"원본 메시지 보기\u{1e}" +
+"AI 동료를 Slack에 초대\u{1e}" +
+"10~15분 뒤 Slack DM으로 파악한 내용과 바로 맡길 수 있는 일을 보냅니다. 규칙 변경과 권한 승인도 Slack에서 합니다.\u{1e}" +
+"Slack으로 돌아가세요.\n필요하면 먼저 말을 겁니다.\u{1e}" +
 "참여하고 파악 시작\u{1e}" +
 "참여하는 중…\u{1e}" +
 "기다리지 않고 계속\u{1e}" +
 "이름만 짓고 연결하세요.\u{1e}" +
 "AI 동료 이름\u{1e}" +
+"워크스페이스 관리자에게 ‘연결’에서 Slack을 연결해 달라고 하세요. 연결되면 Slack에서 부르기만 하면 됩니다.\u{1e}" +
+"Slack 연결은\n관리자가 합니다\u{1e}" +
 "계속\u{1e}" +
 "원클릭 연결이 아직 없습니다. 설정 토큰으로 연결할 수 있습니다.\u{1e}" +
 "브라우저에서 허용하면 자동으로 이어집니다.\u{1e}" +
+"Slack 열기\u{1e}" +
+"채널 고르기\u{1e}" +
 "채널을 먼저 선택\u{1e}" +
-"다시 열기\u{1e}" +
+"Slack이 연결됐어요. 채널을 고르면 시작할 수 있어요.\u{1e}" +
+"페이지 다시 열기\u{1e}" +
+"채널 검색\u{1e}" +
+"그런 이름의 채널이 없습니다\u{1e}" +
 "건너뛰기\u{1e}" +
 "연결됨\u{1e}" +
-"승인 대기\u{1e}" +
-"클라우드 스테이션을 준비 중입니다. 잠시 후 다시 눌러 주세요.\u{1e}" +
+"허용을 기다리는 중\u{1e}" +
+"스테이션을 준비 중입니다. 잠시 후 다시 눌러 주세요.\u{1e}" +
 "{all}단계 중 {n}단계\u{1e}" +
 "AI 동료를\nSlack으로\u{1e}" +
 "이전 위치로 돌아가기\u{1e}" +

@@ -2,11 +2,13 @@ import "collections"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
 // The ways in as nodes of the window's tree (app_state_tree's): signed out, the sign-in page (sfpages' sign_in_node);
-// signed in with no workspace yet, the landing (sfpages' no_workspace_node). Each inside the system's bars (under the
+// signed in with no workspace yet, the landing (sfpages' no_workspace_node); a workspace's AI colleague brought into
+// Slack, its onboarding (sfpages' team_onboarding_page_node). Each inside the system's bars (under the
 // status bar, over the navigation bar and the keyboard over it, as within_bars keeps them), on the window's ground;
 // where the window's buttons are in the app's top row, its top drags it, under all of it; over it, nodes of the
 // window's tree (app_tree's): the library's presenters, the toasts and, signed in, the finger's loupe.
@@ -62,4 +64,35 @@ fn landing_tree(v : view::View, src : sfbase::Source) -> Unit {
     sfpages::no_workspace_node(body, src, fn() { src.topic("workspaces", collections::ordered_map_new()).get().value }, open_invite_link) |> ignore
   })
   v.reacts(fn() { sfbase::links_wait() }, fn(waits) { if waits { sfbase::signed_out_links(src) } })
+}
+
+///|
+/// The AI colleague's onboarding of the workspace in view in node `v` (its page on top of the stack, ShellIs's
+/// TeamOnboarding): the page; or, where the workspace waits for something first (its org keeps this device out, its lock,
+/// no station yet), what says so in its place, under a bar with the way out. Another workspace come in view, its own.
+fn onboarding_tree(v : view::View, src : sfbase::Source) -> Unit {
+  let leave = fn() { sfbase::close_page_at_once(sfbase::onboarding_page) |> ignore }
+  // (no stack is drawn here to end a slide: the page coming on top, or one gone from over it, is where it goes at once)
+  v.reacts(fn() { sfbase::app.nav.moving() }, fn(on) { if on { sfbase::app.nav.replace(sfbase::onboarding_page) } })
+  v.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::workspace_gate(src, w)) }) }, at_once=true, fn(p, at) {
+    p.over(.Is(true), loc="src/sfapp/entry_tree.pion@stillfail") |> ignore
+    guard at is Some((_, gate)) && signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) else { return }
+    if gate == .None {
+      // (laid out Small, the bars it stands inside clear the window's own buttons already: status_top_now)
+      let band = fn() { if ui::window_inset_now() && !(sf::layout(p.window_w()) is .Small) { window_band_now() } else { 0.0 } }
+      entry_tree(p, fn(body) { sfpages::team_onboarding_page_node(body, src, w, top=band) })
+      return
+    }
+    // (the ground and the window's band; what says why keeps clear of the bar itself)
+    entry_tree(p, fn(_) { })
+    workspace_gate_node(p, src, sfbase::settings_core(src, w), gate)
+    p.box(fn(bar) {
+      bar.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfapp/entry_tree.pion@stillfail") |> ignore
+      sf::nav_bar_node(bar, fn() { sf::t("common.back") }, fn() { w.name }, leave, top=fn() { status_top_now(bar.window_w()) }, loc="src/sfapp/entry_tree.pion@stillfail")
+    }, loc="src/sfapp/entry_tree.pion@stillfail")
+    |> ignore
+    p.takes_back(leave) |> ignore
+  }, loc="src/sfapp/entry_tree.pion@stillfail")
+  // what the person's devices waiting on this one put up (narrow_shell's signed_in_prompts)
+  signed_in_prompts(v, src)
 }

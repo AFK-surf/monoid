@@ -227,6 +227,11 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
         Some(base_codec::Json::Null) | None => ()
         _ => return Some(protocol::CoreEvent::Err(id, invalid))
       }
+      match base_codec::json_get(params, "ambientTriage") {
+        Some(base_codec::Json::Bool(b)) => fields.push(("ambientTriage", base_codec::json_bool(b)))
+        Some(base_codec::Json::Null) | None => ()
+        _ => return Some(protocol::CoreEvent::Err(id, invalid))
+      }
       match base_codec::json_get(params, "bind") {
         Some(bind) if present::cj_is_obj(bind) => fields.push(("bind", bind))
         Some(base_codec::Json::Null) | None => ()

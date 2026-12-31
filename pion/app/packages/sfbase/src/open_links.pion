@@ -115,6 +115,7 @@ fn links_later_said() -> Unit {
 /// A link the system opened the app with (app_frame.mbt's system_said), kept for the frame to open (links_wait).
 pub fn link_opened_with(url : String) -> Unit {
   if monoid_link_opens(url) || activity_send_url(url) { return }
+  link_led.v = true
   link_later.push(url)
   links_later_said()
 }
@@ -208,6 +209,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   if monoid_link_opens(url) {
     return
   }
+  if outside { link_led.v = true }
 
   // Only the synchronous outside-notice callback can take responsibility for showing a window.
   let claimed = notice && outside && notice_windows_here() && hostapi::notice_claim()
@@ -260,6 +262,7 @@ pub fn take_notice_immediate_stay(stay : (Int, Int)) -> Bool {
 /// What a link opens, opened (AppState.open): false when it opens nothing here. One act, all its steps (a workspace
 /// switched, the stack put down, a page opened): an entry for where it left from, of where it lands (history_act).
 pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool, claimed? : Bool) -> Bool {
+  if outside { link_led.v = true }
   let notice = match notice { Some(x) => x, None => false }
 
   let at = match at { Some(_) => at; Option::None => t.message }
@@ -340,6 +343,11 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   flush_keep()
   opened.v
 }
+
+///|
+/// Whether the app was given a link or a notification from outside it in this run, opened yet or not (history_unmoved).
+// monoid-process-global: what led the app's process here, whichever of its windows it opened in
+let link_led : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 fn target_chat(t : LinkTarget) -> Option[ChatRef] {
@@ -634,6 +642,12 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
+    // the AI colleague's onboarding (/onboarding, or /w/<ws>/onboarding of a workspace): over Home, its workspace in view
+    "onboarding" => {
+      if !open_onboarding_here(src, if ws == "" { current_shell_workspace() } else { ws }, outside) {
+        return false
+      }
+    }
     // a workspace's 设置 › 安全 (/w/<ws>/security), as the cloud's push of a newcomer waiting to be let in opens it: its
     // workspace in view, the page over Home (waiting to be let in, the workspace's waiting page is in its place)
     "security" => {
@@ -741,6 +755,39 @@ fn current_shell_workspace() -> String {
     "" => link_workspace.v
     w => w
   }
+}
+
+///|
+/// The AI colleague's onboarding of `ws` opened by a person's press (the toast that says Slack is there), whichever
+/// workspace is in view.
+pub fn open_onboarding(src : Source, ws : String) -> Unit {
+  history_act(fn() { open_onboarding_here(src, ws, false) |> ignore })
+}
+
+///|
+/// The AI colleague's onboarding of `ws` opened over Home, in its workspace: false for this device's own space, which has
+/// no colleagues, and where there is no workspace yet.
+fn open_onboarding_here(src : Source, ws : String, outside : Bool) -> Bool {
+  if ws == "" || local_space_is(ws) {
+    return false
+  }
+  let away = ws != current_shell_workspace()
+  if !away && app.nav.top() == onboarding_page {
+    (shell.v.close_overlays)()
+    return true
+  }
+  if away {
+    pick_workspace(src, ws)
+  }
+  (shell.v.close_overlays)()
+  if outside || away {
+    (shell.v.home)()
+    if app.nav.top() != Home {
+      app.nav.replace(Home)
+    }
+  }
+  open_page(onboarding_page)
+  true
 }
 
 ///|

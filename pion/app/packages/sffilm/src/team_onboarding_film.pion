@@ -1,0 +1,61 @@
+import "codec"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// The AI colleague's onboarding filmed (STILLFAIL_FIXTURE=team-onboarding-…), through the app's own tree and nothing beside
+// it: a workspace with a station up, a Hub its viewer may add to, and no connect but the one asked for here. `-entry`: 连接
+// with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-waiting` for
+// Slack's page, `-connected` as its connector comes (300 ms in, ticked till 1000 ms), `-b` the channels, `-c` on in Slack.
+
+/// The app of `src` in `root` as `fix` says.
+fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
+  let stage = fix.slice("team-onboarding-".length(), fix.length())
+  let there = signals::signal(stage == "b" || stage == "c")
+  let slack = settings::obj([
+    ("station", settings::str("hub")),
+    ("stationName", settings::str("Monoid Hub")),
+    ("hubHosted", codec::Json::True),
+    ("connect", settings::obj([
+      ("id", settings::str("hub-slack-1")),
+      ("name", settings::str("Maya")),
+      ("kind", settings::str("slack")),
+      ("mode", settings::str("single-session")),
+      ("sessions", codec::Json::Number(0.0, Option::None)),
+      ("statusText", settings::str("Connected")),
+      ("presence", settings::str("online")),
+      ("modeText", settings::str("Single session")),
+      ("modeShort", settings::str("Single")),
+      ("runtimeText", settings::str("Gemini")),
+      ("placeText", settings::str("Monoid Hub")),
+    ])),
+  ])
+  let film_src = sfbase::Source::{
+    ..src,
+    topic_read: fn(name, params) {
+      let got = src.topic(name, params).get().snapshot()
+      if name != "connects" { return got }
+      sfbase::Topic::{
+        ..got,
+        value: Some(settings::obj([
+          ("items", codec::Json::Array(if there.get() { [slack] } else { [] })),
+          ("hubCanManage", codec::Json::True),
+          ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ])),
+        error: None,
+      }
+    },
+  }
+  if stage == "entry" {
+    sfbase::app.nav.replace(.Place("connects"))
+  } else {
+    sfpages::team_onboarding_preview_seed("ws1", if stage == "connected" { "waiting" } else { stage })
+    sfbase::app.nav.push(sfbase::onboarding_page)
+    if stage == "connected" { ui::after(root, 300.0, fn() { there.set(true) }, later=true) |> ignore }
+  }
+  (sfapp::app_tree(film_src))(root)
+}

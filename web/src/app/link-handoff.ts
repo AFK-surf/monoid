@@ -49,7 +49,12 @@ export function appScheme(hostname: string, beta: boolean): string {
   return `${monoid ? "monoid" : "stillfail"}${beta ? "-beta" : ""}`;
 }
 
+/** The AI colleague's onboarding of a workspace: gone through in the browser it is opened in, never offered to the
+ *  desktop app. */
+const ONBOARDING_PATH = /^\/w\/[^/]+\/onboarding\/?$/;
+
 export function isAppLinkPath(pathname: string): boolean {
+  if (ONBOARDING_PATH.test(pathname)) return false;
   return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite" || pathname === "/join";
 }
 

@@ -706,7 +706,8 @@ export interface PrefsView {
 	qcc?: Record<string, string>;
 	/**
 	 * Where the AI colleague's onboarding stands on this device, by workspace: `asked` (Slack was asked for here: its connector
-	 * come, the channels are next, after a restart too) or `done` (channels joined, or skipped: never shown again). None: not begun here.
+	 * come, the channels are next, after a restart too), `asked:<id>` (that connector is there: this one alone), `done:<id>` (its
+	 * channels joined) or `done` (skipped: it never comes back by itself). None, or empty: not begun here, or nothing came of it.
 	 */
 	teamOnboarding?: Record<string, string>;
 	/**

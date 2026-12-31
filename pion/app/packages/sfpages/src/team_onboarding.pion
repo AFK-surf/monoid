@@ -1,9 +1,5 @@
 import "codec"
 import "collections"
-import "comma_icons"
-import "comma_tokens"
-import "comma_ui"
-import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -12,20 +8,30 @@ import "ui"
 import "utf16"
 import "view"
 
-// The AI colleague's onboarding of a cloud workspace that has stations but no IM connector yet: it takes the whole of
-// the new chat page (new_chat_node.pion), a column of words and one button beside a stage that shows what the step does
-// (team_onboarding_stage.pion). Three steps:
+// The onboarding of a workspace's AI colleague into Slack: where it stands and what each press of it does. Its page
+// (team_onboarding_page.pion) is drawn over the whole window, in a shell of its own (sfapp's onboarding_tree), while
+// `sfbase::onboarding_page` is on top of the stack, and only what a person does puts it there: its address
+// (`/onboarding`, `/w/<ws>/onboarding`), the button 连接 has while there is no connect yet, or, once Slack was asked for on
+// it, that connector's coming (team_onboarding_resume_node). A new chat's page is never in its way. Three steps:
 // 1. Its name and the shared Slack app (`connect.hubSharedSlackOAuthStart`). The browser is never waited for: one goes on
-//    without it, or takes the config token's own bot (hub_new_dialog), which is what is left where the Hub says
-//    `not_configured`. As the workspace's new Hub Slack connector appears, it is ticked and the next step comes.
-// 2. One or two of the channels the bot reads of Slack (`connect.hubAdmin` `channels`), then `joinChannels` with
+//    without it, or takes the config token's own bot (hub_new_dialog, never on Claude), which is what is left where the
+//    Hub says `not_configured`. As its Slack connector is there, or the bot is made, it is ticked and the next step comes.
+// 2. Some of the channels the bot reads of Slack (`connect.hubAdmin` `channels`), then `joinChannels` with
 //    `startOnboarding` and the person's email.
-// 3. The same conversation in Slack and here; done, the stage goes and the page under it is there to write in.
+// 3. On in Slack: the page is done with, and its button opens the colleague's own conversation there.
 //
 // The Hub says nothing of whether a connector's channels were picked, nor how many chats it has (its rows' `sessions` are
 // always 0): a connector is taken as the one asked for here only where this device asked for one, which its prefs keep
-// (`teamOnboarding`: `asked`, then `done` as channels are joined or it is skipped), so a restart goes on where it was and
-// a connector there from before never brings it.
+// (`teamOnboarding`: `asked` once Slack's page is open, `asked:<its id>` once its connector is there, `done:<its id>` as
+// channels are joined, `done` where it is skipped), so a restart goes on where it was. Which it is, is told once
+// (team_onboarding_slack), and from then on no other.
+
+/// A Slack connector the Hub runs, as 连接 lists it.
+#derive(Eq)
+struct TobSlack {
+  id : String
+  name : String
+}
 
 #derive(Eq)
 struct TeamOnboardingChannel {
@@ -34,36 +40,63 @@ struct TeamOnboardingChannel {
   is_private : Bool
 }
 
+/// Where the first conversation the bot began is: its connector, the bare station it was given to, and its Slack thread;
+/// "" for what the Hub did not say.
+#derive(Eq)
+struct TobChat {
+  connect : String
+  station : String
+  dm : String
+  ts : String
+}
+
+/// Slack's page as it was last asked for: its address, the name it was asked for under, and when.
+struct TobAsked {
+  url : String
+  name : String
+  at : Double
+}
+
 struct TeamOnboardingWs {
-  dismissed : signals::Signal[Bool]
   name_field : ui::Field
   name_seeded : signals::Ref[Bool]
+  // (Slack asked for in this run, the name it was last asked for under, and the Hub's Slack connectors there were before)
   connect_started : signals::Signal[Bool]
+  asked_name : signals::Signal[String]
+  before_slacks : signals::Signal[Array[TobSlack]]
+  // (the window left for Slack's page since it opened, and come back to from it)
+  left : signals::Ref[Bool]
+  back : signals::Signal[Bool]
+  // (its connector once it is told which, and whether it was made here and the Hub's list has not said it yet)
+  own_connect : signals::Signal[String]
+  own_made : signals::Signal[Bool]
+  // (the connector whose coming was told of while the page was not in view)
+  told : signals::Ref[String]
   oauth_busy : signals::Signal[Bool]
   oauth_opened : signals::Signal[Bool]
   oauth_not_configured : signals::Signal[Bool]
   oauth_error : signals::Signal[String]
+  oauth_page : signals::Ref[Option[TobAsked]]
   channels_connect_id : signals::Signal[String]
+  // (which reading of them stands: an answer of one before it is let go of)
+  channels_gen : signals::Ref[Int]
   channels_loading : signals::Signal[Bool]
   channels_error : signals::Signal[String]
   channels : signals::Signal[Array[TeamOnboardingChannel]]
+  // (what they are looked through by, out where there are many)
+  find_field : ui::Field
   selected_ids : signals::Signal[Array[String]]
   limit_hit : signals::Signal[Bool]
   joining : signals::Signal[Bool]
   join_error : signals::Signal[String]
   handoff_done : signals::Signal[Bool]
   handoff_channels : signals::Signal[Array[String]]
-  // (went on without waiting for Slack: shown again once its connector is there)
-  later : signals::Signal[Bool]
-  // (a step gone back to, 0 none)
-  revisit : signals::Signal[Int]
+  handoff_chat : signals::Signal[Option[TobChat]]
   // (the step last said: what stands while the Hub's list is read again)
   last : signals::Ref[Int]
-  // (the channels joined, as they were picked)
-  joined_ids : signals::Signal[Array[String]]
 }
 
-// monoid-process-global: per-workspace onboarding state (dismiss, connect flow, handoff) shared across windows so a workspace never repeats completed onboarding
+// monoid-process-global: per-workspace onboarding state (connect flow, handoff) shared across windows so a workspace never asks Slack twice
 let team_onboarding_by_ws : collections::OrderedMap[String, TeamOnboardingWs] = collections::ordered_map_new()
 
 fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
@@ -71,28 +104,35 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
     Some(st) => st
     Option::None => {
       let st = TeamOnboardingWs::{
-        dismissed: signals::signal(false),
         name_field: ui::Field::new(),
         name_seeded: signals::ref_new(false),
         connect_started: signals::signal(false),
+        asked_name: signals::signal(""),
+        before_slacks: signals::signal([]),
+        left: signals::ref_new(false),
+        back: signals::signal(false),
+        own_connect: signals::signal(""),
+        own_made: signals::signal(false),
+        told: signals::ref_new(""),
         oauth_busy: signals::signal(false),
         oauth_opened: signals::signal(false),
         oauth_not_configured: signals::signal(false),
         oauth_error: signals::signal(""),
+        oauth_page: signals::ref_new(Option::None),
         channels_connect_id: signals::signal(""),
+        channels_gen: signals::ref_new(0),
         channels_loading: signals::signal(false),
         channels_error: signals::signal(""),
         channels: signals::signal([]),
+        find_field: ui::Field::new(),
         selected_ids: signals::signal([]),
         limit_hit: signals::signal(false),
         joining: signals::signal(false),
         join_error: signals::signal(""),
         handoff_done: signals::signal(false),
         handoff_channels: signals::signal([]),
-        later: signals::signal(false),
-        revisit: signals::signal(0),
+        handoff_chat: signals::signal(Option::None),
         last: signals::ref_new(0),
-        joined_ids: signals::signal([]),
       }
       team_onboarding_by_ws.set(ws_id, st)
       st
@@ -107,7 +147,8 @@ pub fn team_onboarding_reset() -> Unit {
 }
 
 ///|
-/// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`).
+/// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`): `waiting` for Slack, picking channels
+/// (`b`), or done (`c`); any other, not begun.
 pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
   team_onboarding_reset()
   let st = team_onboarding_state(ws_id)
@@ -116,26 +157,20 @@ pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
   if stage == "waiting" {
     st.connect_started.set(true)
     st.oauth_opened.set(true)
-  } else if stage == "b" {
+  } else if stage == "b" || stage == "c" {
     st.connect_started.set(true)
+    st.own_connect.set("hub-slack-1")
     st.channels_connect_id.set("hub-slack-1")
-    st.channels.set([
-      TeamOnboardingChannel::{ id: "C01", name: "engineering", is_private: false },
-      TeamOnboardingChannel::{ id: "C02", name: "product", is_private: true },
-      TeamOnboardingChannel::{ id: "C03", name: "design", is_private: false },
-      TeamOnboardingChannel::{ id: "C04", name: "support", is_private: false },
-      TeamOnboardingChannel::{ id: "C05", name: "random", is_private: false },
-    ])
-    st.selected_ids.set(["C01", "C02"])
-  } else if stage == "c" {
-    st.handoff_done.set(true)
-    st.handoff_channels.set(["#engineering", "#product"])
-    st.selected_ids.set(["C01", "C02"])
-    st.joined_ids.set(["C01", "C02"])
-    st.channels.set([
-      TeamOnboardingChannel::{ id: "C01", name: "engineering", is_private: false },
-      TeamOnboardingChannel::{ id: "C02", name: "product", is_private: true },
-    ])
+    let channels : Array[TeamOnboardingChannel] = []
+    for i, name in ["engineering", "product", "design", "support", "release", "random", "general"] {
+      channels.push(TeamOnboardingChannel::{ id: "C0" + (i + 1).to_string(), name, is_private: name == "product" })
+    }
+    st.channels.set(channels)
+    st.selected_ids.set(["C01", "C02", "C04", "C05"])
+    if stage == "c" {
+      st.handoff_done.set(true)
+      st.handoff_channels.set(["#engineering", "#product", "#support", "#release"])
+    }
   }
 }
 
@@ -145,35 +180,29 @@ struct TobConnects {
   manages : Option[Bool]
   /// Some are not read yet.
   reading : Bool
-  /// It has a connector of Slack, Feishu or Lark, on a station or the Hub.
-  any : Bool
-  /// One of its connectors has chats.
-  used : Bool
-  /// Its Slack connector the Hub runs, "" none.
-  slack : String
+  /// The Slack connectors the Hub runs.
+  slacks : Array[TobSlack]
 }
 
 fn team_onboarding_connects(core : settings::Core, here : settings::Here) -> TobConnects {
   let (name, params) = connects_ask(here, false)
-  match sfbase::connects_view_of((core.topic)(name, params).get().value) {
+  let said = (core.topic)(name, params).get()
+  match sfbase::connects_view_of(said.value) {
     Some(cv) => {
-      let mut any = false
-      let mut used = false
-      let mut slack = ""
+      let slacks : Array[TobSlack] = []
       for row in cv.items.items {
-        let kind = row.connect.kind
-        if kind == "slack" || kind == "feishu" || kind == "lark" { any = true }
-        if row.connect.sessions > 0L { used = true }
-        if (row.hub_hosted == Some(true) || row.station == "hub") && kind == "slack" && slack == "" { slack = row.connect.id }
+        if (row.hub_hosted == Some(true) || row.station == "hub") && row.connect.kind == "slack" {
+          slacks.push(TobSlack::{ id: row.connect.id, name: row.connect.name })
+        }
       }
-      TobConnects::{ manages: cv.hub_can_manage, reading: cv.wait is Some(w) && w.reading, any, used, slack }
+      TobConnects::{ manages: cv.hub_can_manage, reading: cv.wait is Some(w) && w.reading, slacks }
     }
-    Option::None => TobConnects::{ manages: Option::None, reading: true, any: false, used: false, slack: "" }
+    Option::None => TobConnects::{ manages: Option::None, reading: said.error is Option::None, slacks: [] }
   }
 }
 
 /// Where the onboarding of `ws` stands as this device keeps it (the prefs' `teamOnboarding`): "" not begun, `asked`,
-/// `done`; none while the prefs are not read.
+/// `asked:<its connector's id>`, `done` skipped, `done:<its connector's id>`; none while the prefs are not read.
 fn team_onboarding_kept(core : settings::Core, ws : String) -> Option[String] {
   match (core.topic)("prefs", collections::ordered_map_new()).get().value {
     Some(prefs) => Some(settings::text(settings::field(Some(prefs), "teamOnboarding"), ws))
@@ -185,29 +214,78 @@ fn team_onboarding_keep(core : settings::Core, ws : String, stands : String) -> 
   (core.call)("prefs.set", settings::obj([("teamOnboarding", settings::obj([(ws, settings::str(stands))]))]), fn(_) { })
 }
 
+/// The connector `kept` names, "" for none.
+fn team_onboarding_kept_id(kept : String) -> String {
+  match kept.index_of(":") {
+    at if at > 0 => kept.slice(at + 1, kept.length())
+    _ => ""
+  }
+}
+
+fn tob_has(slacks : Array[TobSlack], id : String) -> Bool {
+  collections::arr_any(slacks, fn(x) { x.id == id })
+}
+
+/// Its Slack connector, of `slacks`, "" while it has none, and whether that is sure. The one told before and no other
+/// (gone, none); after a restart, the only one there is where `kept` says one was asked for. In the run it was asked for,
+/// in turn: the one that came since (of several, the one named as it was asked for); one there before that has that name
+/// only since then (Slack's app put again on a team it is on keeps its connector and takes the new name); and, the
+/// person back from Slack's page, the only one there is (put again under the name it had, nothing of it moves): not sure,
+/// so it is not held, and one that comes after all takes its place.
+fn team_onboarding_slack(st : TeamOnboardingWs, kept : String, slacks : Array[TobSlack]) -> (String, Bool) {
+  let started = st.connect_started.get()
+  let own = st.own_connect.get()
+  let own = if own == "" && !started { team_onboarding_kept_id(kept) } else { own }
+  if own != "" { return if st.own_made.get() || tob_has(slacks, own) { (own, true) } else { ("", false) } }
+  if !started {
+    return if kept == "asked" && slacks.length() == 1 { (slacks[0].id, true) } else { ("", false) }
+  }
+  let before = st.before_slacks.get()
+  let named = st.asked_name.get()
+  let come = collections::arr_filter(slacks, fn(x) { !tob_has(before, x.id) })
+  if come.length() == 1 { return (come[0].id, true) }
+  if come.length() > 1 {
+    let called = collections::arr_filter(come, fn(x) { x.name == named })
+    return if called.length() == 1 { (called[0].id, true) } else { ("", false) }
+  }
+  let renamed = collections::arr_filter(slacks, fn(x) {
+    named != "" && x.name == named && !collections::arr_any(before, fn(was) { was.id == x.id && was.name == named })
+  })
+  if renamed.length() == 1 { return (renamed[0].id, true) }
+  if st.back.get() && slacks.length() == 1 { (slacks[0].id, false) } else { ("", false) }
+}
+
+/// Its connector is `id`, and no other from here on, after a restart too.
+fn team_onboarding_hold(core : settings::Core, st : TeamOnboardingWs, ws : String, id : String) -> Unit {
+  if st.own_connect.untracked() != id { st.own_connect.set(id) }
+  let stands = "asked:" + id
+  let kept = signals::untracked(fn() { team_onboarding_kept(core, ws) }).unwrap_or("")
+  if st.handoff_done.untracked() || kept == stands || (kept.starts_with("done") && !st.connect_started.untracked()) { return }
+  team_onboarding_keep(core, ws, stands)
+}
+
+/// The step of one who may not set the Hub's connects: there is none, an admin has to.
+let tob_barred : Int = -1
+
 ///|
-/// Which onboarding step is currently active for existing cloud workspace `w`:
-/// `0` = hidden, `1` = its name and Slack, `2` = one or two channels, `3` = the same conversation in Slack and here.
+/// The step the onboarding of workspace `w` is at: `0` nothing said yet, `1` its name and Slack, `2` its channels,
+/// `3` on in Slack, tob_barred.
 pub fn team_onboarding_step(src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Int {
-  if sfbase::local_space_is(w.id) || src.read_only || w.id == "" { return 0 }
   let st = team_onboarding_state(w.id)
-  if st.dismissed.get() { return 0 }
-  let step = team_onboarding_step_now(core, w, st)
+  let step = if src.read_only { tob_barred } else { team_onboarding_step_now(core, w, st) }
   st.last.v = step
   step
 }
 
 fn team_onboarding_step_now(core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Int {
-  let had = team_onboarding_connects(core, settings::here_of(core, w.id, w.name))
-  // (the Hub's list read again as a connector comes: the page stays as it was meanwhile)
-  guard had.manages is Some(manages) else { return st.last.v }
-  if !manages { return 0 }
-  if st.handoff_done.get() { return 3 }
   guard team_onboarding_kept(core, w.id) is Some(kept) else { return st.last.v }
-  if kept == "done" { return 0 }
-  if had.slack != "" && (st.connect_started.get() || kept == "asked") { return 2 }
-  if had.any || had.used || st.later.get() { return 0 }
-  if had.reading { st.last.v } else { 1 }
+  let had = team_onboarding_connects(core, settings::here_of(core, w.id, w.name))
+  if had.manages == Some(false) { return tob_barred }
+  // (the Hub's list read again as a connector comes: the page stays as it was meanwhile)
+  if had.manages is Option::None && (had.reading || st.last.v > 1) { return st.last.v }
+  let (id, _) = team_onboarding_slack(st, kept, had.slacks)
+  if id == "" { return 1 }
+  if st.handoff_done.get() || (!st.connect_started.get() && kept.starts_with("done:")) { 3 } else { 2 }
 }
 
 fn team_onboarding_parse_channels(value : codec::Json) -> Array[TeamOnboardingChannel] {
@@ -266,45 +344,79 @@ fn team_onboarding_joined_names(reply : codec::Json, all_channels : Array[TeamOn
   names
 }
 
+/// The channels the bot of connector `connect_id` reads, read from the first page on: another connector's are let go of,
+/// with what was picked of them, whether they were read whole or not.
 fn team_onboarding_fetch_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String) -> Unit {
-  if connect_id == "" || st.channels_loading.untracked() { return }
+  let was = st.channels_connect_id.untracked()
+  if connect_id == "" || (st.channels_loading.untracked() && was == connect_id) { return }
+  if was != "" && was != connect_id {
+    st.channels.set([])
+    st.selected_ids.set([])
+    st.limit_hit.set(false)
+    st.join_error.set("")
+  }
   st.channels_connect_id.set(connect_id)
   st.channels_loading.set(true)
   st.channels_error.set("")
+  st.channels_gen.v += 1
+  team_onboarding_read_channels(core, st, ws_id, connect_id, st.channels_gen.v, [])
+}
+
+/// The most pages of channels read (the Hub says 200 at most in one).
+let tob_pages_most : Int = 10
+
+/// A page of them, after those the cursors `seen` brought, the last of which it begins at; then the next while the Hub
+/// says there is one. What is there is shown as it comes, and may be picked of meanwhile.
+fn team_onboarding_read_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String, gen : Int, seen : Array[String]) -> Unit {
+  let params = if seen.length() == 0 { [] } else { [("cursor", settings::str(seen[seen.length() - 1]))] }
   (core.call)("connect.hubAdmin", hub_params(ws_id, connect_id, [
     ("kind", settings::str("slack")),
     ("action", settings::str("channels")),
-    ("params", settings::obj([])),
+    ("params", settings::obj(params)),
   ]), fn(r) {
-    st.channels_loading.set(false)
+    if st.channels_gen.v != gen { return }
     match r {
       Ok(v) => {
-        st.channels.set(team_onboarding_parse_channels(v))
-        st.channels_error.set("")
+        let all = if seen.length() == 0 { [] } else { st.channels.untracked().copy() }
+        for ch in team_onboarding_parse_channels(v) {
+          if !collections::arr_any(all, fn(x) { x.id == ch.id }) { all.push(ch) }
+        }
+        st.channels.set(all)
+        let next = settings::text(Some(v), "nextCursor")
+        let more = next != "" && !seen.contains(next) && seen.length() + 1 < tob_pages_most
+        if all.length() > 0 || !more { st.channels_loading.set(false) }
+        if more {
+          let on = seen.copy()
+          on.push(next)
+          team_onboarding_read_channels(core, st, ws_id, connect_id, gen, on)
+        }
       }
-      Err(e) => st.channels_error.set(settings::error_text(e))
+      Err(e) => {
+        st.channels_loading.set(false)
+        // (some are there already: they stay, and what went wrong is said over the button)
+        if st.channels.untracked().length() == 0 { st.channels_error.set(settings::error_text(e)) } else { st.join_error.set(settings::error_text(e)) }
+      }
     }
   })
 }
 
-fn team_onboarding_default_name(w : sfbase::Workspace) -> String {
-  let _ = w
+fn team_onboarding_default_name() -> String {
   sf::t("web-main.onboarding.defaultName")
 }
 
 // --- What a step does -----------------------------------------------------------------------------------------------
 
-/// The onboarding as the page shows it: what it is of, and where it is.
+/// The onboarding as its page shows it: what it is of, and where it is.
 struct TobPage {
   src : sfbase::Source
   core : settings::Core
   w : sfbase::Workspace
   st : TeamOnboardingWs
-  /// The furthest step come to, as it is shown (a moment behind Slack's coming, so its tick is seen).
-  reached : signals::Signal[Int]
+  /// The step shown (a moment behind Slack's coming, so its tick is seen).
+  step : signals::Signal[Int]
 }
 
-/// What the one button does.
+/// What the page's button does.
 #derive(Eq)
 enum TobAct {
   /// Slack asked for in the browser.
@@ -313,7 +425,7 @@ enum TobAct {
   Later
   /// The config token's own bot.
   Token
-  /// On to the step after one gone back to.
+  /// On to the channels, Slack connected.
   Next
   /// None: no channel picked yet, or still being read.
   Unpicked
@@ -321,57 +433,80 @@ enum TobAct {
   Reload
   Join
   Joining
-  Enter
+  /// Slack opened.
+  Slack
+  /// Back to the app, nothing to do here.
+  Leave
 }
 
 fn TobPage::here(self : TobPage) -> settings::Here {
   settings::here_of(self.core, self.w.id, self.w.name)
 }
 
-/// Its new Hub Slack connector's id, "" while it has none.
-fn TobPage::slack_id(self : TobPage) -> String {
-  team_onboarding_connects(self.core, self.here()).slack
+/// Its Slack connector's id, "" while it has none, and whether that is sure (team_onboarding_slack).
+fn TobPage::slack_id(self : TobPage) -> (String, Bool) {
+  let kept = team_onboarding_kept(self.core, self.w.id).unwrap_or("")
+  team_onboarding_slack(self.st, kept, team_onboarding_connects(self.core, self.here()).slacks)
 }
 
-/// The step shown: the furthest, or one gone back to.
-fn TobPage::at(self : TobPage) -> Int {
-  let back = self.st.revisit.get()
-  let far = self.reached.get()
-  if back > 0 && back < far { back } else { far }
-}
-
-/// Slack, as the stage and its row say it: 0 not connected, 1 asked for, 2 connected.
+/// Slack, as the page says it: 0 not connected, 1 its page open in the browser, 2 connected.
 fn TobPage::slack(self : TobPage) -> Int {
-  if self.slack_id() != "" { 2 } else if self.st.oauth_busy.get() || self.st.oauth_opened.get() { 1 } else { 0 }
+  if self.slack_id().0 != "" { 2 } else if self.st.oauth_opened.get() { 1 } else { 0 }
 }
+
+/// The conversation the bot began in Slack, as the workspace's list has it here; none till its station said it.
+fn TobPage::slack_row(self : TobPage) -> Option[sfbase::ChatItem] {
+  let at = match self.st.handoff_chat.get() {
+    Some(at) => at
+    // (after a restart: where the Hub began it is not kept)
+    Option::None => TobChat::{ connect: self.slack_id().0, station: "", dm: "", ts: "" }
+  }
+  guard at.connect != "" && sfbase::chats_of(self.src, self.w.id, "all").0 is Some(view) else { return Option::None }
+  let mut found : Option[sfbase::ChatItem] = Option::None
+  let mut best = 0
+  for day in view.days {
+    for item in day.items {
+      if at.station != "" && item.station != self.w.id + "/" + at.station { continue }
+      let near = tob_chat_near(item.session, at)
+      if near > best {
+        best = near
+        found = Some(item)
+      }
+    }
+  }
+  found
+}
+
+/// The most letters of its name the Hub is given.
+let tob_name_most : Int = 40
 
 fn TobPage::typed_name(self : TobPage) -> String {
   let typed = utf16::trim(self.st.name_field.text(), chars=" \t\n")
-  if typed != "" { typed } else { team_onboarding_default_name(self.w) }
+  if typed == "" { return team_onboarding_default_name() }
+  if utf16::len(typed) <= tob_name_most { return typed }
+  let cut = utf16::slice(typed, 0, tob_name_most)
+  // (never half of a letter written as two)
+  utf16::trim(if cut.ends_with("\u{fffd}") { utf16::slice(typed, 0, tob_name_most - 1) } else { cut }, chars=" \t\n")
 }
 
-/// The channels as the stage says them: those joined, those picked, else the first there is.
+/// The channels as the cards say them: those joined, those picked, else the first there is.
 fn TobPage::channels(self : TobPage) -> Array[String] {
+  if self.step.get() == 3 { return self.st.handoff_channels.get() }
   let picked = self.st.selected_ids.get()
   let all = self.st.channels.get()
-  if self.at() == 3 {
-    return self.st.handoff_channels.get()
-  }
   let out : Array[String] = []
   for id in picked {
     for ch in all {
       if ch.id == id { out.push("#" + ch.name) }
     }
   }
-  if out.length() == 0 && all.length() > 0 {
-    out.push("#" + all[0].name)
-  }
+  if out.length() == 0 && all.length() > 0 { out.push("#" + all[0].name) }
   out
 }
 
 fn TobPage::act(self : TobPage) -> TobAct {
   let st = self.st
-  match self.at() {
+  match self.step.get() {
     1 =>
     match self.slack() {
       2 => Next
@@ -387,92 +522,157 @@ fn TobPage::act(self : TobPage) -> TobAct {
       Reload
     } else if st.selected_ids.get().length() == 0 {
       Unpicked
-    } else if self.reached.get() == 3 && st.selected_ids.get() == st.joined_ids.get() {
-      Next
     } else {
       Join
     }
-    _ => Enter
+    3 => TobAct::Slack
+    _ => Leave
   }
 }
 
-fn tob_act_words(act : TobAct) -> String {
-  sf::t(match act {
-    TobAct::Connect => "web-main.onboarding.connectSlack"
-    Later => "web-main.onboarding.later"
-    Token => "web-main.onboarding.customBotAction"
-    Next => "web-main.onboarding.next"
-    Unpicked => "web-main.onboarding.pickFirst"
-    Reload => "web-main.onboarding.channelsReload"
-    Join => "web-main.onboarding.joinAndStart"
-    Joining => "web-main.onboarding.joining"
-    Enter => "web-main.onboarding.enter"
-  })
+/// How near the chat `session` is to the one at `at`, 0 not its connector's. A row says no Slack channel or thread, but its
+/// session's key does (the station's, of a Hub connector `<id>@hub…`): `<connector>:<channel>:<thread>`, or
+/// `<connector>:s-…` for the one session all of a connector's conversations are in, as those made here are.
+fn tob_chat_near(session : String, at : TobChat) -> Int {
+  if at.connect == "" || !session.starts_with(at.connect) { return 0 }
+  let rest = session.slice(at.connect.length(), session.length())
+  let colon = rest.index_of(":")
+  if colon < 0 || (colon > 0 && !rest.starts_with("@")) { return 0 }
+  let place = rest.slice(colon + 1, rest.length())
+  if at.dm != "" && at.ts != "" && place == at.dm + ":" + at.ts {
+    3
+  } else if at.dm != "" && place.starts_with(at.dm + ":") {
+    2
+  } else if place.starts_with("s-") {
+    1
+  } else {
+    0
+  }
 }
 
-/// The one button pressed.
+fn tob_leave_words() -> String {
+  sf::t("web-main.onboarding.backTo", args=[("app", sf::product())])
+}
+
+fn tob_act_words(act : TobAct) -> String {
+  match act {
+    TobAct::Connect => sf::t("web-main.onboarding.connectSlack")
+    Later => sf::t("web-main.onboarding.later")
+    Token => sf::t("web-main.onboarding.customBotAction")
+    Next => sf::t("web-main.onboarding.next")
+    Unpicked => sf::t("web-main.onboarding.pickFirst")
+    Reload => sf::t("web-main.onboarding.channelsReload")
+    Join => sf::t("web-main.onboarding.joinAndStart")
+    Joining => sf::t("web-main.onboarding.joining")
+    TobAct::Slack => sf::t("web-main.onboarding.openSlack")
+    Leave => tob_leave_words()
+  }
+}
+
+/// The page's button pressed.
 fn TobPage::press(self : TobPage) -> Unit {
   let st = self.st
   match signals::untracked(fn() { self.act() }) {
-    Connect => self.connect()
-    Later => st.later.set(true)
-    Token => self.own_bot("slack")
-    Next => {
-      let on = signals::untracked(fn() { self.at() }) + 1
-      st.revisit.set(if on >= self.reached.untracked() { 0 } else { on })
-    }
-    Reload => team_onboarding_fetch_channels(self.core, st, self.w.id, signals::untracked(fn() { self.slack_id() }))
+    TobAct::Connect => self.connect()
+    Later => self.close()
+    Token => self.own_bot()
+    Next => self.step.set(2)
+    Reload => team_onboarding_fetch_channels(self.core, st, self.w.id, signals::untracked(fn() { self.slack_id().0 }))
     Join => self.join()
-    Enter => st.dismissed.set(true)
+    TobAct::Slack => self.open_slack()
+    Leave => self.close()
     TobAct::Unpicked | TobAct::Joining => ()
   }
 }
 
-/// A step back (Esc, or the head's arrow); whether there was one.
-fn TobPage::back(self : TobPage) -> Bool {
-  let at = signals::untracked(fn() { self.at() })
-  if at <= 1 || self.st.joining.untracked() { return false }
-  self.st.revisit.set(at - 1)
-  true
+/// The page put away, what is under it as it was: Slack's coming brings it back (team_onboarding_resume_node).
+fn TobPage::close(self : TobPage) -> Unit {
+  let _ = self
+  sfbase::close_page_at_once(sfbase::onboarding_page) |> ignore
 }
 
-/// Left for good: it is not shown again on this device.
+/// Left for good: nothing brings it back by itself on this device.
 fn TobPage::skip(self : TobPage) -> Unit {
-  self.st.dismissed.set(true)
-  team_onboarding_keep(self.core, self.w.id, "done")
+  if self.step.untracked() > 0 { team_onboarding_keep(self.core, self.w.id, "done") }
+  self.close()
+}
+
+/// Done, and on in the app: the conversation it began, where the workspace's list has it already, else Home.
+fn TobPage::leave(self : TobPage) -> Unit {
+  let row = signals::untracked(fn() { self.slack_row() })
+  sfbase::history_act(fn() {
+    self.close()
+    match row {
+      Some(item) => sfbase::open_page(.Chat(sfbase::chat_ref_of(item)))
+      Option::None => (sfbase::shell.v.home)()
+    }
+  })
+}
+
+/// Slack opened where the colleague writes to the person: the conversation as its station names it, once it did; till
+/// then by the direct message the Hub began it in, which Slack finds in the workspace its page is on; none told, Slack.
+fn TobPage::open_slack(self : TobPage) -> Unit {
+  let opened = match (signals::untracked(fn() { self.slack_row() }), self.st.handoff_chat.untracked()) {
+    (Some(row), _) if row.slack_app != "" || row.slack_url != "" => sfbase::open_slack(row.slack_app, row.slack_url)
+    (_, Some(at)) if at.dm != "" => sfbase::open_slack("", "https://slack.com/app_redirect?channel=" + codec::encode_uri_component(at.dm))
+    _ => sfbase::open_slack("slack://open", "https://app.slack.com/client")
+  }
+  if !opened { sfbase::toast_later(sf::t("android-chat.link.failed")) }
 }
 
 /// What the colleague runs on (runtime, model, effort), said of every connector made here: with none, the Hub takes
-/// `claude`, which the workspace may not have. What the control of a new Hub connector would take, else the first of what
-/// the stations its chats go to run now, one not used up before one that is, another runtime than Claude's (nor an ACP
-/// one, which is one account's own); none said, Gemini's.
+/// `claude`, which the workspace may not have. The one hub_first_but_claude puts first of what the stations its chats go
+/// to run now, as the control of a new Hub connector has it where it stands on that; none said, that control's own, or
+/// Gemini's.
 fn TobPage::runs(self : TobPage) -> (String, String, String) {
-  let here = self.here()
-  let pick = (self.core.topic)("pick", pick_params(hub_pick_station(here), "connect-new:auto#onboarding")).get().value
-  let fits = fn(runtime : String) -> Bool { runtime != "" && runtime != "claude" && runtime != "acp" }
+  let pick = (self.core.topic)("pick", pick_params(hub_pick_station(self.here()), "connect-new:auto#onboarding")).get().value
   let now = settings::field(pick, "value")
-  if fits(settings::text(now, "runtime")) {
-    return (settings::text(now, "runtime"), settings::text(now, "model"), settings::text(now, "effort"))
+  let runtime = settings::text(now, "runtime")
+  let picked = (runtime, settings::text(now, "model"), settings::text(now, "effort"))
+  match hub_first_but_claude(pick) {
+    Some((first, model)) => if first == runtime { picked } else { (first, model, "") }
+    Option::None => if runtime == "" || runtime == "claude" || runtime == "acp" { ("agy", "", "") } else { picked }
   }
-  for used_up in [false, true] {
-    for row in settings::items(pick, "options") {
-      let option = Some(row)
-      if settings::flag(option, "unrunnable") || settings::text(option, "availability") == "borrowable" { continue }
-      if settings::field(option, "spent") is Some(codec::Json::Object(_)) != used_up { continue }
-      for runtime in settings::strings(option, "runtimes") {
-        if fits(runtime) { return (runtime, settings::text(option, "model"), "") }
-      }
-    }
-  }
-  ("agy", "", "")
 }
 
-/// The shared Slack app asked for: its page opens in the browser, and is asked for again while it is waited for.
+/// The Slack connectors the Hub runs for the workspace now.
+fn TobPage::slacks_now(self : TobPage) -> Array[TobSlack] {
+  signals::untracked(fn() { team_onboarding_connects(self.core, self.here()).slacks })
+}
+
+/// Asked for anew, what came of an earlier asking let go of: `made` is its own ("" not made yet: the one that comes and is
+/// none of `before`).
+fn TobPage::begun(self : TobPage, before : Array[TobSlack], made : String) -> Unit {
+  let st = self.st
+  signals::batch(fn() {
+    st.before_slacks.set(before)
+    st.own_connect.set(made)
+    st.own_made.set(made != "")
+    st.connect_started.set(true)
+    st.selected_ids.set([])
+    st.handoff_done.set(false)
+    st.handoff_channels.set([])
+    st.handoff_chat.set(Option::None)
+    team_onboarding_keep(self.core, self.w.id, if made == "" { "asked" } else { "asked:" + made })
+  })
+}
+
+/// Slack's page opened in the browser: from here on the person is there, till the window has them back.
+fn TobPage::opens(self : TobPage, url : String) -> Unit {
+  let st = self.st
+  st.left.v = false
+  st.back.set(false)
+  st.oauth_opened.set(true)
+  if url != "" { (self.core.open_link)(url) }
+}
+
+/// The shared Slack app asked for: its page opens in the browser. Kept as asked for only once there is a page to go on in:
+/// nothing comes of one refused, and a connector another adds later is not its own.
 fn TobPage::connect(self : TobPage) -> Unit {
   let st = self.st
   if st.oauth_busy.untracked() { return }
-  st.connect_started.set(true)
-  team_onboarding_keep(self.core, self.w.id, "asked")
+  let before = self.slacks_now()
+  let name = signals::untracked(fn() { self.typed_name() })
   st.oauth_busy.set(true)
   st.oauth_error.set("")
   st.oauth_not_configured.set(false)
@@ -482,9 +682,10 @@ fn TobPage::connect(self : TobPage) -> Unit {
   if effort != "" { bind.push(("effort", settings::str(effort))) }
   let params = settings::obj([
     ("workspace", settings::str(self.w.id)),
-    ("connectName", settings::str(signals::untracked(fn() { self.typed_name() }))),
+    ("connectName", settings::str(name)),
     ("mode", settings::str("single-session")),
     ("requireMention", codec::Json::False),
+    ("ambientTriage", codec::Json::True),
     ("bind", settings::obj(bind)),
   ])
   (self.core.call)("connect.hubSharedSlackOAuthStart", params, fn(r) {
@@ -492,14 +693,28 @@ fn TobPage::connect(self : TobPage) -> Unit {
     match r {
       Ok(v) => {
         let url = settings::text(Some(v), "authorizeUrl")
-        st.oauth_opened.set(true)
-        if url != "" {
-          (self.core.open_link)(url)
+        // (asked for again while nothing came of it: what there was before stands. One come while it was asked for is not
+        // its own)
+        if !st.connect_started.untracked() || st.own_connect.untracked() != "" {
+          for x in self.slacks_now() {
+            if !tob_has(before, x.id) { before.push(x) }
+          }
+          self.begun(before, "")
         }
+        st.asked_name.set(name)
+        st.oauth_page.v = if url == "" { Option::None } else { Some(TobAsked::{ url, name, at: (self.src.now)() }) }
+        self.opens(url)
       }
       Err(e) => {
+        let none_to_ask = settings::text(Some(e), "code") == "not_configured"
         st.oauth_opened.set(false)
-        if settings::text(Some(e), "code") == "not_configured" {
+        if none_to_ask || !st.connect_started.untracked() {
+          st.connect_started.set(false)
+          if signals::untracked(fn() { team_onboarding_kept(self.core, self.w.id) }) == Some("asked") {
+            team_onboarding_keep(self.core, self.w.id, "")
+          }
+        }
+        if none_to_ask {
           st.oauth_not_configured.set(true)
         } else {
           st.oauth_error.set(settings::error_text(e))
@@ -509,30 +724,34 @@ fn TobPage::connect(self : TobPage) -> Unit {
   })
 }
 
-/// A bot of the workspace's own on `platform`, made in the Hub's own dialog, begun as the shared one would be: one
-/// conversation a channel, no @ waited for, on what `runs` says; Slack's under the name typed here.
-fn TobPage::own_bot(self : TobPage, platform : String) -> Unit {
-  let here = signals::untracked(fn() { self.here() })
-  let (runtime, model, effort) = signals::untracked(fn() { self.runs() })
-  let d = hub_new_dialog(self.src, self.core, here, platform)
-  d.mode.set(("single-session", false, false))
-  d.runtime.set(runtime)
-  if model != "" {
-    let fields = [
-      ("station", settings::str(hub_pick_station(here))), ("of", settings::str(hub_draft_of(d, "auto"))),
-      ("model", settings::str(model)), ("runtime", settings::str(runtime)),
-    ]
-    if effort != "" { fields.push(("effort", settings::str(effort))) }
-    (self.core.call)("pick.set", settings::obj(fields), fn(_) { })
+/// How long Slack's page is taken to stand as it was asked for (what it was asked with is good for ten minutes).
+let tob_page_ms : Double = 300000.0
+
+/// Slack's page opened again: the same one, in the press itself (a browser may block one opened as an answer comes), or,
+/// the name changed since or a while gone by, asked for anew.
+fn TobPage::reopen(self : TobPage) -> Unit {
+  let now = (self.src.now)()
+  match self.st.oauth_page.v {
+    Some(asked) if now - asked.at < tob_page_ms && asked.name == signals::untracked(fn() { self.typed_name() }) => self.opens(asked.url)
+    _ => self.connect()
   }
-  if platform != "slack" { return }
-  self.st.connect_started.set(true)
-  team_onboarding_keep(self.core, self.w.id, "asked")
-  let typed = signals::untracked(fn() { utf16::trim(self.st.name_field.text(), chars=" \t\n") })
-  if typed != "" { d.name.set(typed) }
 }
 
-/// A channel picked, or let go of: two at most, the third said so.
+/// A Slack bot of the workspace's own, made in the Hub's own dialog under the name typed here, begun as the shared one
+/// would be: one conversation, no @ waited for but only what no one took answered, never on Claude; made, the next step
+/// comes. Left without making one, nothing was asked for.
+fn TobPage::own_bot(self : TobPage) -> Unit {
+  let before = self.slacks_now()
+  let d = hub_new_dialog(self.src, self.core, signals::untracked(fn() { self.here() }), "slack", colleague=true, on_added=fn(id : String) -> Unit { self.begun(before, id) })
+  d.mode.set(("single-session", false, false))
+  d.runtime.set(signals::untracked(fn() { self.runs() }).0)
+  d.name.set(signals::untracked(fn() { self.typed_name() }))
+}
+
+/// The most channels it is to be in.
+let tob_channels_most : Int = 5
+
+/// A channel picked, or let go of; one more than there may be is not, and that is said.
 fn TobPage::pick(self : TobPage, id : String) -> Unit {
   let st = self.st
   let now = st.selected_ids.untracked()
@@ -541,11 +760,10 @@ fn TobPage::pick(self : TobPage, id : String) -> Unit {
   if now.contains(id) {
     st.selected_ids.set(collections::arr_filter(now, fn(x) { x != id }))
     st.limit_hit.set(false)
-  } else if now.length() >= 2 {
+  } else if now.length() >= tob_channels_most {
     st.limit_hit.set(true)
   } else {
-    let next : Array[String] = []
-    for x in now { next.push(x) }
+    let next = now.copy()
     next.push(id)
     st.selected_ids.set(next)
     st.limit_hit.set(false)
@@ -555,7 +773,7 @@ fn TobPage::pick(self : TobPage, id : String) -> Unit {
 fn TobPage::join(self : TobPage) -> Unit {
   let st = self.st
   let picked = st.selected_ids.untracked()
-  let connect = signals::untracked(fn() { self.slack_id() })
+  let (connect, _) = signals::untracked(fn() { self.slack_id() })
   if picked.length() == 0 || connect == "" || st.joining.untracked() { return }
   st.joining.set(true)
   st.join_error.set("")
@@ -575,11 +793,14 @@ fn TobPage::join(self : TobPage) -> Unit {
     st.joining.set(false)
     match r {
       Ok(v) => {
-        st.handoff_channels.set(team_onboarding_joined_names(v, st.channels.untracked(), picked))
-        st.joined_ids.set(picked)
-        st.revisit.set(0)
-        team_onboarding_keep(self.core, self.w.id, "done")
-        st.handoff_done.set(true)
+        let said = Some(v)
+        signals::batch(fn() {
+          st.own_connect.set(connect)
+          st.handoff_channels.set(team_onboarding_joined_names(v, st.channels.untracked(), picked))
+          st.handoff_chat.set(Some(TobChat::{ connect, station: settings::text(said, "station"), dm: settings::text(said, "dmChannelId"), ts: settings::text(said, "threadTs") }))
+          st.handoff_done.set(true)
+          team_onboarding_keep(self.core, self.w.id, "done:" + connect)
+        })
       }
       Err(e) =>
       st.join_error.set(if settings::text(Some(e), "code") == "unavailable" { sf::t("web-main.onboarding.stationFailed") } else { settings::error_text(e) })
@@ -587,10 +808,10 @@ fn TobPage::join(self : TobPage) -> Unit {
   })
 }
 
-/// What went wrong, or what to do next, said in one line over the button; "" none. Whether it is a fault.
+/// What went wrong, or what to do next, said in a line under the button; "" none. Whether it is a fault.
 fn TobPage::note(self : TobPage) -> (String, Bool) {
   let st = self.st
-  match self.at() {
+  match self.step.get() {
     1 =>
     if self.slack() == 2 {
       ("", false)
@@ -598,7 +819,7 @@ fn TobPage::note(self : TobPage) -> (String, Bool) {
       (st.oauth_error.get(), true)
     } else if st.oauth_not_configured.get() {
       (sf::t("web-main.onboarding.notConfigured"), false)
-    } else if self.slack() == 1 {
+    } else if st.oauth_opened.get() || (!st.connect_started.get() && team_onboarding_kept(self.core, self.w.id) == Some("asked")) {
       (sf::t("web-main.onboarding.oauthOpened"), false)
     } else {
       ("", false)
@@ -607,7 +828,7 @@ fn TobPage::note(self : TobPage) -> (String, Bool) {
     if st.join_error.get() != "" {
       (st.join_error.get(), true)
     } else if st.limit_hit.get() {
-      (sf::t("web-main.onboarding.channelsLimit"), false)
+      (sf::t("web-main.onboarding.channelsLimit", args=[("n", tob_channels_most.to_string())]), false)
     } else {
       ("", false)
     }
@@ -615,557 +836,81 @@ fn TobPage::note(self : TobPage) -> (String, Bool) {
   }
 }
 
-// --- Where it stands ------------------------------------------------------------------------------------------------
+/// How long Slack's tick is seen before the channels come.
+let tob_tick_ms : Double = 700.0
 
-/// From this wide on, the column and the stage stand side by side.
-let tob_wide_from : Double = 860.0
-
-/// How the page is laid out at a width and a height: `near` one column (a phone's, a narrow window's).
-struct TobFrame {
-  near : Bool
-  w : () -> Double
-  h : () -> Double
-}
-
-fn tob_between(x : Double, low : Double, high : Double) -> Double {
-  if x < low { low } else if x > high { high } else { x }
-}
-
-/// How wide the column's side is, its margins in it.
-fn TobFrame::left(self : TobFrame) -> Double {
-  if self.near { (self.w)() } else { tob_between((self.w)() * 0.34, 340.0, 440.0) }
-}
-
-fn TobFrame::pad(self : TobFrame) -> Double {
-  if self.near { comma_tokens::space_3xl } else if (self.w)() >= 1200.0 { 56.0 } else if (self.w)() >= 1000.0 { 40.0 } else { 32.0 }
-}
-
-fn TobFrame::column(self : TobFrame) -> Double {
-  self.left() - 2.0 * self.pad()
-}
-
-fn TobFrame::tight(self : TobFrame) -> Bool {
-  (self.h)() < 700.0
-}
-
-/// The title's role, small enough that none of `lines` is wider than the column.
-fn TobFrame::title(self : TobFrame, lines : String) -> comma_tokens::TypeRole {
-  let most = if self.near { 32.0 } else if self.tight() { 36.0 } else { 44.0 }
-  let mut wide = 0.0
-  for line in lines.split("\n") {
-    let w = ui::measure_text_width(line.to_string(), most, weight=comma_tokens::weight_semibold)
-    if w > wide { wide = w }
-  }
-  let room = self.column()
-  let size = if wide > room && wide > 0.0 { (most * room / wide).floor() } else { most }
-  comma_tokens::TypeRole::{ size, line: size + (if self.near { 6.0 } else { 6.0 }), tracking: -0.02 }
-}
-
-/// A part of a step comes in after `at` others: up a little, and into sight.
-fn tob_comes(v : view::View, at : Int) -> Unit {
-  let e = comma_ui::Eased::new(0.0)
-  // (whether motion is reduced is read once, as it comes)
-  signals::untracked(fn() { e.go(v, 1.0, 420.0, comma_tokens::ease_surface_smooth_out, delay=tob_leaves_ms + at.to_double() * 45.0) })
-  v.drawn_off(.By(fn() { (0.0, (1.0 - e.shown(v)) * comma_tokens::space_lg) }), exact=true).alpha(.By(fn() { e.shown(v) })) |> ignore
+/// What the page follows while it stands in `v`: the step as it moves (`now` it), its connector as it comes, the channels
+/// read for it.
+fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
+  let st = self.st
+  v.reacts(now, fn(to) {
+    let was = self.step.untracked()
+    if to == 0 || to == was { return }
+    if was == 1 && to == 2 {
+      ui::after(v, tob_tick_ms, fn() {
+        if self.step.untracked() == 1 && signals::untracked(now) == 2 { self.step.set(2) }
+      }, later=true) |> ignore
+    } else {
+      self.step.set(to)
+    }
+  }, at_start=false)
+  // (gone to Slack's page and back: a connector there before may be the one put again there)
+  v.reacts(fn() { (st.oauth_opened.get(), ui::this_window_focused()) }, fn(at) {
+    let (opened, here) = at
+    if !opened {
+      st.left.v = false
+    } else if !here {
+      st.left.v = true
+    } else if st.left.v {
+      st.back.set(true)
+    }
+  })
+  // (what it would run on is read while Slack may be asked for, so a press has it)
+  v.reacts(fn() { if self.step.get() == 1 { self.runs().0 } else { "" } }, fn(_) { })
+  v.reacts(fn() { self.slack_id() }, fn(own) {
+    let (id, sure) = own
+    if id == "" { return }
+    st.told.v = id
+    if sure { team_onboarding_hold(self.core, st, self.w.id, id) }
+    if st.channels_connect_id.untracked() != id { team_onboarding_fetch_channels(self.core, st, self.w.id, id) }
+  })
+  // (one made here is there before the Hub's list says it; said, it stands as the list has it)
+  v.reacts(fn() { st.own_made.get() && tob_has(team_onboarding_connects(self.core, self.here()).slacks, st.own_connect.get()) }, fn(said) {
+    if said { st.own_made.set(false) }
+  })
+  // (the workspace's chats are read while the last step stands, so a press has the one to open)
+  v.reacts(fn() { self.step.get() == 3 && self.slack_row() is Some(_) }, fn(_) { })
 }
 
 ///|
-/// The onboarding over the whole of `parent` while it has a step, `width` wide, on `ground`: it goes as it is done or
-/// left, and what is under it is there.
-pub fn team_onboarding_stage_node(parent : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, width : () -> Double, ground : (view::View) -> Int64) -> Unit {
-  let step = fn() { team_onboarding_step(src, core, w) }
-  parent.show(fn() { step() > 0 }, leave=520.0, fn(page) {
+/// Slack's connector come while the onboarding of the workspace in view is not on screen (gone on without waiting for it,
+/// or the app opened again since): the page comes back by itself where the app was just opened and nobody has gone
+/// anywhere yet, else it is told of with the way back to it; once each. In node `v`, which stands while the app does;
+/// `host`: whether it is this window's to do.
+pub fn team_onboarding_resume_node(v : view::View, src : sfbase::Source, host : () -> Bool) -> Unit {
+  v.reacts(fn() {
+    if src.read_only || !host() { return ("", "") }
+    guard sfbase::workspace_in_view(src).0 is Some(w) && !sfbase::local_space_is(w.id) else { return ("", "") }
+    let core = sfbase::settings_core(src, w)
+    guard team_onboarding_kept(core, w.id) is Some(kept) && kept.starts_with("asked") else { return ("", "") }
     let st = team_onboarding_state(w.id)
-    if !st.name_seeded.v {
-      st.name_seeded.v = true
-      if utf16::trim(st.name_field.text(), chars=" \t\n") == "" {
-        st.name_field.set(team_onboarding_default_name(w))
-      }
-    }
-    let on = TobPage::{ src, core, w, st, reached: signals::signal(signals::untracked(step)) }
-    page.reacts(step, fn(now) {
-      let was = on.reached.untracked()
-      if now == 0 || now == was { return }
-      if was == 1 && now == 2 {
-        // (Slack's tick is seen before the step it opens)
-        ui::after(page, 700.0, fn() {
-          if signals::untracked(step) == 2 { on.reached.set(2) }
-        }, later=true) |> ignore
-      } else {
-        on.reached.set(now)
-      }
-    }, at_start=false)
-    // (what it would run on is read while Slack may be asked for, so a press has it)
-    page.reacts(fn() { if on.at() == 1 { on.runs().0 } else { "" } }, fn(_) { })
-    page.reacts(fn() { on.slack_id() }, fn(id) {
-      if id != "" && st.channels_connect_id.untracked() != id {
-        team_onboarding_fetch_channels(core, st, w.id, id)
-      }
-    })
-    page
-    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-    .ground(.By(fn() {
-      let g = ground(page)
-      let own = if (g & 0xFFL) == 0xFFL { g } else { sf::theme().p.bg }
-      comma_ui::alpha(own, 1.0 - page.going())
-    }))
-    .points(.Is(true))
-    |> ignore
-    page.on_key(fn(k) {
-      if sf::presenting() || page.leaving() { return false }
-      if k.code == ui::key_enter && (k.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 {
-        on.press()
-        true
-      } else if k.code == ui::key_escape {
-        on.back()
-      } else {
-        false
-      }
-    }) |> ignore
-    page.pick(fn() { width() < tob_wide_from }, at_once=true, fn(v, near) {
-      v.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))) |> ignore
-      let f = TobFrame::{ near, w: width, h: fn() { v.window_h() } }
-      if near { on.narrow_node(v, page, f) } else { on.wide_node(v, page, f) }
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-}
-
-fn TobPage::stage_node(self : TobPage, p : view::View, near : Bool) -> Unit {
-  tob_stage_node(p, TobShown::{ step: fn() { self.at() }, name: fn() { self.typed_name() }, slack: fn() { self.slack() }, channels: fn() { self.channels() } }, near)
-}
-
-/// The column at the left, the stage at the right, going on out of its own right and foot.
-fn TobPage::wide_node(self : TobPage, v : view::View, page : view::View, f : TobFrame) -> Unit {
-  let inset = comma_tokens::space_lg
-  v.box(fn(stage) {
-    stage
-    .over_at(.By(fn() { (Some(f.left()), Some(inset), Some(inset), Some(inset)) }))
-    .radius(.Is(comma_tokens::radius_3xl))
-    .group_alpha(.By(fn() { 1.0 - page.going() }))
-    .drawn_off(.By(fn() { (page.going() * comma_tokens::space_7xl, 0.0) }), exact=true)
-    |> ignore
-    self.stage_node(stage, false)
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-  v.box(fn(col) {
-    col
-    .over_at(.Is((Some(0.0), Some(0.0), None, Some(0.0))))
-    .width(.By(fn() { Some(f.left()) }))
-    .padding(.By(fn() { let p = f.pad(); (p, 40.0, p, 44.0) }))
-    .alpha(.By(fn() { let g = 1.0 - 2.0 * page.going(); if g > 0.0 { g } else { 0.0 } }))
-    |> ignore
-    self.head_node(col, f)
-    col.box(fn(body) {
-      body.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))).margin(.By(fn() { (0.0, if f.tight() { 48.0 } else { 96.0 }, 0.0, 0.0) })) |> ignore
-      for step in [1, 2, 3] {
-        body.show(fn() { self.at() == step }, leave=tob_leaves_ms, fn(b) {
-          b.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).alpha(.By(fn() { 1.0 - b.going() })) |> ignore
-          self.step_node(b, step, f)
-        }, loc="src/sfpages/team_onboarding.pion@stillfail")
-      }
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    |> ignore
-    // (the note's room: three lines of it, and what is between it and the button)
-    col.box(fn(room) { room.height(.Is(Some(66.0))).shrink(.Is(0.0)) |> ignore }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-    col.box(fn(foot) {
-      foot.shrink(.Is(0.0)) |> ignore
-      foot.box(fn(n) {
-        n.over(.Is(true), edges=(Some(0.0), None, Some(0.0), Some(tob_button_h))) |> ignore
-        self.note_node(n)
-      }) |> ignore
-      self.button_node(foot, f)
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-}
-
-/// One column: the head, the stage small and close, the step, all of it scrolled where it does not fit; the button at the
-/// foot, always there.
-fn TobPage::narrow_node(self : TobPage, v : view::View, page : view::View, f : TobFrame) -> Unit {
-  v.alpha(.By(fn() { 1.0 - page.going() })) |> ignore
-  v.box(fn(top) {
-    top.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), comma_tokens::space_sm, f.pad() - 10.0, comma_tokens::space_sm) })) |> ignore
-    self.head_node(top, f)
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-  ui::scroll_box(v, fn(col) {
-    col.show(fn() { (f.h)() >= 640.0 }, at_once=true, fn(s) {
-      s
-      .shrink(.Is(0.0))
-      .margin(.By(fn() { (f.pad(), 0.0, f.pad(), 0.0) }))
-      .radius(.Is(comma_tokens::radius_3xl))
-      |> ignore
-      self.stage_node(s, true)
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    col.pick(fn() { self.at() }, at_once=true, fn(b, step) {
-      b.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), comma_tokens::space_3xl, f.pad(), comma_tokens::space_lg) })) |> ignore
-      self.step_node(b, step, f)
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-  v.box(fn(foot) {
-    foot.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), comma_tokens::space_md, f.pad(), comma_tokens::space_xl) })) |> ignore
-    self.note_node(foot)
-    self.button_node(foot, f)
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-}
-
-// --- The head and the foot --------------------------------------------------------------------------------------------
-
-/// Words that are a control, no more than that: darker under the hand.
-fn tob_quiet_node(parent : view::View, label : () -> String, press : () -> Unit, high~ : Double = 32.0) -> view::View {
-  comma_ui::plain_button_node(parent, label, press, fn(b) {
-    let hand = comma_ui::eased_by(b, fn() { comma_ui::lit(b, fn() { true }) }, comma_tokens::ms_feedback_in, comma_tokens::ease_smooth_out)
-    b.min_height(.Is(Some(high))).shrink(.Is(0.0)).row(.Is(true)).lines_up(.Is(Some(.Middle))).radius(.Is(comma_tokens::radius_sm)) |> ignore
-    tob_words(b, label, comma_tokens::type_small, fn() { let c = tob_c(); comma_ui::mix(c.text_primary, hand.shown(b), c.text_tertiary) }, weight=comma_tokens::weight_medium) |> ignore
-  }, hover_ground=false)
-}
-
-/// The product's mark, the way back, how far along it is; at the far side the way out of all of it.
-fn TobPage::head_node(self : TobPage, col : view::View, f : TobFrame) -> Unit {
-  let side = if f.near { 44.0 } else { 32.0 }
-  col.box(fn(r) {
-    r.row(.Is(true)).height(.Is(Some(side))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
-    tob_mark(r, 24.0)
-    r.box(fn(slot) {
-      // (its room comes with it: with nowhere to go back to, the bars stand by the mark)
-      let there = comma_ui::eased_by(slot, fn() { self.at() > 1 }, 420.0, comma_tokens::ease_surface_smooth_out)
-      slot.width(.By(fn() { Some(side * there.shown(slot)) })).height(.Is(Some(side))).shrink(.Is(0.0)).margin(.Is((4.0, 0.0, 0.0, 0.0))).alpha(.By(fn() { there.shown(slot) })) |> ignore
-      slot.show(fn() { self.at() > 1 }, at_once=true, fn(b) {
-        comma_ui::plain_button_node(b, fn() { sf::t("common.back") }, fn() { self.back() |> ignore }, fn(k) {
-          k.width(.Is(Some(side))).height(.Is(Some(side))).radius(.Is(comma_tokens::radius_md)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
-          comma_ui::icon_node(k, comma_icons::outlined_chevron_left_small, 20.0, fn() { tob_c().text_secondary }) |> ignore
-        }) |> ignore
-      }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    }) |> ignore
-    r.box(fn(bars) {
-      bars.row(.Is(true)).gap(.Is(comma_tokens::space_xs)).margin(.By(fn() { (if self.at() > 1 { 4.0 } else { 8.0 }, 0.0, 0.0, 0.0) })).says(.By(fn() { Some(view::said(.Group, label=sf::t("web-main.onboarding.stepOf", args=[("n", self.at().to_string()), ("all", "3")]))) })) |> ignore
-      for i in 1..<4 {
-        bars.box(fn(b) {
-          let on = comma_ui::eased_by(b, fn() { self.at() >= i }, 420.0, comma_tokens::ease_surface_smooth_out)
-          b.width(.Is(Some(comma_tokens::space_xl))).height(.Is(Some(comma_tokens::space_xxs))).radius(.Is(1.0)).ground(.By(fn() { let c = tob_c(); comma_ui::mix(c.text_primary, on.shown(b), c.border_primary) })) |> ignore
-        }) |> ignore
-      }
-    }) |> ignore
-    tob_spring(r)
-    if f.near {
-      comma_ui::plain_button_node(r, fn() { sf::t("web-main.onboarding.skip") }, fn() { self.skip() }, fn(b) {
-        b.height(.Is(Some(side))).shrink(.Is(0.0)).padding(.Is((10.0, 0.0, 10.0, 0.0))).lies_along(.Is(.Middle)) |> ignore
-        tob_words(b, fn() { sf::t("web-main.onboarding.skip") }, comma_tokens::type_regular, fn() { tob_c().text_tertiary }, weight=comma_tokens::weight_medium) |> ignore
-      }, hover_ground=false) |> ignore
+    if st.handoff_done.get() || sfbase::app.nav.top() == sfbase::onboarding_page { return ("", "") }
+    let had = team_onboarding_connects(core, settings::here_of(core, w.id, w.name))
+    if had.manages != Some(true) { return ("", "") }
+    let (id, sure) = team_onboarding_slack(st, kept, had.slacks)
+    if sure { (w.id, id) } else { ("", "") }
+  }, fn(now) {
+    let (ws, id) = now
+    if id == "" { return }
+    let st = team_onboarding_state(ws)
+    if st.told.v == id { return }
+    guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return }
+    st.told.v = id
+    team_onboarding_hold(sfbase::settings_core(src, w), st, ws, id)
+    if !st.connect_started.untracked() && sfbase::history_unmoved() && !sf::presenting() {
+      sfbase::app.nav.push(sfbase::onboarding_page)
     } else {
-      tob_quiet_node(r, fn() { sf::t("web-main.onboarding.skip") }, fn() { self.skip() }) |> ignore
+      sfbase::toast_later(sf::t("web-main.onboarding.ready"), action=sf::t("web-main.onboarding.pickChannels"), run=fn() { sfbase::open_onboarding(src, ws) })
     }
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-}
-
-/// What to do next, or what went wrong, just over the button: wide, over room that is there with nothing said, so the
-/// button stays where it is.
-fn TobPage::note_node(self : TobPage, col : view::View) -> Unit {
-  col.show(fn() { self.note().0 != "" }, at_once=true, fn(w) {
-    let come = comma_ui::Eased::new(0.0)
-    come.go(w, 1.0, comma_tokens::ms_icon_swap, comma_tokens::ease_smooth_out)
-    w.shrink(.Is(0.0)).padding(.Is((0.0, 0.0, 0.0, 12.0))).alpha(.By(fn() { come.shown(w) })).says(.By(fn() { Some(view::said(.Status, label=self.note().0)) })) |> ignore
-    tob_words(w, fn() { self.note().0 }, comma_tokens::type_small, fn() { if self.note().1 { tob_c().text_error_primary } else { tob_c().text_tertiary } }, wrap=true, max_lines=3) |> ignore
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-}
-
-/// How high the button is on a wide page.
-let tob_button_h : Double = 44.0
-
-/// The one button: a pill of one width whatever it says, in the brand's look or, where it goes on without what the step
-/// is for, the quiet one; its keys at its end where there is a keyboard, a turning mark there while channels are joined.
-fn TobPage::button_node(self : TobPage, col : view::View, f : TobFrame) -> Unit {
-  let high = if f.near { 48.0 } else { tob_button_h }
-  col.box(fn(slot) {
-    slot.height(.Is(Some(high))).shrink(.Is(0.0)).width(.By(fn() { if f.near { None } else { Some(tob_between(f.column(), 240.0, 288.0)) } })) |> ignore
-    slot.pick(fn() { self.act() == TobAct::Later }, at_once=true, fn(b, quiet) {
-      let still = fn() { let a = self.act(); a == TobAct::Unpicked || a == TobAct::Joining }
-      comma_ui::button_node(b, fn() { tob_act_words(self.act()) }, fn() { self.press() }, hierarchy=if quiet { .SecondaryGray } else { .Primary }, size=.Lg, height=high, words=comma_tokens::type_regular, full_width=true, corner=high / 2.0, disabled=still, adornment=fn(end) {
-        let ink = fn() {
-          let c = tob_c()
-          if quiet { c.text_quaternary } else if still() { c.text_disabled } else { comma_ui::alpha(c.button_primary_fg, 0.7) }
-        }
-        end.box(fn(t) {
-          t.over(.Is(true), edges=(None, Some(0.0), Some(20.0), Some(0.0))).points(.Is(false)).lies_along(.Is(.Middle)) |> ignore
-          t.pick(fn() { if self.act() == TobAct::Joining { 2 } else if self.act() != TobAct::Unpicked && ui::keyboard() { 1 } else { 0 } }, at_once=true, fn(k, which) {
-            match which {
-              2 => tob_turning(k, 16.0)
-              1 => tob_words(k, fn() { if ui::platform() == 0 { "⌘↵" } else { "Ctrl ↵" } }, comma_tokens::type_small, ink, weight=comma_tokens::weight_medium) |> ignore
-              _ => ()
-            }
-          })
-        }) |> ignore
-      }) |> ignore
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-}
-
-// --- The steps ------------------------------------------------------------------------------------------------------
-
-fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) -> Unit {
-  let (title, says) = match step {
-    1 => ("web-main.onboarding.title", "web-main.onboarding.lead")
-    2 => ("web-main.onboarding.channelsTitle", "web-main.onboarding.channelsLead")
-    _ => ("web-main.onboarding.handoffTitle", "web-main.onboarding.handoffBody")
-  }
-  b.box(fn(h) {
-    h.shrink(.Is(0.0)).gap(.Is(if f.near { 8.0 } else { 14.0 })) |> ignore
-    tob_comes(h, 0)
-    // (letters this large stand in from where their box starts: out by as much, they line up with what is under them)
-    h.box(fn(t) {
-      t
-      .margin(.Is((-2.0, 0.0, 0.0, 0.0)))
-      .words(.By(fn() { sf::t(title) }))
-      .words_look(.By(fn() { comma_ui::words_in(f.title(sf::t(title)), weight=comma_tokens::weight_semibold, wrap=true) }))
-      .ink(.By(fn() { tob_c().text_primary }))
-      .says(.By(fn() { Some(view::said(.Heading, label=sf::t(title), level=1)) }))
-      |> ignore
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    |> ignore
-    tob_words(h, fn() { sf::t(says) }, if f.near { comma_tokens::type_regular } else { comma_tokens::type_large }, fn() { tob_c().text_tertiary }, wrap=true) |> ignore
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-  let gap = fn() -> Double { if f.near { 16.0 } else if f.tight() { 20.0 } else { 32.0 } }
-  match step {
-    1 => self.connect_node(b, gap, f)
-    2 => self.channels_node(b, gap, f)
-    _ => ()
-  }
-}
-
-/// A row of a step's list.
-struct TobRow {
-  label : () -> String
-  /// Its mark, in a square of 24.
-  mark : (view::View) -> Unit
-  /// Where the row says more than its name; "" none.
-  note : () -> String
-  /// At its end, in a square of 20.
-  end : (view::View) -> Unit
-  /// Whether its ground is on it: what the step is about, or picked.
-  lit : () -> Bool
-  press : () -> Unit
-  /// Whether it is one picked or not, as it is read out.
-  picked : Option[() -> Bool]
-}
-
-let tob_row_h : Double = 52.0
-
-/// A row and the hairline under it: a neutral ground under the hand or while it is lit, reaching past the column's sides
-/// so its mark lines up with the title; next to one that has its ground, no line.
-fn tob_row_node(parent : view::View, row : TobRow, hot : signals::Signal[String], id : String, line : () -> Bool, body? : (view::View) -> Unit) -> Unit {
-  let make = fn(r : view::View) -> Unit {
-    r.height(.Is(Some(tob_row_h))).shrink(.Is(0.0)).row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(14.0)) |> ignore
-    r.reacts(fn() { comma_ui::lit(r, fn() { true }) }, fn(on) {
-      if on { hot.set(id) } else if hot.untracked() == id { hot.set("") }
-    }, at_start=false)
-    let on = comma_ui::eased_by(r, fn() { (row.lit)() || hot.get() == id }, comma_tokens::ms_feedback_in, comma_tokens::ease_smooth_out)
-    r.box(fn(g) {
-      g.over(.Is(true), edges=(Some(-12.0), Some(1.0), Some(-12.0), Some(1.0))).points(.Is(false)).radius(.Is(comma_tokens::radius_xl)).ground(.By(fn() { tob_ink(0.045 * on.shown(g), 0.11 * on.shown(g)) })) |> ignore
-    }) |> ignore
-    r.box(fn(m) {
-      m.width(.Is(Some(24.0))).height(.Is(Some(24.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
-      (row.mark)(m)
-    }) |> ignore
-    match body {
-      Some(b) => b(r)
-      Option::None => tob_words(r, row.label, comma_tokens::type_regular, fn() { tob_c().text_primary }, weight=comma_tokens::weight_medium, max_lines=1).grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
-    }
-    r.show(fn() { (row.note)() != "" }, at_once=true, fn(n) {
-      n.shrink(.Is(0.0)) |> ignore
-      tob_words(n, row.note, comma_tokens::type_small, fn() { tob_c().text_tertiary }) |> ignore
-    })
-    r.box(fn(e) {
-      e.width(.Is(Some(20.0))).height(.Is(Some(20.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
-      (row.end)(e)
-    }) |> ignore
-    r.box(fn(l) {
-      let shown = comma_ui::eased_by(l, line, comma_tokens::ms_feedback_in, comma_tokens::ease_smooth_out)
-      l.over(.Is(true), edges=(Some(38.0), None, Some(0.0), Some(0.0))).height(.Is(Some(comma_tokens::border_width_0_5))).points(.Is(false)).ground(.By(fn() { comma_ui::alpha(tob_c().border_primary, shown.shown(l)) })) |> ignore
-    }) |> ignore
-  }
-  match body {
-    // (one that is written in is no button)
-    Some(_) => parent.box(make, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-    Option::None =>
-    comma_ui::plain_button_node(parent, row.label, row.press, fn(r) {
-      match row.picked {
-        Some(on) => r.says_over(fn(said) { view::Said::{ ..said, pressed: Some(on()) } }) |> ignore
-        Option::None => ()
-      }
-      make(r)
-    }, hover_ground=false)
-    |> ignore
-  }
-}
-
-/// A tick coming up where something came to be so.
-fn tob_tick(e : view::View, ink : () -> Int64) -> Unit {
-  let pop = comma_ui::Eased::new(0.6)
-  pop.spring(e, 1.0, 420.0, 0.6)
-  comma_ui::icon_node(e, comma_icons::filled_circle_check, 20.0, ink).scale(.By(fn() { pop.shown(e) })) |> ignore
-}
-
-/// 1: its name, Slack, and what else it may be connected to; under them the way in with a config token.
-fn TobPage::connect_node(self : TobPage, b : view::View, gap : () -> Double, f : TobFrame) -> Unit {
-  let st = self.st
-  let hot = signals::signal("")
-  let writing = signals::signal(false)
-  let on = fn(id : String) -> Bool { hot.get() == id || (id == "slack") || (id == "name" && writing.get()) }
-  b.box(fn(list) {
-    list.shrink(.Is(0.0)).margin(.By(fn() { (0.0, gap(), 0.0, 0.0) })) |> ignore
-    tob_comes(list, 1)
-    tob_row_node(list, TobRow::{
-      label: fn() { sf::t("web-main.onboarding.nameLabel") },
-      mark: fn(m) { tob_mark(m, 22.0) },
-      note: fn() { "" },
-      end: fn(e) { comma_ui::icon_node(e, comma_icons::outlined_edit_big, 16.0, fn() { tob_c().text_quaternary }) |> ignore },
-      lit: fn() { writing.get() },
-      press: fn() { () },
-      picked: Option::None,
-    }, hot, "name", fn() { !on("name") && !on("slack") }, body=fn(r) {
-      let field = ui::field(r, st.name_field, placeholder_by=fn() { team_onboarding_default_name(self.w) }, label_by=fn() { sf::t("web-main.onboarding.nameLabel") }, max_length=40, max_lines=1, enter_sends=true, submitted=fn(_) { self.press() }, size_by=fn() { comma_tokens::type_regular.size }, weight=comma_tokens::weight_medium, line=comma_tokens::type_regular.line, colors_by=fn() {
-        let c = tob_c()
-        (c.text_primary, c.text_placeholder, c.text_primary)
-      })
-      field.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
-      r.reacts(fn() { field.focused() }, fn(now) { writing.set(now) })
-    })
-    tob_row_node(list, TobRow::{
-      label: fn() { "Slack" },
-      mark: fn(m) { comma_ui::brand_logo_node(m, "SlackProviderLogo", 20.0) |> ignore },
-      note: fn() {
-        match self.slack() {
-          2 => sf::t("web-main.onboarding.slackReady")
-          1 => sf::t("web-main.onboarding.slackWaiting")
-          _ => ""
-        }
-      },
-      end: fn(e) {
-        e.pick(fn() { self.slack() }, at_once=true, fn(i, how) {
-          match how {
-            2 => tob_tick(i, fn() { tob_c().fg_success_primary })
-            1 => tob_turning(i, 18.0)
-            _ => comma_ui::icon_node(i, comma_icons::outlined_plus_small, 20.0, fn() { tob_c().text_tertiary }) |> ignore
-          }
-        })
-      },
-      lit: fn() { true },
-      press: fn() {
-        // (pressed again while the browser is waited for, its page is opened again)
-        if signals::untracked(fn() { self.slack() }) != 2 { self.connect() }
-      },
-      picked: Option::None,
-    }, hot, "slack", fn() { false })
-    tob_row_node(list, TobRow::{
-      label: fn() { sf::t("web-pages.connect.feishu.name") },
-      mark: fn(m) { comma_ui::brand_logo_node(m, "FeishuProviderLogo", 20.0) |> ignore },
-      note: fn() { "" },
-      end: fn(e) { comma_ui::icon_node(e, comma_icons::outlined_plus_small, 20.0, fn() { tob_c().text_tertiary }) |> ignore },
-      lit: fn() { false },
-      press: fn() { self.own_bot("feishu") },
-      picked: Option::None,
-    }, hot, "feishu", fn() { false })
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-  b.box(fn(more) {
-    more.row(.Is(true)).shrink(.Is(0.0)).gap(.Is(20.0)).margin(.Is((38.0, 6.0, 0.0, 0.0))) |> ignore
-    tob_comes(more, 2)
-    more.show(fn() { self.act() != TobAct::Token && self.slack() != 2 }, at_once=true, fn(q) {
-      tob_quiet_node(q, fn() { sf::t("web-main.onboarding.customBotQuiet") }, fn() { self.own_bot("slack") }, high=if f.near { 44.0 } else { 32.0 }) |> ignore
-    })
-    more.show(fn() { self.slack() == 1 }, at_once=true, fn(q) {
-      tob_quiet_node(q, fn() { sf::t("web-main.onboarding.reopen") }, fn() { self.connect() }, high=if f.near { 44.0 } else { 32.0 }) |> ignore
-    })
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  |> ignore
-}
-
-/// 2: the channels its bot reads of Slack, one or two of them picked; wide, scrolled where there are more than fit.
-fn TobPage::channels_node(self : TobPage, b : view::View, gap : () -> Double, f : TobFrame) -> Unit {
-  let st = self.st
-  let hot = signals::signal("")
-  let rows = fn(list : view::View) -> Unit {
-    list.pick(fn() { if st.channels_loading.get() { 1 } else if st.channels_error.get() != "" { 2 } else if st.channels.get().length() == 0 { 3 } else { 0 } }, at_once=true, fn(p, how) {
-      if how != 0 {
-        p.row(.Is(true)).min_height(.Is(Some(tob_row_h))).gap(.Is(14.0)).lines_up(.Is(Some(.Middle))) |> ignore
-        p.box(fn(m) {
-          m.width(.Is(Some(24.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
-          if how == 1 { tob_turning(m, 18.0) } else { comma_ui::icon_node(m, comma_icons::outlined_circle_info, 18.0, fn() { tob_c().text_tertiary }) |> ignore }
-        }) |> ignore
-        tob_words(p, fn() {
-          match how {
-            1 => sf::t("web-main.onboarding.channelsLoading")
-            2 => st.channels_error.get()
-            _ => sf::t("web-main.onboarding.channelsEmpty")
-          }
-        }, comma_tokens::type_small, fn() { if how == 2 { tob_c().text_error_primary } else { tob_c().text_secondary } }, wrap=true).grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))) |> ignore
-        return
-      }
-      p.each(fn() { st.channels.get() }, fn(ch) { ch.id }, at_once=true, fn(r, ch) {
-        let id = ch.untracked().id
-        let on = fn(x : String) -> Bool { hot.get() == x || st.selected_ids.get().contains(x) }
-        // (none under the last, nor where this one or the one under it has its ground)
-        let line = fn() -> Bool {
-          let all = st.channels.get()
-          for i, c in all {
-            if c.id == id {
-              return i + 1 < all.length() && !on(id) && !on(all[i + 1].id)
-            }
-          }
-          false
-        }
-        tob_row_node(r, TobRow::{
-          label: fn() { "#" + ch.get().name },
-          mark: fn(m) {
-            m.pick(fn() { ch.get().is_private }, at_once=true, fn(i, locked) {
-              if locked {
-                comma_ui::icon_node(i, comma_icons::outlined_lock, 18.0, fn() { tob_c().text_secondary }) |> ignore
-              } else {
-                comma_ui::icon_node(i, comma_icons::outlined_chat_bubble_7, 18.0, fn() { tob_c().text_secondary }) |> ignore
-              }
-            })
-          },
-          note: fn() { if ch.get().is_private { sf::t("web-main.onboarding.channelsPrivate") } else { "" } },
-          end: fn(e) {
-            e.pick(fn() { st.selected_ids.get().contains(id) }, at_once=true, fn(i, picked) {
-              if picked {
-                tob_tick(i, fn() { tob_c().text_primary })
-              } else {
-                i.box(fn(o) { o.width(.Is(Some(18.0))).height(.Is(Some(18.0))).radius(.Is(9.0)).edge(.By(fn() { (1.5, tob_c().border_primary) })) |> ignore }) |> ignore
-              }
-            })
-          },
-          lit: fn() { st.selected_ids.get().contains(id) },
-          press: fn() { self.pick(id) },
-          picked: Some(fn() { st.selected_ids.get().contains(id) }),
-        }, hot, id, line)
-      }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  }
-  if f.near {
-    b.box(fn(list) {
-      list.shrink(.Is(0.0)).margin(.By(fn() { (0.0, gap(), 0.0, 0.0) })) |> ignore
-      tob_comes(list, 1)
-      rows(list)
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    |> ignore
-  } else {
-    b.box(fn(room) {
-      // (a row's ground reaches 12 past the column: so does what scrolls them)
-      room.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))).margin(.By(fn() { (-12.0, gap(), -12.0, 0.0) })) |> ignore
-      tob_comes(room, 1)
-      ui::scroll_box(room, fn(list) {
-        list.padding(.Is((12.0, 0.0, 12.0, 0.0))) |> ignore
-        rows(list)
-      }, loc="src/sfpages/team_onboarding.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    |> ignore
-  }
+  })
 }

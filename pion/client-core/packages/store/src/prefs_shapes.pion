@@ -358,12 +358,24 @@ fn is_kept_map_field(field : String) -> Bool {
   field == "remoteTabs" || field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
 }
 
+/// A Hub connector's id is 128 at most.
+let ONBOARDING_ID_MOST : Int = 128
+
+/// Where a workspace's onboarding stands: `""`, `asked` or `done`, the last two with their connector's id after a colon.
+fn is_onboarding_stand(s : String) -> Bool {
+  if s == "" || s == "asked" || s == "done" { return true }
+  for stand in ["asked:", "done:"] {
+    if s.starts_with(stand) { return s != stand && utf16_len(s) <= stand.length() + ONBOARDING_ID_MOST }
+  }
+  false
+}
+
 fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Bool {
   match field {
     "saveTo" => v is base_codec::Json::Str(_)
     "webPartitions" => v is base_codec::Json::Str(_) || v is base_codec::Json::Null
     "qcc" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 512; _ => false }
-    "teamOnboarding" => match v { base_codec::Json::Str(s) => s == "asked" || s == "done"; _ => false }
+    "teamOnboarding" => match v { base_codec::Json::Str(s) => is_onboarding_stand(s); _ => false }
     "remoteTabs" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 16384; _ => false }
     "previewSizes" => match v { base_codec::Json::Str(s) => is_preview_size(s); _ => false }
     "sidebars" => match v { base_codec::Json::Str(s) => is_sidebar_size(s); _ => false }

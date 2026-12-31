@@ -52,7 +52,8 @@ pub fn spot_public_session(src : Source, pages : Array[Page]) -> String {
 }
 
 ///|
-/// The address of entry `s`: its topmost chat's (chat_path), a history page's with its agent, `/` where none has one.
+/// The address of entry `s`: its topmost chat's (chat_path), a history page's with its agent, the AI colleague's
+/// onboarding's of its workspace (so loading it again, or Slack's way back to it, comes back to it), `/` where none has one.
 fn spot_path(s : Spot, src? : Source) -> String {
   let use_src = match src {
     Some(x) => Some(x)
@@ -81,6 +82,7 @@ fn spot_path(s : Spot, src? : Source) -> String {
           })
         }
       }
+      .Place("onboarding") if s.ws != "" => "/w/" + codec::encode_uri_component(s.ws) + "/onboarding"
       _ => ""
     }
     if path != "" {

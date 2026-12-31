@@ -1,0 +1,339 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The AI colleague's onboarding through the app itself (what each step does is sfpages' team_onboarding_wbtest): what opens
+// it and what never does, that it stands over the whole window with nothing of a shell under it, and that the stack and a
+// browser's tab are as they were once it is left.
+
+///|
+/// What stands beside the app: the Slack connectors the Hub runs (their ids), whether the viewer may set the Hub's, where
+/// this device keeps that onboarding stands ("" none), whether the core says at once what a link opens (else the test
+/// does), and the calls made.
+struct TosWorld {
+  slacks : signals::Signal[Array[String]]
+  manages : Bool
+  kept : signals::Signal[String]
+  parses : Bool
+  calls : Array[Made]
+}
+
+fn tos_world(slacks~ : Array[String] = [], manages~ : Bool = true, kept~ : String = "", parses~ : Bool = true) -> TosWorld {
+  TosWorld::{ slacks: signals::signal(slacks), manages, kept: signals::signal(kept), parses, calls: [] }
+}
+
+///|
+/// A Slack connector as the core makes the Hub's rows: no chats counted, whatever it has been used for.
+fn tos_row(id : String) -> codec::Json {
+  settings::obj([
+    ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True),
+    ("connect", settings::obj([
+      ("id", settings::str(id)), ("name", settings::str("Maya")), ("kind", settings::str("slack")), ("mode", settings::str("single-session")),
+      ("sessions", codec::Json::Number(0.0, Option::None)), ("statusText", settings::str("Connected")), ("presence", settings::str("online")),
+      ("modeText", settings::str("Single session")), ("modeShort", settings::str("Single")), ("runtimeText", settings::str("Gemini")),
+      ("placeText", settings::str("Monoid Hub")),
+    ])),
+  ])
+}
+
+fn tos_channel(id : String, name : String) -> codec::Json {
+  settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("isPrivate", codec::Json::False)])
+}
+
+///|
+/// What the Hub answers: Slack's page, the channels, the two picked joined; and what a link opens, as the core says it.
+fn tos_answer(name : String, params : codec::Json) -> Option[codec::Json] {
+  let p = Some(params)
+  match (name, settings::text(p, "action")) {
+    ("link.parse", _) => Some(sffixture::fixture_link_parse(settings::text(p, "url")))
+    ("connect.hubSharedSlackOAuthStart", _) => Some(settings::obj([("authorizeUrl", settings::str("https://slack.com/oauth/v2/authorize?state=st-1")), ("state", settings::str("st-1"))]))
+    ("connect.hubAdmin", "channels") => Some(settings::obj([("channels", codec::Json::Array([tos_channel("C01", "engineering"), tos_channel("C02", "product"), tos_channel("C03", "random")]))]))
+    ("connect.hubAdmin", "joinChannels") => Some(settings::obj([("onboardingTriggered", codec::Json::True), ("station", settings::str("st1")), ("dmChannelId", settings::str("D01")), ("threadTs", settings::str("1798.01"))]))
+    _ => Option::None
+  }
+}
+
+///|
+/// The app begun on `on`'s workspace (the fixture's of `mode`), at `at` where that is not Home; `link`: the address it is
+/// opened by, told before its first frame, in a browser's tab (platform 4) as the one the page is loaded on.
+fn tos_app(on : TosWorld, w~ : Double = 1280.0, h~ : Double = 800.0, platform~ : Int = 0, window_inset~ : Bool = false, link~ : String = "", at~ : sfbase::Page = .Home, mode~ : String = "home") -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match name {
+      "connects" => sfbase::Topic::{ ..got, error: Option::None, value: Some(settings::obj([
+        ("items", codec::Json::Array(collections::arr_map(on.slacks.get(), tos_row))),
+        ("hubCanManage", if on.manages { codec::Json::True } else { codec::Json::False }),
+        ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+      ])) }
+      "prefs" => {
+        let prefs = match got.value { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
+        prefs.set("teamOnboarding", settings::obj([("ws1", settings::str(on.kept.get()))]))
+        sfbase::Topic::{ ..got, error: Option::None, value: Some(codec::Json::Object(prefs)) }
+      }
+      _ => got
+    }
+  }, call: fn(name, params, done) {
+    on.calls.push(Made::{ name, params, bytes: Option::None, done })
+    if name == "prefs.set" && settings::has(Some(params), "teamOnboarding") {
+      on.kept.set(settings::text(settings::field(Some(params), "teamOnboarding"), "ws1"))
+      done(Ok(codec::Json::Null))
+      return
+    }
+    if name == "link.parse" && !on.parses { return }
+    match tos_answer(name, params) {
+      Some(said) => done(Ok(said))
+      Option::None => (base.call)(name, params, done)
+    }
+  } }
+  if at != .Home { sfbase::app.nav.replace(at) }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, window_inset=window_inset, loc="src/sfapp/team_onboarding_shell_wbtest_test.pion:97")
+  if link != "" { tos_link(t, link, led=platform == 4) }
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn tos_link(t : ui::Tester, path : String, led~ : Bool = false) -> Unit {
+  if led { t.post(sfbase::web_page_channel, "{\"led\":true}") }
+  t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail" + path + "\"}")
+}
+
+///|
+/// The step in view, by the first line of its title: 1 to 3, 0 for none.
+fn tos_step(t : ui::Tester) -> Int {
+  for i, key in ["title", "channelsTitle", "handoffTitle"] {
+    if t.find(sf::t("web-main.onboarding." + key).split("\n")[0].to_string()).is_some() { return i + 1 }
+  }
+  0
+}
+
+fn tos_drawn(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+}
+
+///|
+/// Step `step` is what the app shows: over the whole window, nothing of a shell's drawn under it, laid as it should be; or
+/// (0) none of it is, in view or on the stack. Nothing is left on a way either way.
+fn tos_is(t : ui::Tester, step : Int, stage : String) -> Unit {
+  if tos_step(t) != step { panic("\{stage}: step \{tos_step(t)}, not \{step}: \{tos_drawn(t)}") }
+  if (step > 0) != (sfbase::app.nav.top() == sfbase::onboarding_page) { panic("\{stage}: on top is \{sfbase::page_kind(sfbase::app.nav.top())}") }
+  if sfbase::app.nav.moving() { panic("\{stage}: the stack is left half way") }
+  if step == 0 {
+    if sfbase::app.nav.pages().contains(sfbase::onboarding_page) { panic("\{stage}: its page is still on the stack") }
+    return
+  }
+  for key in ["web-main.newChat.placeholder", "web-pages.connects.addFirst"] {
+    if t.find(sf::t(key)).is_some() { panic("\{stage}: `\{sf::t(key)}` drawn under it") }
+  }
+  let faults = t.words_over_faults()
+  faults.extend(t.corner_faults())
+  faults.extend(t.gap_faults())
+  faults.extend(t.tree_room_faults())
+  if faults != [] { panic("\{stage}: \{faults.join(" | ")}") }
+}
+
+fn tos_press(t : ui::Tester, key : String) -> Unit {
+  t.click(.Button, label=sf::t(key))
+  t.run_for(ui::move_most_ms)
+}
+
+/// Past the moment Slack's tick is seen, and the next step is in.
+let tos_settled_ms : Double = 1500.0
+
+let tos_connects : sfbase::Page = .Place("connects")
+
+///|
+test "team onboarding in the app: a new chat and Home are never in its way, whatever the Hub has and this device keeps of it" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4)] {
+    for case in [([], ""), ([], "asked"), (["hub-slack-1"], ""), (["hub-slack-1"], "done"), (["hub-slack-1"], "done:hub-slack-1")] {
+      let at = "\{size.0} on \{size.2}, \{case.0.length()} there, kept `\{case.1}`"
+      let on = tos_world(slacks=case.0, kept=case.1)
+      let t = tos_app(on, w=size.0, h=size.1, platform=size.2)
+      tos_is(t, 0, at)
+      if sfbase::toast_words() != "" { panic("\{at}: said \{sfbase::toast_words()}") }
+      sfbase::open_page(.NewChat)
+      t.run_for(ui::move_most_ms)
+      tos_is(t, 0, at + ", a new chat")
+      if t.find(sf::t("web-main.newChat.placeholder")).is_none() { panic("\{at}: no field to write a new chat in: \{tos_drawn(t)}") }
+      if on.kept.untracked() != case.1 { panic("\{at}: kept \{on.kept.untracked()}") }
+    }
+  }
+}
+
+///|
+test "team onboarding in the app: 连接 with none yet opens it over the whole window; skipped, 连接 is as it was and opens it again" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let at = "\{size.0}"
+    let on = tos_world()
+    let t = tos_app(on, w=size.0, h=size.1, platform=size.2, at=tos_connects)
+    if t.all(.Button, label=sf::t("web-pages.connects.add")).length() == 0 { panic("\{at}: no way to add one by hand: \{tos_drawn(t)}") }
+    tos_press(t, "web-main.onboarding.entry")
+    tos_is(t, 1, at + ", opened")
+    tos_press(t, "web-main.onboarding.skip")
+    tos_is(t, 0, at + ", skipped")
+    if sfbase::app.nav.top() != tos_connects || on.kept.untracked() != "done" { panic("\{at}: skipped to \{sfbase::page_kind(sfbase::app.nav.top())}, kept `\{on.kept.untracked()}`") }
+    tos_press(t, "web-main.onboarding.entry")
+    tos_is(t, 1, at + ", opened again")
+  }
+  // It is offered only where it can be gone through, and where there is no connect yet.
+  for on in [tos_world(slacks=["hub-slack-1"]), tos_world(manages=false)] {
+    let t = tos_app(on, at=tos_connects)
+    if t.all(.Button, label=sf::t("web-main.onboarding.entry")).length() != 0 { panic("offered: \{tos_drawn(t)}") }
+  }
+}
+
+///|
+test "team onboarding in the app: its addresses open it over Home in their workspace, and a browser's tab keeps the address" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4), (390.0, 844.0, 4)] {
+    for path in ["/onboarding", "/w/ws1/onboarding"] {
+      let at = "\{path} at \{size.0} on \{size.2}"
+      let t = tos_app(tos_world(), w=size.0, h=size.1, platform=size.2, link=path)
+      tos_is(t, 1, at)
+      if sfbase::app.nav.pages() != [sfbase::Page::Home, sfbase::onboarding_page] { panic("\{at}: \{sfbase::app.nav.depth()} pages") }
+      if size.2 == 4 {
+        let places = web_places(t)
+        if places[places.length() - 1] != ("replace", "/w/ws1/onboarding", 0) || collections::arr_any(places, fn(p) { p.0 != "replace" }) {
+          panic("\{at}: the tab was told \{t.app_told("stillfail.page.place").join(" ")}")
+        }
+      }
+      // (the same link once more is where it is already)
+      tos_link(t, path)
+      t.run_for(ui::move_most_ms)
+      tos_is(t, 1, at + ", again")
+      if sfbase::app.nav.depth() != 2 { panic("\{at}: opened twice") }
+    }
+  }
+  // A workspace with no station yet: what it waits for in its place, under a bar with the way back (to where the app is
+  // with nothing open: on a wide window a new chat, sfdesk's `land`).
+  for size in [(1280.0, 800.0, 0, sfbase::Page::NewChat), (390.0, 844.0, 2, sfbase::Page::Home)] {
+    settings::fixture_page("settings-first-station") |> ignore
+    let t = tos_app(tos_world(), w=size.0, h=size.1, platform=size.2, link="/onboarding", mode="settings-first-station")
+    if tos_step(t) != 0 || sfbase::app.nav.top() != sfbase::onboarding_page { panic("\{size.0}: a workspace with no station: \{tos_drawn(t)}") }
+    t.click(.Link, label=sf::t("common.back"))
+    t.run_for(ui::move_most_ms)
+    tos_is(t, 0, "\{size.0}: back from a workspace with no station")
+    if sfbase::app.nav.top() != size.3 { panic("\{size.0}: back to \{sfbase::page_kind(sfbase::app.nav.top())}") }
+  }
+}
+
+///|
+test "team onboarding in the app: Slack asked for before a restart, its connector there: taken up again by itself, once" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4)] {
+    let at = "\{size.0} on \{size.2}"
+    let on = tos_world(slacks=["hub-slack-1"], kept="asked")
+    let t = tos_app(on, w=size.0, h=size.1, platform=size.2)
+    t.run_for(tos_settled_ms)
+    tos_is(t, 2, at)
+    if on.kept.untracked() != "asked:hub-slack-1" { panic("\{at}: kept `\{on.kept.untracked()}`") }
+    tos_press(t, "web-main.onboarding.skip")
+    t.run_for(tos_settled_ms)
+    tos_is(t, 0, at + ", skipped")
+  }
+}
+
+///|
+test "team onboarding in the app: one at something else is told Slack is there, and goes to the channels from there and back" {
+  for linked in [false, true] {
+    // (Slack's connector come while they are in a chat; or a chat's link given the app, before that is opened)
+    let at = if linked { "a chat's link" } else { "in a chat" }
+    let on = tos_world(kept="asked", parses=!linked)
+    let t = tos_app(on)
+    if linked {
+      tos_link(t, "/o/ws1/st1/s-c1")
+      t.frame()
+    } else {
+      sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c1"))
+      t.run_for(ui::move_most_ms)
+    }
+    on.slacks.set(["hub-slack-1"])
+    t.frame()
+    tos_is(t, 0, at)
+    if linked {
+      let asked = named(on.calls, "link.parse")
+      if asked.length() != 1 { panic("\{at}: read \{asked.length()} times") }
+      (asked[0].done)(Ok(sffixture::fixture_link_parse("https://app.still.fail/o/ws1/st1/s-c1")))
+    }
+    t.run_for(tos_settled_ms)
+    tos_is(t, 0, at + ", Slack there")
+    if !top_session_is("s-c1") { panic("\{at}: taken from the chat") }
+    if sfbase::toast_words() != sf::t("web-main.onboarding.ready") { panic("\{at}: said `\{sfbase::toast_words()}`") }
+    toast_pressed()
+    t.run_for(tos_settled_ms)
+    tos_is(t, 2, at + ", gone to from there")
+    tos_press(t, "web-main.onboarding.skip")
+    tos_is(t, 0, at + ", back")
+    if !top_session_is("s-c1") { panic("\{at}: not back in the chat") }
+  }
+}
+
+///|
+test "team onboarding in the app: the system's back closes it, keeping nothing; a browser's back and forward go off it and on to it" {
+  let on = tos_world()
+  let t = tos_app(on, w=390.0, h=844.0, platform=2, link="/onboarding")
+  tos_is(t, 1, "a phone")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  tos_is(t, 0, "a phone, back")
+  if sfbase::app.nav.top() != sfbase::Page::Home || on.kept.untracked() != "" { panic("back to \{sfbase::page_kind(sfbase::app.nav.top())}, kept `\{on.kept.untracked()}`") }
+
+  let t = tos_app(tos_world(), h=840.0, platform=4, at=tos_connects)
+  tos_press(t, "web-main.onboarding.entry")
+  tos_is(t, 1, "a tab")
+  let places = web_places(t)
+  if places[places.length() - 1] != ("push", "/w/ws1/onboarding", 1) { panic("the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+  t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://app.still.fail/\"}")
+  t.run_for(ui::move_most_ms)
+  tos_is(t, 0, "a tab, back")
+  if sfbase::app.nav.top() != tos_connects { panic("the tab back to \{sfbase::page_kind(sfbase::app.nav.top())}") }
+  t.post(sfbase::web_page_channel, "{\"go\":1,\"link\":\"https://app.still.fail/w/ws1/onboarding\"}")
+  t.run_for(ui::move_most_ms)
+  tos_is(t, 1, "a tab, forward")
+  // Left by its own way out, the tab goes back with it: no entry is left that would open it again.
+  tos_press(t, "web-main.onboarding.skip")
+  tos_is(t, 0, "a tab, skipped")
+  let places = web_places(t)
+  if places[places.length() - 1].0 != "go" || places[places.length() - 1].2 != -1 { panic("skipped, the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+}
+
+///|
+test "team onboarding in the app: where the window's own buttons are in the app's top row, its head stands under them" {
+  for w in [1280.0, 900.0, 520.0] {
+    let t = tos_app(tos_world(), w=w, window_inset=true, link="/onboarding")
+    tos_is(t, 1, "\{w}")
+    let (_, y, _, _) = t.get(.Group, label=sf::t("web-main.onboarding.stepOf", args=[("n", "1"), ("all", "3")])).rect
+    if y < window_band_now() { panic("\{w}: the head at \{y}, under a band \{window_band_now()} high") }
+  }
+}
+
+///|
+test "team onboarding in the app: the whole way in a browser's tab, Slack's page opened in the browser, on in Slack, back to Home" {
+  let on = tos_world()
+  let t = tos_app(on, h=840.0, platform=4, link="/onboarding")
+  tos_is(t, 1, "begun")
+  tos_press(t, "web-main.onboarding.connectSlack")
+  if t.opened() != ["https://slack.com/oauth/v2/authorize?state=st-1"] || on.kept.untracked() != "asked" { panic("Slack asked for: \{t.opened().join(",")}, kept `\{on.kept.untracked()}`") }
+  tos_is(t, 1, "waited for")
+  on.slacks.set(["hub-slack-1"])
+  t.run_for(tos_settled_ms)
+  tos_is(t, 2, "its connector there")
+  t.click(.Button, label="#engineering")
+  t.click(.Button, label="#product")
+  tos_press(t, "web-main.onboarding.joinAndStart")
+  t.run_for(tos_settled_ms)
+  tos_is(t, 3, "joined")
+  if on.kept.untracked() != "done:hub-slack-1" { panic("kept `\{on.kept.untracked()}`") }
+  tos_press(t, "web-main.onboarding.openSlack")
+  if t.opened()[t.opened().length() - 1] != "https://slack.com/app_redirect?channel=D01" { panic("Slack opened at \{t.opened().join(",")}") }
+  tos_is(t, 3, "on in Slack")
+  t.click(.Button, label=sf::t("web-main.onboarding.backTo", args=[("app", sf::product())]))
+  t.run_for(tos_settled_ms)
+  tos_is(t, 0, "back")
+  if named(on.calls, "workspace.addServerless").length() != 0 { panic("a workspace that is there starts no cloud station") }
+}

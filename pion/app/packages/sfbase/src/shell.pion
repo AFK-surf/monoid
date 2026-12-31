@@ -229,6 +229,21 @@ pub fn close_page(p : Page) -> Bool {
 }
 
 ///|
+/// Page `p` on top closed with nothing sliding: one drawn over the whole window in a shell of its own (the AI colleague's
+/// onboarding), which the stack under it never drew. At the root, Home in its place. Whether it was on top.
+pub fn close_page_at_once(p : Page) -> Bool {
+  guard app.nav.top() == p else { return false }
+  let under = app.nav.depth() - 1
+  if under < 1 {
+    app.nav.replace_above(0, [Page::Home])
+  } else {
+    app.nav.replace_above(under, [])
+  }
+  history_closed()
+  true
+}
+
+///|
 /// Page `p` closed as close_page closes it, but where others lie over it: they stay, over what was under it.
 pub fn close_page_alone(p : Page) -> Unit {
   let pages = app.nav.pages()

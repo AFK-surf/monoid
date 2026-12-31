@@ -99,8 +99,9 @@ test "hub new connect: how it runs, routed by hand; Slack's workspace, app made,
     if settings::flag(config, "autoStation") || settings::strings(config, "allowlist") != ["st1"] || settings::text(config, "kind") != "slack" ||
     settings::text(settings::field(config, "bind"), "runtime") != "claude" || settings::text(config, "mode") != "multi-session" ||
     settings::text(config, "installedAppId") != "A01" || settings::text(settings::field(config, "credentials"), "appToken") != "xapp-1-A01" ||
-    !settings::flag(config, "enabled") || settings::text(settings::field(config, "settings"), "botName") != "Maple Bot" {
-      panic("added with all it was given: " + added[0].stringify())
+    !settings::flag(config, "enabled") || settings::text(settings::field(config, "settings"), "botName") != "Maple Bot" ||
+    settings::has(config, "ambientTriage") {
+      panic("added with all it was given, and no more: " + added[0].stringify())
     }
     if sf::presenting() { panic("added: its page") }
   }

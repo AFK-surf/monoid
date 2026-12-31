@@ -1,0 +1,332 @@
+import "sf"
+import "ui"
+import "view"
+
+// The cards beside the AI colleague's onboarding (team_onboarding_page.pion): the colleague as it is met in Slack, where
+// all of its work is, one a step. First who it is and whether it is there yet; then a channel it listens in, where it
+// answers only what no one took; last the message it sends, with what it read and what may be handed to it. What the
+// last two show is made up, and says so. None of it takes a press nor is read out: the column says what the step is.
+
+/// What the cards are told of the onboarding.
+struct TobCard {
+  /// The colleague's name, as it is typed.
+  name : () -> String
+  /// Slack: 0 not connected, 1 asked for in the browser, 2 connected.
+  slack : () -> Int
+  /// The channels it is to be in, "#name" each; none while none is known.
+  channels : () -> Array[String]
+}
+
+let tob_card_pad : Double = 20.0
+
+let tob_card_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
+
+let tob_card_beside : ui::TextStyle = ui::text_style(size=.Ui, color=.Subtle, wrap=false, w=.Cut)
+
+let tob_card_name : ui::TextStyle = ui::text_style(size=.Heading, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
+
+let tob_card_quiet : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
+
+let tob_card_fact : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted)
+
+let tob_who_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L7, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
+
+let tob_when_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
+let tob_said_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L7, color=.Fg, w=ui::Len::Full)
+
+let tob_task_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg)
+
+let tob_give_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
+
+let tob_link_words : ui::TextStyle = ui::text_style(size=.Meta, color=ui::Color::Link, wrap=false)
+
+fn tob_card_node(parent : view::View, step : Int, m : TobCard) -> Unit {
+  parent.box(fn(card) {
+    card.width_share(.Is(1.0)).max_width(.Is(Some(if step == 1 { 440.0 } else { 500.0 }))).shrink(.Is(0.0)) |> ignore
+    sf::settings_card_shell_node(card)
+    card.shadow(.By(fn() { sf::comma_shadow_sm() })) |> ignore
+    if step == 1 {
+      tob_name_card(card, m)
+    } else if step == 2 {
+      tob_channel_card(card, m)
+    } else {
+      tob_brief_card(card, m)
+    }
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+/// A card's head: Slack's mark, what of Slack it is, and `beside` it another; that it is made up at its end.
+fn tob_card_head(card : view::View, title : () -> String, beside : () -> String, sample : Bool) -> Unit {
+  card.box(fn(h) {
+    h.row(.Is(true)).height(.Is(Some(44.0))).shrink(.Is(0.0)).padding(.Is((tob_card_pad, 0.0, tob_card_pad, 0.0))).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))) |> ignore
+    sf::drawable_node(h, "slack", 16.0, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(0.0)) |> ignore
+    sf::words_node(h, title, fn() { tob_card_title }, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+    // (what stands beside it has the room it leaves, and is cut there)
+    h.box(fn(b) {
+      b.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      b.show(fn() { beside() != "" }, at_once=true, fn(p) {
+        sf::words_node(p, beside, fn() { tob_card_beside }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+    if sample {
+      sf::words_node(h, fn() { sf::t("web-main.onboarding.demo.sample") }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(0.0)) |> ignore
+    }
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+  tob_rule(card)
+}
+
+fn tob_rule(p : view::View) -> Unit {
+  p.box(fn(r) { r.height(.Is(Some(0.5))).shrink(.Is(0.0)).ground(.By(fn() { sf::theme().p.line })) |> ignore }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+}
+
+/// What Slack marks an app by, beside its name.
+fn tob_app_tag(p : view::View) -> Unit {
+  p.box(fn(t) {
+    t.shrink(.Is(0.0)) |> ignore
+    sf::tag_node(t, fn() { sf::t("web-main.onboarding.demo.app") }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+// --- 1: who it is ---------------------------------------------------------------------------------------------------
+
+fn tob_name_card(card : view::View, m : TobCard) -> Unit {
+  tob_card_head(card, fn() { "Slack" }, fn() { "" }, false)
+  card.box(fn(who) {
+    who.row(.Is(true)).padding(.Is((tob_card_pad, tob_card_pad, tob_card_pad, tob_card_pad))).gap(.Is(16.0)).lines_up(.Is(Some(.Middle))) |> ignore
+    tob_mark(who, 56.0)
+    who.box(fn(t) {
+      t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(4.0)) |> ignore
+      // (alone in its line: what stood beside it would move with every letter typed)
+      sf::words_node(t, m.name, fn() { tob_card_name }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      tob_there_node(t, m)
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+  tob_rule(card)
+  card.box(fn(rows) {
+    rows.padding(.Is((tob_card_pad, 14.0, tob_card_pad, 16.0))).gap(.Is(10.0)) |> ignore
+    for row in [("server", "web-main.onboarding.demo.station"), ("chat", "web-main.onboarding.demo.call")] {
+      let (icon, says) = row
+      rows.box(fn(r) {
+        r.row(.Is(true)).gap(.Is(10.0)).lines_up(.Is(Some(.Start))) |> ignore
+        r.box(fn(i) {
+          sf::quiet_first_line(i)
+          sf::icon_node(i, icon, 16.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        |> ignore
+        sf::words_node(r, fn() { sf::t(says) }, fn() { tob_card_fact }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        .grow(.Is(1.0))
+        .shrink(.Is(1.0))
+        .basis(.Is(Some(0.0)))
+        .min_width(.Is(Some(0.0)))
+        |> ignore
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+/// Whether it is in Slack yet.
+fn tob_there_node(p : view::View, m : TobCard) -> Unit {
+  p.box(fn(s) {
+    s.row(.Is(true)).min_height(.Is(Some(20.0))).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))) |> ignore
+    s.box(fn(at) {
+      at.width(.Is(Some(16.0))).height(.Is(Some(16.0))).shrink(.Is(0.0)) |> ignore
+      at.pick(m.slack, at_once=true, fn(i, there) {
+        i.fill().row(.Is(true)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+        if there == 2 {
+          sf::icon_node(i, "check-circle", 16.0, .By(fn() { sf::theme().p.green }), loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+        } else if there == 1 {
+          sf::spinner_node(i, size=14.0, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+        } else {
+          i.box(fn(o) { o.width(.Is(Some(14.0))).height(.Is(Some(14.0))).radius(.Is(7.0)).edge(.By(fn() { (1.5, sf::theme().p.subtle) })) |> ignore }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+    sf::words_node(s, fn() {
+      sf::t(match (m.slack)() {
+        2 => "web-main.onboarding.slackReady"
+        1 => "web-main.onboarding.slackWaiting"
+        _ => "web-main.onboarding.demo.notYet"
+      })
+    }, fn() { tob_card_quiet }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+// --- What is said in Slack --------------------------------------------------------------------------------------------
+
+/// Someone of the team, `side` across (a face's colour comes of its id: Lin's is one that is not Mia's too).
+fn tob_person(p : view::View, name : String, side : Double) -> Unit {
+  p.box(fn(a) {
+    a.width(.Is(Some(side))).height(.Is(Some(side))).shrink(.Is(0.0)) |> ignore
+    sf::tile_avatar_node(a, fn() { if name == "Lin" { "lin1" } else { name } }, fn() { name }, fn() { "" }, side, corner=side * 0.22, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+/// A message as Slack sets one: whose it is and when, then what it says; `more` of it goes on in line with its words.
+/// `who`: someone of the team; none, the colleague, by the name `m` has for it.
+fn tob_message_node(p : view::View, m : TobCard, who : Option[String], at : String, says : () -> String, side~ : Double = 36.0, more? : (view::View) -> Unit) -> Unit {
+  p.box(fn(r) {
+    r.row(.Is(true)).gap(.Is(10.0)) |> ignore
+    match who {
+      Some(name) => tob_person(r, name, side)
+      Option::None => tob_mark(r, side)
+    }
+    r.box(fn(t) {
+      t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      t.box(fn(said) {
+        said.box(fn(l) {
+          l.row(.Is(true)).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))) |> ignore
+          sf::words_node(l, fn() { match who { Some(name) => name; Option::None => (m.name)() } }, fn() { tob_who_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+          if who is Option::None { tob_app_tag(l) }
+          sf::words_node(l, fn() { at }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(0.0)) |> ignore
+        }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        |> ignore
+        sf::words_node(said, says, fn() { tob_said_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+      |> ignore
+      match more {
+        Some(f) => f(t)
+        Option::None => ()
+      }
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+/// The channels it is to be in, or one made up: the first, and the others in a row.
+fn tob_channels(m : TobCard) -> (String, String) {
+  let all = (m.channels)()
+  if all.length() == 0 { return ("#engineering", "") }
+  let others : Array[String] = []
+  for i, name in all { if i > 0 { others.push(name) } }
+  (all[0], others.join("  "))
+}
+
+// --- 2: a channel it listens in ---------------------------------------------------------------------------------------
+
+/// Talk it leaves alone, faint; then a question no one took, which it answers in the question's thread, with the message
+/// it has it from.
+fn tob_channel_card(card : view::View, m : TobCard) -> Unit {
+  tob_card_head(card, fn() { tob_channels(m).0 }, fn() { tob_channels(m).1 }, true)
+  card.box(fn(b) {
+    b.padding(.Is((tob_card_pad, 16.0, tob_card_pad, tob_card_pad))).gap(.Is(16.0)) |> ignore
+    b.box(fn(talk) {
+      talk.gap(.Is(12.0)).group_alpha(.Is(0.45)) |> ignore
+      tob_message_node(talk, m, Some("Lin"), "11:58", fn() { sf::t("web-main.onboarding.demo.lunch1") })
+      tob_message_node(talk, m, Some("Mia"), "11:59", fn() { sf::t("web-main.onboarding.demo.lunch2") })
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+    b.box(fn(l) {
+      l.row(.Is(true)).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      let side = fn(x : view::View) -> Unit {
+        x.box(fn(k) { k.grow(.Is(1.0)).basis(.Is(Some(0.0))).height(.Is(Some(0.5))).ground(.By(fn() { sf::theme().p.line_strong })) |> ignore }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      }
+      side(l)
+      sf::words_node(l, fn() { sf::t("web-main.onboarding.demo.quiet") }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      side(l)
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+    tob_message_node(b, m, Some("Lin"), "14:02", fn() { sf::t("web-main.onboarding.demo.ask") }, more=fn(t) {
+      t.box(fn(thread) {
+        thread.margin(.Is((0.0, 12.0, 0.0, 0.0))).padding(.Is((14.0, 0.0, 0.0, 0.0))) |> ignore
+        thread.box(fn(line) {
+          line.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0))).width(.Is(Some(2.0))).radius(.Is(1.0)).ground(.By(fn() { sf::theme().p.line_strong })) |> ignore
+        }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        |> ignore
+        tob_message_node(thread, m, Option::None, "14:12", fn() { sf::t("web-main.onboarding.demo.answer") }, side=28.0, more=tob_source_node)
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+      |> ignore
+    })
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+/// The message it has it from.
+fn tob_source_node(t : view::View) -> Unit {
+  t.box(fn(q) {
+    q
+    .margin(.Is((0.0, 10.0, 0.0, 0.0)))
+    .padding(.Is((12.0, 10.0, 12.0, 10.0)))
+    .gap(.Is(4.0))
+    .radius(.Is(6.0))
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }))
+    |> ignore
+    q.box(fn(l) {
+      l.row(.Is(true)).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      tob_person(l, "Mia", 16.0)
+      sf::words_node(l, fn() { "Mia" }, fn() { tob_give_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      sf::words_node(l, fn() { "21:40" }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+      tob_spring(l)
+      sf::words_node(l, fn() { "#release" }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+    |> ignore
+    sf::words_node(q, fn() { sf::t("web-main.onboarding.demo.source") }, fn() { tob_card_fact }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+    sf::words_node(q, fn() { sf::t("web-main.onboarding.demo.view") }, fn() { tob_link_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+// --- 3: what it writes to the person ------------------------------------------------------------------------------------
+
+/// What it read and what it could do now, each with a button to hand it over; and that a word back is enough.
+fn tob_brief_card(card : view::View, m : TobCard) -> Unit {
+  tob_card_head(card, m.name, fn() { "" }, true)
+  card.box(fn(b) {
+    b.padding(.Is((tob_card_pad, 16.0, tob_card_pad, tob_card_pad))).gap(.Is(16.0)) |> ignore
+    tob_message_node(b, m, Option::None, "14:12", fn() {
+      let all = (m.channels)()
+      let read = if all.length() == 0 { ["#engineering", "#product"] } else { all }
+      sf::t("web-main.onboarding.demo.brief", args=[("channels", read.join(" "))])
+    }, more=tob_tasks_node)
+    tob_message_node(b, m, Some("Lin"), "14:31", fn() { sf::t("web-main.onboarding.demo.pick") })
+    tob_message_node(b, m, Option::None, "14:31", fn() { sf::t("web-main.onboarding.demo.taken") })
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
+
+fn tob_tasks_node(t : view::View) -> Unit {
+  t.box(fn(list) {
+    list.margin(.Is((0.0, 10.0, 0.0, 0.0))).radius(.Is(14.0)).edge(.By(fn() { (1.0, sf::theme().p.line) })) |> ignore
+    for i, says in ["web-main.onboarding.demo.task1", "web-main.onboarding.demo.task2", "web-main.onboarding.demo.task3"] {
+      if i > 0 { tob_rule(list) }
+      list.box(fn(r) {
+        r.row(.Is(true)).min_height(.Is(Some(44.0))).padding(.Is((12.0, 8.0, 8.0, 8.0))).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))) |> ignore
+        sf::words_node(r, fn() { (i + 1).to_string() }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail").shrink(.Is(0.0)) |> ignore
+        sf::words_node(r, fn() { sf::t(says) }, fn() { tob_task_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        .grow(.Is(1.0))
+        .shrink(.Is(1.0))
+        .basis(.Is(Some(0.0)))
+        .min_width(.Is(Some(0.0)))
+        |> ignore
+        r.box(fn(k) {
+          k
+          .height(.Is(Some(28.0)))
+          .shrink(.Is(0.0))
+          .padding(.Is((10.0, 0.0, 10.0, 0.0)))
+          .radius(.Is(6.0))
+          .row(.Is(true))
+          .lines_up(.Is(Some(.Middle)))
+          .edge(.By(fn() { (1.0, sf::theme().p.line) }))
+          |> ignore
+          sf::words_node(k, fn() { sf::t("web-main.onboarding.demo.give") }, fn() { tob_give_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
+  |> ignore
+}
