@@ -96,8 +96,8 @@ let JOBS_ARRAY : String = "CASE WHEN sdj.jobs='s' THEN '[' || coalesce((SELECT g
 // skip the redundant json_valid in SM_SHALLOW (json_valid does not read its
 // own parse cache, whereas json_type and json_array_length reuse it).
 let JOBS_HAS : String = "CASE WHEN sdj.jobs='s' THEN CASE WHEN EXISTS(SELECT 1 FROM session_job sj WHERE sj.station=sdj.station AND sj.key=sdj.key) THEN '[1]' ELSE '[]' END " +
-"WHEN sdj.jobs='[]' THEN '[]' WHEN json_valid(sdj.jobs) THEN CASE WHEN json_type(sdj.jobs)='array' AND (CASE " +
-SM_SHALLOW_BODY.replace("sm", "sdj.jobs") + " END) THEN CASE WHEN json_array_length(sdj.jobs)>0 THEN '[1]' ELSE '[]' END ELSE sdj.jobs END ELSE sdj.jobs END"
+"WHEN sdj.jobs='[]' THEN '[]' WHEN json_valid(sdj.jobs) THEN CASE WHEN json_type(sdj.jobs)='array' AND (" +
+SM_SHALLOW.replace("WHEN sm IS NULL OR NOT json_valid(sm) THEN 0 ", "").replace("sm", "sdj.jobs") + ") THEN CASE WHEN json_array_length(sdj.jobs)>0 THEN '[1]' ELSE '[]' END ELSE sdj.jobs END ELSE sdj.jobs END"
 
 fn jobs_sql(db : sql::Sql, stmt : String, compact_jobs : Bool = false) -> String {
   if has_session_job(db) { stmt.replace("sdj.jobs", if compact_jobs { JOBS_HAS } else { JOBS_ARRAY }) } else { stmt }
