@@ -167,7 +167,7 @@ test "R9 #3: yield keeps moving record with backfilled kind/pluginId until defer
   PLUGIN_CONNECTS.with_lock(fn(m) { m.set(fake_key, fake_run) })
   let plan = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.three", "bot-3")
   let w_c = base_codec::json_obj([("holder", base_codec::json_str("st-c")), ("epoch", base_codec::json_int64(9L)), ("removed", base_codec::json_bool(false))])
-  host_upkeep::ensure_moving_plugin_meta(w, data, "bot-3", "acme.three")
+  r9_ck(host_upkeep::ensure_moving_plugin_meta(w, data, "bot-3", "acme.three") is Ok(_), "ensure meta bot-3")
   let clear_mv = host_upkeep::yield_should_clear_moving(w, data, "bot-3", w_c)
   r9_ck(clear_mv, "bot-3 moving != st-c so clear_moving=true")
   r9_ck(host_upkeep::connect_yield(w, data, "bot-3", w_c, keep_moving=true) is Ok(true), "yield bot-3 keep_moving")
@@ -266,7 +266,7 @@ test "R9 #4: claims_answer preserves remote route and schedules retry on SQL loc
 
     let locker = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic("locker: " + e.message) }
     r9_ck(locker.exec("BEGIN IMMEDIATE;").is_ok(), "begin immediate")
-    let res = mh.claims_answer(w, data, plane, box, req, "connect.claim", body)
+    let res = mh.claims_answer(w, data, plane, box, req, "connect.claim", body, yield_wait_ms=50)
     let _ = locker.exec("ROLLBACK;")
     locker.close()
 
@@ -287,5 +287,149 @@ test "R9 #4: claims_answer preserves remote route and schedules retry on SQL loc
 
     plane.input.close()
   })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes across pages" (w : World) {
+  station_sys::set_world(w)
+  let data_a = r9_mkdata("r10-to-a")
+  let data_b = r9_mkdata("r10-to-b")
+  let db_a = r9_db(data_a + "/stillfail.db")
+  r9_ck(db_a.run("INSERT INTO threads(id,surface,channel,thread_ts,links,created_at) VALUES(1,'plugin:acme.t','room-1','room-1','{\"pluginThreadId\":\"T2\"}',0),(2,'plugin:acme.t','room-2','room-2','',0)", []) is Ok(_), "threads a")
+  r9_ck(db_a.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.t','s1','u','claude','p','/w','ws_a','t1',0,0)", []) is Ok(_), "session a")
+  r9_ck(db_a.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.t',0),(2,'s1','plugin:acme.t',0)", []) is Ok(_), "ts a")
+  r9_ck(db_a.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-local','person','plugin:acme.t:u','hi1',1),(2,1,'message','m-local-2','person','plugin:acme.t:u','hi2',2)", []) is Ok(_), "entries a")
+  db_a.close()
+  let db_b_init = r9_db(data_b + "/stillfail.db")
+  db_b_init.close()
+  // Seed directory on A so threads_owned_answer authorizes ws_a
+  let claim_a = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("acme.t")), ("origin", base_codec::json_str("plugin"))])),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("holder", base_codec::json_str("st-a")),
+    ("epoch", base_codec::json_int64(1L)),
+    ("kind", base_codec::json_str("plugin")),
+    ("fingerprint", base_codec::json_str("fp")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws_a", "acme.t", "plugin", "st-a", 1L, "fp", false))),
+  ])
+  r9_ck(host_upkeep::directory_merge(w, data_a, [claim_a]).is_ok(), "seed dir a")
+
+  let rid = host_upkeep::plugin_route_id("ws_a", "acme.t")
+  let mut after = ""
+  let mut total_routed = 0
+  let mut saw_msg_phase = false
+  let mut saw_t2 = false
+  let mut saw_m1 = false
+  let mut saw_m2 = false
+  let mut pages = 0
+  while pages < 10 {
+    let req = base_codec::json_obj([
+      ("connect", base_codec::json_obj([("id", base_codec::json_str("acme.t")), ("origin", base_codec::json_str("plugin"))])),
+      ("after", base_codec::json_str(after)),
+    ])
+    let ans = match host_upkeep::threads_owned_answer(w, data_a, "st-a", "ws_a", "ws_a", req, 1) {
+      Ok(a) => a
+      Err(e) => panic("threads_owned_answer: " + e)
+    }
+    match prop(ans, "threads") {
+      Arr(ts) => {
+        for t in ts {
+          if field(t, "channel") == "room-1" && field(t, "pluginThreadId") == "T2" { saw_t2 = true }
+        }
+      }
+      _ => ()
+    }
+    match prop(ans, "msgRoutes") {
+      Arr(ms) => {
+        saw_msg_phase = true
+        for m in ms {
+          if field(m, "channel") == "room-1" && field(m, "messageTs") == "m-local" && field(m, "routedTs") == "room-1" { saw_m1 = true }
+          if field(m, "channel") == "room-2" && field(m, "messageTs") == "m-local-2" && field(m, "routedTs") == "room-2" { saw_m2 = true }
+        }
+      }
+      _ => ()
+    }
+    match host_upkeep::route_threads_owned(data_b, rid, "st-a", ans) {
+      Ok(n) => total_routed = total_routed + n
+      Err(e) => panic("route_threads_owned: " + e)
+    }
+    pages = pages + 1
+    match prop(ans, "nextCursor") {
+      Str(c) if c != "" && c != after => after = c
+      _ => break
+    }
+  }
+  r9_ck(total_routed == 2, "primary thread count stays 2, got " + total_routed.to_string())
+  r9_ck(saw_t2 && saw_msg_phase && saw_m1 && saw_m2, "synced T2 and paginated msgRoutes")
+
+  let db_b = match sql_db::Db::attach(data_b + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ev_t2 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T2", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
+  let ev_omitted = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "room-1", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_t2, home_ws="ws_a") == ("st-a", "room-1"), "T2 edit of m-local routes to st-a")
+  // Add local un-handed-over thread T3 with m-new on B
+  r9_ck(db_b.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.t','room-1','T3',0)", []) is Ok(_), "t3")
+  r9_ck(db_b.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s3','plugin:acme.t','s3','u','claude','p','/w','ws_a','t3',0,0)", []) is Ok(_), "s3")
+  r9_ck(db_b.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s3','plugin:acme.t',0)", []) is Ok(_), "ts3")
+  r9_ck(db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-new','person','plugin:acme.t:u','new',10)", []) is Ok(_), "m-new")
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_omitted, home_ws="ws_a") == ("st-a", "room-1"), "omitted-thread m-local still routes to st-a despite local T3")
+  let ev_new_omitted = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "room-1", "m-new"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
+  let ev_new_t3 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T3", "m-new"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_omitted, home_ws="ws_a").0 == "", "m-new without threadId stays on B")
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_t3, home_ws="ws_a").0 == "", "m-new with T3 stays on B")
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
+}
+
+test "R10 #2: handed_off backfills legacy moving kind/pluginId before config delete and survives SQL lock" (w : World) {
+  station_sys::set_world(w)
+  let data = r9_mkdata("r10-handed-off")
+  let db = r9_db(data + "/stillfail.db")
+  db.close()
+  let cfg = "{\"connects\":[{\"id\":\"bot-r10\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"epoch\":1,\"plugin\":{\"pluginId\":\"acme.r10\",\"config\":{}}}]}"
+  r9_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), 384), "cfg")
+  let mv_dir = data + "/replica/connects-moving"
+  r9_ck(station_sys::mkdir_p(mv_dir), "mkdir moving")
+  let mk = crypto::sha256_hex("bot-r10".to_bytes()).slice(0, 32)
+  let mv_path = mv_dir + "/" + mk + ".json"
+  let mj = "{\"id\":\"bot-r10\",\"to\":\"st-b\",\"ws\":\"ws_a\",\"localsTo\":\"st-a\",\"transferId\":\"tr-10\",\"epoch\":2}"
+  r9_ck(station_sys::write_file_atomic(mv_path, mj.to_bytes(), 384), "legacy moving")
+  let md = plugin_media_dir(data, "ws_a", "bot-r10", is_singleton=false)
+  r9_ck(station_sys::mkdir_p(md) && station_sys::write_file_atomic(md + "/f", "x".to_bytes(), 384), "seed media")
+  let ask_yes = fn(_to : String, _ws : String, _req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+    Ok(base_codec::json_obj([("holds", base_codec::json_bool(true)), ("verified", base_codec::json_bool(true))]))
+  }
+  let persist_ok = Some(fn(cid : String, _cws : String, cto : String, desc : base_codec::Json) -> Result[Unit, String] {
+    remote_connect_learn(data, cid, cto, desc)
+  })
+  let cleanup_fn = Some(fn(cws : String, cpid : String, cid : String) -> Unit {
+    cleanup_settled_plugin_moves(data, [(cws, cpid, cid)])
+  })
+
+  // (1) Unwritable moving dir => handed_off aborts before deleting config
+  r9_ck(station_sys::chmod(mv_dir, 320), "chmod 0500")
+  let w1 = host_upkeep::settle_connect_moves(w, data, "st-a", "", ask_yes, fn(_p, _m) { () }, fn(_ws) { [] }, persist_remote=persist_ok, on_cleanup=cleanup_fn, wait_ms=50)
+  let _ = station_sys::chmod(mv_dir, 448)
+  r9_ck(!w1, "handed_off fails when moving meta cannot be written")
+  r9_ck(local_connect_entry(data, "bot-r10").is_some(), "config retained on moving meta write failure")
+
+  // (2) SQLite write lock => meta already backfilled on disk before config delete; media kept
+  let locker = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic("locker: " + e.message) }
+  r9_ck(locker.exec("BEGIN IMMEDIATE;").is_ok(), "begin immediate")
+  let w2 = host_upkeep::settle_connect_moves(w, data, "st-a", "", ask_yes, fn(_p, _m) { () }, fn(_ws) { [] }, persist_remote=persist_ok, on_cleanup=cleanup_fn, wait_ms=50)
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+  r9_ck(!w2, "handed_off returns false on SQL write lock")
+  let mv_txt = match station_sys::read_file_strict(mv_path) { Ok(b) => b.to_string(); Err(_) => "" }
+  r9_ck(mv_txt.contains("\"kind\":\"plugin\"") && mv_txt.contains("\"pluginId\":\"acme.r10\""), "moving record backfilled before config delete: " + mv_txt)
+  r9_ck((station_jobs::sys_fs().stat)(md + "/f").is_some(), "media still present before retry completes")
+
+  // (3) Retry after unlock => media removed and moving record cleared
+  let w3 = host_upkeep::settle_connect_moves(w, data, "st-a", "", ask_yes, fn(_p, _m) { () }, fn(_ws) { [] }, persist_remote=persist_ok, on_cleanup=cleanup_fn, wait_ms=50)
+  r9_ck(w3, "retry settles move")
+  r9_ck((station_jobs::sys_fs().stat)(md + "/f").is_none(), "media file removed")
+  r9_ck((station_jobs::sys_fs().stat)(md).is_none(), "media dir removed")
+  r9_ck(!host_upkeep::connect_move_pending(data, "bot-r10"), "moving record cleared")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

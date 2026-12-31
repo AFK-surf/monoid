@@ -109,7 +109,7 @@ fn tell_claims(plane : host_mesh::PlaneInbox, here : String, claims : Array[base
 // Connects of this station's yielded to claims of other stations': let go here (config.json, threads, a move kept), the
 // chats here of one held elsewhere now going on through that station; the connects run again as config.json says.
 // The first let-go that fails is the error, the rest still tried: what asked is not taken as settled.
-fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)], yield_wait_ms~ : Int = 5000) -> Result[Unit,String] {
   let mut failed = ""
   let mut any = false
   for y in yields {
@@ -158,12 +158,20 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
     }
     let clear_moving = match plugin_plan {
       Some(plan) => {
-        host_upkeep::ensure_moving_plugin_meta(w, data, id, plan.plugin_id)
+        match host_upkeep::ensure_moving_plugin_meta(w, data, id, plan.plugin_id) {
+          Ok(_) => ()
+          Err(e) => {
+            io_eprintln(w, "connects: moving plugin metadata not kept before yield " + id + ": " + e)
+            if failed == "" { failed = e }
+            abort_plugin_delete_cleanup(plan)
+            continue
+          }
+        }
         host_upkeep::yield_should_clear_moving(w, data, id, winner)
       }
       None => false
     }
-    match host_upkeep::connect_yield(w,data,id,winner,keep_moving=plugin_plan.is_some()) {
+    match host_upkeep::connect_yield(w,data,id,winner,wait_ms=yield_wait_ms,keep_moving=plugin_plan.is_some()) {
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
@@ -337,7 +345,7 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
 
 // `merge_claims` with this station's id and home and the workspace's full stations as the caller had them already.
 // Nothing merged with no station id.
-fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, raw : base_codec::Json, pusher : String, here : String, home : String, full : Array[String]) -> Result[Unit,String] {
+fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, raw : base_codec::Json, pusher : String, here : String, home : String, full : Array[String], yield_wait_ms~ : Int = 5000) -> Result[Unit,String] {
   if here == "" { return Err("station identity unavailable") }
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
@@ -354,7 +362,7 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
   let given : Array[base_codec::Json] = []
   for c in won { if pusher == "" && field(c,"holder") == here && field(prop(c,"known"),"origin") == PLUGIN_ORIGIN { given.push(c) } }
   if given.length() > 0 { tell_claims(plane,here,given) }
-  let yielded = yield_connects(w,data,box,here,home,yields)
+  let yielded = yield_connects(w,data,box,here,home,yields,yield_wait_ms=yield_wait_ms)
   if yields.length() > 0 {
     // (let go: no longer config.json's, so not taken for one a person deleted)
     match self.get("dirLocal") {
@@ -587,14 +595,14 @@ pub fn MoveHandle::fence_with_clock(self : MoveHandle, w : World, s : Scope, dat
 }
 
 // Another station's `connect.claim`, `connect.directory` or `connect.threadsOwned` (workspace.ts).
-fn MoveHandle::claims_answer(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+fn MoveHandle::claims_answer(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String, request : base_codec::Json, yield_wait_ms~ : Int = 5000) -> Result[base_codec::Json,String] {
   let (here,home) = here_of(plane)
   let full = if req.workspace == "" || here == "" { [] } else { full_stations_in(plane,req.workspace) }
   // (a full station of the workspace alone: a task-only one or a rig claims no connect and is told none)
   if req.workspace == "" || here == "" || !full.contains(req.peer) { return Err("not a full station of this workspace") }
   if method == "connect.threadsOwned" { return host_upkeep::threads_owned_answer(w,data,here,home,req.workspace,request,host_upkeep::PAGE_SIZE) }
   // (one pushes only claims it holds; what it learnt of others goes by `connect.directory`)
-  match self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full) {
+  match self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full,yield_wait_ms=yield_wait_ms) {
     Ok(_) => ()
     Err(e) => {
       if req.peer != "" {

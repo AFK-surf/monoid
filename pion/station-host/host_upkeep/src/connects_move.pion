@@ -162,21 +162,21 @@ pub fn yield_should_clear_moving(w : World, data : String, id : String, winner :
 }
 
 /// Backfills `kind: "plugin"` and `pluginId` on a legacy `moving/<id>.json` record (preserving all existing fields).
-pub fn ensure_moving_plugin_meta(w : World, data : String, id : String, plugin_id : String) -> Unit {
-  if data == "" || id == "" { return }
+pub fn ensure_moving_plugin_meta(w : World, data : String, id : String, plugin_id : String) -> Result[Unit,String] {
+  if data == "" || id == "" { return Ok(()) }
   let path = moving_file(data, id)
   let raw = match read_json(w, path) {
     Ok(j) if jstr(j, "id") == id && jstr(j, "to") != "" => j
-    _ => return
+    _ => return Ok(())
   }
-  let fs = match raw { Obj(xs) => xs; _ => return }
-  if jstr(raw, "kind") == "plugin" && (jstr(raw, "pluginId") != "" || plugin_id == "") { return }
+  let fs = match raw { Obj(xs) => xs; _ => return Ok(()) }
+  if jstr(raw, "kind") == "plugin" && (jstr(raw, "pluginId") != "" || plugin_id == "") { return Ok(()) }
   let _ = fs_mkdir_p(w, moving_dir(data))
   base_codec::json_obj_set(fs, "kind", base_codec::json_str("plugin"))
   if plugin_id != "" {
     base_codec::json_obj_set(fs, "pluginId", base_codec::json_str(plugin_id))
   }
-  let _ = write_private(path, base_codec::json_stringify(base_codec::json_obj(fs)))
+  write_private(path, base_codec::json_stringify(base_codec::json_obj(fs)))
 }
 
 /// Whether connect `id` has an unsettled move record on disk (`<data>/replica/connects-moving/`).
@@ -386,7 +386,7 @@ fn persist_moved_plugin_remote_raw(data : String, id : String, to : String, desc
 // What ends a connect's move here once the other took it (workspace.ts `handedOff`): its entry dropped, its threads
 // the other's, the other stations told, the move no longer kept.
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
-fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool, persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Result[Unit,String] {
+fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool, persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None, wait_ms~ : Int = 5000) -> Result[Unit,String] {
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
   // delete; the taker tells it, a station pushing only claims it holds)
   let mut is_plugin = m.kind == "plugin"
@@ -412,6 +412,9 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
     }
     None => ()
   }
+  if is_plugin && (m.kind == "" || (m.plugin_id == "" && plugin_id != "")) {
+    ensure_moving_plugin_meta(w,data,m.id,plugin_id)?
+  }
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(fields,"connects") { Some(Arr(a)) => a; _ => return Ok(false) }
     let kept : Array[base_codec::Json] = []
@@ -420,7 +423,7 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
     base_codec::json_obj_set(fields,"connects",base_codec::json_arr(kept))
     Ok(true)
   })?
-  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=wait_ms) {
     Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(m.id)]); db.close(); match r { Err(e) => return Err(e.message); Ok(_) => () } }
     Err(e) => return Err(e.message)
   }
@@ -663,7 +666,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // True: one was settled (gone, or here again to run).
 // `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
 // says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new(), persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Bool {
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new(), persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None, wait_ms~ : Int = 5000) -> Bool {
   let mut went = false
   let round = order.round("connects")
   // (one asked of a station that does not answer never keeps the others from being asked: settle_order.pion)
@@ -677,7 +680,7 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
     }
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
-      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken,persist_remote=persist_remote,on_cleanup=on_cleanup) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
+      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken,persist_remote=persist_remote,on_cleanup=on_cleanup,wait_ms=wait_ms) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else {
       match whole { Some(f) if !f(m.to) => continue; _ => () }
       // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
@@ -704,9 +707,12 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
           let is_plugin = m.kind == "plugin" || jstr(entry,"kind") == "plugin"
           let plugin_id = if m.plugin_id != "" { m.plugin_id } else { jstr(jget(entry,"plugin"),"pluginId") }
           if is_plugin && m.kind == "" {
-            ensure_moving_plugin_meta(w,data,m.id,plugin_id)
+            match ensure_moving_plugin_meta(w,data,m.id,plugin_id) {
+              Ok(_) => ()
+              Err(e) => { io_eprintln(w,"connects: moving plugin metadata not kept yet: " + e); continue }
+            }
           }
-          match connect_yield(w,data,m.id,c,keep_moving=true) {
+          match connect_yield(w,data,m.id,c,wait_ms=wait_ms,keep_moving=true) {
             Ok(_) => {
               if is_plugin {
                 match on_cleanup { Some(f) => f(m.ws,plugin_id,m.id); None => () }
