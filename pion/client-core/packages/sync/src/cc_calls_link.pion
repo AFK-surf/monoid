@@ -187,7 +187,10 @@ fn ClientCore::link_place(
         return
       }
     }
-    let placed = self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws))
+    let placed = match self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws)) {
+      Some(p) => Some(self.refresh_placement_target(ws, p))
+      None => None
+    }
     // (cancelled, or the account gone, while the scheduler was asked)
     if !stands() {
       done(Ok(link_answer(0, base_codec::Json::Null, "")))

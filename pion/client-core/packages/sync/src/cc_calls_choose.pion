@@ -320,11 +320,19 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   if !has_preset_param && !target_for_model {
     match req_target {
       Some(t) => {
-        if self.choose_picked_one(scope_ws).is_some() {
-          self.choose.preset_override.set(scope_ws, t)
-          self.choose_changed()
-        } else {
-          self.choose_keep_target(scope_ws, t)
+        match self.choose_picked_one(scope_ws) {
+          Some((p, _)) => {
+            if station_targets_equal(t, present::preset_station_target(p)) {
+              if self.choose.preset_override.contains(scope_ws) {
+                self.choose.preset_override.remove(scope_ws)
+                self.choose_changed()
+              }
+            } else {
+              self.choose.preset_override.set(scope_ws, t)
+              self.choose_changed()
+            }
+          }
+          None => self.choose_keep_target(scope_ws, t)
         }
       }
       None => ()

@@ -573,7 +573,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
         narrowed.set(restricted)
       } else {
         mode_sig.set("stations")
-        narrowed.set(restricted && (init_label_preset || settings::flag(v, "presetNarrowed") || next.length() < signals::untracked(list_fn).length()))
+        narrowed.set(restricted && (init_label_preset || next.length() < signals::untracked(list_fn).length()))
       }
       sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
     }

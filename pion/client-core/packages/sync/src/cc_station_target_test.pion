@@ -386,3 +386,65 @@ test "station target: async placement re-intersects frozen subset with latest on
   let body = st1.body_of("POST", "/sessions")
   ch_must(!body.contains("\"st2\""), "shrunk subset must NOT keep st2 in POST /sessions: " + body)
 }
+
+test "station target: cold start on modern station with acceptAutoChats and empty labels stays usable" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{}}},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let v = ch_new_chat(core, 1)
+  ch_must(ch_s(v, "blocked") == "absent" && ch_text(v, ["station", "id"]) == "st1", "cold start usable on modern empty-labels station: " + base_codec::json_stringify(v))
+}
+
+test "station target: no preset with removed ws:last station allows fallback station create" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  core.choose_put("ws:" + CH_WS + ":last", Some(base_codec::json_str("st-removed")))
+  let made = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:fallback-removed\"}")
+  ch_must(ch_s(made, "station") == ch_st("st1"), "fallback create succeeds when remembered station left workspace: " + base_codec::json_stringify(made))
+}
+
+test "station target: narrowed single-station sends stations:[A] on place and fails stations_empty when A is offline" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{\"gpu\":\"true\"}")
+  ov("st3", "{\"gpu\":\"true\"}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"Gpu3\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  // st2 loses gpu BEFORE place_pending_chat / decide -> narrowed to [st1] -> /scheduling/place sends stations:["st1"]
+  let picked = core.choose_picked_json(CH_WS)
+  ov("st2", "{}")
+  let got1 : Array[String] = []
+  core.choose_place_decide_with_snapshot(CH_WS, ch_st("st1"), "new:single-wire", "new", base_codec::json_obj([]), picked, None, None, None, [], fn(r) {
+    match r { Ok(_) => got1.push("ok"); Err((e, _, _)) => got1.push(e.message) }
+  }, frozen_target=Some(present::StationTarget::Stations(["st1", "st2"])), effective_auto=true, explicit_target=Some(true))
+  let _ = rt.run_ready()
+  let place_body = st1.body_of("POST", "/scheduling/place")
+  ch_must(place_body.contains("\"stations\":[\"st1\"]"), "single narrowed station sent on place wire: " + place_body)
+  // st1 goes offline -> fails stations_empty before /scheduling/place
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st1") }, fn() -> Int64 { 1000000L })
+  let got2 : Array[String] = []
+  core.choose_place_decide_with_snapshot(CH_WS, ch_st("st1"), "new:single-offline", "new", base_codec::json_obj([]), picked, None, None, None, [], fn(r) {
+    match r { Ok(_) => got2.push("ok"); Err((e, _, _)) => got2.push(e.message) }
+  }, frozen_target=Some(present::StationTarget::Stations(["st1", "st2"])), effective_auto=true, explicit_target=Some(true))
+  ch_must(got2.length() == 1 && got2[0] == i18n::tr("zh", "core-logic.choose.error.stations_empty"), "offline narrowed single station returns stations_empty: " + got2.join(","))
+  ch_must(st1.count("POST", "/scheduling/place") == 1, "no second /scheduling/place sent when st1 is offline")
+}
+
+test "station target: re-selecting full fixed preset set clears preset_override" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  ch_must(core.choose.preset_override.contains(CH_WS), "narrowing sets preset_override")
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  ch_must(!core.choose.preset_override.contains(CH_WS), "re-selecting full preset set clears preset_override")
+}

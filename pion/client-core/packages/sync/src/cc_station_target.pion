@@ -150,7 +150,7 @@ fn ClientCore::choose_unset_default_target(
   match online_override {
     Some(Some(online)) => {
       for s in online {
-        if choose_accepts_auto(s) {
+        if choose_chat_station(s) && present::station_labels_match_row(present::whitelist_labels(), s) {
           return present::StationTarget::Labels(present::whitelist_labels())
         }
       }
@@ -182,7 +182,7 @@ fn ClientCore::choose_unset_default_target(
         }
         if !online || !self.can_read_station(addr) { continue }
         if present::cj_true(s, "acceptAutoChats") {
-          return present::StationTarget::Labels(present::whitelist_labels())
+          any_auto = true
         }
         if has_puts {
           // Pending writes may have toggled autoChats or scheduling; inspect live rows.
@@ -202,7 +202,12 @@ fn ClientCore::choose_unset_default_target(
         }
       }
       if any_auto {
-        present::StationTarget::Labels(present::whitelist_labels())
+        // Verify at least one online station actually matches the whitelist label (modern stations with
+        // empty labels do not synthesize it). Workspaces with no acceptAutoChats avoid `choose_online`.
+        match self.choose_online(scope_ws) {
+          Ok((up, _)) => self.choose_unset_default_target(scope_ws, online_override=Some(up))
+          Err(_) => present::StationTarget::Labels(present::whitelist_labels())
+        }
       } else if any_enforcing {
         present::StationTarget::All
       } else {
@@ -458,13 +463,14 @@ fn set_view_target_fields(set : (String, base_codec::Json) -> Unit, target : pre
   }
 }
 
-/// Encode `target` onto a `POST /scheduling/place` request field list.
+/// Encode `target` onto a `POST /scheduling/place` request field list (including single-element
+/// `Stations([id])` when narrowed from a restricted preset so the scheduler stays locked to `id`).
 fn push_place_target_fields(fields : Array[(String, base_codec::Json)], target : present::StationTarget) -> Unit {
   match target {
     present::StationTarget::Labels(ls) if ls.length() > 0 => {
       fields.push(("require", base_codec::json_obj([("labels", views::station_labels_to_json(ls))])))
     }
-    present::StationTarget::Stations(ids) if ids.length() >= 2 => {
+    present::StationTarget::Stations(ids) if ids.length() >= 1 && ids[0].length() > 0 => {
       fields.push(("stations", present::ch_str_arr(ids)))
     }
     _ => ()
@@ -579,8 +585,15 @@ fn ClientCore::choose_assert_create_station(
     return Ok(())
   }
   match placed {
-    Some(p) => if p.policy { return Ok(()) }
-    None => ()
+    Some(p) if p.policy => {
+      match target_override {
+        Some(Some(present::StationTarget::All)) => return Ok(())
+        Some(Some(present::StationTarget::Stations(ids))) if ids.length() == 1 && ids[0] == "" => return Ok(())
+        None => return Ok(())
+        _ => ()
+      }
+    }
+    _ => ()
   }
   let scope_ws = choose_scope_of(station)
   let online = match self.choose_online(scope_ws) {
@@ -592,11 +605,27 @@ fn ClientCore::choose_assert_create_station(
     _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(online))
   }
   let sid = present::choose_station_id(station)
-  // Fixed non-empty single station target (including a narrowed `[A, B]` shrunk to `[A]`) rejects other stations.
+  // Fixed non-empty single station target rejects other stations unless there is no preset and the
+  // remembered station has been removed from the workspace roster (allowing fallback to the shown station).
   match target {
     present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
       if sid != ids[0] {
-        return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+        let has_preset = match placed {
+          Some(p) if p.has_snapshot => match p.picked { Some(pj) => choose_picked_of(pj).is_some(); None => false }
+          _ => self.choose_picked_one(scope_ws).is_some()
+        }
+        let mut still_listed = false
+        if !has_preset {
+          for row in self.choose_listed(scope_ws) {
+            if cj_string(row, "id") == Some(ids[0]) {
+              still_listed = true
+              break
+            }
+          }
+        }
+        if has_preset || still_listed {
+          return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+        }
       }
       return Ok(())
     }

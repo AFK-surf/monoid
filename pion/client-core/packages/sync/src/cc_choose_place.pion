@@ -505,6 +505,17 @@ fn ClientCore::resolve_frozen_target(
   }
 }
 
+/// Re-intersect a `ChoosePlacement`'s target against latest online labels for `newChat.create` / `link_place`,
+/// preserving `All` when an enforcing policy redirected an unconstrained default/single-station new chat.
+fn ClientCore::refresh_placement_target(self : ClientCore, scope_ws : String, p : ChoosePlacement) -> ChoosePlacement {
+  if !p.has_snapshot { return p }
+  if p.policy && (match p.target { Some(present::StationTarget::All) => true; _ => false }) {
+    return p
+  }
+  let picked = p.picked.unwrap_or(base_codec::Json::Null)
+  ChoosePlacement::{ ..p, target: Some(self.resolve_frozen_target(scope_ws, p.target, picked)) }
+}
+
 fn ClientCore::choose_place_decide_with_snapshot(
   self : ClientCore,
   scope_ws : String,
@@ -534,17 +545,30 @@ fn ClientCore::choose_place_decide_with_snapshot(
     Some(Some(b)) => b
     _ => self.choose_is_explicit_target(scope_ws, choose_picked_of(picked))
   }
-  // Fail fast before `ahead` probing or `/scheduling/place` when an explicit `Labels(...)` or `Stations` pool matches zero stations.
+  // Fail fast before `ahead` probing or `/scheduling/place` when an explicit `Labels(...)` or `Stations`
+  // target (including one narrowed down to a single station `[A]`) has zero online matches.
   if explicit_now {
     let check_empty = match effective_target {
       present::StationTarget::Labels(_) => true
-      present::StationTarget::Stations(ids) => ids.length() == 0 || ids.length() >= 2
+      present::StationTarget::Stations(ids) => ids.length() == 0 || ids.length() >= 2 || (ids.length() == 1 && ids[0].length() > 0)
       present::StationTarget::All => false
     }
     if check_empty {
       let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
-      let (pool, _) = self.choose_target_pool(scope_ws, effective_target, up)
-      if pool.length() == 0 {
+      let ok = match effective_target {
+        present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+          let mut found = false
+          for s in up {
+            if choose_chat_station(s) && present::choose_station_id(row_text(s, "id")) == ids[0] {
+              found = true
+              break
+            }
+          }
+          found
+        }
+        _ => self.choose_target_pool(scope_ws, effective_target, up).0.length() > 0
+      }
+      if !ok {
         k(Err((invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))), true, None)))
         return
       }
@@ -821,7 +845,7 @@ fn ClientCore::choose_placed(
     Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
     None => ()
   }
-  let placed_target = if allow_policy_redirect && !explicit_now && (effective_target is present::StationTarget::Labels(_)) {
+  let placed_target = if allow_policy_redirect && (effective_target is present::StationTarget::Labels(_) || effective_target is present::StationTarget::Stations(_)) {
     present::StationTarget::All
   } else {
     effective_target
@@ -1146,11 +1170,8 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
       }
     }
     let there = placement.station
-    let fresh_target = if placement.policy {
-      match placement.target { Some(t) => t; None => self.resolve_frozen_target(scope_ws, frozen_target, picked) }
-    } else {
-      self.resolve_frozen_target(scope_ws, placement.target, picked)
-    }
+    let placement = self.refresh_placement_target(scope_ws, placement)
+    let fresh_target = match placement.target { Some(t) => t; None => self.resolve_frozen_target(scope_ws, frozen_target, picked) }
     match self.write_refused(there) {
       Some(e) => {
         op.place_ask = Some(pa)
