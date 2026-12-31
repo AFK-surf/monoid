@@ -425,12 +425,13 @@ fn live_reverify_moved_bundles(
     live_evict_opened_pack(cat, new_loc)
     let pack = match cat.open_pack(new_loc) {
       Ok(p) => p
-      Err(e) if stop() || e == S3_STOPPED => return Err(S3_STOPPED)
       Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
         if let Some(vp) = verified_packs { vp.remove(new_loc) }
         live_evict_opened_pack(cat, new_loc)
+        if stop() { return Err(S3_STOPPED) }
         return Ok(false)
       }
+      Err(e) if stop() || e == S3_STOPPED => return Err(S3_STOPPED)
       Err(e) => {
         if let Some(vp) = verified_packs { vp.remove(new_loc) }
         live_evict_opened_pack(cat, new_loc)

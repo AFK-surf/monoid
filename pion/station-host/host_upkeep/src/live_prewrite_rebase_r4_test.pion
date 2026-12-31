@@ -788,6 +788,26 @@ test "T-CompactBundleRepackRebase: hot vp and opened caches never mask deleted, 
   debug_assert(r7.is_err() && gets_503 >= 1, "case 7 transient 503 must propagate Err")
   debug_assert(!vp7.packs.contains(new_loc) && !vp7.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c7.opened.contains(new_loc) && !c7.opened_used.contains(new_loc) && c7.opened_replay_slot == "", "case 7 must evict vp and opened on Err")
 
+  // Case 8 (R4 P1): concurrent stop() alongside truncated remote B_new still evicts vp and opened, then returns Err(S3_STOPPED).
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c8 = w10j4_open(metered, pin_ref)
+  let v8 = live_ok(LiveView::new(metered, "w1", ORIGIN, c8))
+  let _ = live_ok(c8.open_pack(new_loc))
+  c8.opened_replay_slot = new_loc
+  let vp8 = mk_warm_vp(1000L, 1700000012000L)
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes.slice(0, orig_new_bytes.length() - 1))
+  new_bp_gets = 0
+  let r8 = live_verify_contended_deps(
+    c8, v8, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c8, v8), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp8),
+    now_mono_ms=fn() { 1000L },
+    stop=fn() { new_bp_gets > 0 },
+  )
+  debug_assert(match r8 { Err(e) => e == S3_STOPPED; Ok(_) => false } && new_bp_gets == 1, "case 8 must return Err(S3_STOPPED) after 1 GET")
+  debug_assert(!vp8.packs.contains(new_loc) && !vp8.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c8.opened.contains(new_loc) && !c8.opened_used.contains(new_loc) && c8.opened_replay_slot == "", "case 8 must evict vp and opened even when stop() raced")
+
   brd_rm_rf(rig.root)
 }
 
