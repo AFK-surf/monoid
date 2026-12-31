@@ -263,7 +263,7 @@ fn ppm_part_of_kept(memo : Option[ProfilePartsMemo], address : String, brief : S
 /// overview read whole only for a station of no accounts kept or said. `slim`: a part kept slim (`profiled` naming its
 /// profiles' count, `station_profile` known made) says by that count whether it has any, so one of rows not kept whose
 /// brief is kept reads none of its overview either, its profiles read after of `station_profile` (`slim_profiles_batch`).
-fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = false) -> String {
+fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = false, brief_indexed : Bool = false) -> String {
   // (the profiles' part, asked by its key only where the meta kept beside the rows is not: never a join, so a station
   // whose meta is kept seeks none of its table)
   let of_part = fn(cols : String) -> String { "(SELECT " + cols + " FROM station_part_profiles WHERE address=s.address)" }
@@ -301,7 +301,7 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
   (if db.verified_tables.contains("profile_item") { "" } else { "AND r.rows <> '' " }) +
-  (if briefed { "LEFT JOIN station_part b ON b.address=s.address AND b.brief IS NOT NULL AND b.brief_rev IS NOT NULL " } else { "" }) + "WHERE " +
+  (if briefed { "LEFT JOIN station_part b" + (if brief_indexed { " INDEXED BY station_part_brief" } else { "" }) + " ON b.address=s.address AND b.brief IS NOT NULL AND b.brief_rev IS NOT NULL " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
 }
 
@@ -540,24 +540,7 @@ fn items_made(
         for a in addrs { list_json.push(base_codec::json_str(a)) }
         let cnts : Map[String, Int] = Map::new()
         let pi_maps : Map[String, Map[Int, (String, Option[String])]] = Map::new()
-        match db.query_each(
-          if held { ITEMS_MADE_HELD_SQL } else { ITEMS_MADE_COLD_SQL },
-          [sql::SqlParam::Text(key), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(list_json)))],
-          fn(r : sql::SqlRow) -> Bool {
-            let c = r.col_int64(1)
-            if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
-            let a = r.col_text(0)
-            if !cnts.contains(a) { cnts.set(a, c.to_int()) }
-            match (items_made_slot_ord(r, c), r.col_opt_text(3)) {
-              (Some(ord), Some(digest)) => {
-                let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
-                m.set(ord, (digest, if held { None } else { r.col_opt_text(4) }))
-              }
-              _ => ()
-            }
-            true
-          },
-        ) {
+        match items_made_scan(db, held, key, base_codec::json_stringify(base_codec::json_arr(list_json)), cnts, pi_maps) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -767,7 +750,16 @@ fn kept_stations_for_profiles(
       // (`ppm_rows_key`) and bound back unchanged by the writes after. Where a memo is kept, the rows' text is read after,
       // of the stations whose rows it does not hold as they are kept now: none where it holds every one.)
       // (a part kept slim of rows not kept, its brief kept: none of its overview read, its profiles of `station_profile`)
-      let rows = match db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim), params=params) {
+      let brief_indexed = briefed && !db.indexes_later.contains(store::STATION_PART_BRIEF_NAME)
+      let res = match db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim, brief_indexed=brief_indexed), params=params) {
+        sql::SqlResult::Err(e) => if brief_indexed && is_index_unavailable_err(e.message) {
+          db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim, brief_indexed=false), params=params)
+        } else {
+          sql::SqlResult::Err(e)
+        }
+        sql::SqlResult::Ok(rs) => sql::SqlResult::Ok(rs)
+      }
+      let rows = match res {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => rs
       }
