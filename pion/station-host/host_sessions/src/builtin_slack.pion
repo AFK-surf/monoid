@@ -388,6 +388,8 @@ fn builtin_slack_run_supervisor(w : World, data : String, cid : String, run : Bu
       }
     },
     fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
   )
 }
 
@@ -424,6 +426,7 @@ fn settle_builtin_slack_connects(w : World, s : Scope, data : String, tools : ho
       Ok(out)
     },
     fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) || host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, id).is_some() },
+    data,
     on_log=fn(msg) { io_eprintln(w, msg) },
   )
   for pair in to_spawn {

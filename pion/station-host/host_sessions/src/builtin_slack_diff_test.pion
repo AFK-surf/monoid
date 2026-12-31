@@ -536,7 +536,7 @@ test "builtin_slack_move_pause_and_drain" (w : World) {
   let gstop = host_runtime::CancelToken::new()
   let reg = BuiltinConnectRegistry::new("slack-test")
   let t1 = BuiltinConnectTarget::{ connect_id: "sl-mv", config_hash: "h1", media_dir: "/tmp/sl-mv" }
-  let spawned = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
+  let spawned = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, "")
   sldiff_ck(spawned.length() == 1, "slack target registered via BuiltinConnectRegistry")
   let (r1, _) = spawned[0]
   let op_id = "op-sl-mv"

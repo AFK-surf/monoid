@@ -9,9 +9,11 @@
 // | 4 | `builtin_connect_runtime_fresh_inbox_on_restart`        | Abnormal exit creates fresh `ConnectInbox`; old inbox is closed; new inbox delivers |
 // | 5 | `builtin_connect_runtime_move_pause_blocks_and_resumes` | Shared `plugin_move_pause_*` cancels target, ignores stale `op_gen`, blocks restart while refcounted ops hold it, resumes after release |
 // | 6 | `builtin_connect_runtime_backoff_cancel_fast`           | Single cancellable `CancelToken::any` wait exits promptly on `stop` or `global_stop` (no wall-clock latency assertion) |
+// | 7 | `builtin_connect_runtime_hub_hosted_blocks_and_stops`   | `remote-connects.json` `station: "hub"` blocks `settle`, cancels running local driver without respawn, and stops supervisor before attempt/retry (FB-217/FB-219) |
 
 import "host_plugins"
 import "host_runtime"
+import "station_sys"
 
 fn bcrt_ck(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -26,21 +28,43 @@ test "builtin_connect_runtime_start_and_unchanged_hash" (w : World) {
   let t1 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h1", media_dir: "/tmp/m1" }
   let t1_dup = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h2", media_dir: "/tmp/m1" }
   // Duplicate connect_id in targets must pick the last entry (`h2`) consistently with `wanted`.
-  let s1 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false })
+  let s1 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false }, "")
   bcrt_ck(s1.length() == 1, "first settle spawns once even with duplicate target ids")
   let (r1, _tgt1) = s1[0]
   bcrt_ck(r1.gen == 1L, "first run gets gen 1")
   bcrt_ck(r1.config_hash == "h2", "duplicate target id uses last-wins hash from wanted")
-  let s2 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false })
+  let s2 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false }, "")
   bcrt_ck(s2.length() == 0, "unchanged hash (and duplicate targets) must not restart")
-  match reg.get("c1") {
-    Some(r) => {
-      bcrt_ck(r.gen == 1L, "same gen still active")
-      reg.finish_run(r, gstop, fn() { () })
+  // Duplicate ids where the last entry differs from the running hash must stop old and start last-wins.
+  let t1_v3 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h3", media_dir: "/tmp/m1" }
+  let t2 = BuiltinConnectTarget::{ connect_id: "c2", config_hash: "k1", media_dir: "/tmp/m2" }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ch : Channel[Bool] = Channel::new(1)
+      while !host_runtime::cancelled(r1.stop) { let _ = ch.recv_timeout(5L) }
+      reg.finish_run(r1, gstop, fn() { () })
+    })
+    let s3 = reg.settle(gstop, fn() { Ok([t1, t1_v3, t2]) }, fn(_id) { false }, "", stop_wait_ms=5000L)
+    bcrt_ck(s3.length() == 2, "duplicate id hash change restarts c1 to h3 and spawns c2")
+    let mut got_c1 = false
+    for pair in s3 {
+      if pair.0.connect_id == "c1" {
+        got_c1 = true
+        bcrt_ck(pair.0.config_hash == "h3" && pair.0.gen > r1.gen, "c1 restarted with last-wins hash h3")
+      }
     }
-    None => bcrt_ck(false, "expected c1 to remain active")
+    bcrt_ck(got_c1, "c1 present in replacement spawn list")
+  })
+  // `collect_one` cancels and returns only the requested connect, leaving siblings running.
+  let one = reg.collect_one("c1")
+  bcrt_ck(one.length() == 1 && host_runtime::cancelled(one[0].stop), "collect_one cancels c1")
+  bcrt_ck(reg.get("c2").is_some(), "collect_one leaves sibling c2 running")
+  reg.finish_run(one[0], gstop, fn() { () })
+  match reg.get("c2") {
+    Some(r2) => reg.finish_run(r2, gstop, fn() { () })
+    None => bcrt_ck(false, "expected c2 still active")
   }
-  bcrt_ck(reg.get("c1").is_none(), "removed after finish_run")
+  bcrt_ck(reg.get("c1").is_none() && reg.get("c2").is_none(), "removed after finish_run")
 }
 
 test "builtin_connect_runtime_hash_change_and_slow_exit" (w : World) {
@@ -53,7 +77,7 @@ test "builtin_connect_runtime_hash_change_and_slow_exit" (w : World) {
   let t_v2 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h2", media_dir: "/tmp/m1" }
   scope(w, fn(s : Scope) -> Unit {
     // 1. Start v1 which refuses to exit until `old_release` is signalled.
-    let s1 = reg.settle(gstop, fn() { Ok([t_v1]) }, fn(_id) { false })
+    let s1 = reg.settle(gstop, fn() { Ok([t_v1]) }, fn(_id) { false }, "")
     bcrt_ck(s1.length() == 1, "v1 spawned")
     let (v1, _) = s1[0]
     spawn(s, fn() -> Unit {
@@ -62,7 +86,7 @@ test "builtin_connect_runtime_hash_change_and_slow_exit" (w : World) {
       let _ = old_exited.send(true)
     })
     // 2. Hash changes to h2 while v1 is slow to exit (> 60ms wait window).
-    let s2 = reg.settle(gstop, fn() { Ok([t_v2]) }, fn(_id) { false }, stop_wait_ms=60L)
+    let s2 = reg.settle(gstop, fn() { Ok([t_v2]) }, fn(_id) { false }, "", stop_wait_ms=60L)
     bcrt_ck(s2.length() == 0, "slow exit must block double-start during settle")
     bcrt_ck(reg.runs.with_lock(fn(m) { m.contains("c1") }), "slow run stays tracked in runs")
     bcrt_ck(reg.get("c1").is_none(), "cancelled slow run hidden from get()")
@@ -75,7 +99,7 @@ test "builtin_connect_runtime_hash_change_and_slow_exit" (w : World) {
     bcrt_ck(wakes.load() == 1, "cancelled slow exit must trigger wake when global_stop is live")
     bcrt_ck(reg.runs.with_lock(fn(m) { !m.contains("c1") }), "old run removed after exit")
     // 4. Next settle after wake spawns v2 with higher gen.
-    let s3 = reg.settle(gstop, fn() { Ok([t_v2]) }, fn(_id) { false })
+    let s3 = reg.settle(gstop, fn() { Ok([t_v2]) }, fn(_id) { false }, "")
     bcrt_ck(s3.length() == 1, "v2 spawned on next settle after slow exit")
     let (v2, _) = s3[0]
     bcrt_ck(v2.gen > v1.gen, "monotonic gen increased on replacement")
@@ -88,13 +112,13 @@ test "builtin_connect_runtime_reconnect_survives_read_error" (w : World) {
   let gstop = host_runtime::CancelToken::new()
   let wakes = AtomicInt::new(0)
   let t1 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h1", media_dir: "/tmp/m1" }
-  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
+  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, "")
   bcrt_ck(s1.length() == 1, "initial start")
   let (r1, _) = s1[0]
   // Queue reconnect, then fail config read -> must NOT clear reconnects or stop run.
   reg.request_reconnect("c1", fn() { let _ = wakes.fetch_add(1) })
   bcrt_ck(wakes.load() == 1, "request_reconnect calls wake")
-  let s_err = reg.settle(gstop, fn() { Err("disk hiccup") }, fn(_id) { false })
+  let s_err = reg.settle(gstop, fn() { Err("disk hiccup") }, fn(_id) { false }, "")
   bcrt_ck(s_err.length() == 0, "read error does not restart")
   bcrt_ck(reg.get("c1").is_some(), "existing run kept intact on read error")
   bcrt_ck(reg.reconnects.with_lock(fn(xs) { xs.contains("c1") }), "reconnect request preserved on read error")
@@ -107,7 +131,7 @@ test "builtin_connect_runtime_reconnect_survives_read_error" (w : World) {
       }
       reg.finish_run(r1, gstop, fn() { () })
     })
-    let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, stop_wait_ms=5000L)
+    let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, "", stop_wait_ms=5000L)
     bcrt_ck(s2.length() == 1, "reconnect consumed and restarted once config read recovers")
     let (r2, _) = s2[0]
     bcrt_ck(r2.gen > r1.gen, "reconnected run has new gen")
@@ -149,6 +173,7 @@ test "builtin_connect_runtime_fresh_inbox_on_restart" (w : World) {
       }
     },
     fn(_ms) { () },
+    "",
   )
   bcrt_ck(attempt.load() == 2, "supervisor restarted once after Retryable")
   seen.with_lock(fn(xs) {
@@ -166,7 +191,7 @@ test "builtin_connect_runtime_move_pause_blocks_and_resumes" (w : World) {
   let gstop = host_runtime::CancelToken::new()
   let cid = "bcrt-pause-c1"
   let t1 = BuiltinConnectTarget::{ connect_id: cid, config_hash: "h1", media_dir: "/tmp/m1" }
-  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused)
+  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused, "")
   bcrt_ck(s1.length() == 1, "initial start")
   let (r1, _) = s1[0]
   let op1 = "bcrt-op-1"
@@ -181,11 +206,11 @@ test "builtin_connect_runtime_move_pause_blocks_and_resumes" (w : World) {
   // Releasing op1 alone must keep cid paused because op2 still holds it.
   let (rel1, _held1) = plugin_move_pause_release_op(op1)
   bcrt_ck(rel1.length() == 0 && is_plugin_move_paused(cid), "refcounted pause stays held by op2")
-  bcrt_ck(reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused).length() == 0, "paused connect must not restart")
+  bcrt_ck(reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused, "").length() == 0, "paused connect must not restart")
   // Releasing op2 clears pause and lets settle restart cid.
   let (rel2, _held2) = plugin_move_pause_release_op(op2)
   bcrt_ck(rel2.contains(cid) && !is_plugin_move_paused(cid), "cid released after last op resumes")
-  let s2 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused)
+  let s2 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused, "")
   bcrt_ck(s2.length() == 1, "cid restarts after move pause resumes")
   let (r2, _) = s2[0]
   reg.finish_run(r2, gstop, fn() { () })
@@ -225,4 +250,95 @@ test "builtin_connect_runtime_backoff_cancel_fast" (w : World) {
       _ => bcrt_ck(false, "60s backoff sleep did not wake within 5s of global_stop cancel")
     }
   })
+}
+
+test "builtin_connect_runtime_hub_hosted_blocks_and_stops" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-bcrt-hub-" + clock_monotonic_us().to_string()
+  bcrt_ck(station_sys::mkdir_p(base), "mkdir hub guard test dir")
+  let cfg_json = "{\"language\":\"en\",\"connects\":[{\"id\":\"tg-hub\",\"kind\":\"telegram\",\"enabled\":true,\"workspace\":\"ws-demo\",\"telegram\":{\"botId\":\"123\",\"botToken\":\"123:tok\"}}]}"
+  let cloud_json = "{\"station\":\"station-local\",\"workspace\":\"ws-demo\"}"
+  let remote_hub_json = "{\"tg-hub\":{\"station\":\"hub\",\"connectId\":\"tg-hub\",\"described\":{\"workspace\":\"ws-demo\"}}}"
+  bcrt_ck(station_sys::write_file_atomic(base + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
+  bcrt_ck(station_sys::write_file_atomic(base + "/cloud.json", cloud_json.to_bytes(), mode=384), "write cloud.json")
+
+  let reg = BuiltinConnectRegistry::new("test-hub")
+  let gstop = host_runtime::CancelToken::new()
+  let tgt = BuiltinConnectTarget::{ connect_id: "tg-hub", config_hash: "h1", media_dir: base + "/m" }
+
+  // 1. Before remote-connects.json marks Hub hosting, settle starts the local driver.
+  let s1 = reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base)
+  bcrt_ck(s1.length() == 1, "local driver starts when not Hub-hosted")
+  let (r1, _) = s1[0]
+
+  // 2. Once remote-connects.json records station="hub", settle cancels the active local driver and spawns nothing.
+  bcrt_ck(station_sys::write_file_atomic(base + "/remote-connects.json", remote_hub_json.to_bytes(), mode=384), "write remote-connects.json")
+  let logs : Array[String] = []
+  let s2 = reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base, on_log=fn(m) { logs.push(m) })
+  bcrt_ck(s2.length() == 0, "settle refuses to respawn Hub-hosted connect")
+  bcrt_ck(host_runtime::cancelled(r1.stop), "settle cancels active local driver when Hub-hosted")
+  bcrt_ck(logs.length() > 0 && logs[0].contains("Hub-hosted"), "settle logs Hub-hosted stop warning")
+  reg.finish_run(r1, gstop, fn() { () })
+  let s3 = reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base)
+  bcrt_ck(s3.length() == 0 && reg.get("tg-hub").is_none(), "settle keeps refusing Hub-hosted connect after exit")
+
+  // 3. Supervisor refuses even the initial attempt when remote-connects.json marks station="hub".
+  let sup_run = BuiltinConnectRun::{
+    connect_id: "tg-hub",
+    gen: 90L,
+    config_hash: "h1",
+    media_dir: base + "/m",
+    stop: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+    inbox: Mutex::new(None),
+    connected: AtomicInt::new(0),
+  }
+  let calls_blocked = AtomicInt::new(0)
+  run_builtin_connect_supervisor(
+    sup_run,
+    gstop,
+    fn() { false },
+    host_plugins::ConnectInbox::new,
+    fn(_inb) { let _ = calls_blocked.fetch_add(1); BuiltinDriverExit::Retryable },
+    fn(_ms) { bcrt_ck(false, "must not sleep backoff when blocked") },
+    base,
+  )
+  bcrt_ck(calls_blocked.load() == 0, "supervisor skips initial attempt when Hub-hosted")
+
+  // 4. Supervisor stops before backoff/retry if remote-connects.json switches to station="hub" during an attempt.
+  let base2 = base + "-flip"
+  bcrt_ck(station_sys::mkdir_p(base2), "mkdir hub flip dir")
+  bcrt_ck(station_sys::write_file_atomic(base2 + "/config.json", cfg_json.to_bytes(), mode=384), "write flip config.json")
+  bcrt_ck(station_sys::write_file_atomic(base2 + "/cloud.json", cloud_json.to_bytes(), mode=384), "write flip cloud.json")
+  let flip_run = BuiltinConnectRun::{
+    connect_id: "tg-hub",
+    gen: 91L,
+    config_hash: "h1",
+    media_dir: base2 + "/m",
+    stop: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+    inbox: Mutex::new(None),
+    connected: AtomicInt::new(0),
+  }
+  let calls_flip = AtomicInt::new(0)
+  run_builtin_connect_supervisor(
+    flip_run,
+    gstop,
+    fn() { false },
+    host_plugins::ConnectInbox::new,
+    fn(_inb) {
+      let _ = calls_flip.fetch_add(1)
+      bcrt_ck(station_sys::write_file_atomic(base2 + "/remote-connects.json", remote_hub_json.to_bytes(), mode=384), "flip to hub during attempt")
+      BuiltinDriverExit::Retryable
+    },
+    fn(_ms) { bcrt_ck(false, "must not sleep backoff after flipping to hub") },
+    base2,
+  )
+  bcrt_ck(calls_flip.load() == 1, "supervisor stops after first attempt once Hub-hosted")
+  for d_rm in [base, base2] {
+    let _ = station_sys::unlink(d_rm + "/config.json")
+    let _ = station_sys::unlink(d_rm + "/cloud.json")
+    let _ = station_sys::unlink(d_rm + "/remote-connects.json")
+    let _ = station_sys::rmdir(d_rm)
+  }
 }

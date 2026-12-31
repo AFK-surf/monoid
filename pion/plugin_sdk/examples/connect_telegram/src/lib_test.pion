@@ -1087,3 +1087,45 @@ test "connect_telegram R2: limit fallback, pair stops batch, album fwd dedup & q
   }
   ck(saw_choose && saw_sent && saw_edit_ans, "multi m1/m2/m3 old-markup flow verified inside Wasm")
 }
+
+fn repeat_char(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+test "connect_telegram: 3500/3501 paragraph and newline boundary matches native split_for_slack" {
+  // 1) Exactly 3500 code points (ASCII and multi-byte CJK) stay in one slice.
+  let exact_ascii = repeat_char("a", TG_MAX_CHUNK)
+  let (h1, r1) = tg_next_raw_slice(exact_ascii, TG_MAX_CHUNK, allow_space=false)
+  ck(h1 == exact_ascii && r1 == "", "exact 3500 ASCII stays intact")
+  let exact_cjk = repeat_char("中", TG_MAX_CHUNK)
+  let (h1c, r1c) = tg_next_raw_slice(exact_cjk, TG_MAX_CHUNK, allow_space=false)
+  ck(h1c == exact_cjk && r1c == "", "exact 3500 CJK stays intact")
+
+  // 2) Single `\n` at index 3500 (3502 total cps) is seen and preferred over earlier `\n` at 1800.
+  let nl_at_3500 = repeat_char("a", 1800) + "\n" + repeat_char("b", 1699) + "\nc"
+  let (h2, r2) = tg_next_raw_slice(nl_at_3500, TG_MAX_CHUNK, allow_space=false)
+  ck(h2 == repeat_char("a", 1800) + "\n" + repeat_char("b", 1699) && r2 == "c", "newline at index 3500 wins over 1800")
+
+  // 3) `\n\n` at indices (3499, 3500) is seen and preferred over earlier `\n\n` at (1800, 1801).
+  let para_at_3499 = repeat_char("a", 1800) + "\n\n" + repeat_char("b", 1697) + "\n\nd"
+  let (h3, r3) = tg_next_raw_slice(para_at_3499, TG_MAX_CHUNK, allow_space=false)
+  ck(h3 == repeat_char("a", 1800) + "\n\n" + repeat_char("b", 1697) && r3 == "d", "paragraph break at 3499..3500 wins over 1800..1801")
+
+  // 4) `\n\n` starting at 1749 (< half=1750) is NOT chosen as paragraph break; `\n` at 1750 IS chosen.
+  let half_para = repeat_char("a", 1749) + "\n\n" + repeat_char("b", 1800)
+  let (h4, r4) = tg_next_raw_slice(half_para, TG_MAX_CHUNK, allow_space=false)
+  ck(h4 == repeat_char("a", 1749) + "\n" && r4 == repeat_char("b", 1800), "halfway boundary rejects para at 1749 and cuts at newline 1750")
+
+  // 5) Multi-byte emoji at index 3500 (3501 code points total): newline at 3499 splits cleanly.
+  let emoji_3501 = repeat_char("a", 3499) + "\n😀"
+  let c5 = tg_markdown_chunks(emoji_3501, TG_MAX_CHUNK)
+  ck(c5.length() == 2 && c5[0].md == repeat_char("a", 3499) && c5[1].md == "😀", "3501 cps with emoji splits at 3499")
+
+  // 6) `tg_markdown_chunks` uses same 3500/3501 paragraph cut as native `split_for_slack`.
+  let c3 = tg_markdown_chunks(para_at_3499, TG_MAX_CHUNK)
+  ck(c3.length() == 2 && c3[0].md == h3 && c3[1].md == "d", "tg_markdown_chunks matches tg_next_raw_slice at 3499..3500")
+  let c2 = tg_markdown_chunks(nl_at_3500, TG_MAX_CHUNK)
+  ck(c2.length() == 2 && c2[0].md == h2 && c2[1].md == "c", "tg_markdown_chunks matches tg_next_raw_slice at 3500")
+}

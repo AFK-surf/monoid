@@ -7,10 +7,11 @@
 // State transition table:
 // | # | State                      | Event / Trigger                       | Guard                                   | Next State / Invariant |
 // |---|----------------------------|---------------------------------------|-----------------------------------------|------------------------|
-// | 1 | Absent                     | `settle`                              | wanted && !paused && !runs.contains(id) | Allocate `gen = next_gen++`, insert `runs[id]`, return pair to spawn |
+// | 1 | Absent                     | `settle`                              | wanted && !paused && !blocked && !runs.contains(id) | Allocate `gen = next_gen++`, insert `runs[id]`, return pair to spawn |
 // | 2 | Running (`gen=g, hash=h1`) | `settle`                              | config read `Err`                       | Keep `runs` untouched; do NOT consume `reconnects` |
-// | 3 | Running (`gen=g, hash=h1`) | `settle`                              | `h2 == h1` && !forced && !cancelled     | No-op (stay running); duplicate target ids deduplicated last-wins via `wanted` |
+// | 3 | Running (`gen=g, hash=h1`) | `settle`                              | `h2 == h1` && !forced && !blocked && !cancelled | No-op (stay running); duplicate target ids deduplicated last-wins via `wanted` |
 // | 4 | Running (`gen=g, hash=h1`) | `settle`                              | `h2 != h1` || forced || cancelled       | Cancel + nudge; keep in `runs`; wait up to `stop_wait_ms` (5s) |
+// | 4b| Running (`gen=g`)          | `settle` / supervisor attempt         | `connect_local_activation_blocked` Some | Cancel + nudge (no replacement spawn / no retry); skip starting local instance (FB-217/FB-219) |
 // | 5 | Stopping (slow exit >5s)   | `settle` wait times out               | old `gen=g` still in `runs`             | Skip spawn on this `settle` (never double-start) |
 // | 6 | Stopping (thread exits)    | `finish_run`                          | `runs[id].gen == run.gen`               | Remove `runs[id]`, call `mark_ended()`; wake if `cancelled(stop) && !cancelled(global_stop)` |
 // | 7 | Running / Absent           | `request_reconnect(id)`               | `id != ""`                              | Dedup push to `reconnects`, wake; consumed only after config read `Ok` |
@@ -20,8 +21,10 @@
 // |11 | Any                        | `drain_all`                           | —                                       | Cancel + nudge without eager `runs.clear()`, wait `ended` within budget |
 
 import "host_connects"
+import "host_native"
 import "host_plugins"
 import "host_runtime"
+import "host_upkeep"
 
 pub let BUILTIN_CONNECT_STOP_WAIT_MS : Int64 = 5000L
 let BUILTIN_CONNECT_RESET_RUN_MS : Int64 = 30000L
@@ -159,6 +162,19 @@ pub fn BuiltinConnectRegistry::drained_in(_self : BuiltinConnectRegistry, runs :
   builtin_runs_drained_in(runs, budget_ms)
 }
 
+/// Cancels and nudges a single tracked run WITHOUT clearing `runs` so slow exits stay tracked until `finish_run`.
+pub fn BuiltinConnectRegistry::collect_one(self : BuiltinConnectRegistry, connect_id : String) -> Array[BuiltinConnectRun] {
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  let out = self.runs.with_lock(fn(m) {
+    match m.get(connect_id) {
+      Some(r) => { host_runtime::cancel(r.stop); r.nudge_inbox(); [r] }
+      None => []
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  out
+}
+
 /// Cancels and nudges all tracked runs WITHOUT clearing `runs` so slow exits stay tracked until `finish_run`.
 pub fn BuiltinConnectRegistry::collect_all(self : BuiltinConnectRegistry) -> Array[BuiltinConnectRun] {
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
@@ -221,7 +237,19 @@ pub fn builtin_connect_sleep_cancellable(stop : host_runtime::CancelToken, globa
   let _ = tok.wait_ms(ms)
 }
 
+/// Checks FB-217/FB-219 local activation guard for built-in connect `connect_id` against
+/// live `cloud.json`, `remote-connects.json`, and `connects-directory.json`.
+pub fn builtin_connect_local_activation_blocked(data : String, connect_id : String) -> Option[String] {
+  if data == "" || connect_id == "" { return None }
+  let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+    Ok(s) => (s.station, s.workspace)
+    Err(_) => ("", "")
+  }
+  host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, connect_id)
+}
+
 /// Runs a single built-in connect's restart/backoff loop with a fresh `ConnectInbox` per attempt.
+/// Enforces FB-217/FB-219 `connect_local_activation_blocked` before every attempt and before backoff waits.
 pub fn run_builtin_connect_supervisor(
   run : BuiltinConnectRun,
   global_stop : host_runtime::CancelToken,
@@ -229,9 +257,18 @@ pub fn run_builtin_connect_supervisor(
   make_inbox : () -> host_plugins::ConnectInbox,
   driver_once : (host_plugins::ConnectInbox) -> BuiltinDriverExit,
   wait_fn : (Int64) -> Unit,
+  data : String,
+  on_log~ : (String) -> Unit = fn(_m) { () },
 ) -> Unit {
   let mut attempts = 0
   while !host_runtime::cancelled(global_stop) && !host_runtime::cancelled(run.stop) && !is_paused() {
+    match builtin_connect_local_activation_blocked(data, run.connect_id) {
+      Some(why) => {
+        on_log("builtin " + run.connect_id + ": WARN stopping supervisor before attempt: " + why)
+        break
+      }
+      None => ()
+    }
     let cur_inbox = make_inbox()
     match run.set_inbox(Some(cur_inbox)) { Some(prev) => prev.close(); None => () }
     if host_runtime::cancelled(global_stop) || host_runtime::cancelled(run.stop) {
@@ -246,6 +283,13 @@ pub fn run_builtin_connect_supervisor(
       BuiltinDriverExit::Stopped => break
       BuiltinDriverExit::Retryable => {
         if host_runtime::cancelled(global_stop) || host_runtime::cancelled(run.stop) || is_paused() { break }
+        match builtin_connect_local_activation_blocked(data, run.connect_id) {
+          Some(why) => {
+            on_log("builtin " + run.connect_id + ": WARN stopping supervisor after retryable exit: " + why)
+            break
+          }
+          None => ()
+        }
         let ran_ms = clock_monotonic_us() / 1000L - started_at
         attempts = if run.is_connected() || ran_ms >= BUILTIN_CONNECT_RESET_RUN_MS { 1 } else { attempts + 1 }
         wait_fn(builtin_stepped_backoff_ms(attempts))
@@ -257,12 +301,14 @@ pub fn run_builtin_connect_supervisor(
 
 /// Reconciles `self.runs` against `read_targets()` and returns newly registered `(run, target)` pairs to spawn.
 /// Invariants: reads config before consuming `reconnects`; deduplicates duplicate `connect_id`s last-wins via `wanted`;
+/// enforces FB-217/FB-219 `connect_local_activation_blocked` to stop active local drivers and skip Hub-/peer-hosted connects;
 /// keeps slow-exiting runs in `runs` without double-starting; releases the settling lock while waiting on slow exits.
 pub fn BuiltinConnectRegistry::settle(
   self : BuiltinConnectRegistry,
   global_stop : host_runtime::CancelToken,
   read_targets : () -> Result[Array[BuiltinConnectTarget], String],
   is_paused : (String) -> Bool,
+  data : String,
   stop_wait_ms~ : Int64 = BUILTIN_CONNECT_STOP_WAIT_MS,
   on_log~ : (String) -> Unit = fn(_m) { () },
 ) -> Array[(BuiltinConnectRun, BuiltinConnectTarget)] {
@@ -274,19 +320,36 @@ pub fn BuiltinConnectRegistry::settle(
   let forced = self.reconnects.with_lock(fn(xs) { let out = xs.copy(); xs.clear(); out })
   let wanted : Map[String, BuiltinConnectTarget] = Map::new()
   for t in targets { wanted.set(t.connect_id, t) }
+  let blocked_reasons : Map[String, String] = Map::new()
+  if data != "" {
+    let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+      Ok(s) => (s.station, s.workspace)
+      Err(_) => ("", "")
+    }
+    for k in wanted.keys() {
+      match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, k) {
+        Some(why) => blocked_reasons.set(k, why)
+        None => ()
+      }
+    }
+  }
   let to_wait : Array[BuiltinConnectRun] = []
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
   self.runs.with_lock(fn(running) {
     for k in running.keys() {
       match running.get(k) {
         Some(r) => {
+          let blocked = blocked_reasons.contains(k)
           let keep = match wanted.get(k) {
-            Some(t) => !forced.contains(k) && r.config_hash == t.config_hash && !host_runtime::cancelled(r.stop)
+            Some(t) => !blocked && !forced.contains(k) && r.config_hash == t.config_hash && !host_runtime::cancelled(r.stop)
             None => false
           }
           if !keep {
+            if blocked && !host_runtime::cancelled(r.stop) {
+              on_log("builtin " + self.kind + ": WARN stopping active local driver for " + k + ": " + blocked_reasons.get(k).unwrap_or("hub-hosted"))
+            }
             host_runtime::cancel(r.stop); r.nudge_inbox()
-            if wanted.contains(k) { to_wait.push(r) }
+            if !blocked && wanted.contains(k) { to_wait.push(r) }
           }
         }
         None => ()
@@ -301,7 +364,13 @@ pub fn BuiltinConnectRegistry::settle(
     let eligible : Array[BuiltinConnectTarget] = []
     for k in wanted.keys() {
       match wanted.get(k) {
-        Some(t) if !is_paused(k) => eligible.push(t)
+        Some(t) if !is_paused(k) && !blocked_reasons.contains(k) => eligible.push(t)
+        Some(_) => {
+          match blocked_reasons.get(k) {
+            Some(why) => on_log("builtin " + self.kind + ": WARN skipping local activation of " + k + ": " + why)
+            None => ()
+          }
+        }
         _ => ()
       }
     }
