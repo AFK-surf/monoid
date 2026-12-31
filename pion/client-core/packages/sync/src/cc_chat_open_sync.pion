@@ -543,7 +543,7 @@ pub fn ClientCore::prepare_chat_open_sync(
       match self.chat_pages.get(chat_page_key(st, th)) {
         Some(p) => {
           p.last = None
-          p.entries = None
+          if p.skipped_holes.is_none() { p.entries = None }
         }
         None => ()
       }
@@ -1387,9 +1387,7 @@ fn ClientCore::schedule_chat_open_range(
           cur.cancel_retry()
           cur.retry_attempt = 0
           // (said on the stream it was asked on alone: one of a stream before blocks nothing on this one)
-          if req_stream == self.station_stream_no(st) {
-            cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
-          }
+          self.chat_pending_range_stopped(st, th, cur, from, to, req_stream)
           if !cur.opened {
             if !cur.cold_done {
               self.schedule_chat_open_cold(st, th, false, read_parent)

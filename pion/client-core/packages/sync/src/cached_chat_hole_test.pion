@@ -385,35 +385,260 @@ test "cached chat hole: offline chat.latest jumps immediately to cached latest p
   cch_must(page.first == Some(20) && page.last.is_none(), "moved to cached latest page 20")
 }
 
-test "cached chat hole: huge pending_range chunks strictly within CHAT_PAGE" {
+test "cached chat hole: huge pending_range chunks strictly within CHAT_PAGE and keeps latest visible on every step" {
+  let rt = effect::Runtime::new_at(None, 1700000000000L)
+  let station = "ws/s1"
+  let ranges : Array[String] = []
+  let offline = [true]
+  let held_reqs : Array[(String, () -> Unit)] = []
+  let chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let summary = b6c2a_cor_thread_summary_json(7, 130, 130, 0)
+  let (inner, inner_es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 130, chunk, top=130)
+  let tr = StationTransport::{
+    request_k: fn(m, path, h, b, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      if path.contains("from=") && path.contains("to=") {
+        held_reqs.push((path, fn() -> Unit { (inner.request_k)(m, path, h, b, k) }))
+        return
+      }
+      (inner.request_k)(m, path, h, b, k)
+    },
+    stream_k: fn(p, h, on, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner.stream_k)(p, h, on, k)
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, h, on_h, on_c, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner_es.open_k)(p, h, on_h, on_c, k)
+    },
+  }
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-huge-pr", station, tr, es=Some(es))
+  b6c2a_cor_seed_entries(db, station, 7, 1, 10)
+  b6c2a_cor_seed_entries(db, station, 7, 121, 130)
+  let _ = core.events.put_threads_listed([summary])
+  core.choose.online = Some(fn(_ : String) -> Bool { !offline[0] })
+  core.note_station_link(station, ConnectionState::Disconnected("offline"))
+  core.start()
+  emitted.push(b6c2a_cor_sub_chat(core, 1, station, 7))
+  cgl_pump(core, rt, 100)
+  let page = core.open_chat_page(station, 7, false)
+  let slot = core.chat_open_slot_for(station, 7)
+  let reply = cw_now(core, 2, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(reply.contains("\"more\":false"), "offline chat.older jumps 11..120: " + reply)
+  cch_must(slot.pending_range == Some((11, 120, false)), "pending_range is 11..120")
+  cch_must(page.skipped_holes == Some((11, 120)), "skipped_holes is 11..120")
+  offline[0] = false
+  core.choose.online = None
+  core.note_station_link(station, ConnectionState::Connected)
+  core.retry_open_chats_on_stream_open(station)
+  let view = ChaosPagesView::{ cur: None, upto: 0 }
+  let mut steps = 0
+  let mut asked_count = 0
+  while (held_reqs.length() > 0 || slot.pending_range.is_some()) && steps < 60 {
+    if held_reqs.length() == 0 {
+      cgl_pump(core, rt, 100)
+      steps += 1
+      continue
+    }
+    let batch = held_reqs.copy()
+    held_reqs.clear()
+    for pair in batch {
+      let p = pair.0
+      let lo = cch_param(p, "from")
+      let hi = cch_param(p, "to")
+      cch_must(hi >= lo && hi - lo + 1 <= CHAT_PAGE, "request span <= CHAT_PAGE: " + p)
+      asked_count += 1
+      (pair.1)()
+      cgl_pump(core, rt, 100)
+      let (seqs, newer) = cgl_shown(view, emitted)
+      cch_must(newer == "false", "newer stays false after chunk " + p + ": " + newer)
+      let mut tail_n = 121
+      while tail_n <= 130 {
+        cch_must(seqs.contains(tail_n), "latest entry " + tail_n.to_string() + " stays visible after chunk " + p)
+        tail_n += 1
+      }
+    }
+    steps += 1
+  }
+  cgl_pump(core, rt, 5000)
+  cch_must(asked_count >= 3, "split 11..120 across >= 3 requests: " + asked_count.to_string())
+  cch_must(slot.pending_range.is_none(), "huge pending_range drained cleanly")
+  cch_must(page.skipped_holes.is_none(), "skipped_holes cleared after completion")
+  let (final_seqs, final_newer) = cgl_shown(view, emitted)
+  cch_must(final_newer == "false", "final newer is false: " + final_newer)
+  cch_must(final_seqs.length() == 130 && final_seqs.length() <= CHAT_WINDOW, "final window contiguous 1..130 within CHAT_WINDOW: " + final_seqs.length().to_string())
+  let mut n = 1
+  while n <= 130 {
+    cch_must(final_seqs.contains(n), "final ChatView contains entry " + n.to_string())
+    n += 1
+  }
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
+
+test "cached chat hole: oversized 500-entry hole caps auto-fill at 4 pages and keeps latest visible" {
+  let rt = effect::Runtime::new_at(None, 1700000000000L)
+  let station = "ws/s1"
+  let ranges : Array[String] = []
+  let offline = [true]
+  let held_reqs : Array[(String, () -> Unit)] = []
+  let chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let summary = b6c2a_cor_thread_summary_json(7, 520, 520, 0)
+  let (inner, inner_es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 520, chunk, top=520)
+  let tr = StationTransport::{
+    request_k: fn(m, path, h, b, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      if path.contains("from=") && path.contains("to=") {
+        held_reqs.push((path, fn() -> Unit { (inner.request_k)(m, path, h, b, k) }))
+        return
+      }
+      (inner.request_k)(m, path, h, b, k)
+    },
+    stream_k: fn(p, h, on, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner.stream_k)(p, h, on, k)
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, h, on_h, on_c, k) -> Unit {
+      if offline[0] {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (inner_es.open_k)(p, h, on_h, on_c, k)
+    },
+  }
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-oversized-500", station, tr, es=Some(es))
+  b6c2a_cor_seed_entries(db, station, 7, 1, 10)
+  b6c2a_cor_seed_entries(db, station, 7, 511, 520)
+  let _ = core.events.put_threads_listed([summary])
+  core.choose.online = Some(fn(_ : String) -> Bool { !offline[0] })
+  core.note_station_link(station, ConnectionState::Disconnected("offline"))
+  core.start()
+  emitted.push(b6c2a_cor_sub_chat(core, 1, station, 7))
+  cgl_pump(core, rt, 100)
+  let page = core.open_chat_page(station, 7, false)
+  let slot = core.chat_open_slot_for(station, 7)
+  let reply = cw_now(core, 2, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(reply.contains("\"more\":false"), "offline chat.older jumps 11..510: " + reply)
+  cch_must(page.skipped_holes == Some((11, 510)), "skipped_holes keeps full span 11..510")
+  cch_must(slot.pending_range == Some((311, 510, false)), "pending_range capped to newest 4 pages (311..510)")
+  offline[0] = false
+  core.choose.online = None
+  core.note_station_link(station, ConnectionState::Connected)
+  core.retry_open_chats_on_stream_open(station)
+  let view = ChaosPagesView::{ cur: None, upto: 0 }
+  let mut steps = 0
+  let mut total_fetched = 0
+  let mut req_pages = 0
+  while (held_reqs.length() > 0 || slot.pending_range.is_some()) && steps < 60 {
+    if held_reqs.length() == 0 {
+      cgl_pump(core, rt, 100)
+      steps += 1
+      continue
+    }
+    let batch = held_reqs.copy()
+    held_reqs.clear()
+    for pair in batch {
+      let p = pair.0
+      let lo = cch_param(p, "from")
+      let hi = cch_param(p, "to")
+      cch_must(hi >= lo && hi - lo + 1 <= CHAT_PAGE, "request span <= CHAT_PAGE: " + p)
+      req_pages += 1
+      total_fetched += hi - lo + 1
+      (pair.1)()
+      cgl_pump(core, rt, 100)
+      let (seqs, newer) = cgl_shown(view, emitted)
+      cch_must(newer == "false", "newer stays false during oversized refill " + p)
+      let mut tail_n = 511
+      while tail_n <= 520 {
+        cch_must(seqs.contains(tail_n), "latest entry " + tail_n.to_string() + " never disappears during " + p)
+        tail_n += 1
+      }
+    }
+    steps += 1
+  }
+  cgl_pump(core, rt, 5000)
+  cch_must(req_pages <= 4, "auto-fill sends at most 4 pages, got " + req_pages.to_string())
+  cch_must(total_fetched <= 4 * CHAT_PAGE, "auto-fill fetches <= 200 entries, got " + total_fetched.to_string())
+  cch_must(slot.pending_range.is_none(), "pending_range cleared")
+  cch_must(page.skipped_holes.is_none(), "skipped_holes cleared")
+  let (final_seqs, final_newer) = cgl_shown(view, emitted)
+  cch_must(final_newer == "false", "final newer is false")
+  cch_must(final_seqs.length() <= CHAT_WINDOW, "final window <= CHAT_WINDOW (150), got " + final_seqs.length().to_string())
+  let mut tail_n = 511
+  while tail_n <= 520 {
+    cch_must(final_seqs.contains(tail_n), "final window keeps latest entry " + tail_n.to_string())
+    tail_n += 1
+  }
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
+
+test "cached chat hole: cap_read_before_skipped_hole prevents marking unseen hole entries read" {
   let rt = effect::Runtime::new_at(None, 1700000000000L)
   let station = "ws/s1"
   let ranges : Array[String] = []
   let chunk : Array[Option[(Bytes) -> Unit]] = [None]
-  let summary = b6c2a_cor_thread_summary_json(7, 130, 130, 0)
-  let (tr, es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 130, chunk, top=130)
-  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-huge-pr", station, tr, es=Some(es))
-  b6c2a_cor_seed_entries(db, station, 7, 1, 10)
-  b6c2a_cor_seed_entries(db, station, 7, 121, 130)
+  let summary = b6c2a_cor_thread_summary_json(7, 20, 20, 0)
+  let (tr, es) = cgl_station(ranges, [0], fn(_n) { true }, summary, 20, chunk, top=20)
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "cch-cap-read", station, tr, es=Some(es))
+  b6c2a_cor_seed_entries(db, station, 7, 1, 16)
+  b6c2a_cor_seed_entries(db, station, 7, 20, 20)
   let _ = core.events.put_threads_listed([summary])
   core.start()
   cgl_pump(core, rt, 100)
   emitted.push(b6c2a_cor_sub_chat(core, 1, station, 7))
   cgl_pump(core, rt, 100)
-  let slot = core.chat_open_slot_for(station, 7)
-  slot.pending_range = Some((11, 120, false))
-  ranges.clear()
+  core.set_online(false)
+  let page = core.open_chat_page(station, 7, false)
+  let _ = core.page_entries(page, station, 7, 30, rt.now())
+  let _ = cw_now(core, 2, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}")
+  cch_must(page.skipped_holes == Some((17, 19)), "skipped_holes set to 17..19")
+  cch_must(core.cap_read_before_skipped_hole(station, 7, 20) == 16, "caps read cursor at 16 while hole 17..19 unhealed")
+  core.set_online(true)
   core.retry_open_chats_on_stream_open(station)
   cgl_pump(core, rt, 5000)
-  cch_must(ranges.length() >= 3, "split 11..120 across >= 3 requests: " + ranges.join(", "))
-  for p in ranges {
-    let lo = cch_param(p, "from")
-    let hi = cch_param(p, "to")
-    cch_must(hi >= lo && hi - lo + 1 <= CHAT_PAGE, "request span <= CHAT_PAGE: " + p)
-  }
-  cch_must(slot.pending_range.is_none(), "huge pending_range drained cleanly")
+  cch_must(page.skipped_holes.is_none(), "skipped_holes cleared after reconnect fill")
+  cch_must(core.cap_read_before_skipped_hole(station, 7, 20) == 20, "returns full 20 after hole healed")
   core.stop()
   cgl_pump(core, rt, 50)
+}
+
+test "cached chat hole: initial connecting with no cache below still sends request instead of offline error" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  core.note_station_link(station, ConnectionState::Connecting)
+  cw_seed(sim_db, station, 7, 60, 61)
+  let page = core.open_chat_page(station, 7, false)
+  let _ = core.page_entries(page, station, 7, 30, rt.now())
+  cch_must(cw_call(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none(), "connecting with no cache below sends network request")
+  let _ = rt.run_ready()
+  cch_must(st.seen.length() == 1, "issued one older request while connecting")
+  cch_must(page.older is ChatOlder::Reading, "did not fail offline immediately")
 }
 
 test "cached chat hole: fetch_thread_k prioritizes newer summary tail before healing huge hole" {
@@ -489,4 +714,10 @@ test "cached chat hole: older_chat_entries_below_hole skips edit-only runs offli
   cch_must(page.first == Some(1), "window shows 1..10 past edit-only run")
   cch_must(slot.pending_range == Some((11, 19, false)), "pending_range covers skipped range 11..19")
   cch_must(st.seen.length() == 0, "zero network requests")
+  let kept_ns : Array[Int] = []
+  match page.entries {
+    Some(rows) => { for r in rows { kept_ns.push(r.0) } }
+    None => cch_must(false, "page.entries populated after edit-only skip")
+  }
+  cch_must(kept_ns.contains(12) && kept_ns.contains(13) && kept_ns.contains(14), "page.entries retains skipped edit entries 12..14")
 }

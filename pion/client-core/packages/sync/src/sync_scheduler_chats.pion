@@ -504,8 +504,8 @@ fn SyncScheduler::thread_entries_next_i64(
   if held <= 0 {
     return (entries_path_i64(thread, TRead::Latest), 0, None, None)
   }
-  let summary_last = match store::get_thread(self.events.db, self.events.station, thread.to_int()) {
-    sql::SqlResult::Ok(Some(rec)) => rec.last.unwrap_or(0)
+  let summary_last = match store::get_thread_read_i64(self.events.db, self.events.station, thread) {
+    sql::SqlResult::Ok(Some((Some(last), _, _))) => last
     _ => 0
   }
   if summary_last > held {

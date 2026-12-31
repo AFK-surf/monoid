@@ -530,6 +530,7 @@ pub fn older_chat_entries_below_hole(
 ) -> sql::SqlResult[Option[(Int, Array[(Int, base_codec::Json)], Bool)]] {
   let mut cursor = before
   let mut hops = 0
+  let skipped_runs : Array[Array[(Int, base_codec::Json)]] = []
   while hops < 8 {
     let max_below = match row_typed(
       store.db,
@@ -552,12 +553,21 @@ pub fn older_chat_entries_below_hole(
           if entry_json_shown(pair.1) { shown = true; break }
         }
         if enough || shown {
-          return sql::SqlResult::Ok(Some((prior[prior.length() - 1].0, prior, enough)))
+          let found_last = prior[prior.length() - 1].0
+          let mut ri = skipped_runs.length() - 1
+          while ri >= 0 {
+            for item in skipped_runs[ri] {
+              prior.push(item)
+            }
+            ri -= 1
+          }
+          return sql::SqlResult::Ok(Some((found_last, prior, enough)))
         }
         let head_n = prior[0].0
         if head_n <= 1 || head_n >= cursor {
           return sql::SqlResult::Ok(Some((prior[prior.length() - 1].0, prior, false)))
         }
+        skipped_runs.push(prior)
         cursor = head_n
         hops += 1
       }
