@@ -292,7 +292,15 @@ fn ClientCore::chat_opened_summary(
   inline : Option[Array[base_codec::Json]], h : OpenedSummaryHeld, prior : Option[OpenedSummaryHeld], failed : Array[Bool],
 ) -> (Int, Int, String) {
   let (deps, stations, auth) = (h.deps, h.stations, h.auth)
-  let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
+  let raw = match inline {
+    Some(xs) => xs
+    None => {
+      let raw_sql0 = sql::statements(self.db.shell).calls
+      let xs = self.chat_opened_raw(station, row)
+      self.spent_add("chat.opened_sql.raw", sql::statements(self.db.shell).calls - raw_sql0)
+      xs
+    }
+  }
   let origins = h.origins
   let led : Array[base_codec::Json] = []
   let mut valid = 0
@@ -306,7 +314,10 @@ fn ClientCore::chat_opened_summary(
     led.push(o)
   }
   if led.length() == 0 { return (valid, 0, "") }
-  let moved = self.moved_stations_cached(origins, Some(failed))
+  let moved_sql = [0, 0]
+  let moved = self.moved_stations_cached(origins, Some(failed), sql_stats=Some(moved_sql))
+  self.spent_add("chat.opened_sql.moved_snap", moved_sql[0].to_int64())
+  self.spent_add("chat.opened_sql.moved_over", moved_sql[1].to_int64())
   let pairs : Array[(String, String)] = []
   let source : Map[String, base_codec::Json] = Map::new()
   for i in 0..<origins.length() {
@@ -327,8 +338,10 @@ fn ClientCore::chat_opened_summary(
   h.whole = ask.is_none()
   let ask = ask.unwrap_or(pairs)
   let mut ctx : Option[present::OpenedItemCtx] = None
-  match store::chat_opened_summary_active(self.db, ask) {
+  let q_stats = store::SummaryQueryStats::new()
+  match store::chat_opened_summary_active(self.db, ask, stats=Some(q_stats)) {
     sql::SqlResult::Ok(found) => {
+      self.record_summary_query_stats(q_stats)
       self.record_opened_summary_stats(ask, found)
       let fallback : Array[(String, String, String, String, base_codec::Json)] = []
       for pair in ask {
@@ -352,6 +365,8 @@ fn ClientCore::chat_opened_summary(
         // `led=0`/NULL rows (including empty-string primary keys matched by session) stay plain without hot-path SQL.
         let check : Array[(String, String)] = []
         for item in fallback { check.push((item.0, item.3)) }
+        self.spent_add("chat.opened_sql.plain_fb", 1L)
+        self.spent_add("chat.opened_stats.plain_fb_rows", fallback.length().to_int64())
         match store::chat_summary_plain_match_ids(self.db, check) {
           sql::SqlResult::Ok(plain) => {
             for item in fallback {
@@ -381,7 +396,9 @@ fn ClientCore::chat_opened_summary(
       failed[0] = true
       h.whole = true
       let mut tone = ""
+      let fb_sql0 = sql::statements(self.db.shell).calls
       if store::chat_named_many(self.db, pairs, false, opened_meta=Some(self.opened_meta)) is sql::SqlResult::Ok(found) {
+        self.spent_add("chat.opened_sql.err_fb", sql::statements(self.db.shell).calls - fb_sql0)
         for pair in pairs {
           let (at, req) = pair
           let tk = at + "\u{1}" + req
@@ -438,6 +455,12 @@ fn OpenedSummaryHeld::tone(self : OpenedSummaryHeld) -> String {
   tone
 }
 
+fn ClientCore::record_summary_query_stats(self : ClientCore, q_stats : store::SummaryQueryStats) -> Unit {
+  self.spent_add("chat.opened_sql.probe", q_stats.probe_sql.to_int64())
+  self.spent_add("chat.opened_sql.scan", q_stats.scan_sql.to_int64())
+  self.spent_add("chat.opened_sql.point", q_stats.point_sql.to_int64())
+}
+
 fn ClientCore::record_opened_summary_stats(
   self : ClientCore,
   pairs : Array[(String, String)],
@@ -469,7 +492,10 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
   if h.dirty_reqs.length() == 0 { return true }
   let pairs : Array[(String, String)] = []
   for key in h.dirty_reqs.keys() { if h.req_pairs.get(key) is Some(pair) { pairs.push(pair) } }
-  guard store::chat_opened_summary_active(self.db, pairs) is sql::SqlResult::Ok(found) else { return false }
+  let q_stats = store::SummaryQueryStats::new()
+  let found_res = store::chat_opened_summary_active(self.db, pairs, stats=Some(q_stats))
+  self.record_summary_query_stats(q_stats)
+  guard found_res is sql::SqlResult::Ok(found) else { return false }
   self.record_opened_summary_stats(pairs, found)
   let pending : Array[(String, String, String)] = []
   let updates : Array[(String, String, String, String)] = []
@@ -498,6 +524,8 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
   if pending.length() > 0 {
     let check : Array[(String, String)] = []
     for p in pending { check.push((p.0, p.1)) }
+    self.spent_add("chat.opened_sql.plain_fb", 1L)
+    self.spent_add("chat.opened_stats.plain_fb_rows", pending.length().to_int64())
     guard store::chat_summary_plain_match_ids(self.db, check) is sql::SqlResult::Ok(plain) else { return false }
     for p in pending {
       if !plain.contains(store::listed_target_key(p.0, p.1)) { return false }

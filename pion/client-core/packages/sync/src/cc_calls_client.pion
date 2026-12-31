@@ -66,12 +66,21 @@ struct ClientReports {
   station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
+  /// Random process-run identifier attached to OTLP resource, `chat.open`, and startup/open UI metrics.
+  mut app_run : String
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  let r = ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), app_run: "", started_at: clock.now() }
+  r.app_run = r.trace_random_hex(8)
+  r
+}
+
+/// Process-level random hex identifier tying OTLP resource, `chat.open`, and UI open/startup metrics together.
+pub fn ClientCore::client_app_run(self : ClientCore) -> String {
+  self.client_reports.app_run
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -266,6 +275,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(self.client_reports.fresh.are_active_stations_fresh())))
     }
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
+    attrs_now.push(("stillfail.app_run", base_codec::json_str(self.client_reports.app_run)))
     let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }
     self.client_span(name, attrs_now)
   } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||

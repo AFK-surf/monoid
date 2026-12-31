@@ -1154,31 +1154,6 @@ pub fn chat_named_of_agents_many(db : sql::Sql, station : String, sessions : Arr
   sql::SqlResult::Ok(out)
 }
 
-/// Whether nothing in a record can affect its summary, `@` standing for the alias of `chat`. `chat_summary_plain`
-/// holds the led rows it is true of: a change here is a change of that index.
-let SUMMARY_PLAIN : String = "@state IS NULL AND @made IN (8,-8) AND substr(ltrim(@json, ' \t\r\n'),1,1)='{' AND NOT instr(@json,'\\u') AND (NOT (instr(@json,'\"card\"') OR instr(@json,'\"decision\"') OR instr(@json,'\"need\"')) OR (NOT instr(@json,'\"statusLead\"') AND json_valid(@json) AND json_extract(@json,'$.card','$.decision','$.need') = '[null,null,null]'))"
-
-pub fn summary_plain(alias : String) -> String { SUMMARY_PLAIN.replace("@", alias) }
-
-/// The listed led chats whose record a parent's summary need not read. The cheap columns stand first, so writing an
-/// ordinary or a running chat scans no JSON.
-pub fn chat_summary_plain_ddl() -> String {
-  "CREATE INDEX IF NOT EXISTS chat_summary_plain ON chat (station, id) WHERE archived = 0 AND led = 1 AND " + summary_plain("")
-}
-
-fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
-  db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
-}
-
-/// A child's record, or NULL where its summary needs none. With `chat_summary_plain` ready, skip `summary_plain(c.)`
-/// on index misses so SQLite never reads `c.made` (after `c.json`) through pager cache then re-reads `c.json` directly.
-fn summary_record_sql(db : sql::Sql) -> String {
-  if chat_summary_plain_ready(db) {
-    return "CASE WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL ELSE c.json END"
-  }
-  "CASE WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
-}
-
 /// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older
 /// core's `chat_listed`, if the open found it on disk (it goes with `chat_at_work`'s step). "" for neither.
 fn listed_scan_index(db : sql::Sql) -> String {
@@ -1281,7 +1256,7 @@ fn listed_point_query(db : sql::Sql, targets : Array[(String, String)], with_sum
   (job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
 }
 
-fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[ListedQuerySpec] {
+fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool, stats : Option[SummaryQueryStats] = None) -> sql::SqlResult[ListedQuerySpec] {
   let index = listed_scan_index(db)
   if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
     let per_station : Map[String, Array[(String, String)]] = Map::new()
@@ -1316,6 +1291,7 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         } else {
           "SELECT NOT " + over
         }
+        if stats is Some(st) { st.probe_sql += 1 }
         scan = match db.all(probe, params=[base_codec::json_str(station_keys), base_codec::json_int(cap)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_int(rows[0], 0) != 0
@@ -1348,6 +1324,7 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         params.push(sql::SqlParam::Int(candidates[j].1))
       }
       let probe = listed_scan_probe_sql(index, count, has_counts)
+      if stats is Some(st) { st.probe_sql += 1 }
       match db.query_each(probe, params, fn(r : sql::SqlRow) -> Bool {
         let idx = r.col_int(0)
         if idx >= 0 && idx < count && r.col_int(1) != 0 {
@@ -1444,11 +1421,11 @@ pub struct SummaryChild {
 
 // A led row's asks and tone columns are not maintained. Read the record when a top-level
 // ask, an agent lead, or an escaped field can affect its summary.
-pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, SummaryChild]] {
+pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String)], stats : Option[SummaryQueryStats] = None) -> sql::SqlResult[Map[String, SummaryChild]] {
   let (wanted, unique) = unique_listed_targets(targets)
   let out : Map[String, SummaryChild] = Map::new()
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
-  let spec = match listed_query_spec(db, unique, true) {
+  let spec = match listed_query_spec(db, unique, true, stats=stats) {
     sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
@@ -1473,6 +1450,9 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
     let (stmt, params) = match q {
       Some(pair) => pair
       None => continue
+    }
+    if stats is Some(st) {
+      if scan { st.scan_sql += 1 } else { st.point_sql += 1 }
     }
     match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
       let station = r.col_text(0)

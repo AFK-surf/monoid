@@ -197,6 +197,10 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
   }
   let span = sess.core.client_start_trace("chat.open", began)
   (span.own_fn)("open_id", mesh::SpanValue::Int(id))
+  let app_run = sess.core.client_app_run()
+  if app_run != "" {
+    (span.own_fn)("app_run", mesh::SpanValue::Str(app_run))
+  }
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
   // (read ahead of its page, as its row is pressed: one no page took has no `ui.chat_open` of the same `open_id`)
   if ahead { (span.own_fn)("ahead", mesh::SpanValue::Flag(true)) }

@@ -89,6 +89,10 @@ fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> 
     otlp_attribute("service.name", base_codec::json_str(if web { "stillfail-web" } else { "stillfail-native" })),
     otlp_attribute("stillfail.core_kind", base_codec::json_str("pion")),
   ]
+  let app_run = sess.core.client_app_run()
+  if app_run != "" {
+    attrs.push(otlp_attribute("stillfail.app_run", base_codec::json_str(app_run)))
+  }
   let os = if web { "browser" } else { sess.core.device_os }
   if os != "" {
     attrs.push(otlp_attribute("os.type", base_codec::json_str(os)))
@@ -368,6 +372,28 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
     if n > 0L {
       (t.span.own_fn)("n." + k, mesh::SpanValue::Int(n))
     }
+  }
+  let count_delta = fn(k : String) -> Int64 { counts.get(k).unwrap_or(0L) - t.counts_from.get(k).unwrap_or(0L) }
+  let d_err_fb = count_delta("chat.opened_sql.err_fb")
+  let d_moved_over = count_delta("chat.opened_sql.moved_over")
+  let d_scan = count_delta("chat.opened_sql.scan")
+  let d_point = count_delta("chat.opened_sql.point")
+  let d_plain_fb = count_delta("chat.opened_sql.plain_fb")
+  let summary_mode = if d_err_fb > 0L || (d_plain_fb > 0L && d_scan == 0L && d_point == 0L) {
+    "fallback"
+  } else if d_moved_over > 0L {
+    "moved_over"
+  } else if d_scan > 0L && d_point > 0L {
+    "mixed"
+  } else if d_scan > 0L {
+    "scan"
+  } else if d_point > 0L {
+    "point"
+  } else {
+    ""
+  }
+  if summary_mode != "" {
+    (t.span.own_fn)("summary_mode", mesh::SpanValue::Str(summary_mode))
   }
   // (the largest single tree it read: what one message alone cost it)
   let most = t.core.md_tree_max()
