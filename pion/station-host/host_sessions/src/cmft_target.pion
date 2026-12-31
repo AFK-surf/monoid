@@ -19,8 +19,8 @@ let CMFT_AUTO_MIN_TIER_KEY : String = "_auto_min_tier"
 // Last runtime/model actually landed by auto-tiering (spoof-proof internal keys for manual-override detection).
 let CMFT_AUTO_LANDED_RUNTIME_KEY : String = "_auto_landed_runtime"
 let CMFT_AUTO_LANDED_MODEL_KEY : String = "_auto_landed_model"
-// The runtime last asked for the session: by a target, once it runs there, or by a person who moved it since (spoof-proof
-// too).
+// The runtime last asked for the session: by a target, once it runs there ("": one that names none), or by a person who
+// moved it since (spoof-proof too).
 let CMFT_KEPT_RUNTIME_KEY : String = "_kept_runtime"
 // The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
 let CMFT_SESSION_MCP_FRAME_ID_KEY : String = "_session_mcp_frame_id"

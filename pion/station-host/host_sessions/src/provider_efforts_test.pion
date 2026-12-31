@@ -246,13 +246,14 @@ fn pe_kept(w : World, db : sql_db::Db, dir : String, key : String, why : String)
   }
 }
 
-// The level the chat of `thread` keeps once Cue's message `id` for it is taken, its frame naming level `effort` ("": none).
-fn pe_dispatched(w : World, db : sql_db::Db, dir : String, thread : String, id : String, effort : String, why : String, role~ : String = "router") -> String {
+// The level the chat of `thread` keeps once Cue's message `id` for it is taken, its frame naming level `effort` and
+// model a on `runtime` ("": none).
+fn pe_dispatched(w : World, db : sql_db::Db, dir : String, thread : String, id : String, effort : String, why : String, role~ : String = "router", runtime~ : String = "") -> String {
   let owner = wt_test_owner(dir)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = r2_test_engine(dir, admin)
-  let frame = "{\"id\":\"" + id + "\",\"thread_key\":\"" + thread + "\",\"text\":\"hi\",\"metadata\":{\"role\":\"" + role + "\"}" + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + "}"
+  let frame = "{\"id\":\"" + id + "\",\"thread_key\":\"" + thread + "\",\"text\":\"hi\",\"metadata\":{\"role\":\"" + role + "\"}" + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + (if runtime == "" { "" } else { ",\"runtime\":\"" + runtime + "\",\"model\":\"a\"" }) + "}"
   // (an automatic run's first turn waits for what says its tier, which no test asks)
   if role == "worker" { let _ = owner.tiers.hold("channel:c:comma-1:" + thread, owner.mono_ms()) }
   scope(w, fn(s : Scope) -> Unit {
@@ -415,6 +416,7 @@ test "provider efforts: a CMFT chat stays on the runtime its target landed it on
     ("limit pi", "claude"), ("person pi, limit mar", "claude"), ("person pi, limit mar, message", "mar one max"),
     ("target b", "mar one"), ("target b, limit pi", "claude"), ("person pi, target b, limit pi", "claude"),
     ("target unserved", "mar one max"), ("target unserved, limit pi", "claude"),
+    ("target none", "claude"), ("target unserved, target none", "claude"), ("person pi, target none", "pi one max"), ("target none, person pi, message", "pi one max"), ("target none, frame pi", "pi one"), ("target none, frame pi, message", "claude"),
   ] {
     let (way, to) = of
     let role = if way.contains("target") { "router" } else { "worker" }
@@ -422,9 +424,9 @@ test "provider efforts: a CMFT chat stays on the runtime its target landed it on
     let key = "channel:c:comma-1:" + thread
     let row = fn() -> Map[String, base_codec::Json] { htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
     let mut n = 0
-    let sent = fn() -> Unit { n = n + 1; let _ = pe_dispatched(w, db, dir, thread, thread + n.to_string(), "", way, role~); () }
+    let sent = fn(runtime : String) -> Unit { n = n + 1; let _ = pe_dispatched(w, db, dir, thread, thread + n.to_string(), "", way, role~, runtime~); () }
     ds_write(dir + "/config.json", cfg_text)
-    sent()
+    sent("")
     let owner = wt_test_owner(dir)
     for step in way.split(", ") {
       let what = step.split(" ")
@@ -436,12 +438,12 @@ test "provider efforts: a CMFT chat stays on the runtime its target landed it on
         let due = owner.tiers.hold(key, owner.mono_ms())
         tier_decided(w, db, owner, TierDecided::{ key, kind: "cmft", tier: what[1], decided: true, why: "", targets: "{}", hidden: false, held: true, thread: 0L, due_mono_ms: due })
       } else {
-        if what[0] == "target" { ds_write(dir + "/config.json", cfg_text.replace("\"bind\":{\"runtime\":\"mar\",\"model\":\"a\"", "\"bind\":{\"runtime\":\"mar\",\"model\":\"" + what[1] + "\"")) }
-        sent()
+        if what[0] == "target" { ds_write(dir + "/config.json", cfg_text.replace("\"bind\":{" + mar + "}", "\"bind\":" + (if what[1] == "none" { "null" } else { "{" + mar.replace("\"a\"", "\"" + what[1] + "\"") + "}" }))) }
+        sent(if what[0] == "frame" { what[1] } else { "" })
       }
     }
     // (then with a subscription of the runtime it left too)
-    for text in (if way.starts_with("person") && to.starts_with("pi") { [cfg_text, with_mar] } else { [cfg_text] }) {
+    for text in (if way.starts_with("person pi") && to.starts_with("pi") { [cfg_text, with_mar] } else { [cfg_text] }) {
       let _ = maybe_failover_before_turn_with_config(Some(w), db, wt_test_owner(dir), cc_json(text), Some("ws1"), now, row(), key, text_column(row(), "runtime"), "one", false)
       ds_must(pe_on(row()).starts_with(to), way + ": its turn begins on " + pe_on(row()))
     }

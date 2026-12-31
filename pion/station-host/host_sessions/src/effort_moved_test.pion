@@ -572,6 +572,19 @@ test "a level as a chat moves by itself: a subscription elsewhere given back sta
   }
 }
 
+test "a level as a chat moves by itself: a full subscription elsewhere given back does not start it on its own account before its wait is over" (w : World) {
+  station_sys::set_world(w)
+  ev_waiting(w, "own-ready", "mar", true, 1, 10, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
+    // (its own is read as well again, and it waits only for having failed so often)
+    ev_used(db, "own", EM_MAX, 10, MFC_NOW + 3_600_000L)
+    owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 960_200L, seconds: 960L })
+    let _ = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
+    fire_due_waiting(w, s, engine, db, owner, 200L)
+    let _ = deliver_pending(w, s, engine, db, owner)
+    sched_must(launched() == 0 && owner.waiting["chat"].due_mono_ms == 960_200L, "it waits on, on " + on())
+  })
+}
+
 test "a level as a chat moves by itself: what keeps it from an account elsewhere keeps it waiting, whoever wakes it, and it goes there after" (w : World) {
   station_sys::set_world(w)
   // (what it is, how much of the subscription is used, how many sessions it takes: `twin` has the one on it)
@@ -579,7 +592,7 @@ test "a level as a chat moves by itself: what keeps it from an account elsewhere
     let (why, used, most) = of
     for twin in (if why == "no place" || why == "little left for one more" { [Some(true), Some(false)] } else { [None] }) {
       for runtime in ["mar", "pi"] {
-        for way in (if why == "little left for one more" { ["read", "given back", "due"] } else { ["due"] }) {
+        for way in (if twin is Some(_) { ["read", "given back", "due"] } else { ["due"] }) {
           let what = why + (match twin { Some(on) => if on { ", by another profile" } else { ", by one turned off" }; None => "" }) + ", " + runtime + ", " + way
           ev_waiting(w, "kept", runtime, true, most, used, twin~, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
             let calls = fn(n : Int) -> Unit { let by : Map[String, Int] = Map::new(); by.set(account_of("claude", "other"), n); let _ = owner.failover.hourly_calls.set_ready(MFC_NOW, by) }
@@ -591,7 +604,12 @@ test "a level as a chat moves by itself: what keeps it from an account elsewhere
             owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: if way == "due" { 200L } else { 3_600_200L }, seconds: 3600L })
             let _ = match way {
               "read" => quota_read_wake_waiting(Some(w), db, owner, "other", MFC_NOW, 200L, flush=fn() { () })
-              "given back" => allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
+              "given back" => {
+                owner.failover.refill_failures.set("chat", 5)
+                let woken = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
+                sched_must(owner.failover.refill_failures.get("chat") == Some(5), what + ": its own account is as spent as before")
+                woken
+              }
               _ => 0
             }
             fire_due_waiting(w, s, engine, db, owner, 200L)
