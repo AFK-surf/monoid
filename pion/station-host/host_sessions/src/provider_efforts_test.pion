@@ -374,8 +374,9 @@ test "provider efforts: a CMFT chat stays on the runtime it is asked to run on, 
       let thread = "cmft:router:p" + n.to_string()
       let key = "channel:c:comma-1:" + thread
       let row = fn() -> Map[String, base_codec::Json] { htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
-      // (a new chat, then again with the same target)
-      for i in 0..<2 {
+      // (a new chat, again with the same target, then with a model no account serves: it goes on with the one it has)
+      for i in 0..<3 {
+        if asks && i == 2 { ds_write(dir + "/config.json", cfg_text.replace("\"bind\":{\"runtime\":\"mar\",\"model\":\"a\"", "\"bind\":{\"runtime\":\"mar\",\"model\":\"unserved\"")) }
         let _ = pe_dispatched(w, db, dir, thread, "m-" + n.to_string() + "-" + i.to_string(), "", why)
         if !asks { ds_must(db.run("UPDATE sessions SET runtime='mar',profile='one',model='a',effort='max',profile_pinned=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "on mar") }
         ds_must(text_column(row(), "runtime") + " " + text_column(row(), "profile") == "mar one", why + ": starts on " + text_column(row(), "runtime") + " " + text_column(row(), "profile"))

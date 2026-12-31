@@ -295,11 +295,10 @@ fn ev_out(owner : TurnOwner, id : String, how : String, now : Int64) -> Unit {
   if how.ends_with("spent") { owner.failover.mark_spent(id, true, now) }
 }
 
-// The chat as a CMFT one whose target, applied, asks for `runtime`.
+// The chat as a CMFT one whose target, not landed whole, asks for `runtime`, whatever Cue says it does.
 fn ev_asked(db : sql_db::Db, runtime : String) -> Unit {
   sched_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
-  let sig = cmft_target_signature(CmftTarget::{ runtime, model: Some(EM_MODEL), effort: "max", profiles: None, from_bind: true })
-  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([]), Some(sig)))])
+  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([("_asked_runtime", base_codec::json_str("claude"))]), Some(""), asked_runtime=Some(runtime)))])
 }
 
 // The chat as one that may go to other stations by itself: a subscription's then takes no key first (`refill_failover`).
@@ -328,6 +327,9 @@ test "a level as a chat moves by itself: at a limit it is woken only where it th
     ("sks", "max", "", 0, 60L, 0, 60L, "other", 1L),
     ("kks", "max", "", 0, 60L, 96, 60L, "own", 60L),
     ("kks", "max", "", 0, 60L, 100, 40L, "other", 40L),
+    // (nor is it slept past as it has room again)
+    ("kks", "max", "", 0, 60L, 96, 40L, "other", 40L),
+    ("sks", "max", "", 0, 60L, 96, 40L, "other", 40L),
     ("sks", "max", "", 0, 60L, 100, 40L, "other", 40L),
     // (out itself, `bad` keeps it from nothing until it is back)
     ("kkk", "max", "", 100, 90L, 0, 60L, "other", 1L),
@@ -365,8 +367,9 @@ test "a level as a chat moves by itself: at a limit it is woken only where it th
         arm_waiting_after_turn(db, owner, "chat", "t-wait", mono, w_opt=Some(w), now_wall_ms=MFC_NOW)
         let due = fn() -> Int64 { match owner.waiting.get("chat") { Some(t) => t.due_mono_ms - mono; None => panic(what + ": waits for nothing") } }
         sched_must(told == Some(MFC_NOW + due()), what + ": told another time than it is woken")
+        // (an account with too little left to move to is looked at again each 5 minutes, as for any chat: no turn starts)
         let mut goes = -1L
-        for _ in 0..<8 {
+        for _ in 0..<16 {
           let at = due()
           if resolve_due_refill(db, cfg, owner, "chat", cap_row(db), last, MFC_NOW + at, mono + at, home=Some("w1"), w_opt=Some(w)).is_some() { goes = at; break }
         }
@@ -544,7 +547,7 @@ test "a level as a chat moves by itself: a subscription elsewhere given back sta
         fire_due_waiting(w, s, engine, db, owner, 200L)
         let _ = deliver_pending(w, s, engine, db, owner)
         sched_must(launched() == (if room { 1 } else { 0 }) && on() == (if room { "claude other" } else { runtime + " own" }), what + ": on " + on())
-        if !room { sched_must(owner.waiting["chat"].due_mono_ms == 3_600_200L, what + ": its own refill is waited for") }
+        if !room { sched_must(owner.waiting["chat"].due_mono_ms == 300_200L, what + ": it is looked at again, in " + owner.waiting["chat"].due_mono_ms.to_string()) }
       })
     }
   }

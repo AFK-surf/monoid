@@ -107,9 +107,12 @@ fn session_goes_on_with(
   let loads = account_loads(snap, cfg, owner.data, active, slots)
   for of in elsewhere {
     let (p, remote) = of
+    if !goes(p) { continue }
+    if station_drivers::billed_per_use(p) { return true }
+    // (nor one with too little left to move to: `refills_at_for_candidates`)
     let account = snap.resolve_account_key(p)
-    let quota = snap.health_at(p.id, Some(owner), now_ms, account_key=account).quota
-    if goes(p, station_drivers::quota_for_model(quota, match model { Some(_) => model; None => p.model }), loads.get(account_of(own_runtime, account)).unwrap_or(active.get(p.id).unwrap_or(0) + remote)) { return true }
+    let quota = station_drivers::quota_for_model(snap.health_at(p.id, Some(owner), now_ms, account_key=account).quota, match model { Some(_) => model; None => p.model })
+    if station_drivers::room_to_move(quota, loads.get(account_of(own_runtime, account)).unwrap_or(active.get(p.id).unwrap_or(0) + remote), now_ms) { return true }
   }
   false
 }

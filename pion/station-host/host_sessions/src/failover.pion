@@ -1501,7 +1501,7 @@ fn session_refills_at_with_config(
   match owner {
     Some(o) if level_refused && across.length() > 0 => {
       let goes = level_lets_go(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, effort, snap, chat~, speed~, any_room~)
-      for p in across { if goes(p, station_drivers::quota_for_model((signals.health_fn)(p.id).quota, match model { Some(_) => model; None => p.model }), totals.get(p.id).unwrap_or(0)) { reached.push(p) } }
+      for p in across { if goes(p) { reached.push(p) } }
     }
     _ => { for p in across { reached.push(p) } }
   }
