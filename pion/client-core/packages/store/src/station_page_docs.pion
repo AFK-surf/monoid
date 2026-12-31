@@ -242,7 +242,14 @@ fn has_whitelist_label(value : base_codec::Json) -> Bool {
 }
 
 let PART_JOIN : String = " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
+let BRIEF_READY : String = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
 let MISSING_STATIONS : String = " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+
+fn brief_part_join(db : sql::Sql, ws : String, cols : String) -> String {
+  let idx = if db.indexes_later.contains(STATION_PART_BRIEF_NAME) { "" } else { " INDEXED BY " + STATION_PART_BRIEF_NAME }
+  (if ws == "" { " FROM station s" } else { station_ws_from_sql(ws, 1, cols) }) +
+  " LEFT JOIN station_part p" + idx + " ON p.address=s.address AND " + BRIEF_READY + (if ws == "" { " WHERE s.kind='overview'" } else { "" })
+}
 
 // Keep station.json out of the first statement so SQLite can read just the index.
 // Build the full expression only when a projection is missing. Publish neither pass on error.
@@ -318,42 +325,31 @@ pub fn station_has_whitelist_label(db : sql::Sql, address : String) -> Bool {
 }
 
 pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
-  station_overview_flag(db, address, "station_enforcing", "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL", BRIEF_ENFORCING, ENFORCING_COLUMN, fn(value : base_codec::Json) -> Bool {
-    base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true))
-  })
-}
-
-fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, ready : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
   // Each flag covers the queried workspace alone (or all workspaces when ws == "").
   // Use a cached absence only after both the projection scan and any reads of missing overviews succeeded.
   if address != "" && !db.is_read_only() && db.verified_tables.contains("station_part") {
     let ws = station_workspace_of(address)
     let gen = station_page_cache_gen(db)
     let row_key = page_cache_row_key(address)
-    match db.row_caches.get(cache_key) {
+    match db.row_caches.get("station_enforcing") {
       Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, address) => return map.contains(row_key)
       _ => ()
     }
     let entries : Array[(String, (Option[Int64], String))] = []
-    let join = if ws == "" {
-      PART_JOIN
-    } else {
-      station_ws_from_sql(ws, 1, "s.address") + " LEFT JOIN station_part p ON p.address=s.address"
-    }
-    let stmt = "SELECT s.address,CASE WHEN " + ready + " THEN " + flag + " ELSE 0 END," + ready + join
+    let stmt = "SELECT s.address,CASE WHEN " + BRIEF_READY + " THEN " + BRIEF_ENFORCING + " ELSE 0 END," + BRIEF_READY + brief_part_join(db, ws, "s.address")
     if read_station_parts(db, stmt, station_ws_params(ws), 2, fn() -> String {
-      "SELECT s.address,1" + MISSING_STATIONS + " WHERE json_valid(s.json) AND " + full
+      "SELECT s.address,1" + MISSING_STATIONS + " WHERE json_valid(s.json) AND " + ENFORCING_COLUMN
     }, fn(r : sql::SqlRow) -> Unit {
       if r.col_int(1) != 0 { entries.push((r.col_text(0), (None, ""))) }
     }) {
       let after_gen = station_page_cache_gen(db)
-      let map = page_cache_put_ws(db, cache_key, ws, gen, after_gen, entries)
+      let map = page_cache_put_ws(db, "station_enforcing", ws, gen, after_gen, entries)
       return map.contains(row_key)
     }
   }
   // An older or read-only database, an empty address, or a failed scan cannot establish a complete cache.
   match get_station_doc(db, address) {
-    sql::SqlResult::Ok(Some(row)) => fallback(station_part_parsed(row.json))
+    sql::SqlResult::Ok(Some(row)) => base_codec::json_get(station_part_parsed(row.json), "schedulingEnforced") is Some(base_codec::Json::Bool(true))
     _ => false
   }
 }
@@ -649,16 +645,10 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   }
   let rs = if extras {
     // A brief without its revision falls back to the overview.
-    let ready = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
-    let when_ready = "CASE WHEN " + ready + " THEN "
-    let join = if workspace == "" {
-      PART_JOIN
-    } else {
-      station_ws_from_sql(workspace, 1, "s.address, s.confirmed") + " LEFT JOIN station_part p ON p.address=s.address"
-    }
+    let when_ready = "CASE WHEN " + BRIEF_READY + " THEN "
     let stmt = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
     when_ready + "json_type(p.brief,'$.schedulingEnforced') END," +
-    ready + join + " ORDER BY s.address"
+    BRIEF_READY + brief_part_join(db, workspace, "s.address, s.confirmed") + " ORDER BY s.address"
     let parts : Array[(String, Option[Int64], String, Bool)] = []
     if !read_station_parts(db, stmt, station_ws_params(workspace), 4, fn() -> String {
       "SELECT s.address,s.confirmed,json_object(" + cols + "),json_type(s.json,'$.schedulingEnforced')" +
@@ -669,15 +659,9 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     sql::SqlResult::Ok(parts)
   } else if slim_marks {
     // Project only `id` and `name` from `p.brief` without `json_remove`, `schedulingEnforced`, or `station_enforcing`.
-    let ready = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
-    let join = if workspace == "" {
-      PART_JOIN
-    } else {
-      station_ws_from_sql(workspace, 1, "s.address, s.confirmed") + " LEFT JOIN station_part p ON p.address=s.address"
-    }
     let stmt = "SELECT s.address,s.confirmed," +
-    "CASE WHEN " + ready + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," +
-    ready + join + " ORDER BY s.address"
+    "CASE WHEN " + BRIEF_READY + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," +
+    BRIEF_READY + brief_part_join(db, workspace, "s.address, s.confirmed") + " ORDER BY s.address"
     let parts : Array[(String, Option[Int64], String, Bool)] = []
     if !read_station_parts(db, stmt, station_ws_params(workspace), 3, fn() -> String {
       "SELECT s.address,s.confirmed,json_object(" + cols + ")" +
