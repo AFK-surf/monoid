@@ -1335,8 +1335,8 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   let after_st = history_station_of(m_src, r, "chat-b-21")
   if after_st != "ws1/st2" { panic("history_station_of after load must resolve ws1/st2 (not cached ws1/st1), got " + after_st) }
   // Phone jobs + service push + job detail + stop.
-  let job_web_json = sffixture::fix_job("j-web")
-  job_press(m_src, r, Some(job_web_json), fn() { })
+  let job_web_json = sfbase::job_view_of(Some(sffixture::fix_job("j-web")))
+  job_press(m_src, r, job_web_json, fn() { })
   tm.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
     sfbase::Page::Service(st, id) => if st != "ws1/st2" || id != "j-web" { panic("job_press must push Service(ws1/st2, j-web), got " + st + "/" + id) }

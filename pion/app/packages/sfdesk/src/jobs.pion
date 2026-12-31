@@ -1,6 +1,7 @@
 import "sfpages"
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "settings"
 import "sf"
@@ -83,20 +84,21 @@ pub fn open_job_pop(id : String) -> Unit {
 ///|
 /// Stopping a job from the page (useStopJob, JobStop): its agent is told who did; turning, not pressed again, while
 /// it is being stopped wherever that was asked (the core's `doing`), a red mark a few seconds when that failed.
-fn job_stopping(src : sfbase::Source, station : String, job : Option[codec::Json]) -> (Bool, Option[String]) {
+fn job_stopping(src : sfbase::Source, station : String, job : Option[core_bus::TypedJob]) -> (Bool, Option[String]) {
   let station = sfpages::job_exec_station(job, station)
-  let on = [("station", station), ("id", settings::text(job, "id"))]
+  let on = [("station", station), ("id", match job { Some(j) => j.id; None => "" })]
   (sfbase::core_doing(src, ["job.stop"], on), sfbase::core_failed(src, ["job.stop"], on))
 }
 
 ///|
-fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef]) -> Unit {
+fn job_stop(src : sfbase::Source, station : String, job : Option[core_bus::TypedJob], chat : Option[sfbase::ChatRef]) -> Unit {
   let station = sfpages::job_exec_station(job, station)
   if signals::untracked(fn() { sfpages::job_chat_moving(src, chat) }) {
     sfbase::moving_refused_said()
     return
   }
-  sfbase::act(src, sf::t("web-main.jobs.stopWhat", args=[("name", settings::text(job, "name"))]), "", "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(job, "id")))])))
+  let (id, name) = match job { Some(j) => (j.id, j.name); None => ("", "") }
+  sfbase::act(src, sf::t("web-main.jobs.stopWhat", args=[("name", name)]), "", "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
 }
 
 ///|

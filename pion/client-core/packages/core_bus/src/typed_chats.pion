@@ -106,6 +106,9 @@ pub enum TypedView {
   StationRates(TypedStationRatesView)
   SlackApp(TypedSlackAppView)
   AgentCard(TypedAgentCardView)
+  Job(TypedJob)
+  ChatJobs(TypedChatJobsView)
+  LongJobs(TypedLongJobsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -660,6 +663,9 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
     (TypedView::SlackApp(x), TypedView::SlackApp(y)) => x == y
     (TypedView::AgentCard(x), TypedView::AgentCard(y)) => x == y
+    (TypedView::Job(x), TypedView::Job(y)) => x == y
+    (TypedView::ChatJobs(x), TypedView::ChatJobs(y)) => x == y
+    (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
     _ => false
   }
 }

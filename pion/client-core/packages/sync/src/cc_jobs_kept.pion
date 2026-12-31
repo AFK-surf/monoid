@@ -10,6 +10,7 @@
 // `authGen`, readability and `PendingAuthConfirm` (`station_get_k`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -486,14 +487,10 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
   }
   // (a port of the station no job has, `cc_local_page.pion`: said from its name, nothing of it asked or held)
   if local_port_of(jid) is Some((port, session)) {
-    return Some(protocol::CoreEvent::Value(id, present::as_shaped("Job", present::job_shown(local_port_job(jid, port, session), self.station_clock())), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Job(present::job_shown(local_port_job(jid, port, session), self.station_clock()))))
   }
   match store::job_held(self.db, st, jid) {
-    Some(j) => {
-      let clock = self.station_clock()
-      let shown = present::as_shaped("Job", present::present_times(present::job_shown(j, clock), clock))
-      return Some(protocol::CoreEvent::Value(id, shown, None))
-    }
+    Some(j) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Job(present::job_shown(j, self.station_clock()))))
     None => ()
   }
   let name = self.station_display_name(st)

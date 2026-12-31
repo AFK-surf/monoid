@@ -5,6 +5,7 @@
 // up by a core after it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -38,6 +39,7 @@ fn protocol_topic_job(station : String, id : String) -> protocol::Topic {
 fn protocol_event_text(ev : protocol::CoreEvent) -> String {
   match ev {
     protocol::CoreEvent::Value(_, v, _) => "value:" + base_codec::json_stringify(v)
+    protocol::CoreEvent::View(_, v) => "value:" + core_bus::view_text(v).1
     protocol::CoreEvent::Err(_, e) => "err:" + e.code + ":" + e.message
     protocol::CoreEvent::Waiting(_) => "waiting"
     _ => "other"

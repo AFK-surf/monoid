@@ -401,7 +401,10 @@ fn ba_buckets(last : Int,length : Int,station : Int) -> base_codec::Json {
 }
 fn ba_job(v : base_codec::Json) -> base_codec::Json {
   let c = ba_clock()
-  present::as_shaped("Job",present::present_times(present::job_shown(v,c),c))
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Job(present::job_shown(v,c))).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("ba_job: " + e)
+  }
 }
 /// real-size output decoration is repeatable for every ASKED variant
 fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {

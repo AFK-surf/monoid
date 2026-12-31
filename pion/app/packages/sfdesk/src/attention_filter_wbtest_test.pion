@@ -432,7 +432,7 @@ fn aft_jobs_source(lit : signals::Signal[Bool], calls : Array[(String, codec::Js
         let v = apv_obj([
           ("lit", if lit.get() { codec::Json::True } else { codec::Json::False }),
           ("ids", codec::Json::Array([apv_s("ws1/st1/j1")])),
-          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("title", apv_s("跑全量测试"))])]))])])),
+          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("name", apv_s("跑全量测试")), ("state", apv_s("running"))])]))])])),
         ])
         return sfbase::Topic::{ value: Some(v), error: Option::None, version: if lit.get() { 2 } else { 1 } }
       }

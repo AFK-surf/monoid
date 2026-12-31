@@ -604,7 +604,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       }
       Some(codec::Json::Array(rows))
     }
-    "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
+    "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([])), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))]))) }
     "chatGpus" => Some(fix_chat_gpus(f.mode))
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
