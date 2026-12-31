@@ -37,6 +37,8 @@ struct CoreSteps {
   mut own_ran : Int
   /// Nesting depth of active `refresh:chat` scopes so `emit_topic_refresh_sliced` records exactly one parent step.
   mut chat_refresh_depth : Int
+  /// Sanitized top-level `prefs.set` patch key names for the current turn (never values or PII).
+  mut prefs_keys : String
   /// The turn under way (`turn_begin`): each step name's own µs summed (what of it no step inside it took), at most
   /// `TURN_NAMES_MOST` names, the rest summed apart; and the steps ended but not yet taken in by one around them, as
   /// spans, so a step's own time is its span less theirs (a step inside another ends before it).
@@ -64,6 +66,7 @@ fn CoreSteps::new() -> CoreSteps {
     taking: "",
     own_ran: 0,
     chat_refresh_depth: 0,
+    prefs_keys: "",
     turn_kinds: [],
     turn_names: [],
     turn_us: [],
@@ -168,6 +171,15 @@ fn CoreSteps::turn_begin(self : CoreSteps) -> Unit {
   self.turn_unnamed_us = 0L
   self.turn_froms.clear()
   self.turn_tos.clear()
+  self.prefs_keys = ""
+}
+
+/// Wire `sync::ClientCore` foreground sub-step timing and sanitized `prefs.set` key-name hooks into `steps`.
+fn wire_fg_step_hooks(core : sync::ClientCore, steps : CoreSteps) -> Unit {
+  core.set_on_fg_step(Some(fn(kind : String, name : String, from : Int64, to : Int64) -> Unit {
+    steps.note_part(kind, name, from, to)
+  }), clock=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } }))
+  core.set_on_prefs_keys(Some(fn(keys : String) -> Unit { steps.prefs_keys = keys }))
 }
 
 /// A step of the turn ended: its own time (its span less the steps that ended inside it, taken off the stack) added to

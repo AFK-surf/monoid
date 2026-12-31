@@ -1,0 +1,37 @@
+// PR-C1 core_runtime tests: fg_detail prefs_keys marker, wire_fg_step_hooks, and turn_begin reset.
+import "base_codec"
+import "sql"
+
+fn pst_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_steps_test: " + msg)
+  }
+}
+
+test "prefs steps: fg_detail omits empty prefs_keys and includes sanitized marker when set" {
+  let empty_steps = base_codec::json_arr([])
+  let report = fg_fixture("{\"top\":[]}")
+  let plain = fg_detail(1000L, 5000L, 0L, 0L, empty_steps, sql::SqlResult::Ok(report))
+  pst_must(base_codec::json_get(plain, "prefs_keys").is_none(), "empty prefs_keys omitted")
+  let with_keys = fg_detail(1000L, 5000L, 0L, 0L, empty_steps, sql::SqlResult::Ok(report), prefs_keys="language,workspace")
+  pst_must(match base_codec::json_get(with_keys, "prefs_keys") { Some(base_codec::Json::Str("language,workspace")) => true; _ => false }, "prefs_keys present")
+}
+
+test "prefs steps: wire_fg_step_hooks wires CoreSteps and turn_begin clears prefs_keys" {
+  let h = Harness::new()
+  let sess = fcst_session(h)
+  let steps = sess.telemetry.steps
+  steps.turn_begin()
+  steps.prefs_keys = "stale"
+  steps.turn_begin()
+  pst_must(steps.prefs_keys == "", "turn_begin clears prefs_keys")
+  unsafe { pion_rt_test_set_mono_us(10_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\",\"appearance\":\"dark\"}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  pst_must(steps.prefs_keys == "appearance,language", "expected appearance,language, got: " + steps.prefs_keys)
+  pst_must(!steps.prefs_keys.contains("zh") && !steps.prefs_keys.contains("dark"), "value leaked into CoreSteps.prefs_keys")
+  pst_must(fcst_step_us(steps, "prefs", "patch") > 0L, "recorded prefs:patch")
+  pst_must(fcst_step_us(steps, "prefs", "db_put") > 0L, "recorded prefs:db_put")
+}

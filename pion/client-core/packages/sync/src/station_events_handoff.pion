@@ -57,6 +57,8 @@ struct StreamHandoff {
   // non-resumed stream sent `since=` and already triggered its opening snapshot (`on_connected`); suppress its redundant
   // opening handshake `event: missed` without suppressing any later mid-stream `missed`
   mut opening_missed_pending : Bool
+  /// Why the latest stream open triggered a snapshot/round (`no_since` / `no_resumed_hdr` / `another` / `other`).
+  mut last_open_cause : String
   // cold start restored cursor resumed on the stream, but its shared-list reconciliation has not committed yet
   mut restored_shared_pending : Bool
   // whether the last `/sessions` list failure was transient (5xx or transport) and eligible for bounded retry
@@ -115,6 +117,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     threads_gone: [],
     overview_pending: false,
     opening_missed_pending: false,
+    last_open_cause: "",
     restored_shared_pending: false,
     sessions_retryable: false,
     sessions_req_id: 0L,
@@ -153,8 +156,14 @@ fn StationEvents::restore_connected(self : StationEvents) -> Unit {
 fn StationEvents::end_live_stream(self : StationEvents) -> Unit {
   self.handoff.live_epoch += 1L
   self.handoff.opening_missed_pending = false
+  self.handoff.last_open_cause = ""
   self.handoff.confirm_refresh_rerun = None
   self.handoff.sessions_active = None
+}
+
+/// Cause recorded for the latest stream open on this station.
+pub fn StationEvents::last_open_cause(self : StationEvents) -> String {
+  if self.handoff.last_open_cause.length() > 0 { self.handoff.last_open_cause } else { "other" }
 }
 
 fn StationEvents::detail_left_begin(self : StationEvents, key : String) -> Int64 {

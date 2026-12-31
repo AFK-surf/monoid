@@ -368,7 +368,7 @@ fn held_entries(entries : base_codec::Json, most : Int, writes : Bool = false) -
 }
 
 /// Keep only the fields that identify a statement and measure its cost. Never send SQL text in core.fg.
-fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, steps : base_codec::Json, report : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
+fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, steps : base_codec::Json, report : sql::SqlResult[base_codec::Json], prefs_keys : String = "") -> base_codec::Json {
   let attrs : Array[(String, base_codec::Json)] = []
   if cpu_from >= 0L && cpu_now >= cpu_from {
     attrs.push(("cpu_ms", base_codec::json_int64((cpu_now - cpu_from) / 1000L)))
@@ -405,6 +405,9 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
     _ => ()
   }
   attrs.push(("sql", base_codec::json_arr(rows)))
+  if prefs_keys.length() > 0 {
+    attrs.push(("prefs_keys", base_codec::json_str(prefs_keys)))
+  }
   base_codec::json_obj(attrs)
 }
 
@@ -474,7 +477,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
           Some(fn() -> base_codec::Json {
             let cpu = read_cpu()
             let t = sql::statements(sess.sh)
-            fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), take_snap())
+            fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), take_snap(), prefs_keys=slot_dev(sess).telemetry.steps.prefs_keys)
           })
         } else { None }
         match fg_record(h, now_ms, held_us, r, detail=detail, stations=sess.station_online.length()) {
