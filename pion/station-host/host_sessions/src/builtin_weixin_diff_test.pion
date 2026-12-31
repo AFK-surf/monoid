@@ -1369,3 +1369,501 @@ test "builtin_weixin_rebind_guards_post_media_and_send" (w : World) {
   })
   wxdiff_clear_env()
 }
+
+fn wxdiff_backlog_body() -> String {
+  let long_cjk = "这是一段用于测试微信内置插件两百条积压消息的中文长文本内容，包含标点符号和连续文字。"
+  let sb = StringBuilder::new()
+  sb.write_string("{\"ret\":0,\"get_updates_buf\":\"cur-backlog-260\",\"msgs\":[")
+  for i in 0..<200 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"message_type\":1,\"message_id\":\"txt-")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-bl-")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"[")
+    sb.write_string(i.to_string())
+    sb.write_string("] ")
+    sb.write_string(long_cjk)
+    sb.write_string("\"}}]}")
+  }
+  for i in 0..<60 {
+    sb.write_string(",{\"message_type\":1,\"message_id\":\"img-")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-im-")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"item_list\":[{\"type\":2,\"image_item\":{\"hd_size\":4096,\"media\":{\"full_url\":\"https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=eqp-")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"aes_key\":\"MDEyMzQ1Njc4OWFiY2RlZg==\"}}}]}")
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("backlog")
+  let cid = "wx-backlog"
+  wxdiff_write_cfg(data, cid)
+  let cfg = wxdiff_cfg("ws-1", cid)
+  // Seed full 1000-entry seenIds cache to measure worst-case dedup cost.
+  let seen : Array[String] = []
+  for i in 0..<1000 { seen.push("old-seen-" + i.to_string()) }
+  wxdiff_ck(host_connects::save_weixin_state(data, cfg, host_connects::WeixinBindingState::{
+    cursor: "cur-0",
+    seen_ids: seen,
+    context_tokens: [("user@im.wechat", "ctx-0")],
+    threads: [("user@im.wechat", "user@im.wechat.bind-1")],
+  }), "seed weixin-state.json")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let body = wxdiff_backlog_body()
+  io_eprintln(w, "BACKLOG_BENCH payload_bytes=" + body.length().to_string())
+  let m = match builtin_wx_manifest_for(cfg) {
+    Ok(mm) => mm
+    Err(e) => panic("manifest: " + e)
+  }
+  wxdiff_ck(m.limits.fuel_per_call == 100000000L, "fuelPerCall=100M")
+  wxdiff_ck(m.limits.max_async_steps == 16L, "maxAsyncSteps=16")
+  let got_ids : Mutex[Array[String]] = Mutex::new([])
+  let got_media : AtomicInt = AtomicInt::new(0)
+  let said_logs : Mutex[Array[String]] = Mutex::new([])
+  let stop = host_runtime::CancelToken::new()
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let wake = host_runtime::subscribe(stop)
+  let poll_sent = AtomicInt::new(0)
+  let body_imm = body.to_bytes().to_imm()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        let n = poll_sent.fetch_add(1) + 1
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          if n == 1 {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], body_imm.to_bytes().to_string()))
+          } else {
+            // Keep subsequent polls open until test cancels.
+            let wc : Channel[Bool] = Channel::new(1)
+            let dl = clock_monotonic_us() / 1000L + 5000L
+            while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < dl {
+              let _ = wc.recv_timeout(20L)
+            }
+            replies.push(proto::AsyncResult::Failed(req.id, "cancelled", "stop"))
+          }
+        }
+        if !host_runtime::cancelled(stop) {
+          host_plugins::finish_async_http_job(job, replies, [].to_imm())
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let dcfg = wxdiff_cfg("ws-1", cid)
+      let dm = match builtin_wx_manifest_for(dcfg) {
+        Ok(mm) => mm
+        Err(e) => panic("manifest: " + e)
+      }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(host, _ms) {
+          if station_connects::is_trusted_ilink_host(host) { Ok(["101.226.134.1"]) } else { Err("untrusted") }
+        },
+        send: fn(_ask, _ms) { Err("unexpected sync send") },
+      }
+      let bot_token = dcfg.weixin_bot_token.trim()
+      let env = host_plugins::CallEnv::{
+        secret: fn(_pid, key, host) {
+          if key == "bot_token" && station_connects::is_trusted_ilink_host(host) && bot_token != "" {
+            Ok(host_plugins::Secret::{ value: bot_token, active: fn() { !host_runtime::cancelled(stop) } })
+          } else {
+            Err(proto::policy_err("secret_unavailable", "no secret"))
+          }
+        },
+        net,
+        stop,
+        now_ms: clock_monotonic_us() / 1000L,
+        clock: fn() { clock_monotonic_us() / 1000L },
+      }
+      let media_hooks = host_plugins::disk_media_hooks(media_dir)
+      let on_event = fn(ev : host_plugins::ConnectEvent) -> Result[Unit, (String, String)] {
+        if ev.event_type == "message" {
+          let mid = proto::jstr_or(ev.payload, "messageId", "")
+          got_ids.with_lock(fn(xs) { xs.push(mid) })
+          if proto::jarr(ev.payload, "attachments").length() > 0 {
+            let _ = got_media.fetch_add(1)
+          }
+        } else if ev.event_type == "status" {
+          io_eprintln(w, "BACKLOG_STATUS state=" + proto::jstr_or(ev.payload, "state", "") + " detail=" + proto::jstr_or(ev.payload, "detail", ""))
+        }
+        Ok(())
+      }
+      let wire = host_plugins::Wire::{
+        open: fn(_m, _u, _s, _g, _dl) { Err(proto::policy_err("ws_disabled", "http_poll")) },
+        send: fn(_c, _p, _b) { Err("ws_disabled") },
+        close: fn(_c) { () },
+      }
+      let driver = host_plugins::ConnectDriver::new(
+        tools,
+        dcfg.workspace,
+        BUILTIN_WX_PLUGIN_ID,
+        dm,
+        host_connects::BUILTIN_WX_WASM_SHA256,
+        wasm_imm.to_bytes(),
+        wire,
+        env,
+        fn(_m) { () },
+        instance_id=dcfg.id,
+        config=builtin_wx_config(dcfg),
+        on_event=Some(on_event),
+        media=Some(media_hooks),
+        async_transport=Some(async_ch),
+        async_wake=-1,
+        media_dir=media_dir,
+        enforce_emit_rate_limit=false,
+        kv_hook=Some(builtin_wx_kv_hook(data, dcfg)),
+        media_hook=Some(builtin_wx_media_hook(dcfg, media_hooks, data=data)),
+      )
+      driver.said = fn(msg) {
+        said_logs.with_lock(fn(xs) { xs.push(msg) })
+        io_eprintln(w, "BACKLOG_SAID " + msg)
+      }
+      let drained : Channel[String] = Channel::new(1)
+      driver.run(inbox, stop, drained)
+      async_ch.close()
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let dl = clock_monotonic_us() / 1000L + 20000L
+    while clock_monotonic_us() / 1000L < dl {
+      let n_got = got_ids.with_lock(fn(xs) { xs.length() })
+      let cur = match host_connects::read_weixin_state(data, cfg) { Some(st) => st.cursor; None => "" }
+      let n_said = said_logs.with_lock(fn(xs) { xs.length() })
+      if (n_got >= 260 && cur == "cur-backlog-260") || n_said > 0 {
+        // Give one brief moment for state save or extra logs
+        if cur == "cur-backlog-260" || n_said > 0 { break }
+      }
+      let _ = wait_ch.recv_timeout(25L)
+    }
+    let final_got = got_ids.with_lock(fn(xs) { xs.length() })
+    let final_media = got_media.load()
+    let final_cur = match host_connects::read_weixin_state(data, cfg) { Some(st) => st.cursor; None => "" }
+    let logs = said_logs.with_lock(fn(xs) { xs.join(" | ") })
+    io_eprintln(w, "BACKLOG_RESULT got=" + final_got.to_string() + " media=" + final_media.to_string() + " cursor=" + final_cur + " polls=" + poll_sent.load().to_string() + " logs=" + logs)
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    async_ch.close()
+    let _ = done_driver.recv_timeout(5000L)
+    wxdiff_ck(final_got == 260, "expected 260 messages, got " + final_got.to_string() + " cursor=" + final_cur + " logs=" + logs)
+    wxdiff_ck(final_media == 60, "expected 60 media messages, got " + final_media.to_string())
+    wxdiff_ck(final_cur == "cur-backlog-260", "expected cursor cur-backlog-260, got " + final_cur)
+    wxdiff_ck(logs == "", "expected clean logs without max_async_steps or OOF, got: " + logs)
+  })
+  if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+}
+
+test "builtin_weixin_transient_poll_quiet_until_3rd_and_fatal_immediate" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("pollquiet")
+  let cid = "wx-quiet"
+  wxdiff_write_cfg(data, cid)
+  let cfg = wxdiff_cfg("ws-1", cid)
+  wxdiff_ck(host_connects::save_weixin_state(data, cfg, host_connects::WeixinBindingState::{
+    cursor: "cur-q0",
+    seen_ids: [],
+    context_tokens: [],
+    threads: [],
+  }), "seed weixin-state.json")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let events : Mutex[Array[String]] = Mutex::new([])
+  let stop = host_runtime::CancelToken::new()
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let now_off = AtomicInt::new(0)
+  let now_ms = fn() -> Int64 { 1700000000000L + now_off.load().to_int64() }
+  let wake = host_runtime::subscribe(stop)
+  // Step sequence of (kind, status, body):
+  // 1: net err -> quiet (1)
+  // 2: HTTP 502 -> quiet (2)
+  // 3: 200 OK -> connected, resets attempts to 0
+  // 4: HTTP 503 -> quiet (1)
+  // 5: HTTP 500 -> quiet (2)
+  // 6: net err -> degraded (3)
+  // 7: 200 OK -> connected
+  // 8: HTTP 401 -> degraded immediately (1)
+  // 9: 200 OK -> connected
+  // 10: HTTP 403 -> degraded immediately (1)
+  // 11: 200 OK -> connected
+  // 12: 200 ret=-14 -> degraded immediately
+  let count_state = fn(target : String) -> Int {
+    events.with_lock(fn(xs) {
+      let mut n = 0
+      for x in xs {
+        if x.starts_with(target + ":") { n = n + 1 }
+      }
+      n
+    })
+  }
+  let last_ev = fn() -> String {
+    events.with_lock(fn(xs) { if xs.length() > 0 { xs[xs.length() - 1] } else { "" } })
+  }
+  let poll_n = AtomicInt::new(0)
+  let wait_poll = fn(want : Int) {
+    let wc : Channel[Bool] = Channel::new(1)
+    let dl = clock_monotonic_us() / 1000L + 10000L
+    while poll_n.load() < want && clock_monotonic_us() / 1000L < dl {
+      // Advance virtual clock only enough to fire backoff timers promptly.
+      let _ = now_off.fetch_add(10000)
+      inbox.nudge()
+      let _ = wc.recv_timeout(15L)
+    }
+    wxdiff_ck(poll_n.load() >= want, "timed out waiting for poll " + want.to_string() + ", at " + poll_n.load().to_string())
+  }
+  let settle_ms = fn(ms : Int64) {
+    let wc : Channel[Bool] = Channel::new(1)
+    let _ = wc.recv_timeout(ms)
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let job_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(8)
+    spawn(s, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        let _ = job_ch.send(job)
+      }
+      job_ch.close()
+    })
+    spawn(s, fn() -> Unit {
+      let dcfg = wxdiff_cfg("ws-1", cid)
+      let dm = match builtin_wx_manifest_for(dcfg) {
+        Ok(mm) => mm
+        Err(e) => panic("manifest: " + e)
+      }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(host, _ms) {
+          if station_connects::is_trusted_ilink_host(host) { Ok(["101.226.134.1"]) } else { Err("untrusted") }
+        },
+        send: fn(_ask, _ms) { Err("unexpected sync send") },
+      }
+      let bot_token = dcfg.weixin_bot_token.trim()
+      let env = host_plugins::CallEnv::{
+        secret: fn(_pid, key, host) {
+          if key == "bot_token" && station_connects::is_trusted_ilink_host(host) && bot_token != "" {
+            Ok(host_plugins::Secret::{ value: bot_token, active: fn() { !host_runtime::cancelled(stop) } })
+          } else {
+            Err(proto::policy_err("secret_unavailable", "no secret"))
+          }
+        },
+        net,
+        stop,
+        now_ms: now_ms(),
+        clock: fn() { now_ms() },
+      }
+      let media_hooks = host_plugins::disk_media_hooks(media_dir)
+      let on_event = fn(ev : host_plugins::ConnectEvent) -> Result[Unit, (String, String)] {
+        if ev.event_type == "status" {
+          let st = proto::jstr_or(ev.payload, "state", "")
+          let det = proto::jstr_or(ev.payload, "detail", "")
+          events.with_lock(fn(xs) { xs.push(st + ":" + det) })
+        }
+        Ok(())
+      }
+      let wire = host_plugins::Wire::{
+        open: fn(_m, _u, _s, _g, _dl) { Err(proto::policy_err("ws_disabled", "http_poll")) },
+        send: fn(_c, _p, _b) { Err("ws_disabled") },
+        close: fn(_c) { () },
+      }
+      let driver = host_plugins::ConnectDriver::new(
+        tools,
+        dcfg.workspace,
+        BUILTIN_WX_PLUGIN_ID,
+        dm,
+        host_connects::BUILTIN_WX_WASM_SHA256,
+        wasm_imm.to_bytes(),
+        wire,
+        env,
+        fn(_m) { () },
+        instance_id=dcfg.id,
+        config=builtin_wx_config(dcfg),
+        on_event=Some(on_event),
+        media=Some(media_hooks),
+        async_transport=Some(async_ch),
+        async_wake=-1,
+        media_dir=media_dir,
+        enforce_emit_rate_limit=false,
+        kv_hook=Some(builtin_wx_kv_hook(data, dcfg)),
+        media_hook=Some(builtin_wx_media_hook(dcfg, media_hooks, data=data)),
+      )
+      let drained : Channel[String] = Channel::new(1)
+      driver.run(inbox, stop, drained)
+      async_ch.close()
+      let _ = done_driver.send(true)
+    })
+    let answer_next = fn(kind : String, status : Int, body : String) {
+      let job = match job_ch.recv_timeout(10000L) {
+        Ok(Some(j)) => j
+        _ => panic("missing async job for step " + (poll_n.load() + 1).to_string())
+      }
+      let _ = poll_n.fetch_add(1)
+      let replies : Array[proto::AsyncResult] = []
+      for req in job.requests {
+        if kind == "fail" {
+          replies.push(proto::AsyncResult::Failed(req.id, "network", body))
+        } else {
+          replies.push(proto::AsyncResult::HttpResponse(req.id, status, [], body))
+        }
+      }
+      host_plugins::finish_async_http_job(job, replies, [].to_imm())
+    }
+    let advance_timer = fn(ms : Int) {
+      let _ = now_off.fetch_add(ms)
+      inbox.nudge()
+    }
+    // 1 & 2: transient failures stay quiet
+    answer_next("fail", 0, "transient timeout 1")
+    settle_ms(40L)
+    wxdiff_ck(count_state("degraded") == 0, "1st transient network failure must not emit degraded")
+    advance_timer(5000)
+
+    answer_next("http", 502, "bad gateway")
+    settle_ms(40L)
+    wxdiff_ck(count_state("degraded") == 0, "2nd transient HTTP 502 must not emit degraded")
+    advance_timer(5000)
+
+    // 3: recovery resets counter
+    answer_next("http", 200, "{\"ret\":0,\"msgs\":[]}")
+    settle_ms(40L)
+    wxdiff_ck(count_state("degraded") == 0 && count_state("connected") == 1, "recovery emitted connected with 0 degraded")
+
+    // 4 & 5: two more transient failures after reset stay quiet
+    answer_next("http", 503, "unavailable")
+    settle_ms(40L)
+    wxdiff_ck(count_state("degraded") == 0, "1st HTTP 503 after recovery must not emit degraded")
+    advance_timer(5000)
+
+    answer_next("http", 500, "server error")
+    settle_ms(40L)
+    wxdiff_ck(count_state("degraded") == 0, "2nd HTTP 500 after recovery must not emit degraded")
+    advance_timer(5000)
+
+    // 6: 3rd consecutive failure emits degraded
+    answer_next("fail", 0, "transient timeout 3")
+    settle_ms(60L)
+    wxdiff_ck(count_state("degraded") == 1, "3rd consecutive failure must emit degraded, got " + count_state("degraded").to_string())
+    advance_timer(10000)
+
+    // 7: recovery emits connected again
+    answer_next("http", 200, "{\"ret\":0,\"msgs\":[]}")
+    settle_ms(60L)
+    wxdiff_ck(count_state("connected") == 2, "recovery after degraded must emit connected")
+
+    // 8: HTTP 401 emits degraded immediately on attempt 1
+    answer_next("http", 401, "unauthorized")
+    settle_ms(60L)
+    wxdiff_ck(count_state("degraded") == 2 && last_ev().contains("401"), "HTTP 401 must emit degraded immediately: " + last_ev())
+    advance_timer(5000)
+
+    // 9: recover
+    answer_next("http", 200, "{\"ret\":0,\"msgs\":[]}")
+    settle_ms(40L)
+
+    // 10: HTTP 403 emits degraded immediately on attempt 1
+    answer_next("http", 403, "forbidden")
+    settle_ms(60L)
+    wxdiff_ck(count_state("degraded") == 3 && last_ev().contains("403"), "HTTP 403 must emit degraded immediately: " + last_ev())
+    advance_timer(5000)
+
+    // 11: recover
+    answer_next("http", 200, "{\"ret\":0,\"msgs\":[]}")
+    settle_ms(40L)
+
+    // 12: ret=-14 emits degraded immediately
+    answer_next("http", 200, "{\"ret\":-14}")
+    settle_ms(60L)
+    wxdiff_ck(count_state("degraded") == 4 && last_ev().contains("-14"), "ret=-14 must emit degraded immediately: " + last_ev())
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    async_ch.close()
+    let _ = done_driver.recv_timeout(5000L)
+    let _ = wait_poll
+  })
+  if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+}
+
+test "builtin_weixin_notify_start_stop_and_post_recheck" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("notify")
+  let cid = "wx-notify"
+  wxdiff_write_cfg(data, cid)
+  let cfg = wxdiff_cfg("ws-1", cid)
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let standin = wxdiff_standin_new()
+  let standin_stop = host_runtime::CancelToken::new()
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, standin_stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinConnectRun::{
+      connect_id: cid,
+      gen: 997L,
+      config_hash: "fp-notify",
+      media_dir,
+      stop,
+      ended: done_driver,
+      inbox: Mutex::new(Some(inbox)),
+      connected: AtomicInt::new(0),
+    }
+    BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let wc : Channel[Bool] = Channel::new(1)
+    let dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < dl {
+      let _ = wc.recv_timeout(20L)
+    }
+    let has_start = standin.hits.with_lock(fn(xs) { xs.contains("/ilink/bot/msg/notifystart") })
+    wxdiff_ck(has_start, "expected /ilink/bot/msg/notifystart before poll")
+
+    // Rebind on disk and confirm builtin_wx_post re-checks right after fetching the driver.
+    let rebound = "{\"connects\":[{\"id\":\"" + cid + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"wx-tok-2\",\"botId\":\"bot-2@im.bot\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-2\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+    wxdiff_ck(station_sys::write_file_atomic(data + "/config.json", rebound.to_bytes(), mode=384), "write rebound config")
+    match builtin_wx_post(cid, "user@im.wechat", "must not send", None, [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1") {
+      Some(Err(e)) => wxdiff_ck(e.contains("binding was replaced"), "expected binding replaced error, got: " + e)
+      _ => wxdiff_ck(false, "builtin_wx_post must abort after rebind")
+    }
+    wxdiff_ck(standin.sent_bodies.with_lock(fn(xs) { xs.length() == 0 }), "0 stale sends hit standin")
+
+    BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove(cid) })
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    // Wait for driver exit (which sends notifystop to the still-open standin).
+    let _ = done_driver.recv_timeout(5000L)
+    let has_stop = standin.hits.with_lock(fn(xs) { xs.contains("/ilink/bot/msg/notifystop") })
+    wxdiff_ck(has_stop, "expected /ilink/bot/msg/notifystop on driver exit")
+    wxdiff_stop_standin(w, standin_stop, port)
+  })
+  wxdiff_clear_env()
+}
