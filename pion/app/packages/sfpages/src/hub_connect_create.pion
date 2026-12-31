@@ -479,7 +479,7 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
             // (its panel opened as it is made where a fixture's mode asks it, once)
             let ask = hub_model_asked.v
             hub_model_asked.v = false
-            triple_field_node(q)
+            sf::on_words_line_node(q, by=ui::Space::S2_5.px())
             model_triple_node(q, d.src, hub_pick_station(d.here), hub_draft_of(d, route), ask_open=ask)
           }
           2 => {

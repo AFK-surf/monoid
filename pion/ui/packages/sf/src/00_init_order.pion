@@ -3371,9 +3371,14 @@ fn title_row_under() -> ui::Style {
 // origin: panel_centred_node.mbt:476:1:24:24
 let top_pad : Double = 12.0
 
+/// How far in from its sides and its top what a panel at a share of the window down holds stands: its rows' grounds.
+pub fn top_share_pad() -> Double {
+  if comma_look_now() { panel_rows_in() } else { top_pad }
+}
+
 // origin: panel_centred_node.mbt:480:1:34:34
 fn top_share_body() -> ui::Style {
-  css_kept(184, "pt=S0")
+  style_kept(184, fn() { if comma_look_now() { ui::css("pt=S0 pb=S0") } else { ui::css("pt=S0") } })
 }
 
 // origin: panel_list_node.mbt:10:1:32:32

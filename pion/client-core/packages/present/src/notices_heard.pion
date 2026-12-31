@@ -300,7 +300,8 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
     }
     match old {
       Some(o) => {
-        next.told = o.told
+        // (one they let go of is one they know of: asked again (`undismiss`), it is not told)
+        if !nh_let_go(base_codec::json_get(row, "need")) { next.told = o.told }
         next.mentioned_seq = o.mentioned_seq
       }
       None => next.mentioned_seq = 0L
@@ -441,15 +442,12 @@ fn nh_add(into : Array[views::NoticeItemInput], station : String, row : base_cod
   notice
 }
 
-/// `seen`: how a row stands now.
+/// `seen`: how a row stands now. What it asks, let go of or not: asked again (`undismiss`), it is one told before.
 pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
   let decision : Option[Int64] = match views::card_of_row(row) {
-    Some(c) => match base_codec::json_get(c, "dismissed") {
-      Some(base_codec::Json::Bool(true)) => None
-      _ => match base_codec::json_get(c, "seq") {
-        Some(v) => json_i64_of(v)
-        None => None
-      }
+    Some(c) => match base_codec::json_get(c, "seq") {
+      Some(v) => json_i64_of(v)
+      None => None
     }
     None => None
   }
@@ -466,20 +464,23 @@ fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
   }
 }
 
-/// `needSeq`: the message its agent's need without a card asks with, while it waits for its people (the row's `need`,
-/// not let go).
+/// `needSeq`: the message its agent's need without a card asks with (the row's `need`), let go of or not.
 fn nh_need_seq(row : base_codec::Json) -> Option[Double] {
   let need = match base_codec::json_get(row, "need") {
     Some(n) => n
     None => return None
   }
-  let dismissed = match base_codec::json_get(need, "dismissed") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
   match base_codec::json_get(need, "seq") {
-    Some(base_codec::Json::Num(n, _)) => if dismissed { None } else { Some(n) }
+    Some(base_codec::Json::Num(n, _)) => Some(n)
     _ => None
+  }
+}
+
+/// Whether the viewer let go of what `ask` (a row's card or its need) asks of them.
+fn nh_let_go(ask : Option[base_codec::Json]) -> Bool {
+  match ask {
+    Some(a) => match base_codec::json_get(a, "dismissed") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    None => false
   }
 }
 
@@ -727,7 +728,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     }
   }
   match card {
-    Some(c) => if now.decision.is_some() && now.decision != then.decision {
+    Some(c) => if now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
       if !asks_me {
         return None
       }
@@ -758,8 +759,8 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     text = i18n::tr(lang, "core-misc.notice.file")
   }
   // Blocked on what it asks that waits for them and was not told yet: not on an ask told before (woken by a job between,
-  // it ends blocked on it again), nor on one answered since (nothing waits for them).
-  if now.state == Some("block") && card.is_none() && now.told.is_some() && now.told != then.told {
+  // it ends blocked on it again), nor on one answered since or let go of (nothing waits for them).
+  if now.state == Some("block") && card.is_none() && now.told.is_some() && now.told != then.told && !nh_let_go(base_codec::json_get(row, "need")) {
     if !asks_me {
       return None
     }

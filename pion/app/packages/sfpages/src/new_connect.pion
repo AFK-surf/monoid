@@ -524,7 +524,7 @@ fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f
           (core.push)(.Profiles(f.station))
         }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       } else {
-        triple_field_node(p)
+        sf::on_words_line_node(p, by=ui::Space::S2_5.px())
         model_triple_node(p, src, f.station, "connect-new:" + f.form)
       }
     }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -838,7 +838,7 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
         // pressed, copied, as a login's device code is (login_card.pion's copy and its toast)
         // (in Comma's look on the line of the words over and under it, its ground out past it: login_code_room)
         s.box(fn(at) {
-          if sf::in_even_panel_node(at) { at.margin(.Is((-ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore }
+          sf::on_words_line_node(at, by=ui::Space::S2_5.px())
           sfbase::login_code_node(at, code, fn(c) { sfbase::copy_out(c, said=sf::t("web-pages.connect.telegram.codeCopied")) })
         }, loc="src/sfpages/new_connect.pion@stillfail")
         |> ignore

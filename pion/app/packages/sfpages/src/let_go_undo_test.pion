@@ -207,6 +207,39 @@ test "a card let go of whose station cannot take it back, or that can be asked a
 }
 
 ///|
+test "忽略 pressed in a window closed before its answer: that answer is taken still, the card back in the other windows at once where it was not done, else once the chat's view goes on asking it" {
+  for done in [true, false] {
+    let at = if done { "done" } else { "not done" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    sfbase::window_shells_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = sfbase::shell_answers(dec_src(signals::signal(Option::None), calls, held=held))
+    let t = dec_new_row(390.0, src, fn() { dec_msg("asked") }, comma=true, view=fn() { dec_view(back=8.0) })
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    sfbase::window_shell_begin(1)
+    t.click(.Button, label="忽略")
+    sfbase::window_shells_reset()
+    settle()
+    if t.find("已忽略") is Option::None || lgu_offers(t, "忽略") { panic(at + ": not let go of at the press") }
+    (held[0])(if done { lgu_done() } else { lgu_failed() })
+    settle()
+    if done {
+      if t.find("已忽略") is Option::None { panic(at + ": its card back at the answer") }
+      t.run_for(let_go_waits_ms)
+    }
+    if let_go_said.length() != 0 || t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": held for good, the answer not taken") }
+  }
+  sf::set_comma_look(false)
+  sfbase::window_shells_reset()
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 test "what a chat needs at its end let go of: 忽略 pressed twice is one call; the line saying so with 撤销 beside it, which asks it again" {
   let s = dec_states()
   for comma in [true, false] {

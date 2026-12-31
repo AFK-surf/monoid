@@ -1926,9 +1926,7 @@ fn preset_action_tile(v : view::View, icon : String) -> Unit {
 /// A row's ×, in node `v`: named 移除; in a sheet or a dialog in Comma's look its icon on the line of the panel's words.
 fn preset_drop_node(v : view::View, press : () -> Unit) -> Unit {
   let key = sf::icon_button_node(v, "close", fn() { sf::t("web-main.preset.remove") }, press, size=preset_dir_x, loc="src/sfpages/presets.pion@stillfail")
-  if sf::in_even_panel_node(v) {
-    key.margin(.Is((0.0, 0.0, (sf::panel_icon_size - preset_dir_x) / 2.0, 0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
-  }
+  sf::on_words_line_node(key, by=(preset_dir_x - sf::panel_icon_size) / 2.0, at_end=true)
 }
 
 ///|

@@ -353,7 +353,7 @@ fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
       |> ignore
       sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
       // (in Comma's look its first key's words on the line of the panel's words, its ground out past it)
-      if sf::in_even_panel_node(root) { bar.margin(.Is((-ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore }
+      sf::on_words_line_node(bar, by=ui::Space::S2_5.px())
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore

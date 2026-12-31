@@ -141,6 +141,15 @@ pub fn in_even_panel_node(v : view::View) -> Bool {
 }
 
 ///|
+/// A control `key` with no ground of its own in such a body (in_even_panel_node): its words or its icon, `by` in from its
+/// side, on the line of the panel's words at its start, or at its end (`at_end`), its ground out past them.
+pub fn on_words_line_node(key : view::View, by~ : Double, at_end~ : Bool = false) -> Unit {
+  if in_even_panel_node(key) {
+    key.margin(.Is(if at_end { (0.0, 0.0, -by, 0.0) } else { (-by, 0.0, 0.0, 0.0) }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+  }
+}
+
+///|
 /// Which of what a dialog in the middle of the window holds takes the keyboard's focus as the dialog opens, where what
 /// it holds says one (panel_opens_on_node): lent by panel_centred_node to its dialog, read as all it holds is made. A
 /// field it opens to be typed in is panel_field_lent's, on every way a panel is shown.
@@ -509,10 +518,11 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       menu_item_corner()
     } else if sheet_listed {
       row_corner
-    } else if across > 0.0 || drawer_out > 0.0 {
+    } else if !comma && (across > 0.0 || drawer_out > 0.0) {
       dialog_card_corner
     } else {
-      // (a drawer's whose ground stands at its column: drawer)
+      // (a drawer's whose ground stands at its column: drawer; in Comma's look every row's, panel_rows_in in from the
+      // panel's corners: concentric with them, as panel_row_corner's)
       dialog_row_corner
     }
     if foot is Some(_) {

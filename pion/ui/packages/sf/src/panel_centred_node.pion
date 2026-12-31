@@ -124,7 +124,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that)
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, w()))) }), loc="src/controls/panel_centred_node.pion@ui")
       // (dialog_box: dialog_pad over its title and in at its sides; each part out to them, the padding inside it)
-      .padding(.Is(if top_share > 0.0 { (top_pad, top_pad, top_pad, top_pad) } else { (dialog_pad(), dialog_pad(), dialog_pad(), 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
+      .padding(.Is(if top_share > 0.0 { (top_share_pad(), top_share_pad(), top_share_pad(), top_share_pad()) } else { (dialog_pad(), dialog_pad(), dialog_pad(), 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
       .radius(.Is(r), loc="src/controls/panel_centred_node.pion@ui")
       |> ignore
       if x.solid_panel {
@@ -144,7 +144,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (a press on it its own: not outside it)
       |> ground_node
       |> ignore
-      corner_card_node(d, fn() { r }, inset=fn() { if top_share > 0.0 { top_pad } else { dialog_pad() } })
+      corner_card_node(d, fn() { r }, inset=fn() { if top_share > 0.0 { top_share_pad() } else { dialog_pad() } })
       // (where what it holds starts: under an untitled one's close button; right under its own head row where it heads
       // itself (`heads_itself`: in the title's place, clear of the close button over its corner), which keeps what space
       // it wants under it; a title's gap else)

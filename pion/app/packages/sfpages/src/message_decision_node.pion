@@ -3253,11 +3253,15 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double, undo~ : Bo
   let what = if undo { sf::t("android-chat.archived.undo") } else { sf::t("web-main.decisions.dismissWhat") }
   // (this press's alone: one pressed since stands)
   let stands = fn() { last() is Some(s) && s.press == press }
+  // (what was pressed is said in every window: its answer is taken once the one it was pressed in closed too)
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
   sfbase::act(src, what, "", "decision.dismiss", codec::Json::Object(p), ok=fn(_) {
     if stands() { let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: true }) }
   }, failed=fn() {
     if stands() { let_go_said.remove(k, loc="src/sfpages/message_decision_node.pion@stillfail") }
   })
+  settings::answer_process.v = was
 }
 
 ///|
@@ -3562,7 +3566,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
       }
       others.push(.Move(sf::t("web-main.chat.moveFull"), true))
     }
-    others.push(.Dismiss(sf::t("web-main.chat.switchStation.dismiss")))
+    others.push(.Dismiss(sf::t("web-pages.security.trustDismiss")))
     Standing::{
       face: .Mark("move"),
       who: Option::None,

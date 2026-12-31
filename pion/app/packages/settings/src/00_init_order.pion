@@ -1231,7 +1231,7 @@ fn mark_body_wide() -> ui::Style {
 }
 
 fn mark_body_narrow() -> ui::Style {
-  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(if sf::comma_look_now() { sf::card_pad_now() } else { sf::panel_words })) })
+  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(sf::card_pad_now())) })
 }
 
 // origin: station_mark.mbt:618:1:26:26
