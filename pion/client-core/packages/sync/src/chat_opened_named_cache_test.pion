@@ -352,7 +352,7 @@ test "chat_opened single station reads the same columns and searches primary key
     for row in rows {
       let detail = sql::col_text(row, 3)
       onc_must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN m") && !detail.starts_with("SCAN chat_opened_named"), detail)
-      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") { searches += 1 }
+      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") || (stmt == store::sql_chat_opened_named_station() && detail.starts_with("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND ")) { searches += 1 }
       if detail.starts_with("SEARCH moved USING PRIMARY KEY (station=?)") { probe = true }
     }
     if stmt == store::sql_moved_stations_for_station() {
