@@ -1250,3 +1250,40 @@ test "chat_bar: Find below the three actions in the chat's own menu" {
   board_tap_words(t, "分类")
   if !(t.find("移至文件夹…") is Some(_) && t.find("设置标签") is Some(_)) { panic("missing organization choices: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }
+
+///|
+test "小屏: composer right capsule segments hover flat with zero corner faults" {
+  new_run()
+  let src = sffixture::fixture("chat-colab-gpu-crowded")
+  open_fixture_over("chat-colab-gpu-crowded", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sfapp/chat_bar_node_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let labels = [
+    sfbase::tr("android-misc.jobs.services"),
+    sf::t("web-pages.chat.screen"),
+    sf::t("web-pages.chat.subchats"),
+    sf::t("web-pages.chat.colabGpu"),
+  ]
+  for label in labels {
+    let hits = collections::arr_filter(t.all(.Button), fn(b) { b.label == label && b.rect.1 > 400.0 && b.rect.3 == 30.0 })
+    if hits.length() != 1 { panic("小屏: expected one right capsule segment for \{label}, got \{hits.length()}") }
+    let r = hits[0].rect
+    t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut lit_flat = false
+    for d in tree.drawn() {
+      if (d.h - r.3).abs() < 0.5 && (d.y - r.1).abs() < 0.5 && (d.x - r.0).abs() < 0.5 && (d.w - r.2).abs() < 0.5 && d.radius < 0.5 {
+        lit_flat = true
+      }
+    }
+    if !lit_flat { panic("小屏: \{label} segment hover highlight should be flat-cut (radius 0) inside the clipped capsule") }
+    let rounded_lit = collections::arr_filter(tree.drawn(), fn(d) {
+      (d.h - r.3).abs() < 0.5 && (d.y - r.1).abs() < 0.5 && (d.x - r.0).abs() < 0.5 && (d.w - r.2).abs() < 0.5 && d.radius >= 0.5
+    })
+    if rounded_lit.length() > 0 { panic("小屏: \{label} segment drew rounded hover highlight(s): count=\{rounded_lit.length()} radius=\{rounded_lit[0].radius}") }
+    let corner_faults = collections::arr_filter(t.corner_faults(), fn(f) { f.contains("chat_bar_node") })
+    if corner_faults != [] { panic("小屏: \{label} corner faults: " + corner_faults.join("; ")) }
+  }
+  t.dispose()
+}
