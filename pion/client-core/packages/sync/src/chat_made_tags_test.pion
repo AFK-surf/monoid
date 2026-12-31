@@ -315,3 +315,34 @@ test "chat_find_gram: a row's grams under kind 0 or 1, never both, whatever move
   cmt_must(cmt_grams(db, cid).length() == 0, "gone")
   s.dispose()
 }
+
+test "chat.derive yields during active foreground window and resumes after quiet or when hidden" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-quiet")
+  let db = core.db
+  let _ = ctu_upsert(core, TS_ST, cmt_payload("c-q", ["t0"], ["k0"]))
+  cmt_exec(db, "UPDATE chat SET made = NULL WHERE id = 'c-q'")
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  core.maint_add(maint_task("chat.remake", MaintJob::Remake))
+  let t0 = rt.now()
+  let fg = maint_quiet_of(t0, false, false)
+  let delay = core.maint_turn(t0 + 1000L, Some(fg), true)
+  cmt_must(delay == Some(store::MAINT_IDLE_HIDDEN_MS - 1000L), "expected foreground quiet deferral")
+  cmt_must(core.maint_last_step_name() == "", "chat.derive and chat.remake must not step during active foreground")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 1, "row still unmade while yielding")
+  // Foreground idle reaching MAINT_IDLE_HIDDEN_MS runs chat.derive cleanly.
+  let _ = core.maint_turn(t0 + store::MAINT_IDLE_HIDDEN_MS, Some(fg), true)
+  cmt_must(core.maint_last_step_name() == "chat.derive", "chat.derive resumes after foreground quiet")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "row derived after quiet")
+  // Hidden app runs chat.derive immediately without waiting for foreground quiet.
+  cmt_exec(db, "UPDATE chat SET made = NULL WHERE id = 'c-q'")
+  core.maint.pending = []
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  let _ = core.maint_turn(t0 + 100L, Some(maint_quiet_of(t0, true, false)), true)
+  cmt_must(core.maint_last_step_name() == "chat.derive", "chat.derive runs immediately while hidden")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "row derived while hidden")
+  s.dispose()
+}
