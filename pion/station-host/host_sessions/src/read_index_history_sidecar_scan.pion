@@ -52,6 +52,7 @@ fn emit_history_sidecar_build_log(
   pruned : Int,
   blocks : Int64,
   ms : Int64,
+  peak_wal~ : Int64 = 0L,
 ) -> Unit {
   let reason_code = builders_search::history_sidecar_reason_code(reason)
   match w_opt {
@@ -67,6 +68,7 @@ fn emit_history_sidecar_build_log(
         ("pruned", base_codec::json_int(pruned)),
         ("blocks", base_codec::json_int64(blocks)),
         ("ms", base_codec::json_int64(ms)),
+        ("peakWal", base_codec::json_int64(peak_wal)),
       ])
     }
     None => ()
@@ -83,7 +85,8 @@ fn emit_history_sidecar_build_log(
         " skippedRacy=" + skipped_racy.to_string() +
         " pruned=" + pruned.to_string() +
         " blocks=" + blocks.to_string() +
-        " ms=" + ms.to_string(),
+        " ms=" + ms.to_string() +
+        " peakWal=" + peak_wal.to_string(),
       )
     }
     None => ()
@@ -338,6 +341,7 @@ struct HistorySidecarWorkerState {
   mut dirty : Bool
   mut need_prune_on_open : Bool
   mut pending_reseal : Bool
+  mut pending_compact : Bool
   mut pending_cold_verify_id : Int64
   mut pending_cold_verify_after_ms : Int64
   mut force_new_gen : Bool
@@ -398,6 +402,8 @@ struct HistorySidecarWorkerState {
   mut open_reader_count : Int
   mut last_log_outcome : String
   mut last_work_reason : String
+  mut fg_yield_grace_until_ms : Int64
+  mut fg_yield_streak : Int
 }
 
 fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
@@ -426,6 +432,7 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     dirty: false,
     need_prune_on_open: false,
     pending_reseal: false,
+    pending_compact: false,
     pending_cold_verify_id: 0L,
     pending_cold_verify_after_ms: 0L,
     force_new_gen: false,
@@ -481,6 +488,8 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     open_reader_count: 0,
     last_log_outcome: "",
     last_work_reason: "",
+    fg_yield_grace_until_ms: 0L,
+    fg_yield_streak: 0,
   }
 }
 
@@ -579,10 +588,9 @@ fn HistorySidecarWorkerState::handle_corrupt_cold_seg(
   is_cancelled~ : Option[() -> Bool] = None,
   is_stop_cancelled~ : Option[() -> Bool] = None,
 ) -> Bool {
-  if verify_full && self.pending_cold_verify_id == bad_id && now < self.pending_cold_verify_after_ms {
-    return false
-  }
-  match builders_search::repair_v3_corrupt_cold_segment(data, bad_id, verify_full=verify_full, wall_ms=wall_ms, stop_word=stop_word, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+  let pv_after = if self.pending_cold_verify_id == bad_id { self.pending_cold_verify_after_ms } else { 0L }
+  match builders_search::repair_v3_corrupt_cold_segment(data, bad_id, verify_full=verify_full, wall_ms=wall_ms, stop_word=stop_word, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled, pending_verify_after_ms=pv_after, cur_now_ms=now) {
+    Err("verify_cooldown") => false
     Ok(true) => {
       self.reset_scan()
       self.clear_active()
@@ -751,22 +759,37 @@ fn HistorySidecarWorkerState::handle_step_seal_error(
   log_fn : Option[(String) -> Unit],
   stop_word : Option[Int64],
 ) -> Result[Bool, builders_core::StepError] {
-  if is_history_interrupt_msg(e) {
-    return Ok(false)
-  }
-  if is_history_seal_busy_msg(e) {
-    return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
-  }
+  if is_history_interrupt_msg(e) { return Ok(false) }
+  if e != "seal_checkpoint_busy" && (e.starts_with("sql_retryable:") || builders_search::is_history_writer_resource_err(e)) { self.pending_reseal = self.pending_reseal || match self.writer { Some(wr) => wr.has_hot(); None => false }; let _ = self.enter_backoff(now, w_opt, log_fn, e); return Ok(true) }
+  if is_history_seal_busy_msg(e) { return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" })) }
   if e == "seal_file_changed" {
-    match self.writer {
-      Some(wr) => self.handle_seal_file_changed(wr, now, w_opt, log_fn)
-      None => {
-        let _ = self.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
-      }
-    }
+    match self.writer { Some(wr) => self.handle_seal_file_changed(wr, now, w_opt, log_fn); None => { let _ = self.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true) } }
     return Ok(true)
   }
   emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
   let _ = self.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall, stop_word=stop_word)
   Ok(false)
+}
+
+fn ReadIndexBuilder::maybe_compact_during_scan(self : ReadIndexBuilder, wr : builders_search::HistorySegmentWriter, state : HistorySidecarWorkerState, data : String, now : Int64, wall : Int64, w_opt : Option[World], log_fn : Option[(String) -> Unit], now_ms : () -> Int64) -> Option[Result[Bool, builders_core::StepError]] {
+  if wr.cold_count() <= builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS || (state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) || self.is_history_cancelled() || self.fg_writes.load() > 0 || self.history_fg_read_cancel_now(state, now_ms) { return None }
+  let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+  let fg_cb = fn() -> Bool { self.history_fg_read_cancel_now(state, now_ms) }
+  let cancel_cb = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
+  let max_c = builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_fg_yield=Some(fg_cb)) {
+    Ok(true) => { let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.cold_count() > max_c; Some(Ok(false)) }
+    Ok(false) => { state.pending_compact = wr.cold_count() > max_c && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now); None }
+    Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { state.pending_compact = wr.cold_count() > max_c; Some(Ok(false)) }
+    Err(e) => {
+      emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+      if wr.is_poisoned() || e.starts_with("cold_seg_corrupt:") {
+        let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall, stop_word=Some(self.stop_word), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
+        return Some(Ok(false))
+      }
+      state.pending_compact = wr.cold_count() > max_c
+      let _ = state.enter_backoff(now, w_opt, log_fn, e)
+      Some(Ok(true))
+    }
+  }
 }
