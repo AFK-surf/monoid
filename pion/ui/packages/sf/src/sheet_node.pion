@@ -1857,11 +1857,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (in from its sides as the host's sheet has a panel's: a form a share of the window tall laying
                       // out its own sides, its words as far in as a sheet's, whatever opened it (full_width), and so
                       // one said flush (PanelNodes' `flush`: a menu's, a pick's, a confirm's, a
-                      // question's), the room under it as the rest's; opened by a press as far in as a pick's rows,
-                      // else as its words)
+                      // question's), the room under it as the rest's; a non-capped sheet with a dynamic `foot_visible`
+                      // keeps `float_plain` so its rows stay `sheet_panel_sides()` from left/right/bottom and never jump
+                      // horizontally when the footer folds in or out; static-footer sheets opened by a press use `sheet_row_sides`)
                       let flush = x.nodes.flush
                       let own_sides = x.tall > 0.0 || flush
-                      let float_plain = !own_sides && !footed && !x.grows
+                      let float_plain = !own_sides && (!footed || x.foot_visible is Some(_)) && !x.grows
                       let float_held = pressed && float_plain
                       let footed_now = fn() -> Bool {
                         match x.nodes.foot {
@@ -1878,8 +1879,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           full_width
                         } else if flush {
                           if pressed { sheet_flush_held() } else { sheet_flush_panel() }
-                        } else if pressed && !own_sides && !f_now && !x.grows {
-                          sheet_held().then(ui::style(px=room(sheet_panel_sides())))
+                        } else if float_held {
+                          (if f_now { sheet_held_sides() } else { sheet_held() }).then(ui::style(px=room(sheet_panel_sides())))
                         } else if pressed {
                           if f_now { sheet_held_sides() } else { sheet_held() }
                         } else {

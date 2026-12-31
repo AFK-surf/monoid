@@ -475,6 +475,8 @@ pub fn presenters_reset() -> Unit {
   tree_as_sheet.clear()
   presented_popovers.untracked().clear()
   presented_popovers.dispose()
+  popover_close_recoils.untracked().clear()
+  popover_close_recoils.dispose()
   presented_drawn_said.v.set([])
   presented_items_said.clear()
   presented_said.v.set([])
