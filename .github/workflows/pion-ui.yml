@@ -7458,8 +7458,11 @@ jobs:
         id: sqlite-build
         if: steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-cache.outputs.cache-hit != 'true'
         run: |
-          # (stopped 90 s into the job, so that a push to main has time to save what it compiled: the next run builds it)
-          left=$(( JOB_START_EPOCH + 90 - $(date +%s) ))
+          # (stopped at most 150 s into the job, and always >= 30 s before JOB_END so main keeps time to save what it
+          # built and compiled; unstarved by compile-ahead below, cc -O3 sqlite3.c takes ~45 s on one CPU)
+          cap=$(( JOB_END - 30 ))
+          [ "$cap" -le $(( JOB_START_EPOCH + 150 )) ] || cap=$(( JOB_START_EPOCH + 150 ))
+          left=$(( cap - $(date +%s) ))
           [ "$left" -ge 30 ] || { echo "::warning::${left}s left: the apps' SQLite is not built"; exit 0; }
           nohup setsid env -u GITHUB_ENV timeout -k 5 "$left" bash pion/client-core/test/ci-sqlite.sh build \
             "$HOME/.cache/pion-core-sqlite" > "$RUNNER_TEMP/sqlite-build.log" 2>&1 < /dev/null &
@@ -7761,21 +7764,31 @@ jobs:
           }
           sqlite_dir="$HOME/.cache/pion-core-sqlite"
           sqlite_env=()
-          # (a build begun above: some 45 s of one CPU, stopped 90 s into the job. The others compile the tests meanwhile:
-          # the run below finds them compiled, and says itself what fails to)
+          # (a build begun above: some 45 s of one CPU, stopped at most 150 s into the job and >= 30 s before JOB_END.
+          # Reserve 1 CPU while it runs so compile-ahead does not starve single-threaded cc -O3 sqlite3.c; the run below
+          # finds the tests compiled, and says itself what fails to)
           if [ -s "$RUNNER_TEMP/sqlite-build.pid" ]; then
+            compile_jobs="$(nproc)"
+            if kill -0 "$(cat "$RUNNER_TEMP/sqlite-build.pid")" 2>/dev/null && [ "$compile_jobs" -gt 1 ]; then
+              compile_jobs=$(( compile_jobs - 1 ))
+            fi
             (cd "$test_root" && python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" --release --no-run \
-              --write-reach "$RUNNER_TEMP/no-run-reach.json" --jobs "$(nproc)" pion/client-core) > "$RUNNER_TEMP/compile-ahead.log" 2>&1 || true
+              --write-reach "$RUNNER_TEMP/no-run-reach.json" --jobs "$compile_jobs" pion/client-core) > "$RUNNER_TEMP/compile-ahead.log" 2>&1 || true
             rm -f "$RUNNER_TEMP/no-run-reach.json"
             echo "The tests compiled beside the SQLite's build: $(( $(date +%s) - T0 ))s"
-            timeout 95 tail -s 0.1 --pid="$(cat "$RUNNER_TEMP/sqlite-build.pid")" -f /dev/null || true
+            sqlite_wait=$(( ${JOB_END:-$(( $(date +%s) + 155 ))} - 20 - $(date +%s) ))
+            [ "$sqlite_wait" -le 155 ] || sqlite_wait=155
+            if [ "$sqlite_wait" -gt 0 ]; then
+              timeout "$sqlite_wait" tail -s 0.1 --pid="$(cat "$RUNNER_TEMP/sqlite-build.pid")" -f /dev/null || true
+            fi
             cat "$RUNNER_TEMP/sqlite-build.log" 2>/dev/null || true
             echo "The SQLite's build ended: $(( $(date +%s) - T0 ))s"
           fi
           if [ -s "$sqlite_dir/libsqlite3.so.0" ]; then
             sqlite_env=("LD_LIBRARY_PATH=$sqlite_dir")
           else
-            echo "::warning title=client-core tests on the runner's SQLite::the apps' is in no cache, and this job did not build it"
+            echo "::error title=client-core SQLite missing::the apps' SQLite (libsqlite3.so.0) was not restored or built; refusing to fall back to the runner's SQLite"
+            exit 1
           fi
           # (asked of the library the loader takes for them: Python's sqlite3 links the same libsqlite3.so.0)
           echo "The tests run on SQLite $(env "${sqlite_env[@]}" python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' || echo unknown)"
