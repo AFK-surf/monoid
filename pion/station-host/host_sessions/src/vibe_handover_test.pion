@@ -5,7 +5,6 @@
 
 import "base_codec"
 import "host_shim"
-import "job_runs"
 import "sql_db"
 import "sqlite_ffi"
 import "station_drivers"
@@ -66,7 +65,7 @@ fn vh_turn(w : World, name : String, others : Int) -> VhTurn {
   jno_must_run(a.db, "UPDATE sessions SET runtime='vibe',runtime_session_id=?1 WHERE key='p'", [base_codec::json_str(VH_ID)])
   jno_must_run(a.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.0','p',1)", [])
   jno_must_run(a.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'p','ember',1)", [])
-  for sql in job_runs::JOB_RUNS_SCHEMA { jno_must_run(a.db, sql, []) }
+  sched_must(station_store::ensure_job_runs(a.db).is_ok(), "its jobs' runs")
   sched_must(a.owner.notices.keep_in(a.db).is_ok(), "what was told")
   for _ in 0..<others { sched_must(a.owner.notices.push(a.db, "p", "read before", 1000L) is Ok(true), "told before"); a.reads("p") }
   r2_seed_turn(a.db, "p", "p2", "cc", "input", 1300L)
@@ -318,10 +317,10 @@ fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false, error~ : Option[Stri
   }
   self.ended = true
   if stopped {
-    sched_must(stop_session_at(db, o, "p", waiting_jobs(data), self.now(), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+    match stop_session_at(db, o, "p", waiting_jobs(data), self.now(), fn() -> Result[Unit, (Int, String)] { Ok(()) }) { Ok(_) => (); Err((_, why)) => panic("asked to stop: " + why) }
   } else if self.locked.is_none() && !(kind is RateLimit) { jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]) }
   let _ = actor_handle_ended_with(if stopped { Some(w) } else { None }, None, e, db, o, "p", turn, error, data, self.now(), 10000L, fail_kind=kind, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
-    sched_must(finish_stopped_with(Some(w), e, db, data, "p", turn, self.now()).is_ok(), "stopped")
+    match finish_stopped_with(Some(w), e, db, data, "p", turn, self.now()) { Ok(_) => (); Err(why) => panic("stopped: " + why) }
   })
 }
 
