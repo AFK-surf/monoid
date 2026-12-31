@@ -1,0 +1,76 @@
+import "base_codec"
+import "host_mesh"
+
+fn mcp_br_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+test "mcp.call bodyReply moves >256 KiB and multi-MiB replies to stream body while preserving inline compatibility" {
+  let req_body = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("bodyReply", base_codec::json_bool(true)),
+  ])
+  let req_legacy = base_codec::json_obj([("method", base_codec::json_str("mcp.call"))])
+
+  // 1. Small reply stays inline even when caller advertises bodyReply.
+  let small = base_codec::json_obj([
+    ("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str("ok"))])])),
+  ])
+  let ans_small = mcp_call_peer_answer(req_body, small)
+  debug_assert(ans_small.raw.is_none(), "small reply stays inline")
+  match mcp_call_decode_answer(ans_small) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == base_codec::json_stringify(small), "small inline round-trip")
+    Err(e) => panic("small inline decode failed: " + e)
+  }
+
+  // 2. Oversized (>256 KiB, e.g. 304 KB text / >1 MiB image) reply with bodyReply rides in PeerAnswer.raw.
+  let big_img = base_codec::json_obj([
+    (
+      "content",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_str("image")),
+          ("mimeType", base_codec::json_str("image/png")),
+          ("data", base_codec::json_str(mcp_br_repeat("A", 1200000))),
+        ]),
+      ]),
+    ),
+    ("isError", base_codec::json_bool(false)),
+  ])
+  let ans_big = mcp_call_peer_answer(req_body, big_img)
+  debug_assert(ans_big.raw.is_some(), "oversized reply uses stream body")
+  debug_assert(ans_big.result == "{\"bodyJson\":true}", "head line stays tiny: " + ans_big.result)
+  match mcp_call_decode_answer(ans_big) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == base_codec::json_stringify(big_img), "1.2 MiB body reply round-trip")
+    Err(e) => panic("big body decode failed: " + e)
+  }
+
+  // 3. Legacy caller without bodyReply receives inline JSON.
+  let med_text = base_codec::json_obj([
+    (
+      "content",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_str("text")),
+          ("text", base_codec::json_str(mcp_br_repeat("x", 300000))),
+        ]),
+      ]),
+    ),
+  ])
+  let ans_legacy = mcp_call_peer_answer(req_legacy, med_text)
+  debug_assert(ans_legacy.raw.is_none(), "legacy caller stays inline")
+  match mcp_call_decode_answer(ans_legacy) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == base_codec::json_stringify(med_text), "legacy inline round-trip")
+    Err(e) => panic("legacy inline decode failed: " + e)
+  }
+
+  // 4. Missing or corrupt bodyJson payload surfaces a clear error.
+  let missing = host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), None)
+  debug_assert(mcp_call_decode_answer(missing) is Err(_), "missing body payload rejected")
+  let corrupt = host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), Some("{bad".to_bytes()))
+  debug_assert(mcp_call_decode_answer(corrupt) is Err(_), "corrupt body payload rejected")
+}

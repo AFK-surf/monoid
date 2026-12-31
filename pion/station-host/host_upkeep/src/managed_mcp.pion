@@ -25,6 +25,9 @@ let MAX_CATALOG_TOOLS_PER_SERVER : Int = 512
 let MAX_CATALOG_BYTES : Int = 12582912
 let PEER_CALLS_MOST : Int = 16
 let MCP_CATALOG_FILE : String = "mcp-catalog.json"
+// Above 256 KiB, `mcp.call` replies ride in direct iroh's stream body (`MAX_BODY = 17 MiB`) when the caller sets
+// `bodyReply: true`, avoiding direct iroh's 1 MiB JSON head cap for large escaped text and up to 8 MiB image blocks.
+let MCP_INLINE_REPLY_MAX_BYTES : Int = 262144
 
 pub struct DynamicMcpEntry {
   pub name : String
@@ -887,14 +890,49 @@ pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server
   }
 }
 
+fn mcp_call_peer_answer(request : base_codec::Json, reply : base_codec::Json) -> host_mesh::PeerAnswer {
+  if station_common::json_bool_field(request, "bodyReply") == Some(true) {
+    let raw = base_codec::json_stringify(reply).to_bytes()
+    if raw.length() > MCP_INLINE_REPLY_MAX_BYTES {
+      return host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), Some(raw))
+    }
+  }
+  host_mesh::PeerAnswer::of(reply, None)
+}
+
+fn mcp_call_decode_answer(a : host_mesh::PeerAnswer) -> Result[base_codec::Json, String] {
+  let head = a.json()
+  if base_codec::json_get(head, "content").is_none() && station_common::json_bool_field(head, "bodyJson") == Some(true) {
+    match a.raw {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(v) => Ok(v)
+        Err(_) => Err("invalid remote MCP reply payload")
+      }
+      None => Err("missing remote MCP reply payload")
+    }
+  } else {
+    Ok(head)
+  }
+}
+
 fn ManagedMcp::call_remote_entry(self : ManagedMcp, w : World, ws : String, peer_id : String, peer_name : String, srv_name : String, orig_tool : String, args : base_codec::Json) -> Option[base_codec::Json] {
   let p = match self.plane { Some(p) => p; None => return None }
-  let request = base_codec::json_obj([("method", base_codec::json_str("mcp.call")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(srv_name)), ("tool", base_codec::json_str(orig_tool)), ("arguments", args)])
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str(ws)),
+    ("server", base_codec::json_str(srv_name)),
+    ("tool", base_codec::json_str(orig_tool)),
+    ("arguments", args),
+    ("bodyReply", base_codec::json_bool(true)),
+  ])
   let r = p.ask_reply(Some(ws), peer_id, request, None)
   Some(match r.result {
     Ok(a) => {
       self.mark_peer_reachable(ws, peer_id)
-      let res = a.json()
+      let res = match mcp_call_decode_answer(a) {
+        Ok(v) => v
+        Err(e) => return Some(error_reply_json("Remote MCP call to " + srv_name + " on " + peer_name + " failed: " + e))
+      }
       let items : Array[station_tools::ContentItem] = []
       match base_codec::json_get(res, "content") { Some(Arr(xs)) => { for x in xs { items.push(station_tools::content_item_from_json(x)) } }; _ => items.push(station_tools::ContentItem::Text("")) }
       let content : Array[base_codec::Json] = []
@@ -1050,7 +1088,7 @@ fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Uni
         let calls = self.calls
         spawn(callers, fn() -> Unit {
           let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-          req.answer(Ok(host_mesh::PeerAnswer::of(self.shared_call(w, request, auth_ws=authed_ws), None)))
+          req.answer(Ok(mcp_call_peer_answer(request, self.shared_call(w, request, auth_ws=authed_ws))))
           let _ = calls.fetch_add(-1)
         })
       }
