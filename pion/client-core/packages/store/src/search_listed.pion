@@ -368,7 +368,7 @@ pub fn sql_hydrate_search_messages() -> String {
 }
 
 pub fn sql_hydrate_picker_messages() -> String {
-  sql_hydrate_listed_messages_with(" AND json_type(c.json, '$.opener.led') IS NOT 'true'")
+  sql_hydrate_listed_messages_with(" AND coalesce(c.led, 0) = 0")
 }
 
 struct SearchListedCursor {
@@ -470,7 +470,7 @@ pub fn search_listed_messages(
 
   // Phase 1: per-station bounded keyset cursors over `said_station_at (station, at DESC, seq DESC)`
   // with `EXISTS` on `chat_thread` (zero temp B-tree, per-batch read capped at <= 256 rows).
-  let extra_where = if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }
+  let extra_where = if exclude_led { " AND coalesce(c.led, 0) = 0" } else { "" }
   let has_groups = has_unicode_cased && char_groups.length() > 0
   let non_null_first_sql = sql_search_candidates_with(
     extra_where, has_unicode_cased, has_groups, " AND s.at IS NOT NULL", "s.at DESC, s.seq DESC, s.id ASC",
@@ -712,7 +712,7 @@ fn hydrate_listed_matched(
       base_codec::json_str(m.0), base_codec::json_int(m.1), base_codec::json_int(m.2),
     ]))
   }
-  let hydrate_sql = sql_hydrate_listed_messages_with(if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }, include_archived=include_archived)
+  let hydrate_sql = sql_hydrate_listed_messages_with(if exclude_led { " AND coalesce(c.led, 0) = 0" } else { "" }, include_archived=include_archived)
   let hits : Array[ListedMessage] = []
   // A thread can have both parents during an archive transition. Each key's
   // rows are adjacent, with the live parent first.

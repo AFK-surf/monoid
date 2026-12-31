@@ -100,6 +100,123 @@ test "search_listed picker/share queries use native hidden and led columns with 
   sh.dispose()
 }
 
+fn snc_listed_ids(hits : Array[store::ListedMessage]) -> String {
+  let out : Array[String] = []
+  for h in hits {
+    out.push(h.chat_id)
+  }
+  out.sort()
+  out.join(",")
+}
+
+test "hydrate_picker_messages, search_listed_messages, and said_walk use native c.led with trigger parity" {
+  snc_must(
+    store::sql_search_picker_recent().contains("coalesce(c.led, 0) = 0") &&
+    !store::sql_search_picker_recent().contains("$.opener.led") &&
+    store::sql_search_share_recent().contains("coalesce(c.led, 0) = 0") &&
+    !store::sql_search_share_recent().contains("$.opener.led") &&
+    store::sql_search_picker_messages().contains("coalesce(c.led, 0) = 0") &&
+    !store::sql_search_picker_messages().contains("$.opener.led") &&
+    store::sql_hydrate_picker_messages().contains("coalesce(c.led, 0) = 0") &&
+    !store::sql_hydrate_picker_messages().contains("$.opener.led"),
+    "picker SQL queries must use coalesce(c.led, 0) = 0 instead of json_type(c.json, '$.opener.led')",
+  )
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = snc_ok(store::open_account_db(sh.sh, "snc-led-msgs"), "open").db
+  let st = "ws/s1"
+  let ins = "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,hidden,led,title,json) VALUES(?,?,0,?,?,?,?,1,0,?,?,?)"
+  let put = fn(id : String, ord : Int, tid : Int, la : Int, led : base_codec::Json, title : String, json : String) -> Unit {
+    let _ = snc_ok(db.run(ins, params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_int(tid),
+      base_codec::json_str(id), base_codec::json_int(la), led, base_codec::json_str(title), base_codec::json_str(json),
+    ]), "put " + id)
+  }
+  put("ok", 1, 1, 400, base_codec::json_int(0), "Ok", "{\"id\":\"ok\",\"title\":\"Ok\"}")
+  put("nullcols", 2, 2, 300, base_codec::json_null(), "Null", "{\"id\":\"nullcols\"}")
+  put("led", 3, 3, 200, base_codec::json_int(1), "Led", "{\"id\":\"led\",\"opener\":{\"led\":true}}")
+  put("ledint", 4, 4, 100, base_codec::json_int(0), "LedInt", "{\"id\":\"ledint\",\"opener\":{\"led\":1}}")
+  let _ = snc_ok(db.exec(
+    "INSERT INTO said(station,thread,seq,n,at,text) VALUES " +
+    "('ws/s1',1,1,1,400,'info needle')," +
+    "('ws/s1',2,1,1,300,'info needle')," +
+    "('ws/s1',3,1,1,200,'info needle')," +
+    "('ws/s1',4,1,1,100,'info needle')",
+  ), "seed said")
+  let _ = snc_ok(db.exec(
+    "INSERT INTO entry(station,thread,n,json) VALUES " +
+    "('ws/s1',1,1,'{\"kind\":\"message\",\"text\":\"info needle\"}')," +
+    "('ws/s1',2,1,'{\"kind\":\"message\",\"text\":\"info needle\"}')," +
+    "('ws/s1',3,1,'{\"kind\":\"message\",\"text\":\"info needle\"}')," +
+    "('ws/s1',4,1,'{\"kind\":\"message\",\"text\":\"info needle\"}')",
+  ), "seed entry")
+  let keys_json = "[[\"ws/s1\",1,1],[\"ws/s1\",2,1],[\"ws/s1\",3,1],[\"ws/s1\",4,1]]"
+  snc_must(
+    snc_query_ids(db, store::sql_hydrate_picker_messages(), [base_codec::json_str(keys_json), base_codec::json_str("")], col=1) == "ledint,nullcols,ok",
+    "hydrate_picker_messages initial",
+  )
+  snc_must(
+    snc_query_ids(db, store::sql_hydrate_listed_messages(), [base_codec::json_str(keys_json), base_codec::json_str("")], col=1) == "led,ledint,nullcols,ok",
+    "hydrate_listed_messages includes led",
+  )
+  let p_hydrate = snc_plan(db, store::sql_hydrate_picker_messages(), [base_codec::json_str(keys_json), base_codec::json_str("")])
+  snc_must(p_hydrate.contains("chat_thread"), "hydrate_picker_messages plan must use chat_thread: " + p_hydrate)
+
+  // Post-filter path (ASCII 'i' in "info" sets needs_post=true -> exercises search_listed_messages candidate + hydrate SQL).
+  let always_ok : Option[(String) -> Bool] = Some(fn(_t : String) -> Bool { true })
+  let post_excl = snc_ok(store::search_listed_messages(db, [st], ["info"], "", 20, exclude_led=true, post_filter=always_ok), "post excl")
+  snc_must(snc_listed_ids(post_excl) == "ledint,nullcols,ok", "post exclude_led initial: " + snc_listed_ids(post_excl))
+  let post_incl = snc_ok(store::search_listed_messages(db, [st], ["info"], "", 20, exclude_led=false, post_filter=always_ok), "post incl")
+  snc_must(snc_listed_ids(post_incl) == "led,ledint,nullcols,ok", "post include_led initial: " + snc_listed_ids(post_incl))
+
+  // said_walk path (both exclude_led=true and false).
+  let walk_excl = store::said_walk([st], ["info"], "", 20, exclude_led=true)
+  let _ = snc_ok(walk_excl.step(db, 10), "walk excl step")
+  let walk_excl_hits = snc_ok(walk_excl.finish(db), "walk excl finish")
+  snc_must(snc_listed_ids(walk_excl_hits) == "ledint,nullcols,ok", "said_walk exclude_led initial: " + snc_listed_ids(walk_excl_hits))
+  let walk_incl = store::said_walk([st], ["info"], "", 20, exclude_led=false)
+  let _ = snc_ok(walk_incl.step(db, 10), "walk incl step")
+  let walk_incl_hits = snc_ok(walk_incl.finish(db), "walk incl finish")
+  snc_must(snc_listed_ids(walk_incl_hits) == "led,ledint,nullcols,ok", "said_walk include_led initial: " + snc_listed_ids(walk_incl_hits))
+
+  // Normal JSON updates fire chat_made_set and keep c.led synchronized both ways (0 -> 1 and 1 -> 0).
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_set(json, '$.opener', json('{\"led\":true}')) WHERE station = ? AND id = 'ok'", params=[base_codec::json_str(st)]), "mark ok led")
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_remove(json, '$.opener') WHERE station = ? AND id = 'led'", params=[base_codec::json_str(st)]), "unmark led")
+  let led_rows = snc_ok(db.all("SELECT id, led FROM chat WHERE station = ? ORDER BY id", params=[base_codec::json_str(st)]), "check led col")
+  let mut led_map = ""
+  for r in led_rows {
+    let v = match r[1] {
+      base_codec::Json::Null => "N"
+      _ => sql::col_int(r, 1).to_string()
+    }
+    led_map = led_map + sql::col_text(r, 0) + "=" + v + ","
+  }
+  snc_must(led_map == "led=0,ledint=0,nullcols=N,ok=1,", "chat_made_set derived c.led mismatch: " + led_map)
+  snc_must(
+    snc_query_ids(db, store::sql_hydrate_picker_messages(), [base_codec::json_str(keys_json), base_codec::json_str("")], col=1) == "led,ledint,nullcols",
+    "hydrate_picker_messages after trigger flip",
+  )
+  let post_after = snc_ok(store::search_listed_messages(db, [st], ["info"], "", 20, exclude_led=true, post_filter=always_ok), "post after")
+  snc_must(snc_listed_ids(post_after) == "led,ledint,nullcols", "post exclude_led after trigger flip: " + snc_listed_ids(post_after))
+  let walk_after = store::said_walk([st], ["info"], "", 20, exclude_led=true)
+  let _ = snc_ok(walk_after.step(db, 10), "walk after step")
+  let walk_after_hits = snc_ok(walk_after.finish(db), "walk after finish")
+  snc_must(snc_listed_ids(walk_after_hits) == "led,ledint,nullcols", "said_walk exclude_led after trigger flip: " + snc_listed_ids(walk_after_hits))
+
+  // Also test trigger parity on an unmade NULL row updated to led=true.
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_set(json, '$.opener', json('{\"led\":true}')) WHERE station = ? AND id = 'nullcols'", params=[base_codec::json_str(st)]), "mark nullcols led")
+  snc_must(
+    snc_query_ids(db, store::sql_hydrate_picker_messages(), [base_codec::json_str(keys_json), base_codec::json_str("")], col=1) == "led,ledint",
+    "hydrate_picker_messages after nullcols trigger flip",
+  )
+  let walk_null = store::said_walk([st], ["info"], "", 20, exclude_led=true)
+  let _ = snc_ok(walk_null.step(db, 10), "walk null step")
+  let walk_null_hits = snc_ok(walk_null.finish(db), "walk null finish")
+  snc_must(snc_listed_ids(walk_null_hits) == "led,ledint", "said_walk after nullcols trigger flip: " + snc_listed_ids(walk_null_hits))
+
+  db.close()
+  sh.dispose()
+}
+
 test "search_chats uses native title column with id fallback and chat_recent" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = snc_ok(store::open_account_db(sh.sh, "snc-chats"), "open").db
