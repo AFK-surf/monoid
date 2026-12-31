@@ -3125,18 +3125,24 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
 // again yet counts against the repository's 10 GiB until evicted.
-test("merge groups only restore native build, reader and check-rust caches", () => {
+test("native builds and readers only save caches on main, and check-rust skips merge groups", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  const expected: Record<string, number> = {
-    "natives-build-linux": 2, "natives-build": 2, "natives-readers-linux": 2, "check-rust": 1,
+  const expected: Record<string, { count: number; mainOnly: boolean }> = {
+    "natives-build-linux": { count: 2, mainOnly: true },
+    "natives-build": { count: 2, mainOnly: true },
+    "natives-readers-linux": { count: 2, mainOnly: true },
+    "check-rust": { count: 1, mainOnly: false },
   };
-  for (const [name, want] of Object.entries(expected)) {
+  for (const [name, { count, mainOnly }] of Object.entries(expected)) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-    assert.equal(saves.length, want, name);
+    assert.equal(saves.length, count, name);
     for (const save of saves) {
-      assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
-      const twin = save.if!.replace(/github\.event_name != 'merge_group'$/, "github.event_name == 'merge_group'");
+      const pattern = mainOnly ? /github\.ref == 'refs\/heads\/main'$/ : /github\.event_name != 'merge_group'$/;
+      const twin = mainOnly
+        ? save.if!.replace(/github\.ref == 'refs\/heads\/main'$/, "github.ref != 'refs/heads/main'")
+        : save.if!.replace(/github\.event_name != 'merge_group'$/, "github.event_name == 'merge_group'");
+      assert.match(save.if ?? "", pattern, name);
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.if === twin);
       assert.deepEqual(restore?.with, save.with, `${name}: ${save.with?.key}`);
     }
@@ -5421,6 +5427,52 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
       `pipeline.yml::${jobName} prefetches toolchain on non-main`,
     );
   }
+});
+
+test("standalone workflows and apptools only write toolchain/apptools caches on refs/heads/main", () => {
+  const checkMainRestoreTwin = (wf: string, jobName: string, steps: Step[], save: Step) => {
+    const cond = save.if ?? "";
+    assert.match(cond, /github\.ref == 'refs\/heads\/main'/, `${wf}::${jobName} (${save.with?.key})`);
+    const twinIf = cond.replace("github.ref == 'refs/heads/main'", "github.ref != 'refs/heads/main'");
+    const restore = steps.find(
+      (step) => step.uses === "actions/cache/restore@v6" && step.if === twinIf && step.with?.key === save.with?.key,
+    );
+    assert.deepEqual(restore?.with, save.with, `${wf}::${jobName} (${save.with?.key}) must keep restore-only twin`);
+  };
+  const standaloneWorkflows = [
+    ".github/workflows/pion-station.yml",
+    ".github/workflows/pion-plugin-sdk.yml",
+    ".github/workflows/pion-plugin-registry.yml",
+    ".github/workflows/pion-updater.yml",
+    ".github/workflows/pion-launcher.yml",
+    ".github/workflows/pion-runner.yml",
+    ".github/workflows/pion-wasm-vm.yml",
+  ];
+  let checked = 0;
+  for (const wf of standaloneWorkflows) {
+    for (const [jobName, job] of Object.entries(docs[wf]!.jobs!)) {
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        if (step.uses !== "actions/cache@v6") continue;
+        if (!String(step.with?.key ?? "").startsWith("pion-station-toolchain-")) continue;
+        checked++;
+        checkMainRestoreTwin(wf, jobName, steps, step);
+      }
+    }
+  }
+  assert.equal(checked, 11, "expected 11 main-gated pion-station-toolchain actions/cache@v6 steps across standalone workflows");
+  const apptoolsSteps = docs[".github/actions/apptools/action.yml"]!.runs!.steps!;
+  assert.equal(
+    apptoolsSteps.filter((step) => step.uses === "actions/cache@v6").length,
+    0,
+    "apptools/action.yml must split restore and main-only save",
+  );
+  const chkRestore = apptoolsSteps.find((step) => step.id === "chk");
+  assert.equal(chkRestore?.uses, "actions/cache/restore@v6");
+  const chkSave = apptoolsSteps.find((step) => step.uses === "actions/cache/save@v6");
+  assert.ok(chkSave, "apptools/action.yml saves chk on main");
+  assert.match(chkSave.if ?? "", /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(chkSave.with, chkRestore!.with);
 });
 
 test("seeded sparse checkouts use portable cross-OS pack-seed cache with main push 2h-bucket writer", () => {
