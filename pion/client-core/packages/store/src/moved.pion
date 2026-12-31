@@ -442,7 +442,7 @@ fn moved_hops_of(edges : Map[String, String], order : Array[(String, String)]) -
 }
 
 /// The most moves of one station a snapshot holds (`moved_station_snapshots`): of one holding more, none.
-pub let MOVED_STATION_MOST : Int = 64
+pub let MOVED_STATION_MOST : Int = 2048
 
 /// One move of a station's snapshot: the station its session went to, the thread it had here and the one it has there.
 pub struct MovedHop {
@@ -452,10 +452,11 @@ pub struct MovedHop {
 }
 
 /// `moved_station_snapshots`' statement, `?1` the stations as JSON: each one's first `MOVED_STATION_MOST + 1` moves by
-/// its key (`SEARCH moved USING PRIMARY KEY (station=? AND session<?)`), bounded by its 65th session (none where it holds
-/// fewer: a text is below any blob), so a station of thousands reads 65 rows and one of none reads none.
+/// its key (`SEARCH moved USING PRIMARY KEY (station=? AND session<?)`), bounded by its `(MOVED_STATION_MOST + 1)`th
+/// session (none where it holds fewer: a text is below any blob), so a station of thousands reads
+/// `MOVED_STATION_MOST + 1` rows and one of none reads none.
 pub fn sql_moved_station_snapshots() -> String {
-  "SELECT k.value, m.session, m.thread, m.there_station, m.there FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.station = k.value AND m.session <= coalesce((SELECT s.session FROM moved AS s WHERE s.station = k.value ORDER BY s.session LIMIT 1 OFFSET 64), x'')"
+  "SELECT k.value, m.session, m.thread, m.there_station, m.there FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.station = k.value AND m.session <= coalesce((SELECT s.session FROM moved AS s WHERE s.station = k.value ORDER BY s.session LIMIT 1 OFFSET " + MOVED_STATION_MOST.to_string() + "), x'')"
 }
 
 /// Every move of each of `stations` (by session) where it holds at most `MOVED_STATION_MOST`, none where it holds more,
