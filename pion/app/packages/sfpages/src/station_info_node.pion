@@ -154,11 +154,11 @@ fn station_info_spec_text(row : Option[core_bus::TypedStationRow], show : Statio
     }
   }
   if online && show.state {
-    let running = match row { Some(r) => settings::station_row_running(r); None => 0L }
+    let running = if row is Some(r) { settings::station_row_running(r) } else { 0L }
     let workload = if running > 0L {
       sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_string())])
     } else {
-      match row { Some(r) => r.state_text; None => "" }
+      settings::sr_str(row, fn(r) { r.state_text })
     }
     if workload != "" && workload != head_state {
       parts.push(workload)
@@ -174,7 +174,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
   let row_sig = signals::computed(fn(_) { (item.row)() }, loc="src/sfpages/station_info_node.pion@stillfail")
   let row = fn() { row_sig.get() }
   let has_row = fn() { row() is Some(_) }
-  let online_sig = signals::computed(fn(_) { match row() { Some(r) => r.online; None => false } }, loc="src/sfpages/station_info_node.pion@stillfail")
+  let online_sig = signals::computed(fn(_) { settings::sr_bool(row(), fn(r) { r.online }) }, loc="src/sfpages/station_info_node.pion@stillfail")
   let online = fn() { online_sig.get() }
   let display_name = fn() {
     match row() {

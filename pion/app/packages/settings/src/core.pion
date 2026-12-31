@@ -580,11 +580,11 @@ pub fn stations_rows_of(core : Core, here : Here) -> Option[ImmArray[core_bus::T
 }
 
 pub fn sr_str(s : Option[core_bus::TypedStationRow], f : (core_bus::TypedStationRow) -> String) -> String {
-  match s { Some(r) => f(r); None => "" }
+  if s is Some(r) { f(r) } else { "" }
 }
 
 pub fn sr_bool(s : Option[core_bus::TypedStationRow], f : (core_bus::TypedStationRow) -> Bool) -> Bool {
-  match s { Some(r) => f(r); None => false }
+  s is Some(r) && f(r)
 }
 
 pub fn station_row_has(r : core_bus::TypedStationRow, feat : String) -> Bool {
@@ -606,7 +606,8 @@ pub fn station_row_updating(r : core_bus::TypedStationRow) -> Bool {
 }
 
 pub fn station_row_via(r : core_bus::TypedStationRow) -> String {
-  via_of(r.online, station_row_updating(r), r.reconnecting, match r.way { Some(w) => w.via.unwrap_or(""); None => "" })
+  let via = if r.way is Some(w) { w.via.unwrap_or("") } else { "" }
+  via_of(r.online, station_row_updating(r), r.reconnecting, via)
 }
 
 pub fn station_row_running(r : core_bus::TypedStationRow) -> Int64 {
@@ -627,6 +628,10 @@ pub fn station_row_is_this(r : core_bus::TypedStationRow, here_id : String) -> B
   here_id != "" && (r.id == here_id || r.station == here_id)
 }
 
+pub fn station_row_is_work(r : core_bus::TypedStationRow) -> Bool {
+  r.mode != Some("tasks")
+}
+
 pub fn station_rows_same(a : Array[core_bus::TypedStationRow], b : Array[core_bus::TypedStationRow]) -> Bool {
   if physical_equal(a, b) { return true }
   if a.length() != b.length() { return false }
@@ -635,7 +640,7 @@ pub fn station_rows_same(a : Array[core_bus::TypedStationRow], b : Array[core_bu
 }
 
 pub fn station_row_opt_same(a : Option[core_bus::TypedStationRow], b : Option[core_bus::TypedStationRow]) -> Bool {
-  match (a, b) { (Some(x), Some(y)) => physical_equal(x, y) || x == y; (None, None) => true; _ => false }
+  a == b
 }
 
 pub fn station_row_sample(station : String, name : String, online : Bool = true, overview : Option[core_bus::TypedOverviewRow] = None) -> core_bus::TypedStationRow {

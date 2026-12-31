@@ -287,7 +287,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       }, loc="src/sfpages/connects.pion@stillfail")
       "waiting" => {
         let rows = fn(g : view::View) {
-          g.each(waiting, fn(w) { match w.1 { Some(s) => s.station; None => "" } + "/" + w.0.app_id }, fn(r, w) {
+          g.each(waiting, fn(w) { settings::sr_str(w.1, fn(s) { s.station }) + "/" + w.0.app_id }, fn(r, w) {
             cn_waiting_app_node(r, src, core, here, fn() { w.get().0 }, fn() { w.get().1 }, fn() { w.get().2 }, tips, stint)
           }, loc="src/sfpages/connects.pion@stillfail")
         }
@@ -691,7 +691,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
           sf::style_node(st, fn() { cn_station_slot() }, loc="src/sfpages/connects.pion@stillfail")
           st.max_width(.Is(Some(cn_station_max_w)), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
           st.alpha(.By(fn() {
-            match s() { Some(sr) => if sr.online { 1.0 } else { 0.55 }; None => 1.0 }
+            if s() is Some(sr) && !sr.online { 0.55 } else { 1.0 }
           }), loc="src/sfpages/connects.pion@stillfail")
           |> ignore
           let s_addr = fn() { settings::sr_str(s(), fn(sr) { sr.station }) }
@@ -838,8 +838,8 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[c
 /// name and workspace, where it stands; its station's tag (wide); 继续 while its station is online (else that it is
 /// not), dropped from under ⋯ (asked first).
 fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, a : () -> core_bus::TypedMadeSlackApp, s : () -> Option[core_bus::TypedStationRow], fallback_name : () -> String, tips : sf::TipLayer, stint : () -> Int) -> Unit {
-  let station = fn() { match s() { Some(sr) => sr.station; None => "" } }
-  let online = fn() { match s() { Some(sr) => sr.online; None => false } }
+  let station = fn() { settings::sr_str(s(), fn(sr) { sr.station }) }
+  let online = fn() { settings::sr_bool(s(), fn(sr) { sr.online }) }
   let app_id = fn() { a().app_id }
   let where_ = fn() {
     let av = a()
@@ -890,7 +890,7 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
         e.box(fn(f) {
           sf::style_node(f, fn() { cn_facts() }, loc="src/sfpages/connects.pion@stillfail")
           f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          cn_station_tag_node(f, fn() { match s() { Some(sr) => sr.name; None => fallback_name() } }, s, stint)
+          cn_station_tag_node(f, fn() { if s() is Some(sr) { sr.name } else { fallback_name() } }, s, stint)
         }, loc="src/sfpages/connects.pion@stillfail")
         |> ignore
       })

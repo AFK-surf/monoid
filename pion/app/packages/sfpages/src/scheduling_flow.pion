@@ -77,8 +77,14 @@ fn sched_counts(core : settings::Core, here : settings::Here) -> (Int, Int) {
   match settings::stations_rows_of(core, here) {
     Some(a) => {
       let mut up = 0
-      for st in a { if st.online { up += 1 } }
-      (up, a.length())
+      let mut full = 0
+      for st in a {
+        if settings::station_row_is_work(st) {
+          full += 1
+          if st.online { up += 1 }
+        }
+      }
+      (up, full)
     }
     None => (0, 0)
   }

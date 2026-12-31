@@ -512,9 +512,9 @@ fn station_peek_node(
     b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
       sf::style_node(w, fn() { peek_words().then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
-      w.show(fn() { match row() { Some(r) => r.profile_mode == Some("console_only") || r.console_managed == Some(true); None => false } }, at_once=true, fn(t) {
+      w.show(fn() { sr_bool(row(), fn(r) { r.profile_mode == Some("console_only") || r.console_managed == Some(true) }) }, at_once=true, fn(t) {
         t.row(.Is(true), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
-        t.pick(fn() { match row() { Some(r) => r.profile_mode == Some("console_only"); None => false } }, at_once=true, fn(k, is_co) {
+        t.pick(fn() { sr_bool(row(), station_row_console_only) }, at_once=true, fn(k, is_co) {
           if is_co {
             let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfapp/settings/station_peek.pion@stillfail")
             sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore

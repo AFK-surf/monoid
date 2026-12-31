@@ -180,17 +180,6 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   base_codec::Json::Obj(out)
 }
 
-fn rv_stations_as_json_from(old_r : core_bus::Rows[core_bus::TypedStationRow], pj : base_codec::Json, new_r : core_bus::Rows[core_bus::TypedStationRow]) -> base_codec::Json {
-  guard pj is base_codec::Json::Arr(pja) && pja.length() == old_r.length() else { return view_as_json(core_bus::TypedView::Stations(new_r)) }
-  base_codec::Json::Arr(rv_share_by_key(
-    old_r.items, pja, new_r.items,
-    fn(x) { x.station },
-    fn(a, b) { physical_equal(a, b) || a == b },
-    fn(_o, _oj, _n) { None },
-    fn(n) { parse_json_or_str(core_bus::station_row_to_json(n)) },
-  ))
-}
-
 fn rv_mark_key(it : core_bus::TypedMarkItem) -> String {
   if it.dismiss_key is Some(dk) && dk != "" { return dk }
   it.kind + "\u{0}" + it.workspace + "\u{0}" + it.station + "\u{0}" + it.session.unwrap_or("") +
@@ -289,7 +278,16 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
       if core_bus::same_view(Some(pv), Some(now)) { return pj }
       match (pv, now) {
         (core_bus::TypedView::Chats(pc), core_bus::TypedView::Chats(nc)) => rv_chats_as_json_from(pc, pj, nc)
-        (core_bus::TypedView::Stations(ps), core_bus::TypedView::Stations(ns)) => rv_stations_as_json_from(ps, pj, ns)
+        (core_bus::TypedView::Stations(ps), core_bus::TypedView::Stations(ns)) =>
+        if pj is base_codec::Json::Arr(pja) && pja.length() == ps.length() {
+          base_codec::Json::Arr(rv_share_by_key(
+            ps.items, pja, ns.items,
+            fn(x) { x.station }, fn(a, b) { physical_equal(a, b) || a == b },
+            fn(_o, _oj, _n) { None }, fn(n) { parse_json_or_str(core_bus::station_row_to_json(n)) },
+          ))
+        } else {
+          view_as_json(now)
+        }
         (core_bus::TypedView::WorkspaceMarks(pm), core_bus::TypedView::WorkspaceMarks(nm)) => rv_workspace_marks_as_json_from(pm, pj, nm)
         _ => view_as_json(now)
       }

@@ -573,7 +573,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
   let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_list.pion@stillfail")
   let meters = signals::computed(fn(_) -> Array[core_bus::TypedMeter] {
     guard s() is Some(r) && r.online else { return [] }
-    match r.host { Some(h) => settings::typed_meters_said(h.meters.items, busy.get()); None => [] }
+    if r.host is Some(h) { settings::typed_meters_said(h.meters.items, busy.get()) } else { [] }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   let has_meters = fn() { !meters.get().is_empty() }
   let net = fn() {
@@ -664,7 +664,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           head.pick(fn() {
             if !online() {
               // (gone for its update: its update's mark, as its chats' rows have it, never 离线's red)
-              if (match s() { Some(r) => settings::station_row_updating(r); None => false }) { 3 } else { 0 }
+              if settings::sr_bool(s(), settings::station_row_updating) { 3 } else { 0 }
             } else if reconnecting() {
               1
             } else {
@@ -840,7 +840,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[core_bus::Typed
     let m = fn() { collections::arr_get(meters(), kind) }
     // (the CPU off only held full; memory and disk once running low)
     let level = fn() {
-      match (kind, match m() { Some(x) => x.level; None => "" }) {
+      match (kind, if m() is Some(x) { x.level } else { "" }) {
         (0, "red") => "red"
         (0, _) => "ok"
         (_, l) => l

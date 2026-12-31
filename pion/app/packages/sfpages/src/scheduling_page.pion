@@ -88,7 +88,7 @@ fn sched_up(core : settings::Core, here : settings::Here) -> Array[String] {
       let mine : Array[String] = []
       let rest : Array[String] = []
       for st in a {
-        if st.online && st.station != "" {
+        if st.online && settings::station_row_is_work(st) && st.station != "" {
           if settings::station_row_is_this(st, here_id) { mine.push(st.station) } else { rest.push(st.station) }
         }
       }

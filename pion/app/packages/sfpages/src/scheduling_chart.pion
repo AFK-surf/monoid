@@ -894,7 +894,7 @@ fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings
           Chart::{ h: 0.0, nodes: [], edges: [], hot: [], lead: [], tone: "" }
         } else {
           let up_names = match settings::stations_rows_of(core, here()) {
-            Some(a) => collections::arr_map(collections::arr_filter(a.to_array(), fn(st) { st.online }), fn(st) { st.name }).join(sf::t("web-pages.stations.scheduling.listJoin"))
+            Some(a) => collections::arr_map(collections::arr_filter(a.to_array(), fn(st) { st.online && settings::station_row_is_work(st) }), fn(st) { st.name }).join(sf::t("web-pages.stations.scheduling.listJoin"))
             None => ""
           }
           let h = here()

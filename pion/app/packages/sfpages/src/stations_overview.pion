@@ -149,7 +149,7 @@ fn so_count_sub(total : Int, counts : Array[(String, Int)]) -> String {
 /// Its running chats (the list's `overview.counts.running`), none where the list does not say it: never taken as 0.
 fn so_running(st : core_bus::TypedStationRow) -> Option[Int] {
   match st.overview {
-    Some(o) => match o.counts { Some(c) => Some(c.running.to_int()); None => Option::None }
+    Some(o) => if o.counts is Some(c) { Some(c.running.to_int()) } else { Option::None }
     None => Option::None
   }
 }
@@ -983,7 +983,7 @@ struct SoFleet {
 /// A station's system as the fleet counts it (its host's `os`): macOS, Windows, Linux (by the names its kernel and
 /// distributions go by), FreeBSD, else 其他; "" where it is not said.
 fn so_system(st : core_bus::TypedStationRow) -> String {
-  let os = utf16::to_lower(match st.host { Some(h) => h.os; None => "" })
+  let os = utf16::to_lower(if st.host is Some(h) { h.os } else { "" })
   let any = fn(words : Array[String]) { collections::arr_iter(words).any(fn(w) { os.contains(w) }) }
   if os == "" {
     ""

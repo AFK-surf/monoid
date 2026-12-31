@@ -224,7 +224,7 @@ fn ProfileOn::runs(self : ProfileOn, online~ : Bool, joined~ : Bool, ws : String
 fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[ShareStation], stations : Array[ShareStation], group~ : String = "", group_title~ : String = "") -> ProfileRow {
   let access = p.access
   let kind = collections::opt_map(access, fn(a) { a.kind }).unwrap_or("")
-  let s_online = match s { Some(x) => x.online; None => false }
+  let s_online = s is Some(x) && x.online
   let why = if p.share is Some(sh) && sh.role == "user" {
     "borrowed"
   } else if !s_online {
@@ -239,7 +239,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
   let share_selector = match p.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
   let share_auto = share_selector is Option::None && p.share is Some(sh) && sh.allow_auto == Some(true)
   let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
-  let usable = on.runs(online=s is None || s_online, joined=match s { Some(x) => x.joined; None => false }, settings::workspace_of(address), fn(id) {
+  let usable = on.runs(online=s is None || s_online, joined=s is Some(x) && x.joined, settings::workspace_of(address), fn(id) {
     collections::arr_iter(stations).any(fn(st) { st.id == id && st.online })
   })
   ProfileRow::{

@@ -147,9 +147,9 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
       // (the workspace's devices under the stations in the list, as they come: not waited for)
       let side = [rows, ("workspace", ({ let pairs = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))]
       sfbase::reads_then(sfbase::OpenReads::{ asks: side, then: Option::None }, fn(read) {
-        let listed = match read(rows) {
-          Some(codec::Json::Array(a)) => collections::arr_map(a, fn(s) { settings::text(Some(s), "station") })
-          _ => return Option::None
+        let listed = match sfbase::stations_view_of(read(rows)) {
+          Some(a) => collections::arr_map(a.to_array(), fn(s) { s.station })
+          None => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
           Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) => return Option::None

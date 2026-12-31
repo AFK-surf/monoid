@@ -116,7 +116,7 @@ pub fn station_up_mark_row_node(parent : view::View, s : () -> Option[core_bus::
 
 pub fn station_state_row_node(parent : view::View, s : () -> Option[core_bus::TypedStationRow]) -> Unit {
   let online = fn() { settings::sr_bool(s(), fn(r) { r.online }) }
-  let running = fn() { match s() { Some(r) => settings::station_row_running(r).to_int(); None => 0 } }
+  let running = fn() { if s() is Some(r) { settings::station_row_running(r).to_int() } else { 0 } }
   let summary = fn() { settings::sr_str(s(), fn(r) { r.summary }) }
   let updating = fn() { settings::sr_bool(s(), settings::station_row_updating) }
   station_state_body(parent, online, running, summary, updating)
@@ -129,7 +129,7 @@ pub fn station_state_row_node(parent : view::View, s : () -> Option[core_bus::Ty
 pub fn station_side_state_node(parent : view::View, s : () -> Option[core_bus::TypedStationRow]) -> Unit {
   let online = fn() { settings::sr_bool(s(), fn(r) { r.online }) }
   let reconnecting = fn() { settings::sr_bool(s(), fn(r) { r.reconnecting }) }
-  let running = fn() { match s() { Some(r) => settings::station_row_running(r); None => 0L } }
+  let running = fn() { if s() is Some(r) { settings::station_row_running(r) } else { 0L } }
   parent.pick(fn() {
     if !online() {
       // (gone for its update: its update's mark, never 离线's red)
@@ -188,7 +188,7 @@ pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () 
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_facts.pion@stillfail")
   let meters = signals::computed(fn(_) -> Array[core_bus::TypedMeter] {
     guard s() is Some(r) && r.online else { return [] }
-    match r.host { Some(h) => settings::typed_meters_said(h.meters.items, busy.get()); None => [] }
+    if r.host is Some(h) { settings::typed_meters_said(h.meters.items, busy.get()) } else { [] }
   }, loc="src/sfpages/station_facts.pion@stillfail")
   let has_meters = fn() { !meters.get().is_empty() }
   let net = fn() { if !online() || reconnecting() { None } else { station_net_from(src, addr())() } }

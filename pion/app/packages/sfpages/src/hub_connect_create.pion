@@ -377,7 +377,7 @@ fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(St
     Some(rows) =>
     { for row in rows {
       let id = cd_station_id(row.station)
-      if id != "" {
+      if id != "" && settings::station_row_is_work(row) {
         out.push((id, row.name, row.online))
       }
     } }
@@ -393,7 +393,7 @@ fn hub_auto_count(core : settings::Core, here : settings::Here) -> (Int, Int) {
   match settings::stations_rows_of(core, here) {
     Some(rows) => {
       for row in rows {
-        if row.accept_auto_chats {
+        if row.accept_auto_chats && settings::station_row_is_work(row) {
           n += 1
           if row.online { online += 1 }
         }

@@ -328,3 +328,17 @@ test "TypedStationRow roundtrip, omitted fields, empty list and float-int decode
     panic("stations roundtrip mismatch")
   }
 }
+
+test "stations view_read isolates invalid and null rows while rejecting non-array and truncated JSON" {
+  let good = "{\"station\":\"ws/b\",\"id\":\"b\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":false,\"mine\":false,\"acceptAutoChats\":false}"
+  let kept = match view_read("stations", "[null," + good + ",{\"bad\":1}]") {
+    Some(TypedView::Stations(rs)) => rs
+    _ => panic("[null, Good] must keep valid rows")
+  }
+  if kept.length() != 1 || kept.items[0].station != "ws/b" {
+    panic("expected only ws/b, got " + kept.length().to_string())
+  }
+  if view_read("stations", "{}") is Some(_) { panic("non-array must return None") }
+  if view_read("stations", "[null") is Some(_) { panic("truncated array must return None") }
+  if view_read("stations", "[null," + good + ",]") is Some(_) { panic("trailing comma must return None") }
+}

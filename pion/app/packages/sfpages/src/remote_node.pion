@@ -62,7 +62,7 @@ fn remote_online_stations(src : sfbase::Source, ws : String) -> Array[(String, S
   match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
     Some(rows) =>
     { for r in rows {
-      if r.station != "" && r.online {
+      if r.station != "" && r.online && settings::station_row_is_work(r) {
         out.push((r.station, if r.name != "" { r.name } else { r.station }))
       }
     } }
@@ -90,7 +90,7 @@ fn remote_offline_stations(src : sfbase::Source, ws : String) -> Array[RemoteAwa
   match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
     Some(rows) =>
     { for r in rows {
-      if r.station != "" && !r.online {
+      if r.station != "" && !r.online && settings::station_row_is_work(r) {
         out.push(RemoteAway::{ address: r.station, name: if r.name != "" { r.name } else { r.station }, said: r.state_text })
       }
     } }

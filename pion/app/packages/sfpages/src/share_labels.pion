@@ -91,8 +91,8 @@ pub fn share_station_of_row(r : core_bus::TypedStationRow) -> ShareStation {
     accept_auto_chats: r.accept_auto_chats,
     console_only: settings::station_row_console_only(r),
     unprotected: r.unprotected == Some(true) || blk is Some(_),
-    too_old: match blk { Some(b) => b.reason == "tooOld"; None => false },
-    can_protect: match blk { Some(b) => b.can_protect == Some(true); None => false },
+    too_old: blk is Some(b) && b.reason == "tooOld",
+    can_protect: blk is Some(b) && b.can_protect == Some(true),
     labels: share_pairs_fields(r.labels),
     egress_group: r.egress_group.unwrap_or(""),
   }

@@ -80,7 +80,7 @@ struct StationPickEntry {
 
 fn sp_e_meters(e : StationPickEntry, busy : Bool) -> Array[core_bus::TypedMeter] {
   match e.typed {
-    Some(r) => match r.host { Some(h) => settings::typed_meters_said(h.meters.items, busy); None => [] }
+    Some(r) => if r.host is Some(h) { settings::typed_meters_said(h.meters.items, busy) } else { [] }
     None => {
       let ms = settings::meters_said(settings::items(settings::field(Some(e.station), "host"), "meters"), busy)
       collections::arr_map(ms, fn(m) {
@@ -1154,7 +1154,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
             c.width(.Is(Some(w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
             if online {
               let m = fn() { sp_typed_meter_of(meters.get(), kind) }
-              let lvl = fn() { match m() { Some(x) => x.level; None => "" } }
+              let lvl = fn() { if m() is Some(x) { x.level } else { "" } }
               sf::words_node(c, fn() { sp_typed_meter_wide(m()) }, fn() { sp_table_meter_style(lvl()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
               |> ignore
             } else {

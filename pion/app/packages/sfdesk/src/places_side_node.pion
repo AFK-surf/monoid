@@ -165,8 +165,8 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // Section rules keep their full width as the folder and station rows move into place.
     let moves = fn(key : String) { key != "folders" && key != "loose" }
     place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, place=list_place, reorders=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
-      let st_data = fn() -> Option[core_bus::TypedStationRow] { collections::opt_bind(now(), fn(p) { match p.data { Some((s, _)) => s; None => None } }) }
-      let data = fn() -> Option[codec::Json] { collections::opt_bind(now(), fn(p) { match p.data { Some((_, j)) => j; None => None } }) }
+      let st_data = fn() -> Option[core_bus::TypedStationRow] { collections::opt_bind(now(), fn(p) { if p.data is Some((s, _)) { s } else { None } }) }
+      let data = fn() -> Option[codec::Json] { collections::opt_bind(now(), fn(p) { if p.data is Some((_, j)) { j } else { None } }) }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == 11 || shape == 12 {
@@ -250,8 +250,8 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         } else if made_as == 4 {
           sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 1 || made_as == 5 || made_as == 9 || made_as == 10 {
-          let s_name = fn() { match st_data() { Some(r) => r.name; None => "" } }
-          let online = fn() { match st_data() { Some(r) => r.online; None => false } }
+          let s_name = fn() { settings::sr_str(st_data(), fn(r) { r.name }) }
+          let online = fn() { settings::sr_bool(st_data(), fn(r) { r.online }) }
           let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
           let is_local = made_as == 5
           let is_console_only = made_as == 9
@@ -299,7 +299,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         line.switch_by(key, fn(slot, _k) {
           if child { sf::style_node(slot, fn() { ui::style(pb=sf::room_of(if more() { 0.0 } else { sfpages::folder_kid_foot_now() })) }) }
           let drag_name = fn() {
-            match st_data() { Some(r) => r.name; None => settings::text(data(), "name") }
+            if st_data() is Some(r) { r.name } else { settings::text(data(), "name") }
           }
           sfpages::station_drag_row(slot, src, w.id, fn() { sfbase::remote_bare_station(address()) }, drag_name, signals::untracked(origin), made_as == 2)
           draw(slot)

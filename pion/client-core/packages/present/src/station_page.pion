@@ -359,12 +359,9 @@ fn sp_drive_roots(j : base_codec::Json) -> Option[core_bus::TypedDriveRoots] {
 }
 
 fn sp_overview_row(o : base_codec::Json) -> Option[core_bus::TypedOverviewRow] {
-  let v = match pq_field(o, "viewer") { Some(x) => if cj_is_obj(x) { x } else { return None }; None => return None }
-  let c = match pq_field(o, "counts") { Some(x) => if cj_is_obj(x) { x } else { return None }; None => return None }
-  let (via, sessions, running, warm) = match (pq_str(v, "via"), pq_opt_i64(c, "sessions"), pq_opt_i64(c, "running"), pq_opt_i64(c, "warm")) {
-    (Some(via), Some(s), Some(r), Some(w)) => (via, s, r, w)
-    _ => return None
-  }
+  guard pq_field(o, "viewer") is Some(v) && cj_is_obj(v) else { return None }
+  guard pq_field(o, "counts") is Some(c) && cj_is_obj(c) else { return None }
+  guard (pq_str(v, "via"), pq_opt_i64(c, "sessions"), pq_opt_i64(c, "running"), pq_opt_i64(c, "warm")) is (Some(via), Some(sessions), Some(running), Some(warm)) else { return None }
   let disk = match pq_field(o, "disk") {
     Some(d) => match (pq_opt_i64(d, "freeBytes"), pq_opt_i64(d, "totalBytes")) {
       (Some(free_bytes), Some(total_bytes)) => Some(core_bus::TypedDiskRoom::{ free_bytes, total_bytes })
@@ -372,11 +369,12 @@ fn sp_overview_row(o : base_codec::Json) -> Option[core_bus::TypedOverviewRow] {
     }
     None => None
   }
+  let drive = if pq_field(o, "drive") is Some(d) { sp_drive_roots(d) } else { None }
   Some(core_bus::TypedOverviewRow::{
     viewer: Some(core_bus::TypedViewer::{ via, email: pq_str(v, "email"), name: pq_str(v, "name"), sub: pq_str(v, "sub"), role: pq_str(v, "role"), workspace: pq_str(v, "workspace"), device: pq_str(v, "device") }),
     counts: Some(core_bus::TypedCounts::{ sessions, running, warm }),
     disk,
-    drive: match pq_field(o, "drive") { Some(d) => sp_drive_roots(d); None => None },
+    drive,
     features: pq_opt_rows_str(o, "features"),
   })
 }
@@ -388,26 +386,12 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
   let s = p.station
   let lang = c.lang
   let last_seen = s.last_seen
-  let row_overview : Option[Option[core_bus::TypedOverviewRow]] = match input.row {
-    Some(o) => Some(sp_overview_row(o))
-    None => None
-  }
-  let shown : Option[core_bus::TypedOverviewRow] = if input.overview_unreadable {
-    None
-  } else {
-    match row_overview { Some(x) => x; None => None }
-  }
-  let unreadable = (row_overview.is_some() && shown.is_none()) || p.host_unreadable
+  let shown = if !input.overview_unreadable && input.row is Some(o) { sp_overview_row(o) } else { None }
+  let unreadable = (input.row.is_some() && shown.is_none()) || p.host_unreadable
   let cause = p.link_cause
   let late = p.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || p.legacy_lock_wait)
-  let running = match shown {
-    Some(o) => match o.counts { Some(ct) => ct.running.to_double(); None => 0.0 }
-    None => match input.row {
-      Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
-      None => 0.0
-    }
-  }
+  let running = if shown is Some(o) && o.counts is Some(ct) { ct.running.to_double() } else { 0.0 }
   let summary = if !s.online {
     station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
@@ -433,7 +417,7 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
   } else {
     None
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, row_overview.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, input.row.is_some(), running, c)
   let silent = (p.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let face = if !s.online { "offline" } else if running > 0.0 { "working" } else { "idle" }
@@ -456,21 +440,15 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
     Some(at) => if pt_safe_int(at) { Some(at.floor().to_int64()) } else { None }
     None => None
   }
-  let row_ok = if input.overview_unreadable { None } else { input.row }
-  let labels = match row_ok {
-    Some(o) => match pp_opt_str_entries(station_labels_of(o)) {
-      Some(fs) => if fs.items.length() > 0 { Some(fs) } else { None }
-      None => None
-    }
-    None => None
+  let (labels, egress_group, accept_auto_chats, profile_mode, console_managed) = if !input.overview_unreadable && input.row is Some(o) {
+    let lb = if pp_opt_str_entries(station_labels_of(o)) is Some(fs) && fs.items.length() > 0 { Some(fs) } else { None }
+    let e = station_egress_of(o)
+    let pm = if cj_string(o, "profileMode") == Some("console_only") { Some("console_only") } else { None }
+    let cm = if cj_true(o, "consoleManaged") { Some(true) } else { None }
+    (lb, if e != "" { Some(e) } else { None }, cj_true(cj_at(o, "autoChats"), "enabled"), pm, cm)
+  } else {
+    (None, None, false, None, None)
   }
-  let egress_group = match row_ok {
-    Some(o) => { let e = station_egress_of(o); if e != "" { Some(e) } else { None } }
-    None => None
-  }
-  let accept_auto_chats = match row_ok { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false }
-  let profile_mode = match row_ok { Some(o) => if cj_string(o, "profileMode") == Some("console_only") { Some("console_only") } else { None }; None => None }
-  let console_managed = match row_ok { Some(o) => if cj_true(o, "consoleManaged") { Some(true) } else { None }; None => None }
   core_bus::TypedStationRow::{
     station: s.address,
     id: s.id,
@@ -489,10 +467,10 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
     problems,
     unprotected: if safe_mode_block.is_some() { Some(true) } else { None },
     managed: None,
-    protect: match safe_mode_block { Some(b) => if b.can_protect == Some(true) { Some(true) } else { None }; None => None },
+    protect: if safe_mode_block is Some(b) && b.can_protect == Some(true) { Some(true) } else { None },
     safe_mode_block,
     last_seen: last_seen_i64,
-    version: match s.version { base_codec::Json::Str(v) => Some(v); _ => None },
+    version: if s.version is base_codec::Json::Str(v) { Some(v) } else { None },
     way: if cj_is_obj(p.way) { Some(core_bus::TypedStationWay::{ path: cj_string(p.way, "path").unwrap_or(""), via: cj_string(p.way, "via") }) } else { None },
     joined: s.joined,
     home: if s.joined { p.home } else { None },

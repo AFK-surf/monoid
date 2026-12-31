@@ -141,7 +141,7 @@ fn peek_station_of_row(v : Option[core_bus::TypedStationRow]) -> Option[PeekStat
   }
   let (running, drive) = match r.overview {
     Some(ov) => (
-      match ov.counts { Some(c) => c.running.to_int(); None => 0 },
+      if ov.counts is Some(c) { c.running.to_int() } else { 0 },
       match ov.drive {
         Some(dv) => Some((dv.anywhere == Some(true), collections::arr_map(dv.roots.items.to_array(), fn(dr) { (dr.name, dr.path) })))
         None => Option::None
@@ -155,7 +155,7 @@ fn peek_station_of_row(v : Option[core_bus::TypedStationRow]) -> Option[PeekStat
     reconnecting: r.reconnecting,
     blocked: r.blocked.unwrap_or(""),
     problems: r.problems.items.to_array(),
-    way_via: match r.way { Some(w) => w.via.unwrap_or(""); None => "" },
+    way_via: if r.way is Some(w) { w.via.unwrap_or("") } else { "" },
     has_host,
     meters,
     egress_text,

@@ -385,8 +385,8 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
       "safe-mode" =>
-      safe_mode_banner_card_node_t(b, core, here, fn() { match one() { Some(s) => s.id; None => "" } }, one_name, fn() {
-        match one() { Some(s) => s.safe_mode_block; None => None }
+      safe_mode_banner_card_node_t(b, core, here, fn() { settings::sr_str(one(), fn(s) { s.id }) }, one_name, fn() {
+        if one() is Some(s) { s.safe_mode_block } else { None }
       })
       "console-managed" =>
       sf::group_node(b, fn(g) {
@@ -415,7 +415,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       "empty" =>
       sf::group_node(b, fn(g) {
         // (not come yet, not come as none: a station whose overview is not read says null)
-        g.pick(fn() { (match one() { Some(s) => s.overview is None; None => true } || settings::station_part(core, here(), only, "profiles") is Option::None) && one_online() }, fn(p, reading) {
+        g.pick(fn() { (!settings::sr_bool(one(), fn(s) { s.overview.is_some() }) || settings::station_part(core, here(), only, "profiles") is Option::None) && one_online() }, fn(p, reading) {
           if reading {
             p.box(fn(w) {
               sf::style_node(w, fn() { pl_wait_room() }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -424,7 +424,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
             |> ignore
           } else {
             sf::link_row_node(p, fn() {
-              sf::t(if (match one() { Some(s) => s.overview is None; None => true }) { "android-settings.profiles.stationOffline" } else { "android-settings.profiles.empty" })
+              sf::t(if !settings::sr_bool(one(), fn(s) { s.overview.is_some() }) { "android-settings.profiles.stationOffline" } else { "android-settings.profiles.empty" })
             }, fn() { }, goes=false, loc="src/sfpages/profiles_list.pion@stillfail")
           }
         }, loc="src/sfpages/profiles_list.pion@stillfail")

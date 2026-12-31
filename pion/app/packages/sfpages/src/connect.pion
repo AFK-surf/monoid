@@ -1349,7 +1349,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
         Some(a) =>
         { for s in a {
           let sid = cd_station_id(s.station)
-          if sid != "" && sid != here_id && s.online {
+          if sid != "" && sid != here_id && s.online && settings::station_row_is_work(s) {
             out.push((sid, cd_station_name(core, here, sid)))
           }
         } }
@@ -1391,7 +1391,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let auto_count = fn() -> Int {
     let mut n = 0
     match settings::stations_rows_of(core, here) {
-      Some(a) => { for s in a { if s.accept_auto_chats { n += 1 } } }
+      Some(a) => { for s in a { if s.accept_auto_chats && settings::station_row_is_work(s) { n += 1 } } }
       None => ()
     }
     n
@@ -1403,7 +1403,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
       Some(a) =>
       { for s in a {
         let sid = cd_station_id(s.station)
-        if sid != "" && !seen.contains(sid) {
+        if sid != "" && !seen.contains(sid) && settings::station_row_is_work(s) {
           seen.push(sid)
           out.push((sid, cd_station_name(core, here, sid)))
         }

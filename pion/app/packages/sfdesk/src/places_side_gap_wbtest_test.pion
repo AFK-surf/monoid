@@ -295,3 +295,29 @@ test "a Hub told as a typed view has its row in the stations' sidebar and keeps 
   sfbase::chats_typed_lookup.v = was
   gap_faults_none(faults)
 }
+
+test "place_reads stations reads TypedView::Stations from native lookup head" {
+  sfbase::reset()
+  settings::reset()
+  let head : codec::Json = codec::Json::Array([])
+  let st = settings::station_row_sample("ws-t/first", "First", online=true)
+  let typed = core_bus::TypedView::Stations(core_bus::Rows::of([st]))
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) {
+      Some(typed)
+    } else {
+      Option::None
+    }
+  }
+  let src = sfbase::made_source()
+  let open_reads = place_reads(src, "ws-t", "stations")
+  let got = match open_reads.then {
+    Some(f) => f(fn(ask) { if ask.0 == "stations" { Some(head) } else { Option::None } })
+    None => []
+  }
+  sfbase::chats_typed_lookup.v = was
+  let mut has_station = false
+  for a in got { if a.0 == "station" { has_station = true } }
+  if !has_station { panic("place_reads must follow TypedView::Stations head") }
+}

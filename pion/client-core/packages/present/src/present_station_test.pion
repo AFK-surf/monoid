@@ -265,6 +265,22 @@ test "station_page: no host reading asked here: no host, no way, never silent; a
   pst_has(bad, "{\"summary\":\"Version mismatch, update needed\",\"overview\":null}", "unreadable")
   pst_must(cj_arr(bad, "problems").length() == 1, "one problem")
   pst_must(cj_string(cj_arr(bad, "problems")[0], "key") == Some("incompatible"), "incompatible")
+  let bad_row = station_row_view(
+    StationRowIn::{
+      page: StationPageIn::{
+        ws: "ws", station: pst_info(true), stations: [pst_info(true)], overview: None,
+        link_state: "online", link_last: None, link_message: None, legacy_lock_wait: false,
+        link_retrying: false, link_old: None, link_cause: None, link_late: 0,
+        safe_mode_block: base_codec::Json::Null, mine: false, in_beta: false, home: None,
+        host: None, host_unreadable: false, way: base_codec::Json::Null, silent: fn(_u : Bool) -> Bool { false },
+      },
+      row: Some(pst_parse("{\"counts\":{\"running\":3}}")),
+      overview_unreadable: true,
+      updatable: false,
+    },
+    pst_clock(),
+  )
+  pst_must(!bad_row.state_busy && bad_row.face != Some("working") && !bad_row.state_text.contains("3"), "unreadable overview must not report running=3")
   // offline: its safe-mode block's one-click update offered only while it is up
   let down = pst_page(None, false, pst_parse("{\"reason\":\"tooOld\",\"canManage\":true,\"canUpdate\":true}"))
   pst_has(down, "{\"unprotected\":true,\"safeModeBlock\":{\"reason\":\"tooOld\",\"canManage\":true},\"summary\":\"Offline\"}", "offline, too old")

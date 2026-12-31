@@ -35,7 +35,7 @@ fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bo
   match settings::stations_rows_of(core, here) {
     Some(rows) =>
     { for row in rows {
-      if row.station != "" && (!online || row.online) {
+      if row.station != "" && settings::station_row_is_work(row) && (!online || row.online) {
         out.push((if online { row.station } else { settings::station_name(row.station) }, row.name))
       }
     } }

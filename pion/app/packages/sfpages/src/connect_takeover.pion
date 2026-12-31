@@ -252,7 +252,7 @@ fn drain_targets(core : settings::Core, here : settings::Here, address : String)
     Some(a) =>
     { for s in a {
       let sid = cd_station_id(s.station)
-      if sid != "" && sid != here_id && s.online {
+      if sid != "" && sid != here_id && s.online && settings::station_row_is_work(s) && s.mode != Some("rig") {
         out.push((sid, s.name))
       }
     } }

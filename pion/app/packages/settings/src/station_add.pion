@@ -485,7 +485,7 @@ fn joined_foot_nodes(v : view::View, core : Core, here : Here, flow : Adding, cl
   sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 3 }, fn(p) { pair_act_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 2 }, fn(p) {
     let s = fn() { station_joined(core, here, flow) }
-    let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", match s() { Some(j) => j.id; None => "" })]) }
+    let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", if s() is Some(j) { j.id } else { "" })]) }
     sf::button_node(p, fn() { tr("web-pages.security.joinShort") }, fn() {
       match signals::untracked(s) {
         Some(now) => join_dialog(core, here.workspace, now.id, now.name)
@@ -1486,7 +1486,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Addin
       }
       1 => {
         let j = fn() { station_joined(core, here, flow) }
-        joined_line_node(b, fn() { match j() { Some(x) => x.name; None => "" } }, bare=fn() { !flow.tasks.get() && (match j() { Some(x) => x.unprotected; None => false }) })
+        joined_line_node(b, fn() { if j() is Some(x) { x.name } else { "" } }, bare=fn() { !flow.tasks.get() && (j() is Some(x) && x.unprotected) })
         joined_safe_node(b, core, here, flow)
         b.show(fn() { joined_is_windows(flow, j()) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -1551,8 +1551,8 @@ struct JoinedStation {
 }
 
 fn joined_of_row(s : core_bus::TypedStationRow) -> JoinedStation {
-  let a_host = match s.host { Some(h) => (h.os, h.identity); None => ("", "") }
-  let too_old = match s.safe_mode_block { Some(b) => b.reason == "tooOld"; None => false }
+  let a_host = if s.host is Some(h) { (h.os, h.identity) } else { ("", "") }
+  let too_old = s.safe_mode_block is Some(b) && b.reason == "tooOld"
   JoinedStation::{ id: s.id, name: s.name, unprotected: s.unprotected.unwrap_or(false), protect: s.protect.unwrap_or(false), too_old, is_windows: is_windows_os_text(a_host.0) || is_windows_os_text(a_host.1) }
 }
 
@@ -1579,7 +1579,7 @@ fn joined_safe_node(b : view::View, core : Core, here : Here, flow : Adding) -> 
   let s = fn() { joined_unprotected(core, here, flow) }
   b.show(fn() { s() is Some(_) }, fn(c) {
     sf::words_node(c, fn() {
-      let (name, protect) = match s() { Some(x) => (x.name, x.protect); None => ("", false) }
+      let (name, protect) = if s() is Some(x) { (x.name, x.protect) } else { ("", false) }
       if protect {
         sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
       } else if text(workspace_view(core, here).value, "role") == "owner" {
@@ -1663,7 +1663,7 @@ fn joined_is_windows(flow : Adding, joined : Option[JoinedStation]) -> Bool {
   if picked == "windows" || (picked == "" && ui::platform() == 3) {
     return true
   }
-  match joined { Some(j) => j.is_windows; None => false }
+  joined is Some(j) && j.is_windows
 }
 
 ///|
