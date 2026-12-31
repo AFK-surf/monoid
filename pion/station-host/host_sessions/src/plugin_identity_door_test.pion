@@ -225,13 +225,14 @@ test "workspace channel: a full subscription queues with a live world, existing 
   let words = host_upkeep::config_lang(w, data)
   let post = fn() { station_said_post(db, owner.poster(), ss_sayer(), ws, th, n, key, words=Some(words)) }
   let job = match post() { Some(j) => j; None => panic("queue notice missing") }
-  pcx_ck(job.text == mark_station_notice(words.tr("station.connect.pluginQueued", [])) && job.card_raw.is_none(), "only the generic queue notice leaves: " + job.text)
+  let queued = pcx_text(db, "SELECT text AS v FROM entries WHERE thread=" + th.to_string() + " AND n=" + n.to_string())
+  pcx_ck(queued != "" && job.text == mark_station_notice(queued) && job.card_raw.is_none(), "queue notice matches the stored entry: " + job.text)
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", cfg.replace("\"other\"", "\"sonnet\"").to_bytes()), "idle now serves sonnet")
   pcx_ck(nac_run_deliver(w, db, owner, 4000L).length() == 1 && pcx_text(db, "SELECT profile AS v FROM sessions") == "idle", "retry uses the recovered account")
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{".to_bytes()), "unreadable bind")
   pcx_ck(handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev, message_ts: "2" }), "an existing conversation does not read the bind")
   let _ = station_store::open_plugin_identities(ws, [], [])
-  pcx_ck(post().is_none(), "revoked channel cannot receive even a generic notice")
+  pcx_ck(post().is_none(), "revoked channel cannot receive the queue notice")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

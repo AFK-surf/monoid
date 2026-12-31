@@ -3,7 +3,6 @@ import "host_connects"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
-import "host_upkeep"
 import "station_common"
 import "station_mesh"
 import "station_sys"
@@ -532,10 +531,9 @@ fn post_connect_route_notice(
   thread_ts : String,
   text : String,
   groups : Option[host_connects::GroupBridge],
-  refused~ : Bool = false,
 ) -> Unit {
   if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD && !away_told_should_post(away_key_of(ws, connect_id, channel, thread_ts), false) { return }
-  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups, refused~)
+  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
 }
 
 // `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
@@ -551,17 +549,14 @@ fn post_connect_route_notice_told(
   thread_ts : String,
   text : String,
   groups : Option[host_connects::GroupBridge],
-  refused~ : Bool = false,
 ) -> Result[Unit, RouteNoticeFail] {
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD {
     let id = plugin_of_connect(connect_id).unwrap_or("")
     let away = away_key_of(ws, connect_id, channel, thread_ts)
-    let words = host_upkeep::config_lang(w, data)
-    let notice = if refused { words.tr("station.connect.pluginRefused", []) } else { words.tr("station.connect.pluginAway", []) }
     if !station_store::plugin_workspace_open(ws, id) { away_told_clear(away); return Ok(()) }
-    match plugin_connect_post(ws, "plugin:" + id, channel, notice, None) {
+    match plugin_connect_post(ws, "plugin:" + id, channel, text, None) {
       Ok(_) => ()
       Err(e) => {
         away_told_clear(away)

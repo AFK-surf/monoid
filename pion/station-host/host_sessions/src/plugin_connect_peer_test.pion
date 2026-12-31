@@ -181,7 +181,7 @@ fn pcp_workspace_config() -> String {
   "{\"profiles\":[{\"id\":\"g\",\"runtime\":\"agy\",\"home\":\"homes/google\",\"model\":\"gemini-helium\",\"access\":{\"kind\":\"subscription\"}}],\"pluginBinds\":{\"ws_a\":{\"plugin:" + PCP_ECHO + "\":{\"runtime\":\"agy\",\"model\":\"gemini-helium\"}}}}"
 }
 
-test "workspace channel: a refused chat gets a safe notice on the original plugin channel" (w : World) {
+test "workspace channel: the plugin receives station notices until approval is revoked" (w : World) {
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/workspace-refused-" + clock_monotonic_us().to_string()
   let a = pcp_station(root, "st_a")
@@ -201,14 +201,15 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
   let retry = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("failed post did not release the mark") }
   let cid = host_upkeep::plugin_route_id("ws_a", PCP_ECHO)
   let words = host_upkeep::config_lang(w, a.data)
-  let secret = "internal-east-671 / 23 of 29 / raw error"
-  say_session_failed(w, a.db, owner, ev, secret)
+  let error = "account east-671 unavailable"
+  say_session_failed(w, a.db, owner, ev, error)
   let failed = slk_drain(owner.box)
-  pcx_ck(failed.length() == 1 && failed[0].text == words.tr("station.connect.pluginFailed", []), "raw error never leaves in a session failure")
+  pcx_ck(failed.length() == 1 && failed[0].text == refused_error_notice(words, error), "session failure includes its cause")
   pcp_claim(a.data, "st_a", 1L)
-  let prepare = fn() { station_post_job(owner.poster(), ss_sayer(), "ws_a", ev.surface, ev.connect_id, ev.channel, ev.thread_ts, ev.workspace, "", 0L, secret, words=Some(words)) }
+  let update = "Model changed to gemini-helium"
+  let prepare = fn() { station_post_job(owner.poster(), ss_sayer(), "ws_a", ev.surface, ev.connect_id, ev.channel, ev.thread_ts, ev.workspace, "s1", 0L, update) }
   let pending = match prepare() { Some(j) => j; None => panic("missing station job") }
-  pcx_ck(pending.text == mark_station_notice(failed[0].text), "post boundary also drops raw errors")
+  let offline = words.tr("station.connect.stationAway", [("station", "east-671")])
   let key = plugin_connect_key("ws_a", PCP_ECHO, "refused")
   PLUGIN_CONNECTS.with_lock(fn(items) {
     items.set(key, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
@@ -217,24 +218,32 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
     let (inbox, stop, data, thread) = (a.inbox, a.stop, a.data, ev.thread_ts)
     spawn(s, fn() -> Unit {
       retry.run(w, stop)
+      pcx_ck(plugin_post_open(pending) is RemotePosted(Ok(_)), "model change posted")
       for _i in 0..<2 {
-        post_connect_route_notice(w, stop, data, "ws_a", "ws_a", cid, "plugin", "offline", thread, secret, None)
+        post_connect_route_notice(w, stop, data, "ws_a", "ws_a", cid, "plugin", "offline", thread, offline, None)
       }
+      let _ = station_store::open_plugin_identities("ws_a", [], [])
+      post_connect_route_notice(w, stop, data, "ws_a", "ws_a", cid, "plugin", "revoked", thread, offline, None)
       host_runtime::cancel(stop)
       inbox.nudge()
     })
     a.d.run(inbox, stop, Channel::new(1))
   })
   PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
-  let _ = station_store::open_plugin_identities("ws_a", [], [])
-  let out = a.sent.join(" ")
-  pcx_ck(out.contains("room-1") && out.contains("workspace admin") && !out.contains(job.error) && !out.contains("deleted"), "channel notice: " + out)
-  pcx_ck(out.contains(words.tr("station.connect.pluginAway", [])) && !out.contains(secret) && out.split("offline\"").length() == 2, "one distinct offline notice: " + out)
+  let posts : Array[base_codec::Json] = []
+  for raw in a.sent {
+    let frame = acp_fixture_json(raw)
+    if field(frame, "type") == "send" { posts.push(frame) }
+  }
+  pcx_ck(posts.length() == 3, "one refusal, one update, one offline notice and nothing after revocation: " + a.sent.join(" "))
+  pcx_ck(field(posts[0], "channel") == ev.channel && field(posts[0], "text") == refused_error_notice(words, job.error), "refusal on the original channel")
+  pcx_ck(field(posts[1], "channel") == ev.channel && field(posts[1], "text") == mark_station_notice(update), "model change on the original channel")
+  pcx_ck(field(posts[2], "channel") == "offline" && field(posts[2], "text") == offline, "offline notice on its channel")
   away_told_clear(away_key_of("ws_a", cid, "offline", ev.thread_ts))
   pcx_ck(prepare().is_none() && plugin_post_open(pending) is RemotePosted(Err(e)) && e.contains("not approved"), "revocation blocks new and already queued posts")
   let request = acp_fixture_json("{\"op\":\"post\",\"args\":[{\"channel\":\"room-1\",\"threadTs\":\"@workspace\"},\"hi\"]}")
   pcx_ck(plugin_connect_call(a.data, "st_a", "ws_a", PCP_ECHO, request) is Err(e) && e.contains("not approved"), "the holder checks its own grant")
-  say_session_failed(w, a.db, owner, ev, secret)
+  say_session_failed(w, a.db, owner, ev, error)
   pcx_ck(slk_drain(owner.box).length() == 0, "no failure after revocation")
   let _ = station_store::open_plugin_identities("ws_a", [], ["owner@example.com"], trusted=[PCP_ECHO])
   let fixed = pcp_workspace_config()
