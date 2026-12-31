@@ -612,6 +612,22 @@ fn handoff_activate_check_meta(
   }
 }
 
+fn handoff_connect_capture_pre_win_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tgt_n : Int64, max_ed_n : Int64,
+  entry_n_map : Map[String, Int64], tid_s : String,
+  qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
+) -> Result[Unit, String] {
+  let pre_key = tid_s + ":_pre_win:" + tgt_n.to_string()
+  if !entry_n_map.contains(pre_key) {
+    let pre_n = if max_ed_n > 0L {
+      let (has_real, last_real_n, _, _, _) = handoff_connect_cached_edit_summary_in_tx(t, tid_j, tgt_n, max_ed_n, entry_n_map, tid_s, qset_cache~)?
+      if has_real && last_real_n > 0L { last_real_n } else { 0L }
+    } else { 0L }
+    entry_n_map.set(pre_key, pre_n)
+  }
+  Ok(())
+}
+
 fn handoff_connect_note_ed_dedup_in_tx(
   t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, src_n : Int64, dst_n : Int64,
   row : base_codec::Json, entry_n_map : Map[String, Int64], tid_s : String,
@@ -632,7 +648,11 @@ fn handoff_connect_note_ed_dedup_in_tx(
     if qs.contains(dst_n) {
       is_meta = true
     } else if let Some(dr) = dst_row {
-      if let Some(pr) = ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(dst_n)]))? {
+      let prev_row = match ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3 ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(dst_n)]))? {
+        Some(pr) => Some(pr)
+        None => ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))?
+      }
+      if let Some(pr) = prev_row {
         if text_column(dr, "text") == text_column(pr, "text") && (handoff_connect_norm_att(text_column(dr, "attachments")) != handoff_connect_norm_att(text_column(pr, "attachments")) || text_column(dr, "quotes") != text_column(pr, "quotes")) {
           is_meta = true
         }
@@ -652,11 +672,14 @@ fn handoff_connect_note_causal_if_matches_win_in_tx(
   t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, win_n : Int64, inserted_n : Int64,
   row : base_codec::Json, ins_entries : Array[Int64], entry_n_map : Map[String, Int64], tid_s : String,
 ) -> Result[Unit, String] {
-  if tgt_n <= 0L || win_n <= 0L || inserted_n <= 0L || ins_entries.contains(win_n) { return Ok(()) }
+  if tgt_n <= 0L || inserted_n <= 0L { return Ok(()) }
   let k_s = tgt_n.to_string()
+  let pre_win_n = entry_n_map.get(tid_s + ":_pre_win:" + k_s).unwrap_or(0L)
+  let anchor_n = if pre_win_n > 0L { pre_win_n } else if win_n > 0L && !ins_entries.contains(win_n) { win_n } else { 0L }
+  if anchor_n <= 0L { return Ok(()) }
   let cdst_key = tid_s + ":_ed_cdst:" + k_s
   if entry_n_map.get(cdst_key).unwrap_or(0L) == inserted_n { return Ok(()) }
-  if let Some(wr) = ix(t.first("SELECT text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(win_n)]))? {
+  if let Some(wr) = ix(t.first("SELECT text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(anchor_n)]))? {
     let win_at = int_column(wr, "at")
     if field(row, "text") == text_column(wr, "text") && handoff_json_i64(row, "at", 0L) == win_at {
       entry_n_map.set(cdst_key, inserted_n)

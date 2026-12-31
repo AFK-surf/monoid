@@ -430,6 +430,7 @@ fn handoff_connect_insert_row_in_tx(
         Ok(Some(er)) => int_column(er, "n"); Ok(None) => 0L; Err(e) => return Err(e.message)
       }
     } else { 0L }
+    if is_edit && tgt_n > 0L { handoff_connect_capture_pre_win_in_tx(t, tid_j, tgt_n, max_ed_n, entry_n_map, tid_s, qset_cache~)? }
     let (incoming_wins, in_meta, restore_at, win_n, same_origin_succ) = if is_edit && max_ed_n > 0L {
       handoff_connect_imported_edit_wins_in_tx(t, tid_j, tid, tgt_n, src_n, max_ed_n, row, raw_text, raw_att, raw_q, entry_n_map, tid_s, qset_cache~)?
     } else { (true, false, 0L, 0L, false) }
@@ -478,6 +479,8 @@ fn handoff_connect_insert_row_in_tx(
     }
     handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)?
     let mut fast_sum_at = -1L
+    let mut row_is_qedit = false
+    let mut row_text_unchanged = false
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
         Ok(Some(_)) => {
@@ -491,7 +494,7 @@ fn handoff_connect_insert_row_in_tx(
               }
             } else { None }
             let sp_opt = match sp_info { Some((pt, _, _)) => Some(pt); None => None }
-            let row_is_qedit = handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)?
+            row_is_qedit = handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)?
             let raw_t_s = match raw_text { Str(s) => s; _ => "" }
             let raw_a_s = handoff_connect_norm_att(match raw_att { Str(s) => s; _ => "" })
             let raw_q_s = match raw_q { Str(s) => s; _ => "" }
@@ -500,7 +503,7 @@ fn handoff_connect_insert_row_in_tx(
               ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))?
               if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, inserted_n) }
             }
-            let row_text_unchanged = (prop(row, "_textUnchanged") is Bool(true)) || (max_ed_n == 0L && match sp_opt { Some(pt) => raw_t_s == pt; None => false })
+            row_text_unchanged = (prop(row, "_textUnchanged") is Bool(true)) || (max_ed_n == 0L && match sp_opt { Some(pt) => raw_t_s == pt; None => false })
             if same_origin_succ && max_ed_n > 0L && !in_meta && !row_is_qedit && !row_text_unchanged {
               handoff_connect_maybe_replace_causal_ver_in_tx(t, tid_j, tid, tgt_n, inserted_n, session_key, row, entry_n_map, tid_s)?
             }
@@ -544,7 +547,7 @@ fn handoff_connect_insert_row_in_tx(
     }
     note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf)
     if is_edit { handoff_connect_note_ed(entry_n_map, tid_s, tgt_n, src_n, inserted_n, max_ed_n == 0L || incoming_wins, handoff_json_i64(row, "at", 0L), false) }
-    if is_edit && tgt_n > 0L && max_ed_n > 0L && incoming_wins && !in_meta {
+    if is_edit && tgt_n > 0L && max_ed_n > 0L && incoming_wins && !in_meta && !row_is_qedit && !row_text_unchanged {
       handoff_connect_note_causal_if_matches_win_in_tx(t, tid_j, tid, tgt_n, win_n, inserted_n, row, ins_entries, entry_n_map, tid_s)?
     }
     let msg_ts = field(row, "ts")

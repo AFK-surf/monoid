@@ -865,7 +865,7 @@ fn handle_connect_inbound_in_db(
       }
       let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
       for k in deliver_targets { delivered.push(k) }
-      let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
+      let (entry_n, late_files_a, late_files_b) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
         Some((existing_n, _)) => {
           if !use_staged_origin && !hit_staged_lookup && ev.message_ts != "" {
             let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, existing_n, now, data~)?
@@ -876,7 +876,7 @@ fn handle_connect_inbound_in_db(
             extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
           }
           handoff_connect_fill_missing_attachments_in_tx(t, tid, existing_n, final_attachments, now)?
-          (existing_n, handoff_connect_merge_files_json(extra_files, ev.files_json))
+          (existing_n, extra_files, ev.files_json)
         }
         None => {
           fresh.push(tid)
@@ -888,14 +888,15 @@ fn handle_connect_inbound_in_db(
             let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now, data~)?
           }
           said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now)))
-          (n, final_files_json)
+          (n, "", final_files_json)
         }
       }
       if deferred_items.length() > 0 {
         let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
         insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
       }
-      record_deferred_files_in_tx(t, tid, entry_n, late_files_json)?
+      if late_files_a != "" { record_deferred_files_in_tx(t, tid, entry_n, late_files_a)? }
+      if late_files_b != "" { record_deferred_files_in_tx(t, tid, entry_n, late_files_b)? }
       if ev.kind == "plugin" {
         let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
         let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)

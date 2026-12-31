@@ -315,13 +315,9 @@ test "cross_station_handoff_connect_history: (r23-p1-2,3,p2) empty-id multi-URL 
     chh_must(cf.contains("F.png"), "P1-3: late quotedFiles extracted even when text starts with '> '")
     ix(handoff_connect_stash_inbound_in_tx(t, "hid-p13-r23", key, tid, "m-stq", "lin@example.com", false, "hi", "", None, [], "p-s", "ctx", "[{\"id\":\"F\",\"name\":\"F.png\"}]", false, "feishu:feishu-1", "C_R23P2", "2.1", 40L))?;
     ix(handoff_connect_stash_inbound_in_tx(t, "hid-p13-r23", key, tid, "m-stq", "lin@example.com", false, "hi", "", None, [], "p-s", "ctx", "[{\"id\":\"G\",\"name\":\"G.png\"}]", false, "feishu:feishu-1", "C_R23P2", "2.1", 50L))?;
-    match ix(t.first("SELECT record FROM handed_in WHERE handoff LIKE 'connect_inbound:hid-p13-r23:%' LIMIT 1", []))? {
-      Some(r) => {
-        let rec_s = text_column(r, "record")
-        chh_must(rec_s.contains("F.png") && rec_s.contains("G.png"), "P1-3: stash merges quotedFiles [F] -> [F,G]")
-      }
-      None => panic("missing staged inbound")
-    }
+    let st_rows = ix(t.all("SELECT record FROM handed_in WHERE handoff LIKE 'connect_inbound:hid-p13-r23:%' ORDER BY handoff ASC", []))?
+    chh_must(st_rows.length() == 2, "P1-3: stash keeps both arrivals [F] and [G] without lossy pre-merge")
+    chh_must(text_column(st_rows[0], "record").contains("F.png") && text_column(st_rows[1], "record").contains("G.png"), "P1-3: stash preserves quotedFiles [F] then [G]")
     Ok(())
   }).is_ok(), "p1-3")
 

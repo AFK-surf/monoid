@@ -446,27 +446,77 @@ fn handoff_connect_pick_unique_deferred(hits : Array[Map[String, base_codec::Jso
   None
 }
 
+fn handoff_connect_deferred_resolved_compat_in_tx(
+  t : sql_db::Db, tid : Int64, n : Int64, res_name : String, res_size : Int64, unres_name : String, unres_size : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  if !handoff_connect_deferred_meta_compatible(res_name, res_size, unres_name, unres_size) { return Ok(false) }
+  if res_size > 0L { return Ok(true) }
+  let r_nm = handoff_connect_norm_deferred_name(res_name)
+  let u_nm = handoff_connect_norm_deferred_name(unres_name)
+  if unres_size <= 0L && r_nm == u_nm { return Ok(true) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(n)
+  let orig = match t.first("SELECT attachments FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_j])? {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  let last = last_edit(t, tid_j, n_j)?
+  let att_raw = match as_edited(orig, last, "attachments") { Str(s) => s; _ => "" }
+  match base_codec::json_parse(att_raw) {
+    Ok(Arr(atts)) => {
+      for a in atts {
+        let a_sz = handoff_json_i64(a, "size", 0L)
+        let a_nm = handoff_connect_norm_deferred_name(field(a, "name"))
+        if unres_size > 0L {
+          if a_sz == unres_size && (u_nm == "" || a_nm == "" || a_nm == u_nm) { return Ok(true) }
+        } else if u_nm != "" && a_nm == u_nm { return Ok(true) }
+      }
+      Ok(false)
+    }
+    _ => Ok(false)
+  }
+}
+
+fn handoff_connect_deferred_row_compat_in_tx(
+  t : sql_db::Db, tid : Int64, n : Int64, in_unresolved : Bool, r_res : Bool,
+  in_name : String, in_size : Int64, r_name : String, r_size : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  if in_unresolved && r_res {
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, r_name, r_size, in_name, in_size)
+  } else if !in_unresolved && !r_res {
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, in_name, in_size, r_name, r_size)
+  } else {
+    Ok(handoff_connect_deferred_meta_compatible(in_name, in_size, r_name, r_size))
+  }
+}
+
 fn handoff_connect_alloc_synthetic_deferred_id_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, base_fid : String, raw_url : String, in_name : String, in_size : Int64,
 ) -> Result[String, sql_db::SqlError] {
   if base_fid == "" { return Ok("") }
   let eff_base = if raw_url != "" && base_fid.starts_with("url:") { "url:" + raw_url } else { base_fid }
   let tid_j = sql_db::int64_to_json(tid)
-  let cand_ok = fn(cand : String) -> Result[Bool, sql_db::SqlError] {
-    for xr in t.all("SELECT n, url, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2", [tid_j, base_codec::json_str(cand)])? {
-      if int_column(xr, "n") == n { return Ok(false) }
-      let xu = text_column(xr, "url")
-      if (raw_url != "" && xu != "" && xu != raw_url) || !handoff_connect_deferred_same_class_compatible(in_name, in_size, text_column(xr, "name"), int_column(xr, "size")) {
-        return Ok(false)
-      }
+  let group_ids : Array[String] = []
+  let group_ok : Map[String, Bool] = Map::new()
+  let add_row = fn(xr : Map[String, base_codec::Json]) -> Unit {
+    let fid = text_column(xr, "file_id")
+    let xu = text_column(xr, "url")
+    let ok = int_column(xr, "n") != n && (raw_url == "" || xu == "" || xu == raw_url) && handoff_connect_deferred_same_class_compatible(in_name, in_size, text_column(xr, "name"), int_column(xr, "size"))
+    match group_ok.get(fid) {
+      Some(prev) => group_ok.set(fid, prev && ok)
+      None => { group_ids.push(fid); group_ok.set(fid, ok) }
     }
-    Ok(true)
   }
-  if cand_ok(eff_base)? { return Ok(eff_base) }
+  for xr in t.all("SELECT file_id, n, url, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2", [tid_j, base_codec::json_str(eff_base)])? { add_row(xr) }
+  for xr in t.all("SELECT file_id, n, url, name, size FROM deferred_files WHERE thread=?1 AND file_id>=?2 AND file_id<?3 ORDER BY file_id ASC", [tid_j, base_codec::json_str(eff_base + "#"), base_codec::json_str(eff_base + "$")])? { add_row(xr) }
+  for gid in group_ids {
+    if group_ok.get(gid).unwrap_or(false) { return Ok(gid) }
+  }
+  if !group_ok.contains(eff_base) { return Ok(eff_base) }
   let mut k = 1L
   while true {
     let cand = eff_base + "#" + k.to_string()
-    if cand_ok(cand)? { return Ok(cand) }
+    if !group_ok.contains(cand) { return Ok(cand) }
     k = k + 1L
   }
   Ok(eff_base)
@@ -509,11 +559,10 @@ fn handoff_connect_find_compatible_deferred_id_in_tx(
     "SELECT file_id, name, size, ord, resolved_at FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY rowid ASC",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
-  let skip_unk_res = in_unresolved && !handoff_connect_deferred_is_generic(in_name, in_size)
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
-    if skip_unk_res && !(sql_db::row_val(r, "resolved_at") is Null) && handoff_connect_deferred_is_generic(text_column(r, "name"), int_column(r, "size")) { continue }
-    if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
+    let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
+    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"))? { hits.push(r) }
   }
   if let Some(h) = handoff_connect_pick_unique_deferred(hits, in_ord) { return Ok(Some(text_column(h, "file_id"))) }
   let want_n = handoff_connect_norm_deferred_name(in_name)
@@ -521,7 +570,11 @@ fn handoff_connect_find_compatible_deferred_id_in_tx(
   for r in rows {
     let rf = text_column(r, "file_id")
     if rf != "" && !rf.starts_with("url:") { continue }
-    if handoff_connect_norm_deferred_name(text_column(r, "name")) == want_n && int_column(r, "size") == in_size {
+    let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
+    let r_name = text_column(r, "name")
+    let r_size = int_column(r, "size")
+    if !handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, r_name, r_size)? { continue }
+    if handoff_connect_norm_deferred_name(r_name) == want_n && r_size == in_size {
       if in_ord >= 0L && int_column(r, "ord") == in_ord { return Ok(Some(rf)) }
       if fallback.is_none() { fallback = Some(rf) }
     }
@@ -551,17 +604,17 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
     "SELECT " + sel.join(",") + " FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 AND (file_id='' OR file_id LIKE 'url:%')",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
-  let skip_unk_res = in_unresolved && !handoff_connect_deferred_is_generic(in_name, in_size)
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
-    if skip_unk_res && !(sql_db::row_val(r, "resolved_at") is Null) && handoff_connect_deferred_is_generic(text_column(r, "name"), int_column(r, "size")) { continue }
-    if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
+    let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
+    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"))? { hits.push(r) }
   }
   let ph = match handoff_connect_pick_unique_deferred(hits, in_ord) {
     Some(h) => h
     None => return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
   }
   let ph_fid = text_column(ph, "file_id")
+  let ph_resolved = !(sql_db::row_val(ph, "resolved_at") is Null)
   let merged_res = if !(in_resolved is Null) { in_resolved } else { sql_db::row_val(ph, "resolved_at") }
   let merged_name = if in_name != "" && in_name != "file" { in_name } else { let pn = text_column(ph, "name"); if pn != "" { pn } else { in_name } }
   let merged_size = if in_size > 0L { in_size } else { int_column(ph, "size") }
@@ -575,7 +628,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   let m_thumb = pick_str(in_thumb, "thumb_url", has_thumb)
   let m_width = pick_num(in_width, "width", has_width)
   let m_height = pick_num(in_height, "height", has_height)
-  let m_upload = pick_str(in_upload_name, "upload_name", has_upload_name)
+  let m_upload = if ph_resolved { pick_str(in_upload_name, "upload_name", has_upload_name) } else { in_upload_name }
   if !inplace {
     let _ = t.run("DELETE FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ph_fid)])?
   }
@@ -638,9 +691,11 @@ fn record_deferred_files_in_tx(
               let sets : Array[String] = ["resolved_at=COALESCE(resolved_at,?4)", "thumb_url=COALESCE(NULLIF(thumb_url,''),NULLIF(?5,''))"]
               let args : Array[base_codec::Json] = [tid_j, n_j, base_codec::json_str(eff_fid), m_res, m_thumb]
               let mut p_idx = 6
-              if let Some(phr) = t.first("SELECT " + (if ph_cols.contains("width") { "width," } else { "NULL AS width," }) + (if ph_cols.contains("height") { "height," } else { "NULL AS height," }) + (if ph_cols.contains("upload_name") { "upload_name" } else { "NULL AS upload_name" }) + " FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(ph_fid)])? {
+              if let Some(phr) = t.first("SELECT resolved_at," + (if ph_cols.contains("width") { "width," } else { "NULL AS width," }) + (if ph_cols.contains("height") { "height," } else { "NULL AS height," }) + (if ph_cols.contains("upload_name") { "upload_name" } else { "NULL AS upload_name" }) + " FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(ph_fid)])? {
+                let ph_resolved = !(sql_db::row_val(phr, "resolved_at") is Null)
                 for oc in ["width", "height", "upload_name"] {
                   if ph_cols.contains(oc) {
+                    if oc == "upload_name" && !ph_resolved { continue }
                     sets.push(if oc == "upload_name" { oc + "=COALESCE(NULLIF(" + oc + ",''),NULLIF(?" + p_idx.to_string() + ",''))" } else { oc + "=COALESCE(" + oc + ",?" + p_idx.to_string() + ")" })
                     args.push(sql_db::row_val(phr, oc))
                     p_idx = p_idx + 1
@@ -655,7 +710,10 @@ fn record_deferred_files_in_tx(
           None => ()
         }
         if let Some(ph_fid) = ph_fid_opt {
-          let _ = t.run("UPDATE deferred_files SET file_id=?4, name=?5, size=?6, thumb_url=COALESCE(NULLIF(thumb_url,''),NULLIF(?7,'')) WHERE thread=?1 AND n=?2 AND file_id=?3", [tid_j, n_j, base_codec::json_str(ph_fid), base_codec::json_str(eff_fid), base_codec::json_str(m_name), sql_db::int64_to_json(m_size), m_thumb])?
+          let ph_cols : Map[String, Bool] = Map::new()
+          for cr in t.all("PRAGMA table_info(deferred_files)", [])? { ph_cols.set(text_column(cr, "name"), true) }
+          let up_sql = if ph_cols.contains("upload_name") { ", upload_name=CASE WHEN resolved_at IS NULL THEN NULL ELSE upload_name END" } else { "" }
+          let _ = t.run("UPDATE deferred_files SET file_id=?4, name=?5, size=?6, thumb_url=COALESCE(NULLIF(thumb_url,''),NULLIF(?7,''))" + up_sql + " WHERE thread=?1 AND n=?2 AND file_id=?3", [tid_j, n_j, base_codec::json_str(ph_fid), base_codec::json_str(eff_fid), base_codec::json_str(m_name), sql_db::int64_to_json(m_size), m_thumb])?
           continue
         }
         let _ = t.run(
@@ -668,38 +726,6 @@ fn record_deferred_files_in_tx(
     _ => ()
   }
   Ok(())
-}
-
-/// Merges two deferred `filesJson` arrays deduplicating by `id`, or by `url` when `id` is empty.
-fn handoff_connect_merge_files_json(a : String, b : String) -> String {
-  if a == "" || a == "[]" { return b }
-  if b == "" || b == "[]" { return a }
-  let xs = match base_codec::json_parse(a) { Ok(Arr(v)) => v; _ => [] }
-  let ys = match base_codec::json_parse(b) { Ok(Arr(v)) => v; _ => [] }
-  if xs.length() == 0 { return b }
-  if ys.length() == 0 { return a }
-  let seen : Map[String, Bool] = Map::new()
-  let out : Array[base_codec::Json] = []
-  let push_one = fn(f : base_codec::Json) -> Unit {
-    let fid = field(f, "id")
-    let url = field(f, "url")
-    let k = if fid != "" { "id:" + fid } else if url != "" { "url:" + url } else { "raw:" + base_codec::json_stringify(f) }
-    if !seen.contains(k) { seen.set(k, true); out.push(f) }
-  }
-  for f in xs { push_one(f) }
-  for f in ys { push_one(f) }
-  base_codec::json_stringify(base_codec::json_arr(out))
-}
-
-/// Merges two `deferredItems` arrays deduplicating on JSON representation.
-fn handoff_connect_merge_deferred_items(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if a.length() == 0 { return b }
-  if b.length() == 0 { return a }
-  let seen : Map[String, Bool] = Map::new()
-  let out : Array[base_codec::Json] = []
-  for it in a { let k = base_codec::json_stringify(it); if !seen.contains(k) { seen.set(k, true); out.push(it) } }
-  for it in b { let k = base_codec::json_stringify(it); if !seen.contains(k) { seen.set(k, true); out.push(it) } }
-  out
 }
 
 /// Fills missing immediate `attachments` on an existing entry without touching text, quotes, or `connect_edit_ver`.

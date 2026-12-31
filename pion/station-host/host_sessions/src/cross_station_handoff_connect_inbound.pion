@@ -75,37 +75,11 @@ fn handoff_connect_stash_inbound_in_tx(
     if ev_message_ts != "" {
       match base_codec::json_parse(text_column(r, "record")) {
         Ok(j) if handoff_json_i64(j, "tid", 0L) == tid && field(j, "ts") == ev_message_ts => {
-          let upgrade_ro = (prop(j, "recordOnly") is Bool(true)) && !record_only
-          let upgrade_qt = field(j, "quotedText") == "" && quoted_text != ""
-          let merged_qf = handoff_connect_merge_files_json(field(j, "quotedFilesJson"), quoted_files_json)
-          let upgrade_qf = merged_qf != field(j, "quotedFilesJson")
-          let merged_fj = handoff_connect_merge_files_json(field(j, "filesJson"), ev_files_json)
-          let upgrade_fj = merged_fj != field(j, "filesJson")
-          let cur_att_j = prop(j, "attachments")
           let new_att_j = match final_attachments { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-          let merged_att_j = handoff_merge_attachments_json(cur_att_j, new_att_j)
-          let upgrade_att = !handoff_connect_same_opt_val(cur_att_j, merged_att_j)
-          let prev_di = values(prop(j, "deferredItems"))
-          let merged_di = handoff_connect_merge_deferred_items(prev_di, deferred_items)
-          let upgrade_di = merged_di.length() != prev_di.length()
-          if !upgrade_ro && !upgrade_qt && !upgrade_qf && !upgrade_fj && !upgrade_att && !upgrade_di { return Ok(()) }
-          let mut next = j
-          if upgrade_ro {
-            next = with_key(next, "recordOnly", base_codec::json_bool(false))
-            if quoted != "" && field(j, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
+          let same_di = base_codec::json_stringify(prop(j, "deferredItems")) == base_codec::json_stringify(base_codec::json_arr(deferred_items))
+          if (prop(j, "recordOnly") is Bool(true)) == record_only && field(j, "quoted") == quoted && field(j, "quotedText") == quoted_text && field(j, "quotedFilesJson") == quoted_files_json && field(j, "filesJson") == ev_files_json && handoff_connect_same_opt_val(prop(j, "attachments"), new_att_j) && same_di {
+            return Ok(())
           }
-          if upgrade_qt {
-            next = with_key(next, "quotedText", base_codec::json_str(quoted_text))
-            if quoted != "" && field(j, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
-          }
-          if upgrade_qf {
-            next = with_key(next, "quotedFilesJson", base_codec::json_str(merged_qf))
-            if quoted != "" && field(j, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
-          }
-          if upgrade_fj { next = with_key(next, "filesJson", base_codec::json_str(merged_fj)) }
-          if upgrade_att { next = with_key(next, "attachments", merged_att_j) }
-          if upgrade_di { next = with_key(next, "deferredItems", base_codec::json_arr(merged_di)) }
-          return station_store::handed_in_keep(t, hk, target_key, HANDOFF_CONNECT_INBOUND_STATE, record=next)
         }
         _ => ()
       }
@@ -181,7 +155,7 @@ fn handoff_connect_flush_staged_inbound_in_tx(
       declared: None, client: None, card: None, options: None, proposal: None, at,
     }
     let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
-    let (entry_n, late_files_json) = match ix(existing_entry_ts_in_tx(t, tid, msg_ts))? {
+    let (entry_n, late_files_a, late_files_b) = match ix(existing_entry_ts_in_tx(t, tid, msg_ts))? {
       Some((existing_n, _)) => {
         if msg_ts != "" { let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, existing_n, at, data~))? }
         let mut extra_files = ""
@@ -190,20 +164,21 @@ fn handoff_connect_flush_staged_inbound_in_tx(
           extra_files = ix(complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, at))?
         }
         ix(handoff_connect_fill_missing_attachments_in_tx(t, tid, existing_n, att_opt, at))?
-        (existing_n, handoff_connect_merge_files_json(extra_files, files_json))
+        (existing_n, extra_files, files_json)
       }
       None => {
         let floor_n = handoff_json_i64(reserve_map, tid.to_string(), 0L)
         let (n, _) = ix(station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot~, floor_n~))?
         if msg_ts != "" { let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, n, at, data~))? }
-        (n, final_files_json)
+        (n, "", final_files_json)
       }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(channel, thread_ts).unwrap_or("legacy")
       ix(insert_weixin_deferred_files_in_tx(t, tid, entry_n, connect_id, binding_id, deferred_items))?
     }
-    ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_json))?
+    if late_files_a != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_a))? }
+    if late_files_b != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_b))? }
     if !touched.contains(tid) { touched.push(tid) }
   }
   let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound'", [base_codec::json_str("connect_inbound:" + handoff_id + ":%")]))?

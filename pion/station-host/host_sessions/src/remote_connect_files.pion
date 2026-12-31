@@ -160,13 +160,12 @@ fn remote_or_local_download_inbound_files(
   }
   for spec in specs {
     let (fid, fname, url, raw_up, sel_n, sel_name, sel_size, cache_fid, loc_key) = spec
-    let is_synth_spec = fid == "" || fid.starts_with("url:")
     let mut up_conflict = false
-    if is_synth_spec && raw_up != "" {
-      match wdb.all("SELECT name, size FROM deferred_files WHERE thread=?1 AND upload_name=?2 AND (n<>?3 OR file_id<>?4)", [sql_db::int64_to_json(tid), base_codec::json_str(raw_up), sql_db::int64_to_json(sel_n), base_codec::json_str(fid)]) {
+    if raw_up != "" {
+      match wdb.all("SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND upload_name=?2 AND (n<>?3 OR file_id<>?4)", [sql_db::int64_to_json(tid), base_codec::json_str(raw_up), sql_db::int64_to_json(sel_n), base_codec::json_str(fid)]) {
         Ok(crs) => {
           for cr in crs {
-            if !handoff_connect_deferred_same_class_compatible(sel_name, sel_size, text_column(cr, "name"), int_column(cr, "size")) { up_conflict = true; break }
+            if text_column(cr, "file_id") != fid || !handoff_connect_deferred_same_class_compatible(sel_name, sel_size, text_column(cr, "name"), int_column(cr, "size")) { up_conflict = true; break }
           }
         }
         Err(_) => ()
@@ -194,7 +193,7 @@ fn remote_or_local_download_inbound_files(
     }
     let saved = uploads_dir + "/" + upload_name
     let mut cached_size : Option[Int64] = match (station_jobs::sys_fs().stat)(saved) {
-      Some(st) if st.kind == "file" && (!is_synth_spec || sel_size <= 0L || st.size == sel_size) => Some(st.size)
+      Some(st) if st.kind == "file" && (sel_size <= 0L || st.size == sel_size) => Some(st.size)
       _ => None
     }
     if cached_size.is_none() && cache_fid != "" {
@@ -206,7 +205,7 @@ fn remote_or_local_download_inbound_files(
           let cpath = text_column(cr, "path")
           if cpath != "" {
             match (station_jobs::sys_fs().stat)(cpath) {
-              Some(st) if st.kind == "file" && (!is_synth_spec || sel_size <= 0L || st.size == sel_size) => match station_sys::read_file_strict(cpath) {
+              Some(st) if st.kind == "file" && (sel_size <= 0L || st.size == sel_size) => match station_sys::read_file_strict(cpath) {
                 Ok(bs) => {
                   if station_sys::write_file_atomic(saved, bs, mode=384) {
                     cached_size = Some(bs.length().to_int64())
@@ -463,17 +462,10 @@ fn remote_or_local_download_inbound_files(
           )?
         }
       }
-      if is_synth_fid {
-        for mn in matched_ns {
-          let _ = t.run(
-            "UPDATE deferred_files SET resolved_at=?1, size=CASE WHEN COALESCE(size,0)<=0 AND ?6>0 THEN ?6 ELSE size END WHERE thread=?2 AND n=?3 AND file_id=?4 AND url=?5 AND resolved_at IS NULL",
-            [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), sql_db::int64_to_json(mn), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(fsize)],
-          )?
-        }
-      } else {
+      for mn in matched_ns {
         let _ = t.run(
-          "UPDATE deferred_files SET resolved_at=?1, size=CASE WHEN COALESCE(size,0)<=0 AND ?5>0 THEN ?5 ELSE size END WHERE thread=?2 AND file_id=?3 AND url=?4 AND resolved_at IS NULL",
-          [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(fsize)],
+          "UPDATE deferred_files SET resolved_at=?1, size=CASE WHEN COALESCE(size,0)<=0 AND ?6>0 THEN ?6 ELSE size END WHERE thread=?2 AND n=?3 AND file_id=?4 AND url=?5 AND resolved_at IS NULL",
+          [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), sql_db::int64_to_json(mn), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(fsize)],
         )?
       }
       Ok(())

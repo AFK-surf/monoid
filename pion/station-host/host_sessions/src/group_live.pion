@@ -190,10 +190,34 @@ fn apply_quoted_context_in_tx(
             for x in xs {
               let raw_id = field(x, "id").trim()
               let raw_url = field(x, "url").trim()
-              let qfid = deferred_file_effective_id(raw_id, raw_url)
+              let raw_ref = field(x, "ref").trim()
+              let raw_handle = field(x, "mediaHandle").trim()
+              let eff_raw_id = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
+              let eff_url = if raw_url != "" {
+                raw_url
+              } else if raw_handle != "" && raw_ref != "" {
+                "plugin-handle:" + raw_handle + "|ref:" + raw_ref
+              } else if raw_handle != "" {
+                "plugin-handle:" + raw_handle
+              } else if raw_ref != "" {
+                "plugin-media:" + raw_ref
+              } else {
+                ""
+              }
+              let qfid = deferred_file_effective_id(eff_raw_id, eff_url)
               if qfid == "" { continue }
-              let dup = if raw_id == "" && raw_url != "" { t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND (file_id=?2 OR url=?3) LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid), base_codec::json_str(raw_url)])? } else { t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])? }
-              if dup.is_none() { combined.push(x) }
+              let is_dup = if (eff_raw_id == "" || eff_raw_id.starts_with("url:")) && eff_url != "" {
+                let in_name = optional(field(x, "name")).unwrap_or("file")
+                let in_size = handoff_json_i64(x, "size", 0L)
+                let mut found = false
+                for dr in t.all("SELECT name, size FROM deferred_files WHERE thread=?1 AND url=?2", [sql_db::int64_to_json(tid), base_codec::json_str(eff_url)])? {
+                  if handoff_connect_deferred_same_class_compatible(in_name, in_size, text_column(dr, "name"), int_column(dr, "size")) { found = true; break }
+                }
+                found
+              } else {
+                t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])?.is_some()
+              }
+              if !is_dup { combined.push(x) }
             }
           }
           _ => ()

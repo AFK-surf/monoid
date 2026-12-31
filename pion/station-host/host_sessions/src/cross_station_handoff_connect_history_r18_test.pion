@@ -208,7 +208,7 @@ test "cross_station_handoff_connect_history: (r18-p1-1,2,3) frozen deferred_file
     let _ = handoff_connect_activate_ws_in_tx(t, k_emp, ws, handoff_id="hid-r18-emp", was_handed=false, rebound=[], tmap=tmap_emp, now_ms=now + 20L)?;
     Ok(())
   }).is_ok(), "empty target self-activate + inbound upgrade")
-  chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND ts='m-upg' LIMIT 1", [sql_db::int64_to_json(t_emp)]) == "> upgraded quote\n\nbare", "stash_inbound upgrades bare msg with quotedText")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND ts='m-upg' LIMIT 1", [sql_db::int64_to_json(t_emp)]) == "> upgraded quote\n\nbare", "stash_inbound upgrades bare msg with quotedText")
   let in_emp = base_codec::json_obj([
     ("handoffId", base_codec::json_str("hid-r18-emp")), ("state", base_codec::json_str("active")),
     ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
