@@ -946,6 +946,16 @@ fn sync_hotkeys(enabled : Bool, accel : String) -> Unit {
   })
 }
 
+fn skydive_working_title(phase : String, activity : String) -> String {
+  if phase != "working" && phase != "confirming" {
+    return ""
+  }
+  match activity {
+    "" | "Paused" | "Paused (user took over)" | "Listening" | "Connecting" | "Connected" | "Working" | "Speaking…" | "Speaking..." | "Done" | "Idle timeout" => ""
+    _ => activity
+  }
+}
+
 fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
   let v = match codec::parse_json(line) {
     Ok(j) => j
@@ -1094,6 +1104,7 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
               ..s,
               phase: phase,
               activity: activity,
+              title: skydive_working_title(phase, activity),
               dry_run: dry_run,
               online: online,
               last_error: last_err,
@@ -1122,6 +1133,7 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
             ..s,
             phase: phase,
             activity: activity,
+            title: skydive_working_title(phase, activity),
             dry_run: dry_run,
             online: online,
             last_error: last_err,
