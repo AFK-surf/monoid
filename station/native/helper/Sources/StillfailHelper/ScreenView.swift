@@ -454,7 +454,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       default: break
       }
     }
-    input.markStopped()
+    input.markStopping()
     clipboard.stop()
     stop()
   }
@@ -762,15 +762,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   func stop() {
-    input.markStopped()
-    // (before `queue`: a callback under way waits for nothing of it)
-    if following {
-      CGDisplayRemoveReconfigurationCallback(displayChanged, Unmanaged.passUnretained(self).toOpaque())
-      following = false
-    }
-    sound?.end()
-    pointerLock.end()
-    microphone.end()
+    input.markStopping()
     let (needCurtain, needVirtualDisplay, needRelease) = stopLock.withLock {
       let c = counted
       let v = onDisplayOfItsOwn
@@ -779,6 +771,16 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       onDisplayOfItsOwn = false
       releaseScheduled = true
       return (c, v, r)
+    }
+    if needRelease {
+      // (before `queue`: a callback under way waits for nothing of it)
+      if following {
+        CGDisplayRemoveReconfigurationCallback(displayChanged, Unmanaged.passUnretained(self).toOpaque())
+        following = false
+      }
+      sound?.end()
+      pointerLock.end()
+      microphone.end()
     }
     if needCurtain {
       ScreenView.unframedLock.lock()

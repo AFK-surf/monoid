@@ -4,8 +4,9 @@ import Foundation
 
 /// Process-wide hold ownership tracker shared across ScreenInput views.
 /// All hold mutations and their paired event delivery execute under `lock` so
-/// closing one connection never releases inputs taken over by another view or
-/// interleaves a stale up after a newer down.
+/// closing one connection never releases inputs taken over by another view,
+/// while a minimal teardown fence suppresses stale queued ops from a stopping
+/// view once another view has been active since it opened.
 final class ScreenInputHoldCoordinator: @unchecked Sendable {
   static let shared = ScreenInputHoldCoordinator()
 
@@ -19,7 +20,6 @@ final class ScreenInputHoldCoordinator: @unchecked Sendable {
     let button: CGMouseButton
     var owner: UInt64
     var sources: HoldSources
-    var seq: UInt64
   }
 
   struct HeldKey {
@@ -27,313 +27,181 @@ final class ScreenInputHoldCoordinator: @unchecked Sendable {
     var owner: UInt64
     var extraFlags: UInt64
     var sources: HoldSources
-    var seq: UInt64
+  }
+
+  struct ViewFence {
+    let owner: UInt64
+    let baselineEpoch: UInt64
+    let isStopping: () -> Bool
+    let isAborted: () -> Bool
   }
 
   private let lock = NSLock()
   private var nextOwnerID: UInt64 = 1
-  private var nextSeq: UInt64 = 1
-  private var latestOwner: UInt64?
-  private var latestDeliveredSeq: UInt64 = 0
-  private var prevOtherOwnerSeq: UInt64 = 0
-  private var clipboardGeneration: UInt64 = 0
+  private var lastActivityOwner: UInt64?
+  private var activityEpoch: UInt64 = 0
+  private var otherEpoch: UInt64 = 0
   private var heldButtons: [HeldButton] = []
   private var heldKeys: [HeldKey] = []
   private var lastMouseOwner: UInt64?
 
-  func allocateOwner() -> UInt64 {
+  var epoch: UInt64 { lock.withLock { activityEpoch } }
+
+  func registerView() -> (owner: UInt64, openedEpoch: UInt64) {
     lock.withLock {
       let id = nextOwnerID
       nextOwnerID &+= 1
       if nextOwnerID == 0 { nextOwnerID = 1 }
-      return id
+      return (id, activityEpoch)
     }
   }
 
-  func allocateSeq() -> UInt64 {
-    lock.withLock {
-      let seq = nextSeq
-      nextSeq &+= 1
-      if nextSeq == 0 { nextSeq = 1 }
-      return seq
-    }
-  }
-
-  private func maxOtherOwnerSeqLocked(for owner: UInt64) -> UInt64 {
-    guard let latestOwner else { return 0 }
-    return latestOwner == owner ? prevOtherOwnerSeq : latestDeliveredSeq
-  }
-
-  private func isSupersededLocked(owner: UInt64, seq: UInt64) -> Bool {
-    maxOtherOwnerSeqLocked(for: owner) > seq
+  private func recordActivityLocked(owner: UInt64) {
+    if let last = lastActivityOwner, last != owner { otherEpoch = activityEpoch }
+    lastActivityOwner = owner
+    activityEpoch &+= 1
   }
 
   private func otherModifiersLocked(excluding owner: UInt64) -> UInt64 {
-    heldKeys
-      .filter { $0.owner != owner }
-      .reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
-  }
-
-  private func isStoppedAndSupersededLocked(owner: UInt64, openedSeq: UInt64, isStopped: () -> Bool) -> Bool {
-    guard isStopped(), let latestOwner else { return false }
-    return latestOwner != owner && latestDeliveredSeq > openedSeq
-  }
-
-  private func shouldDropPendingLocked(
-    owner: UInt64,
-    openedSeq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool
-  ) -> Bool {
-    isAborted() || isStoppedAndSupersededLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped)
+    heldKeys.filter { $0.owner != owner }.reduce(0) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
   }
 
   /// Lock order is strictly `coordinator.lock -> ScreenInput.stateLock`.
-  private func shouldRejectLocked(
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool
-  ) -> Bool {
-    shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted)
-      || isSupersededLocked(owner: owner, seq: seq)
+  private func isFencedLocked(owner: UInt64, baselineEpoch: UInt64, isStopping: () -> Bool, isAborted: () -> Bool) -> Bool {
+    if isAborted() { return true }
+    guard isStopping(), let lastActivityOwner else { return false }
+    let latestOtherEpoch = lastActivityOwner == owner ? otherEpoch : activityEpoch
+    return latestOtherEpoch > baselineEpoch
   }
 
-  func isSuperseded(owner: UInt64, seq: UInt64) -> Bool {
-    lock.withLock { isSupersededLocked(owner: owner, seq: seq) }
+  private func isFencedLocked(_ f: ViewFence) -> Bool {
+    isFencedLocked(owner: f.owner, baselineEpoch: f.baselineEpoch, isStopping: f.isStopping, isAborted: f.isAborted)
   }
 
-  func checkGamepadCommit(
-    owner: UInt64,
-    previousSeq: UInt64,
-    opSeq: UInt64
-  ) -> (previousSuperseded: Bool, currentSuperseded: Bool) {
+  func isFenced(owner: UInt64, baselineEpoch: UInt64, isStopping: () -> Bool, isAborted: () -> Bool) -> Bool {
+    lock.withLock { isFencedLocked(owner: owner, baselineEpoch: baselineEpoch, isStopping: isStopping, isAborted: isAborted) }
+  }
+
+  func recordActivity(fence f: ViewFence) {
     lock.withLock {
-      let prev = previousSeq != 0 && isSupersededLocked(owner: owner, seq: previousSeq)
-      let curr = isSupersededLocked(owner: owner, seq: opSeq)
-      return (prev, curr)
+      guard !isFencedLocked(f) else { return }
+      recordActivityLocked(owner: f.owner)
     }
   }
 
-  func shouldDropPending(
-    owner: UInt64,
-    openedSeq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool
-  ) -> Bool {
-    lock.withLock {
-      shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted)
-    }
+  private func stoppingTakesButtonLocked(_ button: CGMouseButton, _ f: ViewFence) -> Bool {
+    f.isStopping() && heldButtons.contains { $0.button == button && $0.owner != f.owner }
   }
 
-  func shouldRejectPending(
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool
-  ) -> Bool {
-    lock.withLock {
-      shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted)
-    }
+  private func stoppingTakesKeyLocked(_ keycode: CGKeyCode, _ f: ViewFence) -> Bool {
+    f.isStopping() && heldKeys.contains { $0.keycode == keycode && $0.owner != f.owner }
   }
 
-  private func recordDeliveredLocked(owner: UInt64, seq: UInt64) {
-    if seq > latestDeliveredSeq {
-      if let currentOwner = latestOwner, currentOwner != owner {
-        prevOtherOwnerSeq = latestDeliveredSeq
-      }
-      latestDeliveredSeq = seq
-      latestOwner = owner
-    }
-  }
-
-  func sendMouseDown(
-    button: CGMouseButton,
-    owner: UInt64,
-    openedSeq: UInt64,
-    source: HoldSources,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: () -> Bool
-  ) -> (accepted: Bool, recorded: Bool) {
+  func sendMouseDown(button: CGMouseButton, fence f: ViewFence, source: HoldSources, _ body: () -> Bool) -> (accepted: Bool, recorded: Bool) {
     lock.withLock {
-      if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
-        return (false, false)
-      }
+      if isFencedLocked(f) || stoppingTakesButtonLocked(button, f) { return (false, false) }
       let recorded = body()
-      lastMouseOwner = owner
-      recordDeliveredLocked(owner: owner, seq: seq)
+      lastMouseOwner = f.owner
+      recordActivityLocked(owner: f.owner)
       if recorded {
         if let idx = heldButtons.firstIndex(where: { $0.button == button }) {
-          if heldButtons[idx].owner == owner {
+          if heldButtons[idx].owner == f.owner {
             heldButtons[idx].sources.insert(source)
-            heldButtons[idx].seq = max(heldButtons[idx].seq, seq)
           } else {
-            heldButtons.remove(at: idx)
-            heldButtons.append(HeldButton(button: button, owner: owner, sources: source, seq: seq))
+            heldButtons[idx] = HeldButton(button: button, owner: f.owner, sources: source)
           }
         } else {
-          heldButtons.append(HeldButton(button: button, owner: owner, sources: source, seq: seq))
+          heldButtons.append(HeldButton(button: button, owner: f.owner, sources: source))
         }
       }
       return (true, recorded)
     }
   }
 
-  func sendMouseUp(
-    button: CGMouseButton,
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: (Bool, UInt64) -> Void
-  ) -> (sent: Bool, stillOwns: Bool, mouseStillCurrent: Bool) {
+  func sendMouseUp(button: CGMouseButton, fence f: ViewFence, _ body: (Bool, UInt64) -> Void) -> (sent: Bool, stillOwns: Bool, mouseStillCurrent: Bool) {
     lock.withLock {
-      if shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted) {
-        return (false, false, false)
-      }
-      if isSupersededLocked(owner: owner, seq: seq) {
-        guard let idx = heldButtons.firstIndex(where: { $0.button == button && $0.owner == owner && $0.seq <= seq }) else {
-          return (false, false, false)
-        }
-        heldButtons[idx].sources.remove(.direct)
-        if !heldButtons[idx].sources.isEmpty {
-          return (false, true, false)
-        }
-        heldButtons.remove(at: idx)
-        let mouseStillCurrent = lastMouseOwner == owner
-        body(mouseStillCurrent, otherModifiersLocked(excluding: owner))
-        return (true, heldButtons.contains { $0.owner == owner }, mouseStillCurrent)
-      }
+      if isFencedLocked(f) { return (false, false, false) }
       if let idx = heldButtons.firstIndex(where: { $0.button == button }) {
-        if heldButtons[idx].owner == owner {
+        if heldButtons[idx].owner == f.owner {
           heldButtons[idx].sources.remove(.direct)
-          if !heldButtons[idx].sources.isEmpty {
-            return (false, true, false)
-          }
+          if !heldButtons[idx].sources.isEmpty { return (false, true, false) }
           heldButtons.remove(at: idx)
-          let mouseStillCurrent = lastMouseOwner == owner
-          body(mouseStillCurrent, otherModifiersLocked(excluding: owner))
-          if mouseStillCurrent { lastMouseOwner = owner }
-          return (true, heldButtons.contains { $0.owner == owner }, mouseStillCurrent)
+          let mouseStillCurrent = lastMouseOwner == f.owner
+          body(mouseStillCurrent, otherModifiersLocked(excluding: f.owner))
+          return (true, heldButtons.contains { $0.owner == f.owner }, mouseStillCurrent)
         }
+        if f.isStopping() { return (false, heldButtons.contains { $0.owner == f.owner }, false) }
         heldButtons.remove(at: idx)
       }
-      body(true, otherModifiersLocked(excluding: owner))
-      lastMouseOwner = owner
-      recordDeliveredLocked(owner: owner, seq: seq)
-      return (true, heldButtons.contains { $0.owner == owner }, true)
+      body(true, otherModifiersLocked(excluding: f.owner))
+      lastMouseOwner = f.owner
+      recordActivityLocked(owner: f.owner)
+      return (true, heldButtons.contains { $0.owner == f.owner }, true)
     }
   }
 
-  func sendAndCheckButtonsOwned(
-    by owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: () -> Void
-  ) -> Bool? {
+  func sendAndCheckButtonsOwned(fence f: ViewFence, _ body: () -> Void) -> Bool? {
     lock.withLock {
-      if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
-        return nil
-      }
+      if isFencedLocked(f) { return nil }
       body()
-      lastMouseOwner = owner
-      recordDeliveredLocked(owner: owner, seq: seq)
-      return heldButtons.contains { $0.owner == owner }
+      lastMouseOwner = f.owner
+      recordActivityLocked(owner: f.owner)
+      return heldButtons.contains { $0.owner == f.owner }
     }
   }
 
   @discardableResult
   func sendMouseEvent(
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
+    fence f: ViewFence,
     updatesPointer: Bool,
-    advanceOrder: Bool = true,
-    rejectIfStopped: Bool = false,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
+    updatesOrder: Bool = true,
+    rejectIfStopping: Bool = false,
     _ body: () -> Void
   ) -> Bool {
     lock.withLock {
-      if rejectIfStopped {
-        if isStopped() || isAborted() || isSupersededLocked(owner: owner, seq: seq) {
-          return false
-        }
-      } else if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
+      if rejectIfStopping {
+        if f.isStopping() || f.isAborted() { return false }
+      } else if isFencedLocked(f) {
         return false
       }
       body()
-      if updatesPointer { lastMouseOwner = owner }
-      if advanceOrder { recordDeliveredLocked(owner: owner, seq: seq) }
+      if updatesPointer { lastMouseOwner = f.owner }
+      if updatesOrder { recordActivityLocked(owner: f.owner) }
       return true
     }
   }
 
   @discardableResult
-  func sendGamepadMove(
-    owner: UInt64,
-    seq: UInt64,
-    mouseMask: Int,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ sendEvent: (Int) -> Void
-  ) -> Bool {
+  func sendGamepadMove(fence f: ViewFence, mouseMask: Int, _ sendEvent: (Int) -> Void) -> Bool {
     lock.withLock {
-      if isStopped() || isAborted() || isSupersededLocked(owner: owner, seq: seq) {
-        return false
-      }
+      if f.isStopping() || f.isAborted() { return false }
       var effectiveMask = 0
-      if mouseMask & 1 != 0, heldButtons.contains(where: { $0.button == .left && $0.owner == owner }) {
-        effectiveMask |= 1
-      }
-      if mouseMask & 2 != 0, heldButtons.contains(where: { $0.button == .right && $0.owner == owner }) {
-        effectiveMask |= 2
-      }
+      if mouseMask & 1 != 0, heldButtons.contains(where: { $0.button == .left && $0.owner == f.owner }) { effectiveMask |= 1 }
+      if mouseMask & 2 != 0, heldButtons.contains(where: { $0.button == .right && $0.owner == f.owner }) { effectiveMask |= 2 }
       sendEvent(effectiveMask)
-      lastMouseOwner = owner
-      recordDeliveredLocked(owner: owner, seq: seq)
+      lastMouseOwner = f.owner
+      recordActivityLocked(owner: f.owner)
       return true
     }
   }
 
   @discardableResult
-  func sendKeyDown(
-    keycode: CGKeyCode,
-    owner: UInt64,
-    openedSeq: UInt64,
-    source: HoldSources,
-    flags: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: () -> Bool
-  ) -> Bool {
+  func sendKeyDown(keycode: CGKeyCode, fence f: ViewFence, source: HoldSources, flags: UInt64, _ body: () -> Bool) -> Bool {
     let extra = flags & ~ScreenInput.modifierFlagsMask
     return lock.withLock {
-      if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
-        return false
-      }
+      if isFencedLocked(f) || stoppingTakesKeyLocked(keycode, f) { return false }
       let recorded = body()
-      recordDeliveredLocked(owner: owner, seq: seq)
+      recordActivityLocked(owner: f.owner)
       if recorded {
         if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode }) {
-          if heldKeys[idx].owner == owner {
+          if heldKeys[idx].owner == f.owner {
             heldKeys[idx].extraFlags = extra
             heldKeys[idx].sources.insert(source)
-            heldKeys[idx].seq = max(heldKeys[idx].seq, seq)
           } else {
-            heldKeys.remove(at: idx)
-            heldKeys.append(HeldKey(keycode: keycode, owner: owner, extraFlags: extra, sources: source, seq: seq))
+            heldKeys[idx] = HeldKey(keycode: keycode, owner: f.owner, extraFlags: extra, sources: source)
           }
         } else {
-          heldKeys.append(HeldKey(keycode: keycode, owner: owner, extraFlags: extra, sources: source, seq: seq))
+          heldKeys.append(HeldKey(keycode: keycode, owner: f.owner, extraFlags: extra, sources: source))
         }
       }
       return true
@@ -341,91 +209,33 @@ final class ScreenInputHoldCoordinator: @unchecked Sendable {
   }
 
   @discardableResult
-  func sendKeyUp(
-    keycode: CGKeyCode,
-    owner: UInt64,
-    openedSeq: UInt64,
-    flags: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ sendEvent: (UInt64) -> Void
-  ) -> Bool {
+  func sendKeyUp(keycode: CGKeyCode, fence f: ViewFence, flags: UInt64, _ sendEvent: (UInt64) -> Void) -> Bool {
     lock.withLock {
-      if shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted) {
-        return false
-      }
-      if isSupersededLocked(owner: owner, seq: seq) {
-        guard let idx = heldKeys.firstIndex(where: { $0.keycode == keycode && $0.owner == owner && $0.seq <= seq }) else {
-          return false
-        }
-        heldKeys[idx].sources.remove(.direct)
-        if !heldKeys[idx].sources.isEmpty {
-          return false
-        }
-        heldKeys.remove(at: idx)
-        sendEvent(flags | otherModifiersLocked(excluding: owner))
-        return true
-      }
+      if isFencedLocked(f) { return false }
       if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode }) {
-        if heldKeys[idx].owner == owner {
+        if heldKeys[idx].owner == f.owner {
           heldKeys[idx].sources.remove(.direct)
-          if !heldKeys[idx].sources.isEmpty {
-            return false
-          }
+          if !heldKeys[idx].sources.isEmpty { return false }
           heldKeys.remove(at: idx)
-          sendEvent(flags | otherModifiersLocked(excluding: owner))
+          sendEvent(flags | otherModifiersLocked(excluding: f.owner))
           return true
         }
+        if f.isStopping() { return false }
         heldKeys.remove(at: idx)
       }
-      sendEvent(flags | otherModifiersLocked(excluding: owner))
-      recordDeliveredLocked(owner: owner, seq: seq)
+      sendEvent(flags | otherModifiersLocked(excluding: f.owner))
+      recordActivityLocked(owner: f.owner)
       return true
     }
   }
 
-  func commitClipboardWrite(
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ writeBoard: () -> Bool
-  ) -> UInt64? {
-    lock.withLock {
-      if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
-        return nil
-      }
-      guard writeBoard() else { return nil }
-      recordDeliveredLocked(owner: owner, seq: seq)
-      clipboardGeneration &+= 1
-      if clipboardGeneration == 0 { clipboardGeneration = 1 }
-      return clipboardGeneration
-    }
-  }
-
   @discardableResult
-  func sendSyntheticKeyTap(
-    keycode: CGKeyCode,
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    expectedClipboardGeneration: UInt64? = nil,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: () -> Void
-  ) -> Bool {
+  func sendSyntheticKeyTap(keycode: CGKeyCode, fence f: ViewFence, _ body: () -> Void) -> Bool {
     lock.withLock {
-      if shouldRejectLocked(owner: owner, openedSeq: openedSeq, seq: seq, isStopped: isStopped, isAborted: isAborted) {
-        return false
-      }
-      if let expectedClipboardGeneration, clipboardGeneration != expectedClipboardGeneration {
-        return false
-      }
+      if isFencedLocked(f) || stoppingTakesKeyLocked(keycode, f) { return false }
       body()
       heldKeys.removeAll { $0.keycode == keycode }
-      recordDeliveredLocked(owner: owner, seq: seq)
+      recordActivityLocked(owner: f.owner)
       return true
     }
   }
@@ -437,58 +247,34 @@ final class ScreenInputHoldCoordinator: @unchecked Sendable {
     return false
   }
 
-  func releaseMouseIfOwned(
-    button: CGMouseButton,
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: (UInt64) -> Void
-  ) -> Bool? {
+  func releaseMouseIfOwned(button: CGMouseButton, fence f: ViewFence, _ body: (UInt64) -> Void) -> Bool? {
     lock.withLock {
-      if shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted) {
-        return nil
-      }
-      if let idx = heldButtons.firstIndex(where: { $0.button == button && $0.owner == owner }) {
+      if isFencedLocked(f) { return nil }
+      if let idx = heldButtons.firstIndex(where: { $0.button == button && $0.owner == f.owner }) {
         heldButtons[idx].sources.remove(.gamepad)
         if heldButtons[idx].sources.isEmpty {
           heldButtons.remove(at: idx)
-          body(otherModifiersLocked(excluding: owner))
+          body(otherModifiersLocked(excluding: f.owner))
         }
       }
-      return heldButtons.contains { $0.owner == owner }
+      return heldButtons.contains { $0.owner == f.owner }
     }
   }
 
-  func releaseKeyIfOwned(
-    keycode: CGKeyCode,
-    owner: UInt64,
-    openedSeq: UInt64,
-    seq: UInt64,
-    isStopped: () -> Bool,
-    isAborted: () -> Bool,
-    _ body: (UInt64) -> Void
-  ) {
+  func releaseKeyIfOwned(keycode: CGKeyCode, fence f: ViewFence, _ body: (UInt64) -> Void) {
     lock.withLock {
-      if shouldDropPendingLocked(owner: owner, openedSeq: openedSeq, isStopped: isStopped, isAborted: isAborted) {
-        return
-      }
-      if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode && $0.owner == owner }) {
+      if isFencedLocked(f) { return }
+      if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode && $0.owner == f.owner }) {
         heldKeys[idx].sources.remove(.gamepad)
         if heldKeys[idx].sources.isEmpty {
           heldKeys.remove(at: idx)
-          body(otherModifiersLocked(excluding: owner))
+          body(otherModifiersLocked(excluding: f.owner))
         }
       }
     }
   }
 
-  func releaseOwned(
-    by owner: UInt64,
-    allowed: Bool,
-    emit: ([HeldButton], [HeldKey], UInt64, Bool) -> Void
-  ) {
+  func releaseOwned(by owner: UInt64, allowed: Bool, emit: ([HeldButton], [HeldKey], UInt64, Bool) -> Void) {
     lock.withLock {
       let ownedButtons = heldButtons.filter { $0.owner == owner }
       let ownedKeys = heldKeys.filter { $0.owner == owner }
@@ -496,8 +282,7 @@ final class ScreenInputHoldCoordinator: @unchecked Sendable {
       heldButtons.removeAll { $0.owner == owner }
       heldKeys.removeAll { $0.owner == owner }
       guard allowed, !ownedButtons.isEmpty || !ownedKeys.isEmpty else { return }
-      let otherMods = heldKeys.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
-      emit(ownedButtons, ownedKeys, otherMods, mouseStillCurrent)
+      emit(ownedButtons, ownedKeys, otherModifiersLocked(excluding: owner), mouseStillCurrent)
     }
   }
 }
@@ -527,15 +312,17 @@ final class ScreenInput {
   var isInputAllowed: () -> Bool = { Status.inputAllowed() }
   var deliver: ((CGEvent, UInt64) -> Void)? = nil
   var currentLocation: (() -> CGPoint)? = nil
-  /// Shared hold ownership coordinator, this view's unique owner ID, and its open-time admission sequence.
+  /// Shared hold ownership coordinator, this view's unique owner ID, and the activity epoch when it opened.
   let coordinator: ScreenInputHoldCoordinator
   let ownerID: UInt64
-  let openedSeq: UInt64
+  let openedEpoch: UInt64
+  /// First coordinator epoch admitted for this view (written/read only on `queue` or its `main.sync`).
+  private var firstAdmittedEpoch: UInt64?
   /// Whether this view's last held mouse interaction on `queue` used relative coordinates.
   private var lastMouseRelative = false
-  /// Leaf lock protecting `stopped`/`aborted` (lock order: `coordinator.lock -> stateLock`, never reversed).
+  /// Leaf lock protecting `stopping`/`aborted` (lock order: `coordinator.lock -> stateLock`, never reversed).
   private let stateLock = NSLock()
-  private var stopped = false
+  private var stopping = false
   private var aborted = false
 
   static let modifierFlagsMask: UInt64 =
@@ -547,11 +334,8 @@ final class ScreenInput {
   /// Strictly parse an unsigned 16-bit integer keycode (rejects booleans, floats, decimals, NaN/Inf, strings, nil/NSNull, negatives, > 65535).
   static func parseKeycode(_ raw: Any?) -> CGKeyCode? {
     guard let number = raw as? NSNumber else { return nil }
-    guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-    guard !CFNumberIsFloatType(number) else { return nil }
-    guard !(number is NSDecimalNumber) else { return nil }
-    guard let code = UInt16(exactly: number) else { return nil }
-    return CGKeyCode(code)
+    guard CFGetTypeID(number) != CFBooleanGetTypeID(), !CFNumberIsFloatType(number), !(number is NSDecimalNumber) else { return nil }
+    return UInt16(exactly: number).map { CGKeyCode($0) }
   }
 
   /// Modifier CGEventFlags bit for a macOS virtual keycode (matches desktop_keycodes.pion).
@@ -565,47 +349,47 @@ final class ScreenInput {
     }
   }
 
-  init(
-    channel: Channel,
-    displayID: CGDirectDisplayID,
-    gamepadMouse: Bool = false,
-    coordinator: ScreenInputHoldCoordinator = .shared
-  ) {
+  init(channel: Channel, displayID: CGDirectDisplayID, gamepadMouse: Bool = false, coordinator: ScreenInputHoldCoordinator = .shared) {
     self.channel = channel
     self.displayID = displayID
     self.gamepadMouse = gamepadMouse
     self.coordinator = coordinator
-    self.ownerID = coordinator.allocateOwner()
-    self.openedSeq = coordinator.allocateSeq()
+    let registration = coordinator.registerView()
+    self.ownerID = registration.owner
+    self.openedEpoch = registration.openedEpoch
     area = { CGDisplayBounds(displayID) }
     // (what it posts is marked: the curtain's tap lets the viewer's input through, never the Mac's own: Curtain.swift)
     source?.userData = Curtain.mark
   }
 
-  func allocateInputSeq() -> UInt64 {
-    coordinator.allocateSeq()
+  func markStopping() { stateLock.withLock { stopping = true } }
+  var isStopping: Bool { stateLock.withLock { stopping } }
+  func markAborted() { stateLock.withLock { aborted = true } }
+  var isAborted: Bool { stateLock.withLock { aborted } }
+
+  private var baselineEpoch: UInt64 { firstAdmittedEpoch ?? openedEpoch }
+
+  private var fence: ScreenInputHoldCoordinator.ViewFence {
+    .init(owner: ownerID, baselineEpoch: baselineEpoch, isStopping: { self.isStopping }, isAborted: { self.isAborted })
   }
 
-  func markStopped() {
-    stateLock.withLock { stopped = true }
+  var isFenced: Bool {
+    coordinator.isFenced(owner: ownerID, baselineEpoch: baselineEpoch, isStopping: { self.isStopping }, isAborted: { self.isAborted })
   }
 
-  var isStopped: Bool {
-    stateLock.withLock { stopped }
+  func enqueue(_ body: @escaping () -> Void) {
+    let admitted = coordinator.epoch
+    queue.async {
+      if self.firstAdmittedEpoch == nil { self.firstAdmittedEpoch = admitted }
+      body()
+    }
   }
 
-  func markAborted() {
-    stateLock.withLock { aborted = true }
-  }
-
-  var isAborted: Bool {
-    stateLock.withLock { aborted }
-  }
+  func recordActivity() { coordinator.recordActivity(fence: fence) }
 
   func post(_ op: [String: Any]) {
-    guard !isStopped, !isAborted else { return }
-    let seq = coordinator.allocateSeq()
-    queue.async { self.perform(op, seq: seq) }
+    guard !isStopping, !isAborted else { return }
+    enqueue { self.perform(op) }
   }
 
   func point(_ x: Double, _ y: Double) -> CGPoint {
@@ -641,35 +425,13 @@ final class ScreenInput {
   }
 
   /// ⌘V where the focus is (what the viewer set on the clipboard, pasted); on this queue, after the input before it.
-  func paste(seq: UInt64? = nil, expectedClipboardGeneration: UInt64? = nil) {
-    let opSeq = seq ?? coordinator.allocateSeq()
-    guard !coordinator.shouldRejectPending(
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) else { return }
-    guard isInputAllowed() else { return }
-    guard !coordinator.shouldRejectPending(
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) else { return }
+  func paste() {
+    if firstAdmittedEpoch == nil { firstAdmittedEpoch = openedEpoch }
+    guard !isFenced, isInputAllowed(), !isFenced else { return }
     let command = CGEventFlags.maskCommand.rawValue
     let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
     let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
-    coordinator.sendSyntheticKeyTap(
-      keycode: 0x09,
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      expectedClipboardGeneration: expectedClipboardGeneration,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) {
+    coordinator.sendSyntheticKeyTap(keycode: 0x09, fence: fence) {
       send(down, flags: command)
       send(up, flags: command)
     }
@@ -700,54 +462,22 @@ final class ScreenInput {
 
   /// Type `text` directly as key events (one character per event, CR/LF skipped) for the macOS lock screen, whose
   /// password field ignores ⌘V. On this queue, after the input before it.
-  func typeLocked(_ text: String, seq: UInt64? = nil) {
-    let opSeq = seq ?? coordinator.allocateSeq()
-    guard !coordinator.shouldRejectPending(
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) else { return }
-    guard isInputAllowed() else { return }
-    guard !coordinator.shouldRejectPending(
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) else { return }
+  func typeLocked(_ text: String) {
+    if firstAdmittedEpoch == nil { firstAdmittedEpoch = openedEpoch }
+    guard !isFenced, isInputAllowed(), !isFenced else { return }
     for chunk in ScreenInput.lockedTextChunks(text) {
       let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
       down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
       let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
       up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-      let accepted = coordinator.sendSyntheticKeyTap(
-        keycode: 0,
-        owner: ownerID,
-        openedSeq: openedSeq,
-        seq: opSeq,
-        isStopped: { self.isStopped },
-        isAborted: { self.isAborted }
-      ) {
-        send(down, flags: 0)
-        send(up, flags: 0)
-      }
-      guard accepted else { break }
+      guard coordinator.sendSyntheticKeyTap(keycode: 0, fence: fence, { send(down, flags: 0); send(up, flags: 0) }) else { break }
     }
   }
 
   /// Send a gamepad stick movement, intersecting `mouseMask` with buttons still owned by this view in the coordinator.
   @discardableResult
-  func performGamepadMove(to: CGPoint, delta: () -> (dx: Int64, dy: Int64), mouseMask: Int, seq: UInt64? = nil) -> Bool {
-    let opSeq = seq ?? coordinator.allocateSeq()
-    return coordinator.sendGamepadMove(
-      owner: ownerID,
-      seq: opSeq,
-      mouseMask: mouseMask,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) { effectiveMask in
+  func performGamepadMove(to: CGPoint, delta: () -> (dx: Int64, dy: Int64), mouseMask: Int) -> Bool {
+    coordinator.sendGamepadMove(fence: fence, mouseMask: mouseMask) { effectiveMask in
       let d = delta()
       let type: CGEventType = effectiveMask & 1 != 0 ? .leftMouseDragged : effectiveMask & 2 != 0 ? .rightMouseDragged : .mouseMoved
       let button: CGMouseButton = effectiveMask & 2 != 0 && effectiveMask & 1 == 0 ? .right : .left
@@ -760,41 +490,22 @@ final class ScreenInput {
 
   /// Send a gamepad right-stick scroll under the coordinator lock without advancing order or overwriting `lastMouseOwner`.
   @discardableResult
-  func performGamepadScroll(at: CGPoint?, delta: (wx: Int32, wy: Int32), seq: UInt64) -> Bool {
-    coordinator.sendMouseEvent(
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: seq,
-      updatesPointer: false,
-      advanceOrder: false,
-      rejectIfStopped: true,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) {
-      let loc = at ?? current()
+  func performGamepadScroll(at: CGPoint?, delta: (wx: Int32, wy: Int32)) -> Bool {
+    coordinator.sendMouseEvent(fence: fence, updatesPointer: false, updatesOrder: false, rejectIfStopping: true) {
       let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -delta.wy, wheel2: -delta.wx, wheel3: 0)
-      event?.location = loc
+      event?.location = at ?? current()
       send(event, flags: 0)
     }
   }
 
   /// Send a gamepad-mapped mouse press through the shared hold coordinator (on `queue`).
   @discardableResult
-  func performGamepadMouseDown(button: CGMouseButton, flags: UInt64, seq: UInt64? = nil) -> Bool {
-    let opSeq = seq ?? coordinator.allocateSeq()
+  func performGamepadMouseDown(button: CGMouseButton, flags: UInt64) -> Bool {
     let place = current()
     let type: CGEventType = button == .right ? .rightMouseDown : .leftMouseDown
     let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
     event?.setIntegerValueField(.mouseEventClickState, value: 1)
-    let result = coordinator.sendMouseDown(
-      button: button,
-      owner: ownerID,
-      openedSeq: openedSeq,
-      source: .gamepad,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) {
+    let result = coordinator.sendMouseDown(button: button, fence: fence, source: .gamepad) {
       send(event, flags: flags)
       return event != nil
     }
@@ -806,21 +517,12 @@ final class ScreenInput {
   }
 
   /// Release a gamepad-mapped mouse button only if this view still owns it in the coordinator (on `queue`).
-  func releaseOwnedGamepadMouse(button: CGMouseButton, flags: UInt64, seq: UInt64? = nil) {
-    let opSeq = seq ?? coordinator.allocateSeq()
+  func releaseOwnedGamepadMouse(button: CGMouseButton, flags: UInt64) {
     let allowed = isInputAllowed()
     let type: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
-    let stillOwns = coordinator.releaseMouseIfOwned(
-      button: button,
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) { otherMods in
+    let stillOwns = coordinator.releaseMouseIfOwned(button: button, fence: fence) { otherMods in
       guard allowed else { return }
-      let place = current()
-      let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
+      let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: current(), mouseButton: button)
       event?.setIntegerValueField(.mouseEventClickState, value: 1)
       send(event, flags: flags | otherMods)
     }
@@ -829,37 +531,19 @@ final class ScreenInput {
 
   /// Send a gamepad-mapped key press through the shared hold coordinator (on `queue`).
   @discardableResult
-  func performGamepadKeyDown(keycode: CGKeyCode, flags: UInt64, seq: UInt64? = nil) -> Bool {
-    let opSeq = seq ?? coordinator.allocateSeq()
+  func performGamepadKeyDown(keycode: CGKeyCode, flags: UInt64) -> Bool {
     let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true)
-    return coordinator.sendKeyDown(
-      keycode: keycode,
-      owner: ownerID,
-      openedSeq: openedSeq,
-      source: .gamepad,
-      flags: flags,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) {
+    return coordinator.sendKeyDown(keycode: keycode, fence: fence, source: .gamepad, flags: flags) {
       send(event, flags: flags)
       return event != nil
     }
   }
 
   /// Release a gamepad-mapped key only if this view still owns it in the coordinator (on `queue`).
-  func releaseOwnedGamepadKey(keycode: CGKeyCode, flags: UInt64, seq: UInt64? = nil) {
-    let opSeq = seq ?? coordinator.allocateSeq()
+  func releaseOwnedGamepadKey(keycode: CGKeyCode, flags: UInt64) {
     let allowed = isInputAllowed()
     let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false)
-    coordinator.releaseKeyIfOwned(
-      keycode: keycode,
-      owner: ownerID,
-      openedSeq: openedSeq,
-      seq: opSeq,
-      isStopped: { self.isStopped },
-      isAborted: { self.isAborted }
-    ) { otherMods in
+    coordinator.releaseKeyIfOwned(keycode: keycode, fence: fence) { otherMods in
       guard allowed else { return }
       send(event, flags: flags | otherMods)
     }
@@ -903,37 +587,29 @@ final class ScreenInput {
       }
 
       for entry in nonModifiers {
-        let flags = activeMods | entry.extraFlags
-        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: flags)
+        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: activeMods | entry.extraFlags)
       }
 
       var remainingMods = modifiers
       for entry in modifiers {
         remainingMods.removeAll { $0.keycode == entry.keycode }
         let remainingOwnedMask = remainingMods.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
-        let flags = otherMods | remainingOwnedMask | entry.extraFlags
-        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: flags)
+        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: otherMods | remainingOwnedMask | entry.extraFlags)
       }
     }
   }
 
-  func perform(_ op: [String: Any], seq: UInt64? = nil) {
-    let opSeq = seq ?? coordinator.allocateSeq()
-    guard !isAborted else { return }
+  func perform(_ op: [String: Any]) {
+    if firstAdmittedEpoch == nil { firstAdmittedEpoch = openedEpoch }
+    guard !isFenced else { return }
     if !isInputAllowed() {
-      if !coordinator.shouldRejectPending(
-        owner: ownerID,
-        openedSeq: openedSeq,
-        seq: opSeq,
-        isStopped: { self.isStopped },
-        isAborted: { self.isAborted }
-      ), !refusedTold {
+      if !isFenced && !refusedTold {
         refusedTold = true
         channel.sendJSON(4, ["refused": "control"])
       }
       return
     }
-    guard !isAborted else { return }
+    guard !isFenced else { return }
     let flags = (op["flags"] as? NSNumber)?.uint64Value ?? 0
     switch op["op"] as? String {
     case "mouse":
@@ -973,15 +649,7 @@ final class ScreenInput {
       let isMotion = type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
       switch op["type"] as? String {
       case "down":
-        let result = coordinator.sendMouseDown(
-          button: pressed,
-          owner: ownerID,
-          openedSeq: openedSeq,
-          source: .direct,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) {
+        let result = coordinator.sendMouseDown(button: pressed, fence: fence, source: .direct) {
           applyDeltas(event)
           send(event, flags: flags)
           return event != nil
@@ -991,14 +659,7 @@ final class ScreenInput {
           pointer = place
         }
       case "up":
-        let result = coordinator.sendMouseUp(
-          button: pressed,
-          owner: ownerID,
-          openedSeq: openedSeq,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) { mouseStillCurrent, otherMods in
+        let result = coordinator.sendMouseUp(button: pressed, fence: fence) { mouseStillCurrent, otherMods in
           if mouseStillCurrent {
             applyDeltas(event)
             send(event, flags: flags | otherMods)
@@ -1018,13 +679,7 @@ final class ScreenInput {
           }
         }
       default:
-        let stillOwns = coordinator.sendAndCheckButtonsOwned(
-          by: ownerID,
-          openedSeq: openedSeq,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) {
+        let stillOwns = coordinator.sendAndCheckButtonsOwned(fence: fence) {
           applyDeltas(event)
           send(event, flags: flags)
         }
@@ -1043,18 +698,9 @@ final class ScreenInput {
       event?.location = at
       let needMove = at != pointer
       let moveEvent = needMove ? CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left) : nil
-      let accepted = coordinator.sendMouseEvent(
-        owner: ownerID,
-        openedSeq: openedSeq,
-        seq: opSeq,
-        updatesPointer: needMove,
-        isStopped: { self.isStopped },
-        isAborted: { self.isAborted }
-      ) {
+      let accepted = coordinator.sendMouseEvent(fence: fence, updatesPointer: needMove) {
         // A wheel turns what is under the pointer: it goes there first.
-        if let moveEvent {
-          send(moveEvent, flags: flags)
-        }
+        if let moveEvent { send(moveEvent, flags: flags) }
         send(event, flags: flags)
       }
       if accepted && needMove { pointer = at }
@@ -1063,31 +709,12 @@ final class ScreenInput {
       let down = (op["down"] as? Bool) ?? true
       let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: down)
       if down {
-        coordinator.sendKeyDown(
-          keycode: keycode,
-          owner: ownerID,
-          openedSeq: openedSeq,
-          source: .direct,
-          flags: flags,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) {
+        coordinator.sendKeyDown(keycode: keycode, fence: fence, source: .direct, flags: flags) {
           send(event, flags: flags)
           return event != nil
         }
       } else {
-        coordinator.sendKeyUp(
-          keycode: keycode,
-          owner: ownerID,
-          openedSeq: openedSeq,
-          flags: flags,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) { effectiveFlags in
-          send(event, flags: effectiveFlags)
-        }
+        coordinator.sendKeyUp(keycode: keycode, fence: fence, flags: flags) { send(event, flags: $0) }
       }
     case "text":
       let units = Array(((op["text"] as? String) ?? "").utf16)
@@ -1100,24 +727,13 @@ final class ScreenInput {
         down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
         let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
         up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-        let accepted = coordinator.sendSyntheticKeyTap(
-          keycode: 0,
-          owner: ownerID,
-          openedSeq: openedSeq,
-          seq: opSeq,
-          isStopped: { self.isStopped },
-          isAborted: { self.isAborted }
-        ) {
-          send(down, flags: 0)
-          send(up, flags: 0)
-        }
-        guard accepted else { break }
+        guard coordinator.sendSyntheticKeyTap(keycode: 0, fence: fence, { send(down, flags: 0); send(up, flags: 0) }) else { break }
         at += chunk.count
       }
     case "gamepad":
-      pads.take(op, seq: opSeq)
+      pads.take(op)
     case "gamepadMode":
-      pads.setMouse((op["mouse"] as? Bool) == true, seq: opSeq)
+      pads.setMouse((op["mouse"] as? Bool) == true)
     default:
       break
     }
