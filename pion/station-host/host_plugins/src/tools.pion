@@ -418,6 +418,7 @@ struct Run {
 pub struct ConnectFx {
   perform : (proto::Effect) -> proto::AsyncResult
   conns : () -> Array[Int64]
+  kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
 }
 
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
@@ -652,7 +653,15 @@ fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) 
       }
       Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
     }
-    proto::Effect::KvGet(_, _) | proto::Effect::KvPut(_, _, _) | proto::Effect::KvDel(_, _) => kv_effect(self.tools.kv, self.tools.data, self.ws, self.m, e, store_id=self.kv_store_id)
+    proto::Effect::KvGet(_, _) | proto::Effect::KvPut(_, _, _) | proto::Effect::KvDel(_, _) =>
+    match self.fx {
+      Some(fx) =>
+      match fx.kv_hook {
+        Some(h) => h(e)
+        None => kv_effect(self.tools.kv, self.tools.data, self.ws, self.m, e, store_id=self.kv_store_id)
+      }
+      None => kv_effect(self.tools.kv, self.tools.data, self.ws, self.m, e, store_id=self.kv_store_id)
+    }
     proto::Effect::ChatKvGet(_, _) | proto::Effect::ChatKvPut(_, _, _) | proto::Effect::ChatKvDel(_, _) => self.tools.chat_kv_effect(self.ws, self.m, self.chat, e)
     proto::Effect::EmitSchedSignal(_, target, key, value, ttl) => {
       self.signalled = self.signalled + 1

@@ -32,7 +32,7 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage, trusted~ : Bool 
 }
 
 /// Runs the connects on this thread until the station stops (`drain_plugin_connects`).
-fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None, moves : Option[MoveHandle] = None) -> Unit {
+fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None, moves : Option[MoveHandle] = None, connects : Option[host_connects::ConnectsHandle] = None, on_change : Option[host_runtime::BoundedChan[Bool]] = None) -> Unit {
   plugin_status_notify_register(Some(box))
   scope(w, fn(s : Scope) -> Unit {
     host_plugins::settle_all_gates(w, data, tools.signals)
@@ -53,9 +53,11 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
     }) })
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+      settle_builtin_telegram_connects(w, s, data, tools, connects, on_change, inbound)
       settle_plugin_connects(w, s, data, tools, plane, inbound, vault, moves, box, waits)
       host_plugins::connects_wait()
     }
+    drain_builtin_telegram_connects()
   })
   plugin_status_notify_register(None)
 }

@@ -733,3 +733,70 @@ test "connect_telegram R5: a withheld answer is passed over only where Telegram 
   ck(hh.kv.get("tg:offset") == Some("51") && last_status(hh) == "degraded" && hh.pending_timers() == 1, "a page in between moves no offset: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
   ck(hh.assert_no_secret_leak().is_ok(), "clean")
 }
+
+test "connect_telegram: host pairing mode, strict empty allowlist, multi-select toggle+submit, first-start bad update" {
+  // 1) pairing:"host" emits messageId:"pair:<uid>" for /start CODE and bare CODE (and empty /start).
+  let hh_p = new_harness()
+  hh_p.config = proto::obj([("allowedUserIds", proto::Json::Arr([])), ("pairing", proto::js("host"))])
+  hh_p.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":200,\"message\":{\"message_id\":1,\"from\":{\"id\":777,\"is_bot\":false,\"first_name\":\"Eve\"},\"chat\":{\"id\":777,\"type\":\"private\"},\"text\":\"/start k7q2m9xa\"}},{\"update_id\":201,\"message\":{\"message_id\":2,\"from\":{\"id\":778,\"is_bot\":false,\"first_name\":\"Dan\"},\"chat\":{\"id\":778,\"type\":\"private\"},\"text\":\"HELLO\"}},{\"update_id\":202,\"message\":{\"message_id\":3,\"from\":{\"id\":779,\"is_bot\":false,\"first_name\":\"Bob\"},\"chat\":{\"id\":779,\"type\":\"private\"},\"text\":\"K7Q2M9XB\"}}]}")
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"offset\":203", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_p.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "host pair start")
+  let mut saw_start_pair = false
+  let mut saw_bare_pair = false
+  let mut saw_stranger_msg = false
+  for ev in hh_p.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      let mid = proto::jstr_or(ev, "messageId", "")
+      if mid == "pair:777" && proto::jstr_or(ev, "text", "") == "K7Q2M9XA" && proto::jstr_or(ev, "replyTo", "") == "Eve" { saw_start_pair = true }
+      if mid == "pair:779" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" { saw_bare_pair = true }
+      if mid == "2" { saw_stranger_msg = true }
+    }
+  }
+  ck(saw_start_pair && saw_bare_pair && !saw_stranger_msg, "host pairing emits pair events and empty allowedUserIds blocks strangers")
+
+  // 2) multi-select toggle edits inline_keyboard; submit with checked bit emits card.answered with choices.
+  let hh_m = new_harness()
+  hh_m.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_m.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_m.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_m.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_m.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":300,\"callback_query\":{\"id\":\"cb-tog\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:r:0:0\",\"message\":{\"message_id\":501,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☐ Alpha ⭐\",\"callback_data\":\"sf:r:0:0\"}],[{\"text\":\"☐ Beta\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]}}}},{\"update_id\":301,\"callback_query\":{\"id\":\"cb-sub\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":501,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☑ Alpha ⭐\",\"callback_data\":\"sf:r:0:1\"}],[{\"text\":\"☐ Beta\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]}}}}]}")
+  hh_m.route_asked("POST", tg_url("getUpdates"), "\"offset\":302", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_m.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "multi callback start")
+  let mut saw_toggle_edit = false
+  let mut saw_multi_answer = false
+  for s in hh_m.sent {
+    if s.url == tg_url("editMessageReplyMarkup") && s.body.contains("sf:r:0:1") { saw_toggle_edit = true }
+  }
+  for ev in hh_m.connect_events {
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jstr_or(ev, "cardId", "") == "501" && proto::json_text(ev).contains("\"Alpha\"") {
+      saw_multi_answer = true
+    }
+  }
+  ck(saw_toggle_edit && saw_multi_answer, "multi-select toggled keyboard and submitted Alpha")
+
+  // 3) Picks vector keyboard output matches telegram-vectors.json `picks.keyboards`.
+  let kb0 = tg_pick_keyboard([TgPickOption::{ label: "Alpha", recommended: true }, TgPickOption::{ label: "Beta", recommended: false }], 1, "Submit")
+  ck(proto::json_text(kb0).contains("☑ Alpha ⭐") && proto::json_text(kb0).contains("sf:r:0:1") && proto::json_text(kb0).contains("sf:m:1:0"), "picks keyboard matches vector")
+
+  // 4) First-start bad JSON update (ST.offset == None, space before `:`, past byte 96) skips cleanly.
+  let pad = "                                                                                                    "
+  let bad_first = "{\"ok\":true,\"result\":[{" + pad + "\"update_id\" : 950, \"message\": {bad"
+  ck(head_update_id(bad_first) == Some(950L), "head_update_id parses space before colon past byte 96")
+  let hh_b = new_harness()
+  hh_b.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_b.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, bad_first)
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"offset\":951", 200, "{\"ok\":true,\"result\":[{\"update_id\":951,\"message\":{\"message_id\":9,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after bad\"}}]}")
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"offset\":952", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_b.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "first-start bad update")
+  let _ = hh_b.advance(2000L)
+  ck(hh_b.kv.get("tg:offset") == Some("952"), "first-start bad update skipped to 951 then delivered 951: " + hh_b.kv.get("tg:offset").unwrap_or("<none>"))
+  let mut saw_after_bad = false
+  for ev in hh_b.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after bad" { saw_after_bad = true }
+  }
+  ck(saw_after_bad, "message after first-start bad update delivered")
+  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok(), "clean")
+}

@@ -1,0 +1,776 @@
+// Built-in Telegram connect bridge (`STILLFAIL_TELEGRAM_PLUGIN=1`, default off): runs the real
+// `connect_telegram.wasm` module under `ConnectDriver v2` while preserving 100% native identity,
+// routing (`kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
+// `surface: "telegram:" + cfg.id`, bare Telegram user id, `tg_<chat>` / `tg_<chat>.t<topic>`),
+// single-source-of-truth offset persistence (`<data>/telegram-state.json`), and zero data migration
+// for seamless 0 <-> 1 switching.
+//
+// State transition table (built-in Telegram plugin mode):
+// 1. Stopped -> Starting: `STILLFAIL_TELEGRAM_PLUGIN=1` skips `run_telegram_worker` in
+//    `live_connects.pion` (keeps `register_channel` + `connect_run_began` cancel token). Driver starts
+//    `connect_telegram.wasm` with `enforce_emit_rate_limit: false`, direct `tg:offset` KV hook bound
+//    to `telegram-state.json`, and `vault_get` injecting `cfg.telegram_bot_token` for
+//    `api.telegram.org`.
+// 2. Starting -> Connected: `getMe` 200 OK sets `ST.bot_id`/`ST.bot_username`, emits `status: connected`
+//    (`SocketEvent::Opened`), dispatches trailing `getUpdates(limit=1, timeout=50, offset=ST.offset)`.
+// 3. DM text: bound user -> `ConnectInboundEvent{kind:"telegram", connect_id:cfg.id,
+//    surface:"telegram:"+cfg.id, author:uid, is_mention:true}` -> `Local`; offset advances after `Taken`.
+// 4. Group @mention / non-mention: `addressed: true/false` preserved; forum topic `tg_<chat>.t<topic>`
+//    and `replyTo` preserved; offset advances after `Taken`.
+// 5. Inbound media: `attachments` mapped to native `files_json` (`url: "tg-file:<file_id>"`);
+//    downloads run through `OP_CONNECT_MEDIA_DOWNLOAD` (`getFile` + `stage_media`).
+// 6. Inbound edit: `message.edited` -> `kind: "telegram-edit"` -> `connect_peer_forward.pion` -> `slack-edit`.
+// 7. Single-select button callback: `card.answered` -> `kind: "telegram"`, `message_ts: "cb-<id>"`,
+//    checks/claims `telegram_answered.pion`, clears keyboard via `card_v2`.
+// 8. Multi-select button callback: checkbox toggles edit `inline_keyboard`; `sf:ok` with non-zero mask
+//    emits `card.answered` with selected `choices`.
+// 9. Pairing code (`/start <CODE>` or bare `<CODE>`): unbound DM with `pairing: "host"` emits
+//    `messageId: "pair:<uid>"`; bridge checks live `telegram_pairings` and 5-miss limit, forwards
+//    `kind: "telegram-pair"` to sessions actor; `Taken` clears misses, replies `station.telegram.paired`,
+//    and `refresh_config` immediately refreshes `allowedUserIds` with zero restart; `Refused` increments
+//    misses and replies `station.telegram.pairInvalid`; no live codes / >=5 misses -> silent ignore;
+//    `Unsettled` holds offset and keeps pending `ack` without counting a miss.
+// 10. Burst (30 single-user / 150 multi-user): `enforce_emit_rate_limit == false` delivers 30/30 &
+//     150/150 with zero `rate_limited` skips (third-party plugins keep 20/120 enforced).
+// 11. First-start / runtime bad update (R4 P2 #8): `head_update_id` (1 KiB window, optional whitespace
+//     around `:`) recovers `uid` even when `ST.offset == None` and skips via `pass_unread(uid)` with
+//     `degraded` status; `http_body`/`secret_echo_blocked` with `Some(next)` checks `getMe` first.
+// 12. Outbound (`connects_telegram_out.pion`): post/files/card/card-ended/typing/download route via
+//     `ConnectDriver v2` (`post_v2`, `card_v2`, `typing`, `media_download`), respecting `CancelToken`.
+// 13. Native <-> plugin toggle (0 -> 1 -> 0): shares `<data>/telegram-state.json` directly (0600
+//     compact JSON, fail-closed on corrupt/unwritable), zero loss, zero duplicate delivery.
+// 14. Stop / drain: cancels `async_stop` + run stop, rejects queued inbox items, runs
+//     `OP_CONNECT_STOP`, releases Wasm memory.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "station_connects"
+import "station_sys"
+
+let BUILTIN_TG_PLUGIN_ID : String = "monoid.connect.telegram"
+let BUILTIN_TG_MAX_MISSES : Int = 5
+let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
+let BUILTIN_TG_REPLY_SLICE_MS : Int64 = 100L
+
+let BUILTIN_TG_MANIFEST : String =
+"{\"schema\":1,\"id\":\"monoid.connect.telegram\",\"version\":\"0.1.0\",\"name\":\"Telegram connect\"," +
+"\"summary\":\"Built-in Telegram Bot API long-polling bridge.\",\"abi\":\"monoid-plugin-v1\"," +
+"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"}," +
+"\"contributes\":{\"connect\":{\"kind\":\"telegram\",\"identityMode\":\"claimed\",\"label\":\"Telegram\"," +
+"\"transports\":[\"http_poll\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.close\",\"attachments_in\",\"attachments_out\",\"edit\",\"delete\",\"typing\",\"verify\"]}}," +
+"\"capabilities\":{\"http\":{\"outbound\":[\"https://api.telegram.org/*\"],\"allowPrivateIp\":false}," +
+"\"kv\":{\"scope\":\"workspace\",\"maxBytes\":65536},\"identityClaim\":true," +
+"\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Telegram bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.telegram.org\"],\"location\":\"url_path\"}}]}," +
+"\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+
+/// Running handle for one built-in Telegram driver (keyed by `cfg.id`).
+pub struct BuiltinTgRun {
+  pub connect_id : String
+  pub ws : String
+  pub bot_id : String
+  pub fingerprint : String
+  pub media_dir : String
+  pub inbox : host_plugins::ConnectInbox
+  pub stop : host_runtime::CancelToken
+  pub ended : Channel[Bool]
+}
+
+let BUILTIN_TG_RUNS : Mutex[Map[String, BuiltinTgRun]] = Mutex::new(Map::new())
+
+pub fn builtin_tg_run(connect_id : String) -> Option[BuiltinTgRun] {
+  BUILTIN_TG_RUNS.with_lock(fn(m) { m.get(connect_id) })
+}
+
+/// Resolves the built-in `connect_telegram.wasm` bytes from env override, beside the binary, or repo testdata.
+pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
+  let cands : Array[String] = []
+  match station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN_WASM") {
+    Some(p) if p.trim() != "" => cands.push(p.trim())
+    _ => ()
+  }
+  cands.push("pion/station-host/host_plugins/testdata/connect_telegram.wasm")
+  cands.push("host_plugins/testdata/connect_telegram.wasm")
+  cands.push("../host_plugins/testdata/connect_telegram.wasm")
+  for path in cands {
+    match station_sys::read_file_strict_capped(path, BUILTIN_TG_MAX_WASM_BYTES) {
+      Ok(b) if b.length() > 8 => return Ok(b)
+      _ => ()
+    }
+  }
+  Err("built-in connect_telegram.wasm not found (set STILLFAIL_TELEGRAM_PLUGIN_WASM)")
+}
+
+/// Builds the live plugin config JSON for built-in Telegram connect `connect_id` (fail-closed empty allowlist).
+pub fn builtin_tg_config(data : String, connect_id : String) -> proto::Json {
+  let users : Array[proto::Json] = []
+  for c in host_connects::read_connects_config_path(data) {
+    if c.id == connect_id && c.kind == "telegram" && c.enabled {
+      for u in c.telegram_users {
+        if u != "" { users.push(proto::js(u)) }
+      }
+      break
+    }
+  }
+  proto::obj([
+    ("allowedUserIds", proto::Json::Arr(users)),
+    ("pairing", proto::js("host")),
+  ])
+}
+
+/// Direct single-source-of-truth KV hook mapping `tg:offset` to `<data>/telegram-state.json`.
+pub fn builtin_tg_kv_hook(data : String, bot_key : String) -> (proto::Effect) -> proto::AsyncResult {
+  fn(e : proto::Effect) -> proto::AsyncResult {
+    match e {
+      proto::Effect::KvGet(id, k) if k == "tg:offset" => {
+        let off = host_connects::telegram_state_offset(data, bot_key)
+        proto::AsyncResult::KvValue(id, match off { Some(n) => Some(n.to_string()); None => None })
+      }
+      proto::Effect::KvPut(id, k, v) if k == "tg:offset" =>
+      match v.trim().to_int64() {
+        Some(n) if n >= 0L =>
+        if host_connects::telegram_state_set_offset(data, bot_key, n) {
+          proto::AsyncResult::Ack(id)
+        } else {
+          proto::AsyncResult::Failed(id, "kv_unavailable", "telegram-state.json cannot be written")
+        }
+        _ => proto::AsyncResult::Failed(id, "kv_value", "invalid offset")
+      }
+      proto::Effect::KvDel(id, k) if k == "tg:offset" => proto::AsyncResult::Ack(id)
+      _ => proto::AsyncResult::Failed(proto::effect_id(e), "kv_unavailable", "unsupported builtin telegram key")
+    }
+  }
+}
+
+fn builtin_tg_api_override() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_TELEGRAM_API_URL") {
+    Some(v) => host_connects::tg_api_override(v)
+    None => None
+  }
+}
+
+/// Net adapter for built-in Telegram: uses standard `system_net` in production, or rewrites
+/// `https://api.telegram.org` to a validated loopback `STILLFAIL_TELEGRAM_API_URL` in tests.
+pub fn builtin_tg_net(wake : Int, via : (String) -> String) -> Result[host_plugins::Net, String] {
+  let base_origin = match builtin_tg_api_override() {
+    Some(u) => u
+    None => return host_plugins::system_net(wake, via)
+  }
+  if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
+  Ok(host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(host, _ms) {
+      if host == "api.telegram.org" { Ok(["149.154.167.220"]) }
+      else { Err("builtin telegram only connects to api.telegram.org") }
+    },
+    send: fn(ask, _ms) {
+      let origin = "https://api.telegram.org"
+      let rewritten = if ask.url.starts_with(origin) { base_origin + ask.url.slice(origin.length(), ask.url.length()) } else { return Err("builtin telegram refused non-telegram url") }
+      host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)
+    },
+  })
+}
+
+fn builtin_tg_rewrite_async_job(job : host_plugins::AsyncHttpJob, base_origin : String) -> host_plugins::AsyncHttpJob {
+  let origin = "https://api.telegram.org"
+  let reqs : Array[host_plugins::AsyncHttpAsk] = []
+  for r in job.requests {
+    let url = if r.url.starts_with(origin) { base_origin + r.url.slice(origin.length(), r.url.length()) } else { r.url }
+    reqs.push(host_plugins::AsyncHttpAsk::{ ..r, url, ips: ["127.0.0.1"].to_imm(), proxy: "" })
+  }
+  host_plugins::AsyncHttpJob::{ ..job, requests: reqs.to_imm() }
+}
+
+fn builtin_tg_bare_uid(raw_author : String) -> String {
+  let pfx = "plugin:" + BUILTIN_TG_PLUGIN_ID + ":"
+  if raw_author.starts_with(pfx) {
+    raw_author.slice(pfx.length(), raw_author.length())
+  } else {
+    raw_author
+  }
+}
+
+fn builtin_tg_files_json(payload : proto::Json) -> String {
+  let atts = proto::jarr(payload, "attachments")
+  if atts.length() == 0 { return "" }
+  let out : Array[base_codec::Json] = []
+  for a in atts {
+    let ref_url = proto::jstr_or(a, "ref", "")
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(proto::jstr_or(a, "id", ""))),
+      ("name", base_codec::json_str(proto::jstr_or(a, "name", "file"))),
+      ("size", base_codec::json_int64(proto::jint_or(a, "size", 0L))),
+    ]
+    if ref_url != "" {
+      fs.push(("url", base_codec::json_str(ref_url)))
+    } else {
+      fs.push(("url", base_codec::json_null()))
+    }
+    out.push(base_codec::json_obj(fs))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn builtin_tg_station_name(data : String) -> String {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
+      Ok(c) => {
+        let name = field(c, "name")
+        if name != "" { name } else { field(c, "station") }
+      }
+      Err(_) => ""
+    }
+    Err(_) => ""
+  }
+}
+
+fn builtin_tg_reply_text(inbox : host_plugins::ConnectInbox, channel : String, text : String) -> Unit {
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  inbox.post_v2(host_plugins::ConnectPostReq::{
+    channel,
+    thread_id: "",
+    reply_to: "",
+    text,
+    card: "",
+    attachments: [].to_imm(),
+  }, reply)
+}
+
+struct BuiltinTgPairState {
+  misses : Mutex[Array[String]]
+  pending : Mutex[Map[String, Channel[host_connects::InboundAck]]]
+}
+
+fn BuiltinTgPairState::new() -> BuiltinTgPairState {
+  BuiltinTgPairState::{ misses: Mutex::new([]), pending: Mutex::new(Map::new()) }
+}
+
+fn BuiltinTgPairState::miss_count(self : BuiltinTgPairState, uid : String) -> Int {
+  self.misses.with_lock(fn(xs) {
+    let mut n = 0
+    for u in xs { if u == uid { n = n + 1 } }
+    n
+  })
+}
+
+fn BuiltinTgPairState::add_miss(self : BuiltinTgPairState, uid : String) -> Unit {
+  self.misses.with_lock(fn(xs) { xs.push(uid) })
+}
+
+fn BuiltinTgPairState::forget(self : BuiltinTgPairState, uid : String) -> Unit {
+  self.misses.with_lock(fn(xs) {
+    let next : Array[String] = []
+    for u in xs { if u != uid { next.push(u) } }
+    xs.clear()
+    for u in next { xs.push(u) }
+  })
+}
+
+fn BuiltinTgPairState::clear_all(self : BuiltinTgPairState) -> Unit {
+  self.misses.with_lock(fn(xs) { xs.clear() })
+}
+
+fn builtin_tg_wait_ack(ack : Channel[host_connects::InboundAck], stop : host_runtime::CancelToken, wait_ms : Int64) -> Option[host_connects::InboundAck] {
+  let until = clock_monotonic_us() / 1000L + wait_ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { return None }
+    let slice = if left > BUILTIN_TG_REPLY_SLICE_MS { BUILTIN_TG_REPLY_SLICE_MS } else { left }
+    match ack.recv_timeout(slice) {
+      Ok(Some(v)) => return Some(v)
+      Ok(None) => return None
+      Err(_) => ()
+    }
+  }
+  None
+}
+
+fn builtin_tg_wait_result[T](ch : Channel[Result[T, String]], stop : host_runtime::CancelToken, wait_ms : Int64) -> Result[T, String] {
+  let until = clock_monotonic_us() / 1000L + wait_ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { return Err("Telegram connect did not answer in time") }
+    let slice = if left > BUILTIN_TG_REPLY_SLICE_MS { BUILTIN_TG_REPLY_SLICE_MS } else { left }
+    match ch.recv_timeout(slice) {
+      Ok(Some(r)) => return r
+      Ok(None) => return Err("Telegram connect stopped")
+      Err(_) => ()
+    }
+  }
+  Err("Telegram connect stopped; cannot send")
+}
+
+fn builtin_tg_handle_pair(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  inbox : host_plugins::ConnectInbox,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  pair_state : BuiltinTgPairState,
+  stop : host_runtime::CancelToken,
+  ev : host_plugins::ConnectEvent,
+) -> Result[Unit, (String, String)] {
+  let uid = builtin_tg_bare_uid(ev.author)
+  let code = proto::jstr_or(ev.payload, "text", "").trim()
+  let user_name = proto::jstr_or(ev.payload, "replyTo", "")
+  let channel = proto::jstr_or(ev.payload, "channel", "")
+  let mut live = false
+  for p in host_connects::telegram_pairings(data, clock_now_ms(w)) {
+    if p.connect == cfg.id { live = true; break }
+  }
+  if !live {
+    pair_state.clear_all()
+    return Ok(())
+  }
+  if pair_state.miss_count(uid) >= BUILTIN_TG_MAX_MISSES {
+    return Ok(())
+  }
+  let words = host_upkeep::config_lang(w, data)
+  if code == "" {
+    pair_state.add_miss(uid)
+    builtin_tg_reply_text(inbox, channel, words.tr("station.telegram.pairInvalid", []))
+    return Ok(())
+  }
+  let pkey = cfg.id + "\n" + uid + "\n" + code
+  let ack = match pair_state.pending.with_lock(fn(m) { m.get(pkey) }) {
+    Some(existing) => existing
+    None => {
+      let ch : Channel[host_connects::InboundAck] = Channel::new(1)
+      let iev = host_connects::ConnectInboundEvent::{
+        kind: "telegram-pair",
+        connect_id: cfg.id,
+        workspace: cfg.workspace,
+        surface: "telegram:" + cfg.id,
+        channel,
+        thread_ts: channel,
+        message_ts: "pair:" + uid,
+        author: uid,
+        text: code,
+        attachments: None,
+        is_mention: false,
+        bind_runtime: cfg.bind_runtime,
+        bind_profile: cfg.bind_profile,
+        explicit_runtime: "",
+        explicit_model: "",
+        ack: Some(ch),
+        files_json: "",
+        quoted: user_name,
+        from_bot: false,
+        open_thread_id: "",
+        message_position: "",
+        card_choices: [],
+      }
+      if !inbound.send(move iev) {
+        return Err(("delivery_failed", "sessions inbound queue closed"))
+      }
+      pair_state.pending.with_lock(fn(m) { m.set(pkey, ch) })
+      ch
+    }
+  }
+  match builtin_tg_wait_ack(ack, stop, host_connects::TG_TAKEN_MS) {
+    Some(host_connects::InboundAck::Taken) => {
+      pair_state.pending.with_lock(fn(m) { let _ = m.remove(pkey) })
+      pair_state.forget(uid)
+      builtin_tg_reply_text(inbox, channel, words.tr("station.telegram.paired", [("station", builtin_tg_station_name(data))]))
+      Ok(())
+    }
+    Some(host_connects::InboundAck::Refused) | Some(host_connects::InboundAck::Dropped) => {
+      pair_state.pending.with_lock(fn(m) { let _ = m.remove(pkey) })
+      pair_state.add_miss(uid)
+      builtin_tg_reply_text(inbox, channel, words.tr("station.telegram.pairInvalid", []))
+      Ok(())
+    }
+    None => Err(("delivery_failed", "telegram pairing not settled"))
+  }
+}
+
+/// Converts a `connect_telegram.wasm` `ConnectEvent` into a native `ConnectInboundEvent` (preserving
+/// `kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
+/// `surface: "telegram:" + cfg.id`, bare Telegram user id, and `tg_<chat>` / `tg_<chat>.t<topic>`).
+pub fn builtin_tg_handle_event(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  handle : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbox : host_plugins::ConnectInbox,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  pair_state : BuiltinTgPairState,
+  stop : host_runtime::CancelToken,
+  ev : host_plugins::ConnectEvent,
+) -> Result[Unit, (String, String)] {
+  if ev.event_type == "status" {
+    let st = proto::jstr_or(ev.payload, "state", "")
+    let detail = proto::jstr_or(ev.payload, "detail", "")
+    match handle {
+      Some(h) => {
+        if st == "connected" {
+          let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::Opened(cfg.telegram_bot_id))
+        } else if st == "stopped_auth" || st == "stopped_conflict" {
+          let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::AuthFailed(detail))
+        } else if st == "degraded" || st == "error" {
+          let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::TransientError(detail))
+        }
+      }
+      None => ()
+    }
+    match on_change { Some(ch) => { let _ = ch.try_send(true) }; None => () }
+    return Ok(())
+  }
+  let mid = proto::jstr_or(ev.payload, "messageId", "")
+  if ev.event_type == "message" && mid.starts_with("pair:") {
+    return builtin_tg_handle_pair(w, data, cfg, inbox, inbound, pair_state, stop, ev)
+  }
+  let channel = proto::jstr_or(ev.payload, "channel", "")
+  let thread_ts = {
+    let t = proto::jstr_or(ev.payload, "threadId", "")
+    if t != "" { t } else { channel }
+  }
+  let uid = builtin_tg_bare_uid(ev.author)
+  let (kind, msg_ts, text, is_mention, files_json, quoted) = if ev.event_type == "message.edited" {
+    ("telegram-edit", mid, proto::jstr_or(ev.payload, "text", ""), false, "", "")
+  } else if ev.event_type == "card.answered" {
+    let card_id = proto::jstr_or(ev.payload, "cardId", "")
+    let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
+    if card_id != "" && host_connects::telegram_was_answered(cfg.id, chat_s, card_id) {
+      return Ok(())
+    }
+    let choices : Array[String] = []
+    for c in proto::jarr(ev.payload, "choices") {
+      match c { proto::Json::Str(s) if s != "" => choices.push(s); _ => () }
+    }
+    let choice_text = if choices.length() == 1 { choices[0] } else { choices.join(", ") }
+    ("telegram", "cb-" + mid, choice_text, true, "", "")
+  } else if ev.event_type == "message" {
+    let addressed = proto::jbool(ev.payload, "addressed").unwrap_or(true)
+    ("telegram", mid, proto::jstr_or(ev.payload, "text", ""), addressed, builtin_tg_files_json(ev.payload), proto::jstr_or(ev.payload, "replyTo", ""))
+  } else {
+    return Ok(())
+  }
+  let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+  let iev = host_connects::ConnectInboundEvent::{
+    kind,
+    connect_id: cfg.id,
+    workspace: cfg.workspace,
+    surface: "telegram:" + cfg.id,
+    channel,
+    thread_ts,
+    message_ts: msg_ts,
+    author: uid,
+    text,
+    attachments: None,
+    is_mention,
+    bind_runtime: cfg.bind_runtime,
+    bind_profile: cfg.bind_profile,
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: Some(ack),
+    files_json,
+    quoted,
+    from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+    card_choices: [],
+  }
+  if !inbound.send(move iev) {
+    return Err(("delivery_failed", "sessions inbound queue closed"))
+  }
+  match builtin_tg_wait_ack(ack, stop, host_connects::TG_TAKEN_MS) {
+    Some(host_connects::InboundAck::Taken) => {
+      if ev.event_type == "card.answered" {
+        let card_id = proto::jstr_or(ev.payload, "cardId", "")
+        let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
+        if card_id != "" && host_connects::telegram_claim_answered(cfg.id, chat_s, card_id) {
+          let reply : Channel[Result[Unit, String]] = Channel::new(1)
+          inbox.card_v2(host_plugins::ConnectCardReq::{
+            channel,
+            thread_id: if thread_ts != channel { thread_ts } else { "" },
+            message_id: card_id,
+            action: "ended",
+            card: "",
+            choice: "",
+            reason: "",
+            by_name: "",
+          }, reply)
+        }
+      }
+      Ok(())
+    }
+    Some(host_connects::InboundAck::Dropped) => Err(("delivery_dropped", "target station unavailable"))
+    Some(host_connects::InboundAck::Refused) | None => Err(("delivery_failed", "session persistence refused event"))
+  }
+}
+
+/// Runs one built-in Telegram `ConnectDriver v2` until `stop` is cancelled.
+pub fn run_builtin_telegram_driver(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  tools : host_plugins::PluginTools,
+  wasm : Bytes,
+  handle : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  inbox : host_plugins::ConnectInbox,
+  stop : host_runtime::CancelToken,
+  media_dir : String,
+  clock~ : Option[() -> Int64] = None,
+  async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None,
+) -> Unit {
+  let m = match proto::parse_manifest(BUILTIN_TG_MANIFEST) {
+    Ok(v) => v
+    Err(xs) => {
+      io_eprintln(w, "builtin telegram: invalid manifest: " + xs[0].message)
+      return
+    }
+  }
+  let sha = crypto::sha256_hex(wasm)
+  let bot_key = host_connects::telegram_state_key(cfg.workspace, cfg.telegram_bot_id, cfg.id)
+  let ws = if cfg.workspace != "" { cfg.workspace } else { "_builtin" }
+  let pair_state = BuiltinTgPairState::new()
+  let wake = host_runtime::subscribe(stop)
+  let net = match builtin_tg_net(wake, plugin_way_out) {
+    Ok(n) => n
+    Err(e) => {
+      if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+      io_eprintln(w, "builtin telegram: net init failed: " + e)
+      return
+    }
+  }
+  let tok = cfg.telegram_bot_token
+  let clk = match clock { Some(f) => f; None => host_plugins::wall_clock }
+  let env = host_plugins::CallEnv::{
+    secret: fn(_p, key, host) {
+      if key == "bot_token" && host == "api.telegram.org" {
+        Ok(host_plugins::Secret::{ value: tok, active: fn() { !host_runtime::cancelled(stop) } })
+      } else {
+        Err(proto::policy_err("secret_unavailable", "builtin telegram secret denied"))
+      }
+    },
+    net,
+    stop,
+    now_ms: clk(),
+    clock: clk,
+  }
+  let wire = host_plugins::Wire::{
+    open: fn(_m, _u, _s, _g, _dl) { Err(proto::policy_err("ws_disabled", "telegram uses http_poll")) },
+    send: fn(_c, _p, _b) { Err("ws_disabled") },
+    close: fn(_c) { () },
+  }
+  let loopback_origin = if async_transport.is_none() { builtin_tg_api_override() } else { None }
+  let loopback_ch : Option[Channel[host_plugins::AsyncHttpJob]] = match loopback_origin {
+    Some(_) => Some(Channel::new(8))
+    None => None
+  }
+  let eff_async = match loopback_ch { Some(ch) => Some(ch); None => async_transport }
+  let d = host_plugins::ConnectDriver::new(
+    tools, ws, BUILTIN_TG_PLUGIN_ID, m, sha, wasm, wire, env, fn(_msg) { () },
+    config=builtin_tg_config(data, cfg.id),
+    on_event=Some(fn(ev) { builtin_tg_handle_event(w, data, cfg, handle, on_change, inbox, inbound, pair_state, stop, ev) }),
+    media=Some(host_plugins::disk_media_hooks(media_dir)),
+    async_transport=eff_async,
+    async_wake=if eff_async.is_some() { -1 } else { wake },
+    media_dir=media_dir,
+    enforce_emit_rate_limit=false,
+    kv_hook=Some(builtin_tg_kv_hook(data, bot_key)),
+    refresh_config=Some(fn() { builtin_tg_config(data, cfg.id) }),
+  )
+  d.said = fn(words) { io_eprintln(w, "builtin telegram: " + words) }
+  let drained : Channel[String] = Channel::new(1)
+  match (loopback_ch, loopback_origin) {
+    (Some(ch), Some(base_origin)) => scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        while let Some(job) = ch.recv() {
+          host_plugins::run_async_http_job_shell(builtin_tg_rewrite_async_job(job, base_origin), "", media_dir)
+        }
+      })
+      d.run(inbox, stop, drained)
+      ch.close()
+    })
+    _ => d.run(inbox, stop, drained)
+  }
+  if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+}
+
+/// Reconciles running built-in Telegram drivers against `config.json` when `STILLFAIL_TELEGRAM_PLUGIN=1`.
+fn settle_builtin_telegram_connects(
+  w : World,
+  s : Scope,
+  data : String,
+  tools : host_plugins::PluginTools,
+  connects : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbound : Channel[host_connects::ConnectInboundEvent],
+) -> Unit {
+  if !host_connects::telegram_plugin_enabled() {
+    drain_builtin_telegram_connects()
+    return
+  }
+  let want : Map[String, host_connects::LiveConnectConfig] = Map::new()
+  for c in host_connects::read_connects_config_path(data) {
+    if c.kind == "telegram" && c.enabled && c.telegram_bot_token != "" && c.telegram_bot_id != "" {
+      want.set(c.id, c)
+    }
+  }
+  let stop_list : Array[BuiltinTgRun] = []
+  let start_list : Array[(host_connects::LiveConnectConfig, BuiltinTgRun)] = []
+  BUILTIN_TG_RUNS.with_lock(fn(m) {
+    for id in m.keys() {
+      let cur = m[id]
+      match want.get(id) {
+        Some(c) if host_connects::connect_worker_fingerprint(data, c) == cur.fingerprint => ()
+        _ => stop_list.push(cur)
+      }
+    }
+    for id in want.keys() {
+      let c = want[id]
+      let fp = host_connects::connect_worker_fingerprint(data, c)
+      match m.get(id) {
+        Some(cur) if cur.fingerprint == fp => continue
+        _ => ()
+      }
+      let media_dir = data + "/telegram-media/" + sanitize_media_segment(c.id)
+      let run = BuiltinTgRun::{
+        connect_id: c.id,
+        ws: c.workspace,
+        bot_id: c.telegram_bot_id,
+        fingerprint: fp,
+        media_dir,
+        inbox: host_plugins::ConnectInbox::new(),
+        stop: host_runtime::CancelToken::new(),
+        ended: Channel::new(1),
+      }
+      m.set(c.id, run)
+      start_list.push((c, run))
+    }
+  })
+  for r in stop_list {
+    host_runtime::cancel(r.stop)
+    r.inbox.nudge()
+    let _ = r.ended.recv_timeout(host_plugins::STOP_BUDGET_MS)
+  }
+  if start_list.length() == 0 { return }
+  let wasm = match load_builtin_telegram_wasm() {
+    Ok(b) => b
+    Err(e) => {
+      io_eprintln(w, "builtin telegram: " + e)
+      BUILTIN_TG_RUNS.with_lock(fn(m) {
+        for x in start_list { let _ = m.remove(x.1.connect_id) }
+      })
+      return
+    }
+  }
+  let wasm_imm = wasm.to_imm()
+  for x in start_list {
+    let (cfg, run) = x
+    let cid = cfg.id
+    let h_opt = match connects { Some(h) => Some(h.clone()); None => None }
+    spawn(s, fn() -> Unit {
+      host_upkeep::sessions_thread(s, "connect:telegram-plugin", fn(_s : Scope) -> Unit {
+        let mut live_cfg : Option[host_connects::LiveConnectConfig] = None
+        for c in host_connects::read_connects_config_path(data) {
+          if c.id == cid && c.kind == "telegram" && c.enabled { live_cfg = Some(c); break }
+        }
+        match live_cfg {
+          Some(c) => run_builtin_telegram_driver(w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, run.inbox, run.stop, run.media_dir)
+          None => ()
+        }
+        let _ = run.ended.send(true)
+      })
+    })
+  }
+}
+
+/// Stops and drains all running built-in Telegram drivers.
+pub fn drain_builtin_telegram_connects() -> Unit {
+  let runs : Array[BuiltinTgRun] = []
+  BUILTIN_TG_RUNS.with_lock(fn(m) {
+    for id in m.keys() { runs.push(m[id]) }
+    m.clear()
+  })
+  for r in runs {
+    host_runtime::cancel(r.stop)
+    r.inbox.nudge()
+  }
+  for r in runs {
+    let _ = r.ended.recv_timeout(host_plugins::STOP_BUDGET_MS)
+  }
+}
+
+// ---- Outbound bridge helpers (called from `connects_telegram_out.pion`) ----
+
+fn builtin_tg_download(run : BuiltinTgRun, name : String, url : String, stop : host_runtime::CancelToken, words : host_upkeep::Words) -> Result[Bytes, String] {
+  if host_runtime::cancelled(stop) { return Err("Telegram connect stopped; cannot send") }
+  if !url.starts_with(station_connects::TG_FILE_SCHEME) {
+    return Err(words.tr("station.telegram.fileTooBigIn", [("name", name)]))
+  }
+  let fjson = base_codec::json_stringify(base_codec::json_obj([("ref", base_codec::json_str(url)), ("name", base_codec::json_str(name))]))
+  match host_plugins::media_download_owned(run.inbox, fjson, station_connects::TG_MAX_DOWNLOAD_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+      let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, station_connects::TG_MAX_DOWNLOAD_BYTES)
+      release_staged_media_handles(run.media_dir, [res.media_handle])
+      match got {
+        Ok(b) => if host_runtime::cancelled(stop) { Err("Telegram connect stopped; cannot send") } else { Ok(b) }
+        Err(_) => Err("downloaded Telegram media unavailable")
+      }
+    }
+    Ok(_) => Err("downloaded Telegram media missing handle")
+    Err(e) => Err(e)
+  }
+}
+
+fn builtin_tg_post(
+  run : BuiltinTgRun,
+  stop : host_runtime::CancelToken,
+  channel : String,
+  thread_ts : String,
+  reply_to : String,
+  text : String,
+  card : Option[base_codec::Json],
+  files : Array[String],
+) -> Result[String, host_connects::TgPostError] {
+  if host_runtime::cancelled(stop) {
+    return Err(host_connects::TgPostError::{ text: "Telegram connect stopped; cannot send", never: false })
+  }
+  let card_str = match card {
+    Some(c) => base_codec::json_stringify(c)
+    None => ""
+  }
+  let (atts, handles) = if files.length() > 0 {
+    match stage_outbound_media_tracked(run.media_dir, files) {
+      Ok(pair) => pair
+      Err(e) => return Err(host_connects::TgPostError::{ text: e, never: false })
+    }
+  } else {
+    ([], [])
+  }
+  let req = host_plugins::ConnectPostReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, reply_to, text, card: card_str, attachments: atts.to_imm() }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  if handles.length() > 0 { run.inbox.post_v2_with_media(req, reply, run.media_dir, handles.to_imm()) } else { run.inbox.post_v2(req, reply) }
+  match builtin_tg_wait_result(reply, stop, host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(res) => Ok(res.message_id)
+    Err(e) => Err(host_connects::TgPostError::{ text: e, never: e.contains("403") || host_connects::tg_undeliverable_400(400, e) })
+  }
+}
+
+fn builtin_tg_working(run : BuiltinTgRun, stop : host_runtime::CancelToken, channel : String, thread_ts : String, status : String) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.typing(host_plugins::ConnectTypingReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: "", status: if status == "" { "idle" } else { "typing" } }, reply)
+  let _ = builtin_tg_wait_result(reply, stop, 5000L)
+}
+
+fn builtin_tg_card_ended(run : BuiltinTgRun, stop : host_runtime::CancelToken, channel : String, thread_ts : String, ts : String, card : base_codec::Json, ended_words : String, by_name : String) -> Result[Unit, String] {
+  if host_runtime::cancelled(stop) { return Err("Telegram connect stopped; cannot send") }
+  let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
+  if !host_connects::telegram_claim_answered(run.connect_id, chat_s, ts) { return Ok(()) }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.card_v2(host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name }, reply)
+  builtin_tg_wait_result(reply, stop, host_plugins::CONNECT_OP_MS + 5000L)
+}

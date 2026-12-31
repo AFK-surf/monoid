@@ -60,6 +60,11 @@ pub fn tg_api_override(v : String) -> Option[String] {
   Some(s.slice(0, end))
 }
 
+/// Whether built-in Telegram connects run via the `connect_telegram.wasm` driver (`STILLFAIL_TELEGRAM_PLUGIN=1`, default off).
+pub fn telegram_plugin_enabled() -> Bool {
+  station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") == Some("1")
+}
+
 /// The origin every call goes to: Telegram's, or a loopback `STILLFAIL_TELEGRAM_API_URL` (`tg_api_override`).
 pub fn telegram_api_base() -> String {
   match station_sys::env_get("STILLFAIL_TELEGRAM_API_URL") {
