@@ -246,7 +246,7 @@ fn sj_bound_put(b : sql::Burst, chunks : Array[(Int, String)], width : Int, all 
   sql::SqlResult::Ok(n)
 }
 
-fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_codec::Json], keep : Bool) -> sql::SqlResult[(Bool, Int64)] {
+fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_codec::Json], keep : Bool, write_marker : Bool = true) -> sql::SqlResult[(Bool, Int64)] {
   let params = tr_params_typed(st, key)
   let with_meta = has_session_job_meta(b.db)
   let mut writes = 0L
@@ -263,8 +263,10 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
   } else {
     if b.run_typed("DELETE FROM session_job WHERE station=? AND key=?", params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     writes += 1L
-    if b.run_typed(JOBS_INSERT, jobs_params(st, key, "s")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    writes += 1L
+    if write_marker {
+      if b.run_typed(JOBS_INSERT, jobs_params(st, key, "s")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      writes += 1L
+    }
     []
   }
   let mut ord = 0L
