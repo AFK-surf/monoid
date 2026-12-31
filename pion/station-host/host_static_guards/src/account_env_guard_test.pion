@@ -103,6 +103,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_upkeep/resources.pion", "reap_colab", "command", 1, "", "no account's"),
   ("host_upkeep/room_idle.pion", "room_has_process", "command", 2, "", "no account's"),
   ("host_upkeep/share_agy.pion", "agy_renew_in", "account_command", 1, "agy_renew_in", "a renewal"),
+  ("host_upkeep/spotlight_status.pion", "FileSearchState::spotlight_indexed", "command", 1, "", "no account's"),
   ("host_upkeep/terminal_keys.pion", "shell_vars", "command", 1, "", "no account's"),
   ("host_upkeep/windows_installer.pion", "register_windows_installer", "child_spawn", 1, "", "no account's"),
   ("host_main/admin_parts.pion", "check_vertex_agy_profile", "with_child", 1, "check_vertex_agy_profile", "a check"),
