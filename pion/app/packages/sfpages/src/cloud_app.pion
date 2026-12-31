@@ -124,7 +124,13 @@ fn create_workspace(src : sfbase::Source, account : Option[core_bus::TypedWorksp
   (src.call)("workspace.create", codec::Json::Object(params), fn(r) {
     landing.creating.set(false)
     match r {
-      Ok(v) => sfbase::pick_workspace(src, settings::text(Some(v), "id"))
+      Ok(v) => {
+        let ws_id = settings::text(Some(v), "id")
+        if code != "" && ws_id != "" {
+          team_onboarding_mark_new(ws_id)
+        }
+        sfbase::pick_workspace(src, ws_id)
+      }
       Err(e) => {
         // (made beside this device's own chats, no landing to say it on)
         if sfbase::local_space_opened() { sfbase::toast_later(landing_error_words(e)) }

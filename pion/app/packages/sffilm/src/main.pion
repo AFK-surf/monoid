@@ -1,6 +1,7 @@
 // Pure-Pion offscreen Metal / Linux GPU PNG snapshot & H.264 MP4 film fixture adapter for `still.fail`.
 // Delegates capture, staging, and LGPL FFmpeg encoding to `AFK-surf/invar-film` (`film_host` + `film_encode`).
 
+import "codec"
 import "film"
 import "film_encode"
 import "film_host"
@@ -283,6 +284,62 @@ fn main(world : World) -> Unit {
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
+    } else if native_env("STILLFAIL_FIXTURE") == "team-onboarding-a" || native_env("STILLFAIL_FIXTURE") == "team-onboarding-b" || native_env("STILLFAIL_FIXTURE") == "team-onboarding-c" {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      let stage = if fix == "team-onboarding-b" { "b" } else if fix == "team-onboarding-c" { "c" } else { "a" }
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfpages::team_onboarding_preview_seed("ws1", stage)
+      let hub_items : Array[codec::Json] = if stage == "a" {
+        []
+      } else {
+        [settings::obj([
+          ("station", settings::str("ws1/hub")),
+          ("stationName", settings::str("Monoid Hub")),
+          ("hubHosted", codec::Json::True),
+          ("connect", settings::obj([
+            ("id", settings::str("hub-slack-1")),
+            ("name", settings::str("Maya")),
+            ("kind", settings::str("slack")),
+            ("mode", settings::str("single-session")),
+            ("sessions", codec::Json::Number(0.0, Option::None)),
+            ("statusText", settings::str("Connected")),
+            ("presence", settings::str("online")),
+            ("modeText", settings::str("Single session")),
+            ("modeShort", settings::str("Single")),
+            ("runtimeText", settings::str("Claude")),
+            ("placeText", settings::str("Willow Lab")),
+          ])),
+        ])]
+      }
+      let preview_src = sfbase::Source::{
+        ..src,
+        topic_read: fn(name, params) {
+          let got = src.topic(name, params).get().snapshot()
+          if name == "connects" {
+            return sfbase::Topic::{
+              ..got,
+              value: Some(settings::obj([
+                ("items", codec::Json::Array(hub_items)),
+                ("hubCanManage", codec::Json::True),
+              ])),
+              error: None,
+            }
+          }
+          got
+        },
+      }
+      let ws = sfbase::Workspace::{ id: "ws1", name: "Willow Lab", email: "lin@example.com", emoji: "", icon: "" }
+      let core = sfbase::settings_core(preview_src, ws)
+      root
+      .grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sffilm/main.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sffilm/main.pion@stillfail")
+      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sffilm/main.pion@stillfail")
+      |> ignore
+      sfpages::team_onboarding_card_node(root, preview_src, core, ws)
     } else if at > 0 {
       let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
       // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)

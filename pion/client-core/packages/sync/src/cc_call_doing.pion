@@ -126,7 +126,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
     "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
-    "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
+    "chat.send" | "connect.flow.go" | "connect.hubAdmin" | "connect.hubSharedSlackOAuthStart" |
     "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
     "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |

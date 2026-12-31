@@ -1,0 +1,577 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Team AI colleague living onboarding card on a new cloud workspace's home screen (`new_chat_node.pion`):
+// - Automatically starts a platform idle-sleep serverless station (`workspace.addServerless { pool: "platform" }`)
+//   when a workspace was just created with an invite code and has no station yet, without ever blocking Slack setup.
+// - Step A: Name the AI colleague + one-click shared Slack OAuth (`connect.hubSharedSlackOAuthStart`), seamlessly
+//   expanding the `#18818` zero-xapp dedicated bot flow when the Hub reports `not_configured`.
+// - Step B: Once a Hub Slack connector appears, fetch channels via `connect.hubAdmin(channels)` and pick 1-2 home
+//   channels (hard-capped at 2), then call `connect.hubAdmin(joinChannels, { channelIds, startOnboarding: true })`.
+// - Step C: Clean async handoff telling the person they can close the tab and head back to Slack while briefing runs.
+
+#derive(Eq)
+struct TeamOnboardingChannel {
+  id : String
+  name : String
+  is_private : Bool
+}
+
+struct TeamOnboardingWs {
+  is_new_workspace : signals::Signal[Bool]
+  dismissed : signals::Signal[Bool]
+  station_boot_tried : signals::Signal[Bool]
+  station_booting : signals::Signal[Bool]
+  station_error : signals::Signal[String]
+  name_field : ui::Field
+  name_seeded : signals::Ref[Bool]
+  oauth_busy : signals::Signal[Bool]
+  oauth_opened : signals::Signal[Bool]
+  oauth_not_configured : signals::Signal[Bool]
+  oauth_error : signals::Signal[String]
+  channels_connect_id : signals::Signal[String]
+  channels_loading : signals::Signal[Bool]
+  channels_error : signals::Signal[String]
+  channels : signals::Signal[Array[TeamOnboardingChannel]]
+  selected_ids : signals::Signal[Array[String]]
+  limit_hit : signals::Signal[Bool]
+  joining : signals::Signal[Bool]
+  join_error : signals::Signal[String]
+  handoff_done : signals::Signal[Bool]
+  handoff_channels : signals::Signal[Array[String]]
+}
+
+// monoid-process-global: per-workspace onboarding state (auto-boot guard, dismiss, handoff) shared across windows so a workspace never boots duplicate cloud stations or repeats completed onboarding
+let team_onboarding_by_ws : collections::OrderedMap[String, TeamOnboardingWs] = collections::ordered_map_new()
+
+fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
+  match team_onboarding_by_ws.get(ws_id) {
+    Some(st) => st
+    Option::None => {
+      let st = TeamOnboardingWs::{
+        is_new_workspace: signals::signal(false),
+        dismissed: signals::signal(false),
+        station_boot_tried: signals::signal(false),
+        station_booting: signals::signal(false),
+        station_error: signals::signal(""),
+        name_field: ui::Field::new(),
+        name_seeded: signals::ref_new(false),
+        oauth_busy: signals::signal(false),
+        oauth_opened: signals::signal(false),
+        oauth_not_configured: signals::signal(false),
+        oauth_error: signals::signal(""),
+        channels_connect_id: signals::signal(""),
+        channels_loading: signals::signal(false),
+        channels_error: signals::signal(""),
+        channels: signals::signal([]),
+        selected_ids: signals::signal([]),
+        limit_hit: signals::signal(false),
+        joining: signals::signal(false),
+        join_error: signals::signal(""),
+        handoff_done: signals::signal(false),
+        handoff_channels: signals::signal([]),
+      }
+      team_onboarding_by_ws.set(ws_id, st)
+      st
+    }
+  }
+}
+
+///|
+/// Marks `ws_id` as freshly created with an invite code so entering it auto-starts a platform serverless station.
+pub fn team_onboarding_mark_new(ws_id : String) -> Unit {
+  if ws_id == "" { return }
+  let st = team_onboarding_state(ws_id)
+  st.is_new_workspace.set(true)
+  st.dismissed.set(false)
+}
+
+///|
+/// Resets all in-memory onboarding state (tests).
+pub fn team_onboarding_reset() -> Unit {
+  team_onboarding_by_ws.clear()
+}
+
+///|
+/// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`).
+pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
+  team_onboarding_reset()
+  let st = team_onboarding_state(ws_id)
+  st.is_new_workspace.set(true)
+  st.station_boot_tried.set(true)
+  st.name_seeded.v = true
+  st.name_field.set("Maya")
+  if stage == "b" {
+    st.channels_connect_id.set("hub-slack-1")
+    st.channels.set([
+      TeamOnboardingChannel::{ id: "C01", name: "engineering", is_private: false },
+      TeamOnboardingChannel::{ id: "C02", name: "product", is_private: true },
+      TeamOnboardingChannel::{ id: "C03", name: "design", is_private: false },
+    ])
+    st.selected_ids.set(["C01", "C02"])
+  } else if stage == "c" {
+    st.handoff_done.set(true)
+    st.handoff_channels.set(["#engineering", "#product"])
+  }
+}
+
+fn team_onboarding_card_style() -> ui::Style {
+  css_kept("w=Full p=S4 gap=S3_5 bg=Card align=AStart")
+}
+
+fn team_onboarding_head_style() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter justify=JBetween")
+}
+
+fn team_onboarding_title_row() -> ui::Style {
+  css_kept("row gap=S2 align=ACenter")
+}
+
+fn team_onboarding_banner_style() -> ui::Style {
+  css_kept("w=Full px=S3 py=S2_5 gap=S2 bg=Hover align=AStart")
+}
+
+fn team_onboarding_actions_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter")
+}
+
+fn team_onboarding_chips_row() -> ui::Style {
+  css_kept("row w=Full gap=S1_5 align=ACenter")
+}
+
+fn team_onboarding_chip_style() -> ui::Style {
+  css_kept("row px=S2_5 py=S1 radius=Full bg=Hover align=ACenter")
+}
+
+let team_onboarding_title_words : ui::TextStyle = ui::text_style(size=.Heading, weight=.Semibold, color=.Fg, wrap=true)
+let team_onboarding_body_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full, wrap=true)
+let team_onboarding_muted_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full, wrap=true)
+let team_onboarding_error_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full, wrap=true)
+let team_onboarding_chip_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
+
+fn team_onboarding_boot_station(src : sfbase::Source, st : TeamOnboardingWs, ws_id : String) -> Unit {
+  if src.read_only || ws_id == "" || st.station_booting.untracked() { return }
+  st.station_boot_tried.set(true)
+  st.station_booting.set(true)
+  st.station_error.set("")
+  let params = settings::obj([
+    ("workspace", settings::str(ws_id)),
+    ("pool", settings::str("platform")),
+  ])
+  (src.call)("workspace.addServerless", params, fn(r) {
+    st.station_booting.set(false)
+    match r {
+      Ok(_) => st.station_error.set("")
+      Err(e) => {
+        let code = settings::text(Some(e), "code")
+        let status = settings::text(Some(e), "status")
+        if code == "l4es_platform_not_configured" || status == "503" || code == "503" {
+          st.station_error.set(sf::t("web-main.onboarding.stationFailed"))
+        } else {
+          let msg = sfbase::error_words(e)
+          st.station_error.set(if msg != "" { msg } else { sf::t("web-main.onboarding.stationFailed") })
+        }
+      }
+    }
+  })
+}
+
+///|
+/// Triggers one background `workspace.addServerless { pool: "platform" }` for a freshly invite-created workspace
+/// that currently has neither a registered station nor a managed serverless station.
+pub fn team_onboarding_maybe_boot_station(v : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Unit {
+  if sfbase::local_space_is(w.id) || src.read_only || w.id == "" { return }
+  let st = team_onboarding_state(w.id)
+  let check = fn() -> Bool {
+    if !st.is_new_workspace.get() || st.station_boot_tried.get() || st.station_booting.get() {
+      return false
+    }
+    let here = settings::here_of(core, w.id, w.name)
+    let stations = match settings::stations_of(core, here).value {
+      Some(codec::Json::Array(rows)) => rows
+      _ => []
+    }
+    let managed = managed_of(core, here)
+    stations.length() == 0 && managed.length() == 0
+  }
+  v.reacts(check, fn(should_boot) {
+    if should_boot {
+      team_onboarding_boot_station(src, st, w.id)
+    }
+  })
+}
+
+///|
+/// Inspects Hub connects for `w`: returns `(can_manage, has_any_hub_im, hub_slack_connect_id)`.
+fn team_onboarding_hub_status(core : settings::Core, here : settings::Here) -> (Bool, Bool, String) {
+  match connects_view_now(core, here) {
+    Some(cv) => {
+      let can_manage = cv.hub_can_manage.unwrap_or(false)
+      let hub_station = here.workspace + "/hub"
+      let mut has_im = false
+      let mut slack_id = ""
+      for row in cv.items.items {
+        if row.station == hub_station {
+          let plat = row.connect.kind
+          if plat == "slack" || plat == "feishu" || plat == "lark" {
+            has_im = true
+          }
+          if plat == "slack" && slack_id == "" && row.connect.id != "" {
+            slack_id = row.connect.id
+          }
+        }
+      }
+      (can_manage, has_im, slack_id)
+    }
+    Option::None => (false, false, "")
+  }
+}
+
+///|
+/// Which onboarding step is currently active for workspace `w`:
+/// `0` = hidden, `1` = Step A (name + Slack), `2` = Step B (pick 1-2 channels), `3` = Step C (async handoff).
+pub fn team_onboarding_step(src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Int {
+  if sfbase::local_space_is(w.id) || src.read_only || w.id == "" { return 0 }
+  let st = team_onboarding_state(w.id)
+  if st.dismissed.get() { return 0 }
+  let here = settings::here_of(core, w.id, w.name)
+  let (can_manage, has_im, slack_id) = team_onboarding_hub_status(core, here)
+  if !can_manage { return 0 }
+  if st.handoff_done.get() { return 3 }
+  if slack_id != "" {
+    if st.is_new_workspace.get() || st.oauth_opened.get() || st.channels_connect_id.get() == slack_id || st.channels.get().length() > 0 {
+      return 2
+    }
+    return 0
+  }
+  if !has_im { return 1 }
+  0
+}
+
+fn team_onboarding_parse_channels(value : codec::Json) -> Array[TeamOnboardingChannel] {
+  let rows = match settings::field(Some(value), "channels") {
+    Some(codec::Json::Array(arr)) => arr
+    _ => match value {
+      codec::Json::Array(arr) => arr
+      _ => []
+    }
+  }
+  let out : Array[TeamOnboardingChannel] = []
+  for row in rows {
+    let item = Some(row)
+    let id = settings::text(item, "id")
+    let name = settings::text(item, "name")
+    if id != "" && name != "" {
+      out.push(TeamOnboardingChannel::{
+        id: id,
+        name: name,
+        is_private: settings::flag(item, "isPrivate") || settings::flag(item, "is_private"),
+      })
+    }
+  }
+  out
+}
+
+fn team_onboarding_fetch_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String) -> Unit {
+  if connect_id == "" || st.channels_loading.untracked() { return }
+  st.channels_connect_id.set(connect_id)
+  st.channels_loading.set(true)
+  st.channels_error.set("")
+  (core.call)("connect.hubAdmin", hub_params(ws_id, connect_id, [
+    ("kind", settings::str("slack")),
+    ("action", settings::str("channels")),
+    ("params", settings::obj([])),
+  ]), fn(r) {
+    st.channels_loading.set(false)
+    match r {
+      Ok(v) => {
+        st.channels.set(team_onboarding_parse_channels(v))
+        st.channels_error.set("")
+      }
+      Err(e) => st.channels_error.set(settings::error_text(e))
+    }
+  })
+}
+
+fn team_onboarding_default_name(w : sfbase::Workspace) -> String {
+  let _ = w
+  sf::t("web-main.onboarding.defaultName")
+}
+
+fn team_onboarding_station_notice(b : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Unit {
+  let here = fn() { settings::here_of(core, w.id, w.name) }
+  let booting = fn() { st.station_booting.get() || serverless_starting(core, here()) is Some(_) }
+  let failed = fn() { !booting() && st.station_error.get() != "" }
+  b.show(fn() { booting() || failed() }, at_once=true, fn(box) {
+    sf::style_node(box, fn() { team_onboarding_banner_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+    box.radius(.Is(10.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    box.pick(booting, at_once=true, fn(p, is_booting) {
+      p.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      if is_booting {
+        sf::wait_line_node(p, fn() { sf::t("web-main.onboarding.stationBooting") }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      } else {
+        sf::words_node(p, fn() { st.station_error.get() }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        p.box(fn(row) {
+          sf::style_node(row, fn() { team_onboarding_actions_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+          row.wraps(.Is(Some(8.0)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+          sf::button_node(row, fn() { sf::t("web-main.onboarding.retryStation") }, fn() {
+            team_onboarding_boot_station(src, st, w.id)
+          }, tone=.Ghost, busy=fn() { st.station_booting.get() }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+          sf::button_node(row, fn() { sf::t("web-main.onboarding.connectOwnMachine") }, fn() {
+            sfbase::open_page(.Place("stations"))
+          }, tone=.Plain, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+}
+
+fn team_onboarding_step_a(b : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Unit {
+  if !st.name_seeded.v {
+    st.name_seeded.v = true
+    if utf16::trim(st.name_field.text(), chars=" \t\n") == "" {
+      st.name_field.set(team_onboarding_default_name(w))
+    }
+  }
+  let here = settings::here_of(core, w.id, w.name)
+  let open_custom_bot = fn() {
+    let typed = utf16::trim(st.name_field.text(), chars=" \t\n")
+    let d = hub_new_dialog(src, core, here, "slack")
+    if typed != "" {
+      d.name.set(typed)
+    }
+  }
+  sf::field_node(b, fn() { sf::t("web-main.onboarding.nameLabel") }, fn(f) {
+    sf::input_node(f, st.name_field, placeholder=team_onboarding_default_name(w), label=sf::t("web-main.onboarding.nameLabel")) |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.box(fn(row) {
+    sf::style_node(row, fn() { team_onboarding_actions_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+    row.wraps(.Is(Some(8.0)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    sf::button_node(row, fn() { sf::t("web-main.onboarding.addToSlack") }, fn() {
+      if st.oauth_busy.untracked() { return }
+      let typed = utf16::trim(st.name_field.text(), chars=" \t\n")
+      let connect_name = if typed != "" { typed } else { team_onboarding_default_name(w) }
+      st.oauth_busy.set(true)
+      st.oauth_error.set("")
+      st.oauth_not_configured.set(false)
+      let params = settings::obj([
+        ("workspace", settings::str(w.id)),
+        ("connectName", settings::str(connect_name)),
+        ("mode", settings::str("single-session")),
+        ("requireMention", codec::Json::False),
+      ])
+      (core.call)("connect.hubSharedSlackOAuthStart", params, fn(r) {
+        st.oauth_busy.set(false)
+        match r {
+          Ok(v) => {
+            let url = settings::text(Some(v), "authorizeUrl")
+            st.oauth_opened.set(true)
+            if url != "" {
+              (core.open_link)(url)
+            }
+          }
+          Err(e) => {
+            let code = settings::text(Some(e), "code")
+            if code == "not_configured" {
+              st.oauth_not_configured.set(true)
+              st.oauth_error.set("")
+            } else {
+              st.oauth_error.set(settings::error_text(e))
+            }
+          }
+        }
+      })
+    }, tone=.Primary, busy=fn() { st.oauth_busy.get() }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  b.show(fn() { st.oauth_opened.get() }, fn(p) {
+    sf::wait_line_node(p, fn() { sf::t("web-main.onboarding.oauthOpened") }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.show(fn() { st.oauth_error.get() != "" }, fn(p) {
+    sf::words_node(p, fn() { st.oauth_error.get() }, fn() { team_onboarding_error_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.pick(fn() { st.oauth_not_configured.get() }, at_once=true, fn(p, fallback) {
+    p.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    if fallback {
+      p.box(fn(fb) {
+        sf::style_node(fb, fn() { team_onboarding_banner_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+        fb.radius(.Is(10.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        sf::words_node(fb, fn() { sf::t("web-main.onboarding.notConfigured") }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        sf::button_node(fb, fn() { sf::t("web-main.onboarding.customBotAction") }, open_custom_bot, tone=.Ghost, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    } else {
+      sf::quiet_action_node(p, fn() { sf::t("web-main.onboarding.customBotQuiet") }, open_custom_bot, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+}
+
+fn team_onboarding_step_b(b : view::View, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs, connect_id : () -> String) -> Unit {
+  b.reacts(connect_id, fn(cid) {
+    if cid != "" && st.channels_connect_id.untracked() != cid {
+      team_onboarding_fetch_channels(core, st, w.id, cid)
+    }
+  })
+  sf::words_node(b, fn() { sf::t("web-main.onboarding.channelsLead") }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  b.pick(fn() {
+    if st.channels_loading.get() { 1 }
+    else if st.channels_error.get() != "" { 2 }
+    else if st.channels.get().length() == 0 { 3 }
+    else { 4 }
+  }, at_once=true, fn(p, mode) {
+    p.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    match mode {
+      1 => sf::wait_line_node(p, fn() { sf::t("web-main.onboarding.channelsLoading") }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      2 => {
+        sf::words_node(p, fn() { st.channels_error.get() }, fn() { team_onboarding_error_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        sf::button_node(p, fn() { sf::t("web-main.onboarding.channelsReload") }, fn() {
+          team_onboarding_fetch_channels(core, st, w.id, signals::untracked(connect_id))
+        }, tone=.Ghost, busy=fn() { st.channels_loading.get() }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }
+      3 => {
+        sf::words_node(p, fn() { sf::t("web-main.onboarding.channelsEmpty") }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        sf::button_node(p, fn() { sf::t("web-main.onboarding.channelsReload") }, fn() {
+          team_onboarding_fetch_channels(core, st, w.id, signals::untracked(connect_id))
+        }, tone=.Ghost, busy=fn() { st.channels_loading.get() }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }
+      _ => {
+        p.each(fn() { st.channels.get() }, fn(ch) { ch.id }, at_once=true, fn(r, ch) {
+          let item = ch.untracked()
+          let cid = item.id
+          let label = "#" + item.name
+          sf::choice_row_node(r, fn() { label }, fn() { false }, compact=true, note=fn() {
+            if ch.get().is_private { sf::t("web-main.onboarding.channelsPrivate") } else { "" }
+          }, lead=fn(l) {
+            sf::check_mark_node(l, fn() { st.selected_ids.get().contains(cid) }, loc="src/sfpages/team_onboarding.pion@stillfail")
+          }, grounded=fn(g) {
+            g.radius(.Is(10.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+          }, press=fn() {
+            let now = st.selected_ids.untracked()
+            if now.contains(cid) {
+              st.selected_ids.set(collections::arr_filter(now, fn(x) { x != cid }))
+              st.limit_hit.set(false)
+            } else if now.length() >= 2 {
+              st.limit_hit.set(true)
+            } else {
+              let next : Array[String] = []
+              for x in now { next.push(x) }
+              next.push(cid)
+              st.selected_ids.set(next)
+              st.limit_hit.set(false)
+            }
+          }, loc="src/sfpages/team_onboarding.pion@stillfail")
+        }, loc="src/sfpages/team_onboarding.pion@stillfail")
+      }
+    }
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.show(fn() { st.limit_hit.get() }, fn(p) {
+    sf::words_node(p, fn() { sf::t("web-main.onboarding.channelsLimit") }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.show(fn() { st.join_error.get() != "" }, fn(p) {
+    sf::words_node(p, fn() { st.join_error.get() }, fn() { team_onboarding_error_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  b.box(fn(row) {
+    sf::style_node(row, fn() { team_onboarding_actions_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+    sf::button_node(row, fn() { sf::t("web-main.onboarding.joinAndStart") }, fn() {
+      let picked = st.selected_ids.untracked()
+      let cid = signals::untracked(connect_id)
+      if picked.length() == 0 || cid == "" || st.joining.untracked() { return }
+      st.joining.set(true)
+      st.join_error.set("")
+      let id_json = collections::arr_map(picked, fn(x) { settings::str(x) })
+      (core.call)("connect.hubAdmin", hub_params(w.id, cid, [
+        ("kind", settings::str("slack")),
+        ("action", settings::str("joinChannels")),
+        ("params", settings::obj([
+          ("channelIds", codec::Json::Array(id_json)),
+          ("startOnboarding", codec::Json::True),
+        ])),
+      ]), fn(r) {
+        st.joining.set(false)
+        match r {
+          Ok(_) => {
+            let names : Array[String] = []
+            for ch in st.channels.untracked() {
+              if picked.contains(ch.id) { names.push("#" + ch.name) }
+            }
+            st.handoff_channels.set(names)
+            st.handoff_done.set(true)
+          }
+          Err(e) => st.join_error.set(settings::error_text(e))
+        }
+      })
+    }, tone=.Primary, busy=fn() { st.joining.get() }, disabled=fn() { st.selected_ids.get().length() == 0 }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+}
+
+fn team_onboarding_step_c(b : view::View, st : TeamOnboardingWs) -> Unit {
+  sf::verify_ok_node(b, fn() { sf::t("web-main.onboarding.handoffTitle") }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  sf::words_node(b, fn() { sf::t("web-main.onboarding.handoffBody") }, fn() { team_onboarding_body_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  b.show(fn() { st.handoff_channels.get().length() > 0 }, at_once=true, fn(chips) {
+    sf::style_node(chips, fn() { team_onboarding_chips_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+    chips.wraps(.Is(Some(6.0)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    chips.each(fn() { st.handoff_channels.get() }, fn(name) { name }, at_once=true, fn(c, name) {
+      c.box(fn(tag) {
+        sf::style_node(tag, fn() { team_onboarding_chip_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+        sf::words_node(tag, fn() { name.get() }, fn() { team_onboarding_chip_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+  sf::button_node(b, fn() { sf::t("web-main.onboarding.handoffDone") }, fn() {
+    st.dismissed.set(true)
+  }, tone=.Primary, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+}
+
+///|
+/// Inline living-onboarding card for a cloud team workspace on `new_chat_node`.
+pub fn team_onboarding_card_node(parent : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Unit {
+  let st = team_onboarding_state(w.id)
+  let step = fn() { team_onboarding_step(src, core, w) }
+  let connect_id = fn() {
+    let here = settings::here_of(core, w.id, w.name)
+    team_onboarding_hub_status(core, here).2
+  }
+  parent.show(fn() { step() > 0 }, at_once=true, fn(wrap) {
+    wrap.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").max_width(.Is(Some(560.0)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+    wrap.box(fn(card) {
+      sf::style_node(card, fn() { team_onboarding_card_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+      card.radius(.Is(26.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      card.edge(.By(fn() { (0.5, sf::theme().p.line) }), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      card.show(fn() { step() != 3 }, at_once=true, fn(head_wrap) {
+        head_wrap.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        head_wrap.box(fn(head) {
+          sf::style_node(head, fn() { team_onboarding_head_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+          head.box(fn(left) {
+            sf::style_node(left, fn() { team_onboarding_title_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
+            sf::drawable_node(left, "slack", 18.0, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+            sf::words_node(left, fn() {
+              match step() {
+                2 => sf::t("web-main.onboarding.channelsTitle")
+                _ => sf::t("web-main.onboarding.title")
+              }
+            }, fn() { team_onboarding_title_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+          }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+          sf::quiet_action_node(head, fn() { sf::t("web-main.onboarding.skip") }, fn() {
+            st.dismissed.set(true)
+          }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding.pion@stillfail")
+      team_onboarding_station_notice(card, src, core, w, st)
+      card.pick(step, at_once=true, fn(body, k) {
+        body.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/team_onboarding.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+        match k {
+          1 => team_onboarding_step_a(body, src, core, w, st)
+          2 => team_onboarding_step_b(body, core, w, st, connect_id)
+          3 => team_onboarding_step_c(body, st)
+          _ => ()
+        }
+      }, loc="src/sfpages/team_onboarding.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding.pion@stillfail")
+}

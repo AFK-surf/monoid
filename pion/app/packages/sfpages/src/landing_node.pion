@@ -280,7 +280,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (core_bus::
 /// in a row, 8 apart, the button not pressed while no code is typed; what was last tried's error under them, none
 /// before a code was typed.
 fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -> Option[core_bus::TypedWorkspaceAccountInfo]) -> Unit {
-  let code = fn() { utf16::trim(landing.code.text(), chars=" \n") }
+  let code = fn() { utf16::trim(landing.code.text(), chars=" \t\r\n") }
   body.box(fn(form) {
     form.width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/landing_node.pion@stillfail") |> ignore
     form.box(fn(r) {
