@@ -195,6 +195,7 @@ decide() {
   # (the official site, website/, with the legal pages it serves from web/public)
   if has '^website/' || has '^(shared/legal\.ts$|web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
+  if has '^web/src/app/auth-hint\.ts$' && [[ " ${static[*]-} " != *" admin "* ]]; then static+=(admin); fi
   # (whether the web app goes out: only then do the static jobs need the app's page (app-web) and the browser's iroh)
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
