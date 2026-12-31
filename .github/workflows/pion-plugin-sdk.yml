@@ -18,6 +18,7 @@ on:
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
+      - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -39,6 +40,7 @@ on:
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
+      - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -73,6 +75,7 @@ jobs:
             pion/client-core/packages/core_runtime/src
             pion/wasm_vm/tests/plugin_examples
             pion/station-host/host_plugins/testdata
+            station/test/fixtures
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
 

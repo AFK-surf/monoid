@@ -218,7 +218,7 @@ fn is_connect_event_type(t : String) -> Bool {
 }
 
 fn is_connect_status_state(s : String) -> Bool {
-  s == "connecting" || s == "connected" || s == "degraded" || s == "stopped_auth" || s == "error"
+  s == "connecting" || s == "connected" || s == "degraded" || s == "stopped_auth" || s == "stopped_conflict" || s == "error"
 }
 
 fn check_connect_attachment(a : Json) -> Result[Unit, PolicyError] {
