@@ -1,0 +1,615 @@
+// Deterministic zero-sleep tests for:
+// 1. `live_rebase_prewrite_loop` native head caching (`head_gets == 0`) and `heads_changed` abort.
+// 2. `dcu_open_warm_cat(bound_loaded=true)` + `CloudArchive::head_cache` (never caches legacy, clears on stop).
+// 3. `Catalog::prewrite_dirty_leaves` bounded concurrent batching (`K=6`), `loaded <= 16`, zero-orphan
+//    `track_path` ordering, partial failure / cancel fail-closed, and `should_abort()` early stop.
+// 4. Split page crossing two batches (`8` children: batch of 6 + batch of 2).
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn crb_make_legacy_head_json(gen : String, ws : String, origin : String) -> Bytes {
+  let h = w8b_make_head(1L, Map::new(), [])
+  let fixed = station_replica::Head::{ ..h, gen: gen, workspace: ws, origin: origin }
+  let sb = StringBuilder::new()
+  station_replica::write_head_fields(sb, fixed)
+  sb.write_string("}")
+  sb.to_string().to_bytes()
+}
+
+test "live_rebase reuses cached native heads with 0 head_gets and aborts with heads_changed on head mutation" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("crb-rebase-head-cache")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+
+  // Seed a native head object key pattern detector via `head_gets` counter inside rebase loop.
+  let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let init_heads = live_ok(v0.all_heads())
+  let mut native_head_key = ""
+  for g in init_heads.keys() {
+    let h = init_heads[g]
+    if !h.legacy { native_head_key = h.key }
+  }
+  debug_assert(native_head_key != "", "fixture must have native head")
+  let files = lpr4_seed_16_dirty_files(rig, "crb-hc")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+
+  let mut head_gets_in_rebase = 0
+  let mut open_n = 0
+  let mut bumped_once = false
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if m == "GET" && key == native_head_key {
+      head_gets_in_rebase += 1
+    }
+    let resp = base_send(m, u, hs, b)
+    if !bumped_once && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) && open_n == 1 {
+      bumped_once = true
+      let other = w10j4_open(plain_client, pin_ref)
+      let _ = w8d_mutate_buckets(other, ["B0"], "crb-bump", 1700000005000L)
+    }
+    resp
+  }
+  let lvl = lpu_level(rig.target, send)
+  let c_init = w10j4_open(lvl.client, pin_ref)
+  let v_init = live_ok(LiveView::new(lvl.client, "w1", ORIGIN, c_init))
+  let init_plan = LivePlan::{
+    ..lpr_r2_plan(c_init, v_init, mod_seq=catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq=catalog_sweep_seq(rig.target, "w1", ORIGIN), sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)),
+    heads: live_ok(v_init.all_heads()),
+  }
+  // Reset counter AFTER initial open so only rebase rounds are measured.
+  head_gets_in_rebase = 0
+  let stager = live_ok(LiveStagedPass::new(v_init))
+  let carry = LiveCarry::new()
+  let res = live_ok(live_rebase_prewrite_loop(
+    lvl, next_head, true, Map::new(), Map::new(), false,
+    fn() { open_n += 1; Ok(w10j4_open(lvl.client, pin_ref)) }, None,
+    init_plan, live_empty_prewrite(), stager, carry, Map::new(), None, None,
+  ))
+  debug_assert(head_gets_in_rebase == 0, "rebase must hit cached native heads with 0 head_gets, got " + head_gets_in_rebase.to_string())
+  match res {
+    Converged(p, pw, _) => {
+      if let Some(sp) = pw.snap { sp.release_caches() }
+      p.cat.release_caches()
+    }
+    _ => panic("expected Converged on non-head concurrent mutation")
+  }
+
+  // Case B: a concurrent head change (including a legacy v1 head) aborts with `heads_changed` and never caches legacy.
+  let c_b = w10j4_open(plain_client, pin_ref)
+  let v_b = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_b))
+  let b_heads = live_ok(v_b.all_heads())
+  let b_plan = LivePlan::{
+    ..lpr_r2_plan(c_b, v_b, mod_seq=catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq=catalog_sweep_seq(rig.target, "w1", ORIGIN), sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)),
+    heads: b_heads,
+  }
+  // Insert a legacy head object directly in bucket so `fresh.view.all_heads` sees a new legacy head.
+  let leg_gen = "mx6n7cah-00000099"
+  let leg_key = v_b.base + "head/" + leg_gen + ".enc"
+  let leg_raw = crb_make_legacy_head_json(leg_gen, "w1", ORIGIN)
+  let leg_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: v_b.tag, logical_path: "head/" + leg_gen }
+  let leg_sealed = live_ok(station_replica::sfb1_seal(v_b.key, leg_ctx, leg_raw, live_ok(ca_nonce())))
+  rig.bucket.objects_in(rig.target.bucket).set(leg_key, leg_sealed)
+  let b_cache : Map[String, LiveHead] = Map::new()
+  live_refresh_native_head_cache(b_cache, b_heads)
+  let stager_b = live_ok(LiveStagedPass::new(v_b))
+  let carry_b = LiveCarry::new()
+  let res_b = live_ok(live_rebase_prewrite_loop(
+    lvl, next_head, true, Map::new(), Map::new(), false,
+    fn() { Ok(w10j4_open(plain_client, pin_ref)) }, None,
+    b_plan, live_empty_prewrite(), stager_b, carry_b, Map::new(), None, None,
+  ))
+  match res_b {
+    AbortToRetry(RetryKeepPacks, _, reason) => {
+      debug_assert(reason == "heads_changed", "expected heads_changed on legacy head arrival, got " + reason)
+    }
+    AbortToRetry(_, _, reason) => panic("expected RetryKeepPacks/heads_changed, got AbortToRetry(_, " + reason + ")")
+    Converged(_, _, _) => {
+      let v_dbg = live_ok(LiveView::new(plain_client, "w1", ORIGIN, w10j4_open(plain_client, pin_ref)))
+      let gens_dbg = live_ok(v_dbg.generations())
+      let heads_dbg = live_ok(v_dbg.all_heads())
+      panic("expected AbortToRetry, got Converged; gens=" + gens_dbg.length().to_string() + " b_heads=" + b_heads.length().to_string() + " heads_dbg=" + heads_dbg.length().to_string() + " has_leg_key=" + rig.bucket.objects.contains(leg_key).to_string() + " leg_key=" + leg_key)
+    }
+  }
+  // Verify `live_refresh_native_head_cache` never stores legacy heads.
+  let v_check = live_ok(LiveView::new(plain_client, "w1", ORIGIN, w10j4_open(plain_client, pin_ref)))
+  let all_with_leg = live_ok(v_check.all_heads())
+  debug_assert(all_with_leg.contains(leg_gen) && all_with_leg[leg_gen].legacy, "fixture legacy head detected")
+  live_refresh_native_head_cache(b_cache, all_with_leg)
+  debug_assert(!b_cache.contains(leg_key), "native head cache must never store legacy head")
+  brd_rm_rf(rig.root)
+}
+
+test "dcu_warm_compact bound_loaded=true caps loaded_limit<=16, caches native heads, skips legacy, clears on stop" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, true)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_send = rig.bucket.send("kept")
+  let mut head_gets = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if method == "GET" && key.contains("/objects/head/") { head_gets += 1 }
+    base_send(method, url, h, body)
+  }, fn() {})
+
+  // 1) Open with `bound_loaded=true`: `loaded_limit` stays <= LIVE_INVENTORY_LOADED_LIMIT (16).
+  let (open_opt, open_err) = live_ok(dcu_open_warm_cat(cloud, rig.db, t, "ws", CA_ORIGIN, bound_loaded=true))
+  let c0 = match open_opt { Some(c) => c; None => panic("warm open failed: " + open_err) }
+  debug_assert(c0.loaded_limit <= LIVE_INVENTORY_LOADED_LIMIT,
+    "bound_loaded=true must cap loaded_limit<=16, got " + c0.loaded_limit.to_string())
+  c0.release_caches()
+
+  // 2) First `dcu_warm_compact` populates `cloud.head_cache`; second hits cache with 0 head_gets.
+  let warm1 = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], true, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN), allow_yield=false, allow_bound=true))
+  if let Some(c) = warm1.cat {
+    debug_assert(c.loaded_limit <= LIVE_INVENTORY_LOADED_LIMIT, "warm1 cat loaded_limit<=16")
+    c.release_caches()
+  }
+  if let Some(sp) = warm1.snap { sp.release_caches() }
+  let head_gets_after_first = head_gets
+  let cache_entries_before_seed = cloud.head_cache.entries.length()
+  debug_assert(head_gets_after_first >= 1 || cache_entries_before_seed == 0, "first warm fetched native heads if present")
+
+  // Seed a synthetic native head into the bucket + verify cache hit on 2nd warm even with real head present.
+  let c_seed = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let v_seed = live_ok(LiveView::new(cloud.client_of(t), "ws", CA_ORIGIN, c_seed))
+  let h_key = c_seed.base + "/objects/head/" + crypto::sha256_hex("native-h1".to_bytes()) + ".enc"
+  let h_obj = station_replica::Head::{ ..w8b_make_head(1L, Map::new(), []), workspace: "ws", origin: CA_ORIGIN }
+  let h_raw = live_head_bytes(c_seed, h_obj, Map::new(), Map::new())
+  let h_bytes = match h_raw { Ok(b) => b; Err(e) => panic("head bytes: " + e) }
+  let h_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: v_seed.tag, logical_path: "head/" + h_obj.gen }
+  let h_sealed = live_ok(station_replica::sfb1_seal(v_seed.key, h_ctx, h_bytes, live_ok(ca_nonce())))
+  rig.bucket.objects.set(h_key, h_sealed)
+  live_ok(c_seed.set("h:" + h_obj.gen, Some(h_key)))
+  live_ok(c_seed.commit([], rig.now_ref[0]))
+  c_seed.release_caches()
+
+  head_gets = 0
+  let warm_a = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], true, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN), allow_yield=false, allow_bound=true))
+  if let Some(c) = warm_a.cat { c.release_caches() }
+  if let Some(sp) = warm_a.snap { sp.release_caches() }
+  debug_assert(head_gets == 1, "first warm with native head does 1 head_get, got " + head_gets.to_string())
+  debug_assert(cloud.head_cache.entries.length() == cache_entries_before_seed + 1,
+    "native head cached, got " + cloud.head_cache.entries.length().to_string() +
+    " expected " + (cache_entries_before_seed + 1).to_string())
+
+  head_gets = 0
+  let warm_b = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], true, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN), allow_yield=false, allow_bound=true))
+  if let Some(c) = warm_b.cat { c.release_caches() }
+  if let Some(sp) = warm_b.snap { sp.release_caches() }
+  debug_assert(head_gets == 0, "second warm must hit CloudArchive head_cache with 0 head_gets, got " + head_gets.to_string())
+
+  // 3) Legacy head is never cached.
+  let leg_gen = "mx6n7cah-00000088"
+  let leg_key = v_seed.base + "head/" + leg_gen + ".enc"
+  let leg_raw = crb_make_legacy_head_json(leg_gen, "ws", CA_ORIGIN)
+  let leg_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: v_seed.tag, logical_path: "head/" + leg_gen }
+  rig.bucket.objects.set(leg_key, live_ok(station_replica::sfb1_seal(v_seed.key, leg_ctx, leg_raw, live_ok(ca_nonce()))))
+  let warm_c = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], true, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN), allow_yield=false, allow_bound=true))
+  if let Some(c) = warm_c.cat { c.release_caches() }
+  if let Some(sp) = warm_c.snap { sp.release_caches() }
+  for ck in cloud.head_cache.entries.keys() {
+    debug_assert(!cloud.head_cache.entries[ck].legacy && !ck.contains(leg_key), "head_cache must never store legacy head")
+  }
+
+  // 4) `replace_scope` replaces stale keys on rotation, clears empty scopes, keeps other scopes, caps <= 8, and `stop()` clears.
+  let scope_key = catalog_fence_key(t, "ws", CA_ORIGIN)
+  let other_scope = "other-scope-key"
+  let sample = cloud.head_cache.entries[cloud.head_cache.entries.keys()[0]]
+  let other_map : Map[String, LiveHead] = Map::new()
+  let other_k = v_seed.base + "/objects/head/other-scope.enc"
+  other_map.set(other_k, LiveHead::{ ..sample, key: other_k })
+  cloud.head_cache.replace_scope(other_scope, other_map)
+  for i in 0..<12 {
+    let m : Map[String, LiveHead] = Map::new()
+    let k = v_seed.base + "/objects/head/rotated-" + i.to_string() + ".enc"
+    m.set(k, LiveHead::{ ..sample, key: k })
+    cloud.head_cache.replace_scope(scope_key, m)
+    let mut same_scope_n = 0
+    for ck in cloud.head_cache.entries.keys() {
+      if ck.starts_with(scope_key + "\n") { same_scope_n += 1 }
+    }
+    debug_assert(same_scope_n == 1, "replace_scope must drop prior key in same scope, got " + same_scope_n.to_string())
+  }
+  debug_assert(cloud.head_cache.entries.length() == 2,
+    "replace_scope keeps 1 rotated + 1 other scope, got " + cloud.head_cache.entries.length().to_string())
+  cloud.head_cache.replace_scope(scope_key, Map::new())
+  debug_assert(cloud.head_cache.entries.length() == 1 && cloud.head_cache.entries.contains(other_scope + "\n" + other_k),
+    "empty replace_scope clears only matching scope")
+  // Cap check across distinct scopes > CLOUD_ARCHIVE_HEAD_CACHE_MAX (8).
+  for i in 0..<12 {
+    let m : Map[String, LiveHead] = Map::new()
+    let k = v_seed.base + "/objects/head/overflow-" + i.to_string() + ".enc"
+    m.set(k, LiveHead::{ ..sample, key: k })
+    cloud.head_cache.replace_scope("scope-" + i.to_string(), m)
+  }
+  debug_assert(cloud.head_cache.entries.length() <= CLOUD_ARCHIVE_HEAD_CACHE_MAX,
+    "head_cache must cap at " + CLOUD_ARCHIVE_HEAD_CACHE_MAX.to_string() + ", got " + cloud.head_cache.entries.length().to_string())
+  cloud.stop()
+  debug_assert(cloud.head_cache.entries.length() == 0, "CloudArchive::stop must clear head_cache")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Catalog::prewrite_dirty_leaves batches K=6 concurrently, caps loaded<=16, tracks before PUT, fails closed, and stops early" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("crb-batch-prewrite")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let base_sink = plain_client.to_sink()
+
+  // 1) Concurrency + loaded<=16 + track-before-PUT check across 16 dirty pages.
+  let in_flight = AtomicInt::new(0)
+  let max_in_flight : Mutex[Array[Int]] = Mutex::new([0])
+  let tracked : Array[String] = []
+  let tracked_map : Map[String, Bool] = Map::new()
+  let mut untracked_put = false
+  let mut max_loaded = 0
+  let batch_sink = station_replica::ReplicaSink::{
+    ..base_sink,
+    put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
+      debug_assert(items.length() >= 2 && items.length() <= CATALOG_PREWRITE_PUT_CONCURRENCY,
+        "batch size must be in 2..=6, got " + items.length().to_string())
+      for it in items {
+        if !tracked_map.contains(it.0) { untracked_put = true }
+      }
+      // Deterministic barrier using real scoped workers (zero sleep).
+      let gate : Channel[Unit] = Channel::new(items.length())
+      let arrived = AtomicInt::new(0)
+      let target_n = items.length()
+      scope(w, fn(s : Scope) -> Unit {
+        for _ in 0..<target_n {
+          spawn(s, fn() -> Unit {
+            let cur = in_flight.fetch_add(1) + 1
+            max_in_flight.with_lock(fn(v) { if cur > v[0] { v[0] = cur } })
+            if arrived.fetch_add(1) + 1 == target_n {
+              for _ in 0..<target_n { let _ = gate.send(()) }
+            }
+            let _ = gate.recv()
+            let _ = in_flight.fetch_add(-1)
+          })
+        }
+      })
+      let out : Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] = []
+      for it in items {
+        out.push((base_sink.put_immutable)(it.0, it.1))
+      }
+      out
+    }),
+  }
+  let crb_acc = fn() -> CatalogAccess {
+    CatalogAccess::{ owner: ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+  }
+  // 1) Concurrency + loaded<=16 eviction + track-before-PUT check across 24 distinct dirty pages.
+  let seed_cat = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc())))
+  let b0_rows = live_ok(seed_cat.page("B0"))
+  let b0_sub : Map[String, Map[String, String]] = Map::new()
+  for k in b0_rows.keys() {
+    let sub_p = catalog_route(k).slice(0, 3)
+    let m = b0_sub.get(sub_p).unwrap_or(Map::new())
+    m.set(k, b0_rows[k])
+    b0_sub.set(sub_p, m)
+  }
+  for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8"] {
+    let sub_p = "B0" + d
+    if !b0_sub.contains(sub_p) {
+      let m : Map[String, String] = Map::new()
+      b0_sub.set(sub_p, m)
+    }
+  }
+  seed_cat.remove_page("B0")
+  seed_cat.loaded.clear()
+  for sub_p in b0_sub.keys() {
+    let pid = live_ok(seed_cat.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", b0_sub[sub_p])))))
+    seed_cat.set_page(sub_p, pid)
+  }
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], 1700000000100L))
+  seed_cat.release_caches()
+
+  let cat = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc()), sink=Some(batch_sink)))
+  cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  debug_assert(cat.pages.length() >= 24, "fixture must have >= 24 leaf pages, got " + cat.pages.length().to_string())
+  let target_prefixes : Array[String] = []
+  let sorted_pages = cat.pages.keys()
+  sorted_pages.sort()
+  for p in sorted_pages {
+    if p.starts_with("B") && target_prefixes.length() < 24 { target_prefixes.push(p) }
+  }
+  debug_assert(target_prefixes.length() == 24, "picked 24 distinct B leaf prefixes")
+  let snap = cat.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let expected_kv : Map[String, String] = Map::new()
+  let mut k_idx = 0
+  for pfx in target_prefixes {
+    let mut found = ""
+    while found == "" {
+      let k = "c:" + crypto::sha256_hex(("crb-batch-24-" + k_idx.to_string()).to_bytes())
+      k_idx += 1
+      if catalog_route(k).slice(0, pfx.length()) == pfx { found = k }
+    }
+    let leaf_val = "v-" + pfx
+    expected_kv.set(found, leaf_val)
+    // Mutate through the snapshot (exact production path in `live_prewrite_pass`):
+    // edits stay in `snap_edits`, leaving `in_place_dirty` empty so `snap.loaded` stays <= 16.
+    live_ok(snap.set(found, Some(leaf_val)))
+    if snap.loaded.length() > max_loaded { max_loaded = snap.loaded.length() }
+  }
+  debug_assert(snap.snap_edits.length() == 24 && snap.in_place_dirty.length() == 0,
+    "snapshot edits hold 24 dirty pages with 0 in_place_dirty")
+  let leaves = live_ok(snap.prewrite_dirty_leaves(
+    fn(p) { tracked.push(p); tracked_map.set(p, true) },
+    fn() { false },
+    before_put=fn() { if snap.loaded.length() > max_loaded { max_loaded = snap.loaded.length() } },
+  ))
+  debug_assert(leaves.length() == 24, "all 24 dirty leaves prewritten, got " + leaves.length().to_string())
+  let peak_in_flight = max_in_flight.with_lock(fn(v) { v[0] })
+  debug_assert(peak_in_flight >= 2 && peak_in_flight <= CATALOG_PREWRITE_PUT_CONCURRENCY,
+    "max_in_flight must be in 2..=6, got " + peak_in_flight.to_string())
+  debug_assert(!untracked_put, "every path in batch must be tracked before PUT")
+  debug_assert(max_loaded <= LIVE_INVENTORY_LOADED_LIMIT, "snap.loaded.length() must stay <= 16 across 24 dirty pages, got " + max_loaded.to_string())
+  for k in expected_kv.keys() { live_ok(cat.set(k, Some(expected_kv[k]))) }
+  live_ok(cat.commit([], 1700000000200L, prewritten=Some(leaves)))
+  debug_assert(cat.last_stats.pw_hit == 24 && cat.last_stats.pw_miss == 0,
+    "commit must adopt all 24 prewritten leaves with 0 misses, got pw_hit=" +
+    cat.last_stats.pw_hit.to_string() + " pw_miss=" + cat.last_stats.pw_miss.to_string())
+  snap.release_caches()
+  let verify_cat = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc())))
+  for k in expected_kv.keys() {
+    debug_assert(live_ok(verify_cat.get(k)) == Some(expected_kv[k]), "reopened catalog reads " + k)
+  }
+  verify_cat.release_caches()
+
+  // 1b) Serial fallback yields (`before_put`) before EVERY single PUT and aborts immediately when toggled.
+  let mut serial_puts = 0
+  let mut serial_before_puts = 0
+  let serial_abort : Array[Bool] = [false]
+  let serial_send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if m == "PUT" && u.contains("/idx/") { serial_puts += 1 }
+    base_send(m, u, hs, b)
+  }
+  let serial_client = lpu_level(rig.target, serial_send).client
+  let serial_only_sink = station_replica::ReplicaSink::{
+    ..serial_client.to_sink(),
+    put_immutable_batch: None,
+  }
+  let cat_s = live_ok(Catalog::open(serial_client, "w1", ORIGIN, Some(crb_acc()), sink=Some(serial_only_sink)))
+  cat_s.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  for i in 0..<6 {
+    let pfx = target_prefixes[i]
+    let mut found = ""
+    while found == "" {
+      let k = "c:" + crypto::sha256_hex(("crb-serial-yield-" + k_idx.to_string()).to_bytes())
+      k_idx += 1
+      if catalog_route(k).slice(0, pfx.length()) == pfx { found = k }
+    }
+    live_ok(cat_s.set(found, Some("s-" + i.to_string())))
+  }
+  let snap_s = cat_s.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let out_s = live_ok(snap_s.prewrite_dirty_leaves(
+    fn(_) {},
+    fn() { false },
+    before_put=fn() {
+      serial_before_puts += 1
+      if serial_before_puts == 2 { serial_abort[0] = true }
+    },
+    should_abort=fn() { serial_abort[0] },
+  ))
+  debug_assert(serial_before_puts == 2 && serial_puts == 1 && out_s.length() == 1,
+    "serial fallback must call before_put before each PUT and abort before 2nd PUT, got before=" +
+    serial_before_puts.to_string() + " puts=" + serial_puts.to_string() + " out=" + out_s.length().to_string())
+  snap_s.release_caches()
+  cat_s.release_caches()
+
+  // 2) Partial failure: all paths in failing batch are still tracked, aborted=true, failed batch leaves absent from out.
+  let fail_tracked : Array[String] = []
+  let mut fail_aborted = false
+  let mut fail_err = ""
+  let fail_sink = station_replica::ReplicaSink::{
+    ..base_sink,
+    put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
+      let out : Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] = []
+      for i in 0..<items.length() {
+        if i == 1 {
+          out.push(Err(station_replica::S3ErrorKind::HttpError(500, "boom")))
+        } else {
+          out.push((base_sink.put_immutable)(items[i].0, items[i].1))
+        }
+      }
+      out
+    }),
+  }
+  let cat_f = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc()), sink=Some(fail_sink)))
+  cat_f.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  let seen_f : Map[String, Bool] = Map::new()
+  let mut kf = 0
+  while seen_f.length() < 6 {
+    let k = "c:" + crypto::sha256_hex(("crb-fail-leaf-" + kf.to_string()).to_bytes())
+    kf += 1
+    let pfx = catalog_route(k).slice(0, 2)
+    if !seen_f.contains(pfx) {
+      seen_f.set(pfx, true)
+      live_ok(cat_f.set(k, Some("v")))
+    }
+  }
+  let snap_f = cat_f.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let out_f = live_ok(snap_f.prewrite_dirty_leaves(
+    fn(p) { fail_tracked.push(p) },
+    fn() { false },
+    on_abort=fn() { fail_aborted = true },
+    on_abort_err=fn(e) { fail_err = e },
+  ))
+  debug_assert(fail_aborted && fail_err != "", "partial failure must trigger on_abort and on_abort_err")
+  debug_assert(fail_tracked.length() == 6, "all 6 paths tracked before failing batch, got " + fail_tracked.length().to_string())
+  debug_assert(out_f.length() == 5, "only 5 succeeded leaves kept, failed leaf omitted, got " + out_f.length().to_string())
+  snap_f.release_caches()
+  cat_f.release_caches()
+
+  // 3) `should_abort()` stops before dispatching the next batch.
+  let mut abort_batches = 0
+  let abort_flag : Array[Bool] = [false]
+  let abort_sink = station_replica::ReplicaSink::{
+    ..base_sink,
+    put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
+      abort_batches += 1
+      abort_flag[0] = true
+      let out : Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] = []
+      for it in items { out.push((base_sink.put_immutable)(it.0, it.1)) }
+      out
+    }),
+  }
+  let cat_a = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc()), sink=Some(abort_sink)))
+  cat_a.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  let seen_a : Map[String, Bool] = Map::new()
+  let mut ka = 0
+  while seen_a.length() < 12 {
+    let k = "c:" + crypto::sha256_hex(("crb-abort-leaf-" + ka.to_string()).to_bytes())
+    ka += 1
+    let pfx = catalog_route(k).slice(0, 2)
+    if !seen_a.contains(pfx) {
+      seen_a.set(pfx, true)
+      live_ok(cat_a.set(k, Some("v")))
+    }
+  }
+  let snap_a = cat_a.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let out_a = live_ok(snap_a.prewrite_dirty_leaves(
+    fn(_) {},
+    fn() { false },
+    should_abort=fn() { abort_flag[0] },
+  ))
+  debug_assert(abort_batches == 1 && out_a.length() == 6, "should_abort stopped before batch 2, got batches=" + abort_batches.to_string() + " out=" + out_a.length().to_string())
+  snap_a.release_caches()
+  cat_a.release_caches()
+
+  // 4) Split page crossing two batches (8 children: 6 + 2): complete parent assembled only after child 8 succeeds,
+  //    and omitted (fail-closed) when child 7 fails.
+  let split_run = fn(fail_idx : Int) -> (Result[Unit, String], Map[String, PrewrittenLeaf], Array[String]) {
+    let mut seq = 0
+    let trk : Array[String] = []
+    let sk = station_replica::ReplicaSink::{
+      ..base_sink,
+      put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
+        let out : Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] = []
+        for it in items {
+          let cur = seq
+          seq += 1
+          if cur == fail_idx {
+            out.push(Err(station_replica::S3ErrorKind::HttpError(500, "child-boom")))
+          } else {
+            out.push((base_sink.put_immutable)(it.0, it.1))
+          }
+        }
+        out
+      }),
+    }
+    let st = PrewriteBatchState::{
+      sink: sk, client: plain_client, key: cat.key, ws: "w1", origin: ORIGIN, base: cat.base,
+      leaf_cache_root: "", track_path: fn(p) { trk.push(p) }, stop: fn() { false }, stopped_err: S3_STOPPED,
+      before_put: fn() {}, should_abort: fn() { false }, on_leaf_put: fn() {},
+      pending: [], pending_bytes: 0, pending_parents: Map::new(), out: Map::new(),
+    }
+    let rows : Map[String, String] = Map::new()
+    for i in 0..<8 {
+      let h = crypto::sha256_hex(("split-child-" + i.to_string()).to_bytes())
+      rows.set("c:" + h, "v-" + i.to_string())
+    }
+    // Ensure 8 distinct first-nibble children by picking hashes until 8 distinct prefixes under "c:".
+    rows.clear()
+    let seen_d : Map[String, Bool] = Map::new()
+    let mut k = 0
+    while seen_d.length() < 8 {
+      let h = crypto::sha256_hex(("split-child-find-" + k.to_string()).to_bytes())
+      k += 1
+      let d = catalog_route("c:" + h).slice(1, 2)
+      if !seen_d.contains(d) {
+        seen_d.set(d, true)
+        rows.set("c:" + h, "v-" + k.to_string())
+      }
+    }
+    st.pending_parents.set("B", PendingParentLeaf::{
+      base_page_id: None, rows_count: 8, rows_digest: "d", edits_count: -1, edits_digest: "",
+      expected_children: -1, children: [], paths: [], sealed_done: false, uploaded_at_ms: 1000L,
+    })
+    let cc : Array[Int] = [0]
+    let r = match catalog_prewrite_collect_split(st, "B", "B", rows, true, true, cc, true) {
+      Ok(()) => {
+        if let Some(par) = st.pending_parents.get("B") {
+          par.expected_children = cc[0]
+          par.sealed_done = true
+          try_complete_pending_parent("B", st.pending_parents, st.out)
+        }
+        // Must NOT be complete before batch 2 flushes!
+        debug_assert(!st.out.contains("B"), "parent B must not complete before batch 2 flushes")
+        st.flush()
+      }
+      Err(e) => Err(e)
+    }
+    (r, st.out, trk)
+  }
+  let (ok_r, ok_out, ok_trk) = split_run(-1)
+  debug_assert(ok_r.is_ok() && ok_trk.length() == 8, "split ok tracked all 8")
+  debug_assert(ok_out.contains("B") && ok_out["B"].children.length() == 8, "split ok assembled all 8 children")
+  let (bad_r, bad_out, bad_trk) = split_run(6)
+  debug_assert(bad_r.is_err() && bad_trk.length() == 8, "split partial failure tracked all 8")
+  debug_assert(!bad_out.contains("B"), "split partial failure must omit incomplete parent B")
+
+  // 5) Cancellation during batch returns Err and tracks every newly written /idx/ object (zero orphans).
+  let cancel_tracked : Array[String] = []
+  let cancel_tracked_map : Map[String, Bool] = Map::new()
+  let bkt_objs = rig.bucket.objects_in(rig.target.bucket)
+  let before_idx : Map[String, Bool] = Map::new()
+  for k in bkt_objs.keys() {
+    if k.contains("/idx/") { before_idx.set(k, true) }
+  }
+  let cancel_sink = station_replica::ReplicaSink::{
+    ..base_sink,
+    put_immutable_batch: Some(fn(items : Array[(String, Bytes)]) -> Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] {
+      let out : Array[Result[station_replica::S3Write, station_replica::S3ErrorKind]] = []
+      for i in 0..<items.length() {
+        if i == 2 {
+          out.push(Err(station_replica::S3ErrorKind::Cancelled))
+        } else {
+          out.push((base_sink.put_immutable)(items[i].0, items[i].1))
+        }
+      }
+      out
+    }),
+  }
+  let cat_c = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(crb_acc()), sink=Some(cancel_sink)))
+  cat_c.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  let seen_c : Map[String, Bool] = Map::new()
+  let mut kc = 0
+  while seen_c.length() < 6 {
+    let k = "c:" + crypto::sha256_hex(("crb-cancel-leaf-" + kc.to_string()).to_bytes())
+    kc += 1
+    let pfx = catalog_route(k).slice(0, 2)
+    if !seen_c.contains(pfx) {
+      seen_c.set(pfx, true)
+      live_ok(cat_c.set(k, Some("v")))
+    }
+  }
+  let snap_c = cat_c.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let res_c = snap_c.prewrite_dirty_leaves(fn(p) { cancel_tracked.push(p); cancel_tracked_map.set(p, true) }, fn() { false })
+  debug_assert(res_c.is_err() && cancel_tracked.length() == 6,
+    "cancel must return Err and track all 6 queued paths, got tracked=" + cancel_tracked.length().to_string())
+  let after_objs = rig.bucket.objects_in(rig.target.bucket)
+  let mut new_idx_count = 0
+  for k in after_objs.keys() {
+    if k.contains("/idx/") && !before_idx.contains(k) {
+      new_idx_count += 1
+      debug_assert(cancel_tracked_map.contains(k), "untracked /idx/ orphan written on cancel: " + k)
+    }
+  }
+  debug_assert(new_idx_count == 5, "expected 5 written /idx/ objects before cancel, got " + new_idx_count.to_string())
+  snap_c.release_caches()
+  cat_c.release_caches()
+
+  cat.release_caches()
+  brd_rm_rf(rig.root)
+}

@@ -165,6 +165,7 @@ fn dcu_open_warm_cat(
   t : station_replica::NormalizedS3Target,
   ws : String,
   origin : String,
+  bound_loaded : Bool = false,
 ) -> Result[(Option[Catalog],String),String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
   // Propagate local sink / pin-binding errors directly instead of retrying or masking them.
@@ -178,8 +179,12 @@ fn dcu_open_warm_cat(
     let read = catalog_read(Some(db), t, ws, origin)?
     match Catalog::open(arch.client_of(t), ws, origin, None, read=Some(read), sink=Some(sink), leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data)) {
       Ok(c) => {
-        c.loaded_limit = DCU_LOADED_LIMIT
-        c.ensure_warm_loaded_capacity()
+        if bound_loaded {
+          c.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+        } else {
+          c.loaded_limit = DCU_LOADED_LIMIT
+          c.ensure_warm_loaded_capacity()
+        }
         return Ok((Some(c), ""))
       }
       Err(e) if dcu_is_cancel(arch, e) => return Err(e)
@@ -202,34 +207,40 @@ fn dcu_warm_roots_and_leaves(
   effective_bound_out : Option[Array[Bool]] = None,
   cached_heads_in : Option[Map[String,LiveHead]] = None,
 ) -> Result[(Option[Map[String,LiveHead]],Bool,Bool,String,String),String] {
+  let scope_key = catalog_fence_key(cat.client.target, cat.ws, cat.origin)
+  if arch.is_stopping() { arch.head_cache.clear(); return Err("Archive cancelled") }
+  let lookup_cache = match cached_heads_in {
+    Some(ch) => Some(ch)
+    None => {
+      let snap = arch.head_cache.snapshot_for_scope(scope_key, cat.ws, cat.origin)
+      if snap.length() > 0 { Some(snap) } else { None }
+    }
+  }
   let roots_res = fn() -> Result[(Map[String,LiveHead],Bool,Bool),String] {
     if allow_yield { (arch.cfg.yield_asks)() }
     let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
-    let (heads, native_only, has_legacy) = match cached_heads_in {
-      Some(ch) if !bound_loaded => (ch, ch, false)
-      _ => {
-        let loaded = view.all_heads()?
-        let native : Map[String,LiveHead] = Map::new()
-        let mut legacy = false
-        for gen in loaded.keys() {
-          let h = loaded[gen]
-          // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
-          if h.legacy { legacy = true } else { native.set(h.key, h) }
-        }
-        (loaded, native, legacy)
-      }
+    let loaded = view.all_heads(cached_heads=lookup_cache)?
+    let native : Map[String,LiveHead] = Map::new()
+    let mut has_legacy = false
+    for gen in loaded.keys() {
+      let h = loaded[gen]
+      // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
+      if h.legacy { has_legacy = true } else { native.set(h.key, h) }
     }
+    arch.head_cache.replace_scope(scope_key, native)
     let effective_bound = bound_loaded && !has_legacy
     if let Some(out) = effective_bound_out { out[0] = effective_bound }
     if effective_bound {
       cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
       cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
-      return Ok((native_only, has_legacy, true))
+      return Ok((native, has_legacy, true))
     }
+    cat.loaded_limit = DCU_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
     if allow_yield { (arch.cfg.yield_asks)() }
-    let refs = view.refs(heads)
+    let refs = view.refs(loaded)
     live_check_stored_refs(cat, refs.stored)?
-    Ok((native_only, has_legacy, false))
+    Ok((native, has_legacy, false))
   }()
   let (cached_heads, has_legacy_head, effective_bound) = match roots_res {
     Ok((native_only, has_legacy, eff)) => (Some(native_only), has_legacy, eff)
@@ -276,7 +287,7 @@ fn dcu_warm_delete_batch(
       all_uploaded: [], prepared: None, bounded_leaves: false,
     }
   }
-  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
+  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin, bound_loaded=allow_bound)?
   let cat = match open_cat {
     Some(c) => c
     None => return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })
@@ -504,7 +515,7 @@ fn dcu_warm_compact(
   skip_sweep : Bool = false,
   allow_bound : Bool = true,
 ) -> Result[CompactWarmup,String] {
-  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
+  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin, bound_loaded=allow_bound)?
   let cat = match open_cat {
     Some(c) => c
     None => return Ok(CompactWarmup::{ ..dcu_empty_compact(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })

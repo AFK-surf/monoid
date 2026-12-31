@@ -1,0 +1,164 @@
+// Git-tracking safety checks and bounded immutable native `LiveHead` cache for `CloudArchive`.
+// Split from `cloud_archive.pion` to keep both files under 800 lines.
+
+import "nodepath"
+import "station_common"
+import "station_sys"
+
+let CLOUD_ARCHIVE_HEAD_CACHE_MAX : Int = 8
+
+// Check every enclosing index. A nested worktree may track a file absent
+// from the workspace index, and an enclosing worktree may track it too.
+pub fn is_git_tracked_or_unsafe(real_ws : String, real_path : String) -> Bool {
+  is_git_tracked_or_unsafe_with(station_sys::os_name() == "win32", real_ws, real_path, station_sys::lstat_raw_err, git_query)
+}
+
+fn cloud_parent_dir(dir : String, windows : Bool) -> String {
+  let parent = nodepath::dirname("/", dir)
+  if windows && is_win_absolute(dir) && parent.length() <= 2 { dir.slice(0, 3) } else { parent }
+}
+
+fn is_git_tracked_or_unsafe_with(
+  windows : Bool,
+  real_ws : String,
+  real_path : String,
+  lstat_err : (String) -> Result[String, Int],
+  query_git : (Array[String], Int) -> Option[(Int, String)],
+) -> Bool {
+  let ws = slashed_on(real_ws, windows)
+  let path = slashed_on(real_path, windows)
+  let key = if windows { station_common::ascii_lower(path) } else { path }
+  let below = fn(prefix : String) -> Bool {
+    path.length() > prefix.length() && key.starts_with(if windows { station_common::ascii_lower(prefix) } else { prefix })
+  }
+  let ws_prefix = if ws.ends_with("/") { ws } else { ws + "/" }
+  if !below(ws_prefix) { return true }
+  let deadline = clock_monotonic_us() / 1000L + 15000L
+  let git = ["env", "-i", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_DISCOVERY_ACROSS_FILESYSTEM=1"]
+  for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SystemRoot", "TMPDIR", "TMP", "TEMP"] {
+    match station_sys::env_get(key) { Some(value) => git.push(key + "=" + value); None => () }
+  }
+  git.push("git")
+  let mut dir = cloud_parent_dir(path, windows)
+  let mut found = false
+  while true {
+    let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
+    match lstat_err(prefix + ".git") {
+      Ok(_) => {
+        found = true
+        if !below(prefix) { return true }
+        let rel = path.slice(prefix.length(), path.length())
+        let left = deadline - clock_monotonic_us() / 1000L
+        if left <= 0L { return true }
+        let argv = git.copy()
+        // Pin this marker so damaged metadata cannot fall through to a parent.
+        for arg in ["-C", dir, "--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", ":(icase,literal)" + rel] {
+          argv.push(arg)
+        }
+        match query_git(argv, left.to_int()) { Some((0, "")) => (); _ => return true }
+      }
+      Err(-2) => ()
+      Err(_) => return true
+    }
+    let parent = cloud_parent_dir(dir, windows)
+    if parent == dir { break }
+    dir = parent
+  }
+  if found { return false }
+  let left = deadline - clock_monotonic_us() / 1000L
+  if left <= 0L { return true }
+  let rel = path.slice(ws_prefix.length(), path.length())
+  for arg in ["-C", ws, "--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", rel] { git.push(arg) }
+  match query_git(git, left.to_int()) {
+    Some((128, diagnostic)) => diagnostic.trim() != "fatal: not a git repository (or any of the parent directories): .git"
+    _ => true
+  }
+}
+
+struct CloudArchiveHeadCache {
+  entries : Map[String, LiveHead]
+  order : Array[String]
+}
+
+fn CloudArchiveHeadCache::new() -> CloudArchiveHeadCache {
+  CloudArchiveHeadCache::{ entries: Map::new(), order: [] }
+}
+
+fn CloudArchiveHeadCache::clear(self : CloudArchiveHeadCache) -> Unit {
+  self.entries.clear()
+  self.order.clear()
+}
+
+fn CloudArchiveHeadCache::snapshot_for_scope(
+  self : CloudArchiveHeadCache,
+  scope_key : String,
+  ws : String,
+  origin : String,
+) -> Map[String, LiveHead] {
+  let prefix = scope_key + "\n"
+  let out : Map[String, LiveHead] = Map::new()
+  for ck in self.entries.keys() {
+    if !ck.starts_with(prefix) { continue }
+    let h = self.entries[ck]
+    if !h.legacy && h.head.workspace == ws && h.head.origin == origin {
+      out.set(h.key, h)
+    }
+  }
+  out
+}
+
+fn CloudArchiveHeadCache::replace_scope(
+  self : CloudArchiveHeadCache,
+  scope_key : String,
+  heads : Map[String, LiveHead],
+) -> Unit {
+  let prefix = scope_key + "\n"
+  let keep : Map[String, Bool] = Map::new()
+  for k in heads.keys() {
+    let h = heads[k]
+    // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
+    if !h.legacy { keep.set(prefix + h.key, true) }
+  }
+  let drop : Array[String] = []
+  for ck in self.entries.keys() {
+    if ck.starts_with(prefix) && !keep.contains(ck) {
+      drop.push(ck)
+    }
+  }
+  for ck in drop {
+    let _ = self.entries.remove(ck)
+    let mut i = 0
+    while i < self.order.length() {
+      if self.order[i] == ck {
+        let _ = self.order.remove(i)
+        break
+      }
+      i += 1
+    }
+  }
+  for k in heads.keys() {
+    let h = heads[k]
+    if h.legacy { continue }
+    let ck = prefix + h.key
+    if self.entries.contains(ck) {
+      let mut i = 0
+      while i < self.order.length() {
+        if self.order[i] == ck {
+          let _ = self.order.remove(i)
+          break
+        }
+        i += 1
+      }
+    }
+    self.entries.set(ck, h)
+    self.order.push(ck)
+    while self.entries.length() > CLOUD_ARCHIVE_HEAD_CACHE_MAX && self.order.length() > 0 {
+      let oldest = self.order.remove(0)
+      let _ = self.entries.remove(oldest)
+    }
+    if self.entries.length() > CLOUD_ARCHIVE_HEAD_CACHE_MAX {
+      self.entries.clear()
+      self.order.clear()
+    }
+  }
+}
