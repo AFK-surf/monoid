@@ -685,6 +685,227 @@ test "hang_summary_moved_laid_cpu_params reports nonzero cpu counts and omits ze
 }
 
 ///|
+test "hang_summary_moved_dominant_params reports each nonzero count under its own name" {
+  let names = ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_msgs", "mo8_dom_other"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_dominant_params(all, (1, 2, 3, 4, 5))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_dominant_params(some, (0, 0, 3, 0, 0))
+  attr_is(some, "mo8_dom_paint", 3.0)
+  if some.length() != 1 {
+    panic("zero non-layout dominant-work counts must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_moved_cpu_params reports nonzero cpu counts and omits zeros" {
+  let both : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_cpu_params(both, (2, 5))
+  attr_is(both, "mo8_cpu_over_8", 2.0)
+  attr_is(both, "mo8_cpu_measured", 5.0)
+  if both.length() != 2 {
+    panic("expected exactly two mo8 cpu attrs")
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_cpu_params(some, (0, 3))
+  attr_is(some, "mo8_cpu_measured", 3.0)
+  if some.length() != 1 {
+    panic("zero mo8_cpu_over_8 must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in ["mo8_cpu_over_8", "mo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_metric_params emits real invar mo8 telemetry and omits zero or unmeasured fields" {
+  let mo8_names = ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_msgs", "mo8_dom_other", "mo8_cpu_over_8", "mo8_cpu_measured"]
+  let mlo8_names = ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other", "mlo8_cpu_over_8", "mlo8_cpu_measured"]
+  let work_off_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let cpu_on : signals::Ref[Bool] = signals::ref_new(true)
+  let cpu_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let tree_tick : signals::Signal[Int] = signals::signal(0)
+  let paint_tick : signals::Signal[Int] = signals::signal(0)
+  let layout_tick : signals::Signal[Int] = signals::signal(0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::on_message("stillfail_mo8_heavy", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 12.0
+    cpu_ms.v = cpu_ms.v + 9.5
+  })
+  ui::on_message("stillfail_mo8_wait", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 11.0
+    cpu_ms.v = cpu_ms.v + 2.5
+  })
+  ui::on_message("stillfail_mo8_unmeasured", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 10.0
+  })
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let prev_cpu = saved_host.thread_cpu_ms
+  let install_clocks = fn() {
+    let h = hostapi::host()
+    let base_now = h.now
+    h.now = fn() { base_now() + work_off_ms.v }
+    h.thread_cpu_ms = fn() { if cpu_on.v { cpu_ms.v } else { -1.0 } }
+    hostapi::set_host(h)
+  }
+  let restore_clocks = fn() {
+    saved_host.now = prev_now
+    saved_host.thread_cpu_ms = prev_cpu
+    hostapi::set_host(saved_host)
+  }
+  let open_tester = fn() {
+    ui::set_work_clock(Option::None)
+    got.v = Option::None
+    let t = ui::Tester::tree(
+      fn(root) {
+        root.box(fn(b) {
+          b.box(fn(inner) {
+            inner.width(view::Live::By(fn() { Some(100.0 + (layout_tick.get() * 10).to_double()) })) |> ignore
+            inner.h(24.0) |> ignore
+            inner.words(view::Live::By(fn() {
+              let tt = tree_tick.get()
+              let _ = paint_tick.get()
+              if tt > 0 {
+                work_off_ms.v = work_off_ms.v + 12.0
+                cpu_ms.v = cpu_ms.v + 9.0
+              }
+              "fixed"
+            }))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      begun=fn() {
+        ui::journal_shows("Chat")
+        ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+      },
+    )
+    install_clocks()
+    t.frame(ms=16.0)
+    t
+  }
+  let close_tester = fn(t : ui::Tester) -> ui::HangSummary {
+    work_off_ms.v = work_off_ms.v + 50.0
+    t.app_state(false, false)
+    ui::hang_summary_told(Option::None)
+    restore_clocks()
+    t.dispose()
+    match got.v {
+      Some(s) => s
+      Option::None => panic("expected real HangSummary flushed on app hide")
+    }
+  }
+
+  // Window 1: non-layout dragging slow frames covering tree + msgs dominant work,
+  // decidable CPU >= 8 ms, decidable CPU < 8 ms, and unmeasured CPU (-1.0).
+  tree_tick.set(0)
+  paint_tick.set(0)
+  layout_tick.set(0)
+  cpu_on.v = true
+  let t1 = open_tester()
+  // tree-dominant non-layout drag frame (CPU 9.0 ms >= 8 ms)
+  tree_tick.set(1)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.frame(ms=16.0)
+  tree_tick.set(0)
+  // reset tree_tick quietly without dragging before msgs frames
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU 9.5 ms >= 8 ms)
+  paint_tick.set(1)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_heavy", "")
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU 2.5 ms < 8 ms)
+  paint_tick.set(2)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_wait", "")
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU unmeasured)
+  cpu_on.v = false
+  paint_tick.set(3)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_unmeasured", "")
+  t1.frame(ms=16.0)
+  let s1 = close_tester(t1)
+  if hang_bands_over_8(s1.moved) != 4 || hang_bands_over_8(s1.moved_laid) != 0 {
+    panic("expected 4 non-layout and 0 layout moved_over_8 frames, got \{hang_bands_over_8(s1.moved)} / \{hang_bands_over_8(s1.moved_laid)}")
+  }
+  let a1 = attrs_of(hang_summary_metric_params(s1, 12.0))
+  attr_is(a1, "mo8_dom_tree", 1.0)
+  attr_is(a1, "mo8_dom_msgs", 3.0)
+  attr_is(a1, "mo8_cpu_over_8", 2.0)
+  attr_is(a1, "mo8_cpu_measured", 3.0)
+  for k in ["mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_other"] {
+    if collections::ordered_map_get_mapkey(a1, k) is Some(_) {
+      panic(k + " must be omitted when zero")
+    }
+  }
+  for k in mlo8_names {
+    if collections::ordered_map_get_mapkey(a1, k) is Some(_) {
+      panic(k + " must be omitted when no layout drag frames occurred")
+    }
+  }
+
+  // Window 2: layout-only slow drag frame populates mlo8_* and omits every mo8_* field.
+  cpu_on.v = true
+  layout_tick.set(0)
+  let t2 = open_tester()
+  layout_tick.set(1)
+  t2.touch_raw(1, 0, 20.0, 20.0, t2.time())
+  t2.post("stillfail_mo8_heavy", "")
+  t2.frame(ms=16.0)
+  let s2 = close_tester(t2)
+  if hang_bands_over_8(s2.moved) != 0 || hang_bands_over_8(s2.moved_laid) != 1 {
+    panic("expected 0 non-layout and 1 layout moved_over_8 frames, got \{hang_bands_over_8(s2.moved)} / \{hang_bands_over_8(s2.moved_laid)}")
+  }
+  let a2 = attrs_of(hang_summary_metric_params(s2, 12.0))
+  attr_is(a2, "mlo8_cpu_over_8", 1.0)
+  attr_is(a2, "mlo8_cpu_measured", 1.0)
+  for k in mo8_names {
+    if collections::ordered_map_get_mapkey(a2, k) is Some(_) {
+      panic(k + " must be omitted for layout-only slow drag frames")
+    }
+  }
+
+  // Window 3: non-layout slow drag frame with unmeasured CPU omits mo8_cpu_over_8 and mo8_cpu_measured.
+  cpu_on.v = false
+  let t3 = open_tester()
+  paint_tick.set(4)
+  t3.touch_raw(1, 0, 20.0, 20.0, t3.time())
+  t3.post("stillfail_mo8_unmeasured", "")
+  t3.frame(ms=16.0)
+  let s3 = close_tester(t3)
+  if hang_bands_over_8(s3.moved) != 1 {
+    panic("expected 1 non-layout moved_over_8 frame, got \{hang_bands_over_8(s3.moved)}")
+  }
+  let a3 = attrs_of(hang_summary_metric_params(s3, 10.0))
+  attr_is(a3, "mo8_dom_msgs", 1.0)
+  for k in ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_other", "mo8_cpu_over_8", "mo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(a3, k) is Some(_) {
+      panic(k + " must be omitted when zero or CPU is unmeasured")
+    }
+  }
+  ui::on_message("stillfail_mo8_heavy", fn(_, _) { })
+  ui::on_message("stillfail_mo8_wait", fn(_, _) { })
+  ui::on_message("stillfail_mo8_unmeasured", fn(_, _) { })
+}
+
+///|
 test "hang summary reports only positive full redraw counts under their own names" {
   let names = ["dmg_whole_first", "dmg_whole_frame", "dmg_whole_known", "dmg_whole_diff", "dmg_whole_list", "dmg_whole_rebind", "dmg_whole_light", "dmg_whole_capture"]
   let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
