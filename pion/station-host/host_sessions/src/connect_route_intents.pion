@@ -71,12 +71,24 @@ fn route_intent_taken(db : sql_db::Db, connect : String, channel : String, threa
 }
 
 // The thread's pin and its mark let go together, in one transaction: never a mark left with no pin.
-fn route_pin_and_intent_drop(db : sql_db::Db, connect : String, channel : String, thread_ts : String) -> Result[Unit, String] {
+// When `expected_station` is non-empty, only drops the pin/intent if the pin still points to that station.
+fn route_pin_and_intent_drop(db : sql_db::Db, connect : String, channel : String, thread_ts : String, expected_station~ : String = "") -> Result[Unit, String] {
   let key = ri_key(connect, channel, thread_ts)
   let marked = route_intents_kept(db)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run("DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", key)?
-    if marked { let _ = t.run("DELETE FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3", key)? }
+    if expected_station != "" {
+      let cur = t.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", key)?
+      match cur {
+        Some(r) if text_column(r, "station") == expected_station => {
+          let _ = t.run("DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 AND station=?4", [key[0], key[1], key[2], base_codec::json_str(expected_station)])?
+          if marked { let _ = t.run("DELETE FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3 AND station=?4", [key[0], key[1], key[2], base_codec::json_str(expected_station)])? }
+        }
+        _ => ()
+      }
+    } else {
+      let _ = t.run("DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", key)?
+      if marked { let _ = t.run("DELETE FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3", key)? }
+    }
     Ok(())
   }) {
     Ok(_) => Ok(())

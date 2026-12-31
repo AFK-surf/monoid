@@ -115,21 +115,89 @@ pub fn merge_thread_links_json(prev_raw : String, patch_raw : String) -> String 
   let prev_app = match prev_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
   let prev_tid = match prev_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
   let prev_pos = match prev_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let prev_ptid = match prev_obj { Some(o) => links_last_nonempty_str(o, "pluginThreadId").trim(); None => "" }
   let patch_web = match patch_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
   let patch_app = match patch_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
   let patch_tid = match patch_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
   let patch_pos = match patch_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let patch_ptid = match patch_obj { Some(o) => links_last_nonempty_str(o, "pluginThreadId").trim(); None => "" }
   let web = if patch_web != "" { patch_web } else { prev_web }
   let app = if patch_app != "" { patch_app } else { prev_app }
   let tid = if patch_tid != "" { patch_tid } else { prev_tid }
   let tid_changed = prev_tid != "" && patch_tid != "" && patch_tid != prev_tid
   let pos = if patch_pos != "" { patch_pos } else if tid_changed { "" } else { prev_pos }
+  let ptid = if patch_ptid != "" { patch_ptid } else { prev_ptid }
+  let msg_ids : Array[(String, base_codec::Json)] = []
+  let merge_msg_ids = fn(obj : Option[base_codec::Json]) -> Unit {
+    match obj {
+      Some(o) => match base_codec::json_get(o, "pluginMsgIds") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for kv in fs {
+            match kv.1 {
+              base_codec::Json::Str(v) if kv.0 != "" && v != "" => base_codec::json_obj_set(msg_ids, kv.0, base_codec::Json::Str(v))
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  merge_msg_ids(prev_obj)
+  merge_msg_ids(patch_obj)
   let out : Array[(String, base_codec::Json)] = []
   if web != "" { out.push(("web", base_codec::json_str(web))) }
   if app != "" { out.push(("app", base_codec::json_str(app))) }
   if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
   if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if ptid != "" { out.push(("pluginThreadId", base_codec::json_str(ptid))) }
+  if msg_ids.length() > 0 { out.push(("pluginMsgIds", base_codec::json_obj(msg_ids))) }
   if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Reads the persisted server-assigned `pluginThreadId` from a `threads.links` JSON string, if any.
+pub fn thread_links_plugin_thread_id(links_raw : String) -> String {
+  if links_raw == "" { return "" }
+  match base_codec::json_parse(links_raw) {
+    Ok(base_codec::Json::Obj(fs)) => links_last_nonempty_str(base_codec::Json::Obj(fs), "pluginThreadId").trim()
+    _ => ""
+  }
+}
+
+/// Looks up the original external message id for a fallback local `ts` in `threads.links.pluginMsgIds`.
+pub fn thread_links_external_msg_id(links_raw : String, local_ts : String) -> String {
+  if links_raw == "" || local_ts == "" { return "" }
+  match base_codec::json_parse(links_raw) {
+    Ok(base_codec::Json::Obj(fs)) => match base_codec::json_get(base_codec::Json::Obj(fs), "pluginMsgIds") {
+      Some(base_codec::Json::Obj(mfs)) => match base_codec::json_obj_get(mfs, local_ts) {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+/// Looks up the fallback local `ts` matching an original external message id in `threads.links.pluginMsgIds`.
+pub fn thread_links_local_msg_ts(links_raw : String, external_id : String) -> String {
+  if links_raw == "" || external_id == "" { return "" }
+  match base_codec::json_parse(links_raw) {
+    Ok(base_codec::Json::Obj(fs)) => match base_codec::json_get(base_codec::Json::Obj(fs), "pluginMsgIds") {
+      Some(base_codec::Json::Obj(mfs)) => {
+        for kv in mfs {
+          match kv.1 {
+            base_codec::Json::Str(s) if s == external_id => return kv.0
+            _ => ()
+          }
+        }
+        ""
+      }
+      _ => ""
+    }
+    _ => ""
+  }
 }
 
 /// Builds a JSON patch for Feishu topic coordinates (`openThreadId`, optional `messagePosition`), or `""` when both are blank.

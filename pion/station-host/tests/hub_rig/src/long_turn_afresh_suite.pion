@@ -380,6 +380,7 @@ fn lta_outside(rig : HubTestRig) -> Unit {
       kind: "plugin", connect_id: "plugin:acme.echo", workspace: "ws", surface: "plugin:acme.echo", channel: "room-1", thread_ts: "room-1", message_ts: ts,
       author: "plugin:acme.echo:lin@example.com", text, attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude",
       explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+      card_choices: [],
     })
     rig.list_barrier()
   }

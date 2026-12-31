@@ -740,7 +740,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(kv_effect(lock, data, WS, full_m, proto::Effect::KvGet(5L, "k")) is proto::AsyncResult::KvValue(5L, None), "default store unaffected")
   // Stateless connect_verify with url_path ConnectHttp (and no wsConns).
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vdata = temp_data("cv2-verify")
   cv2_install_plugin(vdata, cv2_manifest_json(sha), wasm)
   let vtools = cv2_tools_with_heard(vdata)
@@ -767,7 +766,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   cv2_install_plugin(nvdata, cv2_manifest_json(sha, connect_caps="[]"), wasm)
   let nvtools = PluginTools::new(nvdata, SyncBox::new())
   ck(nvtools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) is Err(e) && e.contains("capability_missing"), "verify rejected without capability")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 
@@ -775,8 +773,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
 //    single-trap generation bump + restart, and async_transport try_send backpressure.
 test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
   station_sys::set_world(w)
-  // (a) api_supports_of("connect") stays at [v1alpha1] until C3 wires host_sessions.
-  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1", "connect stays v1alpha1 until C3")
+  // (a) api_supports_of("connect") advertises both v1alpha1 and v1alpha2.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2", "connect advertises v1alpha1 and v1alpha2")
   // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
   let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
   let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
@@ -1037,12 +1035,10 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   let vkv_data = temp_data("cv2-r2-vkv")
   cv2_install_plugin(vkv_data, cv2_manifest_json(vkv_sha), vkv_wasm)
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vkv_tools = PluginTools::new(vkv_data, SyncBox::new())
   let _ = vkv_tools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([("k", proto::js("v"))]), "en", cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()))
   let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   ck(kv_effect(lock, vkv_data, WS, cv2_parse_manifest(cv2_manifest_json(vkv_sha)), proto::Effect::KvGet(1L, "bad")) is proto::AsyncResult::KvValue(1L, None), "connect_verify did not write default KV")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 
@@ -1237,4 +1233,40 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
     Ok(r) => ck(r.message_id == "fast-3", "post_v2 succeeded while GET #3 still pending")
     Err(e) => panic("post_v2 blocked or failed: " + e)
   }
+}
+
+test "MediaDownloadSlot D->T->R->S, T->D, and D->S->recv release staged handles strictly once" (w : World) {
+  station_sys::set_world(w)
+  let mdir = temp_data("cv2-r7-slot")
+  // (a) D -> T -> R -> S: driver stored result under lock (D), caller timed out (T) and called take_or_abandon (R) before notify (S).
+  let h_dtrs = "slot-dtrs"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_dtrs, "dtrs".to_bytes(), mode=384), "write dtrs")
+  let s1 = MediaDownloadSlot::new(mdir)
+  s1.inner.with_lock(fn(st) {
+    st.result = Some(Ok(ConnectMediaResult::{ media_handle: h_dtrs, size: 4L, sha256: "", content_type: "application/octet-stream" }))
+  })
+  match s1.recv_timeout(1L) {
+    Err(_) => ()
+    Ok(_) => panic("expected timeout before notify send")
+  }
+  let _ = s1.notify.try_send(())
+  ck(station_sys::read_file_strict(mdir + "/" + h_dtrs) is Err(_), "D->T->R->S deleted staged handle on take_or_abandon")
+  ck(s1.inner.with_lock(fn(st) { st.abandoned && st.result.is_none() }), "slot marked abandoned and drained")
+  // (b) T -> D: caller times out first; late deliver immediately deletes staged handle.
+  let h_td = "slot-td"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_td, "td".to_bytes(), mode=384), "write td")
+  let s2 = MediaDownloadSlot::new(mdir)
+  ck(s2.recv_timeout(1L) is Err(_), "T->D timeout")
+  s2.deliver(Ok(ConnectMediaResult::{ media_handle: h_td, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  ck(station_sys::read_file_strict(mdir + "/" + h_td) is Err(_), "T->D late deliver deleted handle")
+  // (c) D -> S -> recv: caller receives ownership and handle stays on disk for caller to read and release.
+  let h_ok = "slot-ok"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_ok, "ok".to_bytes(), mode=384), "write ok")
+  let s3 = MediaDownloadSlot::new(mdir)
+  s3.deliver(Ok(ConnectMediaResult::{ media_handle: h_ok, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  match s3.recv_timeout(1000L) {
+    Ok(r) => ck(r.media_handle == h_ok && station_sys::read_file_strict(mdir + "/" + h_ok) is Ok(_), "normal recv keeps handle for caller")
+    Err(e) => panic("normal recv failed: " + e)
+  }
+  let _ = station_sys::unlink(mdir + "/" + h_ok)
 }
