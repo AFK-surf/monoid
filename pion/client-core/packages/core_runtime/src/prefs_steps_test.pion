@@ -1,4 +1,4 @@
-// PR-C1 core_runtime tests: fg_detail prefs_keys marker, wire_fg_step_hooks, and turn_begin reset.
+// PR-C1 core_runtime tests: fg_detail prefs_keys marker, sync/deferred prefs push steps, and slow core.fg attribution.
 import "base_codec"
 import "sql"
 
@@ -17,21 +17,99 @@ test "prefs steps: fg_detail omits empty prefs_keys and includes sanitized marke
   pst_must(match base_codec::json_get(with_keys, "prefs_keys") { Some(base_codec::Json::Str("language,workspace")) => true; _ => false }, "prefs_keys present")
 }
 
-test "prefs steps: wire_fg_step_hooks wires CoreSteps and turn_begin clears prefs_keys" {
+test "prefs steps: runtime prefs.set times sync and deferred refresh:prefs and fallback push_prefs without double-count" {
   let h = Harness::new()
   let sess = fcst_session(h)
+  send(h, sess, "{\"id\":300,\"subscribe\":{\"topic\":\"prefs\"}}")
   let steps = sess.telemetry.steps
+
+  // Synchronous runtime path (app_waits() == false): drain.pion executes prefs immediately as refresh:prefs.
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
   steps.turn_begin()
-  steps.prefs_keys = "stale"
-  steps.turn_begin()
-  pst_must(steps.prefs_keys == "", "turn_begin clears prefs_keys")
   unsafe { pion_rt_test_set_mono_us(10_000L) }
   unsafe { pion_rt_test_set_mono_step(1_000L) }
   send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\",\"appearance\":\"dark\"}}")
   unsafe { pion_rt_test_set_mono_step(0L) }
   unsafe { pion_rt_test_set_mono_us(0L) }
-  pst_must(steps.prefs_keys == "appearance,language", "expected appearance,language, got: " + steps.prefs_keys)
-  pst_must(!steps.prefs_keys.contains("zh") && !steps.prefs_keys.contains("dark"), "value leaked into CoreSteps.prefs_keys")
-  pst_must(fcst_step_us(steps, "prefs", "patch") > 0L, "recorded prefs:patch")
-  pst_must(fcst_step_us(steps, "prefs", "db_put") > 0L, "recorded prefs:db_put")
+  pst_must(fcst_step_us(steps, "prefs", "patch") > 0L, "sync path recorded prefs:patch")
+  pst_must(fcst_step_us(steps, "prefs", "db_put") > 0L, "sync path recorded prefs:db_put")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") > 0L, "sync path recorded refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "sync path must not double-count prefs:push_prefs")
+
+  // Deferred runtime path (app_waits() == true): prefs is queued and timed later when drain runs.
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(50_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":302,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") == -1L, "deferred path skipped immediate refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "deferred path skipped sync prefs:push_prefs")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let _ = run_frame_refreshes(sess)
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  pst_must(fcst_step_us(steps, "refresh", "prefs") > 0L, "deferred path recorded refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "deferred path must not double-count prefs:push_prefs")
+
+  // Fallback dispatch.pion path (frame_refreshes_may == false, e.g. !sess.live_sync_enabled): emits prefs:push_prefs without refresh:prefs.
+  let saved_live = sess.live_sync_enabled
+  sess.live_sync_enabled = false
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(90_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":303,\"call\":\"prefs.set\",\"params\":{\"language\":\"fr\"}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  sess.live_sync_enabled = saved_live
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") > 0L, "fallback dispatch path recorded prefs:push_prefs")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") == -1L, "fallback dispatch path must not double-count refresh:prefs")
+}
+
+test "prefs steps: slow prefs.set core.fg attaches allowlisted prefs_keys and lock.dismiss does not" {
+  let h = Harness::new()
+  let sess = hf_session(h)
+
+  // Window 1 peak: slow prefs.set with allowed, control, and unknown/PII-like keys.
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":401,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh-secret\",\"workspace\":\"ws-secret\",\"fill\":true,\"13800138000\":\"phone-secret\",\"tok_abc123\":\"tok-secret\"}}",
+    1_000_000L,
+    30_000L,
+  )
+  // Flush window 1 with a fast call at +61s so prefs.set remains window 1's peak.
+  h.rt.advance(61_000)
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":402,\"call\":\"client.focus\",\"params\":{\"shown\":true}}",
+    62_000_000L,
+    5_000L,
+  )
+  let fg_prefs = hf_span(sess, "core.fg")
+  pst_must(fg_prefs.contains("\\\"prefs_keys\\\":\\\"<other>,fill,language,workspace\\\""), "expected allowlisted prefs_keys in core.fg, got: " + fg_prefs)
+  for forbidden in ["zh-secret", "ws-secret", "13800138000", "phone-secret", "tok_abc123", "tok-secret"] {
+    pst_must(!fg_prefs.contains(forbidden), "leaked forbidden text into core.fg: " + forbidden)
+  }
+
+  // Window 2 peak: slow lock.dismiss, then flush window 2 with a fast call at +61s.
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":403,\"call\":\"lock.dismiss\",\"params\":{\"id\":\"lk-1\"}}",
+    63_000_000L,
+    40_000L,
+  )
+  h.rt.advance(61_000)
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":404,\"call\":\"client.focus\",\"params\":{\"shown\":true}}",
+    124_000_000L,
+    5_000L,
+  )
+  let fg_lock = hf_span(sess, "core.fg")
+  pst_must(fg_lock.length() > 0 && fg_lock.contains("call:lock.dismiss"), "expected window 2 core.fg span for lock.dismiss, got: " + fg_lock)
+  pst_must(!fg_lock.contains("prefs_keys"), "lock.dismiss must not carry prefs_keys, got: " + fg_lock)
 }

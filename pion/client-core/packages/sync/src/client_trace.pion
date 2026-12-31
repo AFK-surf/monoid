@@ -152,6 +152,7 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.span_ways.clear()
   self.client_reports.relay_numbers.clear()
   self.client_reports.station_traces.clear()
+  self.client_reports.prev_round_at.clear()
   self.client_reports.refresh_unanswered = None
 }
 

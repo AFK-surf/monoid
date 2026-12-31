@@ -284,7 +284,6 @@ fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[PrefsReadGua
 
 /// `prefs.set`.
 fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
-  self.note_prefs_keys(params)
   let mut fill_flag = false
   let mut classic_raw : Option[base_codec::Json] = None
   let mut account_raw : Option[base_codec::Json] = None

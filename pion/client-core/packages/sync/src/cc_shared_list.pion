@@ -341,6 +341,7 @@ fn ClientCore::on_station_connected(
     return
   }
   // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
+  let open_cause = if resumed && events.heard_needs_refresh() { "owes" } else { events.last_open_cause() }
   self.client_reports.begin_station_read(station)
   let heard_epoch = events.heard_reading()
   let mut snapshot_started = false
@@ -366,7 +367,7 @@ fn ClientCore::on_station_connected(
   local_outbox.flush_station_offline(rt, station)
   self.invalidate_all_chat_peeks_for_station(station)
   self.retry_failed_linked_meta_for_station(station)
-  self.station_stream_opened(station, cause=events.last_open_cause())
+  self.station_stream_opened(station, cause=open_cause)
   self.client_reports.fresh.opening.remove(station)
   if self.live {
     self.fresh_link(station, resumed=Some(false))
