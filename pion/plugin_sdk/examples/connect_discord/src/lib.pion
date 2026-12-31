@@ -30,6 +30,7 @@ pub let MAX_CHUNKS : Int = 10
 let MAX_CARD_CACHE : Int = 64
 let MAX_EVENT_RETRIES : Int64 = 3L
 let RL_NOTICE_COOLDOWN_MS : Int64 = 60000L
+let MAX_RL_NOTICE_CHANNELS : Int = 64
 
 struct DiscordState {
   mut has_seq : Bool
@@ -46,7 +47,7 @@ struct DiscordState {
   mut fail_seq : Int64
   mut fail_count : Int64
   mut redial_for_delivery : Bool
-  mut rl_notice_until_ms : Int64
+  mut rl_notice_until : Map[String, Int64]
   mut auth_stopped : Bool
   mut stopped : Bool
   mut card_cache : Array[(String, Array[String])]
@@ -67,10 +68,35 @@ let ST : DiscordState = DiscordState::{
   fail_seq: -1L,
   fail_count: 0L,
   redial_for_delivery: false,
-  rl_notice_until_ms: 0L,
+  rl_notice_until: Map::new(),
   auth_stopped: false,
   stopped: false,
   card_cache: [],
+}
+
+fn note_rl_notice(channel_id : String, now_ms : Int64) -> Bool {
+  if now_ms < ST.rl_notice_until.get(channel_id).unwrap_or(0L) {
+    return false
+  }
+  if ST.rl_notice_until.length() >= MAX_RL_NOTICE_CHANNELS {
+    let expired : Array[String] = []
+    for k in ST.rl_notice_until.keys() {
+      if now_ms >= ST.rl_notice_until.get(k).unwrap_or(0L) {
+        expired.push(k)
+      }
+    }
+    for k in expired {
+      let _ = ST.rl_notice_until.remove(k)
+    }
+    if ST.rl_notice_until.length() >= MAX_RL_NOTICE_CHANNELS {
+      let keys = ST.rl_notice_until.keys()
+      if keys.length() > 0 {
+        let _ = ST.rl_notice_until.remove(keys[0])
+      }
+    }
+  }
+  ST.rl_notice_until.set(channel_id, now_ms + RL_NOTICE_COOLDOWN_MS)
+  true
 }
 
 fn clear_delivery_retry() -> Unit {
@@ -144,7 +170,7 @@ pub fn reset_state() -> Unit {
   ST.redial_due_ms = 0L
   ST.redial_attempts = 0L
   clear_delivery_retry()
-  ST.rl_notice_until_ms = 0L
+  ST.rl_notice_until = Map::new()
   ST.auth_stopped = false
   ST.stopped = false
   ST.card_cache = []
@@ -1096,8 +1122,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           Some((code, msg)) => {
             if code == "rate_limited" {
               commit_seq(has_next, next_seq)
-              if is_snowflake(ch) && ctx.now_ms >= ST.rl_notice_until_ms {
-                ST.rl_notice_until_ms = ctx.now_ms + RL_NOTICE_COOLDOWN_MS
+              if is_snowflake(ch) && note_rl_notice(ch, ctx.now_ms) {
                 let fx = sdk::effects()
                 let _ = fx.post_json(REST_BASE + "/channels/" + ch + "/messages", proto::obj([("content", proto::js("Rate limit reached; some messages were skipped."))]), "bot_token")
                 return fx.then("rl_done")

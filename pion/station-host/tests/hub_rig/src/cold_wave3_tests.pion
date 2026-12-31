@@ -851,13 +851,13 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     rig_assert(put_team.status == 200, "PUT /connects/team status=" + put_team.status.to_string() + " body=" + put_team.body)
 
     // Initial mention creates single-session team binding; finish its turn, write note.txt, pack cold, and manually archive.
-    let ack0 : Channel[Bool] = Channel::new(1)
+    let ack0 : Channel[host_connects::InboundAck] = Channel::new(1)
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.1", "U1", "<@UTEAM> build A", is_mention=true, ack=Some(ack0)),
       workspace: "",
       card_choices: [],
     })
-    rig_assert(match ack0.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "initial team mention acked")
+    rig_assert(match ack0.recv_timeout(5000L) { Ok(Some(host_connects::InboundAck::Taken)) => true; _ => false }, "initial team mention acked")
     let t_init = rig.wait_turn()
     let team_key = t_init.key
     let team_cred = t_init.credential
@@ -887,22 +887,22 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     // Send two mentions from two channels (C1 with F1, C2 with F2) while room lease holds restore in flight.
     let f1_json = "[{\"id\":\"F1\",\"name\":\"F1.txt\",\"size\":10,\"url\":\"" + base_url + "/F1\"}]"
     let f2_json = "[{\"id\":\"F2\",\"name\":\"F2.txt\",\"size\":10,\"url\":\"" + base_url + "/F2\"}]"
-    let ack1 : Channel[Bool] = Channel::new(1)
-    let ack2 : Channel[Bool] = Channel::new(1)
+    let ack1 : Channel[host_connects::InboundAck] = Channel::new(1)
+    let ack2 : Channel[host_connects::InboundAck] = Channel::new(1)
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.2", "U1", "<@UTEAM> the first file", is_mention=true, ack=Some(ack1)),
       workspace: "",
       files_json: f1_json,
       card_choices: [],
     })
-    rig_assert(match ack1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C1 mention acked")
+    rig_assert(match ack1.recv_timeout(5000L) { Ok(Some(host_connects::InboundAck::Taken)) => true; _ => false }, "C1 mention acked")
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       ..mk_slack_inbound("team", "slack:T1", "C2", "961.1", "961.1", "U1", "<@UTEAM> the second file", is_mention=true, ack=Some(ack2)),
       workspace: "",
       files_json: f2_json,
       card_choices: [],
     })
-    rig_assert(match ack2.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C2 mention acked")
+    rig_assert(match ack2.recv_timeout(5000L) { Ok(Some(host_connects::InboundAck::Taken)) => true; _ => false }, "C2 mention acked")
 
     // Shown at once even while cold restore is still in flight, with all archive columns cleared.
     let db3 = rig.db()

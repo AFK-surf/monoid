@@ -441,6 +441,18 @@ fn away_key_of(ws : String, connect_id : String, channel : String, thread_ts : S
   ws + "\u{0}" + connect_id + "\u{0}" + channel + "\u{0}" + thread_ts
 }
 
+// Per-message dedup key for plugin button presses and messages addressed to the bot (`ev.is_mention`),
+// so distinct offline/refused deliveries each notify once while retries of the same `message_ts` still notify once.
+// Unaddressed group messages stay keyed per thread (`away_key_of`).
+fn plugin_away_key(ws : String, connect_id : String, channel : String, thread_ts : String, ev : host_connects::ConnectInboundEvent) -> String {
+  let base = away_key_of(ws, connect_id, channel, thread_ts)
+  if ev.message_ts != "" && (ev.kind == "plugin-card" || (ev.is_mention && !workspace_channel(ev))) {
+    base + "\u{0}msg:" + ev.message_ts
+  } else {
+    base
+  }
+}
+
 fn away_told_clear(key : String) -> Unit {
   AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(key) })
 }
@@ -534,9 +546,10 @@ fn post_connect_route_notice(
   groups : Option[host_connects::GroupBridge],
   refused~ : Bool = false,
   surface~ : String = "",
+  away_key~ : String = "",
 ) -> Unit {
-  if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD && !away_told_should_post(away_key_of(ws, connect_id, channel, thread_ts), false) { return }
-  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups, refused~, surface~)
+  if away_key == "" && kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD && !away_told_should_post(away_key_of(ws, connect_id, channel, thread_ts), false) { return }
+  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups, refused~, surface~, away_key~)
 }
 
 // `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
@@ -554,16 +567,17 @@ fn post_connect_route_notice_told(
   groups : Option[host_connects::GroupBridge],
   refused~ : Bool = false,
   surface~ : String = "",
+  away_key~ : String = "",
 ) -> Result[Unit, RouteNoticeFail] {
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD {
     let (id, iid) = match plugin_target_by_connect(data, ws, connect_id) { Some(x) => x; None => ("", "") }
-    let away = away_key_of(ws, connect_id, channel, thread_ts)
+    let away = if away_key != "" { away_key } else { away_key_of(ws, connect_id, channel, thread_ts) }
     let words = host_upkeep::config_lang(w, data)
     let notice = if refused { words.tr("station.connect.pluginRefused", []) } else { words.tr("station.connect.pluginAway", []) }
     if id == "" || !station_store::plugin_workspace_open(ws, id) { away_told_clear(away); return Ok(()) }
-    match plugin_connect_post_v2(ws, plugin_connect_id(id, iid), channel, "", "", notice, None, [], surface="plugin:" + id) {
+    match plugin_connect_notice_enqueue(ws, plugin_connect_id(id, iid), channel, "", notice, data~, surface="plugin:" + id) {
       Ok(_) => ()
       Err(e) => {
         away_told_clear(away)
@@ -571,7 +585,7 @@ fn post_connect_route_notice_told(
       }
     }
   } else if kind == "plugin" || kind == "plugin-edit" || kind == "plugin-card" || surface.starts_with("plugin:") {
-    let away = away_key_of(ws, connect_id, channel, thread_ts)
+    let away = if away_key != "" { away_key } else { away_key_of(ws, connect_id, channel, thread_ts) }
     match plugin_connect_notice_enqueue(ws, connect_id, channel, thread_ts, marked, data~, surface~) {
       Ok(_) => ()
       Err(e) => {

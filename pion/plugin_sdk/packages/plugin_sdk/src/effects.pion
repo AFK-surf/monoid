@@ -233,6 +233,10 @@ pub fn Effects::connect_message(self : Effects, uid : String, thread : String, t
 }
 
 /// Emits a structured `connect_event` (`contributes.connect` `v1alpha2`).
+/// When the host fails delivery, `AsyncResult::Failed` uses three agreed error codes:
+/// - `rate_limited`: skip this event and advance the cursor (notify only for addressed messages, rate-limited).
+/// - `delivery_failed`: hold the cursor and retry (transient failure, timeout, refusal, or stopping).
+/// - `delivery_dropped`: advance the cursor and surface a failed action (target station unavailable or gone).
 pub fn Effects::connect_event(self : Effects, event : proto::Json) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::EmitConnectEvent(id, event))
