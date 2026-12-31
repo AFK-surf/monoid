@@ -1051,6 +1051,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let ended : Array[Bool] = [false]
   let received : Array[Int64] = [0L]
   let parsed_bytes : Array[Int64] = [0L]
+  let req_epoch = link.catching_epoch
   // (the read in a task of its own: cut as the batch ends before it, so the station stops sending what is not taken)
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
@@ -1059,7 +1060,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     if !self.history_stands(st, f) || link.asked.get(after.path()).is_some() || !self.history_entry_dispatch_allowed(st, after) {
       return
     }
-    if !idle && history_first_soft_exceeded(link, extra=received[0]) {
+    if !idle && history_first_soft_exceeded(link) {
       return
     }
     if !idle && history_is_backward_backfill(after) { link.rest.push(after) } else { queue.push(after) }
@@ -1120,9 +1121,6 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     if !self.history_stands(st, f) {
       done()
       return
-    }
-    if !idle {
-      self.history_record_first_bytes(link, received[0])
     }
     let put_back = fn() -> Unit {
       let rest : Array[HistoryRead] = []
@@ -1216,6 +1214,13 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     })
   }
   let fiber = self.rt.fork_quiet_named("history-batch:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let fk_done : Array[Bool] = [false]
+    let finish_fk = fn() -> Unit {
+      if !fk_done[0] {
+        fk_done[0] = true
+        fk(effect::Exit::Succeeded(()))
+      }
+    }
     read_within_k(streams, "POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
       status_box[0] = status
       for h in hs {
@@ -1228,12 +1233,22 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       if ended[0] || bad[0] {
         return
       }
-      received[0] = received[0] + piece.length().to_int64()
-      if status_box[0] < 200 || status_box[0] >= 300 || !lines_box[0] {
-        whole.push(piece)
-        if !idle && status_box[0] >= 200 && status_box[0] < 300 && history_first_hard_exceeded(link, extra=received[0]) {
+      let piece_len = piece.length().to_int64()
+      received[0] = received[0] + piece_len
+      if !idle && self.history_stands(st, f) {
+        self.history_record_first_bytes(link, req_epoch, piece_len)
+      }
+      let is_err = status_box[0] < 200 || status_box[0] >= 300
+      if is_err || !lines_box[0] {
+        if is_err {
+          history_push_err_excerpt(whole, piece)
+        } else {
+          whole.push(piece)
+        }
+        let over_hard = if is_err { history_first_hard_exceeded(link) } else { history_first_hard_over(link) }
+        if !idle && over_hard {
           budget_cut[0] = true
-          finish(Err((Some(0), "budget_cut")))
+          finish(Err((Some(if is_err { status_box[0] } else { 0 }), "budget_cut")))
         }
         return
       }
@@ -1256,7 +1271,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
                 break
               }
             }
-            if !idle && history_first_hard_exceeded(link, extra=parsed_bytes[0]) {
+            if !idle && link.catching_epoch == req_epoch && parsed_bytes[0] >= FIRST_ROUND_BATCH_HARD_BYTES {
               budget_cut[0] = true
               break
             }
@@ -1275,46 +1290,45 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         finish(Err((Some(500), "bad batch")))
         return
       }
-      if budget_cut[0] || (!idle && history_first_hard_exceeded(link, extra=received[0])) {
+      if budget_cut[0] || (!idle && history_first_hard_exceeded(link)) {
         budget_cut[0] = true
         finish(Err((Some(0), "budget_cut")))
         return
       }
     }, fn(ex : effect::Exit[Unit]) -> Unit {
-      if ended[0] {
-        return
-      }
-      match ex {
-        effect::Exit::Succeeded(_) => {
-          let code = status_box[0]
-          if code < 200 || code >= 300 {
-            finish(Err((Some(code), bytes_to_str(whole.take()))))
-            return
-          }
-          if !lines_box[0] && !bad[0] {
-            // (a station from before streams: all of them in one `{ answers }`)
-            match base_codec::json_parse(bytes_to_str(whole.take())) {
-              base_codec::JsonParseResult::Ok(j) => {
-                let answers = present::hw_arr(j, "answers")
-                if answers.length() != batch.length() {
-                  bad[0] = true
-                } else {
-                  take_many(answers)
+      if !ended[0] {
+        match ex {
+          effect::Exit::Succeeded(_) => {
+            let code = status_box[0]
+            if code < 200 || code >= 300 {
+              finish(Err((Some(code), bytes_to_str(whole.take()))))
+            } else {
+              if !lines_box[0] && !bad[0] {
+                // (a station from before streams: all of them in one `{ answers }`)
+                match base_codec::json_parse(bytes_to_str(whole.take())) {
+                  base_codec::JsonParseResult::Ok(j) => {
+                    let answers = present::hw_arr(j, "answers")
+                    if answers.length() != batch.length() {
+                      bad[0] = true
+                    } else {
+                      take_many(answers)
+                    }
+                  }
+                  _ => bad[0] = true
                 }
               }
-              _ => bad[0] = true
+              if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
+                finish(Err((Some(500), "bad batch")))
+              } else {
+                finish(Ok(()))
+              }
             }
           }
-          if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
-            finish(Err((Some(500), "bad batch")))
-          } else {
-            finish(Ok(()))
-          }
+          effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
+          effect::Exit::Interrupted => finish(Err((None, "interrupted")))
         }
-        effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
-        effect::Exit::Interrupted => finish(Err((None, "interrupted")))
       }
-      fk(effect::Exit::Succeeded(()))
+      finish_fk()
     }, json=true)
   })
   if ended[0] {
@@ -1399,25 +1413,21 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
       }
       let cut = self.revision_cut(st)
       let is_idle = priority == effect::priority_idle()
-      let got_bytes : Array[Int64] = [0L]
+      let req_epoch = link.catching_epoch
       let sent = self.station_get_k(st, read.path(), "history", fn(got : StationGot) -> Unit {
         if self.history_stands(st, f) {
           match got {
-            StationGot::Answered(status, body) => {
-              if !is_idle {
-                self.history_record_first_bytes(link, got_bytes[0])
-              }
-              match self.history_apply(st, read, status, body, idle=is_idle, cut=cut) {
-                // (each read once a sweep: a station saying the same again is not asked again)
-                Some(after) => if link.asked.get(after.path()).is_none() {
-                  if is_idle || history_is_backward_backfill(after) {
-                    link.rest.push(after)
-                  } else if !history_first_soft_exceeded(link) {
-                    link.first.push(after)
-                  }
+            StationGot::Answered(status, body) =>
+            match self.history_apply(st, read, status, body, idle=is_idle, cut=cut) {
+              // (each read once a sweep: a station saying the same again is not asked again)
+              Some(after) => if link.asked.get(after.path()).is_none() {
+                if is_idle || history_is_backward_backfill(after) {
+                  link.rest.push(after)
+                } else if !history_first_soft_exceeded(link) {
+                  link.first.push(after)
                 }
-                None => ()
               }
+              None => ()
             }
             StationGot::NotAnswered(_) => match read {
               HistoryRead::Entries(id, _) => self.history_caught_up(st, id, true)
@@ -1426,7 +1436,11 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
           }
         }
         tk(effect::Exit::Succeeded(()))
-      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, on_raw=if is_idle { None } else { Some(fn(raw : String) -> Unit { got_bytes[0] = raw.to_bytes().length().to_int64() }) })
+      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, on_wire_bytes=if is_idle { None } else { Some(fn(n : Int64) -> Unit {
+        if self.history_stands(st, f) {
+          self.history_record_first_bytes(link, req_epoch, n)
+        }
+      }) })
       if !sent {
         tk(effect::Exit::Succeeded(()))
       }

@@ -816,6 +816,8 @@ fn history_is_backward_backfill(read : HistoryRead) -> Bool {
 pub let FIRST_ROUND_BATCH_SOFT_BYTES : Int64 = 262144L
 pub let FIRST_ROUND_BATCH_HARD_BYTES : Int64 = 524288L
 
+let HISTORY_ERR_EXCERPT_MAX : Int = 4096
+
 fn history_first_soft_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
   link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_SOFT_BYTES
 }
@@ -824,16 +826,40 @@ fn history_first_hard_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
   link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_HARD_BYTES
 }
 
-fn ClientCore::history_record_first_bytes(self : ClientCore, link : HistoryLink, bytes : Int64) -> Unit {
+fn history_first_hard_over(link : HistoryLink, extra : Int64 = 0L) -> Bool {
+  link.first_batch_bytes + extra > FIRST_ROUND_BATCH_HARD_BYTES
+}
+
+/// Accumulate `!idle` response bytes only while the request still belongs to the active `catching_epoch`,
+/// so a normal resume (`restored=false`, keeping `sweep`) never inherits bytes from the previous round.
+fn ClientCore::history_record_first_bytes(self : ClientCore, link : HistoryLink, req_epoch : Int, bytes : Int64) -> Unit {
   let _ = self
-  if bytes > 0L {
+  if bytes > 0L && link.catching_epoch == req_epoch {
     link.first_batch_bytes = link.first_batch_bytes + bytes
   }
 }
 
-/// Remove unapplied batch items and remaining `link.first` items from `link.asked`, clear `link.first`,
-/// and hand off to `history_rest` so `history_idle_slice` rescans DB naturally (never relying on
-/// `link.rest.push`, which `history_idle_slice` overwrites via `link.rest.set_all`).
+/// Keep at most the first `HISTORY_ERR_EXCERPT_MAX` bytes of a non-2xx batch error body (enough to match `no route`).
+fn history_push_err_excerpt(dst : wire::Carry, piece : Bytes) -> Unit {
+  let room = HISTORY_ERR_EXCERPT_MAX - dst.length()
+  if room <= 0 || piece.length() == 0 {
+    return
+  }
+  if piece.length() <= room {
+    dst.push(piece)
+    return
+  }
+  let head = Bytes::new(room)
+  for i in 0..<room {
+    head[i] = piece[i]
+  }
+  dst.push(head)
+}
+
+/// Remove only the in-flight unapplied items from `link.asked` and clear `link.first` in O(1),
+/// then hand off to `history_rest` so `history_idle_slice` rescans DB naturally (never relying on
+/// `link.rest.push`, which `history_idle_slice` overwrites via `link.rest.set_all`, and never walking
+/// the whole `link.first` queue, whose unshifted items were never added to `link.asked`).
 fn ClientCore::history_defer_first_rest(
   self : ClientCore,
   st : String,
@@ -847,10 +873,7 @@ fn ClientCore::history_defer_first_rest(
     link.asked.remove(unapplied[i].path())
   }
   let had_first = link.first.length() > 0
-  while link.first.length() > 0 {
-    let r = link.first.shift()
-    link.asked.remove(r.path())
-  }
+  link.first.clear()
   if !link.rest_owed && (dropped_unapplied || had_first) {
     link.rest_owed = true
     link.rest_cursor[0] = None
