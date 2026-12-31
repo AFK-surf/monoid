@@ -41,6 +41,7 @@ pub let JOBS_SIDECAR_INCR_STAGE_MAX_ROWS : Int = 4096
 
 pub struct JobsSidecarCandidates {
   pub rowids : Array[Int64] // strictly descending, deduplicated, all <= end_rowid
+  pub truncated_below : Option[Int64] // when Some(f), covers [f, end_rowid] exactly; caller scans rowid < f
   pub delta_rows : Int
   pub query_grams : Int
   pub used_grams : Int
@@ -1643,57 +1644,113 @@ pub fn JobsSidecarIndexBuilder::step(
 
 // ── Scoped query (`with_jobs_sidecar_candidates` / `query_jobs_sidecar_candidates`) ──
 
-fn posting_append_rowids_bounded(
+fn posting_append_rowids_desc_bounded(
   chunk : Int64,
   p : ChunkPosting,
   end_rowid : Int64,
   cap : Int,
   out : Array[Int64],
 ) -> Bool {
+  if chunk < 0L || chunk > JOBS_SIDECAR_MAX_CHUNK { return false }
   let base = chunk << SIDECAR_CHUNK_SHIFT
   if base > end_rowid { return true }
   match p {
     ChunkPosting::List(xs) => {
-      for i in 0..<xs.length() {
+      let mut i = xs.length() - 1
+      while i >= 0 {
         let rid = base | xs[i].to_int64()
-        if rid > end_rowid { break }
         if rid < 0L || rid > JOBS_SIDECAR_MAX_ROWID { return false }
-        out.push(rid)
-        if out.length() > cap { return true }
+        if rid <= end_rowid {
+          out.push(rid)
+          if out.length() > cap { return true }
+        }
+        i = i - 1
       }
     }
     ChunkPosting::Bitmap(bmp) => {
-      for byte_off in 0..<512 {
-        let mut word = bmp[1 + byte_off].to_int() & 0xFF
+      let mut byte_off = 511
+      while byte_off >= 0 {
+        let word = bmp[1 + byte_off].to_int() & 0xFF
         if word != 0 {
           let bit_base = base | (byte_off << 3).to_int64()
-          if bit_base > end_rowid { break }
-          for bit in 0..<8 {
-            if (word & 1) != 0 {
-              let rid = bit_base | bit.to_int64()
-              if rid > end_rowid { return true }
-              if rid < 0L || rid > JOBS_SIDECAR_MAX_ROWID { return false }
-              out.push(rid)
-              if out.length() > cap { return true }
+          if bit_base <= end_rowid {
+            let mut bit = 7
+            while bit >= 0 {
+              if (word & (1 << bit)) != 0 {
+                let rid = bit_base | bit.to_int64()
+                if rid < 0L || rid > JOBS_SIDECAR_MAX_ROWID { return false }
+                if rid <= end_rowid {
+                  out.push(rid)
+                  if out.length() > cap { return true }
+                }
+              }
+              bit = bit - 1
             }
-            word = word >> 1
           }
         }
+        byte_off = byte_off - 1
       }
     }
   }
   true
 }
 
+fn i64_max_opt(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(if x >= y { x } else { y })
+    (Some(x), None) => Some(x)
+    (None, Some(y)) => Some(y)
+    (None, None) => None
+  }
+}
+
+/// Sorts, deduplicates strictly descending, ignores rows `< initial_floor`, and caps at `eff_cap > 0`.
+/// When `floor` is `Some(f)`, the returned prefix contains every row in `raw` with `rowid >= f`.
+fn cap_candidates_desc(
+  raw : Array[Int64],
+  initial_floor : Option[Int64],
+  eff_cap : Int,
+) -> (Array[Int64], Option[Int64]) {
+  if raw.length() == 0 {
+    return ([], initial_floor)
+  }
+  sort_i64s(raw)
+  let uniq = dedupe_sorted_i64s(raw)
+  let desc : Array[Int64] = []
+  let mut i = uniq.length() - 1
+  let mut overflow = false
+  while i >= 0 {
+    let rid = uniq[i]
+    match initial_floor {
+      Some(f) if rid < f => break
+      _ => ()
+    }
+    if desc.length() >= eff_cap {
+      overflow = true
+      break
+    }
+    desc.push(rid)
+    i = i - 1
+  }
+  let floor = if overflow && desc.length() > 0 {
+    i64_max_opt(initial_floor, Some(desc[desc.length() - 1]))
+  } else {
+    initial_floor
+  }
+  (desc, floor)
+}
+
 struct JobsSidecarPhase1 {
   meta : JobsSidecarMeta
-  rowids : Array[Int64] // ascending, unique, <= end_rowid
+  rowids : Array[Int64] // strictly descending, unique, <= end_rowid
+  truncated_floor : Option[Int64]
   used_grams : Int
 }
 
 /// Scoped jobs sidecar lookup with strict snapshot ordering (`T_side_start <= T_side_end <= T_main_start`).
-/// Returns `Candidates` sorted strictly descending (`rowid DESC`) with length `<= candidate_cap`,
-/// or `Fallback(reason)` (`short_query`, `too_many_candidates`, `delta_too_large`, `epoch_changed`, etc.).
+/// Returns `Candidates` sorted strictly descending (`rowid DESC`) with length `<= candidate_cap`
+/// (setting `truncated_below = Some(floor)` when truncated so callers scan `rowid < floor`),
+/// or `Fallback(reason)` (`short_query`, `too_many_candidates` when `candidate_cap == 0`, `delta_too_large`, etc.).
 pub fn with_jobs_sidecar_candidates[T](
   main_db : sql_db::Db,
   sidecar_db : sql_db::Db,
@@ -1757,7 +1814,8 @@ pub fn with_jobs_sidecar_candidates[T](
       if meta.main_file_id != pre_main_fid {
         return Err("file_id_changed")
       }
-      let surviving : Array[Int64] = []
+      let posting_rids : Array[Int64] = []
+      let mut posting_floor : Option[Int64] = None
       let mut used_grams = 0
       let need_sealed_max = meta.postings_count > 0L && meta.sealed_max_chunk >= 0L
       let need_active_max = meta.active_postings_count > 0L && max_chunk > meta.sealed_max_chunk
@@ -2027,42 +2085,64 @@ pub fn with_jobs_sidecar_candidates[T](
               active_keys = next_keys
             }
             sort_i64s(active_keys)
-            for ch in active_keys {
+            let mut ci = active_keys.length() - 1
+            while ci >= 0 {
+              let ch = active_keys[ci]
               match active.get(ch) {
                 Some(p) => {
-                  if !posting_append_rowids_bounded(ch, p, end_rowid, eff_cap, surviving) {
+                  if !posting_append_rowids_desc_bounded(ch, p, end_rowid, eff_cap, posting_rids) {
                     return Err("corrupt_posting")
                   }
-                  if surviving.length() > eff_cap {
-                    return Err("too_many_candidates")
+                  if posting_rids.length() > eff_cap {
+                    if eff_cap == 0 {
+                      return Err("too_many_candidates")
+                    }
+                    posting_floor = Some(posting_rids[eff_cap - 1])
+                    break
                   }
                 }
                 None => ()
               }
+              ci = ci - 1
             }
           }
         }
       }
+      let unidx_rids : Array[Int64] = []
       let mut unidx_overflow = false
       match sidecar_db.each_row_args_while(
-        "SELECT rowid FROM unindexed_jobs WHERE rowid <= ?1 ORDER BY rowid ASC LIMIT ?2",
+        "SELECT rowid FROM unindexed_jobs WHERE rowid <= ?1 ORDER BY rowid DESC LIMIT ?2",
         [sql_db::SqlArg::I64(end_rowid), sql_db::SqlArg::I64((eff_cap + 1).to_int64())],
         fn(cur : sql_db::RowCursor) -> Bool {
-          surviving.push(cur.raw_i64(0))
-          if surviving.length() > eff_cap {
+          if eff_cap == 0 || unidx_rids.length() >= eff_cap {
             unidx_overflow = true
             return false
           }
+          unidx_rids.push(cur.raw_i64(0))
           true
         },
       ) {
         Ok(_) => ()
         Err(e) => return Err("sidecar_error:" + e.message)
       }
-      if unidx_overflow {
+      if eff_cap == 0 && unidx_overflow {
         return Err("too_many_candidates")
       }
-      Ok(JobsSidecarPhase1::{ meta, rowids: surviving, used_grams })
+      let unidx_floor : Option[Int64] = if unidx_overflow && unidx_rids.length() > 0 {
+        Some(unidx_rids[unidx_rids.length() - 1])
+      } else {
+        None
+      }
+      let (p1_desc, p1_floor) = if eff_cap == 0 {
+        ([], None)
+      } else {
+        let initial_floor = i64_max_opt(posting_floor, unidx_floor)
+        for rid in unidx_rids {
+          posting_rids.push(rid)
+        }
+        cap_candidates_desc(posting_rids, initial_floor, eff_cap)
+      }
+      Ok(JobsSidecarPhase1::{ meta, rowids: p1_desc, truncated_floor: p1_floor, used_grams })
     },
   )
   let p1 = match p1_res {
@@ -2171,21 +2251,20 @@ pub fn with_jobs_sidecar_candidates[T](
         Ok(_) => ()
         Err(r) => return Err(r)
       }
-      let final_desc : Array[Int64] = []
-      if merged.length() > 0 {
-        sort_i64s(merged)
-        let uniq = dedupe_sorted_i64s(merged)
-        if uniq.length() > eff_cap {
+      let (final_desc, floor) = if eff_cap == 0 {
+        if merged.length() > 0 {
           return Err("too_many_candidates")
         }
-        let mut i = uniq.length() - 1
-        while i >= 0 {
-          final_desc.push(uniq[i])
-          i = i - 1
-        }
+        ([], None)
+      } else {
+        cap_candidates_desc(merged, p1.truncated_floor, eff_cap)
+      }
+      if floor.is_some() && final_desc.length() == 0 {
+        return Err("too_many_candidates")
       }
       invoked_res = Some(f(JobsSidecarLookup::Candidates(JobsSidecarCandidates::{
         rowids: final_desc,
+        truncated_below: floor,
         delta_rows,
         query_grams: unique_grams.length(),
         used_grams: p1.used_grams,
