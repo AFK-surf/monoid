@@ -79,9 +79,9 @@ pub fn lock_stand(core : Core, ws : String) -> LockStand {
 /// the new one as it begins, after the locks it reads first: till then what was said with the try before stands, so that
 /// no step comes back between the two and the button pressed stays where it turns. `whose` the lock is (the workspace,
 /// the account): what was said of another's never stands.
-pub fn pair_held(whose : () -> String, said : () -> Option[codec::Json], asking : () -> Bool) -> () -> Option[codec::Json] {
-  let tried = fn(v : Option[codec::Json]) { text(field(v, "pair"), "state") != "" }
-  let held = signals::computed_ref(fn(before : Option[(String, Option[codec::Json])]) {
+pub fn pair_held(whose : () -> String, said : () -> Option[core_bus::TypedAdbPersonal], asking : () -> Bool) -> () -> Option[core_bus::TypedAdbPersonal] {
+  let tried = fn(v : Option[core_bus::TypedAdbPersonal]) { adb_pair_of(v).state != "" }
+  let held = signals::computed_ref(fn(before : Option[(String, Option[core_bus::TypedAdbPersonal])]) {
     let (of, now) = (whose(), said())
     match before {
       Some(was) if was.0 == of && !tried(now) && tried(was.1) && asking() => was

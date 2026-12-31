@@ -547,6 +547,22 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         break
       }
     }
+  } else if stmt == store::sql_chat_client_keys_exist() {
+    let st = vt_param_str(p, 0)
+    let want : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(vt_param_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => { for x in xs { if x is base_codec::Json::Str(s) { want.set(s, true) } } }
+      _ => ()
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for c in self.chats {
+      if c.station == st {
+        match j_opt_str(parse_json_or_null(c.json), "clientKey") {
+          Some(k) if want.contains(k) && !seen.contains(k) => { seen.set(k, true); rows.push(base_codec::json_arr([base_codec::json_str(k)])) }
+          _ => ()
+        }
+      }
+    }
   } else if stmt == store::sql_chat_by_client_key() || stmt == store::sql_chat_by_client_key_any() {
     let st = vt_param_str(p, 0)
     let ck = vt_param_str(p, 1)

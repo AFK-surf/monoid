@@ -109,7 +109,7 @@ fn inbox_woken_snooze_until(state : InboxState, dk : String, id_key : String, no
 fn ClientCore::inbox_item_with_dismiss_key(self : ClientCore, item : core_bus::TypedMarkItem, dk : String, inbox_on : Bool) -> core_bus::TypedMarkItem {
   let last_seq = if inbox_on && (item.kind == "wait" || item.kind == "alert") {
     match self.workspace_marks.inbox_last_seq(item.station, item.session.unwrap_or("")) {
-      Some(seq) => if seq >= 0 { Some(seq.to_int64()) } else { None }
+      Some(seq) => if seq >= 0L { Some(seq) } else { None }
       None => None
     }
   } else {

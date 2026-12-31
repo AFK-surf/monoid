@@ -1414,20 +1414,22 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       ("approvers", codec::Json::Array([
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-phone")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("phone")),
           ("nameText", codec::Json::String("Pixel 9 · youdid.wtf Android")),
         ])),
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-laptop")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("computer")),
           ("nameText", codec::Json::String("林的 MacBook Pro · monoid 桌面版")),
         ])),
       ])),
       ("pair", codec::Json::Object(collections::ordered_map_from_array(
         if state == "failed" {
-          [("state", codec::Json::String("failed")), ("error", codec::Json::String("配对超时"))]
+          [("state", codec::Json::String("failed")), ("devices", codec::Json::Number(0.0, Option::None)), ("error", codec::Json::String("配对超时"))]
         } else {
-          [("state", codec::Json::String("none"))]
+          [("state", codec::Json::String("none")), ("devices", codec::Json::Number(0.0, Option::None))]
         },
       ))),
     ]
@@ -1438,6 +1440,9 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       fields.push(("restartAppDialogLeadText", codec::Json::String(lead)))
     }
     codec::Json::Object(collections::ordered_map_from_array([
+      ("sharing", codec::Json::False),
+      ("phase", codec::Json::String("off")),
+      ("tunnels", codec::Json::Number(0.0, Option::None)),
       ("personal", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(fields))])),
     ]))
   }
@@ -1691,7 +1696,7 @@ test "trusted devices: both modes offer the same instructions, first device asks
 }
 
 fn trust_return(kind : String) -> sfbase::SecurityReturn {
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow", chat_id: "" }
   sfbase::SecurityReturn::{ kind, chat, request: if kind == "phone" { "p-1" } else { "r-1" }, title: "测试", station: chat.station, ws: "ws1", sub: "u1" }
 }
 
@@ -1708,6 +1713,8 @@ test "trusted devices: recheck pending, offline, expired, withdrawn and decided 
           ("hosts", codec::Json::Array([])), ("at", codec::Json::Number(0.0, Option::None)),
           ("status", settings::str(status)),
         ])
+      } else if kind == "phone" {
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("chat", settings::str("")), ("reason", settings::str("")), ("at", codec::Json::Number(0.0, Option::None)), ("status", settings::str(status))])
       } else {
         settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str(status))])
       }
@@ -1719,8 +1726,14 @@ test "trusted devices: recheck pending, offline, expired, withdrawn and decided 
           ("refused", codec::Json::Array([])),
         ]))
       }
-      let data = settings::obj([(if kind == "phone" { "grants" } else { "requests" }, rows)])
-      Some(if kind == "rig" { settings::obj([("rigs", codec::Json::Array([data]))]) } else { data })
+      if kind == "phone" {
+        return Some(settings::obj([
+          ("sharing", codec::Json::False), ("phase", settings::str("off")),
+          ("tunnels", codec::Json::Number(0.0, Option::None)), ("grants", rows),
+        ]))
+      }
+      let data = settings::obj([("requests", rows)])
+      Some(settings::obj([("rigs", codec::Json::Array([data]))]))
     }
     if !(request_state(r, topic("pending"), stations(true)) is .ReturnPending) { panic(kind + " pending") }
     if !(request_state(r, topic("pending"), stations(false)) is .ReturnOffline) { panic(kind + " offline") }

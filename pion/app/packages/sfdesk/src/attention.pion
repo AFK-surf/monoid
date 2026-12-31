@@ -494,7 +494,10 @@ fn attention_key(i : core_bus::TypedMarkItem) -> String {
   // (read here: what is said in it after is listed anew; a card answered or let go here: the chat's next card is
   // another, listed at once)
   match i.kind {
-    "done" => chat + "@" + i.seq.unwrap_or(0L).to_string()
+    "done" => match i.seq {
+      Some(n) if n > 0L => chat + "@" + n.to_string()
+      _ => chat + "@0:" + i.at.to_string() + ":" + i.what
+    }
     "wait" => match i.seq { Some(n) => chat + "#" + n.to_string(); Option::None => chat }
     _ => chat
   }
@@ -525,7 +528,7 @@ fn attention_keep(src : sfbase::Source, i : core_bus::TypedMarkItem, remove : Bo
     pairs.push(("remove", codec::Json::True))
   } else {
     match attention_read_seq(i) {
-      Some(seq) => pairs.push(("seq", codec::Json::Number(seq.to_double(), Option::None)))
+      Some(seq) => pairs.push(("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))))
       Option::None => ()
     }
   }
@@ -559,12 +562,8 @@ fn attention_read_all(src : sfbase::Source, list : Array[core_bus::TypedMarkItem
     }
     let key = attention_key(i)
     attention_hide_in_flight(key)
-    let body = codec::Json::Object(collections::ordered_map_from_array([
-      ("station", codec::Json::String(i.station)),
-      ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Option::None)),
-      ("seq", codec::Json::Number(i.seq.unwrap_or(0L).to_double(), Option::None)),
-    ]))
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", body,
+    let ps = attention_read_params(i, false)
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(ps),
       ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
   }
 }
@@ -693,8 +692,8 @@ fn attention_dismiss(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Optio
       attention_hide_in_flight(key)
       let body = codec::Json::Object(collections::ordered_map_from_array([
         ("station", codec::Json::String(i.station)),
-        ("thread", codec::Json::Number(thread.to_double(), Option::None)),
-        ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+        ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))),
+        ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
       ]))
       sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", body,
         ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
@@ -740,8 +739,8 @@ fn attention_answer(src : sfbase::Source, i : core_bus::TypedMarkItem, label : S
   ui::haptic(.Confirm)
   let body = codec::Json::Object(collections::ordered_map_from_array([
     ("station", codec::Json::String(i.station)),
-    ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Option::None)),
-    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Some(i.thread.unwrap_or(0L).to_string()))),
+    ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
     ("option", codec::Json::String(label)),
   ]))
   sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", body,
@@ -839,7 +838,7 @@ fn attention_chat(i : core_bus::TypedMarkItem) -> sfbase::ChatRef {
     station: i.station,
     session: if session != "" { session } else { "thread:" + i.thread.unwrap_or(0L).to_string() },
     title: i.title,
-    station_name: i.station_name,
+    station_name: i.station_name, chat_id: "",
   }
 }
 
@@ -865,7 +864,7 @@ fn attention_unread(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> 
   let out : Array[core_bus::TypedMarkItem] = []
   for g in attention_view(src, w, marks?=marks) {
     for i in g.2 {
-      if i.kind == "done" && !attention_read_kept(i) && i.thread.unwrap_or(0L) > 0L && i.seq is Some(_) {
+      if i.kind == "done" && !attention_read_kept(i) && attention_can_read(i) {
         out.push(i)
       }
     }

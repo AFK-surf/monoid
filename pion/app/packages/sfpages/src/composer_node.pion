@@ -350,7 +350,7 @@ pub fn new_composer_node(v : view::View, src : sfbase::Source, station : () -> S
 
   // (no chat's: its station read as `station` says it now wherever it is used (another picked, the same composer goes to
   // it), `r` only what a chat's reads of it, none here)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: signals::untracked(station), session: "", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: signals::untracked(station), session: "", title: "", station_name: "", chat_id: "" }
   composer_node_of(v, src, r, station, Some(made), shows=shows, tips=tips, apart=apart, pane=pane, laid=fn() { Option::None }, over=over)
 }
 
@@ -1051,7 +1051,7 @@ fn chat_box_spec() -> BoxSpec {
 /// `tips`.
 fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, draft : String, spec : BoxSpec, tips : sf::TipLayer) -> Unit {
   v.transitions_only() |> ignore
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: "", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: "", title: "", station_name: "", chat_id: "" }
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   // (what its box does before what is given its draft is taken in: composer_box_node's, said as it is made)
   let before_take_in : signals::Ref[() -> Unit] = signals::ref_new(fn() { })

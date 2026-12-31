@@ -4,7 +4,7 @@ fn tc_sample_row(id : String, title : String) -> TypedChatItem {
     ..base,
     thread: Some(7L),
     agents: Rows::of([TypedRowAgent::{ runtime: "claude", agent_text: "Opus", maker: Some(TypedMaker::{ id: "anthropic" }) }]),
-    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello" }),
+    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello", ts: None, client_key: None }),
     pinned: Some(false),
     tags: Some(Rows::of(["alpha"])),
     moving: Some(TypedChatMoving::{

@@ -958,6 +958,7 @@ test "outbox fresh_tx [13]: switch_db during flush_soon blocks writes and slot d
     lane_key: "st1:7",
     resolved_session: Some("s1"),
     resolved_thread: Some(7),
+    resolved_thread_i64: Some(7L),
     is_restore: true,
     restore_guard: false,
     raw_json: "{\"sendAfterRestore\":\"rst-sw\"}",

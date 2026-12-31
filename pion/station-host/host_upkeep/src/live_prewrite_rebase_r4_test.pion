@@ -96,7 +96,7 @@ test "T-Converge: frequent non-retire mod_seq bumps finish round 1 and converge 
         }
       }
     }
-    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       let ok = match resp { Ok(r) => r.status >= 200 && r.status < 300; Err(_) => false }
       if ok {
@@ -199,7 +199,7 @@ test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite imme
   let retries : Array[String] = []
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if retries.length() == 0 && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if retries.length() == 0 && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if lpr4_is_p1(cat_key, b) {
         r1_p1_puts += 1
@@ -249,7 +249,7 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   let mut bumped_for_open = 0
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if (lpr4_is_p1(cat_key, b) || lpr4_is_c1(cat_key, b)) && bumped_for_open < open_n && round_bumps < 7 {
         bumped_for_open = open_n
@@ -466,7 +466,7 @@ test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle on
   let mut last_cat : Option[Catalog] = None
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if new_bp != "" && key == new_bp && m == "GET" && catalog_write_locks_held() == 0 {
+    if new_bp != "" && key == new_bp && m == "GET" && !catalog_is_write_locked(rig.target, "w1", ORIGIN) {
       new_bp_gets_unlocked += 1
     }
     if w10j6b_in_commit_lock(fence_key) && !u.contains("list-type=2") {
@@ -478,7 +478,7 @@ test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle on
         locked_non_fence += 1
       }
     }
-    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !injected && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if lpr4_is_p1(cat_key, b) {
         injected = true

@@ -106,7 +106,7 @@ test "an authoritative cold-open summary settles a queued read ahead of an older
   let _ = b6c2a_cor_sub_chat(core, 73, st, 7)
   b6c2a_cor_pump(rt, 50)
   b6c2a_cor_must(summaries == ["/threads/7"], "chat subscription fetches one authoritative summary")
-  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8), "the live GET confirms read 8 before PUT returns")
+  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8L), "the live GET confirms read 8 before PUT returns")
   b6c2a_cor_must(saved_mark() == "8", "the authoritative summary stores shared_mark 8")
   (puts[0].1)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":5}".to_bytes() }))
   let _ = rt.run_ready()
@@ -162,7 +162,7 @@ test "cold chat open stores a late summary and members at the newer confirmed re
     sql::SqlResult::Ok(rows) => b6c2a_cor_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "s-fresh", "a late summary retains its members")
     _ => panic("thread members could not be read")
   }
-  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8), "the confirmed cursor uses the persisted mark")
+  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8L), "the confirmed cursor uses the persisted mark")
   core.stop()
 }
 

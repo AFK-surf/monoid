@@ -33,7 +33,7 @@ fn ways_wide(mode : String, ms : Double, chat? : Bool, settled? : Bool) -> ui::T
   // round_trip_again's: a chat gone back to subscribed anew and answered late again, as on a device)
   let src = sffixture::round_trip_again(sffixture::round_trip(sffixture::fixture(mode), ms), 0.0, late=fn(_, _) { ms })
   if chat {
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/ways_told_wbtest.mbt:29:11-29:101@stillfail")
   t.check_looks(false)
@@ -82,14 +82,14 @@ test "ways told: an agent's history open beside a chat, another chat opened, its
   let found = []
   for ms in ways_paces {
     let t = ways_wide("chat", ms)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     // (its history opened beside it: what of it comes once its answers are in)
     let opened = t.time()
     sfbase::app.nav.push(sfbase::Page::History(r, "s-c1", Some(3)))
     t.run_for(ms * 8.0 + 1000.0)
     ways_after(t, found, "history opened beside the chat", ms, opened)
     let from = t.time()
-    let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+    let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r2)
     t.run_for(ms * 8.0 + 1000.0)
     ways_after(t, found, "history beside, another chat", ms, from)

@@ -3832,8 +3832,11 @@ fn approval_chat(mode : String) -> Bool {
 fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
   let joined = f.device_approved
   let standing = settings::str(if joined { "member" } else { "outside" })
+  let z = codec::Json::Number(0.0, Option::None)
+  let e = settings::str("")
   let request = fn(id : String) {
     settings::obj([("id", settings::str(id)), ("station", settings::str("ws1/st1")), ("session", settings::str("s-c1")),
+      ("chat", e), ("reason", e), ("at", z),
       ("status", settings::str("pending")), ("sub", settings::str("u1")), ("join", if joined { codec::Json::False } else { codec::Json::True })])
   }
   match name {
@@ -3847,7 +3850,6 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
         ("nameText", settings::str("MacBook Pro")), ("fullText", settings::str("MacBook Pro")),
         ("noteText", settings::str("still.fail macOS")), ("removable", codec::Json::True)])
       let own = settings::obj([("standing", standing), ("devices", codec::Json::Array(if joined { [device, approver] } else { [] }))])
-      let z = codec::Json::Number(0.0, Option::None)
       Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("notice", codec::Json::False),
         ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True),
         ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])),
@@ -3857,10 +3859,11 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
     }
     "adbShare" => {
       let pair = if fix_phone_join.v && !joined {
-        settings::obj([("state", settings::str("code")), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
+        settings::obj([("state", settings::str("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
       } else { codec::Json::Null }
-      let account = settings::obj([("sub", settings::str("u1")), ("standing", standing), ("pair", pair)])
-      Some(settings::obj([("personal", codec::Json::Array([account])), ("on", codec::Json::True),
+      let account = settings::obj([("sub", settings::str("u1")), ("email", e), ("standing", standing), ("pair", pair)])
+      Some(settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", z),
+        ("personal", codec::Json::Array([account])), ("on", codec::Json::True),
         ("grants", codec::Json::Array(if f.mode == "chat-phone-outside" { [request("p-1")] } else { [] }))]))
     }
     "rigs" => {

@@ -337,7 +337,10 @@ fn ClientCore::handle_entries_committed(
       return
     }
   }
-  if after > before && threads.length() > 0 { store::entry_answer_gen_written(wdb, before, after, station, threads) }
+  if after > before && threads.length() > 0 {
+    store::entry_answer_gen_written(wdb, before, after, station, threads)
+    for th in threads { self.replay_read_moved_for_station(station, trigger_th=Some(th.to_int64())) }
+  }
   if after == before || reads.entry_runs.length() == 0 { return }
   for th in threads {
     let key = station + "\u{1}" + th.to_string()

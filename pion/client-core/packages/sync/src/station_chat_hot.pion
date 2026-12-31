@@ -58,6 +58,10 @@ struct HotChatRows {
   mut opened_epoch : Int64
   mut opened_station : String
   mut opened_has : Bool
+  sidecar_probe : store::DbGuard
+  mut sidecar_empty_station : String
+  mut sidecar_table_checked_db : Option[sql::Sql]
+  mut sidecar_table_present : Bool
   // OpenedText.written belongs to one database handle, both table generations and the rollback count.
   // reset_state clears the wire slices and their write history together.
   texts : OpenedTexts
@@ -69,7 +73,7 @@ struct HotChatRows {
 }
 
 fn HotChatRows::new() -> HotChatRows {
-  HotChatRows::{ texts: OpenedTexts::new(), db_handle: None, guard_: store::DbGuard::new(["chat", "chat_tag"], require_trusted=false, allow_read_only=true), probe_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_pre_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_epoch: 0L, burst_ro: false, burst_named: -1L, opened_db_handle: None, opened_guard: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_probe: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_epoch: 0L, opened_station: "", opened_has: true, rows: Map::new(), order: [], told: Map::new(), sidecars: store::DbKeyedCache::new(["shared_sidecar"], max_entries=HOT_CHAT_ROWS_MAX, require_trusted=true), json_diffs: Map::new(), burst: None, burst_kept: -1L, kept: false, held: false }
+  HotChatRows::{ texts: OpenedTexts::new(), db_handle: None, guard_: store::DbGuard::new(["chat", "chat_tag"], require_trusted=false, allow_read_only=true), probe_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_pre_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_epoch: 0L, burst_ro: false, burst_named: -1L, opened_db_handle: None, opened_guard: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_probe: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_epoch: 0L, opened_station: "", opened_has: true, sidecar_probe: store::DbGuard::new(["shared_sidecar"], require_trusted=false, allow_read_only=true), sidecar_empty_station: "", sidecar_table_checked_db: None, sidecar_table_present: false, rows: Map::new(), order: [], told: Map::new(), sidecars: store::DbKeyedCache::new(["shared_sidecar"], max_entries=HOT_CHAT_ROWS_MAX, require_trusted=true), json_diffs: Map::new(), burst: None, burst_kept: -1L, kept: false, held: false }
 }
 
 // A chat trigger can only delete targets. An empty station stays empty
@@ -115,6 +119,49 @@ fn HotChatRows::clear_rows(self : HotChatRows) -> Unit {
 fn HotChatRows::clear(self : HotChatRows) -> Unit {
   self.clear_rows()
   self.sidecars.clear()
+  self.sidecar_probe.clear()
+  self.sidecar_empty_station = ""
+  self.sidecar_table_checked_db = None
+  self.sidecar_table_present = false
+}
+
+/// Probe once per `shared_sidecar` generation whether `station` has any `shared_sidecar` rows.
+/// Returns `Ok(false)` with 0 SQL when cached empty at the current `shared_sidecar` generation.
+fn HotChatRows::station_may_have_sidecar(self : HotChatRows, b : sql::Burst, station : String) -> sql::SqlResult[Bool] {
+  if self.sidecars.length() > 0 { return sql::SqlResult::Ok(true) }
+  let same_db = match self.sidecar_table_checked_db { Some(d) => physical_equal(d, b.db); None => false }
+  if !same_db {
+    let present = match has_shared_sidecar_table_in_burst(b) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v
+    }
+    self.sidecar_table_checked_db = Some(b.db)
+    self.sidecar_table_present = present
+    self.sidecar_empty_station = ""
+    self.sidecar_probe.clear()
+  }
+  if !self.sidecar_table_present { return sql::SqlResult::Ok(false) }
+  if self.sidecar_empty_station == station && self.sidecar_probe.is_current(b.db) {
+    return sql::SqlResult::Ok(false)
+  }
+  match store::row_typed(
+    b.db,
+    "SELECT 1 FROM shared_sidecar WHERE station = ? LIMIT 1",
+    [sql::SqlParam::Text(station)],
+    fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(_)) => {
+      self.sidecar_empty_station = ""
+      sql::SqlResult::Ok(true)
+    }
+    sql::SqlResult::Ok(None) => {
+      if self.sidecar_probe.settle(b.db) != store::DbSettle::Unusable && self.sidecar_probe.is_valid() {
+        self.sidecar_empty_station = station
+      }
+      sql::SqlResult::Ok(false)
+    }
+  }
 }
 
 fn HotChatRows::sidecar_same(self : HotChatRows, db : sql::Sql, cid : String, next : HotSidecar) -> Bool {
@@ -612,7 +659,7 @@ fn count_old_written(
     project: if width > 1 { project } else { None },
     thread: if width == 5 { thread } else { None },
     session: if width == 5 { session } else { None },
-    unread: unread == Some(1L),
+    unread: match unread { Some(u) => u != 0L; None => false },
     mine: mine == 1,
     watched,
     old_tags,
@@ -624,7 +671,7 @@ fn count_old_written(
     ask: asks == 1,
     done: tone == Some("done"),
     alert: tone == Some("alert"),
-    active: state.is_some() || asks == 1 || pinned_at.is_some() || (mine == 1 && unread == Some(1L)),
+    active: state.is_some() || asks == 1 || pinned_at.is_some() || (mine == 1 && match unread { Some(u) => u != 0L; None => false }),
     latest: if width == 1 { 0L } else { last_active },
   })
 }

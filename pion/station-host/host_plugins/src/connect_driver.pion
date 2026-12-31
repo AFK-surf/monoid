@@ -134,6 +134,7 @@ pub struct ConnectDriver {
   async_wake : Int
   ca_pem : String
   media_dir : String
+  media_op_ms : Int64
   // (status / auth stop liveness tracking for `v1alpha2`)
   pub mut last_status : String
   pub mut auth_stopped : Bool
@@ -165,6 +166,7 @@ pub fn ConnectDriver::new(
   kv_hook~ : Option[(proto::Effect) -> proto::AsyncResult] = None,
   media_hook~ : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]] = None,
   refresh_config~ : Option[() -> proto::Json] = None,
+  media_op_ms~ : Int64 = CONNECT_OP_MS,
 ) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
   ConnectDriver::{
@@ -187,6 +189,7 @@ pub fn ConnectDriver::new(
     async_wake,
     ca_pem,
     media_dir,
+    media_op_ms,
     last_status: "",
     auth_stopped: false,
     tools,

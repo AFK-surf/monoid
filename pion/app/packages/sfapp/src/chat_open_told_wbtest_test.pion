@@ -21,7 +21,7 @@ test "a chat opened is told once as its words show, the process's first as such,
   t.frame()
   // (after the Tester: it starts the app as at the start, reset)
   sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   t.run_for(1000.0)
   if t.shown_of("做完了：") is None {
@@ -47,7 +47,7 @@ test "a chat opened is told once as its words show, the process's first as such,
   }
   // (another chat opened: its own page's opening, told as not the first; a page kept and shown again as it was
   // waits on nothing and is not an opening)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   t.run_for(1000.0)
   sfpages::chat_open_timing.v = Option::None
   if told.length() != first_told + 1 || told[first_told].first || told[first_told].cancelled {
@@ -64,7 +64,7 @@ test "a chat's opening waits on the workspaces' list from when it took the chat 
   t.frame()
   // (after the Tester: it starts the app as at the start, reset)
   sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(1000.0)
   sfpages::chat_open_timing.v = Option::None
   if told.length() != 1 {
@@ -83,7 +83,7 @@ test "a chat's page put by before its words show tells its opening cancelled the
   let t = chat_open_tester(signals::ref_new(false), signals::ref_new(true))
   let told : Array[sfpages::ChatOpenTiming] = []
   sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow", chat_id: "" })
   t.run_for(1000.0)
   let before = told.length()
   // (back Home: the page put by, kept, not let go of)
@@ -115,7 +115,7 @@ test "a new run tells its first chat opening as the first again" {
     t.frame()
     // (after the Tester: it starts the app as at the start, reset)
     sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.run_for(1000.0)
     sfpages::chat_open_timing.v = Option::None
     if told.length() != i + 1 || !told[i].first {
@@ -334,7 +334,7 @@ test "a chat opened forwards open_id from chat_open_sub_id on show and cancel, a
   t.frame()
   sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
   sfpages::chat_open_sub_id.v = Some(fn(r) { if r.session == "s-c1" { 42 } else { 0 } })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(1000.0)
   sfpages::chat_open_timing.v = Option::None
   sfpages::chat_open_sub_id.v = Option::None
@@ -346,7 +346,7 @@ test "a chat opened forwards open_id from chat_open_sub_id on show and cancel, a
   let cancelled : Array[sfpages::ChatOpenTiming] = []
   sfpages::chat_open_timing.v = Some(fn(o) { cancelled.push(o) })
   sfpages::chat_open_sub_id.v = Some(fn(r) { if r.session == "s-c9" { 77 } else { 0 } })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow", chat_id: "" })
   t2.run_for(1000.0)
   sfbase::nav_home()
   t2.run_for(1000.0)

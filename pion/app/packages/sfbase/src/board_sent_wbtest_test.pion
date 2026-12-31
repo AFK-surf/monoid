@@ -79,7 +79,7 @@ test "R2-U2: chat_path refuses new: pending keys and chat_public_session resolve
       }
     },
   }
-  let r = ChatRef::{ station: "ws1/st1", session: "new:chat-1", title: "新对话", station_name: "Studio" }
+  let r = ChatRef::{ station: "ws1/st1", session: "new:chat-1", title: "新对话", station_name: "Studio", chat_id: "" }
   if chat_public_session(src, r) != "" {
     panic("pending chat without canonical key must resolve to empty public session")
   }

@@ -521,7 +521,7 @@ test "C5 P1-4: real telegram wasm via plugin_v2_deliver_event holds offset and a
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-// P1-5: Real connect_telegram.wasm 3,000-char multi-chunk card returns last chunk messageId and closes last chunk.
+// P1-5: Real connect_telegram.wasm 4,000-char multi-chunk card returns last chunk messageId and closes last chunk.
 test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId and closes last chunk" (w : World) {
   station_sys::set_world(w)
   let (wasm, sha, m_text, m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
@@ -590,7 +590,7 @@ test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId 
     })
 
     let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
-    let long_text = c5_repeat("word ", 650)
+    let long_text = c5_repeat("word ", 800)
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"},{\"label\":\"No\"}]}"
     let posted_mid = match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", long_text, Some(card_json), [], surface="plugin:" + C5_TG_ID) {
       Ok((mid, _)) => mid

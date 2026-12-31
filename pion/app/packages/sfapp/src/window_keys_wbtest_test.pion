@@ -1129,7 +1129,7 @@ test "in Comma's look on Windows' tape the window's buttons keep their room at t
     let made = fn() -> sfbase::Source {
       if kept.length() == 0 {
         kept.push(sffixture::fixture("chat"))
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       }
       kept[0]
     }
@@ -1333,7 +1333,7 @@ fn comma_light_tester() -> ui::Tester {
   let made = fn() -> sfbase::Source {
     if kept.length() == 0 {
       kept.push(sffixture::fixture("chat"))
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     }
     kept[0]
   }
@@ -1348,7 +1348,7 @@ fn comma_light_tester() -> ui::Tester {
 
 test "in Comma's look, Light mode: a window of its own's buttons stand on the dark stage's pill over a film previewed in it or played from the drive, on the page's ground over a film's tab" {
   let clip = sfbase::Attachment::{ ..flight_photo(), name: "clip.mp4", path: "uploads/fx/clip.mp4", duration: 12.0 }
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let film_tab = sfbase::TabFull::{ chat, tab: sfbase::view_tab_key("ws1/st1", "s-c1", clip, Option::None, false) }
   let stage = comma_ui::dark_stage_surface_bg
   let near = fn(a : Int64, b : Int64) {

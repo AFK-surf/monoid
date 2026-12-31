@@ -14,7 +14,7 @@ import "ui"
 fn touch_wide_tester(native~ : ui::Pointing = .Finger) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=860.0, h=950.0, platform=2, pointing=.Finger, native=native, loc="src/sfapp/touch_wide_wbtest.mbt:9:11-9:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 发消息\n")
   if !(log.contains("EXIT 0")) { panic("assertion failed at touch_wide_wbtest.mbt:11: " + log.join("\n")) }
@@ -62,7 +62,7 @@ test "touch wide: a row held shows its time while its menu is open, its 归档 i
 fn touch_narrow_tester() -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=600.0, h=900.0, platform=2, loc="src/sfapp/touch_wide_wbtest.mbt:59:11-59:100@stillfail")
   // (the tape's sidebar in use at first, a strip of the chat beside it)
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 新建对话\n")

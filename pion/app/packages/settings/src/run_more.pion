@@ -1092,6 +1092,8 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     // (followed by the form in either mode, asked about in a step of its own once someone is to be let in)
     b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
     b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
+    // Keep `stations` subscribed in both modes so returning to 邮箱 never re-subscribes and delays `从 Slack 选择成员`.
+    b.reacts(fn() { stations_of(core, here).value is Some(_) }, at_start=false, fn(_) {}) |> ignore
     b.pick(fn() { st.way.get() == 1 }, fn(pane, is_link) {
       pane.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       sf::panel_parts_apart_node(pane, ui::Space::S5.px())

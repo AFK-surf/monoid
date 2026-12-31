@@ -13,6 +13,8 @@ import "ws_records"
 let RECORDS_RETRY_MS : Int64 = 5000L
 let RECORDS_RETRY_MOST_MS : Int64 = 600000L
 let RECORDS_MAX_INFLIGHT : Int = 32
+let RECORDS_PUBLISH_BATCH : Int = 32
+let RECORDS_INFLIGHT_MOST : Int = 128
 
 enum RecordsPhase {
   Digest
@@ -72,14 +74,23 @@ struct WsRecordsPlane {
   again : Map[String, Bool]
   retries : Map[String, (Int64, Int64)]
   pending : Map[Int64, RecordsPending]
-  // What the hub keeps of each row (by workspace and key: its stamp), so a row is put only where it wins there.
+  // Confirmed rows on the current hub (by workspace and key: its stamp), so a row is put only where it wins there.
   hub : Map[String, (Int64, String)]
+  // In-flight `state.put` rows awaiting `state.put.ok` on the current connection.
+  hub_inflight : Map[String, (Int64, String)]
+  // Permanently refused record stamps on the current connection (retried only on newer stamp or reconnect).
+  hub_refused : Map[String, (Int64, String)]
+  // Workspaces with remaining or failed record publishes waiting for outbox room or next tick.
+  publish_pending : Map[String, Bool]
+  // Per-workspace `(again_ms, again_at)` backoff for retryable `state.put` / store errors (`-1L` anchors next tick).
+  put_retry : Map[String, (Int64, Int64)]
 }
 
 fn WsRecordsPlane::new(data : String) -> WsRecordsPlane {
   WsRecordsPlane::{
     store: WsRecordsStore::new(data), replies: ReplyQueue::new(128), serial: 0L, generation: 0L, dirty: true,
-    was_peers_current: false, level: Map::new(), inflight: Map::new(), again: Map::new(), retries: Map::new(), pending: Map::new(), hub: Map::new(),
+    was_peers_current: false, level: Map::new(), inflight: Map::new(), again: Map::new(), retries: Map::new(), pending: Map::new(),
+    hub: Map::new(), hub_inflight: Map::new(), hub_refused: Map::new(), publish_pending: Map::new(), put_retry: Map::new(),
   }
 }
 
@@ -98,7 +109,7 @@ fn records_err(msg : String) -> String { base_codec::json_stringify(base_codec::
 
 // ── to the members' devices ──
 
-fn Plane::records_changed(self : Plane, ws : String, rev : Int64, from_peer~ : String = "") -> Unit {
+fn Plane::records_changed(self : Plane, ws : String, rev : Int64, from_peer~ : String = "", publish~ : Bool = true) -> Unit {
   let st = self.hub.records
   st.dirty = true
   let prefix = ws + "|"
@@ -113,7 +124,7 @@ fn Plane::records_changed(self : Plane, ws : String, rev : Int64, from_peer~ : S
     }
     None => ()
   }
-  self.records_publish(ws)
+  if publish { self.records_publish(ws) }
 }
 
 fn records_query(api : String, name : String) -> Option[String] {
@@ -362,6 +373,8 @@ fn Plane::records_give(self : Plane, item : RecordsPending, now : Int64, dispatc
 }
 
 /// The hub (dis)connected: every peer's level read again (as `followRecords`' `watchHub`).
+/// Confirmed `st.hub` entries are kept across transient reconnects to the same hub and cleared
+/// only on hub/station switch or full/reset `state.sync.ok`.
 fn Plane::reset_records_on_hub_change(self : Plane) -> Unit {
   let st = self.hub.records
   st.generation += 1L
@@ -370,7 +383,10 @@ fn Plane::reset_records_on_hub_change(self : Plane) -> Unit {
   st.retries.clear()
   st.inflight.clear()
   st.again.clear()
-  st.hub.clear()
+  st.hub_inflight.clear()
+  st.hub_refused.clear()
+  st.publish_pending.clear()
+  st.put_retry.clear()
 }
 
 fn Plane::hub_records(self : Plane, ws : String, secs : Int64) -> Bool { self.hub.machine.records && self.hub_carries(ws, secs) }
@@ -388,6 +404,7 @@ fn Plane::sync_records_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     let outcome = match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     self.records_reply(rep.token, outcome, now, dispatch)
   }
+  self.records_publish_pending_tick(now)
   if self.net.endpoint < 0L { return }
   self.records_step_with(now, secs, dispatch)
 }
@@ -448,6 +465,108 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
 
 // ── through a hub that keeps records ──
 
+fn records_clear_ws(map : Map[String, (Int64, String)], ws : String) -> Unit {
+  let prefix = ws + "\n"
+  let drop : Array[String] = []
+  for k in map.keys() {
+    if k.starts_with(prefix) { drop.push(k) }
+  }
+  for k in drop { let _ = map.remove(k) }
+}
+
+fn records_clear_inflight_match(map : Map[String, (Int64, String)], hub_key : String, at : Int64, by : String) -> Unit {
+  match map.get(hub_key) {
+    Some((iat, iby)) if iat == at && iby == by => { let _ = map.remove(hub_key) }
+    _ => ()
+  }
+}
+
+fn records_put_retry_code(code : String) -> Bool {
+  code == "timeout" || code == "error" || code == "cas_mismatch" || code == "busy" || code == "unavailable" || code == "rate_limited" || code == "internal"
+}
+
+fn Plane::records_clear_hub_ws(self : Plane, ws : String) -> Unit {
+  records_clear_ws(self.hub.records.hub, ws)
+  let rec_prefix = ws + "\nrecords\n"
+  let stale_state : Array[String] = []
+  for k in self.hub.state.keys() {
+    if k.starts_with(rec_prefix) { stale_state.push(k) }
+  }
+  for k in stale_state { let _ = self.hub.state.remove(k) }
+}
+
+fn records_retry_wait(st : WsRecordsPlane, ws : String) -> Unit {
+  match st.put_retry.get(ws) {
+    Some((_, at)) if at != 0L => {
+      st.publish_pending.set(ws, true)
+      return
+    }
+    Some((ms, _)) => {
+      let next_ms = if ms == 0L { HUB_SCHED_RETRY_MS } else { hub_smaller64(ms * 2L, HUB_SCHED_RETRY_MOST_MS) }
+      st.put_retry.set(ws, (next_ms, -1L))
+    }
+    None => st.put_retry.set(ws, (HUB_SCHED_RETRY_MS, -1L))
+  }
+  st.publish_pending.set(ws, true)
+}
+
+fn Plane::records_ready_for_ws(self : Plane, ws : String) -> Bool {
+  self.hub.machine.records && self.hub.machine.welcomed && self.hub.announced.contains(ws) && self.hub.handle.is_some() && self.hub.reconfigure_by == 0L
+}
+
+fn Plane::records_publish_limit(self : Plane) -> Int {
+  if hub_outbox_busy(self.hub) { return 0 }
+  if self.hub.records.hub_inflight.length() + RECORDS_PUBLISH_BATCH > RECORDS_INFLIGHT_MOST { return 0 }
+  RECORDS_PUBLISH_BATCH
+}
+
+fn Plane::records_confirm_put(self : Plane, ws : String, hub_key : String, at : Int64, by : String, ok : Bool, advanced : Bool, code : String) -> Unit {
+  let st = self.hub.records
+  records_clear_inflight_match(st.hub_inflight, hub_key, at, by)
+  if ok {
+    let _ = st.put_retry.remove(ws)
+    if advanced {
+      let went_back = match st.hub.get(hub_key) {
+        Some((a, b)) => ws_records::record_wins(a, b, Some((at, by)))
+        None => false
+      }
+      st.hub.set(hub_key, (at, by))
+      if went_back && self.records_ready_for_ws(ws) {
+        st.publish_pending.set(ws, true)
+      }
+    }
+    return
+  }
+  if code == "closed" { return }
+  if records_put_retry_code(code) {
+    if self.records_ready_for_ws(ws) { records_retry_wait(st, ws) }
+    return
+  }
+  if ws_records::record_wins(at, by, st.hub_refused.get(hub_key)) {
+    st.hub_refused.set(hub_key, (at, by))
+  }
+}
+
+fn Plane::records_publish_pending_tick(self : Plane, now : Int64) -> Unit {
+  let st = self.hub.records
+  if st.publish_pending.length() == 0 || !self.hub.machine.records || !self.hub.machine.welcomed || self.hub.handle.is_none() || self.hub.reconfigure_by != 0L { return }
+  if self.records_publish_limit() == 0 { return }
+  let pending = st.publish_pending.keys()
+  for ws in pending {
+    if self.records_publish_limit() == 0 { break }
+    match st.put_retry.get(ws) {
+      Some((ms, -1L)) => {
+        st.put_retry.set(ws, (ms, now + ms))
+        continue
+      }
+      Some((_, at)) if at > 0L && now < at => continue
+      Some((ms, at)) if at > 0L => st.put_retry.set(ws, (ms, 0L))
+      _ => ()
+    }
+    self.records_publish(ws)
+  }
+}
+
 /// Validates a `records` item from the hub, records what the hub keeps of it, and queues it for batch merge.
 fn Plane::hub_stage_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool, batch : Array[base_codec::Json]) -> Unit {
   if deleted { return }
@@ -461,11 +580,12 @@ fn Plane::hub_stage_record(self : Plane, ws : String, key : String, value : base
 }
 
 /// Merges queued hub `records` items in chunks up to `WS_RECORDS_READ_MOST` and notifies members once if any changed.
-fn Plane::hub_take_records_batch(self : Plane, ws : String, values : Array[base_codec::Json]) -> Unit {
+fn Plane::hub_take_records_batch(self : Plane, ws : String, values : Array[base_codec::Json], publish~ : Bool = true) -> Unit {
   if values.length() == 0 { return }
   let chunk_size = ws_records::WS_RECORDS_READ_MOST
   let mut total_changed = 0
   let mut last_rev = 0L
+  let mut lost_to_local = false
   let mut offset = 0
   while offset < values.length() {
     let end = if offset + chunk_size < values.length() { offset + chunk_size } else { values.length() }
@@ -476,8 +596,9 @@ fn Plane::hub_take_records_batch(self : Plane, ws : String, values : Array[base_
       for i in offset..<end { c.push(values[i]) }
       c
     }
-    match self.hub.records.store.merge(ws, chunk) {
-      Ok((changed, rev)) => {
+    match self.hub.records.store.merge_told(ws, chunk) {
+      Ok((changed, rev, behind)) => {
+        if behind { lost_to_local = true }
         if changed > 0 {
           total_changed += changed
           last_rev = rev
@@ -487,35 +608,101 @@ fn Plane::hub_take_records_batch(self : Plane, ws : String, values : Array[base_
     }
     offset = end
   }
-  if total_changed > 0 { self.records_changed(ws, last_rev) }
+  if lost_to_local && self.records_ready_for_ws(ws) {
+    self.hub.records.publish_pending.set(ws, true)
+  }
+  if total_changed > 0 { self.records_changed(ws, last_rev, publish=publish) }
 }
 
 /// A `records` item the hub told (an event, or a sync's answer): kept where it wins, as a peer's row.
 fn Plane::hub_take_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool) -> Unit {
   let batch : Array[base_codec::Json] = []
   self.hub_stage_record(ws, key, value, deleted, batch)
-  self.hub_take_records_batch(ws, batch)
+  self.hub_take_records_batch(ws, batch, publish=false)
 }
 
-/// Every row of `ws` the hub lacks or keeps older, put to it: one `state.put` a row.
+/// Publishes a bounded batch of local rows of `ws` that beat confirmed `st.hub`, in-flight `st.hub_inflight`,
+/// and refused `st.hub_refused`. Respects outbox soft backpressure, in-flight cap, and backoff; fetches rows in one SQL query.
 fn Plane::records_publish(self : Plane, ws : String) -> Unit {
-  if !self.hub.machine.records || !self.hub.announced.contains(ws) || !self.hub.machine.welcomed { return }
+  if !self.records_ready_for_ws(ws) { return }
   let st = self.hub.records
+  match st.put_retry.get(ws) {
+    Some((_, at)) if at != 0L => {
+      st.publish_pending.set(ws, true)
+      return
+    }
+    _ => ()
+  }
+  let limit = self.records_publish_limit()
+  if limit <= 0 {
+    st.publish_pending.set(ws, true)
+    return
+  }
+  let selected : Array[(String, String, String, String)] = []
+  let mut more = false
   match st.store.digest(ws) {
     Ok(rows) => {
       for r in rows {
         if !ws_records::record_allowed(r.kind, r.realm, r.owner) { continue }
         let key = ws_records::record_key(r.kind, r.realm, r.owner, r.id)
-        if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub.get(ws + "\n" + key)) { continue }
-        match st.store.get_row(ws, r.kind, r.realm, r.owner, r.id) {
-          Ok(Some(row)) if ws_records::record_allowed(row.kind, row.realm, row.owner) => {
-            st.hub.set(ws + "\n" + key, (row.updated_at, row.updated_by))
-            self.hub_state_put(ws, "records", key, ws_records::wire_json(row))
+        let hub_key = ws + "\n" + key
+        if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub.get(hub_key)) { continue }
+        if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub_inflight.get(hub_key)) { continue }
+        if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub_refused.get(hub_key)) { continue }
+        if selected.length() >= limit {
+          more = true
+          break
+        }
+        selected.push((r.kind, r.realm, r.owner, r.id))
+      }
+    }
+    Err(_) => {
+      if self.records_ready_for_ws(ws) { records_retry_wait(st, ws) }
+      return
+    }
+  }
+  if selected.length() == 0 {
+    let _ = st.put_retry.remove(ws)
+    let _ = st.publish_pending.remove(ws)
+    return
+  }
+  match st.store.rows_for_publish(ws, selected) {
+    Ok(rows) => {
+      for row in rows {
+        if hub_outbox_busy(self.hub) {
+          more = true
+          break
+        }
+        let key = ws_records::record_key(row.kind, row.realm, row.owner, row.id)
+        let hub_key = ws + "\n" + key
+        if !ws_records::record_wins(row.updated_at, row.updated_by, st.hub.get(hub_key)) { continue }
+        if !ws_records::record_wins(row.updated_at, row.updated_by, st.hub_inflight.get(hub_key)) { continue }
+        if !ws_records::record_wins(row.updated_at, row.updated_by, st.hub_refused.get(hub_key)) { continue }
+        match self.hub_state_put_tracked(
+          ws,
+          "records",
+          key,
+          ws_records::wire_json(row),
+          clock_monotonic_us() / 1000L + HUB_REQUEST_MS,
+          0L,
+          HubPutConfirm::RecordConfirm(ws, hub_key, row.updated_at, row.updated_by),
+        ) {
+          Some(_) => st.hub_inflight.set(hub_key, (row.updated_at, row.updated_by))
+          None => {
+            more = true
+            break
           }
-          _ => ()
         }
       }
     }
-    Err(_) => ()
+    Err(_) => {
+      if self.records_ready_for_ws(ws) { records_retry_wait(st, ws) }
+      return
+    }
+  }
+  if more && self.records_ready_for_ws(ws) {
+    st.publish_pending.set(ws, true)
+  } else {
+    let _ = st.publish_pending.remove(ws)
   }
 }

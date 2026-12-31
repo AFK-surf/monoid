@@ -1,7 +1,7 @@
 ///|
 test "close a renamed chat by station and session, keeping the root and other chats" {
   reset()
-  let r = ChatRef::{ station: "ws/a", session: "s1", title: "First", station_name: "A" }
+  let r = ChatRef::{ station: "ws/a", session: "s1", title: "First", station_name: "A", chat_id: "" }
   app.nav.push(.Chat(r))
   if close_page(.Chat(ChatRef::{ ..r, station: "ws/b" })) || close_page(.Chat(ChatRef::{ ..r, session: "s2" })) {
     panic("closed a different chat")
@@ -18,8 +18,8 @@ test "close a renamed chat by station and session, keeping the root and other ch
 ///|
 test "leave_chat_back pops to the previous route or replaces a root chat with Home" {
   reset()
-  let a = ChatRef::{ station: "ws/a", session: "s1", title: "A", station_name: "A" }
-  let b = ChatRef::{ station: "ws/a", session: "s2", title: "B", station_name: "A" }
+  let a = ChatRef::{ station: "ws/a", session: "s1", title: "A", station_name: "A", chat_id: "" }
+  let b = ChatRef::{ station: "ws/a", session: "s2", title: "B", station_name: "A", chat_id: "" }
   app.nav.push(.Chat(a))
   app.nav.push(.Chat(b))
   leave_chat_back(ChatRef::{ ..a, session: "other" })

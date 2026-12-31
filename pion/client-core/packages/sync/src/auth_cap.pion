@@ -95,6 +95,9 @@ pub struct AuthGenTracker {
   mut next_listener_id : Int
   mut station_ws_resolver : Option[(String) -> String]
   mut default_workspace_resolver : Option[() -> String]
+  mut in_mount_bump : Bool
+  mut mount_bump_count : Int
+  mut non_mount_bump_count : Int
 }
 
 pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
@@ -122,6 +125,9 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
     next_listener_id: 1,
     station_ws_resolver: None,
     default_workspace_resolver: None,
+    in_mount_bump: false,
+    mount_bump_count: 0,
+    non_mount_bump_count: 0,
   }
 }
 
@@ -460,6 +466,7 @@ fn AuthGenTracker::notify_with_vault_dependents(self : AuthGenTracker, source : 
 
 /// Advance `authGen` for one workspace and `aggregateAuthGen`, notifying `on_boundary` listeners.
 pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String, dependent_workspaces : Array[String] = []) -> Int {
+  self.non_mount_bump_count += 1
   let next = self.workspace_auth_gen(ws) + 1
   self.ws_gens.set(ws, next)
   let next_agg = self.aggregate_auth_gen() + 1
@@ -472,6 +479,7 @@ pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String, depend
 
 /// Advance `aggregateAuthGen` directly for cross-workspace aggregate topics.
 pub fn AuthGenTracker::bump_aggregate(self : AuthGenTracker) -> Int {
+  self.non_mount_bump_count += 1
   let next = self.aggregate_auth_gen() + 1
   self.aggregate_auth_gen = next
   next
@@ -558,6 +566,7 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
   dependent_workspaces : Array[String] = [],
 ) -> (Int, Int) {
   let next_ag = self.workspace_auth_gen(ws) + 1
+  self.non_mount_bump_count += 1
   self.ws_gens.set(ws, next_ag)
   let next_agg = self.aggregate_auth_gen() + 1
   self.aggregate_auth_gen = if next_ag > next_agg { next_ag } else { next_agg }
@@ -590,7 +599,9 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
 }
 
 /// Advance global `authGen` and global `vaultGen` across all workspaces and vaults.
-pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) {
+pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) { self.bump_all_inner(false) }
+pub fn AuthGenTracker::bump_all_for_mount(self : AuthGenTracker) -> (Int, Int) { self.bump_all_inner(true) }
+fn AuthGenTracker::bump_all_inner(self : AuthGenTracker, mount_align : Bool) -> (Int, Int) {
   let mut max_ag = self.aggregate_auth_gen()
   let wks = self.ws_gens.keys()
   for i in 0..<wks.length() {
@@ -640,7 +651,11 @@ pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) {
     self.vault_item_gens.set(viks[i], next_vg)
   }
   self.advance_auth_epoch()
+  if mount_align { self.mount_bump_count += 1 } else { self.non_mount_bump_count += 1 }
+  let prev = self.in_mount_bump
+  self.in_mount_bump = mount_align
   self.notify(AuthBoundaryEvent::Global(next_ag, next_vg))
+  self.in_mount_bump = prev
   (next_ag, next_vg)
 }
 

@@ -191,7 +191,7 @@ test "the chat's page's … over a late whole row: asked as the page opens, open
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let calls : Array[Made] = []
     let t = late_rows_tester(calls, "home-pins", w, h, platform, late)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     let start = t.time()
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(r)) })
     t.frame()
@@ -209,7 +209,7 @@ test "an iPhone Duo: the chat's … in the system's bars chosen before its whole
   let late = 3000.0
   new_run()
   let src = sffixture::round_trip_again(sffixture::fixture("chat"), 0.0, late=fn(name, _) { if name == "chatRow" { late } else { 0.0 } })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/whole_row_wbtest.mbt:208:11-208:115@stillfail")
   let start = t.time()
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")

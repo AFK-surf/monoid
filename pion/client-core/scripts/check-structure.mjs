@@ -354,14 +354,13 @@ const R20_REPLACE_MOST = {
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
-  "chat_linked_meta", "chat_marks_sum", "chat_opened_named", "chat_opened_pack",
+  "chat_linked_meta", "chat_marks_sum",
   "entry", "entry_media", "entry_preview",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "adbShare",
   "draft",
   "jobs", "letters", "link", "linkPreview",
   "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
@@ -388,7 +387,7 @@ const R28_JSON_ROUNDTRIP_MOST = {
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 28;
+const R22_UNTYPED_MOST = 27;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).

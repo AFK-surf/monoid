@@ -232,7 +232,7 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   let archive = if call == "chat.archive" {
     let target = Some(params)
-    let r = ChatRef::{ station: settings::text(target, "station"), session: settings::text(target, "session"), title: "", station_name: "" }
+    let r = ChatRef::{ station: settings::text(target, "station"), session: settings::text(target, "session"), title: "", station_name: "", chat_id: "" }
     Some(acted_here_archive(r, settings::flag(target, "archived")))
   } else {
     Option::None
@@ -359,7 +359,7 @@ pub fn dismiss_failure(src : Source, ws : String, failure : String, ok? : (codec
 pub fn archive_undo(src : Source, params : collections::OrderedMap[String, codec::Json]) -> () -> Unit {
   fn() {
     let target = Some(codec::Json::Object(params))
-    let r = ChatRef::{ station: settings::text(target, "station"), session: settings::text(target, "session"), title: "", station_name: "" }
+    let r = ChatRef::{ station: settings::text(target, "station"), session: settings::text(target, "session"), title: "", station_name: "", chat_id: "" }
     guard !chat_moving_refused(src, r) else { return }
     let p = params.copy()
     p.set("archived", codec::Json::False)

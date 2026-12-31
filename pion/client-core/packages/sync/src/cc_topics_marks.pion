@@ -96,6 +96,7 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, de
     }) } else { None },
     summary_need_items=if summary && !sparse { Some(fn(w : String) -> Bool { self.inbox_state_nonempty_of(w) }) } else { None },
     before_workspaces=Some(fn(wss : Array[String]) -> Unit { self.preload_marks_inbox_prefs(wss, with_handled) }),
+    viewer_marks=Some(self.viewer_marks),
   ) {
     sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, sparse=sparse))
     sql::SqlResult::Err(e) => Err(e.to_string())
@@ -113,6 +114,6 @@ pub fn ClientCore::workspace_marks_changed_unmarked(self : ClientCore, station :
 }
 
 /// Confirmed server entry sequence from `CoreEvent::OutboxResolved` for `workspaceMarks` `local.answered` parity.
-pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int, seq : Int) -> Unit {
-  self.workspace_marks.outbox_resolved(station, thread, seq)
+pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int64, seq : Int64) -> Unit {
+  self.workspace_marks.outbox_resolved_i64(station, thread, seq)
 }

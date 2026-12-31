@@ -782,7 +782,7 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String, display_ws : Option[Str
     core_bus::TypedLockPair::{
       state: "failed", devices: 0L, left: None, error: Some(error), until: None, until_text: None,
       checking_text: None, approvers: None, approvers_unverified_text: None,
-      this_device_code, this_device_text, adopt_root: None,
+      this_device_code, this_device_text, adopt_root: None, showing: None, unverified_text: None,
     }
   }
   match y.credential_errors.get(ws) {
@@ -879,6 +879,7 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String, display_ws : Option[Str
     checking_text: if y.state == "checking" && y.asking { Some(i18n::tr(self.lang, "core-misc.lock.pairConfirming")) } else { None },
     approvers: Some(core_bus::Rows::of(approver_rows)),
     approvers_unverified_text: None, this_device_code, this_device_text, adopt_root: None,
+    showing: None, unverified_text: None,
   })
 }
 

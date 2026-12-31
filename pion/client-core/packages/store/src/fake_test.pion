@@ -587,6 +587,17 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       None => ()
     }
+  } else if stmt == "SELECT COALESCE(MAX(n), 0) FROM entry WHERE station = ? AND thread = ?" {
+    let mut top = 0
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) => {
+        for e in all {
+          if e.0 > top { top = e.0 }
+        }
+      }
+      None => ()
+    }
+    rows.push(base_codec::json_arr([base_codec::json_int(top)]))
   } else if stmt == SQL_WINDOW_EDIT_MAX {
     let mut top = 0
     match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
@@ -875,6 +886,25 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
             }
           }
           None => ()
+        }
+      }
+    }
+  } else if stmt == sql_chat_client_keys_exist() {
+    let st = param_str(p, 0)
+    let want : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(param_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => { for x in xs { if x is base_codec::Json::Str(s) { want.set(s, true) } } }
+      _ => ()
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for c in self.chats {
+      if c.station == st {
+        match base_codec::json_parse(c.json) {
+          base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "clientKey") {
+            Some(base_codec::Json::Str(k)) if want.contains(k) && !seen.contains(k) => { seen.set(k, true); rows.push(base_codec::json_arr([base_codec::json_str(k)])) }
+            _ => ()
+          }
+          _ => ()
         }
       }
     }

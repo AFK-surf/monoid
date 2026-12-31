@@ -80,7 +80,7 @@ fn fs_chat_of_three(fs : Fs) -> Int64 {
 }
 
 fn fs_open(fs : Fs) -> Unit {
-  sfbase::open_chat(sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo", chat_id: "" })
 }
 
 /// The station's entries of thread `th` whose text is `text`.

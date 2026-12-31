@@ -33,7 +33,7 @@ fn login_core(calls : Array[Made], login : codec::Json, read? : sfbase::Topic, a
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     done(Ok(answer(name)))
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, pointing?=pointing, loc="src/sfapp/login_card_wbtest.mbt:32:11-32:106@stillfail")
   t.run_for(ui::move_most_ms)
   t
@@ -344,7 +344,7 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
       _ => base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/login_card_wbtest.mbt:409:11-409:101@stillfail")
   t.run_for(ui::move_most_ms)
   open_login("ws1/st1", "login-1")
@@ -418,7 +418,7 @@ test "a login card waiting for the viewer in another chat: no toast in the app (
       _ => base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_card_wbtest.mbt:519:11-519:100@stillfail")
   t.run_for(ui::move_most_ms)
   if !(sfbase::toast_words() == "") { panic("assert_eq failed at login_card_wbtest.mbt:521") }
@@ -522,7 +522,7 @@ fn login_live_core(
       }
     },
   }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, loc="src/sfapp/login_card_wbtest_test.pion:520:11-520:90@stillfail")
   t.run_for(ui::move_most_ms)
   t
@@ -944,7 +944,7 @@ fn login_posted_setup(
       }
     },
   }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_card_wbtest_test.pion:935:11-935:90@stillfail")
   let initial = login_of([
     ("step", codec::Json::String("open")),

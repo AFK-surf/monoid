@@ -21,21 +21,72 @@ struct ColdMarkRow {
   unread : Option[Int64]
 }
 
+fn cold_read_marks_batch(db : sql::Sql, rows : Array[ColdMarkRow], viewer_marks : Option[ViewerMarks] = None) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  if !db.verified_tables.contains("shared_mark") || rows.length() == 0 { return out }
+  let pairs : Array[(String, Int64)] = []
+  for r in rows {
+    if r.unread.is_some() { continue }
+    let raw = match r.parsed { Some(j) => j; None => parse_json_or_null(r.text) }
+    match j_opt_int64(raw, "thread") {
+      Some(th) if th >= 0L => pairs.push((r.station, th))
+      _ => ()
+    }
+  }
+  if pairs.length() == 0 { return out }
+  let _ = viewer_marks
+  match store::load_persisted_read_marks_i64(db, pairs) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => out
+  }
+}
+
+fn cold_read_mark_for(
+  db : sql::Sql,
+  r : ColdMarkRow,
+  viewer_marks : Option[ViewerMarks] = None,
+  disk_marks : Option[Map[String, Int64]] = None,
+) -> Option[Int64] {
+  if r.unread.is_some() { return None }
+  let raw = match r.parsed { Some(j) => j; None => parse_json_or_null(r.text) }
+  let th = match j_opt_int64(raw, "thread") { Some(v) if v >= 0L => v; _ => return None }
+  let th_s = th.to_string()
+  let mut best : Option[Int64] = match viewer_marks {
+    Some(vm) => if parse_strict_last_seq_i64(raw) > 0L { viewer_read_of_i64(vm, r.station, th_s) } else { viewer_confirmed_read_of_i64(vm, r.station, th_s) }
+    None => None
+  }
+  match disk_marks {
+    Some(dm) => if let Some(dn) = dm.get(r.station + "\u{0}" + th_s) {
+      if dn > best.unwrap_or(-1L) { best = Some(dn) }
+    }
+    None => if db.verified_tables.contains("shared_mark") {
+      match store::load_persisted_read_marks_i64(db, [(r.station, th)]) {
+        sql::SqlResult::Ok(dm) => if let Some(dn) = dm.get(r.station + "\u{0}" + th_s) {
+          if dn > best.unwrap_or(-1L) { best = Some(dn) }
+        }
+        _ => ()
+      }
+    }
+  }
+  best
+}
+
 /// `read_marked_row` of a row read cold, of its record where it was read without its text.
-fn cold_marked_row(r : ColdMarkRow, me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+fn cold_marked_row(r : ColdMarkRow, me : base_codec::Json, lang : String, said : Bool, viewer_read~ : Option[Int64] = None) -> Option[MarkedRow] {
   match r.parsed {
-    Some(raw) => read_marked_row_parsed(r.station, r.id, r.last_active, raw, None, r.unread, me, lang, said)
-    None => read_marked_row(r.station, r.id, r.last_active, r.text, r.unread, me, lang, said)
+    Some(raw) => read_marked_row_parsed(r.station, r.id, r.last_active, raw, None, r.unread, me, lang, said, viewer_read~)
+    None => read_marked_row(r.station, r.id, r.last_active, r.text, r.unread, me, lang, said, viewer_read~)
   }
 }
 
 /// `marked_answered` of a row read cold (`cold_marked_row`): one answered is read again of its record answered.
 fn MarksMemo::cold_marked_answered(self : MarksMemo, db : sql::Sql, r : ColdMarkRow, row : MarkedRow, me : base_codec::Json,
-  lang : String, said : Bool) -> Option[MarkedRow] {
+  lang : String, said : Bool, disk_marks : Option[Map[String, Int64]] = None) -> Option[MarkedRow] {
+  let vr = cold_read_mark_for(db, r, viewer_marks=self.viewer_marks, disk_marks=disk_marks)
   match r.parsed {
     Some(raw) => match marked_asks(row) {
       Some((th, seq)) if answered_after(db, self, r.station, th, seq, false) =>
-      read_marked_row_parsed(r.station, r.id, r.last_active, row_answered(raw), None, r.unread, me, lang, said)
+      read_marked_row_parsed(r.station, r.id, r.last_active, row_answered(raw), None, r.unread, me, lang, said, viewer_read=vr)
       _ => Some(row)
     }
     None => self.marked_answered(db, r.station, row, r.id, r.last_active, r.text, r.unread, me, lang, said)
@@ -459,10 +510,16 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   let asked : Array[(String, Int, Int)] = []
   // Points are grouped by hit. Only conversational asks depend on the thread.
   let seen_threads : Map[Int, Int] = Map::new()
+  let batch_rows : Array[ColdMarkRow] = []
+  for k, p in points {
+    if !ok[p.hit] { continue }
+    if let Some((r, _)) = read[k] { batch_rows.push(r) }
+  }
+  let disk_marks = cold_read_marks_batch(db, batch_rows, viewer_marks=self.viewer_marks)
   for k, p in points {
     if !ok[p.hit] { continue }
     match read[k] {
-      Some((r, missed)) => match cold_marked_row(r, me, lang, false) {
+      Some((r, missed)) => match cold_marked_row(r, me, lang, false, viewer_read=cold_read_mark_for(db, r, viewer_marks=self.viewer_marks, disk_marks=Some(disk_marks))) {
         // (one the counts name waiting waits still, and one they count waits on no card: else they are not of these rows)
         Some(row) if row.waits == p.waits => {
           rows.push((p, row, r, missed))
@@ -510,6 +567,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     }
     made.set(i, MarksStation::new(base=base, sum_snapshot=Some(kept)))
   }
+  let batch_said : Map[String, Array[MarkedRow]] = Map::new()
   for entry in rows {
     let (p, row, r, missed) = entry
     let st = match made.get(p.hit) {
@@ -518,12 +576,22 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     }
     if p.waits {
       // (settled as it stands now, and counted: the counts kept leave it out)
-      match self.cold_marked_answered(db, r, row, me, lang, false) {
-        Some(settled) => st.put_row(settled)
+      match self.cold_marked_answered(db, r, row, me, lang, false, disk_marks=Some(disk_marks)) {
+        Some(settled) => {
+          match batch_said.get(r.station) {
+            Some(xs) => xs.push(settled)
+            None => batch_said.set(r.station, [settled])
+          }
+          st.put_row(settled)
+        }
         None => ()
       }
     } else {
       // (counted already: kept only for the inbox's keys and the overlays to find)
+      match batch_said.get(r.station) {
+        Some(xs) => xs.push(row)
+        None => batch_said.set(r.station, [row])
+      }
       st.put_row(row)
       let _ = row_contrib(st.base, row, false, false, false, false, -1)
     }
@@ -535,9 +603,13 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       }
     }
   }
+  let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }
   for i, hit in hits {
     match made.get(i) {
       Some(st) => {
+        if let Some(bs) = batch_said.get(hit.0) {
+          batch_fill_shared_said_seq(db, hit.0, bs, self.email, self.viewer, selves)
+        }
         self.next_rev += 1
         st.rev = self.next_rev
         st.ordered_dirty = true

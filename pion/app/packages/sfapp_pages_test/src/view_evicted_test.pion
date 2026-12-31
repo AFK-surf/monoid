@@ -10,7 +10,7 @@ import "sfbase"
 import "signals"
 import "ui"
 
-let vev_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let vev_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 /// `mode` in window `win`, its `topic` told as its struct (`wire`'s where the fixture's own says less), covered by `over`
 /// till the page lets go of the topic, the struct dropped meanwhile, come back to before the core answers: `said` on it.

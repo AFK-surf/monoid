@@ -131,7 +131,7 @@ fn cnsq_fixture(clock : signals::Ref[Double]) -> ui::Tester {
   new_run()
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, words_over_held=false, loc="src/sfapp/chat_nodes_sent_quote_wbtest.mbt:131:11-131:123@stillfail")
   t.run_for(ui::move_most_ms)
   t

@@ -133,7 +133,7 @@ test "chat.send 4xx and 5xx keep failed entry with same clientKey and chat.retry
     cap.answer(200, "{\"ok\":true,\"n\":12}")
     let _ = rt.run_ready()
     match core.local_outbox.outbox_entry(st, 7, key) {
-      Some(m) => srt_must(m.state != "failed" && m.seq == Some(12), "status " + status.to_string() + " acked state=" + m.state + " seq=" + m.seq.unwrap_or(-1).to_string())
+      Some(m) => srt_must(m.state != "failed" && m.seq == Some(12L), "status " + status.to_string() + " acked state=" + m.state + " seq=" + m.seq.unwrap_or(-1L).to_string())
       None => ()
     }
     core.stop()

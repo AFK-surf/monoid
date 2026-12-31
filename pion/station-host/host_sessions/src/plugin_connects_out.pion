@@ -385,7 +385,7 @@ fn plugin_connect_card_v2(
     return Ok(())
   }
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
-  let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name }
+  let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name, body_text: "", body_v2: false }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   run.inbox.card_v2(req, reply)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {

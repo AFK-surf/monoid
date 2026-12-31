@@ -417,7 +417,7 @@ test "what a running chat's tick, its card and its last read of messages handed 
   chat_tick_lingering(rk, rd, v, ms=ms)
   ct_must(chat_typed_decoded.v == d0 && chat_messages_read.v == r0, "tick read into JSON")
   // (words on their way from here: the card they answer looked for from the newest back, none there, none read)
-  let r = ChatRef::{ station: "ws1/st1", session: "typed-tick", title: "", station_name: "" }
+  let r = ChatRef::{ station: "ws1/st1", session: "typed-tick", title: "", station_name: "", chat_id: "" }
   let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
   local_sending.set(r.station + "\u{1}" + r.session, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 0.0 }])
   ct_must(chat_sent_card(r, ms) is None && chat_messages_read.v == r0, "no card: none read")

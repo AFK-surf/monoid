@@ -107,6 +107,7 @@ enum HubPutConfirm {
   NoConfirm
   DirConfirm(String, base_codec::Json, String)
   MemConfirm(String, base_codec::Json)
+  RecordConfirm(String, String, Int64, String)
 }
 
 struct HubPendingPut {
@@ -412,6 +413,7 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
+    if after == 0L { self.records_clear_hub_ws(ws) }
     let id = "s" + self.serial.to_string()
     self.hub.memory_sync.set(ws, id)
     let kinds = ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND]
@@ -507,6 +509,10 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         Some(_) => { let _ = self.hub.memory_sync.remove(ws) }
         None => ()
       }
+      let prev_head = self.hub.heads.get(ws).unwrap_or(0L)
+      let seq = hub_number(frame, "headSeq")
+      let hub_reset = seq < prev_head
+      if hub_reset { self.records_clear_hub_ws(ws) }
       let mut mem_changed = false
       let record_items : Array[base_codec::Json] = []
       let pending_marks : Map[String, base_codec::Json] = Map::new()
@@ -518,10 +524,9 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         }
         _ => ()
       }
-      self.hub_take_records_batch(ws, record_items)
+      self.hub_take_records_batch(ws, record_items, publish=false)
       let _ = self.hub_commit_marks(pending_marks, ws)
-      let seq = hub_number(frame, "headSeq")
-      if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
+      if hub_reset || seq > prev_head { self.hub.heads.set(ws, seq) }
       // Publish readiness only after the whole snapshot, including an empty one.
       let first = !self.hub.memory_loaded.contains(ws)
       self.hub.memory_loaded.set(ws, true)

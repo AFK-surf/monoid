@@ -2074,7 +2074,7 @@ test "p2a-r1: wide plugin page notice opens Side Peek and updates selected_chat 
   let mut target_ref : Option[sfbase::ChatRef] = Option::None
   for it in v.authorized_chats.values() {
     if it.title == "整理发布清单" {
-      target_ref = Some(sfbase::ChatRef::{ station: it.station, session: it.session, title: it.title, station_name: it.station_name })
+      target_ref = Some(sfbase::ChatRef::{ station: it.station, session: it.session, title: it.title, station_name: it.station_name, chat_id: "" })
       break
     }
   }
@@ -2104,7 +2104,7 @@ test "p2a-r1: wide plugin page notice opens Side Peek and updates selected_chat 
     panic("duplicate notice must not toggle Side Peek closed")
   }
   // Cross-workspace notice falls back to full page (returns false)
-  let cross = sfbase::ChatRef::{ station: "other-ws/st9", session: "s9", title: "Other", station_name: "Other" }
+  let cross = sfbase::ChatRef::{ station: "other-ws/st9", session: "s9", title: "Other", station_name: "Other", chat_id: "" }
   if sfdesk::notice_on_board(src, cross, 1280.0) {
     panic("cross-workspace notice must fall through to full page open")
   }

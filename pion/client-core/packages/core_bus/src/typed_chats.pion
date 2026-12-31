@@ -79,6 +79,7 @@ pub enum TypedView {
   ChatSubchats(TypedChatSubchatsView)
   TerminalCard(TypedTerminalCardView)
   AdbCard(TypedAdbCardView)
+  AdbShare(TypedAdbShareView)
   Status(TypedStatusView)
   ImageNear(TypedImageNearView)
   ScreenCard(TypedScreenCardView)
@@ -223,10 +224,15 @@ pub struct TypedRowTime {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedRowMessage {
   pub seq : Int64
   pub by : Option[TypedLastBy]
   pub preview : String
+  #json(default = None)
+  pub ts : Option[String]
+  #json(default = None)
+  pub client_key : Option[String]
 }
 
 #derive(Eq, Json)
@@ -647,6 +653,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
     (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
+    (TypedView::AdbShare(x), TypedView::AdbShare(y)) => x == y
     (TypedView::Status(x), TypedView::Status(y)) => x == y
     (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
     (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y

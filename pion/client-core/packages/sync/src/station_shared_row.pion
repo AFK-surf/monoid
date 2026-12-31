@@ -299,6 +299,7 @@ fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.clear_staged_shared()
   self.woke.staged_archive_epoch = None
   self.woke.shared_watermark = None
+  self.woke.shared_list_committed = false
   self.woke.shared_unwritten = SharedUnwritten::Unheld
   self.clear_shared_events()
   self.marks_reads.clear()
@@ -447,6 +448,7 @@ fn project_shared_marks(
   hidden_known : Bool,
   muted_known : Bool,
   confirmed_read~ : Option[Int64] = None,
+  viewer_id~ : String = "",
 ) -> base_codec::Json {
   let cid = j_str(row, "id")
   let sess = j_str(row, "session")
@@ -488,9 +490,7 @@ fn project_shared_marks(
     }
   }
   let read = base_codec::parse_int64_str(mark("read", thread).unwrap_or("")).unwrap_or(0L)
-  let author = j_str(said, "author")
-  let by_viewer = j_str(said, "authorKind") == "person" && viewer_matches_person(email, selves, base_codec::json_obj([("id", base_codec::json_str(author)), ("email", base_codec::json_str(author))]))
-  let seq = j_opt_int64(said, if by_viewer { "other" } else { "n" }).unwrap_or(0L)
+  let seq = shared_said_unread_seq(said, email, selves, viewer_id=viewer_id)
   out = j_set_field(out, "unread", base_codec::json_bool(seq > read))
   out = j_set_field(out, "archiveReminderDismissed", base_codec::json_bool(mark("kept", thread) == Some("1")))
   let hidden = mark("hidden", thread) == Some("1")
@@ -567,7 +567,13 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   if self.woke.shared_slice_touched.is_some() { self.touch_shared_slice(j_str(payload, "id")) }
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts), diffs=Some(self.rd.hot_chats), source~)
+    let nid = j_str(payload, "id")
+    if nid.length() > 0 && chat_archive_key(payload) == 0 {
+      if let sql::SqlResult::Err(e) = drop_shared_sidecars_in_burst(b, self.station, [nid], Some(self.rd.hot_chats)) { return sql::SqlResult::Err(e) }
+      self.shared_events.remove(nid)
+      self.woke.shared_dirty_ids.remove(nid)
+    }
+    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts), diffs=Some(self.rd.hot_chats), source~, reads_asked=Some(self.woke.reads_asked), reads_confirmed=Some(self.woke.reads_confirmed), reads_local_only=Some(self.woke.reads_local_only), reads_local_only_sigs=Some(self.woke.reads_local_only_sigs), reads_clicked_sigs=Some(self.woke.reads_clicked_sigs), confirmed_null_sig_match=Some(fn(th : Int64, id : String, sig : String) -> Bool { self.confirmed_null_sig_matches(th, id, sig) }))
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -618,12 +624,13 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     Some(th) => Some(base_codec::parse_int64_str(raw_mark("read", th.to_string()).unwrap_or("")).unwrap_or(0L))
     None => None
   }
-  let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
+  let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known, confirmed_read=conf_read, viewer_id=self.viewer_id)
   upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts), diffs=Some(self.rd.hot_chats), source~)
 }
 
 /// A station's viewer, its aliases and what it knows of hidden and muted chats (`shared_meta`), read together.
 let SHARED_META_VIEWER : String = "SELECT me, selves, hidden_known, muted_known FROM shared_meta WHERE station = ?"
+let SHARED_META_VIEWER_AND_SIDECAR : String = "SELECT m.me, m.selves, m.hidden_known, m.muted_known, EXISTS(SELECT 1 FROM shared_sidecar WHERE station = ?1) FROM (SELECT 1) _ LEFT JOIN shared_meta m ON m.station = ?1"
 
 fn StationEvents::shared_visibility_in_burst(self : StationEvents, b : sql::Burst) -> (Bool, Bool) {
   match store::row_typed(b.db, "SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> (Bool, Bool) {
@@ -905,18 +912,48 @@ fn StationEvents::reproject_shared_thread_in_burst(
   thread : Int64,
   affected : Array[String],
 ) -> sql::SqlResult[Unit] {
+  match self.reproject_shared_thread_in_burst_checked(b, thread, affected) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn StationEvents::reproject_shared_thread_in_burst_checked(
+  self : StationEvents,
+  b : sql::Burst,
+  thread : Int64,
+  affected : Array[String],
+) -> sql::SqlResult[(Bool, Option[Bool])] {
   // (while the whole list is owed, the rows are still of the identity they are kept under)
   let shown = if self.shared_refetch && !self.woke.shared_slice_draining { None } else { self.shared_viewer }
+  let mut has_sc : Option[Bool] = None
   let viewer = match shown {
     Some(v) => v
-    None => match shared_rows_viewer(b.db, self.station) {
+    None => match shared_rows_viewer_and_sidecar(b.db, self.station) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(v)) => v
-      // (of no one identity: a list is making them again as this one's, `unname_shared_rows_in_burst`)
-      sql::SqlResult::Ok(None) => match self.shared_viewer { Some(v) => v; None => return sql::SqlResult::Ok(()) }
+      sql::SqlResult::Ok((v_opt, sc)) => {
+        has_sc = Some(sc)
+        if !sc {
+          self.rd.hot_chats.sidecar_table_checked_db = Some(b.db)
+          self.rd.hot_chats.sidecar_table_present = true
+          if self.rd.hot_chats.sidecar_probe.settle(b.db) != store::DbSettle::Unusable && self.rd.hot_chats.sidecar_probe.is_valid() {
+            self.rd.hot_chats.sidecar_empty_station = self.station
+          }
+        } else {
+          self.rd.hot_chats.sidecar_empty_station = ""
+        }
+        match v_opt {
+          Some(v) => v
+          // (of no one identity: a list is making them again as this one's, `unname_shared_rows_in_burst`)
+          None => match self.shared_viewer { Some(v) => v; None => return sql::SqlResult::Ok((false, has_sc)) }
+        }
+      }
     }
   }
-  self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new(), me=Some(viewer.me))
+  match self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new(), me=Some(viewer.me)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((true, has_sc))
+  }
 }
 
 /// The identity the shared rows kept were made for and what it knows (`shared_meta`), None where none is kept.
@@ -1034,7 +1071,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
       Some(th) => Some(base_codec::parse_int64_str(marks.get("read:" + th.to_string()).unwrap_or("")).unwrap_or(0L))
       None => None
     }
-    let projected = project_shared_marks(held, said, me.unwrap_or(self.answered_as()), selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
+    let projected = project_shared_marks(held, said, me.unwrap_or(self.answered_as()), selves, mark, hidden_known, muted_known, confirmed_read=conf_read, viewer_id=self.viewer_id)
     match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior_row=Some(existing), place=shared_row_place(projected), need_counts~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
@@ -1387,13 +1424,23 @@ fn StationEvents::drop_unlisted_shared_in_burst(
   changed : Array[String],
 ) -> sql::SqlResult[Unit] {
   let ids : Array[base_codec::Json] = []
-  for row in rows { ids.push(base_codec::json_str(j_str(row, "id"))) }
+  let non_shared : Map[String, Bool] = Map::new()
+  for row in rows {
+    let rid = j_str(row, "id")
+    if is_shared_chat_row(row) { ids.push(base_codec::json_str(rid)) } else if rid.length() > 0 && chat_archive_key(row) == 0 { non_shared.set(rid, true) }
+  }
   let params = [sql::SqlParam::Text(self.station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))]
   let missing = match store::rows_typed(b.db, "SELECT id FROM shared_sidecar WHERE station = ? AND id NOT IN (SELECT value FROM json_each(?))", params, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(xs) => xs
   }
   for id in missing {
+    if non_shared.contains(id) {
+      if let sql::SqlResult::Err(e) = drop_shared_sidecars_in_burst(b, self.station, [id], Some(self.rd.hot_chats)) { return sql::SqlResult::Err(e) }
+      self.shared_events.remove(id)
+      self.woke.shared_dirty_ids.remove(id)
+      continue
+    }
     match self.drop_shared_row_in_burst(b, id, changed) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -1428,73 +1475,4 @@ fn StationEvents::drop_shared_row_in_burst(self : StationEvents, b : sql::Burst,
       sql::SqlResult::Ok(())
     }
   }
-}
-
-fn StationEvents::apply_retold_shared_removals(self : StationEvents, b : sql::Burst, changed : Array[String], watermark~ : SharedWm = SharedWm::none()) -> sql::SqlResult[Unit] {
-  let events = self.uncovered_shared_events(watermark)
-  for id in events.keys() {
-    if events.get(id) is Some(None) {
-      match self.drop_shared_row_in_burst(b, id, changed) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
-fn StationEvents::apply_retold_shared_rows(
-  self : StationEvents,
-  b : sql::Burst,
-  viewer : SharedViewer,
-  changed : Array[String],
-  watermark~ : SharedWm = SharedWm::none(),
-) -> sql::SqlResult[Unit] {
-  let events = self.uncovered_shared_events(watermark)
-  let before = changed.length()
-  // (the rows they will be written over, read once for all of them)
-  let rows : Array[base_codec::Json] = []
-  for id in events.keys() {
-    match events.get(id) {
-      Some(Some(row)) => rows.push(row)
-      _ => ()
-    }
-  }
-  let known = match self.chat_rows_known_in_burst(b, rows) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(k) => k
-  }
-  let held_marks = HeldMarksCache::for_rows(rows)
-  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
-  for id in events.keys() {
-    match events.get(id) {
-      Some(Some(row)) => {
-        let marks = match held_marks.get(b, self.station, row) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(m) => m
-        }
-        match self.upsert_chat_shared_in_burst(b, row, ChatWriteSource::Live, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(put) => {
-            self.note_chat_put(put)
-            if put.changed { changed.push(id) }
-            let cb = self.on_chat_client_key
-            let _ = chat_guard.settle(b.db)
-            match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-            if !chat_guard.is_current(b.db) { known.forget() }
-          }
-        }
-      }
-      Some(None) => match self.drop_shared_row_in_burst(b, id, changed) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      None => ()
-    }
-  }
-  if changed.length() > before { return self.drop_shared_tag_in_burst(b) }
-  sql::SqlResult::Ok(())
 }

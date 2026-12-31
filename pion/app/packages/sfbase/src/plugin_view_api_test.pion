@@ -1486,7 +1486,7 @@ test "plugin_view r18: P1-2 chat.mark_read preserves exact Int64 last.seq across
     let from_typed = chat_item_from_typed(core_bus::TypedChatItem::{
       ..base_typed,
       thread: Some(7L),
-      last: Some(core_bus::TypedRowMessage::{ seq: seq_i64, by: Option::None, preview: "hi" }),
+      last: Some(core_bus::TypedRowMessage::{ seq: seq_i64, by: Option::None, preview: "hi", ts: None, client_key: None }),
     })
     pvt_must(from_typed.last_seq_i64 == Some(seq_i64), "typed last_seq_i64 mismatch for " + seq_s)
     // 3) Plugin hostRows decode path (`pv_clp_decode`)

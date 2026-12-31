@@ -140,12 +140,14 @@ test "w2_153 real SQLite EXPLAIN QUERY PLAN selects chat_thread over chat_unread
     w2g_must(plan.contains("USING INDEX chat_thread"), c.0 + " expected chat_thread, got: " + plan)
     w2g_must(!plan.contains("USING INDEX chat_unread"), c.0 + " must not use chat_unread, got: " + plan)
   }
-  // Confirm semantic execution still matches: read_asked returns c0, set_unread clears c0, legacy clears c1.
+  // Confirm semantic execution still matches: read_asked returns both c0 and legacy c1, set_unread clears c0, legacy clears c1.
   let asked = match db.all(store::sql_chat_rows_read_asked(), params=params) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  w2g_must(asked.length() == 1 && sql::col_text(asked[0], 0) == "c0", "read_asked returned c0")
+  let asked_ids : Array[String] = []
+  for r in asked { asked_ids.push(sql::col_text(r, 0)) }
+  w2g_must(asked_ids.length() == 2 && asked_ids.contains("c0") && asked_ids.contains("c1"), "read_asked returned c0 and legacy c1")
   w2g_must(match db.run(store::sql_chat_set_unread(), params=params) { sql::SqlResult::Ok(1) => true; _ => false }, "set_unread cleared 1")
   w2g_must(match db.run(store::sql_chat_set_unread_legacy_json(), params=params) { sql::SqlResult::Ok(1) => true; _ => false }, "legacy cleared 1")
   db.close()

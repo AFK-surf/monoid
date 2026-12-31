@@ -110,7 +110,7 @@ test "chatSubchats typed view flattens TypedOpenedChat, supports foundText/found
     agents: Some(Rows::of([TypedChatRowAgent::{ runtime: "codex", agent_text: "Codex", maker: Some(TypedMaker::{ id: "openai" }) }])),
     mark: Some("run"), tone: Some("busy"),
     state_text: Some("Working"), state_lead: None, state_lead_text: None, state_rest: None,
-    last: Some(TypedChatRowMessage::{ seq: 3L, by: None, preview: "done soon" }),
+    last: Some(TypedChatRowMessage::{ seq: 3L, by: None, preview: "done soon", ts: None, client_key: None }),
     archived: None, note: None, led: Some(true), since: Some(1234L),
   }
   let plain_hit = TypedSubchatHit::of(o, None, None)

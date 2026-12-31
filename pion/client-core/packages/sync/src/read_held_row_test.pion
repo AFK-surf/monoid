@@ -237,14 +237,16 @@ fn rhr_marks_now(core : ClientCore, threads : Array[Int], whole : Bool) -> Unit 
   }
 }
 
-fn rhr_answer_put(station : RhrStation, ok : Bool) -> Unit {
+fn rhr_answer_put(station : RhrStation, status : Int) -> Unit {
   rhr_must(station.held_puts.length() > station.taken[0], "a PUT is held")
   let k = station.held_puts[station.taken[0]]
   station.taken[0] += 1
-  if ok {
-    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":3}".to_bytes() }))
-  } else {
+  if status >= 200 && status < 300 {
+    k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [("content-type", "application/json")], body: "{\"n\":3}".to_bytes() }))
+  } else if status == 0 {
     k(effect::Exit::Failed(effect::EffectError::IoError("timeout")))
+  } else {
+    k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [("content-type", "application/json")], body: "{\"error\":\"refused\"}".to_bytes() }))
   }
 }
 
@@ -271,7 +273,7 @@ test "read held row [1]: a read asked is shown read on the list's row at once, w
   rhr_pump(rt, 15000)
   rhr_must(!rhr_row_unread(core, sub_id), "row still read 15 s into the held PUT")
   rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark still read 15 s into the held PUT")
-  rhr_answer_put(station, true)
+  rhr_answer_put(station, 200)
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read after the PUT's 2xx")
   core.stop()
@@ -294,7 +296,7 @@ test "read held row [2]: a scoped marks read with the old position, answered whi
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read after a whole stale marks reply while PUT is held")
   rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark read after stale marks replies while PUT is held")
-  rhr_answer_put(station, true)
+  rhr_answer_put(station, 200)
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read after the PUT's 2xx")
   core.stop()
@@ -312,7 +314,7 @@ test "read held row [3]: a marks read sent before the PUT's 2xx and answered aft
   rhr_marks_now(core, [7], false)
   rhr_pump(rt, 100)
   rhr_must(station.held_marks.length() == station.taken[1] + 1, "scoped marks read held")
-  rhr_answer_put(station, true)
+  rhr_answer_put(station, 200)
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read after the PUT's 2xx")
   rhr_answer_marks(station)
@@ -324,7 +326,7 @@ test "read held row [3]: a marks read sent before the PUT's 2xx and answered aft
   let _ = rt.run_ready()
 }
 
-test "read held row [4]: a failed PUT shows the row unread again as the station took the read, and the read can be asked again" {
+test "read held row [4]: a permanently refused PUT (403) shows the row unread again as the station took the read, while timeout keeps it read and parked" {
   let rt = effect::Runtime::new()
   let station = rhr_station()
   let core = rhr_core(rt, "rhr-4", station)
@@ -332,24 +334,34 @@ test "read held row [4]: a failed PUT shows the row unread again as the station 
   let _ = core.handle_wire("{\"id\":20,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":7,\"n\":3}}")
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read while PUT held")
-  rhr_answer_put(station, false)
+  // Transient timeout keeps row read and parked.
+  rhr_answer_put(station, 0)
   rhr_pump(rt, 100)
-  rhr_must(rhr_row_unread(core, sub_id), "row unread again after the PUT failed")
-  rhr_must(rhr_ws_unread(core, sub_id) == 1, "workspace mark counts it again after the PUT failed")
+  rhr_must(!rhr_row_unread(core, sub_id), "row stays read after timeout")
+  rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark stays 0 after timeout")
+  rhr_must(core.read_recovery.parked.length() == 1, "read parked after timeout")
+  // Reconnect replays PUT; permanent 403 rolls back unread.
+  core.station_reached_again("ws/st")
+  rhr_pump(rt, 100)
+  rhr_must(station.puts[0] == 2, "parked read replayed on reconnect")
+  rhr_answer_put(station, 403)
+  rhr_pump(rt, 100)
+  rhr_must(rhr_row_unread(core, sub_id), "row unread again after 403")
+  rhr_must(rhr_ws_unread(core, sub_id) == 1, "workspace mark counts it again after 403")
   rhr_must(core.effective_read_position("ws/st", 7) == Some(2), "the position is where the station took it")
   let _ = core.handle_wire("{\"id\":21,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":7,\"n\":3}}")
   rhr_pump(rt, 100)
-  rhr_must(station.puts[0] == 2, "read asked again after the failure")
+  rhr_must(station.puts[0] == 3, "read asked again after 403")
   rhr_must(!rhr_row_unread(core, sub_id), "row read again at once")
-  rhr_answer_put(station, true)
+  rhr_answer_put(station, 200)
   rhr_pump(rt, 100)
-  rhr_must(!rhr_row_unread(core, sub_id), "row read after the second PUT's 2xx")
-  rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark read after the second PUT's 2xx")
+  rhr_must(!rhr_row_unread(core, sub_id), "row read after the third PUT's 2xx")
+  rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark read after the third PUT's 2xx")
   core.stop()
   let _ = rt.run_ready()
 }
 
-test "read held row [5]: a read shown at once whose station never took it, the process gone with its PUT on its way, is unread again as the next run starts and is read when seen" {
+test "read held row [5]: a read whose PUT was in flight across restart stays read, resists stale marks, and replays on stream open" {
   let rt = effect::Runtime::new()
   let station = rhr_station()
   let db = rhr_db(rt, "rhr-5")
@@ -361,18 +373,18 @@ test "read held row [5]: a read shown at once whose station never took it, the p
   // (the process ends here: no stop, the PUT never answered)
   let station2 = rhr_station()
   let core2 = rhr_core_on(rt, db, station2, 2L)
-  rhr_must(rhr_row_unread(core2, sub_id), "the next run shows the row unread: the station never took the read")
-  rhr_must(rhr_ws_unread(core2, sub_id) == 1, "and the workspace mark counts it")
-  let _ = core2.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":7}}")
-  let _ = core2.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st\",\"thread\":7,\"end\":true}}}")
-  rhr_pump(rt, 300)
-  rhr_must(station2.puts[0] == 1, "seeing it again sends the read (puts=" + station2.puts[0].to_string() + ")")
-  rhr_must(!rhr_row_unread(core2, sub_id), "row read at once as it is seen")
+  rhr_must(!rhr_row_unread(core2, sub_id), "the next run keeps the row read across restart")
+  rhr_must(rhr_ws_unread(core2, sub_id) == 0, "and the workspace mark stays 0")
+  rhr_must(station2.puts[0] == 1, "restarted core automatically replayed PUT(3) on stream open (puts=" + station2.puts[0].to_string() + ")")
+  rhr_answer_put(station2, 200)
+  rhr_pump(rt, 100)
+  rhr_must(!rhr_row_unread(core2, sub_id), "row remains read after replay 2xx")
+  rhr_must(rhr_mark_read(core2) == 3, "shared_mark committed after replay 2xx")
   core2.stop()
   let _ = rt.run_ready()
 }
 
-test "read held row [6]: an auto read stopped before its PUT went shows the row unread again" {
+test "read held row [6]: an auto read stopped before its PUT went persists and stays read across stop, replaying on next start" {
   let rt = effect::Runtime::new()
   let station = rhr_station()
   let db = rhr_db(rt, "rhr-6")
@@ -385,22 +397,28 @@ test "read held row [6]: an auto read stopped before its PUT went shows the row 
   rhr_must(!rhr_row_unread(core, sub_id), "row read at once as it is seen")
   core.stop()
   let _ = rt.run_ready()
-  rhr_must(station.puts[0] == 0, "no PUT went")
-  rhr_must(rhr_row_unread(core, sub_id), "row unread again: the read never went")
+  rhr_must(station.puts[0] == 0, "no PUT went before stop")
+  rhr_must(!rhr_row_unread(core, sub_id), "row stays read across stop")
+  core.start()
+  rhr_pump(rt, 300)
+  rhr_must(station.puts[0] == 1, "parked auto read replayed on next start")
+  rhr_answer_put(station, 200)
+  rhr_pump(rt, 100)
+  rhr_must(!rhr_row_unread(core, sub_id), "row confirmed read after replay")
+  core.stop()
+  let _ = rt.run_ready()
 }
 
 fn rhr_parked(name : String, ok : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let station = rhr_station()
   let db = rhr_db(rt, name)
-  // (the core as it comes up offline: its own read parked till the station's stream opens, `b6c2a_r2_review_test`)
   let core = ClientCore::new("ws", "ws/st", rt, db, core_offline_transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub("u-alice")
   let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
   core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
   let _ = store::upsert_workspace(db, "ws", "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st\",\"name\":\"studio\",\"online\":true}]}", confirmed=Some(1000L))
   core.attach_station_transport("ws/st", station.tr, workspace="ws")
-  // (the chat as the last run left it: its row unread, read to 2 of 3)
   core.local_outbox.set_online(true)
   core.start()
   rhr_pump(rt, 300)
@@ -419,13 +437,13 @@ fn rhr_parked(name : String, ok : Bool) -> Unit {
   rhr_pump(rt, 300)
   rhr_must(station.puts[0] == 1, "the read goes as the station's stream opens (puts=" + station.puts[0].to_string() + ")")
   rhr_must(!rhr_row_unread(core, sub_id), "row still read while its PUT is held")
-  rhr_answer_put(station, ok)
+  rhr_answer_put(station, if ok { 200 } else { 403 })
   rhr_pump(rt, 100)
   if ok {
     rhr_must(!rhr_row_unread(core, sub_id), "row read once the station took it")
     rhr_must(rhr_ws_unread(core, sub_id) == 0, "workspace mark read once the station took it")
   } else {
-    rhr_must(rhr_row_unread(core, sub_id), "row unread again: the station did not take the read")
+    rhr_must(rhr_row_unread(core, sub_id), "row unread again: the station refused with 403")
     rhr_must(rhr_ws_unread(core, sub_id) == 1, "workspace mark counts it again")
   }
   core.stop()
@@ -459,9 +477,9 @@ fn rhr_marks_then_fail(name : String, whole : Bool) -> Unit {
   rhr_pump(rt, 100)
   rhr_must(!rhr_row_unread(core, sub_id), "row read after the marks answer while PUT is held")
   rhr_must(rhr_mark_read(core) <= 2, "the viewer's mark written is only what the station took: " + rhr_mark_read(core).to_string())
-  rhr_answer_put(station, false)
+  rhr_answer_put(station, 403)
   rhr_pump(rt, 100)
-  rhr_must(rhr_row_unread(core, sub_id), "row unread again after the PUT failed")
+  rhr_must(rhr_row_unread(core, sub_id), "row unread again after 403")
   rhr_must(rhr_ws_unread(core, sub_id) == 1, "workspace mark counts it again")
   rhr_must(rhr_mark_read(core) <= 2, "the viewer's mark still only what the station took")
   let _ = core.handle_wire("{\"id\":21,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":7,\"n\":3}}")
@@ -493,9 +511,12 @@ fn rhr_marks_then_gone(name : String, whole : Bool) -> Unit {
   // (the process ends here: no stop, the PUT never answered)
   let station2 = rhr_station()
   let core2 = rhr_core_on(rt, db, station2, 2L)
-  rhr_must(rhr_row_unread(core2, sub_id), "the next run shows the row unread")
-  rhr_must(rhr_ws_unread(core2, sub_id) == 1, "and the workspace mark counts it")
-  rhr_must(rhr_mark_read(core2) <= 2, "the viewer's mark only what the station took")
+  rhr_must(!rhr_row_unread(core2, sub_id), "the next run keeps the row read across restart")
+  rhr_must(rhr_ws_unread(core2, sub_id) == 0, "and the workspace mark stays 0")
+  rhr_must(rhr_mark_read(core2) <= 2, "the viewer's mark only what the station took until replay 2xx")
+  rhr_answer_put(station2, 200)
+  rhr_pump(rt, 100)
+  rhr_must(rhr_mark_read(core2) == 3, "the viewer's mark advances after replay 2xx")
   core2.stop()
   let _ = rt.run_ready()
 }
@@ -530,9 +551,9 @@ test "read held row [9]: the rows shown read at once, and put back as the PUT fa
   rhr_pump(rt, 100)
   rhr_must(station.puts[0] == 1, "PUT sent")
   rhr_must(rhr_told_rows(core), "the rows shown read are told while the PUT is held")
-  rhr_answer_put(station, false)
+  rhr_answer_put(station, 403)
   rhr_pump(rt, 100)
-  rhr_must(rhr_told_rows(core), "the rows put back are told as the PUT fails")
+  rhr_must(rhr_told_rows(core), "the rows put back are told as the PUT is refused with 403")
   core.stop()
   let _ = rt.run_ready()
 }
@@ -547,13 +568,13 @@ test "read held row [10]: a read on its way as the workspace's authorization mov
   core.drop_read_recovery_workspace("ws")
   rhr_must(b6c2a_rst_chat_unread(core.db, "ws/st", "k1"), "row unread again as the authorization moved")
   rhr_must(core.events.woke.reads_asked.length() == 0, "the read no longer shown over the station's rows")
-  rhr_answer_put(station, true)
+  rhr_answer_put(station, 200)
   rhr_pump(rt, 100)
   core.stop()
   let _ = rt.run_ready()
 }
 
-test "read held row [11]: a read on its way as its station is let go of is put back" {
+test "read held row [11]: a read on its way as its station detaches stays read and parked, and replays on reattach" {
   let rt = effect::Runtime::new()
   let station = rhr_station()
   let core = rhr_core(rt, "rhr-11", station)
@@ -561,8 +582,19 @@ test "read held row [11]: a read on its way as its station is let go of is put b
   rhr_pump(rt, 100)
   rhr_must(!b6c2a_rst_chat_unread(core.db, "ws/st", "k1"), "row read while PUT held")
   core.detach_station_transport("ws/st")
-  rhr_must(b6c2a_rst_chat_unread(core.db, "ws/st", "k1"), "row unread again as its station was let go of")
-  rhr_must(core.events.woke.reads_asked.length() == 0 && core.events.woke.reads_confirmed.length() == 0, "nothing of it kept by the station's stream")
+  rhr_must(!b6c2a_rst_chat_unread(core.db, "ws/st", "k1"), "row stays read across temporary detach")
+  rhr_must(core.read_recovery.parked.get(rr_thread_key("ws/st", 7)) == Some(7L), "read parked across temporary detach")
+  // Late 2xx from detached transport is ignored (in_flight cleared).
+  rhr_answer_put(station, 200)
+  rhr_pump(rt, 50)
+  rhr_must(rhr_mark_read(core) <= 2, "late reply from detached transport ignored")
+  let station2 = rhr_station()
+  core.attach_station_transport("ws/st", station2.tr, workspace="ws")
+  rhr_pump(rt, 200)
+  rhr_must(station2.puts[0] == 1, "reattach replayed parked PUT(3)")
+  rhr_answer_put(station2, 200)
+  rhr_pump(rt, 100)
+  rhr_must(rhr_mark_read(core) == 3, "replayed PUT committed shared_mark=3")
   core.stop()
   let _ = rt.run_ready()
 }
@@ -607,13 +639,15 @@ test "read held row [13]: a row with no last message shown read is put back as t
   let _ = core.handle_wire("{\"id\":20,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":8,\"n\":1}}")
   rhr_pump(rt, 100)
   rhr_must(!b6c2a_rst_chat_unread(core.db, "ws/st", "k8"), "shown read at once")
-  rhr_answer_put(station, false)
+  rhr_answer_put(station, 403)
   rhr_pump(rt, 100)
-  rhr_must(b6c2a_rst_chat_unread(core.db, "ws/st", "k8"), "put back unread as the PUT failed")
-  // (a thread with no row here: nothing shown over the station's rows, which come as the station says)
+  rhr_must(b6c2a_rst_chat_unread(core.db, "ws/st", "k8"), "put back unread as the PUT was refused with 403")
+  // (a thread with no row here: `reads_asked` still guards late-arriving rows while its PUT is in flight)
   let _ = core.handle_wire("{\"id\":21,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":9,\"n\":4}}")
   rhr_pump(rt, 100)
-  rhr_must(core.events.woke.reads_asked.get(9L).is_none(), "no read shown for a thread with no row here")
+  rhr_must(core.events.woke.reads_asked.get(9L) == Some(4L), "reads_asked guards a thread with no row here while PUT is in flight")
+  rhr_answer_put(station, 200)
+  rhr_pump(rt, 100)
   core.stop()
   let _ = rt.run_ready()
 }

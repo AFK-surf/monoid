@@ -728,7 +728,7 @@ fn nt_opened_group(n : Int) -> sfbase::NoticeGroupInfo {
     items.push(nt_opened_item(i, title="子任务 " + i.to_string() + "：核对 CI 与离屏对比图", maker=mk.0, runtime=mk.1))
   }
   let last = items[n - 1]
-  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: true, items }
+  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: true, items, last_notice_seq_i64: last.notice_last_seq_i64 }
 }
 
 ///|
@@ -908,7 +908,7 @@ test "openedChat find counts rendered title without stripped prefix, highlights 
   let chat_k = "ws1/st1\u{1}s1"
   let items = [m1, m2]
   let last = items[1]
-  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items }
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items, last_notice_seq_i64: last.notice_last_seq_i64 }
   let t = nt_run(320.0, fn() { g }, platform=2, comma=true)
   let finding = findings.untracked()
   finding.chat.set(chat_k)
@@ -945,7 +945,7 @@ test "openedChat mixed group announces only the rows opened for the reader and s
     nt_opened_item(1, title="普通子任务"),
     nt_opened_item(2, title="代开子任务", for_person=true),
   ]
-  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items }
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items, last_notice_seq_i64: 2L }
   let t = nt_run(760.0, fn() { g }, platform=0, comma=true)
   if nt_says(t, "已为你创建") || t.query(.Button, label="普通子任务") is None || t.query(.Button, label="已为你创建 代开子任务") is None {
     panic("only the second row should announce a chat opened for the reader: " + nt_drawn(t))
@@ -1058,7 +1058,7 @@ fn nt_group(n : Int, changed~ : Bool = false, from~ : Double = 0.0) -> sfbase::N
     items.push(if changed && i == n { nt_changed(ts="run" + i.to_string(), seq=i, made=made) } else { nt_msg(words="第 " + i.to_string() + " 件事", seq=i, ts="run" + i.to_string(), made=made) })
   }
   let last = items[n - 1]
-  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: false, items }
+  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: false, items, last_notice_seq_i64: last.notice_last_seq_i64 }
 }
 
 ///|
@@ -1556,7 +1556,7 @@ test "openedChat group updates row status dynamically via NoticeGroupLoader" {
     failed: false,
     last_said: false,
     opened_chats: true,
-    items: [],
+    items: [], last_notice_seq_i64: 2L,
   }
   let loader = NoticeGroupLoader::{
     load_range: fn(lo, hi) {

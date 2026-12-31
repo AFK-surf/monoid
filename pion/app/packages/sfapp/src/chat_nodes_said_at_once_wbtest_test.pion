@@ -116,7 +116,7 @@ fn sao_run(screen : (String, Double, Double, Int), case : SaoCase, late : Option
       Option::None => ()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_nodes_said_at_once_wbtest.mbt:119:11-119:89@stillfail")
   t.set_rows_on_pixels(on_pixels)
   t.run_for(ui::move_most_ms)

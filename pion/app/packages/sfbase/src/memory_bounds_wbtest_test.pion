@@ -607,7 +607,7 @@ test "viewer_from_tab preserves whole image after ChatImages::trim_idle and reta
   let other_key = "mem:preview/st/k//w/other-near.png"
   ui::add_image(k_key, bounds_bytes(60))
   ui::add_image(other_key, bounds_bytes(40))
-  let chat = ChatRef::{ station: "st", session: "s-tab", title: "t", station_name: "Willow" }
+  let chat = ChatRef::{ station: "st", session: "s-tab", title: "t", station_name: "Willow", chat_id: "" }
   let f = TabFull::{ chat: chat, tab: "t1" }
   let tab_v = new_viewer("st", "k", bounds_attachment("tab.png"), Option::None, .NoSteps)
   tab_v.image = k_key

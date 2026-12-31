@@ -246,7 +246,7 @@ fn build_station_mark_summary(
   st_fg : Array[String],
   st_unsent : Map[Int, base_codec::Json],
   st_active : Map[Int, Bool],
-  st_sent_in : Map[Int, Int],
+  st_sent_in : Map[Int64, Int64],
   outbox_rev : Int,
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
@@ -311,7 +311,7 @@ fn build_station_mark_slice(
   st_fg : Array[String],
   st_unsent : Map[Int, base_codec::Json],
   st_active : Map[Int, Bool],
-  st_sent_in : Map[Int, Int],
+  st_sent_in : Map[Int64, Int64],
   outbox_rev : Int,
   st_logins : Array[(String, String, Option[Int64])],
   lang : String,
@@ -321,6 +321,9 @@ fn build_station_mark_slice(
   memo : MarksMemo,
   prev_slice : Option[MarksStationSlice],
   st_reach : Map[Int, Int],
+  db_opt : Option[sql::Sql] = None,
+  viewer_email : String = "",
+  viewer_id : String = "",
 ) -> MarksStationSlice {
   let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, core_bus::TypedMarkItem)] = []
@@ -370,7 +373,8 @@ fn build_station_mark_slice(
         let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
         match prev_rows.get(row.id) {
           Some(p) if physical_equal(p.row, row) && p.tone == tone && p.failure == failure_opt &&
-          marks_same_unsent(p.unsent, unsent_opt) && p.login == login && p.program == program && p.login_ends == login_ends => {
+          marks_same_unsent(p.unsent, unsent_opt) && p.login == login && p.program == program && p.login_ends == login_ends &&
+          !(tone == "done" && row.last_seq_i64.is_none() && p.item.seq != row.said_seq_i64) => {
             row_items.set(row.id, p)
             marked_items.push((urgency, at_ms, p.item))
             continue
@@ -391,13 +395,13 @@ fn build_station_mark_slice(
           }
           None => row.what_of(lang)
         }
-        let thread : Option[Int64] = match row.thread {
-          Some(th) => if th >= 0 { Some(th.to_int64()) } else { None }
-          None => None
+        let thread : Option[Int64] = match row.thread_i64 {
+          Some(th) if th >= 0L => Some(th)
+          _ => None
         }
         let seq : Option[Int64] = match marks_item_seq(tone, row) {
-          Some(sq) => if sq >= 0 { Some(sq.to_int64()) } else { None }
-          None => None
+          Some(sq) if (tone == "done" && sq > 0L) || (tone != "done" && sq >= 0L) => Some(sq)
+          _ => None
         }
         let failure : Option[String] = match failure_opt {
           Some(fk) => if tone == "alert" { Some(fk) } else { None }
@@ -588,12 +592,14 @@ pub fn project_workspace_marks(
   summary_need_items : Option[(String) -> Bool] = None,
   summary_keys : Option[(String) -> Array[String]] = None,
   before_workspaces : Option[(Array[String]) -> Unit] = None,
+  viewer_marks : Option[ViewerMarks] = None,
 ) -> sql::SqlResult[core_bus::TypedWorkspaceMarksView] {
   let bk = parse_badge_kinds(prefs)
   let me_json = marks_viewer(viewer_email, viewer_id)
 
   let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
   kept.set_db_and_viewer(db.id, viewer_id, viewer_email, lang)
+  kept.viewer_marks = viewer_marks
   let topology = match kept.marks_topology(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(t) => t
@@ -648,7 +654,7 @@ pub fn project_workspace_marks(
     let st_logins_all : Array[Array[(String, String, Option[Int64])]] = []
     let st_unsent_all : Array[Map[Int, base_codec::Json]] = []
     let st_active_all : Array[Map[Int, Bool]] = []
-    let st_sent_in_all : Array[Map[Int, Int]] = []
+    let st_sent_in_all : Array[Map[Int64, Int64]] = []
     let st_outbox_revs : Array[Int] = []
     let st_changing_all : Array[MarksChanging] = []
     let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], Int)] = []
@@ -773,7 +779,7 @@ pub fn project_workspace_marks(
           let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, kept, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, kept, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach), db_opt=Some(db), viewer_email=viewer_email, viewer_id=viewer_id)
           }
           kept.slices.set(slice_key, built_slice)
           built_slice

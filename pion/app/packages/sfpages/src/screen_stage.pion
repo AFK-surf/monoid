@@ -1433,7 +1433,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   })
   .on_menu(fn(m) {
     if sf::pointer_rests() {
-      screen_mouse_menu(pg, m)
+      screen_mouse_menu(stage, pg, m)
     }
   })
   // the wheel over it is its own (a mouse's, sent to the screen)
@@ -2405,7 +2405,7 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag, my_sta
       u.fling.stop()
       m.down = true
       m.down_stage = my_stage
-      match u.catcher {
+      match screen_catcher_for(u, stage) {
         Some(k) => {
           ui::key_catcher_focus_set(k, true)
           // (where typing is likeliest to go: where it pressed, the screen's own caret not being known here)
@@ -2528,7 +2528,7 @@ fn screen_mouse_moved(stage : view::View, pg : ScreenPage, my_stage : Int) -> Un
 ///|
 /// The mouse's secondary button on the stage: a right click where it is (Ctrl-click is the system's own right click: no
 /// ⌃ round it), while driving it; it gives it the keyboard as a press does.
-fn screen_mouse_menu(pg : ScreenPage, menu : view::Menu) -> Unit {
+fn screen_mouse_menu(stage : view::View, pg : ScreenPage, menu : view::Menu) -> Unit {
   let s = pg.s
   let u = pg.u
   if !s.driving() {
@@ -2537,7 +2537,7 @@ fn screen_mouse_menu(pg : ScreenPage, menu : view::Menu) -> Unit {
     }
     return
   }
-  match u.catcher {
+  match screen_catcher_for(u, stage) {
     Some(k) => ui::key_catcher_focus_set(k, true)
     Option::None => ()
   }

@@ -14,6 +14,14 @@ fn restarted_midway(o : HandOut) -> String {
   o.lang.tr("station.move.restartedMidway",[("station",to_shown(o))])
 }
 
+// Carry an explicit `held` flag forward from `meta` without fabricating one for legacy records that lack it.
+fn copy_held(meta : base_codec::Json, extra : Array[(String,base_codec::Json)]) -> Unit {
+  match station_common::json_bool_field(meta,"held") {
+    Some(h) => extra.push(("held",base_codec::json_bool(h)))
+    None => ()
+  }
+}
+
 // At start and before each turn: what a hand-over from here still owes the other station (handover.ts `#go` at
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
@@ -68,10 +76,8 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
         let why = match jstr(meta,"error") { "" => restarted_midway(o); e => e }
         let ok_extra : Array[(String,base_codec::Json)] = [("error",base_codec::json_str(why))]
         let err_extra : Array[(String,base_codec::Json)] = [("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true))]
-        match station_common::json_bool_field(meta,"held") {
-          Some(h) => { ok_extra.push(("held",base_codec::json_bool(h))); err_extra.push(("held",base_codec::json_bool(h))) }
-          None => ()
-        }
+        copy_held(meta,ok_extra)
+        copy_held(meta,err_extra)
         match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
           Ok(_) => { let _ = note_out(w,o,"failed",ok_extra,at=Some(orig_at)) }
           Err(_) => { let _ = note_out(w,o,"failed",err_extra,at=Some(orig_at)) }
@@ -124,6 +130,18 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           }
         }
         Some(false) => {
+          // Demote `gone` -> `deciding` on disk before deleting `handed_over`, so a crash or failed write
+          // afterwards cannot leave `step == "gone"` with `handed == 0` (which would misreport `done{ended:true}`).
+          if step == "gone" {
+            match write_private(out_meta(data,id),base_codec::json_stringify(with_step(meta,"deciding"))) {
+              Ok(_) => ()
+              Err(e) => {
+                io_eprintln(w,"handover: " + id + " not demoted before take-back: " + e)
+                db.close()
+                return
+              }
+            }
+          }
           // (that station holds none of it: it goes on here, said gone nowhere. On the disk before the file says so: by that the other
           // station is owed a drop alone, and a power cut must not bring back that the chat went)
           let take_back = fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
@@ -131,7 +149,15 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
             Ok(())
           }
           match (match db.set_synchronous_full(drive=true) { Ok(_) => db.tx(take_back); Err(e) => Err(e) }) {
-            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))],at=Some(orig_at)); (hooks.changed)(o.keys); settled() }
+            Ok(_) => {
+              let extra : Array[(String,base_codec::Json)] = [("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))]
+              copy_held(meta,extra)
+              (hooks.changed)(o.keys)
+              match note_out(w,o,"failed",extra,at=Some(orig_at)) {
+                Ok(_) => settled()
+                Err(e) => io_eprintln(w,"handover: " + id + " not marked failed: " + e)
+              }
+            }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }
         }

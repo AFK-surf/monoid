@@ -218,3 +218,174 @@ pub fn read_chat_apart_delta_rows(
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
+
+/// One row from `sql_chat_counts_apart` / `CHAT_COUNTS_APART`, shared across `chat_group_buckets`
+/// and `chat_count_buckets` within a single `project_chats` read so apart rows are never queried twice.
+pub struct ChatApartCountRow {
+  pub rowid : String
+  pub station : String
+  pub project : Option[String]
+  pub run : Int
+  pub group_run : Int
+  pub asks : Int
+  pub done : Int
+  pub alert : Int
+  pub last_active : Int64
+  pub active : Int
+}
+
+/// Per-call cache of `sql_chat_counts_apart` rows, valid only within a single synchronous projection call.
+pub struct ChatApartScanCache {
+  mut sig : String
+  rows_by_station : Map[String, Array[ChatApartCountRow]]
+  covered_stations : Map[String, Bool]
+}
+
+pub fn ChatApartScanCache::new() -> ChatApartScanCache {
+  ChatApartScanCache::{ sig: "", rows_by_station: Map::new(), covered_stations: Map::new() }
+}
+
+fn apart_scan_sig(q : ChatWindowQuery, f : ChatListFilter) -> String {
+  let parts : Array[base_codec::Json] = [
+    base_codec::json_bool(q.mine),
+    base_codec::json_int(q.hidden),
+    base_codec::json_bool(q.watching),
+    base_codec::json_int(f.project_mode),
+    base_codec::json_str(f.project),
+    base_codec::json_bool(f.unread),
+    base_codec::json_str(keyed_apart(q.apart_threads)),
+    base_codec::json_str(keyed_apart(q.apart_sessions)),
+  ]
+  base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+fn apart_scan_take(
+  cache : ChatApartScanCache,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  stations : Map[String, Bool],
+) -> Option[Array[ChatApartCountRow]] {
+  let sig = apart_scan_sig(q, f)
+  if cache.sig != sig { return None }
+  for st in stations.keys() {
+    if !cache.covered_stations.contains(st) { return None }
+  }
+  let out : Array[ChatApartCountRow] = []
+  for st in stations.keys() {
+    match cache.rows_by_station.get(st) {
+      Some(xs) => { for x in xs { out.push(x) } }
+      None => ()
+    }
+  }
+  Some(out)
+}
+
+fn apart_scan_store(
+  cache : ChatApartScanCache,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  stations : Map[String, Bool],
+  rows : Array[ChatApartCountRow],
+) -> Unit {
+  let sig = apart_scan_sig(q, f)
+  if cache.sig != sig {
+    cache.sig = sig
+    cache.rows_by_station.clear()
+    cache.covered_stations.clear()
+  }
+  for st in stations.keys() {
+    cache.covered_stations.set(st, true)
+    cache.rows_by_station.set(st, [])
+  }
+  for r in rows {
+    match cache.rows_by_station.get(r.station) {
+      Some(xs) => xs.push(r)
+      None => ()
+    }
+  }
+}
+
+/// `CHAT_COUNTS_GROUPS` variant that also projects `sum(b.run) AS st_run` (element 9 of each
+/// group array) so `read_chat_group_sums_by_station` supplies exact `list.count` totals and
+/// `list.count` skips its duplicate `CHAT_COUNTS_LIST` scan of `chat_counts`.
+pub fn sql_chat_counts_groups_with_run() -> String {
+  "SELECT json_group_array(json_array(b.station, (CASE WHEN b.project_null THEN NULL ELSE b.project END), b.n, b.run, b.asks, b.done, (SELECT l.last_active FROM chat AS l INDEXED BY chat_group\n" +
+  "    WHERE l.station = b.station AND l.archived = 0 AND coalesce(l.led, 0) = 0 AND l.project IS (CASE WHEN b.project_null THEN NULL ELSE b.project END)\n" +
+  "      AND (?2 = 0 OR l.mine = 1) AND (?3 = 2 OR coalesce(l.hidden, 0) = ?3)\n" +
+  "    AND (?4 = 0 OR l.watched = 1) AND (?7 = 0 OR l.unread = 1)\n" +
+  "    ORDER BY l.last_active DESC LIMIT 1), b.alert, b.active, b.st_run)) FROM (\n" +
+  "    SELECT b.station, b.project, b.project_null, sum(b.n) AS n, sum(b.group_run) AS run, sum(b.run) AS st_run,\n" +
+  "      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END) AS active FROM chat_counts AS b WHERE b.station IN (SELECT value FROM json_each(?1)) AND (?2 = 0 OR b.mine = 1) AND (?3 = 2 OR coalesce(b.hidden, 0) = ?3)\n" +
+  "    AND (?4 = 0 OR b.watched = 1) AND (?7 = 0 OR b.unread = 1)\n" +
+  "    AND (?5 = 0 OR (?5 = 1 AND coalesce(b.project, '') = '') OR (?5 = 2 AND b.project_null = 0 AND b.project = ?6)) GROUP BY b.station, b.project, b.project_null\n" +
+  "  ) AS b"
+}
+
+fn resolve_bucket_latest(
+  db : sql::Sql,
+  args : Array[sql::SqlParam],
+  need_seek : Array[(ChatBucketGroup, Array[String])],
+) -> sql::SqlResult[Unit] {
+  if need_seek.length() == 1 {
+    let (row, ids) = need_seek[0]
+    let project = match row.project { Some(p) => sql::SqlParam::Text(p); None => sql::SqlParam::Null }
+    let ps = [sql::SqlParam::Text(row.station), args[1], args[2], args[3], project, json_array_param(ids), args[6]]
+    return match row_typed(db, CHAT_COUNTS_LATEST, ps, fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(at)) => { row.latest = at; sql::SqlResult::Ok(()) }
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(())
+    }
+  }
+  if need_seek.length() < 2 { return sql::SqlResult::Ok(()) }
+  let batch : Array[base_codec::Json] = []
+  for item in need_seek {
+    let (row, ids) = item
+    let proj_j = match row.project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
+    let id_js : Array[base_codec::Json] = []
+    for id in ids { id_js.push(base_codec::json_str(id)) }
+    batch.push(base_codec::json_arr([base_codec::json_str(row.station), proj_j, base_codec::json_arr(id_js)]))
+  }
+  let ps = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(batch))), args[1], args[2], args[3], args[6]]
+  match db.query_each(sql_chat_counts_latest_batch(), ps, fn(r : sql::SqlRow) -> Bool {
+    let idx = r.col_int(0)
+    if idx >= 0 && idx < need_seek.length() {
+      if let Some(at) = r.col_opt_int64(1) { need_seek[idx].0.latest = at }
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Batched replacement for repeated `CHAT_COUNTS_LATEST` seeks in `chat_group_buckets`:
+/// `?1` is a JSON array of `[station, project_or_null, [excluded_rowid_strs...]]`, `?2..?5` are
+/// `(mine, hidden, watching, unread)`. Uses `INDEXED BY chat_group` in a correlated scalar subquery
+/// (no bare `json_each` JOIN) so K groups execute in 1 SQL round trip.
+pub fn sql_chat_counts_latest_batch() -> String {
+  "SELECT g.key, (SELECT l.last_active FROM chat AS l INDEXED BY chat_group " +
+  "WHERE l.station = json_extract(g.value, '$[0]') AND l.archived = 0 AND coalesce(l.led, 0) = 0 " +
+  "AND l.project IS json_extract(g.value, '$[1]') " +
+  "AND (?2 = 0 OR l.mine = 1) AND (?3 = 2 OR coalesce(l.hidden, 0) = ?3) " +
+  "AND (?4 = 0 OR l.watched = 1) AND (?5 = 0 OR l.unread = 1) " +
+  "AND l.rowid NOT IN (SELECT CAST(value AS INTEGER) FROM json_each(json_extract(g.value, '$[2]'))) " +
+  "ORDER BY l.last_active DESC LIMIT 1) FROM json_each(?1) AS g"
+}
+
+/// Batched existence check for pending `client_key` values on one station (single station scan
+/// instead of `sql_chat_by_client_key_any`'s double subquery scan per pending row).
+pub fn sql_chat_client_keys_exist() -> String {
+  "SELECT DISTINCT c.client_key FROM chat AS c WHERE c.station = ?1 AND c.client_key IS NOT NULL AND c.client_key IN (SELECT value FROM json_each(?2))"
+}
+
+pub fn chat_client_keys_exist(db : sql::Sql, station : String, keys : Array[String]) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  if station.length() == 0 || keys.length() == 0 { return sql::SqlResult::Ok(out) }
+  match db.query_each(sql_chat_client_keys_exist(), [sql::SqlParam::Text(station), json_array_param(keys)], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_text(0), true)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}

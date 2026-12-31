@@ -61,7 +61,7 @@ fn tape_chat(platform : Int, w : Double, h : Double, width? : String, height? : 
 
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/tape_wbtest.mbt:46:11-46:89@stillfail")
   if width != "" {
     say_room(t, width, height)
@@ -219,7 +219,7 @@ test "in Comma's look the window's buttons stand on its window bar's keys' line,
   let made = fn() -> sfbase::Source {
     if kept.length() == 0 {
       kept.push(sffixture::fixture("chat"))
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     }
     kept[0]
   }
@@ -250,7 +250,7 @@ test "in Comma's look on the tape the sidebar's first row and the rail's first p
   let made = fn() -> sfbase::Source {
     if kept.length() == 0 {
       kept.push(sffixture::fixture("chat"))
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     }
     kept[0]
   }
@@ -302,7 +302,7 @@ test "in Comma's look off the tape Windows, Linux and web leave no blank titleba
     let made = fn() -> sfbase::Source {
       if kept.length() == 0 {
         kept.push(sffixture::fixture("chat"))
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       }
       kept[0]
     }
@@ -565,7 +565,7 @@ test "on the tape a chat brought over while its view is on its way: the page com
   new_run()
   let src = sffixture::round_trip(sffixture::fixture("chat"), tape_core_late_ms)
   let read = fn(session : String) { collections::ordered_map_contains_mapkey(sfbase::readings, "ws1/st1\u{1}" + session) }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_wbtest.mbt:416:11-416:100@stillfail")
   t.draw()
   // the workspace, its list and the chat, their topics one after another
@@ -576,7 +576,7 @@ test "on the tape a chat brought over while its view is on its way: the page com
   let (nx, _) = collections::opt_unwrap(t.find("新建对话"))
   // opened and brought over (as 新建对话 is) while its view is on its way: the chat before stays on the page, the tape
   // where it is
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   sfdesk::bring_page()
   t.run_for(tape_core_late_ms / 2.0)
   if !(match sfbase::app.nav.top() { .Chat(at) => if (at.session == "s-c2") { true } else { false }, _ => false }) { panic("assertion failed at tape_wbtest.mbt:429: the stack has it") }
@@ -654,7 +654,7 @@ fn tape_flung(keep : Bool) -> Array[String] {
   // (many weeks of chats in the sidebar: far to fling)
   new_run()
   let src = sffixture::fixture("long")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=690.0, h=840.0, platform=2, loc="src/sfapp/tape_wbtest.mbt:505:11-505:100@stillfail")
   say_room(t, "medium", "medium")
   t.run_for(ui::move_most_ms)
@@ -793,7 +793,7 @@ test "on the tape a chat opened from the page in use goes over it, as on a phone
   let t = tape_chat(2, 690.0, 840.0, width="medium", height="medium")
   page_over(t, 690.0)
   // a chat opened from the page in use (a link in a message, ⌘K there): over it, sliding in
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(other))
   t.run_for(page_local_ms + ui::move_most_ms)
   if !(sfbase::app.nav.depth() == 3) { panic("assert_eq failed at tape_wbtest.mbt:646") }
@@ -1124,7 +1124,7 @@ fn composer_and_panel(t : ui::Tester) -> Option[(ui::Laid, ui::Laid)] {
 test "on a Mac's tape each panel's corners follow the window's where it stands at its edge, the others the ladder's" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=690.0, h=840.0, platform=0, window_corner=16.0, loc="src/sfapp/tape_wbtest.mbt:949:11-949:120@stillfail")
   t.run_for(ui::move_most_ms)
   // the window's 16, 6 in: 11.2
@@ -1642,7 +1642,7 @@ test "on the tape a settings page chosen in their list shows beside it, pressed 
 test "on the tape, a chat's service opened from the chat in use: over the whole window, nothing of the tape moving, back the chat in use; with ⌘ held, its side panel comes over with it, the chat beside" {
   new_run()
   let src = sffixture::fixture("chat-jobs")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_wbtest.mbt:1445:11-1445:100@stillfail")
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.tape.get()) { panic("assertion failed at tape_wbtest.mbt:1447: expected true") }
@@ -1667,7 +1667,7 @@ test "on the tape, a chat's service opened from the chat in use: over the whole 
   t.hold_mods(0)
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   if !(sfdesk::side_now(src, r).1 == "service:j-web") { panic("assert_eq failed at tape_wbtest.mbt:1470") }
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("assert_eq failed at tape_wbtest.mbt:1471") }
 }
@@ -2352,7 +2352,7 @@ test "medium tape Page keeps peeking sidebar live without view::transition" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1900@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0 + 300.0)
   if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
@@ -2430,7 +2430,7 @@ test "medium tape Panel pauses hidden sidebar without unsubscribing chats" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1901@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0 + 300.0)
   if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
@@ -2509,7 +2509,7 @@ test "folded desktop pauses sidebar and wakes first-frame even under hover" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1902@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
   let subs_base = tape_map_sum(p.subs)
@@ -2576,7 +2576,7 @@ test "paused sidebar navigation and archive fallback read live core order" {
     let plat = if is_panel { 2 } else { 0 }
     let open_sess = if is_panel { "s-c1" } else { "c1" }
     let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=w, h=h, platform=plat, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1904@stillfail")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: open_sess, title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: open_sess, title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.draw()
     t.run_for(ui::move_most_ms * 2.0 + 300.0)
     if is_panel {
@@ -2675,7 +2675,7 @@ test "paused sidebar navigation and archive fallback read live core order" {
     signals::start_batch()
     let add_d = tape_chats_push_new_row(p, "c-new-d", "新建会话 D", "刚刚")
     signals::end_batch()
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "c-new-d", title: "新建会话 D", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "c-new-d", title: "新建会话 D", station_name: "Willow", chat_id: "" })
     t.frame_at(t.next_frame_time())
     if add_d == 0 { panic("expected D prepend to update chats topic") }
     sfdesk::neighbour(p.src, ws, 1)
@@ -2691,7 +2691,7 @@ test "medium tape Panel drag back to Page unpauses before release, cancels back 
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1910@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0 + 300.0)
   if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
@@ -2967,7 +2967,7 @@ test "paused sidebar empty and non-empty transitions stay consistent" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1905@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
   // Save per-key non-empty snapshots before emptying only the target keys while paused.
@@ -3104,7 +3104,7 @@ test "medium tape wake without backlog keeps subsequent live updates normal" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1907@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0 + 300.0)
   if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
@@ -3157,7 +3157,7 @@ test "desktop non-tape sidebar still updates immediately on chats delta" {
   new_run()
   let p = tape_chats_probe()
   let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1908@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
   if sfdesk::wide.tape.get() {
@@ -3189,7 +3189,7 @@ test "medium 692x763 chat glass and capture guard in Liquid and Comma looks" {
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=692.0, h=763.0, platform=2, scale=3.0, corners_held=false, env=env, loc="src/sfapp/tape_wbtest.mbt:1909@stillfail")
     t.set_groups(true)
     ui::set_glass_edge_blurs(comma)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.draw()
     t.run_for(ui::move_most_ms * 2.0 + 300.0)
     if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {

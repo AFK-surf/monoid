@@ -71,7 +71,7 @@ fn row_moving(item : sfbase::ChatItem) -> Bool {
 ///|
 /// A row's chat as a page's.
 fn row_ref(item : sfbase::ChatItem) -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
+  sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id }
 }
 
 ///|
@@ -262,7 +262,7 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
   if item.pending {
     item.unsent
   } else {
-    item.offline is Option::None || item.session != ""
+    item.offline is Option::None || item.session != "" || ((item.thread_i64 is Some(_) || item.thread is Some(_)) && item.unread)
   }
 }
 
@@ -311,8 +311,40 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }
     return items
   }
+  // A menu and its open submenu can outlive the start of a move. Recheck each press.
+  let guard_writes = fn(entries : Array[Option[sf::MenuItem]]) {
+    for i in 0..<entries.length() {
+      if entries[i] is Some(m) {
+        entries[i] = Some(sf::MenuItem::{ ..m, select: fn() {
+          if !sfbase::chat_moving_refused(src, r) { (m.select)() }
+        } })
+      }
+    }
+  }
+  let push_mark_read = fn() {
+    let eff_th : Option[Int64] = match item.thread_i64 {
+      Some(t) => Some(t)
+      None => match item.thread { Some(f) if f >= 0.0 => Some(f.to_int64()), _ => None }
+    }
+    match eff_th {
+      Some(th) if item.unread =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.markRead"), icon="check", fn() {
+        let seq_j = match item.last_seq_i64 {
+          Some(s) => codec::Json::Number(s.to_double(), Some(s.to_string()))
+          None => codec::Json::Number(0.0, None)
+        }
+        let ps : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th.to_double(), Some(th.to_string()))), ("seq", seq_j)]
+        if item.id != "" { ps.push(("id", codec::Json::String(item.id))) }
+        if item.session != "" { ps.push(("session", codec::Json::String(item.session))) }
+        if item.last_ts != "" { ps.push(("readTs", codec::Json::String(item.last_ts))) }
+        if item.last_client_key != "" { ps.push(("readClientKey", codec::Json::String(item.last_client_key))) }
+        sfbase::act(src, sf::t("web-main.chat.markRead"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array(ps)), at_once=true)
+      }),))
+      _ => ()
+    }
+  }
   // its station not there: what asks it nothing now (open in window/tab on row, gone on with elsewhere on page,
-  // archived once its station is back: the core holds it till then, its row out of the lists meanwhile)
+  // mark read and archived once its station is back: the core holds them till then)
   if item.offline is Some(_) {
     if page is None && sfbase::web_tab_opens() {
       if sfbase::chat_path(r.station, r.session) != "" {
@@ -324,23 +356,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     if goes_on is Some(g) {
       items.push(Some(g))
     }
+    if page is None {
+      push_mark_read()
+    }
     if item.session != "" {
       items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", fn() {
         archived()
         archive_row(src, item, here=here)
       }),))
     }
+    guard_writes(items)
     return items
-  }
-  // A menu and its open submenu can outlive the start of a move. Recheck each press.
-  let guard_writes = fn(entries : Array[Option[sf::MenuItem]]) {
-    for i in 0..<entries.length() {
-      if entries[i] is Some(m) {
-        entries[i] = Some(sf::MenuItem::{ ..m, select: fn() {
-          if !sfbase::chat_moving_refused(src, r) { (m.select)() }
-        } })
-      }
-    }
   }
   // Only the actions the station supports. A lone Archive stays a list row.
   // Keep top quick-action tiles to short verbs (Pin/Unpin, Mute, Archive); folder removal stays a full-width row so
@@ -391,13 +417,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       }
       _ => ()
     }
-    match (item.thread, item.last_seq) {
-      (Some(th), Some(seq)) if item.unread =>
-      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.markRead"), icon="check", fn() {
-        sfbase::act(src, sf::t("web-main.chat.markRead"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])), at_once=true)
-      }),))
-      _ => ()
-    }
+    push_mark_read()
   }
   match item.thread {
     Some(th) if !p =>

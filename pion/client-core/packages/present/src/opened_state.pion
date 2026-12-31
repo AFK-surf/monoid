@@ -567,6 +567,11 @@ pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
         None => ()
       }
       fields.push(("preview", base_codec::json_str(op_last_preview(raw, lang, None))))
+      match base_codec::json_get(raw, "ts") { Some(v) => fields.push(("ts", v)); None => () }
+      match base_codec::json_get(raw, "clientKey") {
+        Some(v) => fields.push(("clientKey", v))
+        None => match base_codec::json_get(raw, "idem") { Some(v) => fields.push(("clientKey", v)); None => () }
+      }
       Some(base_codec::json_obj(fields))
     }
     _ => None
@@ -813,7 +818,16 @@ fn op_view(row : base_codec::Json, lang : String, ctx : Option[OpenedItemCtx]) -
   let last = match base_codec::json_get(row, "last") {
     Some(raw) if op_obj(raw) => match base_codec::json_get(raw, "seq") {
       Some(s) => match views::tv_i64_of(s) {
-        Some(seq) => Some(core_bus::TypedChatRowMessage::{ seq, by: None, preview: op_last_preview(raw, lang, ctx) })
+        Some(seq) => Some(core_bus::TypedChatRowMessage::{
+          seq,
+          by: None,
+          preview: op_last_preview(raw, lang, ctx),
+          ts: match base_codec::json_get(raw, "ts") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None },
+          client_key: match base_codec::json_get(raw, "clientKey") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+            _ => match base_codec::json_get(raw, "idem") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None }
+          },
+        })
         None => None
       }
       None => None

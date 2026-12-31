@@ -9,10 +9,10 @@ import "sql"
 import "store"
 
 /// The message covered by an inbox action on a failure or card, from the same row that made the mark.
-pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int64] {
   match self.stations.get(station) {
     Some(st) => match st.rows.get(id) {
-      Some(row) => row.last_seq
+      Some(row) => row.last_seq_i64
       None => None
     }
     None => None
@@ -204,7 +204,7 @@ struct MarksKeptState {
   /// what a change asked from here names it by (`MarksChanging::being_archived`)
   session : String
   thread : Option[Int]
-  change_thread : Option[Int]
+  change_thread : Option[Int64]
   title : String
   what : String
   /// its last message's, where one is said
@@ -250,7 +250,7 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
     deciders,
     session: j_opt_str(raw, "session").unwrap_or(id),
     thread,
-    change_thread: marks_change_thread(raw, thread),
+    change_thread: marks_change_thread(raw, match thread { Some(t) => Some(t.to_int64()); None => None }),
     title: given_title_of(raw).unwrap_or(""),
     what,
     seq: match j_opt_int64(last, "seq") {
@@ -282,7 +282,7 @@ fn MarksKeptState::text(self : MarksKeptState, lang : String) -> String {
   }
   head.push(("s", base_codec::json_str(self.session)))
   head.push(("th", mks_opt_int(self.thread)))
-  head.push(("ct", mks_opt_int(self.change_thread)))
+  head.push(("ct", mks_opt_int64(self.change_thread)))
   head.push(("t", base_codec::json_str(self.title)))
   head.push(("w", base_codec::json_str(self.what)))
   head.push(("q", mks_opt_int64(self.seq)))
@@ -356,7 +356,7 @@ fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState]
   }
   let session = match mks_text(j, "s") { Some(s) => s; None => return None }
   let thread = match mks_small(j, "th") { Some(t) => t; None => return None }
-  let change_thread = match mks_small(j, "ct") { Some(t) => t; None => return None }
+  let change_thread = match mks_int(j, "ct") { Some(t) => t; None => return None }
   let title = match mks_text(j, "t") { Some(t) => t; None => return None }
   let what = match mks_text(j, "w") { Some(w) => w; None => return None }
   let seq = match mks_int(j, "q") {
@@ -616,7 +616,7 @@ pub fn marks_kept_read_items_with_meta(
     match found[i] {
       Some(f) => {
         let a = asks[i]
-        batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, f.state.change_thread))
+        batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, match f.state.change_thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }))
         let assigned = match assigned_keys {
           Some(m) => m.get(a.key).unwrap_or(false)
           None => false

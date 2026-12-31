@@ -98,7 +98,7 @@ fn kw_source(chat : signals::Signal[codec::Json], list : signals::KeyedList[Stri
 }
 
 ///|
-let kw_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+let kw_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }
 
 ///|
 /// What a page reading chat `kw_ref` by key reads of it from `src`: its head, its head's JSON, and each of its messages

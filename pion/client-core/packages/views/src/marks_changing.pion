@@ -6,7 +6,7 @@ import "store"
 
 struct MarksChangeKeys {
   ids : Map[String, Bool]
-  threads : Map[Int, Bool]
+  threads : Map[Int64, Bool]
   mut full_reloaded : Bool
 }
 
@@ -29,9 +29,9 @@ fn MarksChangeKeys::include_all(self : MarksChangeKeys, c : MarksChanging) -> Un
 struct MarksChanging {
   rows_by_op : Map[Int, store::ChangingRow]
   id_ops : Map[String, Map[Int, ChatChangeOverlay]]
-  thread_ops : Map[Int, Map[Int, ChatChangeOverlay]]
+  thread_ops : Map[Int64, Map[Int, ChatChangeOverlay]]
   by_id : Map[String, ChatChangeOverlay]
-  by_thread : Map[Int, ChatChangeOverlay]
+  by_thread : Map[Int64, ChatChangeOverlay]
   mut rev : Int
   overlay : MarksChangeKeys
   outbox : MarksChangeKeys
@@ -121,13 +121,11 @@ fn MarksChanging::index_row(self : MarksChanging, row : store::ChangingRow, add 
     }
   }
   for th in threads.keys() {
-    if th < -2147483648L || th > 2147483647L { continue }
-    let th32 = th.to_int()
     match threads.get(th) {
       Some(ov) if marks_relevant(ov) => {
         relevant = true
-        marks_change_op(self.thread_ops, self.by_thread, th32, row.id, ov, add)
-        if notify { for reader in self.readers() { reader.threads.set(th32, true) } }
+        marks_change_op(self.thread_ops, self.by_thread, th, row.id, ov, add)
+        if notify { for reader in self.readers() { reader.threads.set(th, true) } }
       }
       _ => ()
     }
@@ -246,8 +244,9 @@ pub fn MarksMemo::archive_changing_targets(self : MarksMemo, db : sql::Sql) -> s
       if ov.archive_override is Some(b) { ids.set(id, b) }
     }
     for th in c.by_thread.keys() {
+      if th < -2147483648L || th > 2147483647L { continue }
       guard c.by_thread.get(th) is Some(ov) else { continue }
-      if ov.archive_override is Some(b) { threads.set(th, b) }
+      if ov.archive_override is Some(b) { threads.set(th.to_int(), b) }
     }
     if ids.length() + threads.length() > 0 { out.set(st, (ids, threads)) }
   }
