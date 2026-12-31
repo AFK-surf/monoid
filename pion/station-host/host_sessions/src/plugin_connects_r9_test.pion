@@ -295,8 +295,8 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId across pages wi
 
   let db_b = match sql_db::Db::attach(data_b + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let ev_t2 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T2", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t", author: "plugin:acme.t:u" }
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_t2, home_ws="ws_a") == ("st-a", "T2"), "authored T2 edit routes to st-a")
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", host_connects::ConnectInboundEvent::{ ..ev_t2, author: "" }, home_ws="ws_a").0 == "", "authorless edit ignored")
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_t2) == ("st-a", "T2"), "authored T2 edit routes to st-a")
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", host_connects::ConnectInboundEvent::{ ..ev_t2, author: "" }).0 == "", "authorless edit ignored")
   db_b.close()
 
   // Also verify multi-instance kind:"plugin" (id without "plugin:" prefix) syncs pluginThreadId without msgRoutes

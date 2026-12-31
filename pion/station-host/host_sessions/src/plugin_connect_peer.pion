@@ -518,8 +518,7 @@ fn record_plugin_thread_route_db(data : String, route_id : String, channel : Str
 
 /// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
 /// station judges again, else the channel's, but for a sender claimed here, whose chat is this station's.
-fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent, home_ws~ : String = "") -> (String, String) {
-  let _ = home_ws
+fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> (String, String) {
   let none = ("", ev.thread_ts)
   let prefix = "plugin:" + id + ":"
   let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return none }
