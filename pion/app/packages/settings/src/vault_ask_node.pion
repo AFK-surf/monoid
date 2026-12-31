@@ -711,11 +711,13 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     } else if kind == 2 {
       // Only a missing device approval leads to Security. A missing vault key still goes to Vault.
       let join = fn() {
-        let lock = ws_topic(core, "lock", ws())
-        let me = field(lock, "me")
-        let standing = text(field(lock, "own"), "standing")
-        (on_trust is Some(_)) && flag(lock, "canSign") && (standing == "outside" || standing == "replaced" || flag(me, "ownStep") ||
-          (flag(lock, "locked") && (!flag(me, "confirmed") || flag(me, "ownLock"))))
+        guard lock_view_of(core, ws()) is Some(l) && on_trust is Some(_) && l.can_sign else { return false }
+        let standing = match l.own { Some(o) => o.standing; None => "" }
+        let me_own = match l.me {
+          Some(m) => m.own_step == Some(true) || (l.locked && (!m.confirmed || m.own_lock == Some(true)))
+          None => l.locked
+        }
+        standing == "outside" || standing == "replaced" || me_own
       }
       sf::button_node(p, fn() { if join() { tr("web-pages.security.trustGo") } else { tr("web-pages.vault.approve.authorize") } }, fn() {
         fallback_answer.set(Option::None)

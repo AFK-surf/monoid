@@ -521,10 +521,14 @@ fn vault_no_key_src(calls : Array[(String, codec::Json)], locked : Bool, outside
   let base = vault_src(None, calls=calls)
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "lock" {
-      let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
-      let me = settings::obj([("confirmed", if locked && !outside { codec::Json::True } else { codec::Json::False })])
-      let lock = settings::obj([("locked", if locked { codec::Json::True } else { codec::Json::False }),
-        ("canSign", codec::Json::True), ("own", own), ("me", me)])
+      let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" })), ("devices", codec::Json::Array([]))])
+      let me = settings::obj([("kind", settings::str("app")), ("confirmed", if locked && !outside { codec::Json::True } else { codec::Json::False }), ("waiting", codec::Json::False)])
+      let z = codec::Json::Number(0.0, Option::None)
+      let lock = settings::obj([("available", codec::Json::True), ("locked", if locked { codec::Json::True } else { codec::Json::False }),
+        ("notice", codec::Json::False), ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+        ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])),
+        ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+        ("own", own), ("me", me)])
       sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
     } else { (base.topic_read)(name, params) }
   } }

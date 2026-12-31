@@ -1144,7 +1144,11 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
         "hub" if state == "hub" => Some(settings::obj([("host", settings::str("hub.example.com")), ("online", codec::Json::True)]))
         "hub" if state == "hub-mark" => Some(mark)
         "hub" => Some(codec::Json::Null)
-        "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
+        "lock" if state == "lock" => {
+          let z = codec::Json::Number(0.0, Option::None)
+          let me = settings::obj([("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True)])
+          Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", settings::str("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z), ("me", me)]))
+        }
         _ => t.value
       }
       sfbase::Topic::{ ..t, value: value }

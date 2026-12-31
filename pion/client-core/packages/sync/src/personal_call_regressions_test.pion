@@ -670,7 +670,7 @@ test "personal call: device removal and later removal of its silent station both
   pr_must(own.length() == 3 && lw_hash(own[2]) == lw_hash(removed), "the personal pin stays on the committed removal")
   pr_must(host.kv.get("personal-chain") == Some(base_codec::json_stringify(lw_codec(own))), "the committed personal chain is durable")
   let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
-  pr_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "neither lock has a pending row")
+  pr_must(w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "neither lock has a pending row")
 }
 
 test "personal call: unsigned grants share one prompt and lend after the station accepts the signatures" {
@@ -845,7 +845,7 @@ test "personal call: a reachable station waits behind the five-second workspace 
   let body = ad_json(posted.slice("POST /lock ".length(), posted.length()))
   let entries = vj_arr(base_codec::json_get(body, "entries"))
   pr_must(entries.length() > 0 && lw_hash(codec_to_form(entries[entries.length() - 1])) == lw_hash(mutation[0]), "the station receives the same entry the Cloud accepted")
-  pr_must(lw_ok(b6b1b2_cloud_result(w, 789)) && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the call answers at the receipt with no pending row")
+  pr_must(lw_ok(b6b1b2_cloud_result(w, 789)) && w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0, "the call answers at the receipt with no pending row")
 }
 
 test "personal call: an open uses its empty station read while a background read is pending" {
@@ -1024,7 +1024,7 @@ test "personal call: workspace removal of an own device commits both chains with
     w.rt.advance(30000)
     pr_must(rg_posts(w.cloud) == 2, "only one write per chain reaches the Cloud: " + name + " " + rg_posts(w.cloud).to_string())
     pr_must(w.station.posts() + (if station_answers { 1 } else { 0 }) == 1, "only one workspace removal reaches the station: " + name)
-    pr_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the workspace removal leaves no pending row: " + name)
+    pr_must(w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0, "the workspace removal leaves no pending row: " + name)
   }
 }
 

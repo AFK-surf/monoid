@@ -558,15 +558,15 @@ test "b6b1b1 lock-moved [13]: retain failed actions and discard internal waiting
   b6m_must(items_after.length() == 1 && items_after[0].id == leg_id, "only failure retained")
 
   let sm = core.current_safe_mode_view()
-  b6m_must(sm.pending_rows.length() == 1, "lockView projects 1 failed pending row")
-  let row_state = j_str(sm.pending_rows[0], "state")
-  let row_text = j_str(sm.pending_rows[0], "text")
+  b6m_must(sm.pending.length() == 1, "lockView projects 1 failed pending row")
+  let row_state = sm.pending.items[0].state
+  let row_text = sm.pending.items[0].text
   b6m_must(row_state == "failed" && (row_text.contains("没有生效") || row_text.contains("didn't take effect")), "failed row text says didn't take effect: " + row_text)
 
   // Dismiss via `lock.pendingDismiss` removes from disk and view
   let _ = lw_call(core, 1301, "lock.pendingDismiss", "{\"workspace\":\"" + LW_WS + "\",\"id\":\"" + leg_id + "\"}")
   pt_settle(rt)
-  b6m_must(mv_pref(core, "lockPending") == "" && core.current_safe_mode_view().pending_rows.length() == 0, "dismissed failed row removed from SQLite and lockView")
+  b6m_must(mv_pref(core, "lockPending") == "" && core.current_safe_mode_view().pending.length() == 0, "dismissed failed row removed from SQLite and lockView")
 
   let st2 = MvStation::new(rt)
   let db2 = mv_db(rt, "b6b1b1-mv-13-unmoved")

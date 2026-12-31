@@ -90,8 +90,7 @@ test "lock_view_devices_opt: dynamic i18n put_words and set_said_by take effect 
     state: st,
     chain: None,
   }
-  let before_v = project_safe_mode(Some(eff), inp, lang="en").to_json()
-  let before_s = base_codec::json_stringify(before_v)
+  let before_s = core_bus::view_text(core_bus::TypedView::Lock(project_safe_mode(Some(eff), inp, lang="en"))).1
   lvdo_must(!before_s.contains("OVERRIDE_THIS_DEVICE"), "baseline has no override")
 
   i18n::put_words("en", [
@@ -116,27 +115,27 @@ test "lock_view_devices_opt: dynamic i18n put_words and set_said_by take effect 
     }
     None => panic("put_words parts should match")
   }
-  let after_v = project_safe_mode(Some(eff), inp, lang="en").to_json()
-  let after_s = base_codec::json_stringify(after_v)
+  let after_v = project_safe_mode(Some(eff), inp, lang="en")
+  let after_s = core_bus::view_text(core_bus::TypedView::Lock(after_v)).1
   lvdo_must(after_s.contains("OVERRIDE_THIS_DEVICE"), "thisDevice updated")
   lvdo_must(after_s.contains("OVERRIDE_SIGNS"), "signs updated")
   lvdo_must(after_s.contains("OVERRIDE_OTHER_APPS"), "otherApps updated")
   lvdo_must(after_s.contains("OVERRIDE_OWNER"), "roleText updated")
 
   let own_before = lock_own(inp, "member", Some("k1"), [lock::PersonDevice::{ key: "k1", id: "d-gen", label: "monoid OVERRIDE_DESK", sign_key: Some("ed25519:k1"), sign_keys: ["ed25519:k1"] }], 100.0, "en", "https://app.still.fail", None, false)
-  let own_before_s = base_codec::json_stringify(own_before)
+  let own_before_s = core_bus::view_text(core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..after_v, own: Some(own_before) })).1
   lvdo_must(own_before_s.contains("OVERRIDE_THIS_DEVICE") && own_before_s.contains("OVERRIDE_UNNAMED"), "lock_own reflects put_words")
 
   i18n::set_said_by(Some(fn(s : String) -> String { "SAID_" + s }))
-  let said_v = project_safe_mode(Some(eff), inp, lang="en").to_json()
-  let said_s = base_codec::json_stringify(said_v)
+  let said_v = project_safe_mode(Some(eff), inp, lang="en")
+  let said_s = core_bus::view_text(core_bus::TypedView::Lock(said_v)).1
   lvdo_must(said_s.contains("SAID_OVERRIDE_THIS_DEVICE"), "set_said_by applied immediately to lock_members_view")
-  let said_own = base_codec::json_stringify(lock_own(inp, "member", Some("k1"), [lock::PersonDevice::{ key: "k1", id: "d-gen", label: "monoid OVERRIDE_DESK", sign_key: Some("ed25519:k1"), sign_keys: ["ed25519:k1"] }], 100.0, "en", "https://app.still.fail", None, false))
+  let said_own = core_bus::view_text(core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..said_v, own: Some(lock_own(inp, "member", Some("k1"), [lock::PersonDevice::{ key: "k1", id: "d-gen", label: "monoid OVERRIDE_DESK", sign_key: Some("ed25519:k1"), sign_keys: ["ed25519:k1"] }], 100.0, "en", "https://app.still.fail", None, false)) })).1
   lvdo_must(said_own.contains("SAID_OVERRIDE_THIS_DEVICE"), "set_said_by applied immediately to lock_own")
 
   i18n::set_said_by(None)
   i18n::clear_words()
-  let restored_s = base_codec::json_stringify(project_safe_mode(Some(eff), inp, lang="en").to_json())
+  let restored_s = core_bus::view_text(core_bus::TypedView::Lock(project_safe_mode(Some(eff), inp, lang="en"))).1
   lvdo_must(!restored_s.contains("OVERRIDE_THIS_DEVICE") && !restored_s.contains("SAID_"), "restored cleanly after clear")
 }
 

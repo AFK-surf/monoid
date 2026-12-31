@@ -50,6 +50,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::Vaults(_)) => "vaults;" + head.stringify()
+    Some(core_bus::TypedView::Lock(_)) => "lock;" + head.stringify()
     Some(core_bus::TypedView::Passwords(_)) => "passwords;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
     Some(core_bus::TypedView::Settings(_)) => "settings;" + head.stringify()

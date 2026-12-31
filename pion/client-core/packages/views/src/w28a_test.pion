@@ -127,16 +127,16 @@ test "w28a: SafeModeView lock_corrupt never degrades to unlocked and leaks no pe
     pending: LockPendingQueue::new(),
   }
   let sm = project_safe_mode(None, inp, lock_corrupt=true)
+  let me = sm.me.unwrap_or(core_bus::TypedLockMe::empty())
   w28a_must(sm.locked, "lock_corrupt MUST keep locked=true")
-  w28a_must(sm.lock_corrupt, "lock_corrupt flag exposed")
   w28a_must(!sm.signs, "lock_corrupt MUST disable signing")
-  w28a_must(!sm.me.confirmed, "lock_corrupt MUST set me.confirmed=false")
-  w28a_must(sm.me.waiting, "lock_corrupt MUST set me.waiting=true")
-  w28a_must(sm.me.state_text.is_some(), "lock_corrupt MUST expose recovery guidance in state_text")
-  w28a_must(sm.me.confirm_text.is_none(), "lock_corrupt MUST NOT occupy confirm_text slot")
-  w28a_must(sm.me.restart_text.is_none(), "lock_corrupt MUST NOT occupy restart_text (lock.restartOwn) slot")
-  w28a_must(sm.me.restart_note_text.is_none(), "lock_corrupt MUST NOT occupy restart_note_text slot")
-  let wire = base_codec::json_stringify(sm.to_json())
+  w28a_must(!me.confirmed, "lock_corrupt MUST set me.confirmed=false")
+  w28a_must(me.waiting, "lock_corrupt MUST set me.waiting=true")
+  w28a_must(me.state_text.is_some(), "lock_corrupt MUST expose recovery guidance in state_text")
+  w28a_must(me.confirm_text.is_none(), "lock_corrupt MUST NOT occupy confirm_text slot")
+  w28a_must(me.restart_text.is_none(), "lock_corrupt MUST NOT occupy restart_text (lock.restartOwn) slot")
+  w28a_must(me.restart_note_text.is_none(), "lock_corrupt MUST NOT occupy restart_note_text slot")
+  let wire = core_bus::view_text(core_bus::TypedView::Lock(sm)).1
   // (no field of its own: the TypeScript core's `LockView` has none, and the topic goes out through it; the state and
   // its way out are `me.waiting` and `me.stateText`)
   w28a_must(!wire.contains("\"lockCorrupt\"") && !wire.contains("\"recoveryAction\""), "said as LockView says it")

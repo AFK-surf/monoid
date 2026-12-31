@@ -1,3 +1,4 @@
+import "core_bus"
 import "codec"
 import "collections"
 import "dmath"
@@ -796,18 +797,30 @@ fn ws_lock_of(json : String) -> Option[codec::Json] {
   }
 }
 
+fn ws_typed_lock(locked : Bool, waiting : Option[Bool], members : Array[(String, String)]) -> Option[core_bus::TypedLockView] {
+  let ms : Array[core_bus::TypedLockPerson] = []
+  for m in members {
+    ms.push(core_bus::TypedLockPerson::{ sub: m.0, email: "", name: "", role: m.1, you: false, name_text: "", role_text: "", groups: core_bus::Rows::of([]), picture: Option::None, devices_text: Option::None })
+  }
+  let me = match waiting {
+    Some(w) => Some(core_bus::TypedLockMe::{ device: Option::None, code: Option::None, kind: "app", confirmed: false, days_left: Option::None, waiting: w, newcomer: Option::None, ask_text: Option::None, unsigned: Option::None, own_lock: Option::None, own_step: Option::None, pair: Option::None, out_text: Option::None, needs_app_text: Option::None, state_text: Option::None, confirm_text: Option::None, confirm_title_text: Option::None, fault_title_text: Option::None, restart_text: Option::None, restart_app_hint_text: Option::None, restart_app_dialog_lead_text: Option::None, restart_note_text: Option::None, replaced_title_text: Option::None, replaced_note_text: Option::None, forget_text: Option::None, rebound_text: Option::None })
+    Option::None => Option::None
+  }
+  Some(core_bus::TypedLockView::{ own: Option::None, available: true, locked, notice: false, role: "owner", manages: true, owner: true, can_sign: false, signs: false, me, signers: 0L, members: core_bus::Rows::of(ms), stations: core_bus::Rows::of([]), protected: 0L, renew: core_bus::Rows::of([]), waiting_people: Option::None, attention: 0L, pending: core_bus::Rows::of([]), pending_text: Option::None, upgrade: Option::None, root_text: Option::None, on_again_text: Option::None, legacy_origin: Option::None, monoid_hint: Option::None, replaced_genesis: Option::None })
+}
+
 ///|
 test "a member's role where the lock and the cloud say two: the lower as a station takes it, said only while the lock is on and read" {
   if !(ws_lower_role("admin", "member") == "member" && ws_lower_role("member", "admin") == "member" && ws_lower_role("owner", "admin") == "admin") { panic("lower of two") }
   if !(ws_lower_role("viewer", "owner") == "viewer" && ws_lower_role("", "admin") == "viewer" && ws_lower_role("owner", "owner") == "owner") { panic("unknown taken as viewer") }
-  let on = ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
+  let on = ws_typed_lock(true, Some(false), [("u2", "member")])
   if !(ws_member_effective_role("admin", on, "u2") == ("member", Some("member"))) { panic("cloud admin, lock member") }
   if !(ws_member_effective_role("member", on, "u2") == ("member", Option::None)) { panic("the same: nothing said") }
-  let higher = ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"admin\"}]}")
+  let higher = ws_typed_lock(true, Option::None, [("u2", "admin")])
   if !(ws_member_effective_role("member", higher, "u2") == ("member", Some("admin"))) { panic("cloud member, lock admin") }
   if !(ws_member_effective_role("admin", on, "u9") == ("admin", Option::None)) { panic("one the lock does not name") }
-  let off = ws_lock_of("{\"locked\":false,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
-  let waiting = ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
+  let off = ws_typed_lock(false, Option::None, [("u2", "member")])
+  let waiting = ws_typed_lock(true, Some(true), [("u2", "member")])
   for l in [off, waiting, Option::None] {
     if !(ws_member_effective_role("admin", l, "u2") == ("admin", Option::None)) { panic("off, waiting or not read: the cloud's alone") }
   }
@@ -818,7 +831,7 @@ test "the lock signing ana a member while the cloud says admin, on every screen:
   for screen in ws_screens {
     let at = screen.0
     let calls : Array[(String, codec::Json)] = []
-    let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
+    let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":false,\"signs\":false,\"signers\":0,\"protected\":0,\"attention\":0,\"stations\":[],\"renew\":[],\"me\":{\"kind\":\"app\",\"confirmed\":false,\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"email\":\"\",\"name\":\"\",\"role\":\"member\",\"you\":false,\"nameText\":\"\",\"roleText\":\"\",\"groups\":[]}]}") }
     let (_, platform, w, h) = screen
     let t = setting_tester(.Members, w, platform=platform, h=h, over=fn(s) { ws_changing(s, calls, lock=lock) })
     if !(t.find("成员（待同步）") is Some(_)) { panic("the row says out of sync: " + at + ": " + t.drawn_text()) }
@@ -848,7 +861,7 @@ test "the lock signing ana an admin while the cloud says member: the lower shown
       })
     })
   }
-  let higher = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"admin\"}]}") }
+  let higher = fn(_v : Option[codec::Json]) { ws_lock_of("{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":false,\"signs\":false,\"signers\":0,\"protected\":0,\"attention\":0,\"stations\":[],\"renew\":[],\"members\":[{\"sub\":\"u2\",\"email\":\"\",\"name\":\"\",\"role\":\"admin\",\"you\":false,\"nameText\":\"\",\"roleText\":\"\",\"groups\":[]}]}") }
   let calls : Array[(String, codec::Json)] = []
   let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=member, lock=higher) })
   if !(t.find("成员（待同步）") is Some(_)) { panic("the lower, marked: " + t.drawn_text()) }
@@ -860,7 +873,7 @@ test "the lock signing ana an admin while the cloud says member: the lower shown
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(calls, fn(c) { c.0 == "workspace.setRole" }).length() == 1) { panic("pressed while they differ, signed again") }
   sf::presenters_reset()
-  for l in ["{\"locked\":false,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}", "{\"locked\":true,\"me\":{\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}"] {
+  for l in ["{\"available\":true,\"locked\":false,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":false,\"signs\":false,\"signers\":0,\"protected\":0,\"attention\":0,\"stations\":[],\"renew\":[],\"members\":[{\"sub\":\"u2\",\"email\":\"\",\"name\":\"\",\"role\":\"member\",\"you\":false,\"nameText\":\"\",\"roleText\":\"\",\"groups\":[]}]}", "{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":false,\"signs\":false,\"signers\":0,\"protected\":0,\"attention\":0,\"stations\":[],\"renew\":[],\"me\":{\"kind\":\"app\",\"confirmed\":false,\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"email\":\"\",\"name\":\"\",\"role\":\"member\",\"you\":false,\"nameText\":\"\",\"roleText\":\"\",\"groups\":[]}]}"] {
     let quiet : Array[(String, codec::Json)] = []
     let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, quiet, lock=fn(_v) { ws_lock_of(l) }) })
     if t.find("管理员（待同步）") is Some(_) || t.find("成员（待同步）") is Some(_) { panic("nothing said: " + l) }
@@ -875,7 +888,7 @@ test "the lock signing ana an admin while the cloud says member: the lower shown
 ///|
 test "an admin opening a member whose lock and cloud roles differ: the two said as they are, nothing offered to sign, and only the owner changes it" {
   let calls : Array[(String, codec::Json)] = []
-  let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
+  let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":false,\"signs\":false,\"signers\":0,\"protected\":0,\"attention\":0,\"stations\":[],\"renew\":[],\"members\":[{\"sub\":\"u2\",\"email\":\"\",\"name\":\"\",\"role\":\"member\",\"you\":false,\"nameText\":\"\",\"roleText\":\"\",\"groups\":[]}]}") }
   let admin = fn(v : Option[codec::Json]) { ws_said(v, "role", codec::Json::String("admin")) }
   let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=admin, lock=lock) })
   t.tap_text("ana@example.com")

@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "vaults"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "vaults" || name == "lock"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -145,6 +145,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Devices(v) => ("devices", strip_null_fields(json::to_string(v)))
     TypedView::Passwords(v) => ("passwords", strip_null_fields(json::to_string(v)))
     TypedView::Vaults(v) => ("vaults", strip_null_fields(json::to_string(v)))
+    TypedView::Lock(v) => ("lock", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -401,6 +402,10 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "passwords" => read_as_norm(text, fn(v : TypedPasswordsView) -> TypedView { TypedView::Passwords(v) }, unread)
     "vaults" => match read_as_norm(text, fn(v : TypedVaultsView) -> TypedView { TypedView::Vaults(v) }, unread) {
       Some(TypedView::Vaults(v)) => if typed_vaults_valid(v) { Some(TypedView::Vaults(v)) } else { unread("vaults: invalid"); None }
+      _ => None
+    }
+    "lock" => match read_as_norm(text, fn(v : TypedLockView) -> TypedView { TypedView::Lock(v) }, unread) {
+      Some(TypedView::Lock(v)) => if typed_lock_valid(v) { Some(TypedView::Lock(v)) } else { unread("lock: invalid"); None }
       _ => None
     }
     _ => None

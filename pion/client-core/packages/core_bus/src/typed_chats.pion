@@ -117,6 +117,7 @@ pub enum TypedView {
   Devices(TypedDevicesView)
   Passwords(TypedPasswordsView)
   Vaults(TypedVaultsView)
+  Lock(TypedLockView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -682,6 +683,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Devices(x), TypedView::Devices(y)) => x == y
     (TypedView::Passwords(x), TypedView::Passwords(y)) => x == y
     (TypedView::Vaults(x), TypedView::Vaults(y)) => x == y
+    (TypedView::Lock(x), TypedView::Lock(y)) => x == y
     _ => false
   }
 }

@@ -26,7 +26,7 @@ test "personal statement: a verified 409 rebuilds after the accepted head and a 
       let pinned = w.core.personal_pinned()
       pr_must(lw_ok(w.frame(816)) && pinned.length() == winner.length() + 1 && lw_hash(pinned[pinned.length() - 1]) == lw_hash(second[0]), "only the rebuilt statement is pinned")
       let stated = ad_json(ad_t(w.host.kv.get(key)))
-      pr_must(vj_arr(Some(stated)).length() == 1 && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "only the accepted statement is recorded and no failed row remains")
+      pr_must(vj_arr(Some(stated)).length() == 1 && w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0, "only the accepted statement is recorded and no failed row remains")
     } else {
       pr_must(rg_posts(w.cloud) == 1 && lw_err(w.frame(816)) == "lock_conflict", "the same head refuses without signing again")
       pr_must(!w.bodies().contains("\"kind\":\"off\"") && !w.host.kv.contains(key), "the rejected body and statement are absent")

@@ -77,7 +77,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let w = settings::workspace_view(core, here).value
   let stations = settings::stations_rows_of(core, here)
   let connects = sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value)
-  let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
+  let lock = settings::lock_view_of(core, here.workspace)
   let vaults = settings::vaults_of(core, here.workspace)
   let profiles = (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let rows : Array[SettingsRow] = []
@@ -243,26 +243,27 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let access : Array[SettingsRow] = []
   // (an org's workspace not locked has its safe mode kept by the org's console: no row of it here, security.pion's
   // page still saying so to a way in from before)
-  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
-  if !managed && (lock is None || settings::flag(lock, "available")) {
-    let attention = sfbase::count(lock, "attention")
-    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
+  let locked = lock is Some(l) && l.locked
+  let managed = security_org_name(w, here.workspace) != "" && !locked
+  if !managed && (lock is None || (lock is Some(l) && l.available)) {
+    let attention = match lock { Some(l) => l.attention; None => 0L }
+    let reverify = lock is Some(l) && l.locked && l.replaced_genesis.unwrap_or("") != ""
     let said = if managed {
       sf::t("web-pages.security.orgManaged")
     } else if lock is None {
       ""
-    } else if !settings::flag(lock, "locked") {
+    } else if !locked {
       sf::t("web-mobile.settings.securityOff")
     } else if reverify {
       // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
       // 已开启 beside a page that says it is to be verified again)
       sf::t("web-mobile.settings.securityVerify")
-    } else if attention > 0 {
+    } else if attention > 0L {
       sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
     } else {
       sf::t("web-mobile.settings.securityOn")
     }
-    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
+    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0L || reverify, words=settings_words_security))
   }
   let all_vaults = if vaults is Some(v) { v.vaults.items.to_array() } else { [] }
   let personal_rows = collections::arr_filter(all_vaults, fn(x) { !vault_is_workspace(x) })
@@ -672,8 +673,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       collections::arr_filter(a, fn(x) { match x.0 { "wsPlugins" => shown("plugins"), "wsTelegram" => shown("connects"), _ => true } })
     }
     "security" => {
-      let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
-      if settings::flag(lock, "locked") {
+      let lock = settings::lock_view_of(core, here.workspace)
+      if lock is Some(l) && l.locked {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
         // non-ui: settings search keywords

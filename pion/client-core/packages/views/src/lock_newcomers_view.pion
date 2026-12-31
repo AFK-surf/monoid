@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "lock"
 
@@ -12,7 +13,7 @@ pub fn waiting_most() -> Int { 16 }
 /// `waitingPeople`): the cloud's requests last read (`requests`, latest first) whose person is a member (`people`) the
 /// lock (`st`) lets in no app device of, and whose device it does not name, the latest of each person, `waiting_most`
 /// at most; none for anyone else. `code_of`: a device's code as its own page shows it.
-fn lock_waiting_people(manages : Bool, st : lock::LockState, people : Map[String, base_codec::Json], requests : Array[base_codec::Json], code_of : (String) -> String, lang : String) -> Array[base_codec::Json] {
+fn lock_waiting_people(manages : Bool, st : lock::LockState, people : Map[String, base_codec::Json], requests : Array[base_codec::Json], code_of : (String) -> String, lang : String) -> Array[core_bus::TypedLockWaitingPerson] {
   if !manages {
     return []
   }
@@ -35,8 +36,8 @@ fn lock_waiting_people(manages : Bool, st : lock::LockState, people : Map[String
 }
 
 /// `lock_waiting_people` of the lock's devices as `in_lock` (by id) and `has_app` (by sub) say them.
-pub fn waiting_people_of(in_lock : Map[String, Bool], has_app : Map[String, Bool], people : Map[String, base_codec::Json], requests : Array[base_codec::Json], code_of : (String) -> String, lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+pub fn waiting_people_of(in_lock : Map[String, Bool], has_app : Map[String, Bool], people : Map[String, base_codec::Json], requests : Array[base_codec::Json], code_of : (String) -> String, lang : String) -> Array[core_bus::TypedLockWaitingPerson] {
+  let out : Array[core_bus::TypedLockWaitingPerson] = []
   let seen : Map[String, Bool] = Map::new()
   for r in requests {
     if out.length() >= waiting_most() {
@@ -70,13 +71,7 @@ pub fn waiting_people_of(in_lock : Map[String, Bool], has_app : Map[String, Bool
     let code = code_of(base)
     // (the device's own code as its waiting page shows it, said as that: never taken for the code a pairing shows)
     let code_said = if code.length() > 0 { i18n::tr(lang, "web-pages.security.deviceCodeText", [("code", code)]) } else { "" }
-    out.push(base_codec::json_obj([
-      ("base", base_codec::json_str(base)),
-      ("sub", base_codec::json_str(sub)),
-      ("nameText", base_codec::json_str(name)),
-      ("email", base_codec::json_str(email)),
-      ("metaText", base_codec::json_str(if code.length() > 0 { device + " · " + code_said } else { device })),
-    ]))
+    out.push(core_bus::TypedLockWaitingPerson::{ base, sub, name_text: name, email, meta_text: if code.length() > 0 { device + " · " + code_said } else { device } })
   }
   out
 }

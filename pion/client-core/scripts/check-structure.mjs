@@ -363,7 +363,7 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 const R22_UNTYPED_TOPICS = new Set([
   "adbShare",
   "draft",
-  "jobs", "letters", "link", "linkPreview", "lock",
+  "jobs", "letters", "link", "linkPreview",
   "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
   "memory", "net", "newChat",
   "overview", "pick", "plugin", "plugins", "prefs", "profile",
@@ -388,7 +388,7 @@ const R28_JSON_ROUNDTRIP_MOST = {
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 31;
+const R22_UNTYPED_MOST = 30;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).

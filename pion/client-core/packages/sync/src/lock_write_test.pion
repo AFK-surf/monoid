@@ -3,6 +3,7 @@
 // failing closed; the cloud's events moving a lock pinned here on, never back or to another root. Every check fails
 // the test in debug and release builds alike (`lw_must`, never `debug_assert`).
 
+import "core_bus"
 import "base_codec"
 import "crypto"
 import "effect"
@@ -278,19 +279,19 @@ test "R2 parity: an unprotected station below the lock build floor shows tooOld"
     let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"version\":\"0.1.7142\"},{\"id\":\"" + LW_ST2 + "\",\"version\":\"" + version + "\"}]}"
     lw_must(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)]) is sql::SqlResult::Ok(_), "workspace roster stored")
   }
-  let row = fn(id : String) -> base_codec::Json {
-    for station in core.safe_mode_view_for(LW_WS).stations_json {
-      if proto_str(station, "id") == Some(id) { return station }
+  let row = fn(id : String) -> core_bus::TypedLockStation {
+    for station in core.safe_mode_view_for(LW_WS).stations.items {
+      if station.id == id { return station }
     }
     panic("station missing")
   }
   workspace("0.1.16369")
-  lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "old unprotected station needs an update")
-  lw_must(base_codec::json_get(row(LW_ST), "tooOld").is_none(), "protected station has no upgrade block on joining")
+  lw_must(row(LW_ST2).too_old == Some(true), "old unprotected station needs an update")
+  lw_must(row(LW_ST).too_old.is_none(), "protected station has no upgrade block on joining")
   workspace("0.1.16370")
-  lw_must(base_codec::json_get(row(LW_ST2), "tooOld").is_none(), "station at the floor can join")
+  lw_must(row(LW_ST2).too_old.is_none(), "station at the floor can join")
   core.lock_draft_of(LW_WS).probes.set(LW_ST2, "old")
-  lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "an explicit old probe wins over the roster")
+  lw_must(row(LW_ST2).too_old == Some(true), "an explicit old probe wins over the roster")
   core.stop()
 }
 
@@ -302,7 +303,7 @@ test "security page rows: the workspace's stations now, a reset one too old told
     let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":" + stations + "}"
     lw_must(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)]) is sql::SqlResult::Ok(_), "workspace roster stored")
   }
-  let rows = fn() -> Array[base_codec::Json] { core.safe_mode_view_for(LW_WS).stations_json }
+  let rows = fn() -> Array[base_codec::Json] { mv_arr(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(core.safe_mode_view_for(LW_WS))), "stations")) }
   let row = fn(id : String) -> Option[base_codec::Json] {
     for station in rows() {
       if proto_str(station, "id") == Some(id) { return Some(station) }
@@ -325,7 +326,7 @@ test "security page rows: the workspace's stations now, a reset one too old told
     Some(r) => lw_must(base_codec::json_get(r, "protected") is Some(base_codec::Json::Bool(false)) && base_codec::json_get(r, "tooOld") is Some(base_codec::Json::Bool(true)), "reset and old: " + base_codec::json_stringify(r))
     None => lw_must(false, "listed")
   }
-  lw_must(core.safe_mode_view_for(LW_WS).protected_stations == 0, "none protected")
+  lw_must(core.safe_mode_view_for(LW_WS).protected == 0L, "none protected")
   // gone from the workspace: no row, whatever the lock still names
   workspace("[{\"id\":\"" + LW_ST2 + "\",\"name\":\"Elm\"}]")
   lw_must(row(LW_ST).is_none() && rows().length() == 1, "only the workspace's stations now")
@@ -353,7 +354,7 @@ test "security page: a device of the viewer's own put on in the last 7 days is s
   }
   let recent : Map[String, Bool] = Map::new()
   let meta : Map[String, String] = Map::new()
-  for m in core.safe_mode_view_for(LW_WS).members_json {
+  for m in mv_arr(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(core.safe_mode_view_for(LW_WS))), "members")) {
     for grp in vj_arr(base_codec::json_get(m, "groups")) {
       for d in vj_arr(base_codec::json_get(grp, "devices")) {
         recent.set(vj_text(d, "id"), vj_true(d, "recent"))
@@ -387,8 +388,9 @@ test "security page rows: a workspace with no safe mode lists its stations, none
   let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)])
   let view = core.safe_mode_view_for(LW_WS)
-  lw_must(!view.locked && view.stations_json.length() == 1, "listed: " + view.stations_json.length().to_string())
-  lw_must(base_codec::json_stringify(view.stations_json[0]) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":false,\"emoji\":\"🍁\"}", "row: " + base_codec::json_stringify(view.stations_json[0]))
+  let st_rows = mv_arr(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(view)), "stations"))
+  lw_must(!view.locked && st_rows.length() == 1, "listed: " + st_rows.length().to_string())
+  lw_must(base_codec::json_stringify(st_rows[0]) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":false,\"emoji\":\"🍁\"}", "row: " + base_codec::json_stringify(st_rows[0]))
   core.stop()
 }
 

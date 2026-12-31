@@ -1,0 +1,278 @@
+// A workspace's safe-mode lock view (`lock`, sensitive), as the core makes it and the app reads it (`view_pipe.pion`).
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockApprover {
+  pub id : String
+  pub showing : Bool
+  #json(default = "")
+  pub kind : String
+  pub name_text : String
+  pub app_text : Option[String]
+  pub owner_text : Option[String]
+  pub last_seen : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockDevice {
+  pub id : String
+  pub kind : String
+  pub label : String
+  pub signs : Bool
+  pub older : Bool
+  pub mine : Bool
+  pub days_left : Option[Int64]
+  pub renew_soon : Bool
+  pub recent : Bool
+  pub last_seen : Option[Int64]
+  pub used_text : Option[String]
+  pub removable : Bool
+  pub name_text : String
+  pub full_text : String
+  pub meta_text : String
+  pub machine : Option[String]
+  pub app_text : Option[String]
+  pub note_text : Option[String]
+  pub left_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockGroup {
+  pub app_text : String
+  pub devices : Rows[TypedLockDevice]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockOwnDevice {
+  pub id : String
+  pub key : String
+  pub kind : String
+  pub label : String
+  pub signs : Bool
+  pub mine : Bool
+  pub machine : String
+  pub name_text : String
+  pub full_text : String
+  pub note_text : String
+  pub app_text : Option[String]
+  pub last_seen : Option[Int64]
+  pub used_text : Option[String]
+  pub removable : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedLockOwn {
+  pub checking : Option[Bool]
+  pub standing : String
+  pub devices : Rows[TypedLockOwnDevice]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockPair {
+  pub state : String
+  pub devices : Int64
+  pub left : Option[Int64]
+  pub error : Option[String]
+  pub until : Option[Int64]
+  pub until_text : Option[String]
+  pub checking_text : Option[String]
+  pub approvers : Option[Rows[TypedLockApprover]]
+  pub approvers_unverified_text : Option[String]
+  pub this_device_code : Option[String]
+  pub this_device_text : Option[String]
+  pub adopt_root : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockMe {
+  pub device : Option[String]
+  pub code : Option[String]
+  pub kind : String
+  pub confirmed : Bool
+  pub days_left : Option[Int64]
+  pub waiting : Bool
+  pub newcomer : Option[Bool]
+  pub ask_text : Option[String]
+  pub unsigned : Option[Bool]
+  pub own_lock : Option[Bool]
+  pub own_step : Option[Bool]
+  pub pair : Option[TypedLockPair]
+  pub out_text : Option[String]
+  pub needs_app_text : Option[String]
+  pub state_text : Option[String]
+  pub confirm_text : Option[String]
+  pub confirm_title_text : Option[String]
+  pub fault_title_text : Option[String]
+  pub restart_text : Option[String]
+  pub restart_app_hint_text : Option[String]
+  pub restart_app_dialog_lead_text : Option[String]
+  pub restart_note_text : Option[String]
+  pub replaced_title_text : Option[String]
+  pub replaced_note_text : Option[String]
+  pub forget_text : Option[String]
+  pub rebound_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockPending {
+  pub id : String
+  pub text : String
+  pub state : String
+  pub stations : Rows[String]
+  pub why : Option[String]
+  pub dismiss_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockPerson {
+  pub sub : String
+  pub email : String
+  pub name : String
+  pub role : String
+  pub you : Bool
+  pub name_text : String
+  pub role_text : String
+  pub groups : Rows[TypedLockGroup]
+  pub picture : Option[String]
+  pub devices_text : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedLockStation {
+  pub id : String
+  pub name : String
+  pub version : Option[String]
+  pub online : Bool
+  pub protected : Bool
+  #json(rename = "tooOld")
+  pub too_old : Option[Bool]
+  pub emoji : Option[String]
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockUpgradeLine {
+  pub text : String
+  pub of : String
+  pub station : Option[String]
+  #json(default = false)
+  pub can_update : Bool
+  #json(default = false)
+  pub updating : Bool
+  pub percent : Option[Int64]
+  pub name : Option[String]
+  pub online : Option[Bool]
+  pub version_text : Option[String]
+  pub can_auto : Option[Bool]
+  pub auto : Option[Bool]
+  pub failed : Option[Bool]
+  pub detail : Option[String]
+  pub reason : Option[String]
+  pub can_remove : Option[Bool]
+  pub can_protect : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockUpgrade {
+  pub title_text : String
+  pub lines : Rows[TypedLockUpgradeLine]
+  pub ask_text : Option[String]
+  pub note_text : Option[String]
+  pub waited_count : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockWaitingPerson {
+  pub base : String
+  pub sub : String
+  pub name_text : String
+  pub email : String
+  pub meta_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockView {
+  pub own : Option[TypedLockOwn]
+  pub available : Bool
+  pub locked : Bool
+  pub notice : Bool
+  pub role : String
+  pub manages : Bool
+  pub owner : Bool
+  pub can_sign : Bool
+  pub signs : Bool
+  pub me : Option[TypedLockMe]
+  pub signers : Int64
+  pub members : Rows[TypedLockPerson]
+  pub stations : Rows[TypedLockStation]
+  pub protected : Int64
+  pub renew : Rows[TypedLockDevice]
+  pub waiting_people : Option[Rows[TypedLockWaitingPerson]]
+  pub attention : Int64
+  #json(default = Rows::of([]))
+  pub pending : Rows[TypedLockPending]
+  pub pending_text : Option[String]
+  pub upgrade : Option[TypedLockUpgrade]
+  pub root_text : Option[String]
+  pub on_again_text : Option[String]
+  pub legacy_origin : Option[String]
+  pub monoid_hint : Option[String]
+  pub replaced_genesis : Option[String]
+}
+
+pub fn TypedLockPair::empty() -> TypedLockPair {
+  TypedLockPair::{
+    state: "", devices: 0L, left: None, error: None, until: None, until_text: None,
+    checking_text: None, approvers: None, approvers_unverified_text: None,
+    this_device_code: None, this_device_text: None, adopt_root: None,
+  }
+}
+
+pub fn TypedLockMe::empty() -> TypedLockMe {
+  TypedLockMe::{
+    device: None, code: None, kind: "", confirmed: false, days_left: None, waiting: false,
+    newcomer: None, ask_text: None, unsigned: None, own_lock: None, own_step: None, pair: None,
+    out_text: None, needs_app_text: None, state_text: None, confirm_text: None,
+    confirm_title_text: None, fault_title_text: None, restart_text: None,
+    restart_app_hint_text: None, restart_app_dialog_lead_text: None, restart_note_text: None,
+    replaced_title_text: None, replaced_note_text: None, forget_text: None, rebound_text: None,
+  }
+}
+
+pub fn TypedLockUpgrade::empty() -> TypedLockUpgrade {
+  TypedLockUpgrade::{
+    title_text: "", lines: Rows::of([]), ask_text: None, note_text: None, waited_count: None,
+  }
+}
+
+/// Reject any `u32` counter/days/left outside `0..=4294967295`.
+pub fn typed_lock_valid(v : TypedLockView) -> Bool {
+  if !vg_is_u32(v.signers) || !vg_is_u32(v.protected) || !vg_is_u32(v.attention) {
+    return false
+  }
+  if v.me is Some(me) {
+    if !tv_opt_u32(me.days_left) { return false }
+    if me.pair is Some(p) && (!vg_is_u32(p.devices) || !tv_opt_u32(p.left)) { return false }
+  }
+  if v.upgrade is Some(u) && !tv_opt_u32(u.waited_count) { return false }
+  for d in v.renew.items { if !tv_opt_u32(d.days_left) { return false } }
+  for m in v.members.items {
+    for g in m.groups.items {
+      for d in g.devices.items { if !tv_opt_u32(d.days_left) { return false } }
+    }
+  }
+  true
+}

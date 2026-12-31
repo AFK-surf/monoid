@@ -30,7 +30,9 @@ test "a waiting device enters a security code on the digits keyboard and approva
   }, topic_read: fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && approved.get() {
-      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::False), ("unsigned", codec::Json::False)])))]))), version: topic.version + 1 }
+      let base_v = match topic.value { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
+      base_v.set("me", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False), ("unsigned", codec::Json::False)])))
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(base_v)), version: topic.version + 1 }
     } else {
       topic
     }
@@ -106,7 +108,9 @@ fn lock_wait_tester(waiting : signals::Signal[Bool], calls : Array[String]) -> u
   }, topic_read: fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && waiting.get() {
-      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False)])))]))), version: topic.version + 1 }
+      let base_v = match topic.value { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
+      base_v.set("me", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True), ("unsigned", codec::Json::False)])))
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(base_v)), version: topic.version + 1 }
     } else {
       topic
     }

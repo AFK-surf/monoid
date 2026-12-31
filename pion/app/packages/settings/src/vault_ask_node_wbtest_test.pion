@@ -306,3 +306,70 @@ test "FB-211: Comma secret_save login in intrinsic-width container does not blow
   sf::set_comma_look(false)
   sf::set_language(Option::None)
 }
+
+///|
+test "vault_foot_node: locked=true, canSign=true, me=None guides to trustGo" {
+  let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:trustGo@stillfail"
+  let prev_read = lock_view_read.v
+  let lv = core_bus::TypedLockView::{
+    own: Some(core_bus::TypedLockOwn::{ checking: None, standing: "member", devices: core_bus::Rows::of([]) }),
+    available: true, locked: true, notice: false, role: "member", manages: false, owner: false,
+    can_sign: true, signs: false, me: Option::None, signers: 1L,
+    members: core_bus::Rows::of([]), stations: core_bus::Rows::of([]), protected: 0L,
+    renew: core_bus::Rows::of([]), waiting_people: None, attention: 0L,
+    pending: core_bus::Rows::of([]), pending_text: None, upgrade: None,
+    root_text: None, on_again_text: None, legacy_origin: None, monoid_hint: None, replaced_genesis: None,
+  }
+  lock_view_read.v = fn(_) { Some(lv) }
+  let t = ui::Tester::new(fn(_) { }, w=680.0, h=640.0, platform=0, loc=loc)
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  let trusted : signals::Ref[Int] = signals::ref_new(0)
+  let opened : signals::Ref[Int] = signals::ref_new(0)
+  let base = pw_ask_test_core(signals::signal(obj([])), [])
+  let core = Core::{
+    ..base,
+    open_vault_ask: fn(_, _, _, _) { opened.v += 1 },
+    call: fn(method, _, done) {
+      if method == "vault.approve" {
+        done(Err(obj([("code", str("vault_no_key")), ("message", str("no key here"))])))
+      }
+    },
+  }
+  let request = "r2-me-none-trust-go"
+  let typed = Some(Typed::{ kind: "login", username: "", oauth: "" })
+  let secret_field = ui::Field::new()
+  secret_field.set("test-secret")
+  vault_typed.put(request + "/secret", secret_field)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(page) {
+      page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+      vault_pass_card_node(page, comma_card=true, fn(card) {
+        card.box(fn(title) {
+          title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("测试服务登录"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+        }, loc=loc) |> ignore
+        card.box(fn(foot) {
+          ask_tray_node(foot, words_in=true, fn(tray) {
+            vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { typed }, fn() { ("", 0) }, foot=true, on_trust=fn() { trusted.v += 1 }, comma=true)
+          })
+        }, loc=loc) |> ignore
+      })
+    }, loc=loc) |> ignore
+  })
+  t.draw()
+  pw_ask_tap_word(t, "存入")
+  t.draw()
+  let trust_label = tr("web-pages.security.trustGo")
+  let trust_btn = t.get(.Button, label=trust_label)
+  if trust_btn.rect.2 <= 0.0 { panic("expected trustGo button when locked=true, canSign=true, me=None") }
+  pw_ask_tap_word(t, trust_label)
+  vault_typed.remove(request + "/secret")
+  vault_pending.remove(request)
+  lock_view_read.v = prev_read
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+  if trusted.v != 1 || opened.v != 0 {
+    panic("expected on_trust once without open_vault_ask: trusted=\{trusted.v} opened=\{opened.v}")
+  }
+}

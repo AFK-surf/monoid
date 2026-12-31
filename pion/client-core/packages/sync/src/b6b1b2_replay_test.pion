@@ -49,7 +49,7 @@ test "b6b1b2 lock-signs-again: a role change and removal replay in their origina
   w.rt.advance(LOCK_ASKED_MS)
   b6b1b2_cloud_must(replay_removal != lw_hash(removed) && w.core.current_lock() is Some(s) && s.head == replay_removal && !s.members.contains("u-bob"),
     "the newest re-signed act must take the member out")
-  b6b1b2_cloud_must(ops.asked.length() == 2 && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+  b6b1b2_cloud_must(ops.asked.length() == 2 && w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0,
     "replay must not repeat roster calls or leave a pending row")
   w.core.stop()
 }
@@ -80,14 +80,14 @@ test "b6b1b2 lock-signs-again: a later roster decision stands and only a peer de
     b6b1b2_cloud_must(w.cloud.asked.length() == 3, "the later role decision must stand")
     b6b1b2_cloud_must(w.core.current_lock() is Some(s) && s.members.get("u-bob") is Some(m) && m.role == "admin",
       "the member's later role must stand")
-    let rows = w.core.safe_mode_view_for(LW_WS).pending_rows
+    let rows = w.core.safe_mode_view_for(LW_WS).pending.items
     if peer {
       let id = lw_hash(removed)
-      b6b1b2_cloud_must(rows.length() == 1 && cj_string(rows[0], "id") == Some(id) &&
-        cj_string(rows[0], "state") == Some("failed") && cj_string(rows[0], "dismissText").unwrap_or("").length() > 0,
+      b6b1b2_cloud_must(rows.length() == 1 && rows[0].id == id &&
+        rows[0].state == "failed" && rows[0].dismiss_text.unwrap_or("").length() > 0,
         "the displaced removal did not get a dismissible failed row")
       let answer = b6b1b2_cloud_call(w, 3, "lock.pendingDismiss", params=[("id", base_codec::json_str(id))])
-      b6b1b2_cloud_must(lw_ok(answer) && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the failed row stays only until dismissed")
+      b6b1b2_cloud_must(lw_ok(answer) && w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0, "the failed row stays only until dismissed")
     } else {
       b6b1b2_cloud_must(rows.length() == 0, "this device's later choice does not require a failed row")
     }
@@ -116,8 +116,8 @@ test "b6b1b2 lock-signs-again: three Cloud CAS conflicts leave the original act 
     w.cloud.reply(409, lw_conflict("lock_does_not_follow", winning))
   }
   b6b1b2_cloud_must(w.cloud.asked.length() == 5 && w.cloud.waiting() == 0, "no fourth re-signing attempt")
-  let rows = w.core.safe_mode_view_for(LW_WS).pending_rows
-  b6b1b2_cloud_must(rows.length() == 1 && cj_string(rows[0], "id") == Some(lw_hash(role)) && cj_string(rows[0], "state") == Some("failed"),
+  let rows = w.core.safe_mode_view_for(LW_WS).pending.items
+  b6b1b2_cloud_must(rows.length() == 1 && rows[0].id == lw_hash(role) && rows[0].state == "failed",
     "exhaustion did not fail the original row")
   w.core.stop()
 }
@@ -194,7 +194,7 @@ test "b6b1b2 lock-signs-again: opposite station decisions remain ordered when a 
       }
       b6b1b2_cloud_must(w.core.current_lock() is Some(s) && s.head == previous && s.stations.contains(LW_ST2) == in_lock,
         "the final station choice must match the original sequence")
-      b6b1b2_cloud_must(ops.asked.length() == removed_count && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+      b6b1b2_cloud_must(ops.asked.length() == removed_count && w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0,
         "replaying station decisions must not repeat the Cloud roster operations")
       w.core.stop()
     }

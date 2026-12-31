@@ -122,7 +122,7 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       }
       let state_now = fn() -> Option[protocol::CoreEvent] {
         match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-          Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
+          Some(protocol::CoreEvent::View(i, v)) => Some(protocol::CoreEvent::Ok(i, protocol::view_as_json(v), None))
           other => other
         }
       }
