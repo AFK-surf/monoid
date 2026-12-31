@@ -342,8 +342,9 @@ test "with its link down, chat.newer goes on to what is held unbroken past its s
   ow_must(!o.core.chat_open_slot_for(CO_ST, 40).capped_offline && ow_page(o).last.unwrap_or(999) < 150, "not cut: " + ow_shown(ow_page(o)))
   ow_must(ow_newer(o, 2).contains("\"more\":true") && ow_page(o).shown_last() == 150, "on to 150, 151 not skipped: " + ow_shown(ow_page(o)))
   let _ = ow_newer(o, 3)
-  ow_must(ow_page(o).shown_last() == 150, "still 150")
-  // (151 comes, the link up again: on to the end)
+  ow_must(ow_page(o).shown_last() == 200, "jumps hole 151 to cached 200 offline: " + ow_shown(ow_page(o)))
+  ow_must(o.core.chat_open_slot_for(CO_ST, 40).pending_range == Some((151, 151, true)), "skipped hole recorded for reconnect")
+  // (151 comes, the link up again: stays at 200)
   let _ = o.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(200)), ("entries", base_codec::json_arr([co_entry(151, 0, thread=40)]))]))
   let _ = o.core.db.flush_soon()
   o.core.choose.online = None

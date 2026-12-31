@@ -121,12 +121,15 @@ fn ClientCore::commit_prefs_doc(
     }
     None => next_prefs
   }
-  match self.on_prefs_saved {
-    Some(hook) => match hook(next_prefs, ws_explicit) {
-      Err(msg) => return Err(msg)
-      Ok(_) => ()
-    }
-    None => ()
+  let t_hook = self.fg_step_from()
+  let hook_res = match self.on_prefs_saved {
+    Some(hook) => hook(next_prefs, ws_explicit)
+    None => Ok(())
+  }
+  self.fg_step_end("prefs", "commit_hook", t_hook)
+  match hook_res {
+    Err(msg) => return Err(msg)
+    Ok(_) => ()
   }
   self.pending_device_meta = None
   match applied_lang {
@@ -216,10 +219,14 @@ fn ClientCore::commit_prefs_doc(
 /// `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone. What it wrote is kept as read
 /// (`store::put_device_prefs_doc`): the `prefs` topic said of it, and the next change, read no statement and parse nothing.
 fn ClientCore::prefs_doc_put(self : ClientCore, doc : base_codec::Json, defer_commit : Bool) -> sql::SqlResult[Unit] {
-  if !defer_commit {
-    return store::put_device_prefs_doc(self.db, doc)
+  let t_put = self.fg_step_from()
+  let res = if !defer_commit {
+    store::put_device_prefs_doc(self.db, doc)
+  } else {
+    self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_device_prefs_doc_in_burst(b, doc) })
   }
-  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_device_prefs_doc_in_burst(b, doc) })
+  self.fg_step_end("prefs", "db_put", t_put)
+  res
 }
 
 /// Write `doc` to `account_doc("prefs")` in a savepoint of the deferred transaction (`soon_tx`).
@@ -349,12 +356,17 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     self.device_touch("prefs")
     if !defer_prefs_push {
+      let t_push = self.fg_step_from()
       self.push_topic_changes("prefs")
+      self.fg_step_end("prefs", "push_prefs", t_push)
     }
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
+  let t_patch = self.fg_step_from()
   let validated = self.prefs_override.is_none() && store::is_device_prefs_validated(self.db, cur_prefs)
-  match store::apply_prefs_patch_checked(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now(), validated) {
+  let patched = store::apply_prefs_patch_checked(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now(), validated)
+  self.fg_step_end("prefs", "patch", t_patch)
+  match patched {
     Err(msg) => {
       let err_code = if msg.starts_with("sql_error:") { "sql_error" } else { "invalid_params" }
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
@@ -418,9 +430,13 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       self.device_touch("prefs")
       if !defer_prefs_push {
+        let t_push = self.fg_step_from()
         self.push_topic_changes("prefs")
+        self.fg_step_end("prefs", "push_prefs", t_push)
       }
+      let t_rc = self.fg_step_from()
       self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params), defer_push=defer_prefs_push)
+      self.fg_step_end("prefs", "refresh_chat", t_rc)
       if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() || base_codec::json_get(params, "experimental").is_some() {
         if defer_prefs_push {
           self.device_touch("workspaceMarks")

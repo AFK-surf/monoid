@@ -424,7 +424,7 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
 test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist are both present" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
-  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, true)
   let (d_key, d_val, _) = hf5_reset_non_due_dirty(rig, t)
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=NULL")
   let dp = d_val.split(" ")

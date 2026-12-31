@@ -170,6 +170,13 @@ fn CoreSteps::turn_begin(self : CoreSteps) -> Unit {
   self.turn_tos.clear()
 }
 
+/// Wire `sync::ClientCore` foreground sub-step timing hooks into `steps`.
+fn wire_fg_step_hooks(core : sync::ClientCore, steps : CoreSteps) -> Unit {
+  core.set_on_fg_step(Some(fn(kind : String, name : String, from : Int64, to : Int64) -> Unit {
+    steps.note_part(kind, name, from, to)
+  }), clock=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } }))
+}
+
 /// A step of the turn ended: its own time (its span less the steps that ended inside it, taken off the stack) added to
 /// its name's, and its span put on the stack for the one around it.
 fn CoreSteps::turn_note(self : CoreSteps, kind : String, name : String, from : Int64, to : Int64) -> Unit {

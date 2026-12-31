@@ -425,6 +425,19 @@ test "present reflects Kiro poolExpiries, stepped credits, kept rows, and suppre
   cpt_must(kept_quota_credits_text(row_q, PresentClock::{ now: 3000L, offset_min: 0, lang: "en", origin: "" }).unwrap_or("").contains("0 / 1000"), "kept_quota_credits_text updates after expiry")
   let valid_lim = profile_clock_valid_before(base_codec::json_obj([("quota", row_q)]), PresentClock::{ now: 1500L, offset_min: 0, lang: "en", origin: "" }, 60000L)
   cpt_must(valid_lim == 2000L, "profile_clock_valid_before clamps to upcoming poolExpiries boundary: " + valid_lim.to_string())
+  let valid_after_exp = profile_clock_valid_before(base_codec::json_obj([("quota", row_q)]), PresentClock::{ now: 3000L, offset_min: 0, lang: "en", origin: "" }, 60000L)
+  cpt_must(valid_after_exp == 5000L, "profile_clock_valid_before clamps to recurring monthly reset after pool expiry: " + valid_after_exp.to_string())
+  // After recurring monthly reset, credits never resurrect expired bonus balance (500 / 1000) from the initial snapshot.
+  let timed_reset = present_times(q_monthly, PresentClock::{ now: 5000L, offset_min: 0, lang: "en", origin: "" })
+  match quota_of(Some(timed_reset)) {
+    Some(tq) => {
+      cpt_must(!tq.credits_text.unwrap_or("").contains("500 / 1000"), "post-reset creditsText does not resurrect initial bonus balance: " + tq.credits_text.unwrap_or(""))
+      cpt_must(match tq.credits { Some(c) => c.has_credits && c.balance is None; None => false }, "post-reset credits clears stale balance while staying usable")
+    }
+    None => panic("expected TypedQuota after reset")
+  }
+  let kept_reset_ct = kept_quota_credits_text(row_q, PresentClock::{ now: 5000L, offset_min: 0, lang: "en", origin: "" }).unwrap_or("")
+  cpt_must(kept_reset_ct != "" && !kept_reset_ct.contains("500 / 1000"), "kept_quota_credits_text clears stale bonus balance after reset: " + kept_reset_ct)
 
   // Exhausted non-recurring trial does not report expiry as refill time (in both detail and kept list rows) and is not dropped after expiry.
   let q_trial = cpj("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100,\"balance\":\"0 / 0\"}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"}}")

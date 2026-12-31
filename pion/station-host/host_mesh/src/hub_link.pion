@@ -525,31 +525,51 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
-  if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return }
+  let _ = self.hub_tick_timed(now, secs, default_monotonic_ms)
+}
+
+fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return stat }
+  let mut t0 = clock_ms()
   self.sync_marks_tick(now, secs)
+  let mut t1 = clock_ms(); stat.record("sync_marks", t1 - t0); t0 = t1
   self.sync_records_tick(now, secs)
+  t1 = clock_ms(); stat.record("sync_records", t1 - t0); t0 = t1
   self.hub_peer_tick(now, secs)
+  t1 = clock_ms(); stat.record("peer_tick", t1 - t0); t0 = t1
   self.hub_sched_tick(now, secs)
+  t1 = clock_ms(); stat.record("sched_tick", t1 - t0); t0 = t1
   self.hub_connector_asks_tick(now)
+  t1 = clock_ms(); stat.record("connector_asks", t1 - t0); t0 = t1
   self.hub_connector_streams_tick(now, secs)
+  t1 = clock_ms(); stat.record("connector_streams", t1 - t0); t0 = t1
   self.hub_answers_tick(now, secs)
+  t1 = clock_ms(); stat.record("answers_tick", t1 - t0); t0 = t1
   self.hub_expire_members(secs)
+  t1 = clock_ms(); stat.record("expire_members", t1 - t0); t0 = t1
   if self.hub_sync_carried(secs) { self.rosters_changed() }
+  t1 = clock_ms(); stat.record("sync_carried", t1 - t0); t0 = t1
   let h = self.hub
-  if h.reconfigure_by != 0L { self.hub_on_change(now, secs) }
-  let cfg = match h.settings { Some(s) => s; None => return }
-  if h.workspaces.length() == 0 { return }
+  if h.reconfigure_by != 0L {
+    self.hub_on_change(now, secs)
+    t1 = clock_ms(); stat.record("on_change", t1 - t0); t0 = t1
+  }
+  let cfg = match h.settings { Some(s) => s; None => return stat }
+  if h.workspaces.length() == 0 { return stat }
   if h.handle.is_some() {
-    if h.reconfigure_by != 0L { return }
+    if h.reconfigure_by != 0L { return stat }
     self.hub_input(h.machine.tick(now), now, secs)
+    t1 = clock_ms(); stat.record("machine_tick", t1 - t0); t0 = t1
     let generation = self.inbox.description_generation.load()
     if h.machine.welcomed && generation != h.description_generation {
       h.description_generation = generation
       for ws in h.announced { self.hub_put_describe(ws, false) }
+      t1 = clock_ms(); stat.record("describe", t1 - t0)
     }
-    return
+    return stat
   }
-  if h.now_ms(now) < h.retry || h.opening != 0L { return }
+  if h.now_ms(now) < h.retry || h.opening != 0L { return stat }
   if h.key.is_none() {
     let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
     let args : Array[(String, base_codec::Json)] = []
@@ -563,24 +583,36 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
         }
         if !pkcs8.starts_with(HUB_SEED_PREFIX) || pkcs8.length() != HUB_SEED_PREFIX.length() + 64 {
           self.hub_disconnect(now, secs, "Hub key could not be read")
-          return
+          stat.record("key_load", clock_ms() - t0)
+          return stat
         }
         args.push(("seed", base_codec::json_str(pkcs8.slice(HUB_SEED_PREFIX.length(), pkcs8.length()))))
       }
-      Err(_) => { self.hub_disconnect(now, secs, "Hub key could not be read"); return }
+      Err(_) => {
+        self.hub_disconnect(now, secs, "Hub key could not be read")
+        stat.record("key_load", clock_ms() - t0)
+        return stat
+      }
     }
     // sync: the shell's bounded, in-memory FIPS 204 key derivation, once per station process.
     let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
-    if !self.hub_identity(json) { self.hub_disconnect(now, secs, "Hub key generation failed"); return }
+    if !self.hub_identity(json) {
+      self.hub_disconnect(now, secs, "Hub key generation failed")
+      stat.record("key_load", clock_ms() - t0)
+      return stat
+    }
+    t1 = clock_ms(); stat.record("key_load", t1 - t0); t0 = t1
   }
   if h.dscp_refused != "" {
     self.hub_disconnect(now, secs, h.dscp_refused)
-    return
+    return stat
   }
   let fields = hub_ws_open_args(cfg.url, h.dscp)
-  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return }
-  if self.inbox.presence_retired() { return }
+  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return stat }
+  if self.inbox.presence_retired() { return stat }
   h.opening = self.call("ws.open", fields)
+  t1 = clock_ms(); stat.record("ws_open", t1 - t0)
+  stat
 }
 
 fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {

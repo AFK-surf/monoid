@@ -78,18 +78,7 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
       has_group_scope = true
     }
   }
-  let mut full_expiry_at : Option[Double] = None
-  for step in present::cj_arr(q, "poolExpiries") {
-    match (present::cj_num(step, "at"), present::cj_num(step, "usedPercent")) {
-      (Some(at), Some(pct)) if at > 0.0 && pct >= 100.0 =>
-      match full_expiry_at {
-        None => full_expiry_at = Some(at)
-        Some(cur) if at < cur => full_expiry_at = Some(at)
-        _ => ()
-      }
-      _ => ()
-    }
-  }
+  let projected_expiries = present::quota_project_borrow_expiries(q)
   let full_of = fn(list : Array[base_codec::Json], keep_for_expiry : Bool) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     for i in 0..<list.length() {
@@ -124,7 +113,7 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
     }
     out
   }
-  let windows = full_of(raw_windows, full_expiry_at.is_some())
+  let windows = full_of(raw_windows, projected_expiries.length() > 0)
   let scoped = full_of(present::cj_arr(q, "scoped"), false)
   if windows.length() == 0 && scoped.length() == 0 {
     return base_codec::Json::Null
@@ -153,10 +142,8 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
     ("state", base_codec::json_str("ok")),
     ("windows", base_codec::json_arr(windows)),
   ]
-  match full_expiry_at {
-    Some(at) if windows.length() > 0 =>
-    fs.push(("poolExpiries", base_codec::json_arr([base_codec::json_obj([("at", present::cj_opt_num(Some(at))), ("usedPercent", base_codec::json_int(100))])])))
-    _ => ()
+  if projected_expiries.length() > 0 && windows.length() > 0 {
+    fs.push(("poolExpiries", base_codec::json_arr(projected_expiries)))
   }
   if scoped.length() > 0 {
     fs.push(("scoped", base_codec::json_arr(scoped)))
@@ -305,7 +292,7 @@ fn sync_next_pool_expiry_overview(raw : base_codec::Json, now : Int64) -> Int64 
   }
   let mut best = 0L
   for p in present::cj_arr(raw, "profiles") {
-    let nxt = present::quota_next_pool_expiry_after(present::cj_at(p, "quota"), now)
+    let nxt = present::quota_next_transition_after(present::cj_at(p, "quota"), now)
     if nxt > 0L { best = sync_min_expiry(best, nxt) }
   }
   best

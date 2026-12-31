@@ -1494,6 +1494,6 @@ fn ClientCore::choose_lent_models(
   if self.choose.lent_made.length() >= 1024 {
     self.choose.lent_made.clear()
   }
-  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before: present::quota_next_pool_expiry_after(present::cj_at(profile, "quota"), now), lang: self.lang, list })
+  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before: present::quota_next_transition_after(present::cj_at(profile, "quota"), now), lang: self.lang, list })
   list
 }

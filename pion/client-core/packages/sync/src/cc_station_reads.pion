@@ -652,6 +652,7 @@ fn ClientCore::station_stream_opened(
   st : String,
   resumed : Bool = false,
   restored : Bool = false,
+  cause : String = "other",
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
   let _ = self.ws_records_tx.tried_on_connect.remove(st)
@@ -714,9 +715,9 @@ fn ClientCore::station_stream_opened(
   // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
   // skipped when resumed with `stillfail-resumed: 1`)
   if resumed {
-    self.history_stream_resumed(st, restored=restored)
+    self.history_stream_resumed(st, restored=restored, cause=cause)
   } else {
-    self.history_stream_opened(st)
+    self.history_stream_opened(st, cause=cause)
   }
   // (background reconnect fan-out held to `RECONNECT_BG_BUDGET` bytes across stations, three cold at once)
   self.start_reconnect_bg(st, resumed, restored=restored)
@@ -981,7 +982,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
 /// person's inbox (`inboxState`), whose event it may have missed too.
 fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
   self.sidebar_carry(station)
-  self.history_stream_opened(station)
+  self.history_stream_opened(station, cause="event_missed")
   self.inbox_carry(station, unread=true, over=true)
 }
 

@@ -310,4 +310,20 @@ test "poolExpiries step cached usage, respect partial expiry, and keep non-recur
   // Overage credits keep account usable past poolExpiries.
   let q_overage = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"500 / 1500\"}}")
   account_rules_must(!quota_exhausted(q_overage, "claude-opus-5-5", 2000.0), "overage credits stay usable past poolExpiries")
+
+  // Shared transition/epoch/projection helpers: track both poolExpiries and recurring resetsAt, keep post-reset epoch distinct,
+  // and preserve intermediate exhaustion/recovery transitions (95% -> 100% -> 94% -> 100%).
+  account_rules_must(quota_next_transition_after_json(q_partial, 1500L) == 2000L, "next transition before first expiry is 2000")
+  account_rules_must(quota_next_transition_after_json(q_partial, 3000L) == 5000L, "next transition after last expiry is recurring monthly reset 5000")
+  account_rules_must(quota_next_transition_after_json(q_trial_spent, 2000L) == 0L, "non-recurring trial resetsAt is not a future reset transition")
+  let ep_pre = quota_pool_epoch_json(q_partial, 1500.0)
+  let ep_exp = quota_pool_epoch_json(q_partial, 3000.0)
+  let ep_rst = quota_pool_epoch_json(q_partial, 5000.0)
+  account_rules_must(ep_pre == 0 && ep_exp == 2 && ep_rst > 2 && ep_rst != ep_pre, "epochs distinguish pre-expiry, expired, and post-reset")
+  let q_bounce = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1000,\"usedPercent\":98},{\"at\":2000,\"usedPercent\":100},{\"at\":3000,\"usedPercent\":94},{\"at\":4000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":95,\"resetsAt\":9000,\"minutes\":43200}]}")
+  let proj = quota_project_borrow_expiries_json(q_bounce)
+  account_rules_must(proj.length() == 3, "borrow projection preserves 100 -> 0 -> 100 transitions and strips volatile 98%")
+  account_rules_must(ar_num(proj[0], "at") == Some(2000.0) && ar_num(proj[0], "usedPercent") == Some(100.0), "first transition at 2000 -> 100")
+  account_rules_must(ar_num(proj[1], "at") == Some(3000.0) && ar_num(proj[1], "usedPercent") == Some(0.0), "recovery transition at 3000 -> 0")
+  account_rules_must(ar_num(proj[2], "at") == Some(4000.0) && ar_num(proj[2], "usedPercent") == Some(100.0), "second exhaustion at 4000 -> 100")
 }

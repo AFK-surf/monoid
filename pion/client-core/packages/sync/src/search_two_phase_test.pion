@@ -1,0 +1,1642 @@
+// Two-phase workspace search splits default `kind=None` queries into a fast DB read
+// (`kinds=chat,message,job`) and a slow file read (`kinds=file`) per station.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+
+fn stp_core(rt : effect::Runtime, station : HeldStation) -> ClientCore {
+  let core = ws_search_core(rt, station)
+  let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[
+    base_codec::json_str(OPS_WS),
+    base_codec::json_str(raw),
+    base_codec::json_int64(1000L),
+  ])
+  core
+}
+
+fn stp_group_kinds(view : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(view, "groups") {
+    out.push(search_text(g, "kind"))
+  }
+  out
+}
+
+fn stp_group_items(view : base_codec::Json, kind : String) -> Array[base_codec::Json] {
+  for g in present::cj_arr(view, "groups") {
+    if search_text(g, "kind") == kind {
+      return present::cj_arr(g, "items")
+    }
+  }
+  []
+}
+
+fn stp_count_substr(text : String, needle : String) -> Int {
+  if needle.length() == 0 { return 0 }
+  let mut count = 0
+  let mut rest = text
+  while true {
+    let idx = rest.index_of(needle)
+    if idx < 0 { break }
+    count += 1
+    rest = rest.slice(idx + needle.length(), rest.length())
+  }
+  count
+}
+
+fn stp_drain(core : ClientCore) -> Unit {
+  let _ = ops_frames(core)
+}
+
+fn stp_pushed_all(core : ClientCore, id : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for frame in ops_frames(core) {
+    if base_codec::json_stringify(present::cj_at(frame, "id")) == id.to_string() {
+      let value = present::cj_at(frame, "value")
+      ss_must(dp_s(present::cj_at(value, "wait")) != "null", "unexpected non-value search frame: " + base_codec::json_stringify(frame))
+      out.push(value)
+    }
+  }
+  out
+}
+
+fn stp_pushed_one(core : ClientCore, id : Int, label : String) -> base_codec::Json {
+  let frames = stp_pushed_all(core, id)
+  ss_must(frames.length() == 1, "expected 1 pushed frame for " + label + ", got " + frames.length().to_string())
+  frames[0]
+}
+
+fn stp_pushed_from(core : ClientCore, id : Int, initial : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let mut cur = initial
+  for frame in ops_frames(core) {
+    if base_codec::json_stringify(present::cj_at(frame, "id")) != id.to_string() { continue }
+    match base_codec::json_get(frame, "value") {
+      Some(value) => cur = value
+      None => {
+        let delta = present::cj_arr(frame, "delta")
+        ss_must(delta.length() > 0, "unexpected non-value search frame: " + base_codec::json_stringify(frame))
+        cur = protocol::apply_keyed(cur, delta)
+      }
+    }
+    ss_must(dp_s(present::cj_at(cur, "wait")) != "null", "unexpected search frame view: " + base_codec::json_stringify(cur))
+    out.push(cur)
+  }
+  out
+}
+
+fn stp_count_path(paths : Array[String], target : String) -> Int {
+  let mut count = 0
+  for p in paths {
+    if p == target { count += 1 }
+  }
+  count
+}
+
+test "two-phase search: fast DB hits render while file waits, guard against cross-kind duplicates, and avoid empty flash" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  rt.advance(200)
+  ss_must(
+    ss_gets(station).join("|") == "GET /search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=6|GET /search?q=deploy&kinds=file&limit=6",
+    "fast request sent before file request: " + ss_gets(station).join("|"),
+  )
+  // Fast reply includes an unexpected `file` group; guard must drop it so the later `file` reply cannot duplicate it.
+  stp_drain(core)
+  rdc_answer(
+    station,
+    "GET /search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=6",
+    0,
+    200,
+    "{\"groups\":[" +
+    "{\"kind\":\"chat\",\"hits\":[{\"chat\":\"c1\",\"thread\":11,\"title\":\"deploy chat\"}]}," +
+    "{\"kind\":\"message\",\"hits\":[{\"chat\":\"c1\",\"thread\":11,\"seq\":2,\"chatTitle\":\"deploy chat\",\"text\":\"deploy msg\",\"at\":2000}]}," +
+    "{\"kind\":\"job\",\"hits\":[{\"key\":\"j:1\",\"chat\":\"c1\",\"thread\":11,\"job\":\"j1\",\"title\":\"deploy job\"}]}," +
+    "{\"kind\":\"file\",\"hits\":[{\"key\":\"f:rogue\",\"title\":\"rogue.md\",\"path\":\"/rogue.md\"}]}" +
+    "]}",
+  )
+  let _ = rt.run_ready()
+  let mid = stp_pushed_one(core, 1, "deploy fast reply")
+  let mid_wait = present::cj_at(mid, "wait")
+  ss_must(present::cj_arr(mid, "items").length() == 1 && dp_s(mid).contains("deploy chat"), "remote chat shown before file reply: " + dp_s(mid))
+  ss_must(present::cj_arr(mid, "messages").length() == 1 && dp_s(mid).contains("deploy msg"), "remote message shown before file reply: " + dp_s(mid))
+  ss_must(stp_group_kinds(mid) == ["job"], "only job group shown while file waits: " + stp_group_kinds(mid).join(","))
+  ss_must(present::cj_true(mid_wait, "reading") && !present::cj_true(mid_wait, "empty"), "reading and not empty while file waits: " + dp_s(mid_wait))
+  ss_must(
+    present::cj_text(mid_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])),
+    "single station wait text: " + dp_s(mid_wait),
+  )
+  // File reply includes an unexpected `job` group; guard must drop it.
+  stp_drain(core)
+  rdc_answer(
+    station,
+    "GET /search?q=deploy&kinds=file&limit=6",
+    0,
+    200,
+    "{\"groups\":[" +
+    "{\"kind\":\"file\",\"hits\":[{\"key\":\"f:1\",\"title\":\"deploy.md\",\"path\":\"/deploy.md\"}]}," +
+    "{\"kind\":\"job\",\"hits\":[{\"key\":\"j:rogue\",\"job\":\"j2\",\"title\":\"rogue job\"}]}" +
+    "]}",
+  )
+  let _ = rt.run_ready()
+  let done = stp_pushed_one(core, 1, "deploy file reply")
+  let done_wait = present::cj_at(done, "wait")
+  ss_must(stp_group_kinds(done) == ["file", "job"], "file merged before job: " + stp_group_kinds(done).join(","))
+  ss_must(stp_group_items(done, "file").length() == 1 && search_text(stp_group_items(done, "file")[0], "title") == "deploy.md", "only guarded file hit kept: " + dp_s(done))
+  ss_must(stp_group_items(done, "job").length() == 1 && search_text(stp_group_items(done, "job")[0], "title") == "deploy job", "only guarded job hit kept: " + dp_s(done))
+  ss_must(!present::cj_true(done_wait, "reading") && !present::cj_true(done_wait, "empty"), "reading ended after both replies: " + dp_s(done_wait))
+  ss_unsub(core, 1)
+
+  // Empty fast reply while file is still in flight must not flash `empty: true`.
+  let _ = ws_search(core, 2, "nothing")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=nothing&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let empty_mid = present::cj_at(stp_pushed_one(core, 2, "nothing fast reply"), "wait")
+  ss_must(present::cj_true(empty_mid, "reading") && !present::cj_true(empty_mid, "empty"), "empty fast reply still reading: " + dp_s(empty_mid))
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=nothing&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let empty_done = present::cj_at(stp_pushed_one(core, 2, "nothing file reply"), "wait")
+  ss_must(!present::cj_true(empty_done, "reading") && present::cj_true(empty_done, "empty"), "empty only after file settles: " + dp_s(empty_done))
+  ss_unsub(core, 2)
+
+  // File arriving before fast DB also merges cleanly without dropping reading early.
+  let _ = ws_search(core, 3, "filefirst")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=filefirst&kinds=file&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:ff\",\"title\":\"first.md\",\"path\":\"/first.md\"}]}]}")
+  let _ = rt.run_ready()
+  let ff_mid = stp_pushed_one(core, 3, "filefirst file reply")
+  let ff_mid_wait = present::cj_at(ff_mid, "wait")
+  ss_must(stp_group_kinds(ff_mid) == ["file"] && present::cj_true(ff_mid_wait, "reading") && !present::cj_true(ff_mid_wait, "empty"), "file shown while fast DB waits: " + dp_s(ff_mid))
+  ss_must(present::cj_text(ff_mid_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])), "single station wait text on file first: " + dp_s(ff_mid_wait))
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=filefirst&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:ff\",\"job\":\"jff\",\"title\":\"late job\"}]}]}")
+  let _ = rt.run_ready()
+  let ff_done = stp_pushed_one(core, 3, "filefirst fast reply")
+  let ff_done_wait = present::cj_at(ff_done, "wait")
+  ss_must(stp_group_kinds(ff_done) == ["file", "job"] && !present::cj_true(ff_done_wait, "reading") && !present::cj_true(ff_done_wait, "empty"), "both groups settled on file first: " + dp_s(ff_done))
+  core.stop()
+}
+
+test "two-phase search: replacing query and unsubscribing cancel and prune both in-flight requests" {
+  let rt = effect::Runtime::new()
+  let core = stp_core(rt, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  let paths : Array[String] = []
+  let cancelled : Map[String, Bool] = Map::new()
+  core.attach_station_transport(station, StationTransport::{
+    request_k: fn(_method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path.starts_with("/search?") {
+        paths.push(path)
+        effect::sleep_k(5000, fn(e : effect::Exit[Unit]) -> Unit {
+          if e is effect::Exit::Interrupted {
+            cancelled.set(path, true)
+            k(effect::Exit::Interrupted)
+          } else {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"groups\":[]}".to_bytes() }))
+          }
+        })
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_path, _headers, _take, k) { k(effect::Exit::Succeeded(())) },
+  }, workspace=OPS_WS)
+
+  let _ = ws_search(core, 1, "alpha")
+  rt.advance(200)
+  ss_must(
+    paths == ["/search?q=alpha&kinds=chat%2Cmessage%2Cjob&limit=6", "/search?q=alpha&kinds=file&limit=6"],
+    "both alpha requests in flight: " + paths.join("|"),
+  )
+  ss_must(core.station_searches.held.length() == 2, "both alpha keys held")
+  ss_must(core.station_searches.readers.length() == 0, "temporary sibling reader guards cleared")
+
+  // Replace the same subscription id directly to exercise `router::first_read` sibling retention.
+  let _ = ws_search(core, 1, "beta")
+  let _ = rt.run_ready()
+  ss_must(cancelled.get("/search?q=alpha&kinds=chat%2Cmessage%2Cjob&limit=6") == Some(true), "alpha fast request cancelled")
+  ss_must(cancelled.get("/search?q=alpha&kinds=file&limit=6") == Some(true), "alpha file request cancelled")
+  ss_must(core.station_searches.held.length() == 2, "only beta pair remains held: " + core.station_searches.held.length().to_string())
+  ss_must(core.station_searches.readers.length() == 0, "temporary sibling reader guards cleared after replace")
+
+  rt.advance(200)
+  ss_must(
+    paths.length() == 4 &&
+    paths[2] == "/search?q=beta&kinds=chat%2Cmessage%2Cjob&limit=6" &&
+    paths[3] == "/search?q=beta&kinds=file&limit=6",
+    "both beta requests sent: " + paths.join("|"),
+  )
+  ss_unsub(core, 1)
+  let _ = rt.run_ready()
+  ss_must(cancelled.get("/search?q=beta&kinds=chat%2Cmessage%2Cjob&limit=6") == Some(true), "beta fast request cancelled on unsub")
+  ss_must(cancelled.get("/search?q=beta&kinds=file&limit=6") == Some(true), "beta file request cancelled on unsub")
+  ss_must(core.station_searches.held.length() == 0, "held map pruned after unsub")
+  core.stop()
+}
+
+test "two-phase search: partial failure preserves DB hits and deduplicates failing and 404 station notes" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+
+  // Fast 200 + file 500: answer one by one so intermediate frame is checked too.
+  let _ = ws_search(core, 1, "partial")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(
+    station,
+    "GET /search?q=partial&kinds=chat%2Cmessage%2Cjob&limit=6",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"p1\",\"thread\":1,\"title\":\"partial chat\"}]},{\"kind\":\"job\",\"hits\":[{\"key\":\"j:p\",\"job\":\"jp\",\"title\":\"partial job\"}]}]}",
+  )
+  let _ = rt.run_ready()
+  let partial_mid = stp_pushed_one(core, 1, "partial fast 200")
+  let partial_mid_wait = present::cj_at(partial_mid, "wait")
+  ss_must(dp_s(partial_mid).contains("partial chat") && dp_s(partial_mid).contains("partial job"), "DB hits shown before file 500: " + dp_s(partial_mid))
+  ss_must(present::cj_true(partial_mid_wait, "reading") && !present::cj_true(partial_mid_wait, "empty") && present::cj_arr(partial_mid_wait, "failing").length() == 0, "partial fast 200 still waiting cleanly: " + dp_s(partial_mid_wait))
+  ss_must(present::cj_text(partial_mid_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])), "single station wait text on partial fast 200: " + dp_s(partial_mid_wait))
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=partial&kinds=file&limit=6", 0, 500, "{\"error\":\"file boom\"}")
+  let _ = rt.run_ready()
+  let partial = stp_pushed_one(core, 1, "partial file 500")
+  let partial_wait = present::cj_at(partial, "wait")
+  ss_must(dp_s(partial).contains("partial chat") && dp_s(partial).contains("partial job"), "DB hits preserved on file 500: " + dp_s(partial))
+  ss_must(present::cj_arr(partial_wait, "failing").length() == 1, "single failing entry: " + dp_s(partial_wait))
+  ss_must(!present::cj_true(partial_wait, "reading") && !present::cj_true(partial_wait, "empty"), "partial settles without empty: " + dp_s(partial_wait))
+  ss_unsub(core, 1)
+
+  // Both 500: answer one by one; intermediate keeps waiting with one error, final deduplicates to one error.
+  let _ = ws_search(core, 2, "bothfail")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=bothfail&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 500, "{\"error\":\"db boom\"}")
+  let _ = rt.run_ready()
+  let both_mid = present::cj_at(stp_pushed_one(core, 2, "bothfail fast 500"), "wait")
+  ss_must(
+    present::cj_arr(both_mid, "failing").length() == 1 &&
+    present::cj_true(both_mid, "reading") &&
+    !present::cj_true(both_mid, "empty") &&
+    present::cj_text(both_mid, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])),
+    "bothfail fast 500 keeps waiting for file: " + dp_s(both_mid),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=bothfail&kinds=file&limit=6", 0, 500, "{\"error\":\"file boom\"}")
+  let _ = rt.run_ready()
+  let both_fail = present::cj_at(stp_pushed_one(core, 2, "bothfail file 500"), "wait")
+  ss_must(present::cj_arr(both_fail, "failing").length() == 1 && !present::cj_true(both_fail, "reading") && !present::cj_true(both_fail, "empty"), "both 500 deduplicated: " + dp_s(both_fail))
+  ss_unsub(core, 2)
+
+  // Both 404: each reply verified individually; final `older` note mentions Maple exactly once.
+  let _ = ws_search(core, 3, "oldpair")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldpair&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let old_first = stp_pushed_one(core, 3, "oldpair fast 404")
+  let old_first_wait = present::cj_at(old_first, "wait")
+  ss_must(
+    present::cj_true(old_first_wait, "reading") &&
+    !present::cj_true(old_first_wait, "empty") &&
+    present::cj_text(old_first_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])) &&
+    stp_count_substr(search_text(old_first, "note"), "Maple") == 1,
+    "fast 404 keeps waiting for file: " + dp_s(old_first),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldpair&kinds=file&limit=6", 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let old_both = stp_pushed_one(core, 3, "oldpair file 404")
+  let old_note = search_text(old_both, "note")
+  ss_must(stp_count_substr(old_note, "Maple") == 1 && !old_note.contains("Maple、Maple"), "404 station deduplicated: " + old_note)
+  ss_must(present::cj_arr(present::cj_at(old_both, "wait"), "failing").length() == 0 && !present::cj_true(present::cj_at(old_both, "wait"), "reading"), "404 is not failing or reading: " + dp_s(old_both))
+  ss_unsub(core, 3)
+
+  // Fast 200 + file 404: DB hits preserved, `older` note mentions Maple once.
+  let _ = ws_search(core, 4, "oldfile")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfile&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:o\",\"job\":\"jo\",\"title\":\"kept job\"}]}]}")
+  let _ = rt.run_ready()
+  let old_file_mid = stp_pushed_one(core, 4, "oldfile fast 200")
+  ss_must(dp_s(old_file_mid).contains("kept job") && present::cj_true(present::cj_at(old_file_mid, "wait"), "reading"), "kept job waits for file: " + dp_s(old_file_mid))
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfile&kinds=file&limit=6", 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let old_file = stp_pushed_one(core, 4, "oldfile file 404")
+  let old_file_note = search_text(old_file, "note")
+  ss_must(dp_s(old_file).contains("kept job") && stp_count_substr(old_file_note, "Maple") == 1 && !present::cj_true(present::cj_at(old_file, "wait"), "reading"), "fast hits kept with single 404 note: " + dp_s(old_file))
+  ss_unsub(core, 4)
+
+  // Fast 404 + file 200: intermediate frame waits (no empty flash), final frame keeps file hit and one older note.
+  let _ = ws_search(core, 5, "oldfastok")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfastok&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let of_mid = stp_pushed_one(core, 5, "oldfastok fast 404")
+  let of_mid_wait = present::cj_at(of_mid, "wait")
+  ss_must(
+    present::cj_true(of_mid_wait, "reading") &&
+    !present::cj_true(of_mid_wait, "empty") &&
+    present::cj_text(of_mid_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])) &&
+    stp_count_substr(search_text(of_mid, "note"), "Maple") == 1,
+    "fast 404 does not mask in-flight file: " + dp_s(of_mid),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfastok&kinds=file&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:ok\",\"title\":\"survived.md\",\"path\":\"/survived.md\"}]}]}")
+  let _ = rt.run_ready()
+  let of_done = stp_pushed_one(core, 5, "oldfastok file 200")
+  ss_must(
+    dp_s(of_done).contains("survived.md") &&
+    stp_count_substr(search_text(of_done, "note"), "Maple") == 1 &&
+    !present::cj_true(present::cj_at(of_done, "wait"), "reading") &&
+    present::cj_arr(present::cj_at(of_done, "wait"), "failing").length() == 0,
+    "file hit and single older note kept after fast 404: " + dp_s(of_done),
+  )
+  ss_unsub(core, 5)
+
+  // File 404 + fast 500: intermediate frame waits, final frame keeps BOTH one failing error and one older note.
+  let _ = ws_search(core, 6, "oldfileerr")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfileerr&kinds=file&limit=6", 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let oe_mid = stp_pushed_one(core, 6, "oldfileerr file 404")
+  let oe_mid_wait = present::cj_at(oe_mid, "wait")
+  ss_must(
+    present::cj_true(oe_mid_wait, "reading") &&
+    !present::cj_true(oe_mid_wait, "empty") &&
+    present::cj_text(oe_mid_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])) &&
+    stp_count_substr(search_text(oe_mid, "note"), "Maple") == 1,
+    "file 404 does not mask in-flight fast DB: " + dp_s(oe_mid),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=oldfileerr&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 500, "{\"error\":\"db boom\"}")
+  let _ = rt.run_ready()
+  let oe_done = stp_pushed_one(core, 6, "oldfileerr fast 500")
+  let oe_done_wait = present::cj_at(oe_done, "wait")
+  let oe_failing = present::cj_arr(oe_done_wait, "failing")
+  ss_must(
+    oe_failing.length() == 1 &&
+    search_text(oe_failing[0], "message") == "db boom" &&
+    stp_count_substr(search_text(oe_done, "note"), "Maple") == 1 &&
+    !present::cj_true(oe_done_wait, "reading"),
+    "file 404 does not swallow fast 500: " + dp_s(oe_done),
+  )
+  core.stop()
+}
+
+test "two-phase search: refresh avoids empty flash across both arrival orders and stays silent while hits remain" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+
+  // Case (a): initial job hit + empty file -> refresh deletes job & adds file; fast empty arrives first.
+  let _ = ws_search(core, 1, "flipa")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipa&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:a\",\"job\":\"ja\",\"title\":\"old job\"}]}]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 1, "flipa initial job")
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipa&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let init_a = stp_pushed_one(core, 1, "flipa initial done")
+  ss_must(stp_group_kinds(init_a) == ["job"] && !present::cj_true(present::cj_at(init_a, "wait"), "reading"), "initial job settled: " + dp_s(init_a))
+
+  core.search_station_changed(st)
+  rt.advance(SEARCH_STALE_MS)
+  rt.advance(SEARCH_SETTLE_MS)
+  // Both again=1 requests are in flight while old job hit is still visible: silent refresh (`reading == false`).
+  let silent_a = ws_search(core, 2, "flipa")
+  let silent_a_wait = present::cj_at(silent_a, "wait")
+  ss_must(dp_s(silent_a).contains("old job") && !present::cj_true(silent_a_wait, "reading") && !present::cj_true(silent_a_wait, "empty"), "visible hits refresh silently: " + dp_s(silent_a))
+  ss_unsub(core, 2)
+
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipa&kinds=chat%2Cmessage%2Cjob&limit=6&again=1", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let mid_a = stp_pushed_one(core, 1, "flipa refresh fast empty")
+  let mid_a_wait = present::cj_at(mid_a, "wait")
+  ss_must(
+    present::cj_true(mid_a_wait, "reading") &&
+    !present::cj_true(mid_a_wait, "empty") &&
+    present::cj_text(mid_a_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])),
+    "stale empty file during refresh keeps reading=true and avoids empty flash: " + dp_s(mid_a),
+  )
+  // Subscribing while hidden while F2 is still in flight must keep reading=true, empty=false before and after foreground restore.
+  let gets_before_hide = ss_gets(station).length()
+  let wait_from_a = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+  ssv_focus(core, 20, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  let hidden_a = ws_search(core, 9, "flipa")
+  let hidden_a_wait = present::cj_at(hidden_a, "wait")
+  ss_must(
+    present::cj_true(hidden_a_wait, "reading") &&
+    !present::cj_true(hidden_a_wait, "empty") &&
+    present::cj_text(hidden_a_wait, "text") == Some(wait_from_a),
+    "hidden subscribe while F2 in flight keeps reading=true: " + dp_s(hidden_a),
+  )
+  ss_unsub(core, 1)
+  stp_drain(core)
+  ssv_focus(core, 21, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = rt.run_ready()
+  let mut last_9 = hidden_a
+  for frame in stp_pushed_from(core, 9, hidden_a) {
+    last_9 = frame
+  }
+  let last_9_wait = present::cj_at(last_9, "wait")
+  ss_must(
+    present::cj_true(last_9_wait, "reading") &&
+    !present::cj_true(last_9_wait, "empty") &&
+    present::cj_text(last_9_wait, "text") == Some(wait_from_a),
+    "id 9 stays reading=true after foreground restore: " + dp_s(last_9),
+  )
+  let fg_10 = ws_search(core, 10, "flipa")
+  let fg_10_wait = present::cj_at(fg_10, "wait")
+  ss_must(
+    present::cj_true(fg_10_wait, "reading") &&
+    !present::cj_true(fg_10_wait, "empty") &&
+    present::cj_text(fg_10_wait, "text") == Some(wait_from_a),
+    "foreground id 10 agrees with id 9: " + dp_s(fg_10),
+  )
+  ss_unsub(core, 10)
+
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipa&kinds=file&limit=6&again=1", 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:new\",\"title\":\"new.md\",\"path\":\"/new.md\"}]}]}")
+  let _ = rt.run_ready()
+  let done_9_frames = stp_pushed_from(core, 9, last_9)
+  ss_must(done_9_frames.length() > 0, "id 9 receives F2 hit frame")
+  let done_a = done_9_frames[done_9_frames.length() - 1]
+  let done_a_wait = present::cj_at(done_a, "wait")
+  ss_must(stp_group_kinds(done_a) == ["file"] && dp_s(done_a).contains("new.md") && !present::cj_true(done_a_wait, "reading") && !present::cj_true(done_a_wait, "empty"), "new file replaces deleted job: " + dp_s(done_a))
+  ss_must(ss_gets(station).length() == gets_before_hide, "no extra search requests issued during hidden/restore: " + ss_gets(station).join("|"))
+  ss_unsub(core, 9)
+
+  // Case (b): reverse — initial file hit + empty fast DB -> refresh empties both; file empty arrives first, then fast empty settles to empty=true.
+  let _ = ws_search(core, 3, "flipb")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipb&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 3, "flipb initial fast empty")
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipb&kinds=file&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:b\",\"title\":\"gone.md\",\"path\":\"/gone.md\"}]}]}")
+  let _ = rt.run_ready()
+  let init_b = stp_pushed_one(core, 3, "flipb initial file")
+  ss_must(stp_group_kinds(init_b) == ["file"] && !present::cj_true(present::cj_at(init_b, "wait"), "reading"), "initial file settled: " + dp_s(init_b))
+
+  core.search_station_changed(st)
+  rt.advance(SEARCH_STALE_MS)
+  rt.advance(SEARCH_SETTLE_MS)
+  let silent_b = ws_search(core, 4, "flipb")
+  ss_must(dp_s(silent_b).contains("gone.md") && !present::cj_true(present::cj_at(silent_b, "wait"), "reading"), "visible file hit refreshes silently: " + dp_s(silent_b))
+  ss_unsub(core, 4)
+
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipb&kinds=file&limit=6&again=1", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let mid_b = stp_pushed_one(core, 3, "flipb refresh file empty")
+  let mid_b_wait = present::cj_at(mid_b, "wait")
+  ss_must(
+    present::cj_true(mid_b_wait, "reading") &&
+    !present::cj_true(mid_b_wait, "empty") &&
+    present::cj_text(mid_b_wait, "text") == Some(i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])),
+    "stale empty fast DB during refresh keeps reading=true and avoids empty flash: " + dp_s(mid_b),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=flipb&kinds=chat%2Cmessage%2Cjob&limit=6&again=1", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let done_b = stp_pushed_one(core, 3, "flipb refresh both empty")
+  let done_b_wait = present::cj_at(done_b, "wait")
+  ss_must(!present::cj_true(done_b_wait, "reading") && present::cj_true(done_b_wait, "empty"), "both empty settles to empty=true: " + dp_s(done_b))
+  core.stop()
+}
+
+test "two-phase search: single kind and limit/offset rules remain intact" {
+  let paths_of = fn(params : Array[(String, base_codec::Json)]) -> String {
+    let topic = protocol::Topic::{ name: "search", params }
+    let out : Array[String] = []
+    for t in search_station_topics("st1", topic) {
+      out.push(station_search_path(t, false))
+    }
+    out.join("|")
+  }
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy"))]) == "/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=6|/search?q=deploy&kinds=file&limit=6",
+    "default kind=None keeps limit=6 (not page.fetch=5)",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy from:me"))]) == "/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=200|/search?q=deploy&kinds=file&limit=200",
+    "operators keep limit=200",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("App"))]) == "/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=50|/search?q=deploy&kinds=file&limit=50",
+    "project filter keeps limit=50",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]) == "/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=50|/search?q=deploy&kinds=file&limit=50",
+    "archived=false filter keeps limit=50",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("file"))]) == "/search?q=deploy&kinds=file&limit=50",
+    "explicit kind=file sends one request",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("message"))]) == "/search?q=deploy&kinds=message&limit=50",
+    "explicit kind=message sends one request",
+  )
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("chat")), ("offset", base_codec::json_int(200))]) == "/search?q=deploy&kinds=chat&limit=50&offset=200",
+    "explicit deep offset sends one request",
+  )
+  // `search_window` clamps offset to 0 when `kind` is omitted, so both requests match wire offset=0.
+  ss_must(
+    paths_of([("query", base_codec::json_str("deploy")), ("offset", base_codec::json_int(200))]) == "/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=6|/search?q=deploy&kinds=file&limit=6",
+    "kind=None offset is clamped to 0 by search_window",
+  )
+}
+
+fn stp_run_stale_hidden_case(query : String, file_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=6"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=6"
+  let fast_again = fast_url + "&again=1"
+  let file_again = file_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  // 1. Local walk finishes empty; D1 returns 1 job hit while F1 stays in flight.
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, query)
+  ss_walk(core, rt)
+  rt.advance(200)
+  ss_must(ss_gets(station).length() == 2, query + ": initial D1 and F1 sent: " + ss_gets(station).join("|"))
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:s\",\"job\":\"js\",\"title\":\"stale job\"}]}]}")
+  let _ = rt.run_ready()
+  let d1_view = stp_pushed_one(core, 1, query + " D1 reply")
+  ss_must(dp_s(d1_view).contains("stale job") && present::cj_true(present::cj_at(d1_view, "wait"), "reading"), query + ": D1 job shown while F1 waits")
+
+  // 2. Hide -> station change -> show (D2 sent, F1 records refresh_after=true) -> D2 returns empty.
+  ssv_focus(core, 2, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(st)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1 && stp_count_path(ss_gets(station), file_again) == 0, query + ": D2 sent and F2 deferred: " + ss_gets(station).join("|"))
+  stp_drain(core)
+  rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let d2_view = stp_pushed_one(core, 1, query + " D2 empty")
+  let d2_wait = present::cj_at(d2_view, "wait")
+  ss_must(
+    !dp_s(d2_view).contains("stale job") &&
+    present::cj_true(d2_wait, "reading") &&
+    !present::cj_true(d2_wait, "empty") &&
+    present::cj_text(d2_wait, "text") == Some(wait_from),
+    query + ": D2 empty clears job and keeps waiting for F1: " + dp_s(d2_view),
+  )
+
+  // 3. Foreground station change arms 2000ms stale timer; hide; F1 returns 200 empty in background.
+  core.search_station_changed(st)
+  ssv_focus(core, 4, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  ss_must(stp_count_path(ss_gets(station), file_again) == 0, query + ": F2 not sent while hidden")
+
+  // 4. Return to foreground before stale expires: all pushed frames and direct read keep reading=true, empty=false.
+  rt.advance(500)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 0, query + ": F2 still deferred before stale expires")
+  stp_drain(core)
+  ssv_focus(core, 5, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = rt.run_ready()
+  let restore_frames = stp_pushed_all(core, 1)
+  for frame in restore_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from),
+      query + ": restore pushed frame flashed empty: " + dp_s(frame),
+    )
+  }
+  let direct = ws_search(core, 2, query)
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from),
+    query + ": restore direct read flashed empty: " + dp_s(direct),
+  )
+  ss_unsub(core, 2)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 0, query + ": F2 waits for running stale timer")
+
+  // 5. Advance to stale expiry + settle: F2 again=1 sent exactly once.
+  rt.advance(SEARCH_STALE_MS - 500)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 0, query + ": F2 still settles after stale timer")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1, query + ": F2 sent exactly once: " + ss_gets(station).join("|"))
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 2, query + ": D3 sent once after stale timer: " + ss_gets(station).join("|"))
+
+  stp_drain(core)
+  if file_hit {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:late\",\"title\":\"late.md\",\"path\":\"/late.md\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 1)
+    ss_must(hit_frames.length() > 0, query + ": F2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        dp_s(frame).contains("late.md") &&
+        !present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty"),
+        query + ": F2 hit displays file and ends waiting: " + dp_s(frame),
+      )
+    }
+    stp_drain(core)
+    rdc_answer(station, fast_again, 1, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    for frame in stp_pushed_all(core, 1) {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        dp_s(frame).contains("late.md") &&
+        !present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty"),
+        query + ": D3 empty keeps late.md and stays settled: " + dp_s(frame),
+      )
+    }
+    let after_d3 = ws_search(core, 3, query)
+    let after_d3_wait = present::cj_at(after_d3, "wait")
+    ss_must(
+      dp_s(after_d3).contains("late.md") &&
+      !present::cj_true(after_d3_wait, "reading") &&
+      !present::cj_true(after_d3_wait, "empty"),
+      query + ": direct read after D3 empty keeps late.md: " + dp_s(after_d3),
+    )
+    ss_unsub(core, 3)
+  } else {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let f2_empty = stp_pushed_one(core, 1, query + " F2 empty")
+    let f2_wait = present::cj_at(f2_empty, "wait")
+    ss_must(
+      present::cj_true(f2_wait, "reading") &&
+      !present::cj_true(f2_wait, "empty") &&
+      present::cj_text(f2_wait, "text") == Some(wait_from),
+      query + ": waits for D3 before settling empty: " + dp_s(f2_empty),
+    )
+    stp_drain(core)
+    rdc_answer(station, fast_again, 1, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let final_view = stp_pushed_one(core, 1, query + " D3 empty")
+    let final_wait = present::cj_at(final_view, "wait")
+    ss_must(!present::cj_true(final_wait, "reading") && present::cj_true(final_wait, "empty"), query + ": settles empty after F2 and D3: " + dp_s(final_view))
+  }
+  rt.advance(3000)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1, query + ": F2 not sent a second time")
+  core.stop()
+}
+
+test "two-phase search: hidden restore during stale window avoids premature empty flash and fires F2 once" {
+  stp_run_stale_hidden_case("stalehit", true)
+  stp_run_stale_hidden_case("staleempty", false)
+
+  // Foreground settled empty search receiving repeated station changes during stale window must not flash reading=true.
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, "stayempty")
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=stayempty&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 1, "stayempty fast empty")
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=stayempty&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let settled = present::cj_at(stp_pushed_one(core, 1, "stayempty settled"), "wait")
+  ss_must(!present::cj_true(settled, "reading") && present::cj_true(settled, "empty"), "stayempty starts settled empty: " + dp_s(settled))
+
+  stp_drain(core)
+  core.search_station_changed(st)
+  rt.advance(500)
+  core.search_station_changed(st)
+  let _ = rt.run_ready()
+  for frame in stp_pushed_all(core, 1) {
+    let w = present::cj_at(frame, "wait")
+    ss_must(!present::cj_true(w, "reading") && present::cj_true(w, "empty"), "stale window must not flash reading on empty search: " + dp_s(frame))
+  }
+  let reread = present::cj_at(ws_search(core, 2, "stayempty"), "wait")
+  ss_must(!present::cj_true(reread, "reading") && present::cj_true(reread, "empty"), "direct read during stale window stays settled empty: " + dp_s(reread))
+  core.stop()
+}
+
+fn stp_run_staggered_fg_case(query : String, job_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=50"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let file_again = file_url + "&again=1"
+  let fast_again = fast_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  // t=0: explicit kind=file search completes with a single file hit.
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"kind\":\"file\",\"limit\":50")
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:only\",\"title\":\"only.md\",\"path\":\"/only.md\"}]}]}")
+  let _ = rt.run_ready()
+  let f1_view = stp_pushed_one(core, 1, query + " F1 hit")
+  ss_must(dp_s(f1_view).contains("only.md") && !present::cj_true(present::cj_at(f1_view, "wait"), "reading"), query + ": F1 settled with file hit")
+
+  // t=0: station change arms F1's 2000ms stale timer (change_seq=1).
+  core.search_station_changed(st)
+
+  // t=200ms: default archived=false search shares F1 (limit=50) and asks D1 (asked_change_seq=1).
+  rt.advance(200)
+  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_url) == 1 && stp_count_path(ss_gets(station), file_url) == 1, query + ": shared F1 reused and D1 sent")
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let d1_view = stp_pushed_one(core, 2, query + " D1 empty")
+  ss_must(dp_s(d1_view).contains("only.md") && !present::cj_true(present::cj_at(d1_view, "wait"), "reading"), query + ": id 2 shows shared F1 hit and reading=false: " + dp_s(d1_view))
+
+  // t=1000ms: second station change (change_seq=2); F1 still expires at t=2000, D1 expires at t=3000.
+  rt.advance(650)
+  core.search_station_changed(st)
+
+  // t=2150ms: F2 fires and returns empty while D1 is still stale from change_seq=1.
+  rt.advance(1000)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 0, query + ": F2 sent before D2: " + ss_gets(station).join("|"))
+  stp_drain(core)
+  rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let f2_frames = stp_pushed_all(core, 2)
+  ss_must(f2_frames.length() > 0, query + ": F2 empty pushed to id 2")
+  for frame in f2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from),
+      query + ": F2 empty before D2 must not flash empty: " + dp_s(frame),
+    )
+  }
+  let direct = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from),
+    query + ": direct read before D2 must not flash empty: " + dp_s(direct),
+  )
+  ss_unsub(core, 3)
+
+  // t=3150ms: D2 fires once; both branches settle cleanly.
+  rt.advance(850)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 0, query + ": D2 waits for settle")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 1, query + ": F2 and D2 each sent once")
+  stp_drain(core)
+  if job_hit {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:late\",\"job\":\"jl\",\"title\":\"late job\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 2)
+    ss_must(hit_frames.length() > 0, query + ": D2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(dp_s(frame).contains("late job") && !present::cj_true(w, "reading") && !present::cj_true(w, "empty"), query + ": D2 job hit settles: " + dp_s(frame))
+    }
+    let after = dp_value(dp_sub(core, 4, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+    ss_must(dp_s(after).contains("late job") && !present::cj_true(present::cj_at(after, "wait"), "reading") && !present::cj_true(present::cj_at(after, "wait"), "empty"), query + ": direct read shows late job")
+    ss_unsub(core, 4)
+  } else {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = present::cj_at(stp_pushed_one(core, 2, query + " D2 empty"), "wait")
+    ss_must(!present::cj_true(done, "reading") && present::cj_true(done, "empty"), query + ": settles empty after D2: " + dp_s(done))
+  }
+  rt.advance(3000)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 1, query + ": no duplicate again=1")
+  core.stop()
+}
+
+fn stp_run_staggered_hidden_case(query : String, file_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=50"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let file_again = file_url + "&again=1"
+  let fast_again = fast_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  // t=0: shared F1 returns empty (found_change_seq=0) and arms stale timer (change_seq=1, expires at t=2000).
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"kind\":\"file\",\"limit\":50")
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  core.search_station_changed(st)
+
+  // t=200ms: default archived=false search shares F1; D1 gets asked_change_seq=1 and returns 1 job hit.
+  rt.advance(200)
+  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:old\",\"job\":\"jo\",\"title\":\"old job\"}]}]}")
+  let _ = rt.run_ready()
+  let d1_view = stp_pushed_one(core, 2, query + " D1 job")
+  ss_must(dp_s(d1_view).contains("old job") && !present::cj_true(present::cj_at(d1_view, "wait"), "reading"), query + ": D1 job visible")
+
+  // t=1000ms: hide window and trigger second station change (change_seq=2); F1 stays stale without pending_while_hidden.
+  rt.advance(650)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(st)
+
+  // t=1200ms: return to foreground early; D2 fires first and returns empty while F1 is still stale.
+  rt.advance(200)
+  stp_drain(core)
+  ssv_focus(core, 4, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1 && stp_count_path(ss_gets(station), file_again) == 0, query + ": D2 sent while F1 waits for stale timer")
+  stp_drain(core)
+  rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let d2_frames = stp_pushed_all(core, 2)
+  ss_must(d2_frames.length() > 0, query + ": D2 empty pushed frame")
+  for frame in d2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      !dp_s(frame).contains("old job") &&
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from),
+      query + ": D2 empty before F2 must not flash empty: " + dp_s(frame),
+    )
+  }
+  let direct = dp_value(dp_sub(core, 5, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from),
+    query + ": direct read before F2 must not flash empty: " + dp_s(direct),
+  )
+  ss_unsub(core, 5)
+
+  // t=2150ms: F2 fires once and settles properly.
+  rt.advance(650)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 0, query + ": F2 still settles after stale timer")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 1, query + ": F2 sent once")
+  stp_drain(core)
+  if file_hit {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:late\",\"title\":\"late.md\",\"path\":\"/late.md\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 2)
+    ss_must(hit_frames.length() > 0, query + ": F2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(dp_s(frame).contains("late.md") && !present::cj_true(w, "reading") && !present::cj_true(w, "empty"), query + ": F2 hit settles: " + dp_s(frame))
+    }
+    let after = dp_value(dp_sub(core, 6, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+    ss_must(dp_s(after).contains("late.md") && !present::cj_true(present::cj_at(after, "wait"), "reading") && !present::cj_true(present::cj_at(after, "wait"), "empty"), query + ": direct read shows late.md")
+    ss_unsub(core, 6)
+  } else {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = present::cj_at(stp_pushed_one(core, 2, query + " F2 empty"), "wait")
+    ss_must(!present::cj_true(done, "reading") && present::cj_true(done, "empty"), query + ": settles empty after F2: " + dp_s(done))
+  }
+  rt.advance(3000)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 1, query + ": no duplicate again=1")
+  core.stop()
+}
+
+test "two-phase search: staggered shared stale timers avoid premature empty flash" {
+  stp_run_staggered_fg_case("stagfgjob", true)
+  stp_run_staggered_fg_case("stagfgempty", false)
+  stp_run_staggered_hidden_case("staghithit", true)
+  stp_run_staggered_hidden_case("staghitempty", false)
+}
+
+fn stp_run_same_seq_inflight_case(query : String, job_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=6"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=6"
+  let fast_again = fast_url + "&again=1"
+  let file_again = file_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  // D1 returns empty while F1 stays in flight.
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, query)
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let d1_view = stp_pushed_one(core, 1, query + " D1 empty")
+  ss_must(present::cj_true(present::cj_at(d1_view, "wait"), "reading") && !present::cj_true(present::cj_at(d1_view, "wait"), "empty"), query + ": waits for F1")
+
+  // Hide -> station change -> show + 150ms: D2 again=1 is in flight and F1 records refresh_after=true.
+  ssv_focus(core, 2, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(st)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1 && stp_count_path(ss_gets(station), file_again) == 0, query + ": D2 sent while F1 waits")
+
+  // F1 replies 200 empty first while D2 is held: both asking and refresh_after keep reading=true even at same found_change_seq=0.
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let f1_frames = stp_pushed_all(core, 1)
+  ss_must(f1_frames.length() > 0, query + ": F1 empty pushed frame")
+  for frame in f1_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from),
+      query + ": F1 empty with D2 in flight must not flash empty: " + dp_s(frame),
+    )
+  }
+  let direct = ws_search(core, 2, query)
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from),
+    query + ": direct read with D2 in flight must not flash empty: " + dp_s(direct),
+  )
+  ss_unsub(core, 2)
+
+  stp_drain(core)
+  if job_hit {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:hit\",\"job\":\"jh\",\"title\":\"late job\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 1)
+    ss_must(hit_frames.length() > 0, query + ": D2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(dp_s(frame).contains("late job") && !present::cj_true(w, "reading") && !present::cj_true(w, "empty"), query + ": D2 job hit ends waiting immediately: " + dp_s(frame))
+    }
+    let after = ws_search(core, 3, query)
+    ss_must(dp_s(after).contains("late job") && !present::cj_true(present::cj_at(after, "wait"), "reading") && !present::cj_true(present::cj_at(after, "wait"), "empty"), query + ": direct read shows late job")
+    ss_unsub(core, 3)
+  } else {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let d2_frames = stp_pushed_all(core, 1)
+    for frame in d2_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty") &&
+        present::cj_text(w, "text") == Some(wait_from),
+        query + ": waits for F2 before settling empty: " + dp_s(frame),
+      )
+    }
+    let mid = ws_search(core, 3, query)
+    ss_must(present::cj_true(present::cj_at(mid, "wait"), "reading") && !present::cj_true(present::cj_at(mid, "wait"), "empty"), query + ": direct read waits for F2")
+    ss_unsub(core, 3)
+    rt.advance(SEARCH_SETTLE_MS)
+    ss_must(stp_count_path(ss_gets(station), file_again) == 1, query + ": F2 sent once")
+    stp_drain(core)
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = present::cj_at(stp_pushed_one(core, 1, query + " F2 empty"), "wait")
+    ss_must(!present::cj_true(done, "reading") && present::cj_true(done, "empty"), query + ": settles empty after F2: " + dp_s(done))
+  }
+  core.stop()
+}
+
+fn stp_run_staggered_404_case(query : String, job_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=50"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let file_again = file_url + "&again=1"
+  let fast_again = fast_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"kind\":\"file\",\"limit\":50")
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:only\",\"title\":\"only.md\",\"path\":\"/only.md\"}]}]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 1, query + " F1 hit")
+  core.search_station_changed(st)
+
+  rt.advance(200)
+  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 2, query + " D1 empty")
+
+  rt.advance(650)
+  core.search_station_changed(st)
+  rt.advance(1000)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 0, query + ": F2 sent before D2")
+
+  // F2 returns 404: asked_change_seq=2 participates via refused branch so stale D1 (seq=1) still keeps waiting=true.
+  stp_drain(core)
+  rdc_answer(station, file_again, 0, 404, "{\"code\":\"no_route\"}")
+  let _ = rt.run_ready()
+  let f2_frames = stp_pushed_all(core, 2)
+  ss_must(f2_frames.length() > 0, query + ": F2 404 pushed frame")
+  for frame in f2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from) &&
+      stp_count_substr(search_text(frame, "note"), "Maple") == 1,
+      query + ": F2 404 keeps waiting with one older note: " + dp_s(frame),
+    )
+  }
+  let direct = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from) &&
+    stp_count_substr(search_text(direct, "note"), "Maple") == 1,
+    query + ": direct read after F2 404 keeps waiting with one older note: " + dp_s(direct),
+  )
+  ss_unsub(core, 3)
+
+  rt.advance(850)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1, query + ": D2 sent once")
+  stp_drain(core)
+  if job_hit {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:late\",\"job\":\"jl\",\"title\":\"late job\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 2)
+    ss_must(hit_frames.length() > 0, query + ": D2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        dp_s(frame).contains("late job") &&
+        !present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty") &&
+        stp_count_substr(search_text(frame, "note"), "Maple") == 1,
+        query + ": D2 job hit keeps one older note: " + dp_s(frame),
+      )
+    }
+    let after = dp_value(dp_sub(core, 4, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+    ss_must(
+      dp_s(after).contains("late job") &&
+      !present::cj_true(present::cj_at(after, "wait"), "reading") &&
+      stp_count_substr(search_text(after, "note"), "Maple") == 1,
+      query + ": direct read keeps late job and one older note",
+    )
+    ss_unsub(core, 4)
+  } else {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = stp_pushed_one(core, 2, query + " D2 empty")
+    let done_wait = present::cj_at(done, "wait")
+    ss_must(
+      !present::cj_true(done_wait, "reading") &&
+      present::cj_true(done_wait, "empty") &&
+      stp_count_substr(search_text(done, "note"), "Maple") == 1,
+      query + ": D2 empty settles empty with one older note: " + dp_s(done),
+    )
+  }
+  core.stop()
+}
+
+test "two-phase search: same-seq inflight, debounce-window change, 404 settle, and per-station isolation" {
+  stp_run_same_seq_inflight_case("sameseqhit", true)
+  stp_run_same_seq_inflight_case("sameseqempty", false)
+
+  // Boundary 2: a single station change during the initial 150ms debounce captures seq=0 at schedule time.
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, "debseq")
+  ss_walk(core, rt)
+  rt.advance(50)
+  core.search_station_changed(st)
+  rt.advance(100)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=debseq&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:d\",\"job\":\"jd\",\"title\":\"init job\"}]}]}")
+  let _ = rt.run_ready()
+  let deb_d1 = stp_pushed_one(core, 1, "debseq D1 job")
+  ss_must(dp_s(deb_d1).contains("init job") && present::cj_true(present::cj_at(deb_d1, "wait"), "reading"), "debseq D1 job waits for F1: " + dp_s(deb_d1))
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=debseq&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let deb_f1 = stp_pushed_one(core, 1, "debseq F1 empty")
+  ss_must(dp_s(deb_f1).contains("init job") && !present::cj_true(present::cj_at(deb_f1, "wait"), "reading"), "debseq F1 settles initial view: " + dp_s(deb_f1))
+  for key in core.station_searches.held.keys() {
+    match core.station_searches.held.get(key) {
+      Some(h) => ss_must(h.asking == 0L && h.found_change_seq == 0L, "initial ask captured schedule-time seq=0, got asking=" + h.asking.to_string() + " seq=" + h.found_change_seq.to_string())
+      None => ()
+    }
+  }
+  rt.advance(1900)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(
+    stp_count_path(ss_gets(station), "GET /search?q=debseq&kinds=chat%2Cmessage%2Cjob&limit=6&again=1") == 1 &&
+    stp_count_path(ss_gets(station), "GET /search?q=debseq&kinds=file&limit=6&again=1") == 1,
+    "stale timer sends D2 and F2 once after debounce change: gets=" + ss_gets(station).join("|"),
+  )
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=debseq&kinds=chat%2Cmessage%2Cjob&limit=6&again=1", 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let deb_d2_frames = stp_pushed_all(core, 1)
+  ss_must(deb_d2_frames.length() > 0, "debseq D2 empty pushed frame")
+  for frame in deb_d2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(!dp_s(frame).contains("init job") && present::cj_true(w, "reading") && !present::cj_true(w, "empty") && present::cj_text(w, "text") == Some(wait_from), "debseq D2 empty waits for F2: " + dp_s(frame))
+  }
+  let deb_direct = present::cj_at(ws_search(core, 2, "debseq"), "wait")
+  ss_must(present::cj_true(deb_direct, "reading") && !present::cj_true(deb_direct, "empty") && present::cj_text(deb_direct, "text") == Some(wait_from), "debseq direct read waits for F2")
+  ss_unsub(core, 2)
+  stp_drain(core)
+  rdc_answer(station, "GET /search?q=debseq&kinds=file&limit=6&again=1", 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:d\",\"title\":\"found.md\",\"path\":\"/found.md\"}]}]}")
+  let _ = rt.run_ready()
+  let deb_done = stp_pushed_one(core, 1, "debseq F2 hit")
+  ss_must(dp_s(deb_done).contains("found.md") && !present::cj_true(present::cj_at(deb_done, "wait"), "reading") && !present::cj_true(present::cj_at(deb_done, "wait"), "empty"), "debseq F2 hit settles: " + dp_s(deb_done))
+  core.stop()
+
+  // Boundary 3: staggered shared timer where F2 returns 404.
+  stp_run_staggered_404_case("stag404job", true)
+  stp_run_staggered_404_case("stag404empty", false)
+
+  // P2: unrelated st2 change between st1's F2 reply and D2 schedule must not pollute st1's seq or flash reading=true.
+  let rt2 = effect::Runtime::new()
+  let st_iso = HeldStation::new()
+  let core2 = ws_search_core(rt2, st_iso)
+  let raw_two = "{\"id\":\"" + OPS_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core2.db.run(sql_workspace_put(), params=[
+    base_codec::json_str(OPS_WS),
+    base_codec::json_str(raw_two),
+    base_codec::json_int64(1000L),
+  ])
+  let st1 = OPS_WS + "/st1"
+  let st2 = OPS_WS + "/st2"
+  let iso_file = "GET /search?q=isostag&kinds=file&limit=50"
+  let iso_fast = "GET /search?q=isostag&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let iso_file_again = iso_file + "&again=1"
+  let iso_fast_again = iso_fast + "&again=1"
+  let iso_wait_from = i18n::tr(core2.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  ssv_focus(core2, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = dp_sub(core2, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st1 + "\",\"query\":\"isostag\",\"kind\":\"file\",\"limit\":50")
+  rt2.advance(SEARCH_SETTLE_MS)
+  stp_drain(core2)
+  rdc_answer(st_iso, iso_file, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:i\",\"title\":\"iso.md\",\"path\":\"/iso.md\"}]}]}")
+  let _ = rt2.run_ready()
+  let _ = stp_pushed_one(core2, 1, "iso F1 hit")
+  core2.search_station_changed(st1)
+
+  rt2.advance(200)
+  let _ = dp_sub(core2, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st1 + "\",\"query\":\"isostag\",\"archived\":false")
+  ss_walk(core2, rt2)
+  rt2.advance(SEARCH_SETTLE_MS)
+  stp_drain(core2)
+  rdc_answer(st_iso, iso_fast, 0, 200, "{\"groups\":[]}")
+  let _ = rt2.run_ready()
+  let _ = stp_pushed_one(core2, 2, "iso D1 empty")
+
+  rt2.advance(650)
+  core2.search_station_changed(st1)
+  rt2.advance(1000)
+  rt2.advance(SEARCH_SETTLE_MS)
+  stp_drain(core2)
+  rdc_answer(st_iso, iso_file_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt2.run_ready()
+  // Unrelated change on st2 between st1's F2 reply and D2 schedule.
+  core2.search_station_changed(st2)
+  let iso_f2_frames = stp_pushed_all(core2, 2)
+  ss_must(iso_f2_frames.length() > 0, "iso F2 empty pushed frame")
+  for frame in iso_f2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(!dp_s(frame).contains("iso.md") && present::cj_true(w, "reading") && !present::cj_true(w, "empty") && present::cj_text(w, "text") == Some(iso_wait_from), "iso st1 waits for D2: " + dp_s(frame))
+  }
+  let iso_mid = present::cj_at(dp_value(dp_sub(core2, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st1 + "\",\"query\":\"isostag\",\"archived\":false")), "wait")
+  ss_must(present::cj_true(iso_mid, "reading") && !present::cj_true(iso_mid, "empty") && present::cj_text(iso_mid, "text") == Some(iso_wait_from), "iso direct read waits for D2")
+  ss_unsub(core2, 3)
+
+  rt2.advance(850)
+  rt2.advance(SEARCH_SETTLE_MS)
+  stp_drain(core2)
+  rdc_answer(st_iso, iso_fast_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt2.run_ready()
+  let iso_settled = present::cj_at(stp_pushed_one(core2, 2, "iso settled empty"), "wait")
+  ss_must(!present::cj_true(iso_settled, "reading") && present::cj_true(iso_settled, "empty"), "iso settles empty: " + dp_s(iso_settled))
+
+  // Ordinary stale window on settled st1 must remain reading=false, empty=true despite earlier st2 change.
+  stp_drain(core2)
+  core2.search_station_changed(st1)
+  rt2.advance(500)
+  let _ = rt2.run_ready()
+  for frame in stp_pushed_all(core2, 2) {
+    let w = present::cj_at(frame, "wait")
+    ss_must(!present::cj_true(w, "reading") && present::cj_true(w, "empty"), "iso st1 stale window must not flash reading: " + dp_s(frame))
+  }
+  let iso_stale = present::cj_at(dp_value(dp_sub(core2, 4, "search", ",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st1 + "\",\"query\":\"isostag\",\"archived\":false")), "wait")
+  ss_must(!present::cj_true(iso_stale, "reading") && present::cj_true(iso_stale, "empty"), "iso st1 direct read in stale window stays empty: " + dp_s(iso_stale))
+  ss_must(
+    core2.station_searches.station_change_seq.get(st1) == Some(3L) &&
+    core2.station_searches.station_change_seq.get(st2) == Some(1L),
+    "station_change_seq isolated per station",
+  )
+  let _ = core2.drop_station_searches(fn(s : String) -> Bool { s == st1 })
+  ss_must(
+    core2.station_searches.station_change_seq.get(st1).is_none() &&
+    core2.station_searches.station_change_seq.get(st2) == Some(1L),
+    "drop_station_searches clears matched station_change_seq and keeps others",
+  )
+  core2.stop()
+}
+
+fn stp_run_503_refresh_after_case(query : String, file_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=6"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=6"
+  let fast_again = fast_url + "&again=1"
+  let file_again = file_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, query)
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:503\",\"job\":\"j503\",\"title\":\"old job\"}]}]}")
+  let _ = rt.run_ready()
+  let d1_view = stp_pushed_one(core, 1, query + " D1 job")
+  ss_must(dp_s(d1_view).contains("old job") && present::cj_true(present::cj_at(d1_view, "wait"), "reading"), query + ": D1 job shown")
+
+  ssv_focus(core, 2, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(st)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let d2_view = stp_pushed_one(core, 1, query + " D2 empty")
+  ss_must(
+    !dp_s(d2_view).contains("old job") &&
+    present::cj_true(present::cj_at(d2_view, "wait"), "reading") &&
+    !present::cj_true(present::cj_at(d2_view, "wait"), "empty"),
+    query + ": D2 empty clears job and waits for F1",
+  )
+
+  // F1 fails with 503 while refresh_after=true: keeps waiting=true, empty=false, text=wait.from, failing=1.
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  let f1_frames = stp_pushed_all(core, 1)
+  ss_must(f1_frames.length() > 0, query + ": F1 503 pushed frame")
+  for frame in f1_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from) &&
+      present::cj_arr(w, "failing").length() == 1,
+      query + ": F1 503 with refresh_after keeps waiting: " + dp_s(frame),
+    )
+  }
+  let direct = ws_search(core, 2, query)
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from),
+    query + ": direct read after F1 503 keeps waiting: " + dp_s(direct),
+  )
+  ss_unsub(core, 2)
+
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1, query + ": F2 sent once after 503")
+  stp_drain(core)
+  if file_hit {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:503\",\"title\":\"after503.md\",\"path\":\"/after503.md\"}]}]}")
+    let _ = rt.run_ready()
+    let done = stp_pushed_one(core, 1, query + " F2 hit")
+    let w = present::cj_at(done, "wait")
+    ss_must(
+      dp_s(done).contains("after503.md") &&
+      !present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_arr(w, "failing").length() == 0,
+      query + ": F2 hit clears 503 and shows file: " + dp_s(done),
+    )
+  } else {
+    rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = present::cj_at(stp_pushed_one(core, 1, query + " F2 empty"), "wait")
+    ss_must(!present::cj_true(done, "reading") && present::cj_true(done, "empty") && present::cj_arr(done, "failing").length() == 0, query + ": F2 empty settles empty: " + dp_s(done))
+  }
+  core.stop()
+}
+
+fn stp_run_staggered_503_case(query : String, job_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=50"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let file_again = file_url + "&again=1"
+  let fast_again = fast_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"kind\":\"file\",\"limit\":50")
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:only\",\"title\":\"only.md\",\"path\":\"/only.md\"}]}]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 1, query + " F1 hit")
+  core.search_station_changed(st)
+
+  rt.advance(200)
+  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 2, query + " D1 empty")
+
+  rt.advance(650)
+  core.search_station_changed(st)
+  rt.advance(1000)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), file_again) == 1 && stp_count_path(ss_gets(station), fast_again) == 0, query + ": F2 sent before D2")
+
+  // F2 returns 503: asked_change_seq=2 participates via refused branch so stale D1 (seq=1) keeps reading=true, empty=false, failing=1.
+  stp_drain(core)
+  rdc_answer(station, file_again, 0, 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  let f2_frames = stp_pushed_all(core, 2)
+  ss_must(f2_frames.length() > 0, query + ": F2 503 pushed frame")
+  for frame in f2_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from) &&
+      present::cj_arr(w, "failing").length() == 1,
+      query + ": F2 503 keeps waiting with failing=1: " + dp_s(frame),
+    )
+  }
+  let direct = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + query + "\",\"archived\":false"))
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from) &&
+    present::cj_arr(direct_wait, "failing").length() == 1,
+    query + ": direct read after F2 503 keeps waiting with failing=1: " + dp_s(direct),
+  )
+  ss_unsub(core, 3)
+
+  rt.advance(850)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1, query + ": D2 sent once")
+  stp_drain(core)
+  if job_hit {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:late\",\"job\":\"jl\",\"title\":\"late job\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_all(core, 2)
+    ss_must(hit_frames.length() > 0, query + ": D2 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        dp_s(frame).contains("late job") &&
+        !present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty") &&
+        present::cj_arr(w, "failing").length() == 1,
+        query + ": D2 job hit keeps failing=1: " + dp_s(frame),
+      )
+    }
+  } else {
+    rdc_answer(station, fast_again, 0, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let done = present::cj_at(stp_pushed_one(core, 2, query + " D2 empty"), "wait")
+    ss_must(
+      !present::cj_true(done, "reading") &&
+      !present::cj_true(done, "empty") &&
+      present::cj_arr(done, "failing").length() == 1,
+      query + ": D2 empty settles with failing=1 and empty=false: " + dp_s(done),
+    )
+  }
+  core.stop()
+}
+
+test "two-phase search: 503 reply commits change_seq and keeps waiting until peer settles" {
+  stp_run_503_refresh_after_case("r503hit", true)
+  stp_run_503_refresh_after_case("r503empty", false)
+  stp_run_staggered_503_case("stag503job", true)
+  stp_run_staggered_503_case("stag503empty", false)
+}
+
+fn stp_run_503_no_poison_case(query : String, job_hit : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = stp_core(rt, station)
+  let st = OPS_WS + "/st1"
+  let fast_url = "GET /search?q=" + query + "&kinds=chat%2Cmessage%2Cjob&limit=6"
+  let file_url = "GET /search?q=" + query + "&kinds=file&limit=6"
+  let fast_again = fast_url + "&again=1"
+  let file_again = file_url + "&again=1"
+  let wait_from = i18n::tr(core.lang, "core-logic.looks.wait.from", [("name", "Maple")])
+
+  // D1 empty + F1 file hit (seq=0).
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ws_search(core, 1, query)
+  ss_walk(core, rt)
+  rt.advance(200)
+  stp_drain(core)
+  rdc_answer(station, fast_url, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = stp_pushed_one(core, 1, query + " D1 empty")
+  stp_drain(core)
+  rdc_answer(station, file_url, 0, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:np\",\"title\":\"only.md\",\"path\":\"/only.md\"}]}]}")
+  let _ = rt.run_ready()
+  let init_view = stp_pushed_one(core, 1, query + " F1 hit")
+  ss_must(dp_s(init_view).contains("only.md") && !present::cj_true(present::cj_at(init_view, "wait"), "reading"), query + ": initial file hit settled")
+
+  // Change #1 -> D2/F2 sent (seq=1); D2 fails with 503 (must NOT advance D's found_change_seq past 0), F2 stays held.
+  core.search_station_changed(st)
+  rt.advance(SEARCH_STALE_MS)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1 && stp_count_path(ss_gets(station), file_again) == 1, query + ": D2 and F2 sent")
+  stp_drain(core)
+  rdc_answer(station, fast_again, 0, 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  let d2_err = stp_pushed_one(core, 1, query + " D2 503")
+  ss_must(
+    dp_s(d2_err).contains("only.md") &&
+    present::cj_arr(present::cj_at(d2_err, "wait"), "failing").length() == 1 &&
+    !present::cj_true(present::cj_at(d2_err, "wait"), "reading"),
+    query + ": F1 stays visible with 503 error: " + dp_s(d2_err),
+  )
+
+  // Change #2 -> stale fires, D3 scheduled (clears 503, in 150ms debounce), F2 marks refresh_after=true.
+  core.search_station_changed(st)
+  rt.advance(SEARCH_STALE_MS)
+
+  // Change #3 inside D3's 150ms debounce + hide window.
+  core.search_station_changed(st)
+  ssv_focus(core, 2, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(stp_count_path(ss_gets(station), fast_again) == 1, query + ": D3 suppressed while hidden")
+
+  // F2 returns 200 empty while hidden (F found_change_seq=1; D found_change_seq must remain 0).
+  stp_drain(core)
+  rdc_answer(station, file_again, 0, 200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+
+  // Advance 350ms and restore foreground: stale D (seq=0) < F (seq=1) keeps reading=true, empty=false, failing=0.
+  rt.advance(350)
+  stp_drain(core)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = rt.run_ready()
+  let restore_frames = stp_pushed_from(core, 1, d2_err)
+  ss_must(restore_frames.length() > 0, query + ": foreground restore pushed frame")
+  for frame in restore_frames {
+    let w = present::cj_at(frame, "wait")
+    ss_must(
+      present::cj_true(w, "reading") &&
+      !present::cj_true(w, "empty") &&
+      present::cj_text(w, "text") == Some(wait_from) &&
+      present::cj_arr(w, "failing").length() == 0,
+      query + ": restore frame must not flash empty: " + dp_s(frame),
+    )
+  }
+  let mut last_view = restore_frames[restore_frames.length() - 1]
+  let direct = ws_search(core, 2, query)
+  let direct_wait = present::cj_at(direct, "wait")
+  ss_must(
+    present::cj_true(direct_wait, "reading") &&
+    !present::cj_true(direct_wait, "empty") &&
+    present::cj_text(direct_wait, "text") == Some(wait_from) &&
+    present::cj_arr(direct_wait, "failing").length() == 0,
+    query + ": restore direct read must not flash empty: " + dp_s(direct),
+  )
+  ss_unsub(core, 2)
+
+  // Remaining 1500ms stale + 150ms settle -> D3 and F3 sent once (total 2 each).
+  rt.advance(1500)
+  rt.advance(SEARCH_SETTLE_MS)
+  ss_must(
+    stp_count_path(ss_gets(station), fast_again) == 2 &&
+    stp_count_path(ss_gets(station), file_again) == 2,
+    query + ": D3 and F3 each sent once: " + ss_gets(station).join("|"),
+  )
+  stp_drain(core)
+  if job_hit {
+    rdc_answer(station, fast_again, 1, 200, "{\"groups\":[{\"kind\":\"job\",\"hits\":[{\"key\":\"j:np\",\"job\":\"jnp\",\"title\":\"late job\"}]}]}")
+    let _ = rt.run_ready()
+    let hit_frames = stp_pushed_from(core, 1, last_view)
+    ss_must(hit_frames.length() > 0, query + ": D3 hit pushed frame")
+    for frame in hit_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        dp_s(frame).contains("late job") &&
+        !present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty") &&
+        present::cj_arr(w, "failing").length() == 0,
+        query + ": D3 job hit settles cleanly: " + dp_s(frame),
+      )
+    }
+  } else {
+    rdc_answer(station, fast_again, 1, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let d3_frames = stp_pushed_from(core, 1, last_view)
+    ss_must(d3_frames.length() > 0, query + ": D3 empty pushed frame")
+    for frame in d3_frames {
+      let w = present::cj_at(frame, "wait")
+      ss_must(
+        present::cj_true(w, "reading") &&
+        !present::cj_true(w, "empty") &&
+        present::cj_text(w, "text") == Some(wait_from),
+        query + ": waits for F3 before settling empty: " + dp_s(frame),
+      )
+    }
+    last_view = d3_frames[d3_frames.length() - 1]
+    stp_drain(core)
+    rdc_answer(station, file_again, 1, 200, "{\"groups\":[]}")
+    let _ = rt.run_ready()
+    let f3_frames = stp_pushed_from(core, 1, last_view)
+    ss_must(f3_frames.length() > 0, query + ": F3 empty pushed frame")
+    let done = present::cj_at(f3_frames[f3_frames.length() - 1], "wait")
+    ss_must(
+      !present::cj_true(done, "reading") &&
+      present::cj_true(done, "empty") &&
+      present::cj_arr(done, "failing").length() == 0,
+      query + ": settles empty after D3 and F3: " + dp_s(done),
+    )
+  }
+  core.stop()
+}
+
+test "two-phase search: failed refresh does not poison cached found_change_seq" {
+  stp_run_503_no_poison_case("np503hit", true)
+  stp_run_503_no_poison_case("np503empty", false)
+}

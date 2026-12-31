@@ -57,12 +57,22 @@ fn add_people_link_made(n : Int) -> Result[codec::Json, codec::Json] {
 }
 
 ///|
+fn add_people_open_link_tab(t : ui::Tester) -> Unit {
+  if t.query(.Radio, label="邀请链接") is Some(_) {
+    t.click(.Radio, label="邀请链接")
+    t.run_for(ui::move_most_ms)
+  }
+}
+
+///|
 test "people added by a link, at each width and with either hand: a member's made without an email, copied and shown" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let asked : Array[codec::Json] = []
     let t = add_people_link_tester(w, platform, "owner", asked, add_people_link_made)
+    if t.query(.Button, label="复制一次性邀请链接") is Some(_) { panic("link button must not appear on email tab: " + at) }
+    add_people_open_link_tab(t)
     if t.get(.Button, label="复制一次性邀请链接").disabled { panic("assertion failed: the link's button lit: " + at) }
     t.click(.Button, label="复制一次性邀请链接")
     t.run_for(ui::move_most_ms)
@@ -73,6 +83,7 @@ test "people added by a link, at each width and with either hand: a member's mad
     if !(t.clipboard() == "https://still.fail/invite#t1") { panic("assert_eq failed: the link copied: " + at) }
     if !(sfbase::toast_words() == "一次性邀请链接已复制") { panic("assert_eq failed: copied said: " + at + " " + sfbase::toast_words()) }
     if !(t.find("https://still.fail/invite#t1") is Some(_)) { panic("assertion failed: the link shown: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("link tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | ")) }
   }
 }
 
@@ -80,6 +91,7 @@ test "people added by a link, at each width and with either hand: a member's mad
 test "people added by a link, an owner choosing 管理员: an admin's made; choosing Owner: none, why said" {
   let asked : Array[codec::Json] = []
   let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made)
+  add_people_open_link_tab(t)
   let (x, y) = collections::opt_unwrap(t.find_last("邀请成员、添加和移除 station"))
   t.tap(x + 4.0, y + 4.0)
   t.run_for(ui::move_most_ms)
@@ -102,6 +114,7 @@ test "people added by a link, an admin choosing 管理员: none, why said; the c
   let t = add_people_link_tester(390.0, 2, "admin", asked, fn(_) {
     Err(settings::obj([("code", settings::str("too_many_invitations")), ("message", settings::str("邀请已达上限"))]))
   })
+  add_people_open_link_tab(t)
   let (x, y) = collections::opt_unwrap(t.find_last("邀请成员、添加和移除 station"))
   t.tap(x + 4.0, y + 4.0)
   t.run_for(ui::move_most_ms)
@@ -122,6 +135,7 @@ test "people added by a link, pressed twice for one role: one made, the same cop
   let asked : Array[codec::Json] = []
   let revoked : Array[codec::Json] = []
   let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made, revoked=revoked, now=fn() { 1700604799999.0 })
+  add_people_open_link_tab(t)
   t.click(.Button, label="复制一次性邀请链接")
   t.run_for(ui::move_most_ms)
   t.clipboard_gives("")
@@ -137,6 +151,7 @@ test "people added by a link, pressing copy at expiry makes and copies a new lin
   let asked : Array[codec::Json] = []
   let clock = signals::ref_new(1700000000000.0)
   let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made, now=fn() { clock.v })
+  add_people_open_link_tab(t)
   t.click(.Button, label="复制一次性邀请链接")
   t.run_for(ui::move_most_ms)
   if !(asked.length() == 1 && t.clipboard() == "https://still.fail/invite#t1") { panic("first invite was not made and copied") }
@@ -155,6 +170,7 @@ test "people added by a link, a member's made, then 管理员 chosen and pressed
   let asked : Array[codec::Json] = []
   let revoked : Array[codec::Json] = []
   let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made, revoked=revoked)
+  add_people_open_link_tab(t)
   t.click(.Button, label="复制一次性邀请链接")
   t.run_for(ui::move_most_ms)
   if !(t.find("https://still.fail/invite#t1") is Some(_)) { panic("assertion failed: the member's shown") }
@@ -176,6 +192,7 @@ test "people added by a link, a member's made, then 管理员 chosen and pressed
 test "people added to an org's workspace, even by its owner: as members alone, no role to choose, a member's link" {
   let asked : Array[codec::Json] = []
   let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made, org=true)
+  add_people_open_link_tab(t)
   if !(t.find("邀请成员、添加和移除 station") is Option::None) { panic("assertion failed: no admin to choose") }
   if !(t.find("管理所有内容，包括成员角色和删除 workspace") is Option::None) { panic("assertion failed: no owner to choose") }
   if !(t.find("使用 workspace 里的 station") is Option::None) { panic("assertion failed: no list of one role") }
@@ -269,10 +286,9 @@ fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, 
 }
 
 ///|
-/// The link's button pressed as a person does: the form scrolled to its end first (on a phone it is under the fold).
-fn add_people_carried_link(t : ui::Tester, w : Double) -> Unit {
-  t.wheel(w / 2.0, 500.0, 5000.0)
-  t.run_for(ui::move_most_ms)
+/// Switch to the invite-link tab and press the footer primary button.
+fn add_people_carried_link(t : ui::Tester, _w : Double) -> Unit {
+  add_people_open_link_tab(t)
   if t.get(.Button, label="复制一次性邀请链接").disabled { panic("the link's button not lit") }
   t.click(.Button, label="复制一次性邀请链接")
   t.run_for(ui::move_most_ms)
@@ -419,5 +435,102 @@ test "a station of a build carried before it said so is asked about; one after t
     let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, build=case.0)
     add_people_carried_link(t, w)
     if (calls.length() == 0) != case.1 || (t.find("要先移除哪些电脑？") is Some(_)) != case.1 { panic(case.0) }
+  }
+}
+
+///|
+test "add_people segmented layout keeps zero audit/squeeze faults across desktop/mobile, looks, dark mode, FPS, role sync, and Slack list" {
+  let make_env = fn(comma : Bool, dark : Bool) -> Array[(String, String)] {
+    let e : Array[(String, String)] = [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_DARK", if dark { "1" } else { "0" })]
+    if comma { e.push(("STILLFAIL_LOOK", "comma")) }
+    e
+  }
+  let open_matrix = fn(w : Double, h : Double, platform : Int, comma : Bool, dark : Bool, fps : Double) -> ui::Tester {
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = setting_tester(.Workspace, w, platform=platform, h=h, env=make_env(comma, dark), over=fn(base) {
+      let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "workspace.invite" {
+          done(add_people_link_made(1))
+        } else if name == "slack.people" {
+          done(Ok(settings::obj([
+            ("people", codec::Json::Array([
+              settings::obj([("name", settings::str("Ana")), ("email", settings::str("ana@example.com"))]),
+              settings::obj([("name", settings::str("Bob")), ("email", settings::str("bob@example.com")), ("guest", codec::Json::True)]),
+            ])),
+            ("errors", codec::Json::Array([])),
+          ])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      } }
+      made.v = Some(src)
+      src
+    })
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("name", settings::str("星火工作室")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))
+    t.run_for(ui::move_most_ms)
+    t
+  }
+  for size in [(820.0, 680.0, 0), (1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    for comma in [true, false] {
+      for dark in [false, true] {
+        for fps in [60.0, 120.0, 24.0, 7.0] {
+          let at = "\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)} p=\{platform} comma=\{comma} dark=\{dark} fps=\{dmath::format_double_shortest(fps)}"
+          let t = open_matrix(w, h, platform, comma, dark, fps)
+          if !(t.query(.Radio, label="邮箱") is Some(_) && t.query(.Radio, label="邀请链接") is Some(_)) {
+            panic("missing segmented mode tabs (" + at + ")")
+          }
+          if t.query(.Button, label="复制一次性邀请链接") is Some(_) {
+            panic("unexpected link CTA on email tab (" + at + ")")
+          }
+          if t.query(.Button, label="添加") is Option::None {
+            panic("missing 添加 footer CTA on email tab (" + at + ")")
+          }
+          if !(t.audit() == [] && t.squeeze_faults() == []) {
+            panic("email tab audit/squeeze (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+          }
+          if fps == 60.0 {
+            // Role selection syncs across tab switch
+            let (rx, ry) = collections::opt_unwrap(t.find_last("邀请成员、添加和移除 station"))
+            t.tap(rx + 4.0, ry + 4.0)
+            t.run_for(ui::move_most_ms)
+            add_people_open_link_tab(t)
+            if t.query(.Button, label="复制一次性邀请链接") is Option::None {
+              panic("missing link CTA on link tab (" + at + ")")
+            }
+            if t.query(.Button, label="添加") is Some(_) {
+              panic("unexpected email CTA on link tab (" + at + ")")
+            }
+            if !(t.audit() == [] && t.squeeze_faults() == []) {
+              panic("link tab audit/squeeze (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+            }
+            // Generate link card and verify audit stays clean
+            t.click(.Button, label="复制一次性邀请链接")
+            t.run_for(ui::move_most_ms)
+            if t.find("https://still.fail/invite#t1") is Option::None {
+              panic("generated link card missing (" + at + ")")
+            }
+            if !(t.audit() == [] && t.squeeze_faults() == []) {
+              panic("link card audit/squeeze (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+            }
+            // Switch back to email tab and open Slack list if online station is present
+            t.click(.Radio, label="邮箱")
+            t.run_for(ui::move_most_ms)
+            if t.query(.Button, label="从 Slack 选择成员") is Some(_) {
+              t.click(.Button, label="从 Slack 选择成员")
+              t.run_for(ui::move_most_ms)
+              if !(t.audit() == [] && t.squeeze_faults() == []) {
+                panic("slack expanded audit/squeeze (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+              }
+            }
+          }
+          t.dispose()
+        }
+      }
+    }
   }
 }

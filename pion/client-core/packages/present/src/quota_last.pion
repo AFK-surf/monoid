@@ -94,16 +94,10 @@ pub fn profile_clock_valid_before(profile : base_codec::Json, c : PresentClock, 
       None => ()
     }
   }
-  for step in cj_arr(quota, "poolExpiries") {
-    if lim <= c.now + 1L { return lim }
-    match cj_num(step, "at") {
-      Some(at) if at > 0.0 => {
-        let at_i = at.ceil().to_int64()
-        if at_i > c.now && at_i < lim { lim = at_i }
-      }
-      _ => ()
-    }
-  }
+  let nxt_q = quota_next_transition_after(quota, c.now)
+  if nxt_q > 0L && nxt_q < lim { lim = nxt_q }
+  let nxt_last = quota_next_transition_after(cj_at(quota, "last"), c.now)
+  if nxt_last > 0L && nxt_last < lim { lim = nxt_last }
   let last = cj_at(quota, "last")
   if !cj_is_obj(last) { return lim }
   let checked = match cj_num(last, "checkedAt") {

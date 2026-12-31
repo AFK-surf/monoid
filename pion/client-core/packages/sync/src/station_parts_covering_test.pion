@@ -23,9 +23,84 @@ test "station parts covering reads use one index search for each cold projection
   let scheduling = s.ran.length()
   sci_must(store::station_scheduling_enforced(db, "w/a"), "enforcing")
   covering_check(db, s, scheduling)
+  sci_must(sci_plan(db, s.ran[scheduling], [base_codec::json_str("w"), base_codec::json_str("w/"), base_codec::json_str("w0")]).contains("COVERING INDEX station_part_brief"), "enforcing ws brief covering")
   let brief = s.ran.length()
   sci_must(store::station_page_documents(db, "w", "brief") is sql::SqlResult::Ok(_), "brief")
   covering_check(db, s, brief)
+  sci_must(sci_plan(db, s.ran[brief], [base_codec::json_str("w"), base_codec::json_str("w/"), base_codec::json_str("w0")]).contains("COVERING INDEX station_part_brief"), "brief ws covering")
+  let marks = s.ran.length()
+  sci_must(store::station_page_documents(db, "w", "marks") is sql::SqlResult::Ok(_), "marks")
+  covering_check(db, s, marks)
+  sci_must(sci_plan(db, s.ran[marks], [base_codec::json_str("w"), base_codec::json_str("w/"), base_codec::json_str("w0")]).contains("COVERING INDEX station_part_brief"), "marks ws covering")
+  db.close()
+  s.dispose()
+}
+
+test "station_part_brief join hits covering index for all brief readers, handles deferred flag, and preserves NULL/missing parity" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "brief-covering-matrix")
+  let mk = fn(addr : String, enf : Bool, c : Int) -> Unit {
+    sci_station(db, addr, "{\"id\":\"" + addr + "\",\"name\":\"S-" + addr + "\",\"online\":true,\"running\":1,\"updating\":false,\"schedulingEnforced\":" + (if enf { "true" } else { "false" }) + "}", c)
+  }
+  mk("w/ok-t", true, 1)
+  mk("w/ok-f", false, 2)
+  mk("w/null-brief", true, 3)
+  mk("w/null-rev", true, 4)
+  mk("w/null-both", false, 5)
+  mk("w/missing", true, 6)
+  sci_run(db, "INSERT INTO station (address, kind, json, confirmed) VALUES ('w/ok-t', 'other', '{}', 99)")
+  sci_run(db, "UPDATE station_part SET brief=NULL, brief_rev=7 WHERE address='w/null-brief'")
+  sci_run(db, "UPDATE station_part SET brief_rev=NULL WHERE address='w/null-rev'")
+  sci_run(db, "UPDATE station_part SET brief=NULL, brief_rev=NULL WHERE address='w/null-both'")
+  sci_run(db, "DELETE FROM station_part WHERE address='w/missing'")
+
+  let check_all = fn(label : String, expect_idx : Bool) -> (Array[store::StationDocRow], Array[store::StationDocRow], Array[Bool]) {
+    let want_idx = fn(q : String, p : Array[base_codec::Json], tag : String) -> Unit {
+      let plan = sci_plan(db, q, p)
+      let has_cov = plan.contains("SEARCH p USING COVERING INDEX station_part_brief (address=?) LEFT-JOIN")
+      sci_must(if expect_idx { has_cov && q.contains("INDEXED BY station_part_brief") } else { !q.contains("INDEXED BY station_part_brief") }, label + " " + tag + " plan: " + plan)
+      sci_must(q.contains("p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"), label + " " + tag + " missing predicate: " + q)
+    }
+    let wp = [base_codec::json_str("w"), base_codec::json_str("w/"), base_codec::json_str("w0")]
+    db.invalidate_caches()
+    let a1 = s.ran.length()
+    let b_all = match store::station_page_documents(db, "", "brief") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    want_idx(s.ran[a1], [], "brief-all")
+    db.invalidate_caches()
+    let a2 = s.ran.length()
+    let _ = match store::station_page_documents(db, "w", "brief") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    want_idx(s.ran[a2], wp, "brief-ws")
+    db.invalidate_caches()
+    let a3 = s.ran.length()
+    let m_all = match store::station_page_documents(db, "", "marks") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    want_idx(s.ran[a3], [], "marks-all")
+    db.invalidate_caches()
+    let a4 = s.ran.length()
+    let _ = match store::station_page_documents(db, "w", "marks") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    want_idx(s.ran[a4], wp, "marks-ws")
+    db.invalidate_caches()
+    let a5 = s.ran.length()
+    let e_flags : Array[Bool] = []
+    for addr in ["w/ok-t", "w/ok-f", "w/null-brief", "w/null-rev", "w/null-both", "w/missing"] {
+      e_flags.push(store::station_scheduling_enforced(db, addr))
+    }
+    want_idx(s.ran[a5], wp, "enforcing-ws")
+    (b_all, m_all, e_flags)
+  }
+
+  let (b_idx, m_idx, e_idx) = check_all("indexed", true)
+  db.indexes_later.set(store::STATION_PART_BRIEF_NAME, true)
+  let (b_def, m_def, e_def) = check_all("deferred", false)
+  db.indexes_later.remove(store::STATION_PART_BRIEF_NAME)
+
+  sci_must(b_idx.length() == 6 && b_def.length() == 6, "brief row count")
+  sci_must(m_idx.length() == 6 && m_def.length() == 6, "marks row count")
+  let want_enf = [true, false, true, true, false, true]
+  for i in 0..<6 {
+    sci_must(b_idx[i].address == b_def[i].address && b_idx[i].confirmed == b_def[i].confirmed && b_idx[i].json == b_def[i].json, "brief parity " + i.to_string())
+    sci_must(m_idx[i].address == m_def[i].address && m_idx[i].confirmed == m_def[i].confirmed && m_idx[i].json == m_def[i].json, "marks parity " + i.to_string())
+    sci_must(e_idx[i] == want_enf[i] && e_def[i] == want_enf[i], "enforcing parity " + i.to_string())
+  }
   db.close()
   s.dispose()
 }

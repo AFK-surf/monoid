@@ -71,98 +71,29 @@ fn quota_window_non_recurring(w : base_codec::Json) -> Bool {
   }
 }
 
-fn quota_recurring_reset(quota : base_codec::Json, now_d : Double) -> Bool {
-  for w in cj_arr(quota, "windows") {
-    match (cj_num(w, "minutes"), cj_num(w, "resetsAt")) {
-      (Some(m), Some(ra)) if m > 0.0 && ra <= now_d => return true
-      _ => ()
-    }
-  }
-  false
-}
-
-/// Active elapsed `poolExpiries` step `(usedPercent, optional balance)` at `now`, or `None`.
-fn quota_pool_expiry_step(quota : base_codec::Json, now : Int64) -> Option[(Int, Option[String])] {
-  if now <= 0L || !cj_is_obj(quota) || cj_string(quota, "state") != Some("ok") {
-    return None
-  }
-  let steps = cj_arr(quota, "poolExpiries")
-  if steps.length() == 0 {
-    return None
-  }
-  let now_d = now.to_double()
-  if quota_recurring_reset(quota, now_d) {
-    return None
-  }
-  let mut best_at = -1.0
-  let mut best : Option[(Int, Option[String])] = None
-  for step in steps {
-    match (cj_num(step, "at"), cj_num(step, "usedPercent")) {
-      (Some(at), Some(p)) if at > 0.0 && at <= now_d && at >= best_at => {
-        best_at = at
-        let pct = p.round().to_int()
-        let clamped = if pct < 0 { 0 } else if pct > 100 { 100 } else { pct }
-        best = Some((clamped, cj_string(step, "balance")))
-      }
-      _ => ()
-    }
-  }
-  best
-}
-
-/// 1-based active `poolExpiries` step index at `now` (0 when none has elapsed or a recurring window reset).
+/// Distinct transition epoch across `poolExpiries` steps and recurring window resets at `now`.
 pub fn quota_pool_expiry_epoch(quota : base_codec::Json, now : Int64) -> Int {
-  if now <= 0L || !cj_is_obj(quota) || cj_string(quota, "state") != Some("ok") {
-    return 0
-  }
-  let steps = cj_arr(quota, "poolExpiries")
-  if steps.length() == 0 {
-    return 0
-  }
-  let now_d = now.to_double()
-  if quota_recurring_reset(quota, now_d) {
-    return 0
-  }
-  let mut idx = 0
-  for i in 0..<steps.length() {
-    match cj_num(steps[i], "at") {
-      Some(at) if at > 0.0 && at <= now_d => idx = i + 1
-      _ => ()
-    }
-  }
-  idx
+  account_rules::quota_pool_epoch_json(quota, now.to_double())
 }
 
-/// Earliest `poolExpiries` timestamp strictly after `now` on `quota`, or `0L` when none.
-pub fn quota_next_pool_expiry_after(quota : base_codec::Json, now : Int64) -> Int64 {
-  if now <= 0L || !cj_is_obj(quota) {
-    return 0L
-  }
-  let steps = cj_arr(quota, "poolExpiries")
-  if steps.length() == 0 {
-    return 0L
-  }
-  let mut next = 0L
-  for step in steps {
-    match cj_num(step, "at") {
-      Some(at) if at > 0.0 => {
-        let at_i = at.ceil().to_int64()
-        if at_i > now && (next == 0L || at_i < next) {
-          next = at_i
-        }
-      }
-      _ => ()
-    }
-  }
-  next
+/// Earliest future transition (`min(next poolExpiries[i].at, next recurring resetsAt)`) strictly after `now`, or `0L`.
+pub fn quota_next_transition_after(quota : base_codec::Json, now : Int64) -> Int64 {
+  account_rules::quota_next_transition_after_json(quota, now)
 }
 
-/// Apply elapsed `poolExpiries` on `quota` to `credits` at `now`, updating `hasCredits` and `balance`.
+/// Boolean exhaustion-state transitions projected from `poolExpiries` for cross-station borrow routing.
+pub fn quota_project_borrow_expiries(quota : base_codec::Json) -> Array[base_codec::Json] {
+  account_rules::quota_project_borrow_expiries_json(quota)
+}
+
+/// Apply elapsed `poolExpiries` and recurring resets on `quota` to `credits` at `now`.
+/// Never resurrects expired bonus balances from the initial snapshot after a recurring reset.
 pub fn quota_apply_pool_credits(quota : base_codec::Json, credits : base_codec::Json, now : Int64) -> base_codec::Json {
   if !cj_is_obj(credits) {
     return credits
   }
-  match quota_pool_expiry_step(quota, now) {
+  let now_d = now.to_double()
+  match account_rules::quota_pool_step_json(quota, now_d) {
     Some((pct, bal_opt)) => {
       let overage = cj_true(credits, "overage")
       let mut out = cj_with(credits, "hasCredits", base_codec::json_bool(pct < 100 || overage))
@@ -172,7 +103,12 @@ pub fn quota_apply_pool_credits(quota : base_codec::Json, credits : base_codec::
       }
       out
     }
-    None => credits
+    None =>
+    if now > 0L && cj_arr(quota, "poolExpiries").length() > 0 && account_rules::quota_recurring_reset_json(quota, now_d) {
+      cj_without(cj_with(credits, "hasCredits", base_codec::json_bool(true)), "balance")
+    } else {
+      credits
+    }
   }
 }
 
@@ -225,13 +161,19 @@ pub fn kept_window_at(quota : base_codec::Json, w : base_codec::Json, c : Presen
   kept_window_refills(eff_w, c)
 }
 
-/// Updated `creditsText` for a kept profile row when `poolExpiries` has stepped at `c.now`.
+/// Updated `creditsText` for a kept profile row when `poolExpiries` has stepped or a recurring window reset at `c.now`.
 pub fn kept_quota_credits_text(quota : base_codec::Json, c : PresentClock) -> Option[String] {
   if c.now <= 0L {
     return None
   }
   let credits = cj_at(quota, "credits")
-  if !cj_is_obj(credits) || quota_pool_expiry_step(quota, c.now) is None {
+  if !cj_is_obj(credits) {
+    return None
+  }
+  let now_d = c.now.to_double()
+  let changed = account_rules::quota_pool_step_json(quota, now_d).is_some() ||
+  (cj_arr(quota, "poolExpiries").length() > 0 && account_rules::quota_recurring_reset_json(quota, now_d))
+  if !changed {
     return None
   }
   Some(views::credits_text(quota_apply_pool_credits(quota, credits, c.now), c.lang))

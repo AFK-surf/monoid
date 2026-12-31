@@ -635,4 +635,62 @@ test "choose move: Kiro poolExpiries and one-shot windows route new chats and ha
   let q_after_s = base_codec::json_stringify(present::cj_at(present::cj_at(shaped_after, "profile"), "quota"))
   ch_must(q_before_s.contains("\"left\":50"), "pw_shaped keeps 50% before expiry: " + q_before_s)
   ch_must(q_after_s.contains("\"left\":0") && q_after_s.contains("0 / 1000"), "pw_shaped updates left and creditsText after expiry: " + q_after_s)
+  let shaped_reset = pw_shaped("k2", row_item, present::PresentClock::{ now: 900000L, offset_min: 0, lang: "en", origin: "" }, kept_map)
+  let q_reset_s = base_codec::json_stringify(present::cj_at(present::cj_at(shaped_reset, "profile"), "quota"))
+  ch_must(!q_reset_s.contains("500 / 1000") && !q_reset_s.contains("0 / 1000"), "pw_shaped clears stale bonus balance after monthly reset: " + q_reset_s)
+
+  // Warm client across a sub-minute recurring monthly reset:
+  // Preferred st2 has bonus expiring at 70000 and monthly resetting at 90000 (both inside minute 1);
+  // fallback st3 has overage only. Picker opened while st2 is exhausted at 75000 must invalidate at 90000
+  // and route both handoff and new chat back to st2 (matching a cold client).
+  wall[0] = 75000L
+  let kiro_reset_st2 = "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":false,\"profiles\":[{\"id\":\"k2\",\"name\":\"KiroElm\",\"runtimes\":[\"kiro\"],\"models\":[\"kiro-model\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":60000,\"poolExpiries\":[{\"at\":70000,\"usedPercent\":100,\"balance\":\"0 / 100\"}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":90000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"150 / 300\"}}}]}"
+  let kiro_overage_st3 = "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":false,\"profiles\":[{\"id\":\"k3\",\"name\":\"KiroOak\",\"runtimes\":[\"kiro\"],\"models\":[\"kiro-model\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":60000,\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":100,\"resetsAt\":900000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"0 / 100\"}}}]}"
+  ch_overview(core, "st2", kiro_reset_st2)
+  ch_overview(core, "st3", kiro_overage_st3)
+  let _ = ch_ok(core, 20, "pick.set", cm_of("session:s-1", ",\"open\":true,\"otherStations\":true,\"model\":\"kiro-model\""))
+  let p_exh = ch_pick(core, 21, ch_st("st1"), "session:s-1")
+  ch_must(ch_text(p_exh, ["borrow", "station", "station"]) == ch_st("st3"), "at +15s while st2 is exhausted, picker chooses fallback st3")
+  let _ = ch_wire(core, "{\"id\":21,\"unsubscribe\":true}")
+  wall[0] = 90000L
+  let _ = ch_call(core, 22, "pick.borrow", cm_of("session:s-1", ""))
+  let _ = rt.run_ready()
+  let hbody_reset = st1.body_of("POST", "/sessions/s-1/handoff")
+  ch_must(hbody_reset.contains("\"to\":\"st2\""), "after sub-minute monthly reset, warm handoff recovers preferred st2: " + hbody_reset)
+  st1.answer("POST", "/sessions/s-1/handoff", 200, "{\"ok\":true,\"activating\":true,\"to\":\"st2\"}")
+  let _ = rt.run_ready()
+
+  // Intermediate recovery window in project_borrow_quota (95% -> 100% -> 94% -> 100%):
+  // st2 is exhausted at 75000, recovers at 80000, and exhausts again at 85000.
+  let kiro_bounce_st2 = "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":false,\"profiles\":[{\"id\":\"k2\",\"name\":\"KiroElm\",\"runtimes\":[\"kiro\"],\"models\":[\"kiro-model\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":60000,\"poolExpiries\":[{\"at\":70000,\"usedPercent\":100},{\"at\":80000,\"usedPercent\":94},{\"at\":85000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":95,\"resetsAt\":900000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"50 / 1000\"}}}]}"
+  ch_overview(core, "st2", kiro_bounce_st2)
+  wall[0] = 75000L
+  let _ = ch_ok(core, 30, "pick.set", cm_of("new", ",\"open\":true,\"otherStations\":true,\"model\":\"kiro-model\""))
+  ch_must(ch_text(ch_pick(core, 31, ch_st("st1"), "new"), ["borrow", "station", "station"]) == ch_st("st3"), "bounce: exhausted at 75000 -> st3")
+  let _ = ch_wire(core, "{\"id\":31,\"unsubscribe\":true}")
+  wall[0] = 80000L
+  ch_must(ch_text(ch_pick(core, 32, ch_st("st1"), "new"), ["borrow", "station", "station"]) == ch_st("st2"), "bounce: recovered at 80000 -> st2")
+  let _ = ch_wire(core, "{\"id\":32,\"unsubscribe\":true}")
+  wall[0] = 85000L
+  ch_must(ch_text(ch_pick(core, 33, ch_st("st1"), "new"), ["borrow", "station", "station"]) == ch_st("st3"), "bounce: exhausted again at 85000 -> st3")
+  let _ = ch_wire(core, "{\"id\":33,\"unsubscribe\":true}")
+
+  // Auto-pool cache inherits child models_made valid_before and refuses to cache or serve across an expiry boundary.
+  let raw_exp = pk_json(kiro_reset_st2)
+  wall[0] = 65000L
+  let (opts_st2, mk_st2) = core.choose_models_of_keyed(ch_st("st2"), raw_exp, CH_WS, Some(false))
+  let dummy_row = base_codec::json_obj([("station", base_codec::json_str(ch_st("st2")))])
+  let src_st2 = AutoSource::{ row: dummy_row, addr: ch_st("st2"), raw: raw_exp, served: raw_exp, now: 65000L, lang: core.lang, options: opts_st2, ix: choose_ov_index(raw_exp), caps: None, lazy_accounts: Map::new() }
+  let pk = CH_WS + "\u{1}" + ch_st("st2") + "\u{2}0"
+  // Clock ticks past 70000 before parent put: parent must inherit child deadline (70000) and decline storing stale entry.
+  wall[0] = 71000L
+  core.choose_auto_pool_cache_put(pk, 1L, [raw_exp], [mk_st2], [raw_exp], false, [], opts_st2, [src_st2], Map::new())
+  ch_must(!core.choose.auto_pool_made.contains(pk), "auto_pool_cache_put declines storing pool entry past child valid_before")
+  // If parent was stored before 70000, cache_get rejects it at 70000 (both by parent and child valid_before).
+  wall[0] = 65000L
+  core.choose_auto_pool_cache_put(pk, 1L, [raw_exp], [mk_st2], [raw_exp], false, [], opts_st2, [src_st2], Map::new())
+  let live_one = [ChooseAutoPoolLive::{ row: dummy_row, addr: ch_st("st2"), joined: false, raw: raw_exp }]
+  ch_must(core.choose_auto_pool_cache_get(pk, 1L, live_one, [], [dummy_row], base_codec::json_obj([])).is_some(), "auto_pool_cache_get hits before child deadline")
+  wall[0] = 70000L
+  ch_must(core.choose_auto_pool_cache_get(pk, 1L, live_one, [], [dummy_row], base_codec::json_obj([])).is_none(), "auto_pool_cache_get invalidates at child deadline")
 }

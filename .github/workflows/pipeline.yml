@@ -7685,6 +7685,8 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
@@ -7695,10 +7697,12 @@ jobs:
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
+          nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" "$LLVM" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
           # On a miss, wait for the first build and reuse its library and runtime.
@@ -7707,7 +7711,7 @@ jobs:
             mkdir -p "$M"
             touch "$M/started"
             STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
-              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+              nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
             cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
           fi
       # Cache the compiled setup-bare.exe by exact source hash (shared with preview.yml's windows job); intentionally
@@ -7789,6 +7793,7 @@ jobs:
                   export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_x64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
                 fi
               fi
+              [ -z "${VS_LLVM_DIR:-}" ] || export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
               bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win
             ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
             monoid=$!
@@ -8093,9 +8098,11 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
@@ -8107,9 +8114,11 @@ jobs:
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+          nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
           # On a miss, wait for the first build and reuse its library and runtime.
           if [ "${MONOID_CI:-}" = on ] && [ "${MQ_PREBUILT_HIT:-}" = true ]; then
@@ -8117,7 +8126,7 @@ jobs:
             mkdir -p "$M"
             touch "$M/started"
             STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
-              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+              nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
             cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
           fi
       # Cache compiled x64 + arm64 setup-bare.exe by exact source hash (shared with preview.yml's windows-arm64; includes
@@ -8197,6 +8206,7 @@ jobs:
                   export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_arm64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
                 fi
               fi
+              [ -z "${VS_LLVM_DIR:-}" ] || export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
               bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win-arm64
             ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
             monoid=$!

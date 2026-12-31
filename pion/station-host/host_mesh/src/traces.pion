@@ -764,8 +764,66 @@ fn record_message_span(tr : Traces, payload : base_codec::Json, start_ms : Int64
   )
 }
 
-/// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
-/// sampling policies.
+/// Zero-PII slow-round attributes for `station.plane.slow_round`: only closed-enum phase/op/variant names, booleans,
+/// and non-negative integer counts or millisecond timings.
+fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && [
+        "stillfail.total_ms", "stillfail.dispatch_ms", "stillfail.disk_poll_ms", "stillfail.sync_ticks_ms",
+        "stillfail.mesh_tick_ms", "stillfail.tick_ms", "stillfail.front_drain_ms", "stillfail.front_drain_count",
+        "stillfail.front_drain_max_ms", "stillfail.hub_tick_ms", "stillfail.hub_tick_max_ms",
+        "stillfail.publish_ms", "stillfail.maintenance_ms", "stillfail.burst_ms", "stillfail.burst_count",
+        "stillfail.burst_max_ms", "stillfail.uptime_ms", "stillfail.suppressed",
+      ].contains(k) => Some(IntAttr(n.to_int64()))
+      ("stillfail.handover", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.top_phase", Str(v)) if [
+        "dispatch", "disk_poll", "sync_ticks", "mesh_tick", "tick",
+        "front_drain", "hub_tick", "publish", "maintenance", "burst",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.front_drain_top", Str(v)) if [
+        "none", "tools_alpn", "mesh_op", "leaf_attach", "enroll", "rescue", "peer",
+        "relay_sample", "relay", "peer_relays", "storms", "peer_rtt", "meter_path",
+        "gate", "forward", "member", "presence",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.hub_tick_top", Str(v)) if [
+        "none", "sync_marks", "sync_records", "peer_tick", "sched_tick", "connector_asks",
+        "connector_streams", "answers_tick", "expire_members", "sync_carried", "on_change",
+        "machine_tick", "describe", "key_load", "ws_open", "rescue_tick",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.burst_top", Str(v)) if [
+        "none", "Completion", "List", "Ask", "AskBackground", "AskMetered", "AskFile",
+        "ListControlled", "AskControlled", "AskControlledFile", "Serve", "Answered",
+        "OutsideChat", "ServeOutside", "ReachShrunk", "ReachSaid", "Roster", "Rosters",
+        "Watch", "WatchRostersLatch", "WatchMemberAuthority", "WatchSlots", "WatchSaid",
+        "Forward", "Members", "MemberDuplex", "DuplexWrite", "DuplexPaths", "DuplexFinish",
+        "DuplexReset", "DuplexReadAck", "DuplexClosed", "Told", "Streamed", "More",
+        "MoreMany", "ReadyForMore", "Own", "Stop", "CommitRigDue", "PersistRigPendingLock",
+        "PersistRigFullPending", "PersistRigPending", "VerifyRigAdd", "TakeRigAdd",
+        "VerifyRigRevoke", "RigAddRecovery", "ReloadCloud", "NetworkChanged", "SwitchOrigin",
+        "Fanout", "ConnectorAsk", "ConnectorStream", "ConnectorRetry", "MeshRosters",
+        "MeshOp", "MeshWatch", "LeafScopeUpdate", "LeafAvailable", "WaysRelays",
+        "EnrollReply", "EnrollWatchPush", "EnrollWatchClose", "RescueTarget", "RescueDial",
+        "ToolResult", "ToolProcessStarted", "OrgRpcResult", "ToolMemberAsk", "LocalAsk",
+        "DeviceAdmitDone", "RigTried", "SendCloudFrame", "SetRigRevokeSink", "ProbeWake",
+      ].contains(v) => Some(StrAttr(v))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+/// #remote's terminal tasks and directory syncs, the copies' `replica.level`, and the plane's
+/// `station.plane.slow_round` have separate attribute and sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
   let tr = match traces {
     Some(t) if t.enabled && !t.closed => t
@@ -773,10 +831,12 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   }
   let mut session = ""
   let mut message = false
+  let mut slow_round = false
   let (sync, level) = match base_codec::json_get(payload, "name") {
     Some(Str("station.task")) => (false, false)
     Some(Str(n)) if n == "turn.run" || n == "agent.open" => { session = n; (false, false) }
     Some(Str("station.message")) => { message = true; (false, false) }
+    Some(Str("station.plane.slow_round")) => { slow_round = true; (false, false) }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return
@@ -801,6 +861,13 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   let slow_ms = match base_codec::json_get(payload, "slowMs") {
     Some(Num(n, _)) if n.is_finite() => n.to_int()
     _ => -1
+  }
+  if slow_round {
+    let eff_slow = if slow_ms >= 500 { slow_ms } else { 500 }
+    if end_ms - start_ms < eff_slow.to_int64() { return }
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.plane.slow_round", plane_slow_round_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
+    return
   }
   if level {
     let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())

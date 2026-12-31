@@ -1064,16 +1064,48 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
   }
 }
 
+fn Plane::dispatch_endpoint_done_kind(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64, w_opt : Option[World] = None) -> String {
+  if self.mesh_op_completed(d) { return "mesh_op" }
+  if self.leaf_attach_completed(d, secs) { return "leaf_attach" }
+  if self.enroll_completed(d, now) { return "enroll" }
+  if self.rescue_completed(d, now) { return "rescue" }
+  if self.peer_completed(d, now, secs) { return "peer" }
+  if self.relay_sample_done(d, now, w_opt) { return "relay_sample" }
+  if self.relay_completed(d, now) { return "relay" }
+  if self.peer_relays_completed(d, secs, now=now) { return "peer_relays" }
+  if self.storms_completed(d, now) { return "storms" }
+  if self.peer_rtt_completed(d) { return "peer_rtt" }
+  if self.meter_path_completed(d) { return "meter_path" }
+  if self.gate_completed(d, now, secs) { return "gate" }
+  if self.forward_completed(d, now, secs) { return "forward" }
+  ""
+}
+
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64, w_opt : Option[World] = None) -> Bool {
-  self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now, w_opt) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs, now=now) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.meter_path_completed(d) || self.gate_completed(d, now, secs) ||
-  self.forward_completed(d, now, secs)
+  self.dispatch_endpoint_done_kind(d, now, secs, w_opt) != ""
+}
+
+fn Plane::dispatch_shell_done_kind(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> String {
+  if self.tools_alpn_completed(Some(w), d, now, proc_scope=proc_scope) { return "tools_alpn" }
+  let ep = self.dispatch_endpoint_done_kind(d, now, secs, Some(w))
+  if ep != "" { return ep }
+  if self.member_completed(Some(w), d, now, secs) { return "member" }
+  self.completed(Some(w), d, now, secs, proc_scope=proc_scope)
+  "presence"
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Unit {
-  if !self.tools_alpn_completed(Some(w), d, now, proc_scope=proc_scope) && !self.dispatch_endpoint_done(d, now, secs, Some(w)) && !self.member_completed(Some(w), d, now, secs) {
-    self.completed(Some(w), d, now, secs, proc_scope=proc_scope)
-  }
+  let _ = self.dispatch_shell_done_kind(w, d, now, secs, proc_scope=proc_scope)
+}
+
+fn Plane::front_drain_timed(self : Plane, w : World, clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  self.front_drain_with(fn(d, now, secs) -> Unit {
+    let t0 = clock_ms()
+    let kind = self.dispatch_shell_done_kind(w, d, now, secs)
+    stat.record(kind, clock_ms() - t0)
+  })
+  stat
 }
 
 let PRESENCE_DISK_POLL_MS : Int64 = 200L
@@ -1118,13 +1150,13 @@ fn default_monotonic_ms() -> Int64 {
   clock_monotonic_us() / 1000L
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   // (the clock a moved return waiting is tried again at, as a log is saved or a body taken)
   store.wall_secs=Some(fn() -> Double { (clock_now_ms(w)/1000L).to_double() })
@@ -1163,6 +1195,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
+  let started_ms = clock_ms()
+  let slow_limiter = SlowRoundLimiter::new()
   while true {
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
@@ -1202,14 +1236,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tick(now,secs)
     if let Some(id) = p.client.ws_handle { p.tell_schedule_due(id) }
     let tick_t1=clock_ms()
-    p.front_drain(w)
+    let front_stat = p.front_drain_timed(w, clock_ms)
     let front1_t1=clock_ms()
-    p.hub_tick(front1_t1,secs)
+    let hub_stat = p.hub_tick_timed(front1_t1, secs, clock_ms)
+    let rescue_t0 = clock_ms()
     p.rescue_tick(now,secs)
     let hub_t1=clock_ms()
+    hub_stat.record("rescue_tick", hub_t1 - rescue_t0)
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     let pub_t1=clock_ms()
-    p.front_drain(w)
+    front_stat.merge(p.front_drain_timed(w, clock_ms))
     let front2_t1=clock_ms()
     p.drain_mesh_logs(w)
     trim_pace.waited(host_runtime::trim_clock_ms()); p.hub.inbox_store.rest_if_idle(host_runtime::trim_clock_ms())
@@ -1218,15 +1254,35 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
     let has_burst=first is Ok(Some(_))
     let burst_t0=if has_burst { clock_ms() } else { 0L }
+    let burst_stat = SlowItemStat::new()
     let mut burst_count=0
     let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
       burst_count += 1
-      p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L,proc_scope=procs)
+      let msg_kind = plane_message_name(msg)
+      let msg_t0 = clock_ms()
+      let looked_msg = p.take_message(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
+      burst_stat.record(msg_kind, clock_ms() - msg_t0)
+      looked_msg
     }, proc_scope=Some(proc_scope))
     let burst_ms=if has_burst { clock_ms()-burst_t0 } else { 0L }
     let total_ms=(pre_wait_t1-round_t0)+burst_ms
-    match slow_plane_round_fields(total_ms, now-round_t0, disk_t1-now, sync_t1-disk_t1, mesh_t1-sync_t1, tick_t1-mesh_t1, (front1_t1-tick_t1)+(front2_t1-pub_t1), hub_t1-front1_t1, pub_t1-hub_t1, pre_wait_t1-front2_t1, burst_ms, burst_count) {
-      Some(fields) => { p.emit_mesh_log("WARN", "slow plane round", fields); p.drain_mesh_logs(w) }
+    let dispatch_ms = now-round_t0
+    let disk_poll_ms = disk_t1-now
+    let sync_ticks_ms = sync_t1-disk_t1
+    let mesh_tick_ms = mesh_t1-sync_t1
+    let tick_ms = tick_t1-mesh_t1
+    let front_drain_ms = (front1_t1-tick_t1)+(front2_t1-pub_t1)
+    let hub_tick_ms = hub_t1-front1_t1
+    let publish_ms = pub_t1-hub_t1
+    let maintenance_ms = pre_wait_t1-front2_t1
+    match slow_plane_round_fields(total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, hub_tick_ms, publish_ms, maintenance_ms, burst_ms, burst_count) {
+      Some(fields) => {
+        p.emit_mesh_log("WARN", "slow plane round", fields)
+        p.drain_mesh_logs(w)
+        let uptime_ms = clamp_nonneg_ms(round_t0 - started_ms)
+        let is_handover = match handover { Some(f) => f(uptime_ms); None => false }
+        let _ = emit_slow_plane_round(slow_limiter, on_trace, clock_ms(), clock_now_ms(w), total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, is_handover)
+      }
       None => ()
     }
     if looked {

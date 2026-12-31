@@ -1420,6 +1420,7 @@ pub fn ClientCore::attend_check_due_read(
     return
   }
   let up_to = self.focus_due_read_up_to(station, thread, sess, shown_newest, short, shown_tail)
+  let up_to = self.cap_read_before_skipped_hole(station, thread, up_to)
   if up_to <= 0 {
     return
   }

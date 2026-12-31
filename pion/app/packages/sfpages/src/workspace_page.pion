@@ -882,10 +882,10 @@ fn ws_way_label_node(parent : view::View, words : () -> String) -> Unit {
 
 ///|
 /// The workspace's people (成员) on a page of their own, made once as nodes (page_node) in node `v`: 添加成员 at its
-/// title's end (its managers'), those in it, then those still to come (its managers' to see: added and not signed in,
-/// invited), each part under how many it has; while the workspace is read the first time, a made-up one's in their
-/// bones. `here`, `stint`, `tips`: workspace_node's.
-pub fn members_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+/// title's end (its managers', or in a frame's bar via `bar_actions`), those in it, then those still to come (its
+/// managers' to see: added and not signed in, invited), each part under how many it has; while the workspace is read the
+/// first time, a made-up one's in their bones. `here`, `stint`, `tips`: workspace_node's.
+pub fn members_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::workspace_view(core, here()) }
   let view = fn() { topic().value }
   let manager = fn() {
@@ -907,12 +907,20 @@ pub fn members_node(v : view::View, core : settings::Core, here : () -> settings
     (inside, coming, at)
   }, loc="src/sfpages/workspace_page.pion@stillfail")
   let part = fn(inside : Bool) { let (joined, coming, _) = parts.get(); if inside { joined } else { coming } }
-  sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=fn(a) {
+  let make_actions = fn(a : view::View) {
     a.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
       sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
         settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
       }, icon="user-plus", loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
   }, fn() {
     if view() is Option::None { return ["waiting"] }
     let out : Array[String] = []

@@ -797,7 +797,8 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
   "phone settings-vault-words", (609, 442, 103)), (// Raised 2026-11-22: top-bar 添加 menu opens as an intrinsic-width anchored popover (menu_node) on Small (made -44, laid -32, measured +11).
   // Lowered: personal VaultItems + menu no longer includes Workspace's profile account kind.
   "phone settings-vault-add", (618, 417, 55)), ("phone settings-vault-editor", (632, 445, 64)), ("phone settings-vault-recover", (589, 400, 58)), ("phone settings-lock-prompt", (948, 595, 88)), ("phone settings-lock-prompt-role", (950, 597, 89)), (// Budget-raise: the Workspace page's 全员功能 has Telegram's switch too, a row more under this sheet.
-  "phone settings-add-people", (647, 449, 68)), (// Budget-raise: compact 8-column phone icon grid shows more icons above the fold (855, 588, 71) -> (948, 657, 72).
+  // Lowered: add_people modal split into Email/Link tabs with inline Slack link and concise note (was 647, 449, 68).
+  "phone settings-add-people", (640, 446, 61)), (// Budget-raise: compact 8-column phone icon grid shows more icons above the fold (855, 588, 71) -> (948, 657, 72).
   // Budget-raise: that page under it (settings-workspace).
   "phone settings-workspace-mark", (836, 589, 54)), (// (2026-11-25: V8 font settings opens unified curated+local sheet on settings-local-fonts; laid drops 664 -> 556)
   "phone settings-local-fonts", (657, 580, 97)), (// Raised 2026-11-17: what it opens with up a sheet of the window's tree on 小屏 (as phone newchat-preset's).

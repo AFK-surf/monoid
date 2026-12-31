@@ -340,11 +340,25 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 }
 
 let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
+let PLUGIN_CARD_SYNC_ACK_WAIT_MS : Int64 = 2500L
 let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
 
-/// Delivers one `v1alpha2` connect event to `inbound` and waits for the actor's persistence `ack` before returning `Ok(())`.
-/// Returns `Err(("delivery_dropped", ...))` when the actor settled the event without delivering (target station unavailable/gone).
-/// Any closed queue, refusal, timeout, or stop returns `Err(("delivery_failed", ...))` so the plugin holds its cursor.
+/// Telegram calls `answerCallbackQuery` immediately before/alongside emitting `card.answered`,
+/// so its card clicks can enter the disk spool without blocking `getUpdates`.
+/// Discord and other plugins needing a synchronous callback confirmation stay on `inbound_wait`
+/// with the 2.5s short window (`PLUGIN_CARD_SYNC_ACK_WAIT_MS`).
+fn plugin_card_uses_spool(connect_kind : String, ev_plugin : String) -> Bool {
+  connect_kind == "telegram" || ev_plugin == "monoid.connect.telegram"
+}
+
+/// Delivers one `v1alpha2` connect event:
+/// - `message`, `message.edited`, and Telegram `card.answered` (when `spool` is set) are persisted
+///   atomically to the per-conversation disk spool (`mode=0600`) and return `Ok(())` immediately.
+/// - When `spool_err` is set (corrupt/unreadable spool on startup), spoolable events fail closed
+///   with `Err(("delivery_failed", why))` without touching disk.
+/// - Sync `card.answered` (e.g. Discord) waits synchronously up to `PLUGIN_CARD_SYNC_ACK_WAIT_MS` (2.5s)
+///   to fit Discord's 3s callback window while preserving `ST.seq` ordering and zero async races.
+/// - Returns `Err(("delivery_dropped", ...))` when the actor settled without delivering (target away/gone).
 fn plugin_v2_deliver_event(
   ev : host_plugins::ConnectEvent,
   trusted : Bool,
@@ -356,15 +370,34 @@ fn plugin_v2_deliver_event(
   stop : host_runtime::CancelToken,
   global_stop : host_runtime::CancelToken,
   ack_wait_ms~ : Int64 = PLUGIN_EVENT_ACK_WAIT_MS,
+  connect_kind~ : String = "",
+  spool~ : Option[PluginInboundSpool] = None,
+  spool_err~ : Option[String] = None,
 ) -> Result[Unit, (String, String)] {
   match plugin_event_to_inbound(ev, trusted~, media_dir~, connect_id~, now_ms~, status_serial~) {
     Some(iev) => {
+      let use_spool = ev.event_type == "message" || ev.event_type == "message.edited" || (ev.event_type == "card.answered" && plugin_card_uses_spool(connect_kind, ev.plugin))
+      if use_spool {
+        match spool_err {
+          Some(why) => return Err(("delivery_failed", why))
+          None => ()
+        }
+        match spool {
+          Some(sp) => return sp.enqueue(iev)
+          None => ()
+        }
+      }
+      let eff_wait_ms = if ev.event_type == "card.answered" && ack_wait_ms == PLUGIN_EVENT_ACK_WAIT_MS {
+        PLUGIN_CARD_SYNC_ACK_WAIT_MS
+      } else {
+        ack_wait_ms
+      }
       let ack : Channel[host_connects::InboundAck] = Channel::new(1)
       let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
       if !inbound.send(move asked) {
         return Err(("delivery_failed", "sessions inbound queue closed"))
       }
-      let until = plugin_claim_now() + ack_wait_ms
+      let until = plugin_claim_now() + eff_wait_ms
       while !host_runtime::cancelled(stop) && !host_runtime::cancelled(global_stop) {
         let left = until - plugin_claim_now()
         if left <= 0L {
@@ -442,14 +475,29 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     Ok(j) => j
     Err(_) => proto::obj([])
   }
+  let connect_kind = match m.contributes.connect {
+    Some(cc) => cc.kind
+    None => ""
+  }
   let wake = host_runtime::subscribe(r.hard)
   host_plugins::with_link_readers(w, host_plugins::LinkInbox::Connect(r.inbox), wake, fn(readers : host_plugins::LinkReaders) -> Unit {
     let (wire, env) = plugin_driver_ways(w, tools, ws, id, vault, r.hard, wake, fn() { may_run() && !host_runtime::cancelled(r.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
       readers.hand(conn, h, first)
     }, secret_ref=live_secret_ref, local_secrets=live_local_secrets)
+    let mut spool_opt : Option[PluginInboundSpool] = None
+    let mut spool_err : Option[String] = None
+    if is_v2 && data != "" {
+      match PluginInboundSpool::open(data, ws, connect_id, inbound, r.stop, PLUGIN_CONNECTS_STOP) {
+        Ok(sp) => spool_opt = Some(sp)
+        Err(why) => {
+          io_eprintln(w, "plugins: " + why)
+          spool_err = Some(why)
+        }
+      }
+    }
     let on_event : Option[(host_plugins::ConnectEvent) -> Result[Unit, (String, String)]] = if is_v2 {
       Some(fn(ev) {
-        plugin_v2_deliver_event(ev, trusted, r.media_dir, connect_id, clock_now_ms(w), r.serial, inbound, r.stop, PLUGIN_CONNECTS_STOP)
+        plugin_v2_deliver_event(ev, trusted, r.media_dir, connect_id, clock_now_ms(w), r.serial, inbound, r.stop, PLUGIN_CONNECTS_STOP, connect_kind~, spool=spool_opt, spool_err~)
       })
     } else {
       None
@@ -473,7 +521,17 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     )
     d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
     let ended : Channel[String] = Channel::new(1)
-    d.run(r.inbox, r.stop, ended)
+    scope(w, fn(bg_sc : Scope) -> Unit {
+      match spool_opt {
+        Some(sp) => sp.start(w, bg_sc)
+        None => ()
+      }
+      d.run(r.inbox, r.stop, ended)
+      match spool_opt {
+        Some(sp) => sp.stop()
+        None => ()
+      }
+    })
     host_runtime::cancel(r.hard)
     plugin_connect_ended(key, r)
   })

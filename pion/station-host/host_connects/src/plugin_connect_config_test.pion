@@ -75,5 +75,11 @@ test "plugin connect secrets: parse, patch set/delete, validation, and overview 
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(base_codec::json_obj(cfg_fields)).to_bytes(), 384), "write cleared")
   let ov_clear = base_codec::json_stringify(base_codec::json_arr(build_connects_overview(w, dir, handle, Map::new())))
   debug_assert(ov_clear.contains("\"hasSecrets\":false") && ov_clear.contains("\"secretKeys\":[]"), "cleared overview: " + ov_clear)
+  let p_swap = match base_codec::json_parse("{\"plugin\":{\"pluginId\":\"other.plugin\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_swap) is Err(_), "changing pluginId rejected")
+  let p_null_pid = match base_codec::json_parse("{\"plugin\":{\"pluginId\":null}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_null_pid) is Err(_), "nulling pluginId rejected")
+  let p_same_pid = match base_codec::json_parse("{\"plugin\":{\"pluginId\":\"acme.echo\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_same_pid) is Ok(true), "keeping same pluginId allowed")
   let _ = station_sys::unlink(dir + "/config.json")
 }

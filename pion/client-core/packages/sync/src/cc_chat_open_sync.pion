@@ -535,21 +535,7 @@ pub fn ClientCore::prepare_chat_open_sync(
     // (an unread opening's range not had whole: what is missing of it asked again, after its backoff, unless the
     // station answered that same ask without it; a catch-up read after what is held that failed, again too)
     if online && slot.range_in_flight.is_none() && slot.retry_fiber.is_none() {
-      match slot.pending_range {
-        Some((pf, pt, pw)) => {
-          let window_numbers = self.entry_window_numbers(st, th, pf, pt, false)
-          let mut miss = pf
-          for n in window_numbers {
-            if n == miss { miss += 1 } else if n > miss { break }
-          }
-          if miss > pt {
-            slot.pending_range = None
-          } else if slot.gap_tried != Some((miss, pt, self.chat_latest(st, th, held~), self.station_stream_no(st))) {
-            self.schedule_chat_open_range(st, th, miss, pt, pw, None, None, false, held~)
-          }
-        }
-        None => ()
-      }
+      self.chat_pending_range_again(st, th, slot, held~)
     }
     if online { self.chat_after_again(st, th, slot) }
     if online && slot.capped_offline {
@@ -557,7 +543,7 @@ pub fn ClientCore::prepare_chat_open_sync(
       match self.chat_pages.get(chat_page_key(st, th)) {
         Some(p) => {
           p.last = None
-          p.entries = None
+          if p.skipped_holes.is_none() { p.entries = None }
         }
         None => ()
       }
@@ -634,10 +620,14 @@ pub fn ClientCore::prepare_chat_open_sync(
       // (those up to `n` of what it holds of the window, ascending: `[from..n]` within `[from..to]`)
       let held_up_to_n : Array[Int] = []
       for x in held_in_win { if x <= n { held_up_to_n.push(x) } }
-      if missing_in_win && online {
-        slot.pending_range = Some((from, to, weighted))
-        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false, held~,
-          read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
+      if missing_in_win {
+        if online {
+          slot.pending_range = Some((from, to, weighted))
+          self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false, held~,
+            read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
+        } else if held_up_to_n.length() > 0 {
+          slot.pending_range = Some((from, to, weighted))
+        }
       }
       if held_up_to_n.length() == 0 {
         if online || (!has_span && shown_online) {
@@ -751,6 +741,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
   self.send_parked_reads(st)
+  self.wake_failed_chat_older_on_stream_open(st)
   let ks = match self.chat_open_sync.slots_by_station.get(st) {
     Some(bucket) => bucket.keys()
     None => return
@@ -1389,17 +1380,14 @@ fn ClientCore::schedule_chat_open_range(
         // range is not asked again at once (`channels.ts` `range` fails it as `incompleteReply`; `topics.ts` `chat`
         // brings it again only once its entries change). Asked again it would answer the same.
         // (the unread range had whole only once all of it is held: a part of it come, the rest asked again)
-        match cur.pending_range {
-          Some((pf, pt, _)) if applied && self.entry_window_numbers(st, th, pf, pt, false).length() >= pt - pf + 1 => cur.pending_range = None
-          _ => ()
+        if applied {
+          self.chat_pending_range_applied(st, th, cur, from, to, jump_to_latest, body)
         }
         if applied && self.entry_window_numbers(st, th, from, to, false).length() == held_before {
           cur.cancel_retry()
           cur.retry_attempt = 0
           // (said on the stream it was asked on alone: one of a stream before blocks nothing on this one)
-          if req_stream == self.station_stream_no(st) {
-            cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
-          }
+          self.chat_pending_range_stopped(st, th, cur, from, to, req_stream)
           if !cur.opened {
             if !cur.cold_done {
               self.schedule_chat_open_cold(st, th, false, read_parent)
