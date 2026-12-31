@@ -137,6 +137,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
     Some(core_bus::TypedView::LockPrompts(_)) => "lockPrompts;" + head.stringify()
     Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
+    Some(core_bus::TypedView::SlackApp(_)) => "slackApp;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

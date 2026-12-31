@@ -103,6 +103,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notify(_)) => other.write_string("nf")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockPrompts(_)) => other.write_string("lp")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationRates(_)) => other.write_string("sr")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::SlackApp(_)) => other.write_string("sa")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
