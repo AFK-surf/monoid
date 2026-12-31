@@ -231,7 +231,7 @@ fn elsewhere_probes_ext(db : sql::Sql, st : String, need : Array[String], out : 
   }) is sql::SqlResult::Ok(_)
 }
 
-fn sort_by_place[T](xs : Array[T], place_of : (T) -> (Int64, Int64, Int64)) -> Unit {
+fn sort_by_after[T](xs : Array[T], after : (T, T) -> Bool) -> Unit {
   let n = xs.length()
   if n <= 1 { return }
   let buf : Array[T] = []
@@ -246,7 +246,7 @@ fn sort_by_place[T](xs : Array[T], place_of : (T) -> (Int64, Int64, Int64)) -> U
       let mut j = mid
       let mut k = left
       while i < mid && j < right {
-        if thread_place_after(place_of(xs[i]), place_of(xs[j])) {
+        if after(xs[i], xs[j]) {
           buf[k] = xs[j]
           j += 1
         } else {
@@ -272,6 +272,10 @@ fn sort_by_place[T](xs : Array[T], place_of : (T) -> (Int64, Int64, Int64)) -> U
   }
 }
 
+fn sort_by_place[T](xs : Array[T], place_of : (T) -> (Int64, Int64, Int64)) -> Unit {
+  sort_by_after(xs, fn(a : T, b : T) -> Bool { thread_place_after(place_of(a), place_of(b)) })
+}
+
 fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Option[Map[String, Array[base_codec::Json]]] {
   let raw_keys : Array[String] = []
   let explicit : Map[Int, Array[String]] = Map::new()
@@ -285,19 +289,37 @@ fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array
       }
     }
   }
-  let items : Map[String, Array[((Int64, Int64, Int64), base_codec::Json)]] = Map::new()
-  let seen_id : Map[String, Map[String, Bool]] = Map::new()
+  let items : Map[String, Array[((Int64, Int64, Int64), Bool, base_codec::Json)]] = Map::new()
+  let seen_id : Map[String, Map[Int, Bool]] = Map::new()
   let take_row = fn(key : String, r : sql::SqlRow, base : Int) -> Unit {
     let exact = r.col_int(base + 5) == 1
-    let id_key = if exact { "i:" + r.col_int(base).to_string() } else { "x:" + r.col_text(base) }
-    let sk = match seen_id.get(key) { Some(m) => m; None => { let m : Map[String, Bool] = Map::new(); seen_id.set(key, m); m } }
-    if sk.contains(id_key) { return }
-    let raw = if exact { thread_json_read(db, st, r.col_int(base), r.col_text(base + 1)) } else { r.col_text(base + 1) }
+    let mut exact_id = 0
+    if exact {
+      exact_id = r.col_int(base)
+      let sk = match seen_id.get(key) {
+        Some(m) => m
+        None => {
+          let m : Map[Int, Bool] = Map::new()
+          seen_id.set(key, m)
+          m
+        }
+      }
+      if sk.contains(exact_id) { return }
+    }
+    let raw = if exact { thread_json_read(db, st, exact_id, r.col_text(base + 1)) } else { r.col_text(base + 1) }
     if base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(v) {
-      sk.set(id_key, true)
+      if exact {
+        match seen_id.get(key) {
+          Some(sk) => sk.set(exact_id, true)
+          None => ()
+        }
+      }
       if r.col_opt_text(base + 4).is_none() && base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) && elsewhere_own_surface(s) { return }
-      let entry = ((r.col_int64(base + 2), r.col_int64(base + 3), r.col_int64(base + 6)), v)
-      match items.get(key) { Some(xs) => xs.push(entry); None => items.set(key, [entry]) }
+      let entry = ((r.col_int64(base + 2), r.col_int64(base + 3), r.col_int64(base + 6)), exact, v)
+      match items.get(key) {
+        Some(xs) => xs.push(entry)
+        None => items.set(key, [entry])
+      }
     }
   }
   let cols = "t.id, t.json, t.sort_at, t.created_at, t.surface, (typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647), CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END"
@@ -305,12 +327,14 @@ fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array
   " FROM json_each(?1) AS k CROSS JOIN thread_member AS m" +
   " CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread" +
   " WHERE m.station = ?2 AND m.session = k.value AND " + THREAD_EXT_PRED
-  if !(db.query_each(m_sql, [json_array_param(unique_keys(raw_keys)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool { take_row(r.col_text(0), r, 1); true }) is sql::SqlResult::Ok(_)) { return None }
+  if !(db.query_each(m_sql, [json_array_param(unique_keys(raw_keys)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    take_row(r.col_text(0), r, 1)
+    true
+  }) is sql::SqlResult::Ok(_)) { return None }
   let exp_todo : Array[base_codec::Json] = []
   for id in exp_ids {
-    let id_key = "i:" + id.to_string()
     for key in explicit.get(id).unwrap_or([]) {
-      if seen_id.get(key) is Some(sk) && sk.contains(id_key) { continue }
+      if seen_id.get(key) is Some(sk) && sk.contains(id) { continue }
       exp_todo.push(base_codec::json_int(id))
       break
     }
@@ -318,7 +342,9 @@ fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array
   if exp_todo.length() > 0 {
     let e_sql = "SELECT " + cols + " FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = ?2 AND t.id = k.value WHERE " + THREAD_EXT_PRED
     let e_res = db.query_each(e_sql, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(exp_todo))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-      for key in explicit.get(r.col_int(0)).unwrap_or([]) { take_row(key, r, 0) }
+      if r.col_int(5) == 1 {
+        for key in explicit.get(r.col_int(0)).unwrap_or([]) { take_row(key, r, 0) }
+      }
       true
     })
     if !(e_res is sql::SqlResult::Ok(_)) { return None }
@@ -328,8 +354,11 @@ fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array
     if out.contains(pair.0) { continue }
     let list : Array[base_codec::Json] = []
     if items.get(pair.0) is Some(xs) {
-      sort_by_place(xs, fn(x : ((Int64, Int64, Int64), base_codec::Json)) -> (Int64, Int64, Int64) { x.0 })
-      for x in xs { list.push(x.1) }
+      sort_by_after(xs, fn(a : ((Int64, Int64, Int64), Bool, base_codec::Json), b : ((Int64, Int64, Int64), Bool, base_codec::Json)) -> Bool {
+        if a.0 != b.0 { return thread_place_after(a.0, b.0) }
+        !a.1 && b.1
+      })
+      for x in xs { list.push(x.2) }
     }
     out.set(pair.0, list)
   }
