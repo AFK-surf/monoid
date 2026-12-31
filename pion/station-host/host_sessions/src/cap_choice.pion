@@ -94,49 +94,38 @@ fn cap_action_code(code : Option[String]) -> Bool {
   cap_choice_code(code) || code == Some("station.notice.accountCapPaused") || code == Some("station.notice.accountCapProtectionPaused")
 }
 
-// Whether a person asked for the switch that the pause `turn` offers, and it was refused: the pause says so itself, as several
-// agents may wait in one chat and a notice there tells of none by name. `offers`: this station told of it. `refused`: it
-// refused the switch since. None: it says neither, as one that a station from before told of.
-fn cap_switch_refused(db : sql_db::Db, turn : String) -> Result[Option[Bool], sql_db::SqlError] {
+// Whether a switch was refused in the chat ?1 since its entry ?2 told of a pause of ?3, where no other of its agents stood by a pause that
+// offers one then: nothing tells whose was asked.
+let CAP_REFUSED_ALONE_SQL : String =
+"SELECT 1 FROM entries e WHERE e.thread=?1 AND e.n>?2 AND e.notice LIKE '%.accountCapChoiceUnavailable\"%' " +
+"AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN turns o ON o.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session " +
+"WHERE u.session_key=m.session AND u.kind!='title' AND u.started_at<=e.at ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) " +
+"JOIN entries p ON p.thread=o.about_thread AND p.n=o.about_n WHERE m.thread=e.thread AND m.session!=?3 AND p.notice LIKE '%Choice\"%') LIMIT 1"
+
+// Whether the switch that the pause `turn` of `key` offers, told of by the entry `n` of `thread`, was asked for and refused: the
+// pause says so itself, as several agents may wait in one chat and a notice there tells of none by name. `offers`: its chat was
+// told of it. `refused`: the switch was refused since.
+// (One that a station from before told of says neither. It says from now on what its chat tells of it by now, before anything is
+// answered here. That goes, and with it `offers`, once no such pause can wait any more: 7 days after this ships.)
+fn cap_switch_refused(db : sql_db::Db, key : String, turn : String, thread : Int64, n : Int64) -> Result[Bool, sql_db::SqlError] {
   let says = match db.first("SELECT * FROM turns WHERE id=?1", [base_codec::json_str(turn)])? { Some(r) => text_column(r, "posted"); None => "" }
-  Ok(if says.contains("\"refused\"") { Some(true) } else if says.contains("\"offers\"") { Some(false) } else { None })
+  if says.contains("\"refused\"") { return Ok(true) }
+  if says.contains("\"offers\"") { return Ok(false) }
+  let refused = db.first(CAP_REFUSED_ALONE_SQL, [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(key)])?.is_some()
+  turn_says_in_tx(db, turn, if refused { "refused" } else { "offers" })?
+  Ok(refused)
 }
 
 // Recover the pause without posting again. A legacy notice can wait but cannot
 // authorize a switch. Only a new reply after recovery can jump that queue.
-fn cap_choice_unavailable_after_checked(db : sql_db::Db, thread : Int64, after_n : Int64) -> Result[Bool, String] {
-  if thread <= 0L || after_n <= 0L { return Ok(false) }
-  match db.all(
-    "SELECT notice FROM entries WHERE thread=?1 AND n>?2 AND author_kind='station' AND notice IS NOT NULL ORDER BY n DESC LIMIT 20",
-    [sql_db::int64_to_json(thread), sql_db::int64_to_json(after_n)],
-  ) {
-    Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(text_column(r, "notice")) {
-          Ok(j) => if station_ops::notice_key(j) == Some("station.notice.accountCapChoiceUnavailable") { return Ok(true) }
-          Err(_) => ()
-        }
-      }
-      Ok(false)
-    }
-    Err(e) => Err(e.message)
-  }
-}
-
 fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[String, base_codec::Json]) -> Result[CapPausedInfo, String] {
   let info = cap_told_pause(profile, r)
   let (about_thread, about_n) = (int_column(r, "about_thread"), int_column(r, "about_n"))
   if info.offered {
-    let refused = match cap_switch_refused(db, info.turn) {
-      Ok(Some(said)) => said
-      // (what was refused in its chat since is taken for its own. It goes, and with it `offers`, once no pause that a station
-      // from before told of can wait any more: 7 days after this ships.)
-      Ok(None) => cap_choice_unavailable_after_checked(db, about_thread, about_n)?
+    match cap_switch_refused(db, key, info.turn, about_thread, about_n) {
+      Ok(true) => { info.offered = false; info.switch_wanted = Some((about_thread, about_n)) }
+      Ok(false) => ()
       Err(e) => return Err(e.message)
-    }
-    if refused {
-      info.offered = false
-      info.switch_wanted = Some((about_thread, about_n))
     }
   }
   if !info.offered { info.newest = cap_latest_person_msg(db, key)? }
@@ -276,36 +265,38 @@ fn request_cap_choice(db : sql_db::Db, owner : TurnOwner, row : Map[String, base
 }
 
 fn cap_choice_unavailable(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, key : String, info : CapPausedInfo, choice : CapChoice, now : Int64) -> Unit {
-  // (not read now: the choice stands, and is tried again)
-  let newest = if choice.silent_unavailable { info.newest } else { match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => { owner.release_slot(key); return } } }
+  owner.release_slot(key)
+  // (not read now, or its answer not written: the choice stands, and is tried again)
+  let newest = if choice.silent_unavailable { info.newest } else { match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return } }
+  if !choice.silent_unavailable && cap_refusal_told(db, cfg, key, info, choice, now) is Err(_) { return }
   info.newest = newest
   info.switch_wanted = Some((choice.thread, choice.seq))
   info.offered = false
   info.choice = None
-  owner.release_slot(key)
-  if choice.silent_unavailable {
-    if choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
-    return
-  }
+  if choice.silent_unavailable && choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
+}
+
+// The chat of `key` told that no other account takes its turns now, and its pause that the switch was refused: both or neither.
+fn cap_refusal_told(db : sql_db::Db, cfg : base_codec::Json, key : String, info : CapPausedInfo, choice : CapChoice, now : Int64) -> Result[Unit, sql_db::SqlError] {
   let code = "station.notice.accountCapChoiceUnavailable"
   let text = cap_words_from_cfg(cfg).tr(code, [])
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let mut dup = false
     let entry = t.first("SELECT author_kind,notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(choice.thread)])?
     if let Some(last) = entry {
       if text_column(last, "author_kind") == "station" {
         if let Ok(notice) = base_codec::json_parse(text_column(last, "notice")) {
           // (the last word there is another agent's answer, where this pause had none yet)
-          if station_ops::notice_key(notice) == Some(code) { dup = cap_switch_refused(t, info.turn)? != Some(false) }
+          if station_ops::notice_key(notice) == Some(code) { dup = !info.offered }
         }
       }
     }
     turn_says_in_tx(t, info.turn, "refused")?
-    let posted = if !dup { post_session_notice_in_tx(t, text, key, code, false, now)? } else { false }
+    if !dup { let _ = post_session_notice_in_tx(t, text, key, code, false, now)? }
     for item in choice.hub_actions {
       station_store::hub_inbox_mark_action_status_tx(t, item.0, "done", now, seq_idx=item.1)?
     }
-    Ok(posted)
+    Ok(())
   })
 }
 
