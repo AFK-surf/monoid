@@ -255,8 +255,18 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
       } else {
         let picked = self.choose_picked_one(scope_ws)
         let eff = self.choose_effective_target(scope_ws, picked)
+        let sid = present::choose_station_id(station)
+        if target_requires_online_list(picked, eff, sid) {
+          if self.choose_online(scope_ws) is Err(msg) {
+            deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
+            return
+          }
+        }
         match eff {
-          present::StationTarget::Stations(ids) if ids.length() == 0 => {
+          present::StationTarget::Stations(ids) if ids.length() == 0 || ids.length() >= 2 => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+          }
+          present::StationTarget::Labels(_) => {
             deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
           }
           _ if restricted_single_id(picked, eff).is_some() => {
@@ -274,7 +284,6 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
           }
           present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
             let only_id = ids[0]
-            let has_preset = picked.is_some()
             let mut matched_addr : Option[String] = None
             for row in self.choose_listed(scope_ws) {
               if cj_string(row, "id") == Some(only_id) {
@@ -282,8 +291,10 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
                 break
               }
             }
-            if has_preset || matched_addr.is_some() {
-              deliver(Ok(Some((matched_addr.unwrap_or(choose_address(scope_ws, only_id)), None))))
+            if matched_addr is Some(addr) {
+              deliver(Ok(Some((addr, None))))
+            } else if picked.is_some() {
+              deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
             } else if station.length() == 0 {
               deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
             } else {
@@ -715,12 +726,20 @@ fn ClientCore::choose_place_decide_with_snapshot(
             None => None
           }
           return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
-        } else if dispatchable.length() == 1 {
-          cj_string(dispatchable[0], "station").unwrap_or("")
         } else if station.length() > 0 && auto_pool_has(dispatchable, station) {
           station
+        } else if bound_model.is_some() {
+          match self.choose_pick_best(dispatchable, scope_ws, bound_model, remember=false, sticky=false) {
+            Some(row) => cj_string(row, "station").unwrap_or("")
+            None => {
+              let msg = self.choose_mar_fast_preset_problem(dispatchable, bound_model)
+              return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+            }
+          }
+        } else if dispatchable.length() == 1 {
+          cj_string(dispatchable[0], "station").unwrap_or("")
         } else {
-          let chosen = self.choose_pick_best(dispatchable, scope_ws, bound_model, remember=false, sticky=false)
+          let chosen = self.choose_pick_best(dispatchable, scope_ws, None, remember=false, sticky=false)
           match chosen {
             Some(row) => cj_string(row, "station").unwrap_or("")
             None => cj_string(dispatchable[0], "station").unwrap_or("")

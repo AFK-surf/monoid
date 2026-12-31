@@ -635,9 +635,17 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     station = match held { Some(h) => Some(h); None => if shown_base.length() > 0 { Some(shown_base[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
     set("down", base_codec::json_bool(down))
-    let restricted_single_down = match restricted_single_id(picked, target) {
-      Some(_) => self.resolve_dispatchable(scope_ws, target, online).length() == 0
-      None => false
+    let single_unavailable = match target {
+      present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+        if restricted_single_id(picked, target).is_some() {
+          self.resolve_dispatchable(scope_ws, target, online).length() == 0
+        } else if picked.is_some() {
+          held.is_none()
+        } else {
+          false
+        }
+      }
+      _ => false
     }
     for row in shown_base { stations_shown.push(row) }
     if down {
@@ -649,7 +657,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
         if keep_down { stations_shown.push(s) }
       }
     }
-    if restricted_single_down {
+    if single_unavailable {
       set("stations", base_codec::json_arr(stations_shown))
       let (bk, pk) = target_empty_keys(target)
       set("blocked", base_codec::json_str(bk))

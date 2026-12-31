@@ -633,30 +633,73 @@ test "station target: non-new choose_place_new ignores active new-chat preset" {
   }
 }
 
-test "station target: waiting roster refuses stale B under restricted single station and All preset place resolves to A" {
+test "station target: true Waiting roster refuses stale B across restricted/All/no-preset targets, and All preset removed A aligns across page/place/create" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let st2 = ChStation::new()
   let core = ch_core(rt, st1)
   core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", ch_ov1())
   let pid_ab = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
-  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_ab + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
-  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
-  // Simulate station list still Waiting while membership and preset remain ready.
-  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\"}"), base_codec::json_int64(2000L)])
-  let mut place_err = false
-  core.choose_place_new(CH_WS, ch_st("st2"), "new:wait-b", "new", fn(r) {
-    if r is Err(_) { place_err = true }
-  })
-  ch_must(place_err, "newChat.place must refuse stale B while station roster is Waiting")
-  let _ = ch_refused(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wait-b\"}")
-  ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "Waiting roster produces 0 pending ops and 0 RPCs")
+  let pid_all = ch_s(ch_ok(core, 2, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AllP\",\"instructions\":\"\",\"dirs\":[]}"), "id")
 
-  // Restore roster: All preset + manual single st1 + stale st2 on newChat.place resolves to st1.
-  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"), base_codec::json_int64(3000L)])
-  let pid_all = ch_s(ch_ok(core, 5, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AllP\",\"instructions\":\"\",\"dirs\":[]}"), "id")
-  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_all + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
-  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  // Helper to mark `stations:<ws>` unconfirmed so choose_online(CH_WS) genuinely returns Err (Waiting)
+  // while membership, presets, and preferences remain completely intact.
+  let make_waiting = fn(_ts : Int64) {
+    let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+    core.membership.pending_auth_confirm.set(CH_WS, PendingAuthConfirm::{ gen, required_cred_epoch: 0L, boundary_seq: 0L, confirmed_keys: Map::new() })
+    core.overview_cache.stations_answers.clear()
+    ch_must(core.choose_online(CH_WS) is Err(_), "choose_online must genuinely return Err (Waiting)")
+  }
+  let restore_roster = fn(ts : Int64, stations_json : String) {
+    core.membership.pending_auth_confirm.remove(CH_WS)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":" + stations_json + "}"), base_codec::json_int64(ts)])
+    core.overview_cache.stations_answers.clear()
+  }
+
+  // Case 1: Restricted preset narrowed to st1 while roster is genuinely Waiting.
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_ab + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  make_waiting(1500L)
+  let mut err1 = false
+  core.choose_place_new(CH_WS, ch_st("st2"), "new:wait-r-b", "new", fn(r) { if r is Err(_) { err1 = true } })
+  ch_must(err1, "Waiting: restricted single place(B) refused")
+  let _ = ch_refused(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:wait-r-a\"}")
+  let _ = ch_refused(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wait-r-b\"}")
+  ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "Waiting restricted: 0 pending, 0 RPCs")
+
+  // Case 2: No preset & All preset with Labels and Stations([st1, st3]) while Waiting.
+  for with_all_preset in [false, true] {
+    let base_ts = 2000L + (if with_all_preset { 1000L } else { 0L })
+    restore_roster(base_ts, "[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]")
+    if with_all_preset {
+      let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_all + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+    } else {
+      let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\"}")
+    }
+    let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+    make_waiting(base_ts + 50L)
+    let mut err_l = false
+    core.choose_place_new(CH_WS, ch_st("st2"), "new:wait-lbl", "new", fn(r) { if r is Err(_) { err_l = true } })
+    ch_must(err_l, "Waiting: Labels place(B) refused (allPreset=" + with_all_preset.to_string() + ")")
+    let _ = ch_refused(core, 9, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wait-lbl\"}")
+    ch_must(core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) is present::StationTarget::Labels(_), "Waiting: Labels target unchanged")
+
+    restore_roster(base_ts + 100L, "[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]")
+    let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st3\"]}")
+    make_waiting(base_ts + 150L)
+    let mut err_m = false
+    core.choose_place_new(CH_WS, ch_st("st2"), "new:wait-many", "new", fn(r) { if r is Err(_) { err_m = true } })
+    ch_must(err_m, "Waiting: Stations([st1,st3]) place(B) refused (allPreset=" + with_all_preset.to_string() + ")")
+    let _ = ch_refused(core, 11, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wait-many\"}")
+    ch_must(core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) is present::StationTarget::Stations(ids) && ids == ["st1", "st3"], "Waiting: Stations([st1,st3]) target unchanged")
+    ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0, "Waiting Labels/Many: 0 pending, 0 RPCs")
+  }
+
+  // Case 3: Restore roster: All preset + manual single st1 online -> newChat.place(st2) resolves to st1.
+  restore_roster(4000L, "[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]")
+  let _ = ch_ok(core, 12, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_all + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 13, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
   let mut placed_to = ""
   core.choose_place_new(CH_WS, ch_st("st2"), "new:all-manual-a", "new", fn(r) {
     match r {
@@ -665,6 +708,17 @@ test "station target: waiting roster refuses stale B under restricted single sta
     }
   })
   ch_must(placed_to == ch_st("st1"), "All preset with manual st1 resolves stale st2 to st1, got " + placed_to)
+
+  // Case 4: All preset + manual single st1 -> st1 removed from workspace roster, st2 online ->
+  // page shows stations_empty (never st2), place and create(st2) both refused.
+  restore_roster(5000L, "[{\"id\":\"st2\",\"name\":\"Elm\"}]")
+  let page_rem = core.choose_new_chat(CH_WS)
+  ch_must(ch_s(page_rem, "blocked") == "stations_empty" && present::cj_get(page_rem, "station").is_none(), "All preset removed A shows stations_empty, never B: " + base_codec::json_stringify(page_rem))
+  let mut err_rem_place = false
+  core.choose_place_new(CH_WS, ch_st("st2"), "new:all-rem-a", "new", fn(r) { if r is Err(_) { err_rem_place = true } })
+  ch_must(err_rem_place, "All preset removed A refuses place(B)")
+  let _ = ch_refused(core, 14, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:all-rem-a\"}")
+  ch_must(st2.count("POST", "/sessions") == 0, "All preset removed A refuses create(B)")
 }
 
 test "station target: cold SQLite whitelist-only first call chooses Labels and patches without rescanning" {

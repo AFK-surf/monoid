@@ -277,6 +277,23 @@ fn ClientCore::choose_effective_target(
   }
 }
 
+/// Whether `target` requires the workspace station list (`choose_online`) to be ready before
+/// placing or creating a chat. When `Waiting`, callers must refuse rather than admitting stale `B`.
+fn target_requires_online_list(
+  picked : Option[(base_codec::Json, String)],
+  target : present::StationTarget,
+  sid : String,
+) -> Bool {
+  match target {
+    present::StationTarget::Labels(_) => true
+    present::StationTarget::Stations(ids) if ids.length() == 0 || ids.length() >= 2 => true
+    present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+      picked.is_some() || sid != ids[0]
+    }
+    _ => false
+  }
+}
+
 /// When a restricted preset (`preset_station_target(p) != All`) is active and `target` is a non-empty
 /// single station `Stations([id])`, returns `Some(id)`. Shared by `cc_choose_new`, `cc_new_chat_retained`,
 /// `cc_choose_place`, and `choose_assert_create_station`.
@@ -661,8 +678,10 @@ fn ClientCore::choose_assert_create_station(
   }
   // Fixed non-empty single station target:
   // - Under a restricted preset, `sid` must match `rid` AND the station list must be ready with `rid` online.
-  // - Without a restricted preset, reject other stations unless there is no preset and the remembered
-  //   station has left the workspace roster (preserving offline semantics and fallback to the shown station).
+  // - Under an `All` preset, `ids[0]` must still be in the workspace roster (matching `cc_choose_new` and
+  //   `cc_choose_place`) and `sid` must match `ids[0]`, while preserving offline semantics when in roster.
+  // - Without a preset, reject other stations unless the remembered station has left the workspace roster
+  //   (preserving offline semantics and fallback to the shown station).
   match target {
     present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
       if restricted_single_id(active_picked, target) is Some(rid) {
@@ -679,18 +698,32 @@ fn ClientCore::choose_assert_create_station(
           Err(msg) => return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
         }
       }
-      if sid != ids[0] {
-        let has_preset = active_picked.is_some()
+      if active_picked.is_some() {
+        if online_res is Err(msg) {
+          return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
+        }
         let mut still_listed = false
-        if !has_preset {
-          for row in self.choose_listed(scope_ws) {
-            if cj_string(row, "id") == Some(ids[0]) {
-              still_listed = true
-              break
-            }
+        for row in self.choose_listed(scope_ws) {
+          if cj_string(row, "id") == Some(ids[0]) {
+            still_listed = true
+            break
           }
         }
-        if has_preset || still_listed {
+        if !still_listed || sid != ids[0] {
+          return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+        }
+      } else if sid != ids[0] {
+        if online_res is Err(msg) {
+          return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
+        }
+        let mut still_listed = false
+        for row in self.choose_listed(scope_ws) {
+          if cj_string(row, "id") == Some(ids[0]) {
+            still_listed = true
+            break
+          }
+        }
+        if still_listed {
           return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
         }
       }
@@ -701,8 +734,7 @@ fn ClientCore::choose_assert_create_station(
   let online = match online_res {
     Ok((up, _)) => up
     Err(msg) => {
-      let has_restricted = match active_picked { Some((p, _)) => preset_binds_restricted_target(p).is_some(); None => false }
-      if has_restricted {
+      if target_requires_online_list(active_picked, target, sid) {
         return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
       }
       return Ok(())

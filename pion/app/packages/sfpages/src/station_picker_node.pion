@@ -379,41 +379,10 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Array[codec::Json] {
   let base = settings::items(v, "stations")
   if w.id == "" { return base }
-  let live = match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
+  match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
     Some(xs) => collections::arr_map(xs.to_array(), sp_typed_station_to_json)
-    None => return base
+    None => base
   }
-  if base.is_empty() { return live }
-  let by_id : Map[String, codec::Json] = Map::new()
-  for row in live {
-    let key = settings::text(Some(row), "station")
-    if key != "" { by_id.set(key, row) }
-    let id = settings::text(Some(row), "id")
-    if id != "" { by_id.set(id, row) }
-  }
-  collections::arr_map(base, fn(row) {
-    let key = settings::text(Some(row), "station")
-    let id = settings::text(Some(row), "id")
-    let found = match by_id.get(key) {
-      Some(lr) => Some(lr)
-      None => by_id.get(id)
-    }
-    match (row, found) {
-      (codec::Json::Object(om), Some(lr)) => {
-        let out = om.copy()
-        match settings::field(Some(lr), "labels") {
-          Some(lbls) => out.set("labels", lbls)
-          None => out.remove("labels")
-        }
-        match settings::field(Some(lr), "acceptAutoChats") {
-          Some(ac) => out.set("acceptAutoChats", ac)
-          None => ()
-        }
-        codec::Json::Object(out)
-      }
-      _ => row
-    }
-  })
 }
 
 /// Optional banner shown at the top of the station picker when a restricted preset governs New Chat,
@@ -512,8 +481,6 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let ids_sig = signals::signal(init_ids)
   let multi_on = signals::signal(init_mode == "stations", same=fn(a, b) { a == b })
   let restricted = settings::flag(v, "presetStations") && settings::text(v, "preset") != ""
-  let list_fn = fn() { if restricted { settings::items(v, "stations") } else { sp_picker_stations_of(src, w, v) } }
-  let init_stations = signals::untracked(list_fn)
   let live_view = fn() {
     if w.id == "" { v } else {
       match src.topic("newChat", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
@@ -522,6 +489,11 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       }
     }
   }
+  let list_fn = fn() {
+    let cur = live_view()
+    if restricted { settings::items(cur, "stations") } else { sp_picker_stations_of(src, w, cur) }
+  }
+  let init_stations = signals::untracked(list_fn)
   let narrowed = fn() { restricted && settings::flag(live_view(), "presetNarrowed") }
   let closing_foot : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let show_done = fn() {
