@@ -36,6 +36,7 @@ struct GcShared {
   moved_threads : Map[Int64, Bool]
   moved_sessions : Map[String, Bool]
   mut dirty_since_ms : Int64
+  mut social : Option[GardenSocialSync]
 }
 
 pub struct GardenChatSync {
@@ -122,6 +123,7 @@ pub fn GardenChatSync::start_with_debounce(
       moved_threads: Map::new(),
       moved_sessions: Map::new(),
       dirty_since_ms: 0L,
+      social: None,
     }),
     wake: Channel::new(1),
     stop: child_stop,
@@ -212,8 +214,36 @@ pub fn GardenChatSync::sync_bindings(
       st.dirty_since_ms = 0L
     }
   })
+  let social_opt = self.state.with_lock(fn(st) { st.social })
+  match social_opt {
+    Some(social) => {
+      let clean : Array[(String, station_cloud::CloudGarden)] = []
+      for pair in bindings {
+        let (ws, raw_g) = pair
+        if !garden_eligible_ws(ws) { continue }
+        let g = gc_norm_garden(raw_g)
+        if g.origin == "" || g.token == "" { continue }
+        clean.push((ws, g))
+      }
+      social.sync_bindings(home_ws, clean)
+    }
+    None => ()
+  }
   for ct in to_cancel { host_runtime::cancel(ct) }
   let _ = self.wake.try_send(1)
+}
+
+pub fn GardenChatSync::attach_social(self : GardenChatSync, social : GardenSocialSync) -> Unit {
+  self.state.with_lock(fn(st) { st.social = Some(social) })
+}
+
+pub fn GardenChatSync::mark_session_archived(self : GardenChatSync, ws : String, session_key : String) -> Unit {
+  if self.stopped.load() != 0 || session_key == "" { return }
+  let social_opt = self.state.with_lock(fn(st) { st.social })
+  match social_opt {
+    Some(social) => social.mark_chat_archived(ws, session_key)
+    None => ()
+  }
 }
 
 pub fn GardenChatSync::mark_session_dirty(self : GardenChatSync, session_key : String) -> Unit {
