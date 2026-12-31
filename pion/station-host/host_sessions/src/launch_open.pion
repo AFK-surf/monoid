@@ -91,7 +91,7 @@ fn profile_spelling(p : station_drivers::Profile, model : String) -> Option[Stri
   if p.allowed_models is Some(_) { return station_drivers::allowlist_spelling(p, model) }
   if station_drivers::profile_model_disabled_for(p, "", model) { return None }
   for m in p.models { if m == model { return Some(m) } }
-  for m in p.models { if station_sessions::same_model(m, model) { return Some(m) } }
+  for m in p.models { if station_drivers::same_model_respecting_provider(m, model) { return Some(m) } }
   let runtimes : Array[String] = []
   for k in station_drivers::profile_runtimes(p) { runtimes.push(station_drivers::runtime_kind_to_str(k)) }
   if runtimes.contains("agy") {

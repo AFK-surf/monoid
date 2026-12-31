@@ -155,8 +155,10 @@ fn preferred_model_runtime_at(w_opt : Option[World], db : sql_db::Db, data : Str
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     let has_order = string_items(prop(raw,"runtimeOrder")).length() > 0
     let mut first_for_profile : Option[String] = None
+    let is_cloud = is_cloud_station_env()
     for rt in effective_profile_runtimes(raw) {
       if rt == "acp" { continue }
+      if is_cloud && !model_stub_has_claude_alias(model) && model_stub_has_claude_alias(rt) { continue }
       let fits = profile_runtime_fits_speed(raw, rt, sp, fast_bool~, data=data)
       let keep_fallback = fallback_rt != "" && rt == fallback_rt && runtime_fits_speed(rt, sp)
       if !fits && !keep_fallback { continue }
@@ -202,7 +204,9 @@ fn preferred_model_runtime_in_cfg(cfg : base_codec::Json, matching : Array[Strin
     }
     let has_order = string_items(prop(raw,"runtimeOrder")).length() > 0
     let mut first_rt : Option[String] = None
+    let is_cloud = is_cloud_station_env()
     for rt in effective_profile_runtimes(raw) {
+      if is_cloud && !model_stub_has_claude_alias(model) && model_stub_has_claude_alias(rt) { continue }
       if rt != "acp" && !disabled.contains(rt) && matching.contains(rt) {
         let fits = profile_runtime_fits_speed(raw, rt, sp, fast_bool~, data=data)
         if fallback_rt != "" && rt == fallback_rt && runtime_fits_speed(rt, sp) { fallback_ok = true }

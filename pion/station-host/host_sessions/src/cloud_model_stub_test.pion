@@ -42,7 +42,7 @@ test "cloud model stub: unset both preserves non-Claude auto-pick; blank/partial
     (None, Some("gpt-6.3-astra")),
   ] {
     match cloud_model_stub_choice(cands, None, true, pair.0, pair.1) {
-      Some(Err(e)) => debug_assert(is_cloud_model_stub_error(e.message) && e.message.contains("incomplete or blank"), "blank/partial: " + e.message)
+      Some(Err(e)) => debug_assert(e.message.starts_with("cloud station model stub") && e.message.contains("incomplete or blank"), "blank/partial: " + e.message)
       _ => panic("expected fail-closed on blank/partial stub")
     }
   }
@@ -55,7 +55,7 @@ test "cloud model stub: unset both preserves non-Claude auto-pick; blank/partial
     (Some("codex"), Some("haiku")),
   ] {
     match cloud_model_stub_choice(cands, None, true, pair.0, pair.1) {
-      Some(Err(e)) => debug_assert(is_cloud_model_stub_error(e.message) && e.message.contains("forbids Claude"), "claude alias rejected: " + e.message)
+      Some(Err(e)) => debug_assert(e.message.starts_with("cloud station model stub") && e.message.contains("forbids Claude"), "claude alias rejected: " + e.message)
       _ => panic("expected Claude family rejection")
     }
   }
@@ -173,13 +173,15 @@ test "cloud model stub: chosen_here, open_local (POST /sessions), scheduling, an
   src_map.set("runtime", base_codec::json_str("claude"))
   src_map.set("created_by", base_codec::json_str("lin@example.com"))
   src_map.set("ws", base_codec::json_str("ws1"))
-  let (_, sched_rt, _, _, _, _, _) = sched_chat_resolve_target(
+  match sched_chat_resolve_target(
     db_a, mixed_cfg, Map::new(), "ws1", "ws1", "chat:parent", src_map,
     mc_json("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\"}"),
     fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None },
     now,
-  )
-  ds_must(sched_rt == "", "sched_chat_resolve_target does not mask stub error with claude caller_runtime")
+  ) {
+    Err(msg) => ds_must(msg.contains("forbids"), "sched_chat_resolve_target returns Err on Claude stub: " + msg)
+    Ok(_) => panic("expected Err on Claude stub")
+  }
 
   cms_env_restore("STILLFAIL_CLOUD_STATION", prev_cloud)
   cms_env_restore("STILLFAIL_CLOUD_MODEL_RUNTIME", prev_rt)
@@ -192,4 +194,165 @@ test "cloud model stub: chosen_here, open_local (POST /sessions), scheduling, an
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_d)
+}
+
+
+test "cloud model stub R2: POST /sessions profile-without-runtime 400, bind_single_in model+rebind, sched preset/unset-cloud, provider-prefix both orders, single subscription codex+mar, and cloud single-field completion" (w : World) {
+  station_sys::set_world(w)
+  let prev_cloud = station_sys::env_get("STILLFAIL_CLOUD_STATION")
+  let prev_rt = station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  let prev_mid = station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID")
+  let now = 1_750_000_000_000L
+
+  // 1. Semantic Blocker: POST /sessions with profile but omitted runtime must stay 400 (blackbox contract)
+  cms_env_unset("STILLFAIL_CLOUD_STATION")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_ID")
+  let dir_bb = fo_temp("cms-r2-bb")
+  let db_bb = ccpp_setup(dir_bb, "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant-fixture-key\"},\"models\":[\"claude-opus-5-5\"]}]}")
+  fo_set_status(db_bb, "cc", ccpp_check_ok(now, "[\"claude-opus-5-5\"]", "api-cc"), ccpp_quota_ok(now, 0, 0))
+  let owner_bb = wt_test_owner(dir_bb)
+  let rep_bb = open_local(w, db_bb, owner_bb, "{\"profile\":\"cc\"}", "lin@example.com", Some("ws1"))
+  ds_must(rep_bb.status == 400, "POST /sessions {profile} without runtime returns 400, got " + rep_bb.status.to_string())
+
+  // 2. Behavioral #4: single subscription codex profile deriving codex+mar without disabledRuntimes picks codex (no false Ask/400)
+  cms_env_set("STILLFAIL_CLOUD_STATION", "1")
+  let dir_sub = fo_temp("cms-r2-sub")
+  let db_sub = ccpp_setup(dir_sub, "{\"profiles\":[{\"id\":\"cx-sub\",\"name\":\"cx-sub\",\"runtime\":\"codex\",\"home\":\"homes/cx-sub\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\"]}]}")
+  fo_set_status(db_sub, "cx-sub", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "sub-cx"), ccpp_quota_ok(now, 0, 0))
+  let owner_sub = wt_test_owner(dir_sub)
+  let rep_sub = open_local(w, db_sub, owner_sub, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_sub.status == 200, "single subscription codex+mar open_local should succeed: " + rep_sub.status.to_string() + " " + rep_sub.body)
+  let key_sub = field(mc_json(rep_sub.body), "key")
+  match db_sub.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_sub)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-astra", "single subscription resolved codex/gpt-6.3-astra")
+    _ => panic("missing session row for subscription test")
+  }
+
+  // 3. Behavioral #1: bind_single_in forwards chosen.model (overriding default A with stub B) AND rebinds existing target without auto-pick
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "codex")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "gpt-6.3-mini")
+  let dir_bind = fo_temp("cms-r2-bind")
+  let db_bind = ccpp_setup(dir_bind, "{\"profiles\":[{\"id\":\"cx-1\",\"name\":\"cx-1\",\"runtime\":\"codex\",\"home\":\"homes/cx-1\",\"model\":\"gpt-6.3-astra\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\",\"gpt-6.3-mini\"]}]}")
+  fo_set_status(db_bind, "cx-1", ccpp_check_ok(now, "[\"gpt-6.3-astra\",\"gpt-6.3-mini\"]", "sub-cx"), ccpp_quota_ok(now, 0, 0))
+  let owner_bind = wt_test_owner(dir_bind)
+  let bind_cfg = mc_json("{\"profiles\":[{\"id\":\"cx-1\",\"runtime\":\"codex\",\"home\":\"homes/cx-1\",\"model\":\"gpt-6.3-astra\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\",\"gpt-6.3-mini\"]}],\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{}}]}")
+  let bound_key = match bind_single_in(db_bind, owner_bind, dir_bind, bind_cfg, "ws1", now, "c1", "", "Room", "lin@example.com") {
+    Ok(k) => k
+    Err(e) => panic("bind_single_in new failed: " + e)
+  }
+  match db_bind.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(bound_key)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-mini", "bind_single_in persisted stub model gpt-6.3-mini, got " + text_column(r, "runtime") + "/" + text_column(r, "model"))
+    _ => panic("missing bound session row")
+  }
+  // Rebind existing target even when stub is forbidden Claude -> must still succeed when bind.runtime is omitted
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "claude")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "opus")
+  match bind_single_in(db_bind, owner_bind, dir_bind, bind_cfg, "ws1", now, "c1", bound_key, "Room", "lin@example.com") {
+    Ok(k) => ds_must(k == bound_key, "rebind returned target key")
+    Err(e) => panic("rebind with omitted bind.runtime should not be blocked by auto-pick: " + e)
+  }
+
+  // 4. Behavioral #2: sched_chat_resolve_target returns Err on unset-both cloud with only Claude profiles (including named preset without model binding), preserves explicit preset model
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_ID")
+  let claude_only_cfg = mc_json("{\"profiles\":[{\"id\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"h1\",\"models\":[\"claude-sonnet-5\"]}]}")
+  let src_map : Map[String, base_codec::Json] = Map::new()
+  src_map.set("runtime", base_codec::json_str("claude"))
+  src_map.set("created_by", base_codec::json_str("lin@example.com"))
+  src_map.set("ws", base_codec::json_str("ws1"))
+  let preset_no_model = fn(name : String, _ : Option[String]) -> Option[base_codec::Json] {
+    if name == "PlainPreset" { Some(mc_json("{\"id\":\"p-plain\",\"name\":\"PlainPreset\"}")) }
+    else if name == "BoundPreset" { Some(mc_json("{\"id\":\"p-bound\",\"name\":\"BoundPreset\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\"}}")) }
+    else { None }
+  }
+  match sched_chat_resolve_target(db_bind, claude_only_cfg, Map::new(), "ws1", "ws1", "chat:parent", src_map, mc_json("{\"for\":\"me\",\"key\":\"k-p1\",\"text\":\"hi\",\"preset\":\"PlainPreset\"}"), preset_no_model, now) {
+    Err(msg) => ds_must(msg.contains("no non-Claude profile"), "named preset without model binding fails closed on Claude-only cloud: " + msg)
+    Ok(_) => panic("expected Err for PlainPreset on Claude-only cloud")
+  }
+  match sched_chat_resolve_target(db_bind, claude_only_cfg, Map::new(), "ws1", "ws1", "chat:parent", src_map, mc_json("{\"for\":\"me\",\"key\":\"k-p2\",\"text\":\"hi\",\"preset\":\"BoundPreset\"}"), preset_no_model, now) {
+    Ok((_, prt, pmod, _, pid, _, _)) => ds_must(prt == "codex" && pmod == "gpt-6.3-astra" && pid == "p-bound", "explicit preset binding preserved")
+    Err(e) => panic("explicit preset binding should succeed: " + e)
+  }
+
+  // 5. Behavioral #3: provider-prefixed stub azure/gpt-x with two profiles (claude/gpt-x vs azure/gpt-x) in BOTH orders
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "codex")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "azure/gpt-x")
+  let p_claude = "{\"id\":\"p-cl\",\"name\":\"p-cl\",\"runtime\":\"codex\",\"home\":\"homes/p-cl\",\"access\":{\"kind\":\"openai-api\"},\"models\":[\"claude/gpt-x\"]}"
+  let p_azure = "{\"id\":\"p-az\",\"name\":\"p-az\",\"runtime\":\"codex\",\"home\":\"homes/p-az\",\"access\":{\"kind\":\"openai-api\"},\"models\":[\"azure/gpt-x\"]}"
+  let dir_ord1 = fo_temp("cms-r2-ord1")
+  let db_ord1 = ccpp_setup(dir_ord1, "{\"disabledRuntimes\":[\"mar\"],\"profiles\":[" + p_claude + "," + p_azure + "]}")
+  fo_set_status(db_ord1, "p-cl", ccpp_check_ok(now, "[\"claude/gpt-x\"]", "api-cl"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db_ord1, "p-az", ccpp_check_ok(now, "[\"azure/gpt-x\"]", "api-az"), ccpp_quota_ok(now, 0, 0))
+  let owner_ord1 = wt_test_owner(dir_ord1)
+  let rep_ord1 = open_local(w, db_ord1, owner_ord1, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_ord1.status == 200, "provider-prefix claude-first order: " + rep_ord1.status.to_string() + " " + rep_ord1.body)
+  let key_ord1 = field(mc_json(rep_ord1.body), "key")
+  match db_ord1.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(key_ord1)]) {
+    Ok(Some(r)) => {
+      ds_must(text_column(r, "profile") == "p-az" && text_column(r, "model") == "azure/gpt-x", "claude-first picked p-az and azure/gpt-x, got " + text_column(r, "profile") + "/" + text_column(r, "model"))
+      let cfg_ord1 = match open_local_config(w, dir_ord1) { Ok(c) => c; Err(e) => panic(e) }
+      let prof_cl = match parse_profile_config(cfg_ord1, dir_ord1, "p-cl", "codex") { Ok(p) => p; Err(e) => panic(e) }
+      let prof_az = match parse_profile_config(cfg_ord1, dir_ord1, "p-az", "codex") { Ok(p) => p; Err(e) => panic(e) }
+      ds_must(profile_spelling(prof_cl, "azure/gpt-x").is_none(), "p-cl must NOT spell azure/gpt-x as claude/gpt-x")
+      ds_must(profile_spelling(prof_az, "azure/gpt-x") == Some("azure/gpt-x"), "p-az spells azure/gpt-x")
+    }
+    _ => panic("missing session row for ord1")
+  }
+  let dir_ord2 = fo_temp("cms-r2-ord2")
+  let db_ord2 = ccpp_setup(dir_ord2, "{\"disabledRuntimes\":[\"mar\"],\"profiles\":[" + p_azure + "," + p_claude + "]}")
+  fo_set_status(db_ord2, "p-az", ccpp_check_ok(now, "[\"azure/gpt-x\"]", "api-az"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db_ord2, "p-cl", ccpp_check_ok(now, "[\"claude/gpt-x\"]", "api-cl"), ccpp_quota_ok(now, 0, 0))
+  let owner_ord2 = wt_test_owner(dir_ord2)
+  let rep_ord2 = open_local(w, db_ord2, owner_ord2, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_ord2.status == 200, "provider-prefix azure-first order: " + rep_ord2.status.to_string() + " " + rep_ord2.body)
+  let key_ord2 = field(mc_json(rep_ord2.body), "key")
+  match db_ord2.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(key_ord2)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "profile") == "p-az" && text_column(r, "model") == "azure/gpt-x", "azure-first picked p-az and azure/gpt-x")
+    _ => panic("missing session row for ord2")
+  }
+
+  // 6. Behavioral #5: cloud single-field completion (runtime-only uses stub model; model-only never picks claude; explicit both preserved)
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "codex")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "gpt-6.3-mini")
+  let rep_rt_only = open_local(w, db_bind, owner_bind, "{\"runtime\":\"codex\"}", "lin@example.com", Some("ws1"))
+  ds_must(rep_rt_only.status == 200, "cloud runtime-only with stub: " + rep_rt_only.status.to_string() + " " + rep_rt_only.body)
+  match db_bind.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(field(mc_json(rep_rt_only.body), "key"))]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-mini", "runtime-only on cloud honored stub gpt-6.3-mini")
+    _ => panic("missing row for runtime-only")
+  }
+  let rep_explicit_both = open_local(w, db_bind, owner_bind, "{\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\"}", "lin@example.com", Some("ws1"))
+  ds_must(rep_explicit_both.status == 200, "explicit runtime+model preserved: " + rep_explicit_both.status.to_string())
+  match db_bind.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(field(mc_json(rep_explicit_both.body), "key"))]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-astra", "explicit runtime+model preserved gpt-6.3-astra")
+    _ => panic("missing row for explicit both")
+  }
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_ID")
+  let dir_m_only = fo_temp("cms-r2-monly")
+  let db_m_only = ccpp_setup(dir_m_only, "{\"disabledRuntimes\":[\"mar\"],\"profiles\":[{\"id\":\"p-multi\",\"name\":\"p-multi\",\"runtimes\":[\"claude\",\"codex\"],\"home\":\"homes/p-multi\",\"models\":[\"gpt-6.3-astra\"]}]}")
+  fo_set_status(db_m_only, "p-multi", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "api-m"), ccpp_quota_ok(now, 0, 0))
+  let owner_m_only = wt_test_owner(dir_m_only)
+  let rep_m_only = open_local(w, db_m_only, owner_m_only, "{\"model\":\"gpt-6.3-astra\"}", "lin@example.com", Some("ws1"))
+  ds_must(rep_m_only.status == 200, "cloud model-only skipped claude and picked codex: " + rep_m_only.status.to_string() + " " + rep_m_only.body)
+  match db_m_only.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(field(mc_json(rep_m_only.body), "key"))]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-astra", "model-only on cloud picked codex, not claude")
+    _ => panic("missing row for model-only")
+  }
+
+  cms_env_restore("STILLFAIL_CLOUD_STATION", prev_cloud)
+  cms_env_restore("STILLFAIL_CLOUD_MODEL_RUNTIME", prev_rt)
+  cms_env_restore("STILLFAIL_CLOUD_MODEL_ID", prev_mid)
+  db_bb.close()
+  db_sub.close()
+  db_bind.close()
+  db_ord1.close()
+  db_ord2.close()
+  db_m_only.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_bb)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_sub)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_bind)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_ord1)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_ord2)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_m_only)
 }

@@ -51,6 +51,7 @@ fn model_candidates(
   statuses : Map[String, (base_codec::Json, base_codec::Json)],
   runtime : Option[String],
   leads : Bool = false,
+  exact_provider~ : Bool = false,
 ) -> Array[ModelCandidate] {
   let out : Array[ModelCandidate] = []
   let seen : Map[String, Bool] = Map::new()
@@ -88,7 +89,11 @@ fn model_candidates(
       }
       if runs.length() > 0 {
         for m in runs {
-          let key = candidate_key(r, Some(m))
+          let key = if exact_provider {
+            r + "\u{0}" + station_common::ascii_lower(m.trim())
+          } else {
+            candidate_key(r, Some(m))
+          }
           if seen.contains(key) { continue }
           seen.set(key, true)
           out.push(ModelCandidate::{ runtime: r, model: Some(m) })
@@ -99,6 +104,7 @@ fn model_candidates(
         seen.set(key, true)
         out.push(ModelCandidate::{ runtime: r, model: None })
       }
+      if leads && runtime.is_none() { break }
     }
   }
   out
@@ -341,10 +347,6 @@ fn is_cloud_station_env() -> Bool {
   station_sys::env_get("STILLFAIL_CLOUD_STATION").unwrap_or("").trim() == "1"
 }
 
-fn is_cloud_model_stub_error(msg : String) -> Bool {
-  msg.starts_with("cloud station model stub ")
-}
-
 fn candidate_is_claude(c : ModelCandidate) -> Bool {
   if model_stub_has_claude_alias(c.runtime) { return true }
   match c.model {
@@ -432,17 +434,23 @@ fn chosen_here(
   runtime : Option[String],
   now : Int64,
 ) -> Result[ModelCandidate, sql_db::SqlError] {
+  let is_cloud = is_cloud_station_env()
+  let stub_rt_env = station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  let stub_id_env = station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID")
+  let stub_exact_provider = match stub_id_env {
+    Some(mid) => mid.trim().contains("/")
+    None => false
+  }
   let raw_cands : Array[ModelCandidate] = []
-  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false) {
+  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false, exact_provider=stub_exact_provider) {
     if candidate.runtime != "acp" || runtime == Some("acp") { raw_cands.push(candidate) }
   }
-  let is_cloud = is_cloud_station_env()
   match cloud_model_stub_choice(
     raw_cands,
     runtime,
     is_cloud,
-    station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME"),
-    station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID"),
+    stub_rt_env,
+    stub_id_env,
   ) {
     Some(res) => return res
     None => ()

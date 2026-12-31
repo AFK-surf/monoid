@@ -446,6 +446,12 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Some(r) => {
       let rt = r.trim()
       if rt == "" || station_drivers::runtime_kind_from_str(rt).is_none() { return bad_rt() }
+      if eff_model.is_none() && is_cloud_station_env() && (station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME").is_some() || station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID").is_some()) {
+        match chosen_here(db, cfg, statuses_kept(db), creator, ws, home_ws, Some(rt), owner.wall_ms(w)) {
+          Ok(chosen) => if chosen.model.is_some() { eff_model = chosen.model }
+          Err(e) => return said(400, e.message)
+        }
+      }
       rt
     }
     None => match eff_model {
@@ -453,12 +459,15 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
         Some(rt) if station_drivers::runtime_kind_from_str(rt).is_some() => rt
         _ => return bad_rt()
       }
-      None => match chosen_here(db, cfg, statuses_kept(db), creator, ws, home_ws, None, owner.wall_ms(w)) {
-        Ok(chosen) => {
-          if chosen.model.is_some() { eff_model = chosen.model }
-          chosen.runtime
+      None => {
+        if wanted.length() > 0 { return bad_rt() }
+        match chosen_here(db, cfg, statuses_kept(db), creator, ws, home_ws, None, owner.wall_ms(w)) {
+          Ok(chosen) => {
+            if chosen.model.is_some() { eff_model = chosen.model }
+            chosen.runtime
+          }
+          Err(e) => return said(400, e.message)
         }
-        Err(e) => return said(400, e.message)
       }
     }
   }
@@ -619,7 +628,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }
   let effort = match req.effort { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
-  if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
+  if new_effort_refusal(db, cfg, mode, optional(jtext(model)), jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
   match link {
     Some(opening) => {
       if !link_program_here(w, owner.data, mode, profile, cfg~) { return link_refused("program", name=runtime_title_of(mode)) }

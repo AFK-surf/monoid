@@ -126,8 +126,6 @@ fn pt_extract_thread_id(made : base_codec::Json) -> String {
 }
 
 fn pt_session_start(
-  data_dir : String,
-  env_override : Option[Map[String, String]],
   inbox : Option[PlaneInbox],
   has_sessions : Bool,
   workspace : String,
@@ -334,7 +332,7 @@ fn pt_dispatch_session(
   station_id : String,
 ) -> Option[base_codec::Json] {
   if op == "session.start" {
-    return Some(pt_session_start(data_dir, env_override, inbox, has_sessions, workspace, station_id, args, context))
+    return Some(pt_session_start(inbox, has_sessions, workspace, station_id, args, context))
   }
   if op == "session.say" {
     return Some(pt_session_say(inbox, has_sessions, workspace, station_id, args, context))

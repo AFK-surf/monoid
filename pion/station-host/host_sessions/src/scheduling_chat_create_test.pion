@@ -436,16 +436,16 @@ test "chat_create resolve_target omits local guessed model when caller passes no
     _ => panic("missing parent session")
   }
   let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
-  let (_, rt, model, _, _, fb_rt, fb_model) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-nomod\",\"text\":\"hi\"}"), no_preset, SCCHAT_NOW)
+  let (_, rt, model, _, _, fb_rt, fb_model) = match sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-nomod\",\"text\":\"hi\"}"), no_preset, SCCHAT_NOW) { Ok(v) => v; Err(e) => panic(e) }
   sched_must(rt == "claude" && model == "", "omitted model must not leak local model into placement request: rt=" + rt + " model=" + model)
   sched_must(fb_rt == "claude" && fb_model == "claude-opus-5-6", "omitted model preserves local fallback: fb_rt=" + fb_rt + " fb_model=" + fb_model)
-  let (_, rt_exp, model_exp, _, _, fb_rt_exp, fb_model_exp) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-mod\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), no_preset, SCCHAT_NOW)
+  let (_, rt_exp, model_exp, _, _, fb_rt_exp, fb_model_exp) = match sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-mod\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), no_preset, SCCHAT_NOW) { Ok(v) => v; Err(e) => panic(e) }
   sched_must(rt_exp == "claude" && model_exp == "claude-sonnet-4", "explicit model preserved: rt=" + rt_exp + " model=" + model_exp)
   sched_must(fb_rt_exp == "" && fb_model_exp == "", "explicit model produces no fallback")
   let preset_fn = fn(name : String, _ : Option[String]) -> Option[base_codec::Json] {
     if name == "PinnedModel" { Some(sched_j("{\"id\":\"pm-1\",\"name\":\"PinnedModel\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-astra\"}}")) } else { None }
   }
-  let (_, rt_p, model_p, _, pid_p, fb_rt_p, fb_model_p) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-pre\",\"text\":\"hi\",\"preset\":\"PinnedModel\"}"), preset_fn, SCCHAT_NOW)
+  let (_, rt_p, model_p, _, pid_p, fb_rt_p, fb_model_p) = match sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-pre\",\"text\":\"hi\",\"preset\":\"PinnedModel\"}"), preset_fn, SCCHAT_NOW) { Ok(v) => v; Err(e) => panic(e) }
   sched_must(rt_p == "codex" && model_p == "gpt-6.2-astra" && pid_p == "pm-1", "preset bound model preserved")
   sched_must(fb_rt_p == "" && fb_model_p == "", "preset bound model produces no fallback")
   let _ = dir

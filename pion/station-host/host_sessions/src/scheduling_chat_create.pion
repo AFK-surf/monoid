@@ -154,7 +154,7 @@ fn sched_chat_resolve_target(
   args : base_codec::Json,
   find_preset : (String, Option[String]) -> Option[base_codec::Json],
   now_ms : Int64,
-) -> (String, String, String, String, String, String, String) {
+) -> Result[(String, String, String, String, String, String, String), String] {
   let requester = resolve_chat_opener(db, session, sql_db::row_val(src, "created_by")).unwrap_or("")
   let caller_runtime = text_column(src, "runtime")
   let preset_name = field(args, "preset").trim()
@@ -171,7 +171,7 @@ fn sched_chat_resolve_target(
         } else {
           caller_runtime
         }
-        return (requester, rt, pmod, created_place_speed(rt, args, pm), preset_id, "", "")
+        return Ok((requester, rt, pmod, created_place_speed(rt, args, pm), preset_id, "", ""))
       }
       _ => ()
     }
@@ -181,20 +181,21 @@ fn sched_chat_resolve_target(
   let explicit_mod = match base_codec::json_get(args, "model") { Some(Str(s)) => optional(s.trim()); _ => None }
   // Do not constrain placement with a model guessed from this station's `chosen_here` or caller session.
   // Only an explicitly requested model (or a preset's bound model above) enters the placement request.
-  let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && (values(prop(cfg, "profiles")).length() > 0 || is_cloud_station_env()) {
+  let is_cloud = is_cloud_station_env()
+  let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && (values(prop(cfg, "profiles")).length() > 0 || is_cloud) {
     match chosen_here(db, cfg, statuses, requester, optional(text_column(src, "ws")), optional(home), explicit_rt, now_ms) {
       Ok(chosen) => {
         let fm = chosen.model.unwrap_or("").trim()
         let frt = if fm != "" { chosen.runtime.trim() } else { "" }
         (chosen.runtime, frt, fm)
       }
-      Err(e) if is_cloud_model_stub_error(e.message) => ("", "", "")
+      Err(e) if is_cloud => return Err(e.message)
       Err(_) => (explicit_rt.unwrap_or(caller_runtime), "", "")
     }
   } else {
     (explicit_rt.unwrap_or(caller_runtime), "", "")
   }
-  (requester, rt, explicit_mod.unwrap_or(""), created_place_speed(rt, args, base_codec::json_null()), preset_id, fallback_rt, fallback_model)
+  Ok((requester, rt, explicit_mod.unwrap_or(""), created_place_speed(rt, args, base_codec::json_null()), preset_id, fallback_rt, fallback_model))
 }
 
 // Decision outcome of one `chat_placement` evaluation. `station == ""` on `Ok` means fall back locally (`default` policy).
@@ -691,15 +692,7 @@ fn Remoting::chat_auto(
         }
         let now_ms = owner.wall_ms(w)
         let statuses = statuses_kept(self.db)
-        if is_cloud_station_env() && field(args, "preset").trim() == "" && field(args, "model").trim() == "" {
-          let exp_rt = optional(field(args, "runtime").trim())
-          let req_email = resolve_chat_opener(self.db, session, sql_db::row_val(src, "created_by")).unwrap_or("")
-          match chosen_here(self.db, cfg, statuses, req_email, optional(text_column(src, "ws")), optional(home), exp_rt, now_ms) {
-            Err(e) if is_cloud_model_stub_error(e.message) => { finish_err(e.message); return }
-            _ => ()
-          }
-        }
-        let (requester, rt, model, speed, preset_id, fallback_rt, fallback_model) = sched_chat_resolve_target(
+        let (requester, rt, model, speed, preset_id, fallback_rt, fallback_model) = match sched_chat_resolve_target(
           self.db,
           cfg,
           statuses,
@@ -710,7 +703,10 @@ fn Remoting::chat_auto(
           args,
           fn(name, ws_opt) { find_preset_by_name_or_id(w, owner.data, name, ws=ws_opt) },
           now_ms,
-        )
+        ) {
+          Ok(v) => v
+          Err(msg) => { finish_err(msg); return }
+        }
         let request = sched_chat_request(session, user_key, requester, rt, model, speed, preset_id)
         let input = sched_live_input(w, self.db, owner, ws, rs)
         let (shadow_policy, shadow_mark) = match shadow { Some(p) => (p.text, p.mark()); None => ("", "") }

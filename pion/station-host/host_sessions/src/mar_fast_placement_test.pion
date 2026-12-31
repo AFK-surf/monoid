@@ -88,7 +88,7 @@ test "mar fast: an agent's new chat is placed by the speed its Fast says, its ow
   ] {
     let (args, model, expected) = item
     let preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { if model == "" { None } else { Some(sched_j("{\"id\":\"p-1\",\"name\":\"Deep\",\"model\":" + model + "}")) } }
-    let (_, runtime, _, speed, _, _, _) = sched_chat_resolve_target(db, mfc_config(false), Map::new(), "w1", "w1", "chat:parent", src, sched_j(args), preset, SCCHAT_NOW)
+    let (_, runtime, _, speed, _, _, _) = match sched_chat_resolve_target(db, mfc_config(false), Map::new(), "w1", "w1", "chat:parent", src, sched_j(args), preset, SCCHAT_NOW) { Ok(v) => v; Err(e) => panic(e) }
     sched_must(runtime + " " + speed == expected, args + " " + model + ": " + runtime + " " + speed)
     // (as the policy is asked)
     sched_must(field(sched_chat_request("chat:parent", "k1", "", runtime, MFC_MODEL, speed, ""), "speed") == speed, "the request's speed")
@@ -171,7 +171,7 @@ test "mar fast: auto chat_create and /scheduling/place filter legacy and non-Fas
       let policy = if mode != "default" { match sched_kept(any).enforced() { Some(p) => p; None => panic("enforce") } } else { sched_default_policy_of(nodes, sched_j("{\"acceptAutoChats\":true}"), []) }
       for style in [("none", "", ""), ("off", ",\"fast\":false", "standard"), ("std", ",\"speed\":\"standard\"", "standard"), ("on", ",\"fast\":true", "fast"), ("fast", ",\"speed\":\"fast\"", "fast")] {
         let args = sched_j("{\"for\":\"me\",\"text\":\"hi\",\"key\":\"k1\",\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"" + style.1 + "}")
-        let (_, runtime, model, speed, _, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, args, fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }, SCCHAT_NOW)
+        let (_, runtime, model, speed, _, _, _) = match sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, args, fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }, SCCHAT_NOW) { Ok(v) => v; Err(e) => panic(e) }
         let desc = marker + "~" + mode + "~" + style.0
         sched_must(runtime == "mar" && speed == style.2, desc + " resolved speed=" + speed)
         let req = sched_chat_request("chat:parent", "k1", "lin@example.com", runtime, model, speed, "")
