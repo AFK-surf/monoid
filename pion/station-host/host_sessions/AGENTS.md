@@ -119,13 +119,14 @@
   takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never because a
   station went quiet.
 - A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
-  refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
-  it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
-  a handover, a full or open-circuit station, a refused route or account, a stop: `tg_failure_transient`), fewer than 5
-  of the connect's messages were passed in the hour, and a real write to the store goes through (a table made and dropped
-  with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
-  free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
-  (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
+  refusal for good. It is passed (acked true, told once) only when not stopping, it failed 5 times of its own, first 10 min
+  ago, no error is the station's (`tg_failure_transient`), <5 messages of the connect passed in the hour, and a 64 KiB
+  write probe succeeds with no wait (counts in memory, `telegram_passed.pion`; button presses marked for the reader).
+- Plugin `v1alpha2` inbound events hold their cursor by `ev.ack` using the same refusal/hold/`telegram_pass_settled`
+  rules at the `connects_live.pion` entry; on permanent refusal or pass there, or when
+  `PeerConnectRouteJob::finish_plugin_undelivered` finds no reachable/accepting station, release `ev.ack(true)` first
+  (marking `plugin-card` events for `delivery_dropped`) before enqueueing the deduplicated notice to `run.inbox` so the
+  driver never deadlocks on itself.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown
