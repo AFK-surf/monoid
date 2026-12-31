@@ -256,7 +256,7 @@ test "queued opened packs carry known changes and stop at uncertain writes" {
     let before = db.table_generation("chat")
     let parents = db.table_generation("chat_opened")
     match mode {
-      "read" => om_must(dns_ok(c.show_read_asked(CO_ST, 7, 30)), "read")
+      "read" => om_must(dns_ok(c.show_read_asked(CO_ST, 7L, 30L)), "read")
       "parent" => om_run(db, "INSERT OR REPLACE INTO chat_opened VALUES ('ws/a','unrelated',0,'[]')")
       "unknown" => {
         om_run(db, "UPDATE chat SET title='Unknown' WHERE id='parent-1'")

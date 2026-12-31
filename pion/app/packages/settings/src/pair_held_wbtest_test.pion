@@ -1,12 +1,22 @@
-import "codec"
+import "core_bus"
 import "signals"
 
 // What the core says of a device beside a lock as its steps show it while a try is asked for (pair_held).
 
 ///|
 /// The core's word of a device with a try in `state` ("" none), telling it apart by `mark`.
-fn ph_said(state : String, mark : String) -> Option[codec::Json] {
-  Some(obj([("mark", str(mark)), ("pair", if state == "" { codec::Json::Null } else { obj([("state", str(state))]) })]))
+fn ph_said(state : String, mark : String) -> Option[core_bus::TypedAdbPersonal] {
+  let pair = if state == "" {
+    None
+  } else {
+    Some(core_bus::TypedLockPair::{ ..core_bus::TypedLockPair::empty(), state })
+  }
+  Some(core_bus::TypedAdbPersonal::{
+    sub: mark, email: "", standing: "outside",
+    devices: core_bus::Rows::of([]), approvers: core_bus::Rows::of([]), approvers_unverified_text: None,
+    pair, pending: core_bus::Rows::of([]), pending_text: None,
+    restart_app_hint_text: None, restart_app_dialog_lead_text: None,
+  })
 }
 
 ///|
@@ -15,7 +25,12 @@ test "a try asked for with one before it: what was said with that one stands til
   let whose = signals::signal("ours")
   let held = pair_held(fn() { whose.get() }, fn() { said.get() }, fn() { asking.get() })
   let holds = fn(state : String, mark : String, when : String) {
-    let (s, m) = signals::untracked(fn() { (text(field(held(), "pair"), "state"), text(held(), "mark")) })
+    let (s, m) = signals::untracked(fn() {
+      match held() {
+        Some(p) => (match p.pair { Some(pr) => pr.state; None => "" }, p.sub)
+        None => ("", "")
+      }
+    })
     if (s, m) != (state, mark) { panic("\{when}: \{s} \{m}, not \{state} \{mark}") }
   }
   holds("code", "a", "its code asked for")

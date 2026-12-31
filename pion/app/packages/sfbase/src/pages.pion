@@ -58,7 +58,7 @@ pub fn page_chat_reader(src : Source, entry : view::View, serial : Int) -> (Page
   fn(page) {
     match page {
       .Chat(r) => {
-        let key = r.station + "\u{1}" + r.session
+        let key = chat_ref_key(r)
         if held.v is Some((old, reader)) && old == key && reader.alive() {
           page_chat_ready(serial, src, key)
           return
@@ -924,7 +924,7 @@ pub fn page_entry_source(src : Source, entry : view::View, serial : Int) -> Sour
 ///|
 fn page_source_read_page(source : PageSource, page : Page) -> Bool {
   match (source.page, page) {
-    (Some(Chat(a)), Chat(b)) => a.station == b.station && a.session == b.session
+    (Some(Chat(a)), Chat(b)) => chat_ref_key(a) == chat_ref_key(b)
     (Some(a), b) => a == b
     _ => false
   }
@@ -1019,6 +1019,8 @@ pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
 fn active_chat_source(r : ChatRef) -> Option[Source] {
   let mut latest = -1
   let mut result : Option[Source] = None
+  let mut fallback_latest = -1
+  let mut fallback : Option[Source] = None
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((serial, sources)) => {
     // (an entry put by on the stack's kept left reads nothing while it rests: none of its sources the chat's, so that
     // what reads a chat through its page's source (linger_tick, each frame) holds none of it meanwhile)
@@ -1027,15 +1029,23 @@ fn active_chat_source(r : ChatRef) -> Option[Source] {
     }
     for current in sources {
       match current.page {
-        Some(.Chat(chat)) if current.active && chat.station == r.station && chat.session == r.session && current.seen > latest && signals::untracked(fn() { (current.source.topic_alive)() }) => {
-          latest = current.seen
-          result = Some(current.source)
+        Some(.Chat(chat)) if current.active && signals::untracked(fn() { (current.source.topic_alive)() }) => {
+          if chat_ref_key(chat) == chat_ref_key(r) && current.seen > latest {
+            latest = current.seen
+            result = Some(current.source)
+          } else if r.chat_id == "" && chat.station == r.station && chat.session == r.session && current.seen > fallback_latest {
+            fallback_latest = current.seen
+            fallback = Some(current.source)
+          }
         }
         _ => ()
       }
     }
   }, None => break } } }
-  result
+  match result {
+    Some(_) => result
+    None => fallback
+  }
 }
 
 ///|
@@ -1786,6 +1796,7 @@ pub struct ChatRef {
   pub session : String
   pub title : String
   pub station_name : String
+  pub chat_id : String
 }
 
 ///|
@@ -1807,6 +1818,7 @@ pub struct DriveAt {
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
   local_space_reset()
+  reset_ambiguous_chat_sessions()
   surfaces.clear()
   core_stalled.set(false)
   // (the first window's shell in place, no other's: window_shell.pion)

@@ -52,7 +52,7 @@ test "F84 chat_body_answered: duplicate ts last wins, card override on last, mul
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
   } }
-  let r = sfbase::ChatRef::{ station: "ws/st", session: "s1", title: "t", station_name: "st" }
+  let r = sfbase::ChatRef::{ station: "ws/st", session: "s1", title: "t", station_name: "st", chat_id: "" }
   let v = collections::opt_unwrap(sfbase::view_of_chat(src, r).0)
 
   // (what is on its way from here and the core has not; of what it has, its outbox's, the core says itself)

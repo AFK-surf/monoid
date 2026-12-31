@@ -496,7 +496,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
                     sf::style_node(head, fn() { restart_card_item_head() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
                     sf::action_box_node(head, label, fn(_) {
                       let c = sig.untracked()
-                      sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name() })
+                      sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name(), chat_id: "" })
                     }, fn(row) {
                       sf::style_node(row, fn() { restart_card_item_text() }, loc="src/sfpages/news_node.pion@stillfail")
                       row.min_width(.Is(Some(0.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
@@ -695,7 +695,7 @@ fn restart_waits_node(parent : view::View, src : sfbase::Source, cut : RestartCu
               let title = fn() { restart_item_title(sig.get()) }
               sf::action_box_node(line, title, fn(_) {
                 let c = sig.untracked()
-                sfbase::open_chat(sfbase::ChatRef::{ station: cut.station, session: c.key, title: restart_item_title(c), station_name: (cut.name)() })
+                sfbase::open_chat(sfbase::ChatRef::{ station: cut.station, session: c.key, title: restart_item_title(c), station_name: (cut.name)(), chat_id: "" })
               }, fn(words) {
                 sf::style_node(words, fn() { restart_waits_chat_words() }, loc=loc)
                 sf::runs_node(words, fn() { [text::span(title(), underline=sf::lit_node(words))] }, fn() { restart_card_item_lit }, loc=loc).allow_ellipsis(.Is(true), loc=loc) |> ignore

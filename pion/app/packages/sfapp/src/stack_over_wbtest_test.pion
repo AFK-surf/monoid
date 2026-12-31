@@ -46,7 +46,7 @@ fn over_seen(late : Option[Double], frames : Array[Double], at : Double) -> (Dou
   new_run()
   let answered = signals::signal(false)
   let src = over_source(answered)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/stack_over_wbtest.mbt:39:11-39:100@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -129,7 +129,7 @@ test "中屏: a chat opened over the page in use, its view later than its wait: 
 test "中屏: a chat opened over the page in use, then back at once, no frame between: the chat taken off, the page under it on top, still in use" {
   new_run()
   let src = over_source(signals::signal(true))
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/stack_over_wbtest.mbt:122:11-122:100@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -151,7 +151,7 @@ test "中屏: a chat opened over the page in use, then back at once, no frame be
 /// 中屏 on the tape (a mouse's, 720 wide), the page in use, its core `src`: the tester, the window's tree, and a moment
 /// just after its last frame.
 fn over_tape(src : sfbase::Source) -> (ui::Tester, view::Tree, Double) {
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/stack_over_wbtest.mbt:144:11-144:100@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -300,7 +300,7 @@ fn over_brought(from_panel : Bool) -> (sfdesk::TapePane, sfdesk::TapePane, sfdes
   new_run()
   let answered = signals::signal(false)
   let src = over_source(answered)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/stack_over_wbtest.mbt:322:11-322:100@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)

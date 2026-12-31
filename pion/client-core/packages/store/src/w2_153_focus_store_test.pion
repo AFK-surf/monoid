@@ -195,11 +195,14 @@ fn w2s_seed(mock : W2sRefMock, ws : String, st : String, ch : String, ord : Int6
 }
 
 test "w2_153 unread SQL forces chat_thread index path instead of chat_unread" {
-  let needle = "AND thread = ?3 AND thread IS NOT NULL AND +unread = 1"
+  let base_needle = "AND thread = ?3 AND thread IS NOT NULL AND "
   for q in [sql_chat_set_unread(), sql_chat_set_unread_legacy_json(), sql_chat_rows_read_asked(), sql_chat_stale_unread_ids()] {
-    w2s_must(q.contains(needle), "missing chat_thread guard: " + q)
-    w2s_must(!q.contains("AND unread = 1"), "bare unread predicate remains: " + q)
+    w2s_must(q.contains(base_needle), "missing chat_thread guard: " + q)
+    w2s_must(q.contains("+unread != 0"), "missing +unread != 0 guard: " + q)
+    w2s_must(!q.contains("AND unread = 1") && !q.contains("AND unread != 0"), "bare unread predicate remains: " + q)
+    w2s_must(!q.contains("OR unread IS NULL") && !q.contains("(unread IS NULL"), "bare unread IS NULL predicate remains: " + q)
   }
+  w2s_must(sql_chat_set_unread_legacy_json().contains("json_type(json, '$.unread') IS NOT NULL"), "legacy json clear must check json_type IS NOT NULL")
 }
 
 test "w2_153 ws_chat_ref cache hit skips made and scan, isolates returned map, and writes through" {

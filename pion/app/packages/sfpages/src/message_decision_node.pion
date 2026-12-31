@@ -3598,7 +3598,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
 fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
   let row = chat_row_view(v, here)
   let key = here.station + ":" + here.session
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "", chat_id: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
   // The core can undo an archive that is still queued, as it does from the archive list.
   let off = fn() { (row.moving)() || src.read_only }

@@ -11,7 +11,7 @@ import "signals"
 
 ///|
 /// The chat fixture's chat the desk opens (wide_tester's).
-let cw_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let cw_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 ///|
 /// A desktop's app over the chat fixture, its chat open, windows of this run opening, its frames `fps` a second.
@@ -1278,7 +1278,7 @@ test "大屏, at 60 and 120 frames a second: a message come to a chat in its win
 
 ///|
 test "大屏, at 60 and 120 frames a second: a chat taken back from its window (移回主窗口 there, 移回此处 here) and left in the first window before a frame drew it there (back to Home, or on to another chat): the first window told it shows the chat no more, the other chat it went to kept" {
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow", chat_id: "" }
   for fps in [60.0, 120.0] {
     for back_here in [false, true] {
       for on_to_other in [false, true] {
@@ -1413,7 +1413,7 @@ test "大屏, at 60 and 120 frames a second: the first window hidden while a new
       t.run_for(ui::move_most_ms)
       if mode == "multi" {
         // Open another chat in its own window so app_state stays visible when window 0 hides and returns.
-        let other = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+        let other = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow", chat_id: "" }
         sfbase::chat_window_open(src, other) |> ignore
         t.run_for(ui::move_most_ms)
         let other_wid = t.windows_beside()[0].0

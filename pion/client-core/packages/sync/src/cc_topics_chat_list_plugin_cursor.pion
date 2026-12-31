@@ -353,7 +353,7 @@ fn clp_unread_sql_expr(alias : String, has_rd~ : Bool = false, has_sm_rd~ : Bool
   if !has_rd && !has_sm_rd {
     return "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0 ELSE " + json_unread + " END)"
   }
-  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
+  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' AND CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) > 0 THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
   let sm_fallback = if has_sm_rd {
     "coalesce((SELECT " + last_seq + " > CAST(sm_rd.v AS INTEGER) FROM shared_mark AS sm_rd WHERE " + alias + ".thread IS NOT NULL AND sm_rd.station = " + alias + ".station AND sm_rd.kind = 'read' AND sm_rd.k = CAST(" + alias + ".thread AS TEXT) AND CAST(CAST(sm_rd.v AS INTEGER) AS TEXT) = sm_rd.v AND CAST(sm_rd.v AS INTEGER) >= 0), " + json_unread + ")"
   } else {
@@ -365,7 +365,7 @@ fn clp_unread_sql_expr(alias : String, has_rd~ : Bool = false, has_sm_rd~ : Bool
     ""
   }
   if has_rd {
-    "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0 WHEN rd.seq IS NOT NULL THEN (CASE WHEN rd.seq >= 0 THEN " + last_seq + " > rd.seq ELSE " + json_unread + " END)" + noseq_false + " ELSE " + sm_fallback + " END)"
+    "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0 WHEN rd.seq IS NOT NULL THEN (CASE WHEN " + last_seq + " > 0 THEN (CASE WHEN rd.seq >= 0 THEN " + last_seq + " > rd.seq ELSE " + json_unread + " END) ELSE (CASE WHEN rd.cseq >= 0 THEN 0 WHEN rd.cseq = -1 THEN " + sm_fallback + " ELSE " + json_unread + " END) END)" + noseq_false + " ELSE " + sm_fallback + " END)"
   } else {
     "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0" + noseq_false + " ELSE " + sm_fallback + " END)"
   }
@@ -1078,9 +1078,10 @@ fn clp_existing_physical_ids_batch(
 
 struct ClpMarkSql {
   reads : Map[String, Int64]
+  reads_conf : Map[String, Int64]
   hidden : Map[String, Bool]
   pins : Map[String, Option[Int64]]
-  reads_keys : Array[(String, Int64, Int64)]
+  reads_keys : Array[(String, Int64, Int64, Int64)]
   hidden_keys : Array[(String, String, Bool)]
   pins_keys : Array[(String, String, Option[Int64])]
   reads_json : Option[String]
@@ -1090,6 +1091,7 @@ struct ClpMarkSql {
 fn clp_empty_mark_sql() -> ClpMarkSql {
   ClpMarkSql::{
     reads: Map::new(),
+    reads_conf: Map::new(),
     hidden: Map::new(),
     pins: Map::new(),
     reads_keys: [],
@@ -1108,7 +1110,8 @@ fn clp_resolve_mark_sql(
 ) -> sql::SqlResult[ClpMarkSql] {
   if stations.length() == 0 { return sql::SqlResult::Ok(clp_empty_mark_sql()) }
   let reads : Map[String, Int64] = Map::new()
-  let reads_keys : Array[(String, Int64, Int64)] = []
+  let reads_conf : Map[String, Int64] = Map::new()
+  let reads_keys : Array[(String, Int64, Int64, Int64)] = []
   let need_reads = q.unread || q.sort == "unread_first"
   let hidden : Map[String, Bool] = Map::new()
   let hidden_keys : Array[(String, String, Bool)] = []
@@ -1117,7 +1120,9 @@ fn clp_resolve_mark_sql(
   let need_pins = q.q_scope != "archived"
   if need_reads {
     for ov in views::collect_mem_read_overrides(marks, stations, skip_synced_db_reads=true) {
-      reads.set(views::viewer_mark_key(ov.0, ov.1.to_string()), ov.2)
+      let mk = views::viewer_mark_key(ov.0, ov.1.to_string())
+      reads.set(mk, ov.2)
+      reads_conf.set(mk, ov.3)
       reads_keys.push(ov)
     }
   }
@@ -1143,7 +1148,9 @@ fn clp_resolve_mark_sql(
   }
   let reads_json = if reads_keys.length() > 32 {
     let xs : Array[(String, base_codec::Json)] = []
-    for it in reads_keys { xs.push((views::viewer_mark_key(it.0, it.1.to_string()), base_codec::json_int64(it.2))) }
+    for it in reads_keys {
+      xs.push((views::viewer_mark_key(it.0, it.1.to_string()), base_codec::json_arr([base_codec::json_int64(it.2), base_codec::json_int64(it.3)])))
+    }
     Some(base_codec::json_stringify(base_codec::json_obj(xs)))
   } else { None }
   let hidden_json = if hidden_keys.length() > 32 {
@@ -1151,26 +1158,48 @@ fn clp_resolve_mark_sql(
     for it in hidden_keys { if it.2 { xs.push((views::viewer_mark_key(it.0, it.1), base_codec::json_int(1))) } }
     if xs.length() > 0 { Some(base_codec::json_stringify(base_codec::json_obj(xs))) } else { None }
   } else { None }
-  sql::SqlResult::Ok(ClpMarkSql::{ reads, hidden, pins, reads_keys, hidden_keys, pins_keys, reads_json, hidden_json })
+  sql::SqlResult::Ok(ClpMarkSql::{ reads, reads_conf, hidden, pins, reads_keys, hidden_keys, pins_keys, reads_json, hidden_json })
 }
 
-fn clp_eff_unread(row : ClpRow, doc : base_codec::Json, pending_reads : Map[String, Int64], db_reads_i64 : Map[String, Int64], db_reads : Map[String, Int], extra_db_reads : Map[String, Int64] = Map::new()) -> Bool {
+fn clp_eff_unread(row : ClpRow, doc : base_codec::Json, pending_reads : Map[String, Int64], db_reads_i64 : Map[String, Int64], db_reads : Map[String, Int], extra_db_reads : Map[String, Int64] = Map::new(), conf_override : Option[Map[String, Int64]] = None) -> Bool {
   match row.unread { Some(u) => return u != 0; None => () }
   if let Some(th) = row.thread {
     let mk = views::viewer_mark_key(row.station, th.to_string())
-    let read_opt : Option[Int64] = match pending_reads.get(mk) {
-      Some(r) => if r >= 0L { Some(r) } else { None }
-      None => match db_reads_i64.get(mk) {
-        Some(r) => if r >= 0L { Some(r) } else { None }
+    let lseq = views::parse_strict_last_seq_i64(doc)
+    if lseq > 0L {
+      let read_opt : Option[Int64] = match pending_reads.get(mk) {
+        Some(r) => if r >= 0L { Some(r) } else { return views::j_json_unread(doc) }
+        None => match db_reads_i64.get(mk) {
+          Some(r) => if r >= 0L { Some(r) } else { return views::j_json_unread(doc) }
+          None => match db_reads.get(mk) {
+            Some(r) => if r >= 0 { Some(r.to_int64()) } else { return views::j_json_unread(doc) }
+            None => match extra_db_reads.get(mk) { Some(r) if r >= 0L => Some(r); _ => None }
+          }
+        }
+      }
+      if let Some(read_seq) = read_opt { return lseq > read_seq }
+    } else {
+      match conf_override {
+        Some(cm) => match cm.get(mk) {
+          Some(c) if c >= 0L => return false
+          Some(-2L) => return views::j_json_unread(doc)
+          _ => ()
+        }
+        None => ()
+      }
+      match db_reads_i64.get(mk) {
+        Some(r) => return if r >= 0L { false } else { views::j_json_unread(doc) }
         None => match db_reads.get(mk) {
-          Some(r) => if r >= 0 { Some(r.to_int64()) } else { None }
-          None => match extra_db_reads.get(mk) { Some(r) if r >= 0L => Some(r); _ => None }
+          Some(r) => return if r >= 0 { false } else { views::j_json_unread(doc) }
+          None => match extra_db_reads.get(mk) {
+            Some(r) if r >= 0L => return false
+            _ => ()
+          }
         }
       }
     }
-    if let Some(read_seq) = read_opt { return views::parse_strict_last_seq_i64(doc) > read_seq }
   }
-  j_bool(doc, "unread")
+  views::j_json_unread(doc)
 }
 
 fn clp_eff_hidden(row : ClpRow, doc : base_codec::Json, pending_hidden : Map[String, Bool], ov : views::ChatChangeOverlay) -> Bool {

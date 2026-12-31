@@ -24,7 +24,7 @@ test "changing the source for a chat on the same frame tree reads the new source
   } }
   let selected = signals::signal(false)
   let error : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let t = ui::Tester::new(fn(_) {
     let src = if selected.get() { second } else { first }
     error.v = sfbase::view_of_chat(src, r).2
@@ -52,7 +52,7 @@ test "a chat view still watched after the page leaves follows the topic's next c
   }, leave: fn(_, _, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let watcher = signals::watch(fn() { marked.v += 1 })
   let t = ui::Tester::new(fn(_) { watcher.read(fn() { sfbase::view_of_chat(src, r) |> ignore }) }, loc="src/sfapp/chat_topic_lifecycle_wbtest.mbt:61:11-61:91@stillfail")
   t.draw()

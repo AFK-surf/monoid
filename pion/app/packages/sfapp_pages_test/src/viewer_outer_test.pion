@@ -80,7 +80,7 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((codec::Json) -> Unit
   if native {
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   match made {
     Some(a) => sfbase::open_preview("ws1/st1", "s-c1", a, beside=false)
     Option::None => ()

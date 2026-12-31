@@ -242,10 +242,15 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
 /// (@settings.personal_lock_node). What is signed for its person alone (a rig's command, grants) sends them here
 /// (FB-99). The core's `adbShare` read only while this shows.
 fn own_step_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
-  let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   // (a card of its own over the lock's state, as the step that waits in safe mode has: pair_node)
   sf::page_card_node(b, fn(k) {
-    settings::personal_lock_node(k, core, fn() { settings::personal_lock_step(adb(), here().sub) }, outside_note=fn() { sf::t("web-pages.security.ownStepNote") }, restart_note=fn() { sf::t("core-misc.lock.restartNote") })
+    settings::personal_lock_node(
+      k,
+      core,
+      fn() { settings::personal_lock_step(settings::adb_share_of(core), here().sub) },
+      outside_note=fn() { sf::t("web-pages.security.ownStepNote") },
+      restart_note=fn() { sf::t("core-misc.lock.restartNote") },
+    )
   }, loc="src/sfpages/security.pion@stillfail")
 }
 

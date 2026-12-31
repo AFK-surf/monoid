@@ -6729,9 +6729,9 @@ class PlanLaneGatesTest(unittest.TestCase):
                     self.assertEqual("--used-since 123" in p.stdout, want_used, p.stdout)
 
     def test_the_apps_sqlite_is_built_awaited_and_saved_by_main(self) -> None:
-        """A run that finds the apps' SQLite for its machine in no cache builds it, and compiles the tests meanwhile. The
-        tests' step waits for it, and main alone saves it, by itself and in the bundle. One not begun, or that fails,
-        leaves the tests on the runner's."""
+        """A run that finds the apps' SQLite for its machine in no cache builds it, reserving a core from compile-ahead.
+        The tests' step waits for it, and main alone saves it, by itself and in the bundle. One not begun, or that
+        fails, fails the tests' step instead of falling back to the runner's."""
         job = _job_blocks(self.workflow)["pion-client-core-test"]
         building, checking = ("Start building the apps' SQLite (in no cache)",
                               "Check the SQLite, pionc and mold bundle's save (main / workflow_dispatch)")
@@ -6759,8 +6759,13 @@ class PlanLaneGatesTest(unittest.TestCase):
             # (the build goes on only once the tests are being compiled, then only once their step waits for it)
             """timeout() { command timeout 30 bash -c 'echo go > "$HOME/waited"'; command timeout "$@"; }""",
             '[ "$BEGINS" = no ] || build', 'started="$(sed -n "s/^started=//p" "$GITHUB_OUTPUT")"',
-            'T0="$(date +%s)"', 'test_root="$HOME"', waiting,
-            'echo "TESTS=${sqlite_env[*]}"', "check"])
+            'T0="$(date +%s)"', 'test_root="$HOME"',
+            "test_rc=0",
+            "(\n" + waiting + '\necho "TESTS=${sqlite_env[*]}"\n) || test_rc=$?',
+            'echo "TEST_RC=$test_rc"',
+            'JOB_END="${CHECK_JOB_END:-$JOB_END}"', "check"])
+        expected_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+        expected_reserved_jobs = max(1, expected_cpus - 1)
         with tempfile.TemporaryDirectory() as tmp:
             for path, text in (
                 ("pion/client-core/test/ci-sqlite.sh",
@@ -6776,12 +6781,13 @@ class PlanLaneGatesTest(unittest.TestCase):
                 os.makedirs(os.path.dirname(os.path.join(tmp, path)))
                 with open(os.path.join(tmp, path), "w", encoding="utf-8") as fh:
                     fh.write(text)
-            for case, begins, ago, makes, kept, left, want in (
-                ("built", "yes", 0, "true", False, 60, {"started", "sqlite", "ok"}),
-                ("fails", "yes", 0, "false", False, 60, {"started"}),
-                ("too late in the job to leave time for the rest", "yes", 61, "true", False, 60, set()),
-                ("a cache has it", "no", 0, "true", True, 60, {"ok"}),
-                ("no time to save", "yes", 0, "true", False, 0, {"started"}),
+            for case, begins, ago, makes, kept, left, check_left, want, want_rc in (
+                ("built", "yes", 0, "true", False, 65, 65, {"started", "sqlite", "ok"}, 0),
+                ("fails", "yes", 0, "false", False, 65, 65, {"started"}, 1),
+                ("too late in the job to leave time for the rest", "yes", 121, "true", False, 65, 65, set(), 1),
+                ("too close to job end to build", "yes", 0, "true", False, 59, 59, set(), 1),
+                ("a cache has it", "no", 0, "true", True, 65, 65, {"ok"}, 0),
+                ("no time to save", "yes", 0, "true", False, 65, 0, {"started"}, 0),
             ):
                 with self.subTest(case):
                     home = os.path.join(tmp, case)
@@ -6800,20 +6806,27 @@ class PlanLaneGatesTest(unittest.TestCase):
                         ["bash", "-c", script], cwd=tmp, text=True, capture_output=True, check=True,
                         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "RUNNER_TEMP": home, "GITHUB_OUTPUT": out,
                              "BEGINS": begins, "MAKES": makes, "JOB_START_EPOCH": str(now - ago), "JOB_END": str(now + left),
-                             "GITHUB_WORKSPACE": tmp}).stdout
+                             "CHECK_JOB_END": str(now + check_left), "GITHUB_WORKSPACE": tmp}).stdout
                     with open(out, encoding="utf-8") as fh:
                         self.assertEqual({line.removesuffix("=true\n") for line in fh}, want, said)
-                    has = kept or ("started" in want and makes == "true")
-                    self.assertIn(f"TESTS={f'LD_LIBRARY_PATH={os.path.dirname(library)}' if has else ''}\n", said)
-                    self.assertEqual("client-core tests on the runner's SQLite" in said, not has, said)
+                    self.assertIn(f"TEST_RC={want_rc}\n", said)
+                    if want_rc == 0:
+                        self.assertIn(f"TESTS=LD_LIBRARY_PATH={os.path.dirname(library)}\n", said)
+                        self.assertNotIn("client-core SQLite missing", said)
+                    else:
+                        self.assertNotIn("TESTS=", said)
+                        self.assertIn("client-core SQLite missing", said)
+                    self.assertNotIn("client-core tests on the runner's SQLite", said)
                     self.assertEqual("BUILT WITH build\n" in said, "started" in want, said)
                     self.assertNotIn("DOES NOT COMPILE", said)
                     compiled = os.path.join(home, "compiled")
                     self.assertEqual(os.path.exists(compiled), "started" in want, said)
                     if "started" in want:
                         with open(compiled, encoding="utf-8") as fh:
-                            self.assertRegex(fh.read(), rf"^--release --no-run --write-reach {re.escape(home)}/no-run-reach\.json "
-                                                        r"--jobs [0-9]+ pion/client-core$")
+                            self.assertEqual(
+                                fh.read(),
+                                f"--release --no-run --write-reach {home}/no-run-reach.json --jobs {expected_reserved_jobs} pion/client-core",
+                            )
                     # (pionc never writes over one, and main's own run below writes there too when the queue passed the tests)
                     self.assertFalse(os.path.exists(os.path.join(home, "no-run-reach.json")), said)
 

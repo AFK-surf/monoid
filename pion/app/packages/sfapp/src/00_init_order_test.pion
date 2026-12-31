@@ -201,7 +201,7 @@ let today_own : Array[(String, Array[String])] = [("chats", ["chats {\"scope\":\
 let answer_over_ms : Double = 3000.0
 
 // origin: chat_activity_motion_wbtest.mbt:13:1:25:33
-let cam_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let cam_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_activity_motion_wbtest.mbt:16:1:29:29
 let cam_base_msg : String = "基准参考消息"
@@ -267,7 +267,7 @@ let cr_screens : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0
 let dk_screens : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.0, 0), ("小屏", 390.0, 844.0, 2)]
 
 // origin: chat_motion_desk_wbtest.mbt:14:1:25:33
-let dk_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let dk_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_motion_desk_wbtest.mbt:18:1:24:24
 let dk_last : String = "做完了：列表、跳到最新的按钮"
@@ -288,10 +288,10 @@ let init_chat_nodes_lifecycle_keyed_wbtest : Unit = {
 }
 
 // origin: chat_nodes_lifecycle_keyed_wbtest.mbt:27:1:24:32
-let ls_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let ls_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_nodes_place_within_wbtest.mbt:48:1:34:42
-let place_within_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let place_within_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_nodes_read_stays_before_wide_wbtest.mbt:10:1:39:39
 let rs_spread_lates : Array[Double] = [0.0, 120.0, 400.0]
@@ -336,10 +336,10 @@ let oa_screens : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.
 let oa_lates : Array[Double] = [0.0, 400.0]
 
 // origin: chat_old_at_once_help_wbtest.mbt:55:1:23:31
-let oa_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let oa_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_old_at_once_help_wbtest.mbt:58:1:23:31
-let oa_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+let oa_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
 
 // origin: chat_old_at_once_help_wbtest.mbt:64:1:26:38
 let oa_told : signals::Ref[Int] = signals::ref_new(0)
@@ -366,10 +366,10 @@ let ow_screens : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.
 let ow_lates : Array[Double] = [0.0, 400.0]
 
 // origin: chat_opens_whole_wbtest.mbt:37:1:23:31
-let ow_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let ow_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_opens_whole_wbtest.mbt:40:1:23:31
-let ow_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+let ow_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
 
 // origin: chat_opens_whole_wbtest.mbt:45:1:36:55
 let ow_texts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -433,7 +433,7 @@ let rk_scroll_step_ms : Double = 30.0
 let rk_replied : String = "你 回复了"
 
 // origin: chat_reply_kept_wbtest.mbt:35:1:24:32
-let rk_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let rk_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_reply_place_wbtest.mbt:14:1:25:25
 let rp_first : String = "列表改成虚拟列表"
@@ -459,7 +459,7 @@ let init_chat_rows_open_whole_wbtest : Unit = {
 }
 
 // origin: chat_screens_wbtest.mbt:6:1:30:38
-let screens_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let screens_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_send_enter_flies_wbtest.mbt:8:1:27:27
 let csef_words : String = "发布前再看一眼签名"
@@ -519,7 +519,7 @@ let long_count : Int = 200
 let long_page : Int = 50
 
 // origin: chat_window_wbtest.mbt:288:1:26:34
-let long_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let long_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_window_wbtest.mbt:293:1:59:59
 let long_screens : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)]
@@ -945,7 +945,7 @@ let station_screens_head : String = "屏幕、浏览器与终端"
 let station_never_ms : Double = 600000.0
 
 // origin: open_whole_wbtest.mbt:404:1:28:36
-let layer_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let layer_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: open_whole_wbtest.mbt:501:1:33:33
 let layer_chat_words : String = "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。"
@@ -1193,7 +1193,7 @@ let side_pm_w : Double = 300.0
 let side_tab_windows : Array[(String, Double, Double, Int, String)] = [("wide", 1280.0, 800.0, 0, ""), ("medium", 800.0, 800.0, 0, "")]
 
 // origin: side_tabs_nodes_wbtest.mbt:15:1:31:39
-let side_tab_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let side_tab_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: sizes_across_known_wbtest.mbt:7:1:9:57
 let init_sizes_across_known_wbtest : Unit = {
@@ -1236,10 +1236,10 @@ let squeeze_windows : Array[String] = ["desk", "touch", "tablet", "phone"]
 let squeeze_opening : Double = page_local_ms + 1000.0
 
 // origin: stack_over_wbtest.mbt:5:1:27:35
-let over_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+let over_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
 
 // origin: stack_over_wbtest.mbt:164:1:28:36
-let third_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "第三个对话", station_name: "Willow" }
+let third_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "第三个对话", station_name: "Willow", chat_id: "" }
 
 // origin: stations_now_wbtest.mbt:129:1:42:42
 let picture_part_words : Array[String] = ["10月26日 04:12", "2.1 亿", "token，折合 $1,420", "今天", "12 个", "近 7 天", "57 个", "$1,911", "10/20", "10/26", "平均每个对话 5.2 个", "一生万物，万物归一"]
@@ -1457,13 +1457,13 @@ let whole_cases : Array[(Double, Double, Int)] = [(390.0, 844.0, 2), (1280.0, 80
 let wide_step_ms : Double = 16.0
 
 // origin: wide_back_wbtest.mbt:11:1:24:32
-let chat_a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let chat_a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: wide_back_wbtest.mbt:14:1:24:32
-let chat_b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+let chat_b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
 
 // origin: wide_back_wbtest.mbt:17:1:24:32
-let chat_c : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "", station_name: "Willow" }
+let chat_c : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "", station_name: "Willow", chat_id: "" }
 
 // origin: wide_back_wbtest.mbt:21:1:31:58
 let wide_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)

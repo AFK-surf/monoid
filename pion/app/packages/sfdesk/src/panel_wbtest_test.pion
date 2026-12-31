@@ -156,7 +156,7 @@ test "Comma look side_panel_node paints its full-height hairline left divider ab
     reset()
     sfbase::web_pages_reset()
     sfbase::workspace_owner_set("ws1", "acct-a")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Main", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Main", station_name: "Willow", chat_id: "" }
     sfbase::app.nav.push(sfbase::Page::Chat(r))
     let serial = sfbase::app.nav.top_stay().0
     web_side_set(r, ["side:new"], "side:new")
@@ -232,7 +232,7 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
       _ => card("")
     }
   })
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let browser = "screen:[\"ws1/st1\",\"browser:b1\"]"
   if !(station_tab_name(src, browser) == Some(sf::t("core-views.screen.kind.browser"))) { panic("a browser's screen: \{station_tab_name(src, browser).unwrap_or("")}") }
   if !(side_tab_names(src, r, Option::None, browser).0 == sf::t("core-views.screen.kind.browser")) { panic("a browser's screen in the bar") }
@@ -328,7 +328,7 @@ test "the panel's switch draws how far the panel has come: none closed, all of i
 test "side_bar_h matches laid-out side_bar_node height within 1pt across tape, off-tape, default, and comma looks" {
   let prev_comma = sf::comma_look_now()
   let mut fail = ""
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }
   for comma in [false, true] {
     for on_tape in [false, true] {
       for tabs in [["files"], ["files", "jobs"]] {
@@ -437,7 +437,7 @@ test "window_side terminal switches cleanly across side-by-side 721x769 and draw
       1
     },
   }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-w1", title: "Window", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-w1", title: "Window", station_name: "Willow", chat_id: "" }
   let side = signals::signal(([tab], tab))
   let tips = sf::TipLayer::new(fn() { Option::None })
   let t = ui::Tester::tree(fn(root) {

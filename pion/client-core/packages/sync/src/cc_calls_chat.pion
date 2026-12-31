@@ -594,12 +594,22 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 }
 
 /// `chat.read`.
-fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit], defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_chat_read(
+  self : ClientCore,
+  req : protocol::CoreRequest,
+  id : Int64,
+  call_name : String,
+  params : base_codec::Json,
+  read_unchanged : Option[() -> Unit],
+  defer_marks_push : Bool = false,
+  orig_station : Option[String] = None,
+  orig_thread : Option[Int64] = None,
+) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let src_st = match self.canonical_write_station(raw_st) {
+  let param_st = match self.canonical_write_station(raw_st) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
@@ -607,16 +617,22 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(t) => t
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
-  let (resolved_st, th) = if raw_th >= -2147483648L && raw_th <= 2147483647L {
-    match store::resolve_chat_now_by_thread(self.db, src_st, raw_th.to_int()) {
-      sql::SqlResult::Ok(Some(loc)) => match loc.thread {
-        Some(t) => (loc.station, t.to_int64())
-        None => (src_st, raw_th)
-      }
+  // R23 P1-4: keep the caller's original (station, thread) from before `aim_moved_call` rewrote it.
+  let (src_st, src_th) = match (orig_station, orig_thread) {
+    (Some(ost), Some(oth)) if ost.length() > 0 && oth > 0L => {
+      let oc = self.membership.canonicalize(ost, fallback_ws=self.workspace)
+      if oc != param_st { (oc, oth) } else { (param_st, raw_th) }
+    }
+    _ => (param_st, raw_th)
+  }
+  let (resolved_st, th) = if src_st != param_st {
+    (param_st, raw_th)
+  } else {
+    match self.resolve_moved_chat_target_i64(src_st, Some(raw_th), proto_str(params, "session")) {
+      (dst, Some(dt), _) if dst != src_st && dt > 0L => (dst, dt)
+      (dst, None, _) if dst != src_st => (src_st, raw_th)
       _ => (src_st, raw_th)
     }
-  } else {
-    (src_st, raw_th)
   }
   let target_st = match self.canonical_write_station(resolved_st) {
     Ok(s) => s
@@ -667,6 +683,64 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(base_codec::Json::Bool(false)) => false
     _ => true
   }
+  let row_target = match proto_str(params, "id") {
+    Some(s) if s.length() > 0 => ReadRowTarget::ExplicitId(s)
+    _ => match proto_str(params, "chat") {
+      Some(s) if s.length() > 0 => ReadRowTarget::ExplicitId(s)
+      _ => match proto_str(params, "session") {
+        Some(s) if s.length() > 0 => ReadRowTarget::UniqueSession(s)
+        _ => ReadRowTarget::ThreadOnly
+      }
+    }
+  }
+  let from_attend = match base_codec::json_get(params, "auto") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  // R22 P1-8 + R24 P1-4/P1-16 + R25 P1-5: map moved-chat old-address reads via fingerprint; never borrow unseen dest seq on `seq <= 0` or lie with `waiting=true`.
+  let mapped_seq_opt = if target_st != src_st {
+    if !self.can_read_station(target_st) {
+      return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    }
+    if self.station_confirm_pending(target_st) {
+      return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+    }
+    if read_seq <= 0L {
+      self.push_read_affected_subs_i64(target_st, self.membership.station_workspace(target_st, fallback_ws=self.workspace), thread=th, defer_marks_push=false)
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "moved_refresh_required", message: "chat moved; refresh required" }))
+    }
+    if self.in_unflushable_tx() {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "read-asked immediate commit blocked by outer tx" }))
+    }
+    let moved_sess = match proto_str(params, "session") {
+      Some(s) if s.length() > 0 => s
+      _ => match store::resolve_chat_now_by_thread_i64(self.db, src_st, src_th) {
+        sql::SqlResult::Ok(Some(loc)) => loc.session
+        _ => ""
+      }
+    }
+    let hint_ts = proto_str(params, "readTs").unwrap_or("")
+    let hint_ck = proto_str(params, "readClientKey").unwrap_or("")
+    match self.rr_map_moved_read_seq(src_st, src_th, target_st, th, read_seq, moved_sess, row_target, from_attend, keep, hint_ts=hint_ts, hint_ck=hint_ck) {
+      MovedReadMap::Mapped(dest_n) => Some(dest_n)
+      MovedReadMap::Stale => return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+      MovedReadMap::Unlocatable => {
+        self.push_read_affected_subs_i64(target_st, self.membership.station_workspace(target_st, fallback_ws=self.workspace), thread=th, defer_marks_push=false)
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "moved_refresh_required", message: "chat moved; refresh required" }))
+      }
+      MovedReadMap::Deferred => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(target_st)),
+        ("thread", base_codec::json_int64(th)),
+        ("read", base_codec::json_int64(read_seq)),
+        ("unread", base_codec::json_int(unread)),
+        ("waiting", base_codec::json_bool(true)),
+      ]), None))
+      MovedReadMap::Failed(e) => return Some(protocol::CoreEvent::Err(id, e))
+    }
+  } else {
+    Some(read_seq)
+  }
+  let read_seq = mapped_seq_opt.unwrap_or(read_seq)
   let epoch = self.account_epoch
   let replied : Array[Option[protocol::CoreEvent]] = [None]
   let async_mode : Array[Bool] = [false]
@@ -676,19 +750,27 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     read_seq,
     unread_count=unread,
     keep=keep,
+    from_attend=from_attend,
+    row_target=row_target,
     read_unchanged=read_unchanged,
     defer_marks_push=defer_marks_push,
-    on_settled=Some(fn(res : Result[Int64, protocol::CoreError]) -> Unit {
+    on_settled_waiting=Some(fn(res : Result[(Int64, Bool), protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))
       } else {
         match res {
-          Ok(final_n) => protocol::CoreEvent::Ok(id, base_codec::json_obj([
-            ("station", base_codec::json_str(target_st)),
-            ("thread", base_codec::json_int64(th)),
-            ("read", base_codec::json_int64(final_n)),
-            ("unread", base_codec::json_int(unread)),
-          ]), None)
+          Ok((final_n, waiting)) => {
+            let fields = [
+              ("station", base_codec::json_str(target_st)),
+              ("thread", base_codec::json_int64(th)),
+              ("read", base_codec::json_int64(final_n)),
+              ("unread", base_codec::json_int(unread)),
+            ]
+            if waiting {
+              fields.push(("waiting", base_codec::json_bool(true)))
+            }
+            protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), None)
+          }
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }

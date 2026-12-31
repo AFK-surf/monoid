@@ -420,7 +420,7 @@ test "longJobs: a lone member's job whose chat's agent stops is told so as the s
   let _ = core.handle_wire("{\"id\":8,\"unsubscribe\":true}")
   let _ = core.drain_pending_wire_events()
   ljc_must(core.job_chats_memo.running.get(job_chat_key(st, "busy")) == Some(true), "kept at work before the read")
-  match core.show_read_asked(st, 2, 10) {
+  match core.show_read_asked(st, 2L, 10L) {
     sql::SqlResult::Ok(true) => ()
     _ => panic("the other chat's read not shown")
   }

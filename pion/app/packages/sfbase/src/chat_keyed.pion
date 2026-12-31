@@ -528,9 +528,11 @@ struct ChatHead {
 /// the rest by value).
 fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.title == b.title &&
+  a.chat_id == b.chat_id &&
   a.thread_moved == b.thread_moved &&
   a.thread_station == b.thread_station &&
   a.thread == b.thread &&
+  a.thread_i64 == b.thread_i64 &&
   a.unread == b.unread &&
   physical_equal(a.people, b.people) &&
   physical_equal(a.agents, b.agents) &&

@@ -1793,7 +1793,7 @@ fn place_live_node(v : view::View, station : String, place : () -> Option[core_b
           sfbase::open_slack(app_url, url) |> ignore
         } else if session != "" {
           sfbase::history_push()
-          sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: pl.name, station_name: "" }))
+          sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: pl.name, station_name: "", chat_id: "" }))
         }
       })
     }
@@ -3980,7 +3980,7 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
     }
     if session != "" && station != "" {
       sfbase::history_push()
-      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: t, station_name: "" }))
+      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: t, station_name: "", chat_id: "" }))
       return
     }
   }

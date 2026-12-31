@@ -559,7 +559,7 @@ test "a wide desktop chat's toast it would lie on stands over its failed-move ca
   // Back to chat, obscured by maximized tab_full: hidden chat card must not lift toast.
   sfbase::app.nav.pop() |> ignore
   t.run_for(ui::move_most_ms)
-  let r_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::tab_full_open(r_chat, "service:j-web", lone=true)
   t.run_for(ui::move_most_ms)
   sfbase::toast_later(long)
@@ -958,7 +958,7 @@ test "a new chat's toast, a side chat sheet's and a chat window's own stand over
   let t = wide_tester([], mode="chat", w=390.0, h=844.0, platform=2, before=fn(src) { source.v = Some(src) })
   t.draw()
   t.run_for(ui::move_most_ms)
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   open_side_sheet(collections::opt_unwrap(source.v), chat, sfpages::side_tab_of(chat))
   t.run_for(ui::move_most_ms)
   sfbase::toast_later("已复制")

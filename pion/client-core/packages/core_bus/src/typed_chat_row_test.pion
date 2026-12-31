@@ -28,7 +28,7 @@ test "chatRow and chatPeek round-trip full TypedChatItem and omit None fields an
     ..base,
     thread: Some(42L),
     agents: Rows::of([TypedRowAgent::{ runtime: "claude", agent_text: "Opus", maker: Some(TypedMaker::{ id: "anthropic" }) }]),
-    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello" }),
+    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello", ts: None, client_key: None }),
     time: Some(TypedRowTime::{ last_active_at: Some(TypedRowStamp::{ ago: "2m", full: "12/29 10:00" }) }),
     people: Some(Rows::of([TypedPerson::{ id: "p1", email: Some("lin@example.com"), shown: TypedRowFace::{ name: "Lin", picture: None, mine: true } }])),
     creator: Some(TypedRowCreator::{ id: "p1" }),

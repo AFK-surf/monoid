@@ -65,8 +65,9 @@ fn Plane::take_completion(self : Plane, w : World, id : Int64, error : String, j
   let d = host_shim::ShellDone::{ id: id, error: error, json: json, bytes: match raw { Some(b) => Some(b.to_bytes()); None => None } }
   let at = clock_monotonic_us() / 1000L
   let wall = clock_now_ms(w) / 1000L
-  let kind = if self.hub_completed(d, at, wall) {
-    "hub"
+  let hub_kind = self.hub_completed_kind(d, at, wall)
+  let kind = if hub_kind != "" {
+    hub_kind
   } else if self.front_completed(d) {
     "front"
   } else {

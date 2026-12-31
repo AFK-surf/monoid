@@ -14,6 +14,20 @@ pub struct MovedTo {
   pub came : Bool
 }
 
+pub struct MovedToI64 {
+  pub station : String
+  pub thread : Option[Int64]
+  pub there : Option[Int64]
+  pub at : Option[Int64]
+  pub came : Bool
+}
+
+pub struct ChatLocationI64 {
+  pub station : String
+  pub session : String
+  pub thread : Option[Int64]
+}
+
 pub struct ChatLocation {
   pub station : String
   pub session : String
@@ -53,13 +67,30 @@ pub fn sql_chat_thread_for_move() -> String {
   "SELECT thread FROM chat WHERE station = ? AND session = ? AND thread IS NOT NULL LIMIT 1"
 }
 
-/// The source thread before a move removes its row, including a row kept in the archive.
-pub fn chat_thread_for_move(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int]] {
-  match row_typed(db, sql_chat_thread_for_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Option[Int] {
-    opt_row_int(r, 0)
+/// Lossless `Int64` source thread before a move removes its row, including archive.
+pub fn chat_thread_for_move_i64(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int64]] {
+  match row_typed(db, sql_chat_thread_for_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Option[Int64] {
+    r.col_opt_int64(0)
   }) {
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The source thread before a move removes its row, including a row kept in the archive.
+pub fn chat_thread_for_move(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int]] {
+  match chat_thread_for_move_i64(db, station, session) {
+    sql::SqlResult::Ok(Some(n)) => sql::SqlResult::Ok(if n >= -2147483648L && n <= 2147483647L { Some(n.to_int()) } else { None })
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Lossless `Int64` move write in burst.
+pub fn put_moved_in_burst_i64(b : sql::Burst, station : String, session : String, to : Option[MovedToI64]) -> sql::SqlResult[Bool] {
+  match put_moved_in_burst_chat_writes_i64(b, station, session, to) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((changed, _)) => sql::SqlResult::Ok(changed)
   }
 }
 
@@ -108,41 +139,75 @@ fn same_moved(a : MovedTo, b : MovedTo) -> Bool {
   a.came == b.came
 }
 
-fn cached_move(db : sql::Sql, key : String) -> Option[Option[MovedTo]] {
+fn opt_i64_to_opt_i32(v : Option[Int64]) -> Option[Int] {
+  match v {
+    Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn moved_to_i32(m : MovedToI64) -> MovedTo {
+  MovedTo::{ station: m.station, thread: opt_i64_to_opt_i32(m.thread), there: opt_i64_to_opt_i32(m.there), at: m.at, came: m.came }
+}
+
+fn moved_to_i64(m : MovedTo) -> MovedToI64 {
+  MovedToI64::{ station: m.station, thread: match m.thread { Some(n) => Some(n.to_int64()); None => None }, there: match m.there { Some(n) => Some(n.to_int64()); None => None }, at: m.at, came: m.came }
+}
+
+fn cached_move_i64(db : sql::Sql, key : String) -> Option[Option[MovedToI64]] {
   match row_cache_get_opt_str(db, "moved_target", "moved", key) {
     Some(None) => return Some(None)
     Some(Some(text)) => if parsed_opt(Some(text)) is Some(base_codec::Json::Arr(row)) {
-      let thread = match sql::col_opt_int64(row, 1) { Some(t) => Some(t.to_int()); None => None }
-      let there = match sql::col_opt_int64(row, 2) { Some(t) => Some(t.to_int()); None => None }
-      return Some(Some(MovedTo::{ station: sql::col_text(row, 0), thread, there, at: sql::col_opt_int64(row, 3), came: sql::col_int(row, 4) != 0 }))
+      return Some(Some(MovedToI64::{ station: sql::col_text(row, 0), thread: sql::col_opt_int64(row, 1), there: sql::col_opt_int64(row, 2), at: sql::col_opt_int64(row, 3), came: sql::col_int(row, 4) != 0 }))
     }
     _ => ()
   }
   None
 }
 
-fn cache_move(db : sql::Sql, gen : Int64, key : String, found : Option[MovedTo]) -> Unit {
+fn cached_move(db : sql::Sql, key : String) -> Option[Option[MovedTo]] {
+  match cached_move_i64(db, key) {
+    Some(None) => Some(None)
+    Some(Some(m)) => Some(Some(moved_to_i32(m)))
+    None => None
+  }
+}
+
+fn cache_move_i64(db : sql::Sql, gen : Int64, key : String, found : Option[MovedToI64]) -> Unit {
   let value = match found {
     None => None
     Some(m) => Some(base_codec::json_stringify(base_codec::json_arr([
-      base_codec::json_str(m.station), opt_int_param(m.thread), opt_int_param(m.there), opt_int64_param(m.at), base_codec::json_bool(m.came),
+      base_codec::json_str(m.station), opt_int64_param(m.thread), opt_int64_param(m.there), opt_int64_param(m.at), base_codec::json_bool(m.came),
     ])))
   }
   row_cache_put_opt_str_read(db, "moved_target", "moved", gen, key, value)
 }
 
-/// Read the `moved` target for `(station, session)`, if any.
-pub fn get_moved(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedTo]] {
+fn cache_move(db : sql::Sql, gen : Int64, key : String, found : Option[MovedTo]) -> Unit {
+  cache_move_i64(db, gen, key, match found { Some(m) => Some(moved_to_i64(m)); None => None })
+}
+
+/// Lossless `Int64` read of `moved` target for `(station, session)` (R20 P1-6).
+pub fn get_moved_i64(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedToI64]] {
   let key = open_reads_key(station, session)
-  if cached_move(db, key) is Some(hit) { return sql::SqlResult::Ok(hit) }
+  if cached_move_i64(db, key) is Some(hit) { return sql::SqlResult::Ok(hit) }
   let gen = db.table_generation("moved")
-  let result = row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedTo {
-    MovedTo::{ station: r.col_text(0), thread: opt_row_int(r, 1), there: opt_row_int(r, 2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
+  let result = row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedToI64 {
+    MovedToI64::{ station: r.col_text(0), thread: r.col_opt_int64(1), there: r.col_opt_int64(2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
   })
   if result is sql::SqlResult::Ok(found) {
-    cache_move(db, gen, key, found)
+    cache_move_i64(db, gen, key, found)
   }
   result
+}
+
+/// Read the `moved` target for `(station, session)`, if any.
+pub fn get_moved(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedTo]] {
+  match get_moved_i64(db, station, session) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(m)) => sql::SqlResult::Ok(Some(moved_to_i32(m)))
+  }
 }
 
 /// The origin station and session of each moved chat in the list.
@@ -325,6 +390,132 @@ pub fn sql_moved_stations_for_station() -> String {
   "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
   "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
   "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
+}
+
+fn same_moved_i64(a : MovedToI64, b : MovedToI64) -> Bool {
+  a.station == b.station &&
+  moved_opt_i64_eq(a.thread, b.thread) &&
+  moved_opt_i64_eq(a.there, b.there) &&
+  moved_opt_i64_eq(a.at, b.at) &&
+  a.came == b.came
+}
+
+/// Lossless `Int64` variant of `put_moved_in_burst_chat_writes`.
+pub fn put_moved_in_burst_chat_writes_i64(b : sql::Burst, station : String, session : String, to : Option[MovedToI64]) -> sql::SqlResult[(Bool, Int64)] {
+  let effective : Option[MovedToI64] = match to {
+    Some(dest) => if dest.station == station { None } else { Some(dest) }
+    None => None
+  }
+  let existing = match get_moved_i64(b.db, station, session) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  match (existing, effective) {
+    (None, None) => return sql::SqlResult::Ok((false, 0L))
+    (Some(old), Some(dest)) => {
+      if same_moved_i64(old, dest) {
+        return sql::SqlResult::Ok((false, 0L))
+      }
+    }
+    _ => ()
+  }
+  match effective {
+    None =>
+    match b.run_typed(sql_moved_delete(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((true, 0L))
+    }
+    Some(dest) => {
+      match b.run(sql_moved_put(), params=[
+        base_codec::json_str(station),
+        base_codec::json_str(session),
+        base_codec::json_str(dest.station),
+        opt_int64_param(dest.thread),
+        opt_int64_param(dest.there),
+        opt_int64_param(dest.at),
+        base_codec::json_int(if dest.came { 1 } else { 0 }),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      // Asked first: a write of `chat` lets go of what is kept of it, even one that takes no row.
+      match row_typed(b.db, sql_chat_held_at_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok((true, 0L))
+        sql::SqlResult::Ok(Some(_)) => ()
+      }
+      match b.run_typed(sql_chat_drop_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok((true, 1L))
+      }
+    }
+  }
+}
+
+/// Lossless `Int64` write of `moved` row (R20 P1-6).
+pub fn put_moved_i64(db : sql::Sql, station : String, session : String, to : Option[MovedToI64]) -> sql::SqlResult[Bool] {
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    match to {
+      None => match b.run_typed(sql_moved_delete(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ch) => sql::SqlResult::Ok(ch > 0)
+      }
+      Some(dest) => {
+        match b.run(sql_moved_put(), params=[
+          base_codec::json_str(station),
+          base_codec::json_str(session),
+          base_codec::json_str(dest.station),
+          opt_int64_param(dest.thread),
+          opt_int64_param(dest.there),
+          opt_int64_param(dest.at),
+          base_codec::json_int(if dest.came { 1 } else { 0 }),
+        ]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        match row_typed(b.db, sql_chat_held_at_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(true)
+          sql::SqlResult::Ok(Some(_)) => ()
+        }
+        match b.run_typed(sql_chat_drop_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+        }
+      }
+    }
+  })
+}
+
+/// Lossless `Int64` `resolve_chat_now` (R20 P1-6).
+pub fn resolve_chat_now_i64(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatLocationI64]] {
+  let mut at = station
+  let mut thread : Option[Int64] = None
+  let seen : Map[String, Bool] = Map::new()
+  seen.set(at, true)
+  while true {
+    match get_moved_i64(db, at, session) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => break
+      sql::SqlResult::Ok(Some(to)) => {
+        if seen.get(to.station).is_some() { return sql::SqlResult::Ok(None) }
+        seen.set(to.station, true)
+        at = to.station
+        thread = to.there
+      }
+    }
+  }
+  if at == station { sql::SqlResult::Ok(None) } else { sql::SqlResult::Ok(Some(ChatLocationI64::{ station: at, session, thread })) }
+}
+
+/// Lossless `Int64` `resolve_chat_now_by_thread` (R20 P1-6).
+pub fn resolve_chat_now_by_thread_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[ChatLocationI64]] {
+  let session = match get_moved_session_by_thread_i64(db, station, thread) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(s)) => s
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+  }
+  resolve_chat_now_i64(db, station, session)
 }
 
 /// Resolve where `(station, thread)` lives now via `moved` hops (`data.ts chatNow(station, { thread })`).

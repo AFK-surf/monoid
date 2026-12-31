@@ -33,7 +33,7 @@ fn chat_need_state(
     Some(value) => value
     None => return none_state
   }
-  let seq = match j_opt_int(need, "seq") {
+  let seq = match j_opt_int64(need, "seq") {
     Some(n) => n
     None => return none_state
   }
@@ -58,7 +58,7 @@ fn chat_need_state(
   }
   let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
   for i, message in outbox {
-    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
+    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers_i64(outbox_raw[i], seq, need_ts)) { busy = true }
   }
   for message in messages {
     if message.outgoing.is_some() && message.created_at > latest_turn {

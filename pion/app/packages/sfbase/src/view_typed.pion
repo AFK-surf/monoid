@@ -635,3 +635,8 @@ pub fn plugins_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPlugins
 pub fn plugin_detail_of(v : Option[codec::Json]) -> Option[core_bus::TypedPluginView] {
   if view_said("plugin", v) is Some(core_bus::TypedView::Plugin(x)) { Some(x) } else { None }
 }
+
+/// This phone's adb sharing state (`adbShare`) from the native bus or JSON wire/fixture.
+pub fn adb_share_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbShareView] {
+  if view_said("adbShare", v) is Some(core_bus::TypedView::AdbShare(x)) { Some(x) } else { None }
+}

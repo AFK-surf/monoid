@@ -587,6 +587,17 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       None => ()
     }
+  } else if stmt == "SELECT COALESCE(MAX(n), 0) FROM entry WHERE station = ? AND thread = ?" {
+    let mut top = 0
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) => {
+        for e in all {
+          if e.0 > top { top = e.0 }
+        }
+      }
+      None => ()
+    }
+    rows.push(base_codec::json_arr([base_codec::json_int(top)]))
   } else if stmt == SQL_WINDOW_EDIT_MAX {
     let mut top = 0
     match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {

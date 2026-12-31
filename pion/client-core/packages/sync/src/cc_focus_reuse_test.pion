@@ -84,9 +84,9 @@ test "focus reuse: leaving clears live markers and switches to the current read 
     let raw = b6e1a_att_chat(1, false, [(2, 1L, false)])
     let first = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
-    if mode == "said" { slot.said_seqs.set(2, true) }
+    if mode == "said" { slot.said_seqs.set(2L, true) }
     if mode == "started" { slot.started_agents.set("k", true) }
-    if mode == "range" { slot.visit_live_ranges.push((2, 2)) }
+    if mode == "range" { slot.visit_live_ranges.push((2L, 2L)) }
     let shown = fv_attend(core, DL_ST, 7, None, raw, known_read=if mode == "read" { 2 } else { 1 }, now_ms=101L)
     core.history_focus(w7_parse("{\"chat\":null}"))
     w7_must(!slot.focus_clean && !focus_visit_reuse(core, shown), mode)
@@ -134,7 +134,7 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
     let raw = b6e1a_att_chat(read, false, msgs)
     let first = fv_attend(core, DL_ST, 7, None, raw, known_read=read, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
-    w7_must(slot.view_tail > 0 && b6e1a_att_unread_line(first) == expected, mode)
+    w7_must(slot.view_tail > 0L && b6e1a_att_unread_line(first) == expected, mode)
     focus_visit_show(core)
     w7_must(focus_visit_reuse(core, first), "open " + mode)
     if mode == "mine" {
@@ -214,10 +214,10 @@ test "focus reuse: dirty visits and extra windows cannot hide cleanly" {
     focus_visit_show(core)
     w7_must(focus_visit_reuse(core, first), "open " + mode)
     let slot = core.chat_open_slot_for(DL_ST, 7)
-    if mode == "said" { slot.said_seqs.set(1, true) }
+    if mode == "said" { slot.said_seqs.set(1L, true) }
     if mode == "started" { slot.started_agents.set("k", true) }
-    if mode == "live" { slot.live_seqs.set(1, true) }
-    if mode == "range" { slot.visit_live_ranges.push((1, 1)) }
+    if mode == "live" { slot.live_seqs.set(1L, true) }
+    if mode == "range" { slot.visit_live_ranges.push((1L, 1L)) }
     if mode == "future" { slot.view_had_future_unread = true }
     if mode == "made" { slot.visit_made = true }
     if mode == "read" { slot.visit_read += 1 }
@@ -269,10 +269,10 @@ test "focus patch: leave and hide agree byte for byte with a fresh visit project
     let agent = w7_parse("{\"session\":{\"key\":\"k\",\"lastTurn\":{\"id\":\"a\"}},\"status\":\"running\"}")
     let full = b6e1a_att_with(raw, "agents", base_codec::json_arr([agent]))
     if mode != "read" {
-      slot.said_seqs.set(2, true)
+      slot.said_seqs.set(2L, true)
       slot.started_agents.set("k", true)
       slot.visit_made = true
-      slot.visit_live_ranges.push((2, 2))
+      slot.visit_live_ranges.push((2L, 2L))
     }
     let shown = fv_attend(core, DL_ST, 7, None, full, known_read=2, now_ms=101L)
     let held = if mode == "compact" {

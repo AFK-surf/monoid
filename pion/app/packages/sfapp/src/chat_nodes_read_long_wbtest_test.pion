@@ -39,7 +39,7 @@ fn rl_run(screen : (String, Double, Double, Int), seqs : Array[Int], up : Double
     }
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_nodes_read_long_wbtest_test.pion:46")
   now.v = fn() { t.time() }
   t.set_rows_on_pixels(true)

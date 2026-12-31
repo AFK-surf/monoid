@@ -53,6 +53,7 @@ struct ChatPage {
   draw : DrawReads
   messages : views::ChatMessages
   mut tail_changed : Bool
+  mut has_wide_tail : Bool
   mut older : ChatOlder
   mut older_prefetch : Option[OlderPrefetch]
   mut entries : Option[Array[(Int, base_codec::Json)]]
@@ -92,10 +93,11 @@ struct ChatPage {
   mut pending_frame_meta : Option[ChatFrameMeta]
 }
 
-fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
+fn chat_page_key_i64(station : String, thread : Int64) -> String { station + "\u{01}" + thread.to_string() }
+fn chat_page_key(station : String, thread : Int) -> String { chat_page_key_i64(station, thread.to_int64()) }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
@@ -129,7 +131,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.note_chat_entry_opened(station, thread)
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
         }
       }
     }
@@ -672,9 +674,10 @@ fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_cod
   if self.station_confirm_pending(st) {
     return Err(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
-  match proto_int(params, "thread") {
-    Some(th) => if th >= 0 { Ok((st, th)) } else { Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread"))) }
-    None => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
+  match proto_int64(params, "thread") {
+    Some(th) if th >= 0L && th <= 2147483647L => Ok((st, th.to_int()))
+    Some(th) if th > 2147483647L => Err(protocol::CoreEvent::Err(id, invalid_params("wide thread pagination not supported")))
+    _ => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
   }
 }
 
@@ -828,6 +831,14 @@ fn ClientCore::chat_page_confirmed_down(self : ClientCore, st : String) -> Bool 
 }
 
 fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if let Some(th64) = proto_int64(params, "thread") {
+    if th64 > 2147483647L {
+      let st = match self.call_station_param(params) { Ok(s) => s; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      if !self.can_read_station(st) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
+      if self.station_confirm_pending(st) { return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err())) }
+      return self.call_chat_older_wide_i64(id, st, th64, params)
+    }
+  }
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
   let size = self.chat_window_for(st, Some(th), None)
   let (before, _) = self.chat_window_bounds(st, th, size)
@@ -1304,9 +1315,28 @@ fn chat_around_answer(id : Int64, seq : Option[Int]) -> protocol::CoreEvent {
 
 /// The window around a message (`topics.ts` `around`), bringing missing history when a quote gives its time.
 fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if let Some(th64) = proto_int64(params, "thread") {
+    let seq_opt = proto_int64(params, "seq")
+    if th64 > 2147483647L || (match seq_opt { Some(s) => s > 2147483647L; None => false }) {
+      let st = match self.call_station_param(params) { Ok(s) => s; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      if !self.can_read_station(st) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
+      if self.station_confirm_pending(st) { return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err())) }
+      return match seq_opt {
+        Some(s64) if s64 >= 0L => self.call_chat_around_wide_i64(id, st, th64, s64)
+        Some(_) => Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
+        None => {
+          let ts = proto_str(params, "ts").unwrap_or("")
+          if ts.length() == 0 { Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "seq"))) }
+          else { self.call_chat_around_wide_ts_i64(id, st, th64, ts) }
+        }
+      }
+    }
+  }
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
-  match proto_int(params, "seq") {
-    Some(n) => return self.chat_around_seq(id, st, th, n)
+  match proto_int64(params, "seq") {
+    Some(n) if n >= 0L && n <= 2147483647L => return self.chat_around_seq(id, st, th, n.to_int())
+    Some(n) if n > 2147483647L => return Some(protocol::CoreEvent::Err(id, invalid_params("wide seq around not supported")))
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
     None => ()
   }
   let ts = proto_str(params, "ts").unwrap_or("")

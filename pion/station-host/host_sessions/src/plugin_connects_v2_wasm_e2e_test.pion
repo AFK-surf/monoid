@@ -512,7 +512,7 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
   let mut saw_card_close = false
   for r in reqs {
     let (url, body) = r
-    if url.ends_with("/sendMessage") && body.contains("\"chat_id\":\"999\"") && body.contains("allowedUserIds") { saw_pair_reply = true }
+    if url.ends_with("/sendMessage") && body.contains("\"chat_id\":999") && body.contains("allowedUserIds") { saw_pair_reply = true }
     if url.ends_with("/sendMessage") && body.contains("inline_keyboard") && body.contains("Confirm deploy?") { saw_card_post = true }
     if url.ends_with("/answerCallbackQuery") && body.contains("cb-770") { saw_cb_ack = true }
     if url.ends_with("/editMessageReplyMarkup") && body.contains("\"message_id\":771") && body.contains("\"inline_keyboard\":[]") { saw_card_close = true }

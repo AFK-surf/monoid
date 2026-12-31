@@ -136,23 +136,31 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
     }
   }
   let read : Array[(MarkedRow, ColdMarkRow)] = []
+  let disk_marks = cold_read_marks_batch(db, held, viewer_marks=self.viewer_marks)
   for r in held {
-    match cold_marked_row(r, me, lang, need_ordered) {
+    match cold_marked_row(r, me, lang, need_ordered, viewer_read=cold_read_mark_for(db, r, viewer_marks=self.viewer_marks, disk_marks=Some(disk_marks))) {
       Some(row) => read.push((row, r))
       None => ()
     }
   }
   // (what they ask answered, read together: `answered_here.pion`)
   self.marked_ahead(db, station, read)
+  let batch_said : Array[MarkedRow] = []
   for pair in read {
     let (row, r) = pair
-    let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need_ordered)
+    let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need_ordered, disk_marks=Some(disk_marks))
     if st.sum_snapshot.is_none() { st.unsettled_put(row.waits, r.id, settled_opt) }
     match settled_opt {
-      Some(settled) => { st.put_row(settled); changed = true }
+      Some(settled) => {
+        batch_said.push(settled)
+        st.put_row(settled)
+        changed = true
+      }
       None => ()
     }
   }
+  let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }
+  batch_fill_shared_said_seq(db, station, batch_said, self.email, self.viewer, selves)
   if changed {
     self.next_rev += 1
     st.rev = self.next_rev

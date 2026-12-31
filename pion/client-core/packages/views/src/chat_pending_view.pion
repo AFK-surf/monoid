@@ -17,7 +17,7 @@ pub fn code_words(code : base_codec::Json, lang : String, origin : String) -> Op
   }
 }
 
-fn empty_chat_view(
+pub fn empty_chat_view(
   viewer_email : String,
   title : String,
   online : Bool,
@@ -63,6 +63,7 @@ fn empty_chat_view(
     watch: None,
     pending,
     key: None,
+    chat_id: None,
     failed: None,
     connection: None,
     station_update: None,

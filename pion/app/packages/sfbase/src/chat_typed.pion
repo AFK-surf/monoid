@@ -228,13 +228,13 @@ fn ct_att(a : core_bus::TypedChatAttachment) -> Attachment {
 
 ///|
 fn ct_opener(o : core_bus::TypedChatOpener) -> Opener {
-  Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
+  Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "", chat_id: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
 }
 
 ///|
 fn ct_opened(o : core_bus::TypedOpenedChat) -> OpenedChat {
   OpenedChat::{
-    chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: o.station_name.unwrap_or("") },
+    chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: o.station_name.unwrap_or(""), chat_id: "" },
     mark: o.mark.unwrap_or(""), state_lead: o.state_lead.unwrap_or(""), state_text: o.state_text.unwrap_or(""),
     archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false), tone: o.tone.unwrap_or(""),
     state_lead_text: o.state_lead_text.unwrap_or(""), state_rest: o.state_rest.unwrap_or(""),
@@ -501,10 +501,11 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
   let tags = match was { Some((p, v)) if physical_equal(p.tags, snap.tags) || p.tags == snap.tags => v.tags; _ => match snap.tags { Some(ts) => ts.to_array(); Option::None => [] } }
   ChatView::{
     title: snap.title, thread: match snap.thread { Some(th) => Some(th.id.to_double()); Option::None => Option::None },
+    thread_i64: match snap.thread { Some(th) => Some(th.id); Option::None => Option::None },
     thread_moved: snap.thread_moved.unwrap_or(false), thread_station: match snap.thread_station { Some(st) if st != "" => Some(st); _ => Option::None },
     unread: match snap.thread { Some(th) => th.unread.to_double(); Option::None => 0.0 },
     people, agents, inline_previews, messages, elsewhere, outbox, asks, mine_asks, tabs, cc, screens, opener, openers, opened, tags,
-    more: snap.more, newer: snap.newer, room: collections::opt_map(snap.room, fn(n) { n.to_int() }), first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry),
+    more: snap.more, newer: snap.newer, room: collections::opt_map(snap.room, fn(n) { n.to_int() }), first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry), last_entry_i64: snap.last_entry,
     older: snap.older.unwrap_or(""), older_failed: snap.older_failed.unwrap_or(""), letters: snap.letters.unwrap_or(0L).to_int(),
     at: ct_opt_d(snap.at), at_offset: snap.at_offset, unread_line: ct_opt_d(snap.unread_line), unread_above: snap.unread_above.unwrap_or(false),
     joins_until: ct_opt_d(snap.joins_until), offline: snap.offline, offline_note: snap.offline_note,
@@ -525,7 +526,7 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     state: match snap.state_text { Some(words) => Some((words, snap.state_lead.unwrap_or(""), snap.state_rest.unwrap_or(""))); Option::None => Option::None },
     state_ask: ct_opt_d(snap.state_ask), ask_back: ct_opt_d(snap.ask_back), ask_clear: snap.ask_clear.unwrap_or(false),
     archived: snap.archived, archivable: snap.archivable.unwrap_or(false), muted: snap.muted.unwrap_or(false),
-    station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""),
+    station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""), chat_id: snap.chat_id,
     opened_summary: snap.opened_summary,
     opened_text: snap.opened_text.unwrap_or(""),
     projects: snap.projects.unwrap_or(false), projects_writable: snap.projects_writable.unwrap_or(false), folders: snap.folders.unwrap_or(false),
@@ -1000,8 +1001,9 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
   let pm_nsmd = match pn { Some(x) => x.said_md; _ => Option::None }
   let seq = m.seq.to_double()
   let n = m.notice
+  let notice_last_seq_i64 = match n { Some(x) => match x.last_seq { Some(ls) => ls; _ => m.seq }; _ => m.seq }
   Message::{
-    seq, thread: m.thread.to_double(), ts: m.ts, author_kind: m.author_kind, author: m.author, text: m.text,
+    seq, seq_i64: m.seq, thread: m.thread.to_double(), ts: m.ts, author_kind: m.author_kind, author: m.author, text: m.text,
     md: md_json_incremental(m.md, pm_md, p_md), words: md_json_incremental(m.words, pm_w, p_w),
     attachments: collections::arr_map(m.attachments.to_array(), ct_att),
     quotes: m.quotes.to_array(),
@@ -1030,7 +1032,8 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_reassign_session: match n { Some(x) => x.reassign_session.unwrap_or(""); _ => "" },
     notice_detail: match n { Some(x) => x.detail.unwrap_or(""); _ => "" },
     notice_count: match n { Some(x) => match x.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }; _ => 1 },
-    notice_last_seq: match n { Some(x) => match x.last_seq { Some(ls) => ls.to_double(); _ => seq }; _ => seq },
+    notice_last_seq: notice_last_seq_i64.to_double(),
+    notice_last_seq_i64,
     notice_opened_chat: match n { Some(x) => x.opened_chat.unwrap_or(false); _ => false },
     notice_lines: match n { Some(x) => match x.lines { Some(ls) => ls.to_array(); _ => [] }; _ => [] },
     notice_sides: match n { Some(x) => x.sides; _ => Option::None },
@@ -1139,6 +1142,7 @@ pub struct ChatSaid {
   pub notice_count : Int
   /// The last seq its notice folds (its notice's `lastSeq`, else `seq`).
   pub notice_last_seq : Double
+  pub notice_last_seq_i64 : Int64
   pub notice_failed : Bool
   /// The agent how which stands its notice says (notice_stands_of's), "" none.
   pub notice_stands_of : String
@@ -1168,6 +1172,7 @@ pub fn chat_said_of_json(j : codec::Json) -> ChatSaid {
       _ => 1
     },
     notice_last_seq: opt_number(notice, "lastSeq").unwrap_or(seq),
+    notice_last_seq_i64: match settings::field(notice, "lastSeq") { Some(codec::Json::Number(x, raw)) => match raw { Some(r) => pv_parse_int64_dec(r).unwrap_or(x.to_int64()); None => x.to_int64() }; _ => match settings::field(s, "seq") { Some(codec::Json::Number(x, raw)) => match raw { Some(r) => pv_parse_int64_dec(r).unwrap_or(x.to_int64()); None => x.to_int64() }; _ => seq.to_int64() } },
     notice_failed: settings::flag(notice, "failed"),
     notice_stands_of: settings::text(settings::field(notice, "standing"), "session"),
   }
@@ -1202,6 +1207,10 @@ pub fn chat_said_of_typed(m : core_bus::TypedChatMessage) -> ChatSaid {
       Some(n) => match n.last_seq { Some(s) => s.to_double(); _ => seq }
       Option::None => seq
     },
+    notice_last_seq_i64: match m.notice {
+      Some(n) => match n.last_seq { Some(s) => s; _ => m.seq }
+      Option::None => m.seq
+    },
     notice_failed: match m.notice { Some(n) => n.failed; Option::None => false },
     notice_stands_of: match m.notice {
       Some(n) => match n.standing { Some(st) => st.session; Option::None => "" }
@@ -1228,6 +1237,7 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
     notice_fold_kind: notice_fold_kind(m),
     notice_count: m.notice_count,
     notice_last_seq: m.notice_last_seq,
+    notice_last_seq_i64: m.notice_last_seq_i64,
     notice_failed: m.notice_failed,
     notice_stands_of: notice_stands_of(m),
   }

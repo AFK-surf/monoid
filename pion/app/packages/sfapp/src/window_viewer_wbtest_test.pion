@@ -168,7 +168,7 @@ test "大屏: a picture of the chat's from the whole window's viewer in a window
   if view_tabs(t).length() != 0 { panic("stepping in the window opened a tab in the first window's panel") }
   if !sfbase::tab_viewer_held(beside_chat, tab) || t.windows_beside().length() != 1 { panic("its picture left the window") }
   // back in the whole window's viewer, it steps through its chat's again
-  sfbase::viewer_window_back(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: tab }) |> ignore
+  sfbase::viewer_window_back(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }, tab: tab }) |> ignore
   t.run_for(ui::move_most_ms)
   match sfbase::viewer.get() {
     Some(back) => if back.steps is .NoSteps { panic("what it stepped through lost") }

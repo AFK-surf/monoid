@@ -23,7 +23,7 @@ fn covered_chat(line? : Int) -> CoveredChat {
   sfapp::new_run()
   sf::presenters_reset()
   if !(sfbase::covered_park_enabled.v)() { panic("covered parking disabled") }
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let base = sffixture::fixture("chat")
   let focus : Array[codec::Json] = []
   let places : Array[codec::Json] = []

@@ -704,17 +704,18 @@ fn ClientCore::chat_gaps_stream_opened(self : ClientCore, st : String, connected
         let had = slot.gap_tried.is_some() || slot.range_in_flight.is_some()
         slot.gap_stream = no
         slot.gap_tried = None
+        let th32 = if slot.thread >= -2147483648L && slot.thread <= 2147483647L { slot.thread.to_int() } else { continue }
         if slot.opened && !slot.capped_offline {
-          if self.chat_page_gapped(st, slot.thread) || slot.pending_range.is_some() || slot.pending_after || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() {
+          if self.chat_page_gapped(st, th32) || slot.pending_range.is_some() || slot.pending_after || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() {
             slot.drop_range()
             slot.drop_after()
-            self.refresh_open_chat_subs(st, slot.thread)
+            self.refresh_open_chat_subs(st, th32)
           }
         } else if !slot.opened {
           // (not open yet: its range of the stream before, or answered without on it, asked again on this one)
           slot.drop_range()
           if slot.cold_req == 0L && had {
-            self.refresh_open_chat_subs(st, slot.thread)
+            self.refresh_open_chat_subs(st, th32)
           }
         }
       }

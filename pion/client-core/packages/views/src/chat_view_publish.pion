@@ -19,6 +19,7 @@ pub struct PublishProjectStepper {
   md_store : store::MdStore
   station : String
   thread : Int
+  thread_i64 : Int64
   viewer_email : String
   viewer_email_lower : String
   now_ms : Int64
@@ -28,31 +29,35 @@ pub struct PublishProjectStepper {
   station_name : String
   compact : Bool
   at : Option[Int]
+  at_i64 : Option[Int64]
   at_offset : Option[Double]
   newer : Bool
   has_more : Bool
-  oldest_opt : Option[Int]
-  newest_opt : Option[Int]
-  read_cursor : Int
+  oldest_opt : Option[Int64]
+  newest_opt : Option[Int64]
+  read_cursor : Int64
   notice_ctx : NoticeContext
   reads : ChatReads
   message_memo : Option[ChatMessages]
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]]
+  settle_i64 : Option[(String, Int64, SettledOutbox, Array[(String, Int64)]) -> sql::SqlResult[Unit]]
   refused_keys : Option[Map[String, Bool]]
   out_thread_read : Option[Array[Option[Int]]]
-  raw_entries : Array[(Int, base_codec::Json)]
+  out_thread_read_i64 : Option[Array[Option[Int64]]]
+  raw_entries : Array[(Int64, base_codec::Json)]
   thread_rec : Option[store::ThreadRecord]
   thread_json : base_codec::Json
   chat_meta : Option[base_codec::Json]
+  suppress_chat_id : Bool
   chat_doc : base_codec::Json
   chat_row_ov : ChatChangeOverlay
   classify_overlay : Array[(String, base_codec::Json)]
   tag_changes : Array[TagChange]
   agy_agents : Array[base_codec::Json]
-  edit_overlays : Map[Int, MessageEditOverlay]
-  entry_edits : Map[Int, Array[base_codec::Json]]
+  edit_overlays : Map[Int64, MessageEditOverlay]
+  entry_edits : Map[Int64, Array[base_codec::Json]]
   merged : Map[Int, EditedMessage]
-  entry_deletes : Map[Int, Bool]
+  entry_deletes : Map[Int64, Bool]
   card_settled_at : Map[Int, Int]
   raw_outbox_items : Array[base_codec::Json]
   outbox_by_ck : Map[String, Bool]
@@ -61,13 +66,14 @@ pub struct PublishProjectStepper {
   names : Option[AgentNames]
   thread_keys : Map[String, Bool]
   message_agents : Map[String, (String, String, Option[String], base_codec::Json, Option[(String, String)])]
-  waiting_seqs : Map[Int, Bool]
+  waiting_seqs : Map[Int64, Bool]
   messages : Array[core_bus::TypedChatMessage]
   kept : Map[Int, ShownMessage]
   md_later : Array[MdLater]
   extra_md_texts : Array[String]
   times_kept : Map[Int, MessageMade]
   confirmed_cks : Map[String, Int]
+  confirmed_cks_i64 : Map[String, Int64]
   written : Map[String, Array[Int]]
   inline_echo_paths : Map[Int, (String, String)]
   cap_choices : Array[Int64]
@@ -99,34 +105,65 @@ pub struct PublishProjectStepper {
   mut stage : Int
 }
 
-pub fn PublishProjectStepper::new(
+fn pps_clamp_i32(n : Int64) -> Int {
+  if n >= -2147483648L && n <= 2147483647L { n.to_int() } else { 0 }
+}
+
+fn pps_read_thread_i64(db : sql::Sql, station : String, thread_i64 : Int64) -> sql::SqlResult[(Option[store::ThreadRecord], Option[Int64])] {
+  let q = "SELECT json, last, read, unread, sort_at, created_at, surface, first_member FROM thread WHERE station = ? AND id = ? LIMIT 1"
+  match store::row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread_i64)], fn(r : sql::SqlRow) -> (String, Option[Int64], Option[Int64], Option[Int64], Int64, Int64, Option[String], Option[String]) {
+    (r.col_text(0), r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3), r.col_int64(4), r.col_int64(5), r.col_opt_text(6), r.col_opt_text(7))
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok((None, None))
+    sql::SqlResult::Ok(Some((json_s, last_c, read_c, unread_c, sort_at, created_at, surf, fm))) => {
+      let rec = store::ThreadRecord::{
+        id: pps_clamp_i32(thread_i64),
+        last: match last_c { Some(v) => Some(pps_clamp_i32(v)); None => None },
+        read: match read_c { Some(v) => Some(pps_clamp_i32(v)); None => None },
+        unread: match unread_c { Some(v) => Some(pps_clamp_i32(v)); None => None },
+        sort_at,
+        created_at,
+        surface: surf,
+        first_member: fm,
+        json: json_s,
+      }
+      sql::SqlResult::Ok((Some(rec), read_c))
+    }
+  }
+}
+
+pub fn PublishProjectStepper::new_i64(
   db : sql::Sql,
   md_store : store::MdStore,
   station : String,
-  thread : Int,
+  thread_i64 : Int64,
   viewer_email : String,
   now_ms : Int64,
   tag_changes : Array[TagChange] = [],
   rows : Int = 30,
-  page_entries : Option[Array[(Int, base_codec::Json)]] = None,
-  edits_past : Array[(Int, base_codec::Json)] = [],
+  page_entries_i64 : Option[Array[(Int64, base_codec::Json)]] = None,
+  edits_past_i64 : Array[(Int64, base_codec::Json)] = [],
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  settle_i64 : Option[(String, Int64, SettledOutbox, Array[(String, Int64)]) -> sql::SqlResult[Unit]] = None,
   refused_keys : Option[Map[String, Bool]] = None,
   newer : Bool = false,
-  at : Option[Int] = None,
+  at_i64 : Option[Int64] = None,
   at_offset : Option[Double] = None,
   utc_offset_min : Int = 0,
   lang : String = "zh",
   online : Bool = true,
   station_name : String = "",
   chat_meta : Option[base_codec::Json] = None,
+  suppress_chat_id : Bool = false,
   archived_row : Bool = false,
   compact : Bool = false,
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
-  given : Option[Array[(Int, base_codec::Json)]] = None,
+  given_i64 : Option[Array[(Int64, base_codec::Json)]] = None,
   out_thread_read : Option[Array[Option[Int]]] = None,
+  out_thread_read_i64 : Option[Array[Option[Int64]]] = None,
   out_chat_row : Option[Array[base_codec::Json]] = None,
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
@@ -136,6 +173,9 @@ pub fn PublishProjectStepper::new(
   md_batch~ : Int = 0,
   apart~ : Option[Int64] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
+  let th_in_i32 = thread_i64 >= -2147483648L && thread_i64 <= 2147483647L
+  let thread = if th_in_i32 { thread_i64.to_int() } else { 0 }
+  let at = match at_i64 { Some(v) if v >= -2147483648L && v <= 2147483647L => Some(v.to_int()); _ => None }
   let notice_ctx = match notices {
     Some(c) => c
     None => NoticeContext::none()
@@ -144,29 +184,55 @@ pub fn PublishProjectStepper::new(
     Some(cm) => j_arr(cm, "agents")
     None => []
   }
-  // 1. Cold open entries + 1-statement md_kept preload (0 SQL writes!).
-  let raw_entries = match (given, page_entries) {
+  let raw_entries = match (given_i64, page_entries_i64) {
     (Some(g), _) | (_, Some(g)) => g
-    _ => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at) {
+    _ => match store::read_chat_entries_seq64(md_store, thread_i64, now_ms, rows=rows, at=at_i64) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
     }
   }
-  // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).
-  let thread_rec = match store::read_thread(db, station, thread, held=held_thread) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => {
-      match out_thread { Some(out) => out.push(r); None => () }
-      r.rec
+  let (thread_rec, read_col_i64) : (Option[store::ThreadRecord], Option[Int64]) = if th_in_i32 {
+    match store::read_thread(db, station, thread, held=held_thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => {
+        match out_thread { Some(out) => out.push(r); None => () }
+        let mut r64 : Option[Int64] = match r.rec { Some(tr) => match tr.read { Some(x) => Some(x.to_int64()); None => None }; None => None }
+        let mut has_wide_entry = false
+        for pair in raw_entries {
+          if pair.0 > 2147483647L || pair.0 < -2147483648L { has_wide_entry = true; break }
+        }
+        if has_wide_entry || (out_thread_read_i64.is_some() && match r64 { Some(v) => v <= 0L; None => true }) {
+          match store::get_thread_read_i64_seq(db, station, thread_i64) {
+            sql::SqlResult::Ok(Some((_, exact_r, _))) => r64 = exact_r
+            _ => if let Some(tr) = r.rec {
+              if let Some(jr) = j_opt_int64(parse_json_or_null(tr.json), "read") { r64 = Some(jr) }
+            }
+          }
+        }
+        (r.rec, r64)
+      }
+    }
+  } else {
+    match pps_read_thread_i64(db, station, thread_i64) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(p) => p
     }
   }
-  let outbox_row = if given.is_some() { None } else {
+  let outbox_json : Option[String] = if given_i64.is_some() {
+    None
+  } else if th_in_i32 {
     match store::get_outbox(db, station, thread) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(ob)) => Some(ob.json)
+      sql::SqlResult::Ok(None) => None
+    }
+  } else {
+    match store::get_outbox_json_i64(db, station, thread_i64) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
     }
   }
-  let changing_rows = if given.is_some() { [] } else {
+  let changing_rows = if given_i64.is_some() { [] } else {
     match store::changing_for_chat_row(db, station) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
@@ -190,46 +256,48 @@ pub fn PublishProjectStepper::new(
     Some(csess) => match changing_id_m.get(csess) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
     None => ()
   }
-  match changing_th_m.get(thread.to_int64()) {
+  match changing_th_m.get(thread_i64) {
     Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }
     None => ()
   }
-  let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
+  let edit_overlays : Map[Int64, MessageEditOverlay] = Map::new()
   let classify_overlay = chat_row_ov.classify
   for i in 0..<parsed_changing.length() {
     let cj = parsed_changing[i].1
-    let c_thread = match j_opt_int(cj, "thread") { Some(t) => t; None => -1 }
-    if c_thread != thread { continue }
+    let c_thread = match j_opt_int64(cj, "thread") { Some(t) => t; None => -1L }
+    if c_thread != thread_i64 { continue }
     let kind = j_str(cj, "kind")
     if kind == "classify" || is_changing_row_kind(kind) { continue }
-    let target_seq = match j_opt_int(cj, "seq") {
+    let target_seq = match j_opt_int64(cj, "seq") {
       Some(s) => s
-      None => match j_opt_int(cj, "target") { Some(s) => s; None => -1 }
+      None => match j_opt_int64(cj, "target") { Some(s) => s; None => -1L }
     }
-    if target_seq < 0 { continue }
+    if target_seq < 0L { continue }
     if kind == "message_edit" {
       edit_overlays.set(target_seq, MessageEditOverlay::{ text: j_opt_str_any(cj, "text"), deleted: false })
     } else if kind == "message_delete" {
       edit_overlays.set(target_seq, MessageEditOverlay::{ text: None, deleted: true })
     }
   }
-  let entry_edits : Map[Int, Array[base_codec::Json]] = Map::new()
+  let entry_edits : Map[Int64, Array[base_codec::Json]] = Map::new()
   let merged : Map[Int, EditedMessage] = Map::new()
-  let entry_deletes : Map[Int, Bool] = Map::new()
-  let mut oldest_opt : Option[Int] = None
-  let mut newest_opt : Option[Int] = None
+  let entry_deletes : Map[Int64, Bool] = Map::new()
+  let mut oldest_opt : Option[Int64] = None
+  let mut newest_opt : Option[Int64] = None
   let card_settled_at : Map[Int, Int] = Map::new()
-  let fold_edit = fn(n : Int, raw : base_codec::Json) -> Unit {
-    match j_opt_int(raw, "target") {
+  let fold_edit = fn(n : Int64, raw : base_codec::Json) -> Unit {
+    match j_opt_int64(raw, "target") {
       Some(t) if t < n => {
         match entry_edits.get(t) {
           Some(steps) => steps.push(raw)
           None => entry_edits.set(t, [raw])
         }
-        if edit_settles_system_ask(raw) {
-          match card_settled_at.get(t) {
-            Some(prev) if prev <= n => ()
-            _ => card_settled_at.set(t, n)
+        if edit_settles_system_ask(raw) && t >= -2147483648L && t <= 2147483647L && n >= -2147483648L && n <= 2147483647L {
+          let ti = t.to_int()
+          let ni = n.to_int()
+          match card_settled_at.get(ti) {
+            Some(prev) if prev <= ni => ()
+            _ => card_settled_at.set(ti, ni)
           }
         }
       }
@@ -250,13 +318,13 @@ pub fn PublishProjectStepper::new(
     if kind == "edit" {
       fold_edit(n, raw)
     } else if kind == "delete" {
-      match j_opt_int(raw, "target") { Some(t) => entry_deletes.set(t, true); None => () }
+      match j_opt_int64(raw, "target") { Some(t) => entry_deletes.set(t, true); None => () }
     }
   }
-  for e in edits_past { fold_edit(e.0, e.1) }
-  let has_more = match oldest_opt { Some(old_n) => old_n > 1; None => false }
-  let raw_outbox_items : Array[base_codec::Json] = match outbox_row {
-    Some(ob) => match parse_json_or_null(ob.json) { base_codec::Json::Arr(xs) => xs; _ => [] }
+  for e in edits_past_i64 { fold_edit(e.0, e.1) }
+  let has_more = match oldest_opt { Some(old_n) => old_n > 1L; None => false }
+  let raw_outbox_items : Array[base_codec::Json] = match outbox_json {
+    Some(ob_s) => match parse_json_or_null(ob_s) { base_codec::Json::Arr(xs) => xs; _ => [] }
     None => []
   }
   let outbox_by_ck : Map[String, Bool] = Map::new()
@@ -381,12 +449,18 @@ pub fn PublishProjectStepper::new(
       message_agents.set(key, (shown.agent_text(), runtime, shown.model(), chat_agents_raw[i].as_json(), shown_maker))
     }
   }
-  let read_cursor = match thread_rec { Some(tr) => match tr.read { Some(r) => r; None => 0 }; None => 0 }
-  let waiting_seqs = messages_waiting(chat_agents_raw, thread, raw_entries, fn(seq : Int, raw : base_codec::Json) -> Bool {
-    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" || entry_deletes.get(seq).is_some() { return false }
-    if base_codec::json_get(raw, "letter") is Some(base_codec::Json::Obj(_)) { return false }
-    match edit_overlays.get(seq) { Some(ov) => !ov.deleted; None => true }
-  })
+  let read_cursor = read_col_i64.unwrap_or(0L)
+  let waiting_seqs : Map[Int64, Bool] = Map::new()
+  if th_in_i32 {
+    let raw_i32 : Array[(Int, base_codec::Json)] = []
+    for p in raw_entries { if p.0 >= -2147483648L && p.0 <= 2147483647L { raw_i32.push((p.0.to_int(), p.1)) } }
+    let ws32 = messages_waiting(chat_agents_raw, thread, raw_i32, fn(seq : Int, raw : base_codec::Json) -> Bool {
+      if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" || entry_deletes.get(seq.to_int64()).is_some() { return false }
+      if base_codec::json_get(raw, "letter") is Some(base_codec::Json::Obj(_)) { return false }
+      match edit_overlays.get(seq.to_int64()) { Some(ov) => !ov.deleted; None => true }
+    })
+    for k in ws32.keys() { waiting_seqs.set(k.to_int64(), true) }
+  }
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab
     None => archived_row || json_is_archived(chat_doc) || match thread_rec {
@@ -399,6 +473,7 @@ pub fn PublishProjectStepper::new(
     md_store,
     station,
     thread,
+    thread_i64,
     viewer_email,
     viewer_email_lower: ascii_lower(viewer_email),
     now_ms,
@@ -408,6 +483,7 @@ pub fn PublishProjectStepper::new(
     station_name,
     compact,
     at,
+    at_i64,
     at_offset,
     newer,
     has_more,
@@ -418,12 +494,15 @@ pub fn PublishProjectStepper::new(
     reads,
     message_memo,
     settle,
+    settle_i64,
     refused_keys,
     out_thread_read,
+    out_thread_read_i64,
     raw_entries,
     thread_rec,
     thread_json,
     chat_meta,
+    suppress_chat_id,
     chat_doc,
     chat_row_ov,
     classify_overlay,
@@ -448,6 +527,7 @@ pub fn PublishProjectStepper::new(
     extra_md_texts: [],
     times_kept: Map::new(),
     confirmed_cks: Map::new(),
+    confirmed_cks_i64: Map::new(),
     written: Map::new(),
     inline_echo_paths: Map::new(),
     cap_choices: [],
@@ -485,8 +565,71 @@ fn is_afresh_or_clear_notice_key(key : String) -> Bool {
   }
 }
 
+pub fn PublishProjectStepper::new(
+  db : sql::Sql,
+  md_store : store::MdStore,
+  station : String,
+  thread : Int,
+  viewer_email : String,
+  now_ms : Int64,
+  tag_changes : Array[TagChange] = [],
+  rows : Int = 30,
+  page_entries : Option[Array[(Int, base_codec::Json)]] = None,
+  edits_past : Array[(Int, base_codec::Json)] = [],
+  message_memo : Option[ChatMessages] = None,
+  settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  settle_i64 : Option[(String, Int64, SettledOutbox, Array[(String, Int64)]) -> sql::SqlResult[Unit]] = None,
+  refused_keys : Option[Map[String, Bool]] = None,
+  newer : Bool = false,
+  at : Option[Int] = None,
+  at_offset : Option[Double] = None,
+  utc_offset_min : Int = 0,
+  lang : String = "zh",
+  online : Bool = true,
+  station_name : String = "",
+  chat_meta : Option[base_codec::Json] = None,
+  suppress_chat_id : Bool = false,
+  archived_row : Bool = false,
+  compact : Bool = false,
+  notices : Option[NoticeContext] = None,
+  reads : ChatReads = ChatReads::none(),
+  given : Option[Array[(Int, base_codec::Json)]] = None,
+  out_thread_read : Option[Array[Option[Int]]] = None,
+  out_chat_row : Option[Array[base_codec::Json]] = None,
+  held_thread : Option[store::ThreadRead] = None,
+  out_thread : Option[Array[store::ThreadRead]] = None,
+  answered : Option[(String, Int, Int) -> Bool] = None,
+  out_handoff : Option[Array[base_codec::Json]] = None,
+  out_quota_superseded : Option[Array[String]] = None,
+  md_batch~ : Int = 0,
+  apart~ : Option[Int64] = None,
+) -> sql::SqlResult[PublishProjectStepper] {
+  let to_i64 = fn(opt : Option[Array[(Int, base_codec::Json)]]) -> Option[Array[(Int64, base_codec::Json)]] {
+    match opt {
+      None => None
+      Some(xs) => { let out : Array[(Int64, base_codec::Json)] = []; for p in xs { out.push((p.0.to_int64(), p.1)) }; Some(out) }
+    }
+  }
+  let ep64 : Array[(Int64, base_codec::Json)] = []
+  for p in edits_past { ep64.push((p.0.to_int64(), p.1)) }
+  PublishProjectStepper::new_i64(
+    db, md_store, station, thread.to_int64(), viewer_email, now_ms,
+    tag_changes=tag_changes, rows=rows, page_entries_i64=to_i64(page_entries), edits_past_i64=ep64,
+    message_memo=message_memo, settle=settle, settle_i64=settle_i64, refused_keys=refused_keys, newer=newer,
+    at_i64=match at { Some(v) => Some(v.to_int64()); None => None }, at_offset=at_offset,
+    utc_offset_min=utc_offset_min, lang=lang, online=online, station_name=station_name,
+    chat_meta=chat_meta, suppress_chat_id=suppress_chat_id, archived_row=archived_row, compact=compact, notices=notices, reads=reads,
+    given_i64=to_i64(given), out_thread_read=out_thread_read, out_chat_row=out_chat_row,
+    held_thread=held_thread, out_thread=out_thread, answered=answered, out_handoff=out_handoff,
+    out_quota_superseded=out_quota_superseded,
+    md_batch=md_batch, apart=apart,
+  )
+}
+
 fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : Int) -> Unit {
   let (n, raw) = self.raw_entries[i]
+  let n_i32 = n >= -2147483648L && n <= 2147483647L
+  let n32 = if n_i32 { n.to_int() } else { 0 }
   let fields = entry_fields(raw)
   if fields.kind != "message" || fields.letter { return }
   if self.entry_deletes.get(n).is_some() { return }
@@ -498,19 +641,19 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   ((self.viewer_email.length() > 0 && ascii_lower(author) == self.viewer_email_lower) || (self.reads.is_viewer)(author))
   let (raw, fields) = match self.entry_edits.get(n) {
     Some(steps) => {
-      let old = match self.message_memo { Some(m) => m.edits.get(n); None => None }
+      let old = if n_i32 { match self.message_memo { Some(m) => m.edits.get(n32); None => None } } else { None }
       let edited = merge_edits(raw, steps, old)
-      self.merged.set(n, edited)
+      if n_i32 { self.merged.set(n32, edited) }
       (edited.value, entry_fields(edited.value))
     }
     None => (raw, fields)
   }
   if system_flag && notice_hidden(raw) {
     if author_kind != "system" && fields.ts.is_some() &&
-    (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())) {
+    (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread_i64)) {
       match notice_code_for_reader(raw, self.now_ms, self.utc_offset_min, self.notice_ctx.offset_at) {
         Some(c) if is_afresh_or_clear_notice_key(j_str(c, "key")) => {
-          self.afreshed_at = n.to_int64()
+          self.afreshed_at = n
           self.afreshed_at_ms = fields.at
         }
         _ => ()
@@ -543,25 +686,27 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   }
   let sent = if author_kind == "agent" && message_agent.is_none() && !self.thread_keys.contains(author) { (self.reads.sent_message)(raw, text) } else { None }
   match sent { Some((_, _, false)) => return; _ => () }
-  let delivered = match self.message_memo { Some(m) => m.delivered.get(n); None => None }
+  let delivered = if n_i32 { match self.message_memo { Some(m) => m.delivered.get(n32); None => None } } else { None }
   match delivered {
-    Some(owner) if mine && self.outbox_by_ck.get(owner).is_some() => self.confirmed_cks.set(owner, n)
+    Some(owner) if mine && n_i32 && self.outbox_by_ck.get(owner).is_some() => self.confirmed_cks.set(owner, n32)
     _ => ()
   }
-  if mine && delivered.is_none() && fields.client_key.is_none() && self.raw_outbox_items.length() > 0 {
+  if mine && n_i32 && delivered.is_none() && fields.client_key.is_none() && self.raw_outbox_items.length() > 0 {
     let key = files_named_key(raw, text)
-    match self.written.get(key) { Some(seqs) => seqs.push(n); None => self.written.set(key, [n]) }
+    match self.written.get(key) { Some(seqs) => seqs.push(n32); None => self.written.set(key, [n32]) }
     let echo_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
     if echo_atts.length() == 1 {
       let att_path = j_str(echo_atts[0], "path")
       if att_path != "" && is_agy_file_input_name(chat_file_name(att_path)) {
-        self.inline_echo_paths.set(n, (att_path, author))
+        self.inline_echo_paths.set(n32, (att_path, author))
       }
     }
   }
   let outgoing_ck : Option[String] = match fields.client_key {
     Some(ck) => {
-      if mine { self.confirmed_cks.set(ck, n) }
+      if mine {
+        if n_i32 { self.confirmed_cks.set(ck, n32) } else { self.confirmed_cks_i64.set(ck, n) }
+      }
       if self.outbox_by_ck.get(ck).is_some() { Some(ck) } else { delivered }
     }
     None => delivered
@@ -569,11 +714,11 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let created_at = fields.at
   let waiting = fields.waiting || (author_kind == "person" && self.waiting_seqs.contains(n))
   let raw_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
-  let memo_item = match self.message_memo { Some(m) => m.items.get(n); None => None }
-  let memo_time = match self.message_memo { Some(m) => m.times.get(n); None => None }
+  let memo_item = if n_i32 { match self.message_memo { Some(m) => m.items.get(n32); None => None } } else { None }
+  let memo_time = if n_i32 { match self.message_memo { Some(m) => m.times.get(n32); None => None } } else { None }
   let local_agent = author_kind == "agent" && sent.is_none() && fields.card.is_none() &&
   raw_atts.length() == 0 && !self.entry_edits.contains(n) && !self.edit_overlays.contains(n)
-  if local_agent && self.message_memo is Some(memo) {
+  if local_agent && n_i32 && self.message_memo is Some(memo) {
     match memo_item {
       Some(old) if old.local_agent && physical_equal(old.source, raw) && !old.md_provisional &&
       old.origin == self.notice_ctx.origin && memo.names == self.names &&
@@ -581,8 +726,8 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
       old.outgoing == outgoing_ck && old.agent == message_agent && old.text == text && text.index_of("<@") < 0 => {
         match memo_time {
           Some(t) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang => {
-            self.times_kept.set(n, t)
-            self.kept.set(n, old)
+            self.times_kept.set(n32, t)
+            self.kept.set(n32, old)
             self.messages.push(old.value)
             return
           }
@@ -593,18 +738,20 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     }
   }
   let mut cached_ago : Option[String] = None
-  match (memo_time, memo_item) {
-    (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang &&
-    physical_equal(old.source, raw) && old.offset == self.utc_offset_min && old.lang == self.lang => {
-      self.times_kept.set(n, t)
-      cached_ago = Some(old.ago)
+  if n_i32 {
+    match (memo_time, memo_item) {
+      (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang &&
+      physical_equal(old.source, raw) && old.offset == self.utc_offset_min && old.lang == self.lang => {
+        self.times_kept.set(n32, t)
+        cached_ago = Some(old.ago)
+      }
+      _ => ()
     }
-    _ => ()
   }
   let ago = match cached_ago {
     Some(a) => a
     None => {
-      let made_at = message_made_at(self.message_memo, self.times_kept, n, raw, self.now_ms, self.utc_offset_min, self.lang)
+      let made_at = if n_i32 { message_made_at(self.message_memo, self.times_kept, n32, raw, self.now_ms, self.utc_offset_min, self.lang) } else { self.now_ms }
       if created_at > 0L { format_relative_time(created_at, made_at, self.utc_offset_min, self.lang) } else { "" }
     }
   }
@@ -633,7 +780,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   }
   let agy_waiting = agy_expanded.is_none() && self.agy_agents.length() > 0 && find_agy_file_input_attachment(raw_atts).is_some()
   let cacheable = !system_flag && fields.card.is_none() && !agy_waiting
-  if cacheable {
+  if cacheable && n_i32 {
     match memo_item {
       Some(old) if (physical_equal(old.source, raw) || base_codec::json_eq(old.source, raw)) &&
       old.origin == self.notice_ctx.origin &&
@@ -641,7 +788,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
       old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
       old.value.by == by &&
       !old.md_provisional => {
-        self.kept.set(n, old)
+        self.kept.set(n32, old)
         self.messages.push(old.value)
         return
       }
@@ -706,7 +853,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
       may_drop = true
     }
     foldable_fail = nn.failed && nn.said.is_none() && nn.lines.is_none()
-    let same_thread = base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())
+    let same_thread = base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread_i64)
     let notice_key = match code {
       Some(c) => j_str(c, "key")
       None => ""
@@ -717,28 +864,28 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     }
     match code {
       Some(c) if author_kind != "system" && fields.ts.is_some() &&
-      (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())) => {
+      (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread_i64)) => {
         if notice_code_passes(c) {
-          self.passing.push(n.to_int64())
+          self.passing.push(n)
           may_drop = true
         }
         if is_cap_choice(c) {
-          self.cap_choices.push(n.to_int64())
+          self.cap_choices.push(n)
         } else if is_borrow_retry_code(c) {
-          self.borrow_choices.push(n.to_int64())
+          self.borrow_choices.push(n)
         } else {
           let ckey = j_str(c, "key")
           if ckey == "station.notice.compacted" {
-            self.compacted_at = n.to_int64()
+            self.compacted_at = n
           } else if is_afresh_or_clear_notice_key(ckey) {
-            self.afreshed_at = n.to_int64()
+            self.afreshed_at = n
             self.afreshed_at_ms = created_at
           } else {
             match ckey {
-              "station.notice.accountCapChoiceUnavailable" => self.cap_answers.push(n.to_int64())
-              "station.notice.accountRateCapStopped" => self.cut_short.push(n.to_int64())
-              "station.notice.rateLimitWhen" | "station.notice.rateLimitWithWhy" => if nn.then.is_some() && quota_needs_manual_retry(c) { self.manual_quota.push(n.to_int64()) }
-              "station.move.stoppedChat" | "station.move.stoppedChatHere" => self.stops.push(n.to_int64())
+              "station.notice.accountCapChoiceUnavailable" => self.cap_answers.push(n)
+              "station.notice.accountRateCapStopped" => self.cut_short.push(n)
+              "station.notice.rateLimitWhen" | "station.notice.rateLimitWithWhy" => if nn.then.is_some() && quota_needs_manual_retry(c) { self.manual_quota.push(n) }
+              "station.move.stoppedChat" | "station.move.stoppedChatHere" => self.stops.push(n)
               _ => ()
             }
           }
@@ -773,8 +920,8 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   }
   let value = core_bus::TypedChatMessage::{
     outgoing: outgoing_ck,
-    seq: n.to_int64(),
-    thread: self.thread.to_int64(),
+    seq: n,
+    thread: self.thread_i64,
     ts,
     author_kind,
     author,
@@ -810,14 +957,14 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     proposal: tv_proposal(fields.proposal),
   }
   if need_md_later {
-    self.md_later.push(MdLater::{ at: self.messages.length(), seq: n, text })
+    self.md_later.push(MdLater::{ at: self.messages.length(), seq: n32, text })
   }
   self.messages.push(value)
   match self.message_memo {
     Some(m) => {
       m.made += 1
-      if cacheable {
-        self.kept.set(n, ShownMessage::{ source: raw, text, origin: self.notice_ctx.origin, local_agent, legacy_sender, lang: self.lang, offset: self.utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck, agent: message_agent, md_provisional, value })
+      if cacheable && n_i32 {
+        self.kept.set(n32, ShownMessage::{ source: raw, text, origin: self.notice_ctx.origin, local_agent, legacy_sender, lang: self.lang, offset: self.utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck, agent: message_agent, md_provisional, value })
       }
     }
     None => ()
@@ -830,20 +977,59 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   let outbox_out : Array[core_bus::TypedOutgoing] = []
   let outbox_raw : Array[base_codec::Json] = []
   if self.raw_outbox_items.length() > 0 {
-    let settled = settle_outbox(self.raw_outbox_items, self.written, self.confirmed_cks, if self.raw_entries.length() > 0 { self.raw_entries[self.raw_entries.length()-1].0 } else { 0 }, refused_keys=self.refused_keys, inline_echo_paths=Some(self.inline_echo_paths))
+    let last_n = if self.raw_entries.length() > 0 { pps_clamp_i32(self.raw_entries[self.raw_entries.length() - 1].0) } else { 0 }
+    let settled0 = settle_outbox(self.raw_outbox_items, self.written, self.confirmed_cks, last_n, refused_keys=self.refused_keys, inline_echo_paths=Some(self.inline_echo_paths))
+    let arrived_i64 : Array[(String, Int64)] = []
+    let settled = if self.confirmed_cks_i64.length() == 0 {
+      for i in 0..<settled0.arrived.length() {
+        arrived_i64.push((settled0.arrived[i].0, settled0.arrived[i].1.to_int64()))
+      }
+      settled0
+    } else {
+      let kept_w : Array[base_codec::Json] = []
+      let arrived_w = settled0.arrived.copy()
+      let send_keys_w = settled0.arrived_send_keys.copy()
+      let paths_w = settled0.arrived_inline_paths.copy()
+      let mut changed_w = settled0.changed
+      for i in 0..<settled0.arrived.length() {
+        arrived_i64.push((settled0.arrived[i].0, settled0.arrived[i].1.to_int64()))
+      }
+      for item in settled0.kept {
+        let ck = j_opt_str(item, "clientKey").unwrap_or(j_str(item, "id"))
+        match self.confirmed_cks_i64.get(ck) {
+          Some(n64) => {
+            arrived_w.push((ck, pps_clamp_i32(n64)))
+            arrived_i64.push((ck, n64))
+            let idem = j_str(item, "idem")
+            send_keys_w.push(if idem.length() > 0 { idem } else { ck })
+            paths_w.push(None)
+            changed_w = true
+          }
+          None => kept_w.push(item)
+        }
+      }
+      SettledOutbox::{ kept: kept_w, arrived: arrived_w, arrived_send_keys: send_keys_w, arrived_inline_paths: paths_w, changed: changed_w }
+    }
     if settled.changed {
-      match self.settle { Some(f) => match f(self.station, self.thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
-      let ids : Map[Int, String] = Map::new()
+      match self.settle_i64 {
+        Some(f64) => match f64(self.station, self.thread_i64, settled, arrived_i64) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        None => if self.thread_i64 >= -2147483648L && self.thread_i64 <= 2147483647L {
+          match self.settle { Some(f) => match f(self.station, self.thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
+        }
+      }
+      let ids_i64 : Map[Int64, String] = Map::new()
+      for pair in arrived_i64 {
+        if pair.1 > 0L { ids_i64.set(pair.1, pair.0) }
+      }
       for i in 0..<settled.arrived.length() {
         let (ck, seq) = settled.arrived[i]
-        ids.set(seq, ck)
         let is_inline = i < settled.arrived_inline_paths.length() && settled.arrived_inline_paths[i].is_some()
-        if !is_inline {
+        if !is_inline && seq > 0 {
           match self.message_memo { Some(m) => m.remember(seq, ck); None => () }
         }
       }
       for i in 0..<messages.length() {
-        match ids.get(messages[i].seq.to_int()) {
+        match ids_i64.get(messages[i].seq) {
           Some(ck) => messages[i] = core_bus::TypedChatMessage::{ ..messages[i], outgoing: Some(ck) }
           None => ()
         }
@@ -971,16 +1157,16 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     if m.seq > 0L && (first_seq == 0L || m.seq < first_seq) { first_seq = m.seq }
   }
   let mut unread_line : Option[Int64] = None
-  if self.read_cursor > 0 && !(self.has_more && (shown_messages.length() == 0 || first_seq > (self.read_cursor + 1).to_int64())) {
+  if self.read_cursor > 0L && !(self.has_more && (shown_messages.length() == 0 || first_seq > self.read_cursor + 1L)) {
     for m in shown_messages {
       let end = match m.notice { Some(n) => n.last_seq.unwrap_or(m.seq); None => m.seq }
-      if end > self.read_cursor.to_int64() && m.created_at <= self.now_ms && !m.mine && !is_non_unread_notice(m) {
+      if end > self.read_cursor && m.created_at <= self.now_ms && !m.mine && !is_non_unread_notice(m) {
         unread_line = Some(m.seq)
         break
       }
     }
   }
-  let finite_offset : Option[Double] = match (self.at, self.at_offset) {
+  let finite_offset : Option[Double] = match (self.at_i64, self.at_offset) {
     (Some(_), Some(off)) if off == off && off - off == 0.0 => Some(off)
     _ => None
   }
@@ -991,17 +1177,33 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     }
     None => ()
   }
+  match self.out_thread_read_i64 {
+    Some(cell) => {
+      cell.clear()
+      cell.push(if self.read_cursor > 0L { Some(self.read_cursor) } else { None })
+    }
+    None => ()
+  }
   let thread_out = match self.thread_rec {
     Some(tr) => {
       let t_ca = tv_i64(self.thread_json, "createdAt")
       let lm_ca = match base_codec::json_get(self.thread_json, "lastMessage") { Some(lm) => tv_i64(lm, "createdAt"); None => None }
       (self.reads.on_thread_times)(t_ca, lm_ca)
-      Some(tv_thread_shown(tr.id, tr.surface.unwrap_or("chat"), tr.unread.unwrap_or(0), self.thread_json))
+      Some(tv_thread_shown_i64(self.thread_i64, tr.surface.unwrap_or("chat"), tr.unread.unwrap_or(0), self.thread_json))
     }
     None => None
   }
+  let chat_id_opt = if self.suppress_chat_id {
+    None
+  } else {
+    match self.chat_meta {
+      Some(cm) => { let cid = j_str(cm, "id"); if cid.length() > 0 { Some(cid) } else { None } }
+      None => None
+    }
+  }
   let built = core_bus::TypedChatView::{
     ..empty_chat_view(self.viewer_email, title, self.online, false),
+    chat_id: chat_id_opt,
     archived: self.eff_archived_bool,
     pinned,
     muted,
@@ -1011,10 +1213,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     messages: core_bus::Rows::of(shown_messages),
     elsewhere: core_bus::Rows::of(elsewhere),
     more: self.has_more,
-    first_entry: match self.oldest_opt { Some(x) => Some(x.to_int64()); None => None },
-    last_entry: match self.newest_opt { Some(x) => Some(x.to_int64()); None => None },
+    first_entry: self.oldest_opt,
+    last_entry: self.newest_opt,
     newer: self.newer,
-    at: match self.at { Some(x) => Some(x.to_int64()); None => None },
+    at: self.at_i64,
     at_offset: finite_offset,
     unread_line,
     outbox: core_bus::Rows::of(outbox_out),

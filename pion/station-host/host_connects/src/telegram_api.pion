@@ -66,9 +66,9 @@ let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
 // so `live_connects` and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
 let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, Result[ImmBytes, String]]] = Mutex::new(Map::new())
 
-/// Whether built-in Telegram plugin mode is requested (explicit opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1`).
+/// Whether built-in Telegram plugin mode is requested (default on; set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back to native).
 pub fn telegram_plugin_enabled() -> Bool {
-  station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") == Some("1")
+  station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") != Some("0")
 }
 
 /// Loads the built-in `connect_telegram.wasm` bytes and verifies non-empty content and exact SHA-256 match.
@@ -122,7 +122,7 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
   }
 }
 
-/// Whether built-in Telegram plugin mode is active: requires `STILLFAIL_TELEGRAM_PLUGIN=1` AND verified Wasm.
+/// Whether built-in Telegram plugin mode is active: enabled unless `STILLFAIL_TELEGRAM_PLUGIN=0`, AND verified Wasm.
 /// Falls back to the native worker with a clear log if the module fails SHA-256 verification or an override path is invalid.
 pub fn telegram_plugin_active(w : World) -> Bool {
   if !telegram_plugin_enabled() { return false }

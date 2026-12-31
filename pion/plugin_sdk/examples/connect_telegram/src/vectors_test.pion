@@ -1,6 +1,6 @@
 // Core vectors copied verbatim from `station/test/fixtures/telegram-vectors.json`.
 // Verified against source fixture by `scripts/examples.sh` (all 20 non-`note` groups accounted for;
-// 10 groups remain host/builtin-only; plugin mode stays opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1`):
+// 10 groups remain host/builtin-only; plugin mode is default on, set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back):
 // AUDIT: markdown -> plugin (tg_vec_markdown, 32 cases, tg_to_markdown_v2)
 // AUDIT: chunks -> plugin (tg_vec_chunks, 4 cases, tg_markdown_chunks)
 // AUDIT: fallbacks -> plugin (tg_vec_fallbacks, 6 cases, tg_fallback_chunks)

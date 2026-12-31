@@ -158,11 +158,11 @@ test "chat_opened_carry: a read asked or told of a chat it opened keeps every on
   let held = core.opened_meta.held()
   om_must(held == 24, "held")
   // (read here at once: the leader's, then a sub-chat's)
-  match core.show_read_asked("ws/a", 7, 30) {
+  match core.show_read_asked("ws/a", 7L, 30L) {
     sql::SqlResult::Ok(true) => ()
     _ => panic("chat_opened_carry: read asked")
   }
-  match core.show_read_asked("ws/a", 102, 100) {
+  match core.show_read_asked("ws/a", 102L, 100L) {
     sql::SqlResult::Ok(true) => ()
     _ => panic("chat_opened_carry: read asked (sub)")
   }
@@ -277,11 +277,11 @@ test "chat_opened_carry: ask, undo, confirm and read keep the list and page, sub
     let id = entry.id
     let before = core.chat_gen_now()
     match action {
-      "ask" => match core.show_read_asked(CO_ST, 7, 30) {
+      "ask" => match core.show_read_asked(CO_ST, 7L, 30L) {
         sql::SqlResult::Ok(true) => ()
         _ => panic("ask")
       }
-      "undo" => om_must(core.undo_read_asked().length() == 1, "undo")
+      "undo" => om_must(match core.undo_read_asked() { sql::SqlResult::Ok(xs) => xs.length() == 1; sql::SqlResult::Err(_) => false }, "undo")
       "confirm" => match core.commit_thread_read(CO_ST, 102, 100, 0) {
         sql::SqlResult::Err(e) => panic(e.message)
         _ => ()

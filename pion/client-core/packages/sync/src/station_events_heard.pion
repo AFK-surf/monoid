@@ -137,6 +137,8 @@ fn StationEvents::handle_deferred_commit_loss(self : StationEvents) -> Unit {
 }
 
 fn StationEvents::handle_deferred_commit_loss_if_any(self : StationEvents) -> Bool {
+  if let Some(cb) = self.woke.on_soon_rolled_back { cb() }
+  self.sync_soon_confirmed_null_sigs()
   if !self.mirror_sync_soon_losses() {
     return false
   }
@@ -256,6 +258,7 @@ fn StationEvents::mirror_in_tx_held[T](
                   self.mirror.pending_commit = false
                   self.heard_pending_commit = false
                   self.mirror.heard_solo_batch = None
+                  self.sync_soon_confirmed_null_sigs()
                 }
               }
             }

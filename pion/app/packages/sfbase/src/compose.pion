@@ -989,7 +989,7 @@ fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
   guard station != "" && key.starts_with(prefix) else { return false }
   let session = ({ let xs = key; utf16::slice(xs, utf16::len(prefix), utf16::len(xs)) })
   guard session != "" else { return false }
-  let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "" })
+  let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" })
   match collections::ordered_map_get_mapkey(chat_heads.kept, head_key) {
     Some(entries) => {
       for e in entries {

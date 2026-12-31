@@ -271,7 +271,7 @@ fn ClientCore::revision_page(
           _ => ()
         }
       } else {
-        match put_entry(b, st, th.to_int64(), n, raw, sources) {
+        match put_entry(b, st, th.to_int64(), n.to_int64(), raw, sources) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }

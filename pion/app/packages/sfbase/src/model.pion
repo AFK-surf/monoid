@@ -79,6 +79,8 @@ pub struct ChatItem {
   /// Its last message's seq (`last.seq`): what its row's 标为已读 reads up to (`chat.read`).
   pub last_seq : Option[Double]
   pub last_seq_i64 : Option[Int64]
+  pub last_ts : String
+  pub last_client_key : String
   /// What it waits on the viewer for, not let go (its whole row's `askSeq`, a card's or an agent's need alike, `chatRow`
   /// alone; from a core before it, its card's `decision.seq`): what its row's 忽略待处理 lets go (`decision.dismiss`).
   /// None on a list's lean row.
@@ -341,7 +343,7 @@ pub fn subchats_search_view(v : Option[codec::Json]) -> Option[SubchatsSearchVie
 /// A single `Opener` object from JSON.
 fn opener_item(o : Option[codec::Json]) -> Opener {
   Opener::{
-    chat: ChatRef::{ station: settings::text(o, "station"), session: settings::text(o, "session"), title: settings::text(o, "title"), station_name: "" },
+    chat: ChatRef::{ station: settings::text(o, "station"), session: settings::text(o, "session"), title: settings::text(o, "title"), station_name: "", chat_id: "" },
     text: settings::text(o, "text"),
     archived: settings::flag(o, "archived"),
     note: settings::text(o, "note"),
@@ -507,6 +509,11 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
       }
       Some(codec::Json::Number(n, Option::None)) => Some(n.to_int64())
       _ => Option::None
+    },
+    last_ts: settings::text(settings::field(s, "last"), "ts"),
+    last_client_key: {
+      let c = settings::text(settings::field(s, "last"), "clientKey")
+      if c != "" { c } else { settings::text(settings::field(s, "last"), "idem") }
     },
     // (what waits on the viewer: the row's `askSeq` where its core says it, a card's or what an agent needs alike;
     // else, from a core before it, its card's)
@@ -745,6 +752,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
       }
     })
   }
+  note_chat_list_sessions(days)
   ChatsView::{
     stations: settings::items(s, "stations").length(),
     days: days,

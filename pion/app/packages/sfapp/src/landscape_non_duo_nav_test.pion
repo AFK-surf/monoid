@@ -93,7 +93,7 @@ test "landscape_non_duo: a chat's side panel in use beside a Duo's short column,
   let t = landscape_phone("chat", 466.0, 678.0, true, handed)
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":70}}")
   t.run_for(ui::move_most_ms)
-  side_change(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }, "open", Some("s-c1"))
+  side_change(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }, "open", Some("s-c1"))
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
   t.frame()
   t.run_for(ui::move_most_ms)

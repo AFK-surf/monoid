@@ -24,7 +24,7 @@ test "a chat's jobs asked to open where its workspace's org hid jobs: no sheet, 
     asked.push(name)
     done(Ok(codec::Json::Null))
   })
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }
   let depth = sf::panel_depth()
   open_chat_jobs(src, r)
   (sfbase::chat_jobs_open.v)(src, r, 400.0)

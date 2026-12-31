@@ -272,7 +272,7 @@ test "upsert real: opened pack diff delete and insert plans stay on covering ind
   let add_plan = add_lines.join("\n")
   ur_must(add_plan.contains("CO-ROUTINE w"), "add_diff materializes w as co-routine: " + add_plan)
   ur_must(corr_count == 1, "add_diff evaluates correlated named probe once: " + corr_count.to_string() + "\n" + add_plan)
-  ur_must(add_plan.contains("SEARCH chat_opened_named USING PRIMARY KEY"), "add_diff probes named PK: " + add_plan)
+  ur_must(add_plan.contains("SEARCH chat_opened_named USING PRIMARY KEY") || add_plan.contains("SEARCH chat_opened_named USING COVERING INDEX sqlite_autoindex_chat_opened_named_1") || add_plan.contains("SEARCH chat_opened_named USING INDEX sqlite_autoindex_chat_opened_named_1"), "add_diff probes named PK: " + add_plan)
   ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_parent"), "add_diff uses covering parent index: " + add_plan)
   ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_dirty"), "add_diff uses covering dirty index: " + add_plan)
   ur_must(!add_plan.contains("USING INDEX chat_opened_edge_parent") && !add_plan.contains("USING INDEX chat_opened_edge_dirty") && !add_plan.contains("SCAN chat_opened_edge"), "add_diff has no non-covering edge scan: " + add_plan)

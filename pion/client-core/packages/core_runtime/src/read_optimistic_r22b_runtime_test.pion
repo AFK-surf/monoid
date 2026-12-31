@@ -1,0 +1,70 @@
+// Round 22b real `runtime_subs` E2E tests for wide-seq entries, wide cold open, and wide 403 rollback (P1-5).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+test "r22b P1-5: runtime_subs receives wide entry 2147483648, wide cold open, and wide 403 rollback frames" {
+  let requests : Array[(String, String, String)] = []
+  let (sess, station, _) = marks_scene("r22b-wide-runtime", requests=requests)
+  let st = IT_WS1 + "/" + IT_ST1
+  let db = sess.core.db
+  // 1. Seed narrow thread 7 displaying 2147483647, open runtime chat sub.
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 7, 1, 2147483647, 0, 1, 1000, 1000, 'ember', 'w7', '{\"id\":7,\"surface\":\"ember\",\"last\":2147483647,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'w7', 1, 'w7', 7, 1, 1, 'done', '{\"id\":\"w7\",\"session\":\"w7\",\"thread\":7,\"mine\":true,\"last\":{\"seq\":2147483647}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 7, 2147483647, '{\"thread\":7,\"n\":2147483647,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"tail-i32\",\"at\":1000}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  refresh_open(201, "chat", st, "\"thread\":7")
+  fsl_wakes(sess)
+  must_hold(fus_lines(201L).join("").contains("tail-i32"), "initial thread 7 frame rendered")
+  unsafe { pion_rt_test_emitted_clear() }
+  // Deliver ONLY wide entry 2147483648 (no list event!) through real StationEvents::apply_sse_batch.
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("expected station events") }
+  let w_ev = wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"entries\":[{\"n\":2147483648,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"wide-next-msg\",\"at\":1001}]}" }
+  must_hold(ev.apply_sse_batch([w_ev]) is sql::SqlResult::Ok(_), "apply_sse_batch ok")
+  fsl_wakes(sess)
+  let got_w7 = fus_lines(201L).join("")
+  must_hold(got_w7.contains("wide-next-msg") && got_w7.contains("2147483648"), "runtime_subs chat frame received wide entry 2147483648: " + got_w7)
+
+  // 2. Wide thread 4294967297 empty cold GET succeeds -> runtime_subs receives message frame.
+  let wth = 4294967297L
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 4294967297, 1, 5, 0, 1, 2000, 2000, 'ember', 'wt1', '{\"id\":4294967297,\"surface\":\"ember\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'wt1', 2, 'wt1', 4294967297, 1, 1, 'done', '{\"id\":\"wt1\",\"session\":\"wt1\",\"thread\":4294967297,\"mine\":true,\"last\":{\"seq\":5}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  unsafe { pion_rt_test_emitted_clear() }
+  refresh_open(202, "chat", st, "\"thread\":4294967297")
+  fsl_wakes(sess)
+  must_hold(sess.core.chat_sub_resolved_target_i64(202L) == Some((st, Some(wth))), "wide chat sub resolved target kept full Int64")
+  let path_w = "/threads/4294967297/entries?limit=50"
+  must_hold(station.count(path_w) > 0, "wide cold open requested GET " + path_w)
+  station.answer(path_w, 200, "{\"id\":4294967297,\"last\":5,\"entries\":[{\"thread\":4294967297,\"n\":5,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"wide-cold-hello\",\"at\":2000}]}")
+  fsl_wakes(sess)
+  let got_wc = fus_lines(202L).join("")
+  must_hold(got_wc.contains("wide-cold-hello"), "runtime_subs received wide cold open message: " + got_wc)
+
+  // 3. Wide thread 4294967297 manual read + async 403 rollback -> runtime_subs receives updated frames.
+  pf_send("{\"id\":203,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":204,\"subscribe\":{\"topic\":\"workspaceMarks\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send("{\"id\":205,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st + "\",\"thread\":4294967297,\"seq\":5}}")
+  fsl_wakes(sess)
+  let rpath = "/threads/4294967297/read"
+  must_hold(station.count(rpath) > 0, "wide read dispatched PUT " + rpath)
+  unsafe { pion_rt_test_emitted_clear() }
+  station.answer(rpath, 403, "{\"error\":\"forbidden\"}")
+  fsl_wakes(sess)
+  let got_chats = fus_lines(203L).join("")
+  let got_marks = fus_lines(204L).join("")
+  must_hold(got_chats.contains("wt1") && got_marks.contains("4294967297") && got_marks.contains("\"unread\""), "runtime_subs received wide 403 rollback chats/marks frames; marks=" + got_marks)
+  let mut unread_after = -1
+  if let sql::SqlResult::Ok(Some(u)) = store::row_typed(db, "SELECT unread FROM chat WHERE station = ? AND id = 'wt1'", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    unread_after = u
+  }
+  must_hold(unread_after == 1, "wt1 rolled back to unread=1 after 403, got: " + unread_after.to_string())
+  stop_runtime_session(sess)
+  set_current_session(None)
+}

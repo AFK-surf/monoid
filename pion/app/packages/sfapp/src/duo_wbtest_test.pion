@@ -48,7 +48,7 @@ fn native_chat(w : Double, h : Double, able : Bool, side? : Double, mode? : Stri
 
   new_run()
   let src = sffixture::fixture(mode)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, scale=scale, platform=platform, window_corner=corner, window_corners?=corners, nav_able=able, loc="src/sfapp/duo_wbtest.mbt:39:11-39:151@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":\{dmath::format_double_shortest(side)}}}")
   t.run_for(ui::move_most_ms)
@@ -808,7 +808,7 @@ test "an iPhone Duo: the chat's info chosen in the system's column opens its pop
 ///|
 test "Duo side panel switch closes all tabs even when a job is in front of its history" {
   let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-tabs-side")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   if !(side_now(r) == (["s-c1", "jobs"], "jobs")) { panic("assert_eq failed at duo_wbtest.mbt:745") }
   if !(nav_icon_of(t, "page/chat/history", field="title") == Some(sf::t("web-pages.chat.closePanel"))) { panic("assert_eq failed at duo_wbtest.mbt:746") }
   t.post(hostapi::system_channel, "{\"nav\":\"page/chat/history\"}")
@@ -848,7 +848,7 @@ test "an iPhone Duo: the workspace's button has a dot while another workspace ha
       base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let q = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:788:11-788:100@stillfail")
   q.set_nav_able(true)
   q.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -922,7 +922,7 @@ test "an iPhone Duo on its side: the side panel closed while in use slides off a
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("assert_eq failed at duo_wbtest.mbt:859") }
   let (x0, _, _, _) = t.holes()[0]
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   side_change(r, "clear", Option::None)
   t.run_for(ui::move_most_ms / 2.0)
   // on its way: the page coming back, the panel's page still drawn, further right
@@ -947,7 +947,7 @@ test "an iPhone Duo: switching workspace from an open chat never restores the ol
       base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:893:11-893:100@stillfail")
   t.set_nav_able(true)
   t.set_rows_on_pixels(true)
@@ -987,7 +987,7 @@ test "Duo HTML preview exposes close source and download in native bars" {
 test "Duo new chat with a long draft and attachment keeps send above the keyboard" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:933:11-933:100@stillfail")
   t.set_nav_able(true)
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -1225,7 +1225,7 @@ test "Duo short system column keeps the complete chat menu reachable" {
 ///|
 test "Duo's short column: the open side panel's close in the column, last of the page's, none of the panel's own" {
   let t = native_chat(466.0, 678.0, true, side=70.0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let close = sf::t("web-pages.chat.closePanel")
   if !(nav_icon_of(t, "page/side/close") is Option::None) { panic("assertion failed at duo_wbtest.mbt:1154: expected true") }
   side_change(r, "open", Some("s-c1"))
@@ -1364,7 +1364,7 @@ test "an iPhone Duo on its side: another chat opened, its view read a while late
     }
     base.topic(name, params).get().snapshot()
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1294:11-1294:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1504,7 +1504,7 @@ test "a picture looked at on an iPhone Duo, the language changed while it is (th
       _ => got
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1437:11-1437:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1650,7 +1650,7 @@ test "Duo background-only chat hides page/chat/jobs in the system's column" {
     }
     got
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1578:11-1578:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1742,7 +1742,7 @@ test "a new chat where the stations lend their files, no system's bars: its 文�
 test "an iPhone Duo upright: a picture waiting in the composer, rounder than a card at the screen's foot, keeps a block's corners, standing in concentric with it" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, window_corner=59.0, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1655:11-1655:135@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
@@ -1816,7 +1816,7 @@ fn duo_browser_tab() -> (ui::Tester, signals::Ref[Int], signals::Ref[Int]) {
     cancels.v += 1
     (base.cancel)(id)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1728:11-1728:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -2018,7 +2018,7 @@ test "an iPhone Duo upright: a web service over the whole window hands close and
       if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("assert_eq failed at duo_wbtest.mbt:1916") }
       if !(t.nav_said().contains("\"bare\":false")) { panic("assertion failed at duo_wbtest.mbt:1917: " + t.nav_said()) }
       // (re-opened in tab_full and closed via native close: restores the chat's bars)
-      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
       sfbase::tab_full_open(r, "service:j-web")
       t.run_for(ui::move_most_ms)
       t.run_for(ui::move_most_ms)
@@ -2511,7 +2511,7 @@ test "Duo inbox bell saves previous tab stack, closes chat overlays, and slides 
     panic("expected an open chat under place/chats before tapping bell")
   }
   // Switch to s-c2 (distinct from actionable inbox item s-c1) so auto-land and stack restore are provably distinct.
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   let saved_stack = sfbase::app.nav.pages()
   // Open chat info popover via real native bar action.
@@ -3192,7 +3192,7 @@ test "side_terminal_full_window_roundtrip: opening side terminal full-window and
       (base.stream)(name, params, bytes, on_val, done)
     },
   }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -3268,8 +3268,8 @@ test "parked_side_terminal_roundtrip: parked chat A restores size from remote, a
       (base.stream)(name, params, bytes, on_val, done)
     },
   }
-  let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-  let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" }
+  let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(a)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -3354,8 +3354,8 @@ test "multi_window_minimize_focus: minimizing main window yields term-2 resize t
       (base.stream)(name, params, bytes, on_val, done)
     },
   }
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" }
   let term_at = sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }
   let term_tab = "terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"
   sfbase::open_chat(other)

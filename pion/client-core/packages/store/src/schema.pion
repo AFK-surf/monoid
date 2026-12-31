@@ -327,7 +327,9 @@ pub fn sql_chat_opened_named_drop_upd() -> String {
   "END;"
 }
 
-pub fn sql_ensure_chat_opened_named() -> String {
+/// Normal rowid table so binary search on `PRIMARY KEY (station, req_id)` never reads overflow pages under
+/// `SQLITE_DIRECT_OVERFLOW_READ` and `chat_opened_named_drop_ins` uses `chat_opened_named_id` instead of scanning the station.
+pub fn sql_create_chat_opened_named() -> String {
   "CREATE TABLE IF NOT EXISTS chat_opened_named (\n" +
   "  station TEXT NOT NULL,\n" +
   "  req_id TEXT NOT NULL,\n" +
@@ -340,7 +342,17 @@ pub fn sql_ensure_chat_opened_named() -> String {
   "  mine INTEGER NOT NULL,\n" +
   "  json TEXT,\n" +
   "  PRIMARY KEY (station, req_id)\n" +
-  ") WITHOUT ROWID;\n" +
+  ");"
+}
+
+pub fn sql_rebuild_chat_opened_named() -> String {
+  "DROP TABLE IF EXISTS chat_opened_named;\n" +
+  sql_create_chat_opened_named() + "\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_named_id ON chat_opened_named (station, id);"
+}
+
+pub fn sql_ensure_chat_opened_named() -> String {
+  sql_create_chat_opened_named() + "\n" +
   "DELETE FROM chat_opened_named;\n" +
   "CREATE INDEX IF NOT EXISTS chat_opened_named_id ON chat_opened_named (station, id);\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_ins AFTER INSERT ON chat\n" +
@@ -404,7 +416,10 @@ pub fn ensure_moved(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
   match db.exec(sql_ensure_shared_sidecar()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ensure_sync_tag(db)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("shared_mark", true)
+      ensure_sync_tag(db)
+    }
   }
 }
 

@@ -712,7 +712,7 @@ pub fn workspace_joined(src : Source, ws : String) -> Bool {
 ///|
 /// A chat by its station's address and session, its title and station's name the chat's own once it shows.
 pub fn chat_ref(station : String, session : String) -> ChatRef {
-  ChatRef::{ station: station, session: session, title: "", station_name: "" }
+  ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }
 }
 
 ///|

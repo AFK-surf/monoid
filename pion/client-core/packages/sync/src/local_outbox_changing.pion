@@ -370,28 +370,25 @@ fn LocalOutbox::drop_completed_overlays(self : LocalOutbox, st : String, drop_id
   self.notify_overlay_changed(st, self.merge_overlay_threads(dropped))
 }
 
-fn dov_int(j : base_codec::Json, k : String) -> Option[Int] {
-  match j_opt_int64(j, k) {
-    Some(v) => Some(v.to_int())
-    None => None
-  }
+fn dov_i64(j : base_codec::Json, k : String) -> Option[Int64] {
+  j_opt_int64(j, k)
 }
 
 /// The card a let-go or closed card names (`ops.pion`: its body's `n`, else `seq`); none for any other change.
-fn decision_overlay_seq_of(kind : String, raw_json : String) -> Option[Int] {
+fn decision_overlay_seq_of(kind : String, raw_json : String) -> Option[Int64] {
   if kind != "decision.dismiss" && kind != "decision.close" { return None }
   let j = match base_codec::json_parse(raw_json) {
     base_codec::JsonParseResult::Ok(cj) => cj
     base_codec::JsonParseResult::Err(_) => return None
   }
   let body = base_codec::json_get(j, "body").unwrap_or(j)
-  match dov_int(body, "n") {
+  match dov_i64(body, "n") {
     Some(n) => Some(n)
-    None => match dov_int(body, "seq") {
+    None => match dov_i64(body, "seq") {
       Some(n) => Some(n)
-      None => match dov_int(j, "n") {
+      None => match dov_i64(j, "n") {
         Some(n) => Some(n)
-        None => dov_int(j, "seq")
+        None => dov_i64(j, "seq")
       }
     }
   }
@@ -436,8 +433,8 @@ fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay
     Some(n) => n
     None => return false
   }
-  let rec = match ov.resolved_thread {
-    Some(th) => match store::get_chat_by_thread(db, st, th) {
+  let rec = match ov.resolved_thread_i64 {
+    Some(th) => match store::get_chat_by_thread_i64(db, st, th) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(_) => return true
     }
@@ -453,10 +450,10 @@ fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay
         base_codec::JsonParseResult::Err(_) => return true
       }
       if ov.op_kind == "decision.dismiss" && ov.http_method == "DELETE" {
-        return match views::asked_of_row(row) { Some(d) => dov_int(d, "seq") == Some(seq) && views::undecided_of_row(row).length() == 0; None => false }
+        return match views::asked_of_row(row) { Some(d) => dov_i64(d, "seq") == Some(seq) && views::undecided_of_row(row).length() == 0; None => false }
       }
       for d in views::undecided_of_row(row) {
-        if dov_int(d, "seq") == Some(seq) { return true }
+        if dov_i64(d, "seq") == Some(seq) { return true }
       }
       false
     }
@@ -874,6 +871,7 @@ pub fn LocalOutbox::apply_op(
     lane_key: lane,
     resolved_session: res_sess,
     resolved_thread: res_th_i32,
+    resolved_thread_i64: res_th,
     is_restore: is_restore,
     restore_guard: false,
     raw_json: raw,
@@ -1242,4 +1240,41 @@ fn LocalOutbox::dispatch_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
   if !ov.done && ov.done_rev.is_none() {
     self.pump_overlay_lane(rt, ov.lane_key)
   }
+}
+
+/// Update read cursor locally in SQLite and notify the exact target station via `PUT /threads/<thread>/read` `{ n }`
+/// (1:1 with `client/core-ts/src/station/sync.ts` `read`).
+pub fn LocalOutbox::mark_read(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  thread : Int,
+  read_seq : Int,
+  unread_count : Int,
+  station : Option[String] = None,
+) -> sql::SqlResult[Unit] {
+  let st = resolve_station(self.station, station)
+  match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
+  if self.online {
+    match self.transport_for(st) {
+      Some(t) => {
+        let req = chat_read_request(st, thread, read_seq)
+        let req_fn = t.request_k
+        let body = match req.body {
+          Some(b) => base_codec::json_stringify(b).to_bytes()
+          None => Bytes::new(0)
+        }
+        let _ = rt.fork_quiet_named("chat-read:" + st + ":" + thread.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+          req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(_ex : effect::Exit[HttpReply]) -> Unit {
+            k(effect::Exit::Succeeded(()))
+          })
+        })
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(())
 }

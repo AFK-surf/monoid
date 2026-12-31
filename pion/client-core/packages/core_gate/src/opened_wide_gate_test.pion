@@ -1,0 +1,241 @@
+// Regression gate for `chat_opened_pack` and `chat_opened_named` on 4 KiB WAL SQLite (zero test DDL).
+// Verifies rowid layout prevents `WITHOUT ROWID` SeekGE binary-search overflow amplification on both HIT and MISS
+// cold lookups (legacy `WITHOUT ROWID` read 58-238 ops / 214-877 KB for pack lookups and ~295-361 ops / 597-810 KB
+// for `chat_opened_named` batch lookups).
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+test "wide chat_opened_pack and chat_opened_named stay bounded on cold 4 KiB WAL HIT and MISS" {
+  let dir = phys_test_dir()
+  let path = dir + "/opened_wide.db"
+  let ws = "ws1"
+  let st_ids : Array[String] = []
+  for i in 0..<10 { st_ids.push("s" + i.to_string()) }
+  let wss = [(ws, st_ids)]
+  let (ps, core) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open: " + e) }
+  }
+  let db = core.db
+
+  // Assert both tables are created as rowid tables (zero test DDL).
+  for tbl in [store::CHAT_OPENED_PACK, store::CHAT_OPENED_NAMED] {
+    let ddl = match db.all("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", params=[base_codec::json_str(tbl)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+      sql::SqlResult::Ok(_) => { core.stop(); ps.close(); phys_test_gone(dir); panic("missing table: " + tbl) }
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.to_string()) }
+    }
+    if store::sql_has_without_rowid(ddl) {
+      core.stop(); ps.close(); phys_test_gone(dir); panic(tbl + " must not use WITHOUT ROWID: " + ddl)
+    }
+  }
+
+  // Seed 64 parent rows x ~30 KB across the 5 JSON columns in `chat_opened_pack`.
+  let col_pad = perf_repeat_char("p", 5800)
+  for i in 0..<64 {
+    let st = "ws1/s" + (i % 8).to_string()
+    let pid = "parent-" + i.to_string()
+    let fields : Array[base_codec::Json] = [
+      base_codec::json_str(st),
+      base_codec::json_str(pid),
+      base_codec::json_str("zh"),
+      base_codec::json_str("monoid"),
+      base_codec::json_str("sig"),
+      base_codec::json_str(col_pad),
+      base_codec::json_str(col_pad),
+      base_codec::json_str(col_pad),
+      base_codec::json_str(col_pad),
+      base_codec::json_str(col_pad),
+    ]
+    match store::opened_pack_put(db, fields, "[]") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic("pack put: " + e.to_string()) }
+    }
+  }
+
+  // Seed 500 chats with realistic slim_opened_doc payloads (~1.1 KB avg) and populate `chat_opened_named`.
+  let st_cores : Array[sync::ClientCore] = []
+  let chats_by_st : Array[Array[base_codec::Json]] = []
+  for i in 0..<10 {
+    let sid = "s" + i.to_string()
+    let sc = sync::ClientCore::new(ws, "ws1/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
+    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_chat_overview(sid, i) }])
+    st_cores.push(sc)
+    chats_by_st.push([])
+  }
+  let base_ts = 1_789_900_000_000L
+  let msg_long = perf_repeat_char("M", 1200)
+  let msg_short = perf_repeat_char("m", 200)
+  let detail = perf_repeat_char("d", 600)
+  let all_pairs : Array[(String, String)] = []
+  for i in 0..<500 {
+    let si = i % 10
+    let st = "ws1/s" + si.to_string()
+    let cid = "chat-" + i.to_string()
+    all_pairs.push((st, cid))
+    let is_long = (i % 3) == 0
+    chats_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_str(cid)), ("ord", base_codec::json_int(i)),
+      ("thread", base_codec::json_int(100 + i)), ("session", base_codec::json_str("sess-" + i.to_string())),
+      ("title", base_codec::json_str("Chat " + i.to_string())),
+      ("lastActiveAt", base_codec::json_int64(base_ts + i.to_int64())),
+      ("agents", base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("a1")), ("runtime", base_codec::json_str("claude")),
+          ("model", base_codec::json_str("opus")), ("process", base_codec::json_str("cold")),
+          ("lastTurn", base_codec::json_obj([
+            ("startedAt", base_codec::json_int64(1L)), ("endedAt", base_codec::json_int64(2L)),
+            ("ending", base_codec::json_str("all_done")), ("outcome", base_codec::json_str("completed")),
+            ("detail", base_codec::json_str(if is_long { detail } else { "ok" })),
+          ])),
+        ]),
+      ])),
+      ("decision", base_codec::json_obj([
+        ("seq", base_codec::json_int(5)),
+        ("message", base_codec::json_obj([("text", base_codec::json_str(if is_long { detail } else { "go?" }))])),
+      ])),
+      ("last", base_codec::json_obj([
+        ("seq", base_codec::json_int(5)),
+        ("text", base_codec::json_str(if is_long { msg_long } else { msg_short })),
+      ])),
+    ]))
+  }
+  for si in 0..<10 {
+    let _ = st_cores[si].events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats_by_st[si]))]))
+  }
+  let _ = rt_flush_all(db)
+  let pending = store::OpenedMetaPending::new()
+  let _ = store::chat_named_many(db, all_pairs, false, opened_meta=Some(pending))
+  let _ = pending.flush(db)
+  let _ = db.flush_soon()
+  let named_count = perf_int_of(db, "SELECT count(*) FROM chat_opened_named WHERE station <> ?", "")
+  let _ = ps.checkpoint_truncate()
+  core.stop()
+  ps.close()
+  if named_count < 400 {
+    phys_test_gone(dir)
+    panic("expected chat_opened_named populated >= 400, got " + named_count.to_string())
+  }
+
+  // Cold reopen #1: pack MISS (5 different stations)
+  let (ps_pm, c_pm) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen pm: " + e) }
+  }
+  ps_pm.reset_meter()
+  for k in 0..<5 {
+    let got = store::opened_pack_read(c_pm.db, [
+      base_codec::json_str("ws1/s" + k.to_string()),
+      base_codec::json_str("parent-miss-999"),
+      base_codec::json_str("zh"),
+      base_codec::json_str("monoid"),
+    ])
+    if got.is_some() { c_pm.stop(); ps_pm.close(); phys_test_gone(dir); panic("expected miss") }
+  }
+  let pm_ops = ps_pm.read_ops()
+  let pm_bytes = ps_pm.read_bytes()
+  c_pm.stop(); ps_pm.close()
+
+  // Cold reopen #2: pack_at MISS (1x)
+  let (ps_pa, c_pa) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen pa: " + e) }
+  }
+  ps_pa.reset_meter()
+  let got_at = store::opened_pack_at(c_pa.db, [
+    base_codec::json_str("ws1/s4"),
+    base_codec::json_str("parent-miss-999"),
+    base_codec::json_str("zh"),
+    base_codec::json_str("monoid"),
+  ])
+  let pa_ops = ps_pa.read_ops()
+  let pa_bytes = ps_pa.read_bytes()
+  c_pa.stop(); ps_pa.close()
+  if got_at != -1L { phys_test_gone(dir); panic("expected -1L for pack_at miss") }
+
+  // Cold reopen #3: pack HIT (1x)
+  let (ps_ph, c_ph) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen ph: " + e) }
+  }
+  ps_ph.reset_meter()
+  let got_hit = store::opened_pack_read(c_ph.db, [
+    base_codec::json_str("ws1/s4"),
+    base_codec::json_str("parent-36"),
+    base_codec::json_str("zh"),
+    base_codec::json_str("monoid"),
+  ])
+  let ph_ops = ps_ph.read_ops()
+  let ph_bytes = ps_ph.read_bytes()
+  c_ph.stop(); ps_ph.close()
+  if got_hit.is_none() { phys_test_gone(dir); panic("expected hit for parent-36") }
+
+  // Cold reopen #4: chat_opened_named 100 MISS
+  let miss_map : Array[(String, base_codec::Json)] = []
+  let mix_map : Array[(String, base_codec::Json)] = []
+  for si in 0..<10 {
+    let ms : Array[base_codec::Json] = []
+    let mx : Array[base_codec::Json] = []
+    for k in 0..<10 {
+      ms.push(base_codec::json_str("miss-" + (si * 100 + k).to_string()))
+      if k < 7 {
+        mx.push(base_codec::json_str("chat-" + ((k * 50 + si) % 500).to_string()))
+      } else {
+        mx.push(base_codec::json_str("miss-" + (si * 100 + k).to_string()))
+      }
+    }
+    miss_map.push(("ws1/s" + si.to_string(), base_codec::json_arr(ms)))
+    mix_map.push(("ws1/s" + si.to_string(), base_codec::json_arr(mx)))
+  }
+  let (ps_nm, c_nm) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen nm: " + e) }
+  }
+  ps_nm.reset_meter()
+  let nm_rows = match c_nm.db.all(store::sql_chat_opened_named_many(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(miss_map))), base_codec::json_int(0)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => { c_nm.stop(); ps_nm.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  let nm_ops = ps_nm.read_ops()
+  let nm_bytes = ps_nm.read_bytes()
+  c_nm.stop(); ps_nm.close()
+  if nm_rows.length() != 0 { phys_test_gone(dir); panic("expected 0 miss rows") }
+
+  // Cold reopen #5: chat_opened_named 70 HIT + 30 MISS
+  let (ps_nh, c_nh) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen nh: " + e) }
+  }
+  ps_nh.reset_meter()
+  let nh_rows = match c_nh.db.all(store::sql_chat_opened_named_many(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(mix_map))), base_codec::json_int(0)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => { c_nh.stop(); ps_nh.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  let nh_ops = ps_nh.read_ops()
+  let nh_bytes = ps_nh.read_bytes()
+  c_nh.stop(); ps_nh.close()
+  phys_test_gone(dir)
+  if nh_rows.length() != 70 { panic("expected 70 hit rows, got " + nh_rows.length().to_string()) }
+
+  // Tight bounds far below legacy WITHOUT ROWID numbers (pack MISS 5x ~238 ops, pack_at MISS ~58 ops, pack HIT ~72 ops,
+  // named 100 MISS ~295 ops, named 70H+30M ~361 ops).
+  if pm_ops > 15L || pm_bytes > 61440L {
+    panic("opened_pack MISS(5x) read too much: ops=" + pm_ops.to_string() + " bytes=" + pm_bytes.to_string())
+  }
+  if pa_ops > 4L || pa_bytes > 16384L {
+    panic("opened_pack_at MISS(1x) read too much: ops=" + pa_ops.to_string() + " bytes=" + pa_bytes.to_string())
+  }
+  if ph_ops > 24L || ph_bytes > 98304L {
+    panic("opened_pack HIT(1x) read too much: ops=" + ph_ops.to_string() + " bytes=" + ph_bytes.to_string())
+  }
+  if nm_ops > 16L || nm_bytes > 65536L {
+    panic("chat_opened_named MISS(100x) read too much: ops=" + nm_ops.to_string() + " bytes=" + nm_bytes.to_string())
+  }
+  if nh_ops > 60L || nh_bytes > 245760L {
+    panic("chat_opened_named 70H+30M read too much: ops=" + nh_ops.to_string() + " bytes=" + nh_bytes.to_string())
+  }
+}

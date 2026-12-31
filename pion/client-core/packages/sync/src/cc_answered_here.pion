@@ -10,7 +10,7 @@ fn LocalOutbox::sending_after(self : LocalOutbox, st : String, thread : Int, seq
   for m in self.thread_messages(st, thread) {
     if m.final_failed || m.state == "failed" { continue }
     let answers = match m.seq {
-      Some(n) => n > seq
+      Some(n) => n > seq.to_int64()
       None => views::outbox_answers(m.raw_json, seq, "")
     }
     if answers { return true }

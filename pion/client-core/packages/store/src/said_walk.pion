@@ -140,7 +140,7 @@ pub fn said_walk(
     }
   }
   let has_groups = terms.needs_post && terms.unicode_cased && char_groups.length() > 0
-  let extra_where = (if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }) +
+  let extra_where = (if exclude_led { " AND coalesce(c.led, 0) = 0" } else { "" }) +
   (if mine_only { " AND c.mine = 1" } else { "" })
   let scoped = if project.is_some() { extra_where + " AND coalesce(c.project, '') = ?11" } else { extra_where }
   let match_sql = said_match_sql(scoped, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups, include_archived, after_ms, before_ms)

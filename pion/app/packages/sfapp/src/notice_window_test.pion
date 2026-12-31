@@ -711,7 +711,7 @@ test "desktop notice window from the board: the board narrowed and widened while
 
 ///|
 test "desktop notice window from the board: taken back (移回此处) and its card closed or another picked before a frame drew it there: the first window told it shows the chat no more, the other kept, nothing said of the closed window" {
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow", chat_id: "" }
   for fps in [60.0, 120.0] {
     for to_other in [false, true] {
       let at = "\{fps} fps, then \{if to_other { "another card" } else { "the card closed" }}"

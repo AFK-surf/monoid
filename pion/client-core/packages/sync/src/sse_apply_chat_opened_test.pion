@@ -542,7 +542,7 @@ test "sse apply chat opened: local unread clears keep all stations' OpenedTexts 
   let read_step = fn(st : String, thread : Int, n : Int) -> (ClientCore) -> String {
     fn(core : ClientCore) -> String {
       let g0 = core.db.table_generation("chat")
-      match core.show_read_asked(st, thread, n) {
+      match core.show_read_asked(st, thread.to_int64(), n.to_int64()) {
         sql::SqlResult::Ok(shown) => {
           let g1 = core.db.table_generation("chat")
           oct_must(shown && g1 > g0, "show_read_asked must clear unread and advance chat generation")
@@ -637,7 +637,7 @@ test "sse apply chat opened: fail-closed on raw deletes, cross-station rollback,
   p.hot.events.rd.hot_chats.burst = Some(ChatRowsKnown::{ rows: Map::new(), asked: Map::new() })
   p.step("read b during a burst", fn(core : ClientCore) -> String {
     let g0 = core.db.table_generation("chat")
-    match core.show_read_asked(OCT_B, 501, 5) {
+    match core.show_read_asked(OCT_B, 501L, 5L) {
       sql::SqlResult::Ok(shown) => {
         let g1 = core.db.table_generation("chat")
         oct_must(shown && g1 > g0, "read b during burst must advance chat generation")

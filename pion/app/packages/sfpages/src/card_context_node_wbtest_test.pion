@@ -3013,7 +3013,7 @@ test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded vi
 ///|
 test "Step 3 P1: go_to_asks and bell jump land on prose top for bare cards and card top for tall/short contextual cards (480/600/760pt + cover_to)" {
   let saved_look = sf::comma_look_now()
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-jump-s3", title: "发布", station_name: "st1" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-jump-s3", title: "发布", station_name: "st1", chat_id: "" }
   let chat_key = r.station + "\u{1}" + r.session
   let filler_msgs = fn(start : Int, count : Int) -> Array[sfbase::Entry] {
     let out : Array[sfbase::Entry] = []

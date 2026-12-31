@@ -9,7 +9,7 @@ import "views"
 
 let MAX_SLOT_LIVE_SEQS : Int = 512
 
-fn seq_ranges_has(ranges : Array[(Int, Int)], n : Int) -> Bool {
+fn seq_ranges_has(ranges : Array[(Int64, Int64)], n : Int64) -> Bool {
   let mut lo = 0
   let mut hi = ranges.length() - 1
   while lo <= hi {
@@ -26,7 +26,7 @@ fn seq_ranges_has(ranges : Array[(Int, Int)], n : Int) -> Bool {
   false
 }
 
-fn seq_ranges_remove_at(ranges : Array[(Int, Int)], idx : Int) -> Unit {
+fn seq_ranges_remove_at(ranges : Array[(Int64, Int64)], idx : Int) -> Unit {
   let n = ranges.length()
   if idx < 0 || idx >= n {
     return
@@ -39,7 +39,7 @@ fn seq_ranges_remove_at(ranges : Array[(Int, Int)], idx : Int) -> Unit {
   let _ = ranges.pop()
 }
 
-fn seq_ranges_insert_at(ranges : Array[(Int, Int)], idx : Int, item : (Int, Int)) -> Unit {
+fn seq_ranges_insert_at(ranges : Array[(Int64, Int64)], idx : Int, item : (Int64, Int64)) -> Unit {
   let n = ranges.length()
   ranges.push(item)
   let mut j = n
@@ -50,15 +50,15 @@ fn seq_ranges_insert_at(ranges : Array[(Int, Int)], idx : Int, item : (Int, Int)
   ranges[idx] = item
 }
 
-fn seq_ranges_add(ranges : Array[(Int, Int)], n : Int) -> Unit {
+fn seq_ranges_add(ranges : Array[(Int64, Int64)], n : Int64) -> Unit {
   let len = ranges.length()
   if len > 0 {
     let last = ranges[len - 1]
-    if n > last.1 + 1 {
+    if n > last.1 + 1L {
       ranges.push((n, n))
       return
     }
-    if n == last.1 + 1 {
+    if n == last.1 + 1L {
       ranges[len - 1] = (last.0, n)
       return
     }
@@ -80,8 +80,8 @@ fn seq_ranges_add(ranges : Array[(Int, Int)], n : Int) -> Unit {
   if i < len && ranges[i].0 <= n && n <= ranges[i].1 {
     return
   }
-  let merge_prev = i > 0 && ranges[i - 1].1 + 1 == n
-  let merge_next = i < len && n + 1 == ranges[i].0
+  let merge_prev = i > 0 && ranges[i - 1].1 + 1L == n
+  let merge_next = i < len && n + 1L == ranges[i].0
   if merge_prev && merge_next {
     let merged = (ranges[i - 1].0, ranges[i].1)
     ranges[i - 1] = merged
@@ -98,11 +98,11 @@ fn seq_ranges_add(ranges : Array[(Int, Int)], n : Int) -> Unit {
 /// Record live (non-resumed) SSE `event: thread` entry sequence numbers (`attend.ts` `told` without `again`),
 /// strictly bounded to currently open/active `ChatOpenSlot`s so unopened chats retain `0` entries and
 /// unsubscribing evicts all tracked entries immediately (`P2-2`).
-pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String, thread : Int, seqs : Array[Int]) -> Unit {
+pub fn ClientCore::note_live_thread_entries_i64(self : ClientCore, station : String, thread : Int64, seqs : Array[Int64]) -> Unit {
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
-  let slot_opt = match self.chat_open_sync.slots.get(cos_slot_key(canon, thread)) {
+  let slot_opt = match self.chat_open_sync.slots.get(cos_slot_key_i64(canon, thread)) {
     Some(s) => Some(s)
-    None => self.chat_open_sync.slots.get(cos_slot_key(station, thread))
+    None => self.chat_open_sync.slots.get(cos_slot_key_i64(station, thread))
   }
   let slot = match slot_opt {
     Some(s) => s
@@ -123,6 +123,12 @@ pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String,
       slot.live_seqs.remove(ks[i])
     }
   }
+}
+
+pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String, thread : Int, seqs : Array[Int]) -> Unit {
+  let xs : Array[Int64] = []
+  for s in seqs { xs.push(s.to_int64()) }
+  self.note_live_thread_entries_i64(station, thread.to_int64(), xs)
 }
 
 /// Total number of live SSE entry sequence numbers currently retained across open chat slots (`0` when unsubscribed).
@@ -151,23 +157,23 @@ pub fn ClientCore::attend_tracked_entry_count(self : ClientCore) -> Int {
   total
 }
 
-fn chat_msg_end_seq(msg : core_bus::TypedChatMessage) -> Int {
+fn chat_msg_end_seq(msg : core_bus::TypedChatMessage) -> Int64 {
   match msg.notice {
     Some(nj) => match nj.last_seq {
-      Some(n) => return n.to_int()
+      Some(n) => return n
       None => ()
     }
     None => ()
   }
-  msg.seq.to_int()
+  msg.seq
 }
 
 /// The newest message a view shows (its end seq), whether it is short of its end (`newer`), and what its end laid out
 /// reads to (`attend.ts` `tail`): its last entry loaded where its page is at its end and that is past the newest shown
 /// (letters, notices folded away, edits: never shown, counted unread by its station), else the newest shown.
-fn chat_view_shown_newest_and_short(view : core_bus::TypedChatView) -> (Int, Bool, Int) {
+fn chat_view_shown_newest_and_short(view : core_bus::TypedChatView) -> (Int64, Bool, Int64) {
   let msgs = view.messages.items
-  let mut newest = 0
+  let mut newest = 0L
   for i in 0..<msgs.length() {
     let es = chat_msg_end_seq(msgs[i])
     if es > newest {
@@ -175,24 +181,57 @@ fn chat_view_shown_newest_and_short(view : core_bus::TypedChatView) -> (Int, Boo
     }
   }
   let short = view.newer
-  let last = view.last_entry.unwrap_or(0L).to_int()
+  let last = view.last_entry.unwrap_or(0L)
   let tail = if !short && last > newest { last } else { newest }
   (newest, short, tail)
 }
 
+fn cos_slot_key_i64(station : String, thread : Int64) -> String {
+  station + "\u{01}" + thread.to_string()
+}
+
+fn ClientCore::chat_open_slot_for_i64(self : ClientCore, st : String, th : Int64) -> ChatOpenSlot {
+  let key = cos_slot_key_i64(st, th)
+  match self.chat_open_sync.slots.get(key) {
+    Some(s) => s
+    None => {
+      let sid = self.chat_open_sync.next_slot_id
+      self.chat_open_sync.next_slot_id = sid + 1L
+      let s = ChatOpenSlot::new(sid, st, th)
+      s.visit_visible = self.attend_shown()
+      let ahead = th >= -2147483648L && th <= 2147483647L && self.chat_only_ahead(st, th.to_int())
+      if !ahead { self.chat_open_sync.insert_slot(st, key, s) }
+      s
+    }
+  }
+}
+
 fn ClientCore::lookup_thread_for_session_cached(
   self : ClientCore,
-  cache : Map[String, Option[Int]],
+  cache : Map[String, Option[Int64]],
   st_c : String,
   sk : String,
-) -> Option[Int] {
+) -> Option[Int64] {
   let k = st_c + "\u{01}" + sk
   match cache.get(k) {
     Some(hit) => hit
     None => {
-      let found = self.lookup_thread_for_session(st_c, sk)
+      let found = self.lookup_thread_for_session_i64(st_c, sk)
       cache.set(k, found)
       found
+    }
+  }
+}
+
+fn ClientCore::focus_session_thread_map(self : ClientCore) -> Map[String, Option[Int64]] {
+  match self.read_recovery.focus_session_cache {
+    Some((g, m)) if g.is_current(self.db) => m
+    _ => {
+      let g = store::DbGuard::new(["chat", "thread", "chat_agent", "session", "session_detail"], require_trusted=false)
+      let _ = g.settle(self.db)
+      let m : Map[String, Option[Int64]] = Map::new()
+      self.read_recovery.focus_session_cache = Some((g, m))
+      m
     }
   }
 }
@@ -202,42 +241,59 @@ fn ClientCore::focus_window_matches_chat(
   f : FocusWindow,
   station : String,
   canon : String,
-  thread : Int,
+  thread : Int64,
   session : Option[String],
-  session_threads : Option[Map[String, Option[Int]]] = None,
+  session_threads : Option[Map[String, Option[Int64]]] = None,
 ) -> Bool {
   match f.chat {
     Some(c) => {
-      let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
-      let eff_canon = match c.session {
-        Some(cs) if cs.starts_with("new:") => match self.resolve_pending_station(c_canon, cs) { Some(s) => s; None => return false }
-        _ => c_canon
-      }
-      if c.station == station || eff_canon == canon {
-        if present::attend_is(c, c.station, Some(thread.to_int64()), session) || (eff_canon == canon && c.session == session && c.session.is_some()) {
-          return true
+      let c_canon_raw = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
+      let (c_canon, c_thread_norm, c_sess_norm) = match c.session {
+        Some(cs) if cs.starts_with("new:") => match self.resolve_pending_station(c_canon_raw, cs) { Some(s) => (s, c.thread, c.session); None => return false }
+        _ => {
+          let same_st = c.station == station || c_canon_raw == canon
+          match c.thread {
+            Some(ct) if same_st && ct != thread => return false
+            Some(ct) if same_st && ct == thread && (session.is_none() || c.session == session) => (c_canon_raw, c.thread, c.session)
+            _ => {
+              let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, c.thread, c.session)
+              (self.membership.canonicalize(rs, fallback_ws=self.workspace), rth, rse)
+            }
+          }
         }
-        match c.session {
+      }
+      let eff_canon = c_canon
+      if c.station == station || eff_canon == canon {
+        // R18b P1-2 / R21 P1-3: when normalized `thread` is explicitly present, compare exact Int64 and never fall back to session equality.
+        if let Some(ct) = c_thread_norm {
+          return ct == thread
+        }
+        match c_sess_norm {
           Some(cs) if cs.starts_with("new:") => {
+            if present::attend_is(c, c.station, Some(thread), session) || (eff_canon == canon && c.session == session && c.session.is_some()) {
+              return true
+            }
             match self.local_outbox.pending_of(cs) {
               Some(op) => match op.made {
-                Some((_, mth)) => mth == thread && self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_canon
+                Some((_, mth)) => mth.to_int64() == thread && self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_canon
                 None => false
               }
               None => match self.resolve_made_pending_session(eff_canon, cs) {
-                Some((_, mth)) => mth == thread
+                Some((_, mth)) => mth.to_int64() == thread
                 None => false
               }
             }
           }
-          Some(cs) if cs.length() > 0 && c.thread.is_none() => {
+          // R19 P1-6: for session-only focus (`c.thread == None`), resolve `cs` losslessly as `Int64` FIRST
+          // and never fall back to `c.session == session` across threads.
+          Some(cs) if cs.length() > 0 => {
             let resolved = match session_threads {
               Some(cache) => self.lookup_thread_for_session_cached(cache, c_canon, cs)
-              None => self.lookup_thread_for_session(c_canon, cs)
+              None => self.lookup_thread_for_session_cached(self.focus_session_thread_map(), c_canon, cs)
             }
             resolved == Some(thread)
           }
-          _ => false
+          _ => present::attend_is(c, c.station, Some(thread), session)
         }
       } else {
         false
@@ -254,7 +310,17 @@ pub fn ClientCore::focus_showing_chat(
   station : String,
   thread : Int,
   session : Option[String],
-  session_threads : Option[Map[String, Option[Int]]] = None,
+  session_threads : Option[Map[String, Option[Int64]]] = None,
+) -> (Bool, Bool) {
+  self.focus_showing_chat_i64(station, thread.to_int64(), session, session_threads=session_threads)
+}
+
+pub fn ClientCore::focus_showing_chat_i64(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  session : Option[String],
+  session_threads : Option[Map[String, Option[Int64]]] = None,
 ) -> (Bool, Bool) {
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
   let mut any_showing = false
@@ -275,46 +341,74 @@ pub fn ClientCore::focus_showing_chat(
 ///   shown is laid out (`end_at >= shown_newest`) on to `shown_tail` (the entries after it never shown); never past a
 ///   message shown not laid out yet (`P1-3`)
 /// - `f.chat_seen == Some(s)` -> `min(s, shown_newest)`
-pub fn ClientCore::focus_due_read_up_to(
+/// Per-window paired `(up_to, chat_id)` auto-read targets so two focused windows never mix one
+/// window's `seen`/`end` progress with another window's `chat_id`.
+pub fn ClientCore::focus_due_read_pairs(
   self : ClientCore,
   station : String,
-  thread : Int,
+  thread : Int64,
   session : Option[String],
-  shown_newest : Int,
+  shown_newest : Int64,
   short : Bool,
-  shown_tail : Int,
-) -> Int {
-  if shown_newest <= 0 && shown_tail <= 0 {
-    return 0
+  shown_tail : Int64,
+  session_threads : Option[Map[String, Option[Int64]]] = None,
+) -> Array[(Int64, Option[String])] {
+  if shown_newest <= 0L && shown_tail <= 0L {
+    return []
   }
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
-  let mut up_to = 0
+  let out : Array[(Int64, Option[String])] = []
   for f in self.focus_windows_all() {
     if !f.visible || !f.focused {
       continue
     }
-    if !self.focus_window_matches_chat(f, station, canon, thread, session) {
+    if !self.focus_window_matches_chat(f, station, canon, thread, session, session_threads=session_threads) {
       continue
     }
+    let mut win_up = 0L
     if !short && f.chat_end {
       let end_at = match f.chat_end_seq {
         Some(es) => if es < shown_newest { es } else { shown_newest }
         None => shown_newest
       }
       let reach = if end_at >= shown_newest { shown_tail } else { end_at }
-      if reach > up_to {
-        up_to = reach
+      if reach > win_up {
+        win_up = reach
       }
     }
     match f.chat_seen {
       Some(s) => {
         let seen_at = if s < shown_newest { s } else { shown_newest }
-        if seen_at > up_to {
-          up_to = seen_at
+        if seen_at > win_up {
+          win_up = seen_at
         }
       }
       None => ()
     }
+    if win_up > 0L {
+      let cid = match f.chat_id {
+        Some(c) if c.length() > 0 => Some(c)
+        _ => None
+      }
+      out.push((win_up, cid))
+    }
+  }
+  out
+}
+
+pub fn ClientCore::focus_due_read_up_to(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  session : Option[String],
+  shown_newest : Int64,
+  short : Bool,
+  shown_tail : Int64,
+  session_threads : Option[Map[String, Option[Int64]]] = None,
+) -> Int64 {
+  let mut up_to = 0L
+  for p in self.focus_due_read_pairs(station, thread, session, shown_newest, short, shown_tail, session_threads=session_threads) {
+    if p.0 > up_to { up_to = p.0 }
   }
   up_to
 }
@@ -323,7 +417,7 @@ pub fn ClientCore::focus_due_read_up_to(
 pub fn ClientCore::focus_chat_at_end(self : ClientCore, station : String, thread : Int) -> Bool {
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
   for f in self.focus_windows_all() {
-    if f.visible && f.focused && f.chat_end && self.focus_window_matches_chat(f, station, canon, thread, None) {
+    if f.visible && f.focused && f.chat_end && self.focus_window_matches_chat(f, station, canon, thread.to_int64(), None) {
       return true
     }
   }
@@ -341,7 +435,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let session_threads : Map[String, Option[Int]] = Map::new()
+  let session_threads = self.focus_session_thread_map()
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) | None => ()
     Some(c) => match nc_chat_of(c) {
@@ -351,12 +445,12 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           Some(sk) if sk.starts_with("new:") => match self.resolve_pending_station(raw_st_c, sk) { Some(s) => s; None => return }
           _ => raw_st_c
         }
-        let resolved_th : Option[Int] = match ac.thread {
-          Some(th_i64) => Some(th_i64.to_int())
+        let resolved_th : Option[Int64] = match ac.thread {
+          Some(th_i64) => Some(th_i64)
           None => match ac.session {
             Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
-              Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth); None => None }
-              None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+              Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth.to_int64()); None => None }
+              None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth.to_int64()); None => None }
               _ => None
             }
             Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
@@ -365,10 +459,10 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         }
         match resolved_th {
           Some(th) => {
-            self.clear_attend_failed_thread(st_c, th)
-            let has_sub = self.has_open_chat_sub_for_thread(st_c, th) || self.chat_pages.get(chat_page_key(st_c, th)).is_some()
+            self.clear_attend_failed_thread_i64(st_c, th)
+            let has_sub = self.has_open_chat_sub_for_thread_i64(st_c, th) || self.chat_pages.get(chat_page_key_i64(st_c, th)).is_some()
             if has_sub {
-              let _ = self.chat_open_slot_for(st_c, th)
+              let _ = self.chat_open_slot_for_i64(st_c, th)
             }
           }
           None => ()
@@ -385,7 +479,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
-        let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None, session_threads=Some(session_threads))
+        let (showing, visible) = self.focus_showing_chat_i64(slot.station, slot.thread, None, session_threads=Some(session_threads))
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
         let prev_visit_top = slot.visit_top
         let patch_base = slot.view_rendered && !slot.view_had_future_unread && slot.live_seqs.length() == 0
@@ -414,7 +508,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         if !showing {
           if slot.visit_started {
             if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
-              cleared.push((slot.station, Some(slot.thread), None))
+              if slot.thread >= -2147483648L && slot.thread <= 2147483647L { cleared.push((slot.station, Some(slot.thread.to_int()), None)) }
             }
             slot.said_seqs.clear()
             slot.visit_live_ranges.clear()
@@ -444,18 +538,18 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           slot.visit_live_ranges.clear()
           slot.said_seqs.clear()
           if visible {
-            self.clear_attend_failed_thread(slot.station, slot.thread)
+            self.clear_attend_failed_thread_i64(slot.station, slot.thread)
           }
         } else if slot.visit_started && visible != slot.visit_visible {
           if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
-            cleared.push((slot.station, Some(slot.thread), None))
+            if slot.thread >= -2147483648L && slot.thread <= 2147483647L { cleared.push((slot.station, Some(slot.thread.to_int()), None)) }
           }
           slot.said_seqs.clear()
           slot.started_agents.clear()
           slot.visit_made = false
           if visible {
-            self.clear_attend_failed_thread(slot.station, slot.thread)
-            let cur_latest = self.chat_latest(slot.station, slot.thread)
+            self.clear_attend_failed_thread_i64(slot.station, slot.thread)
+            let cur_latest = if slot.thread >= -2147483648L && slot.thread <= 2147483647L { self.chat_latest(slot.station, slot.thread.to_int()).to_int64() } else { 0L }
             // A hidden visit can resume only if nothing advanced past its old end.
             if one_window && !prev_shown && self.attend_shown() && base_clean &&
             slot.visit_read == slot.view_read_cursor && cur_latest <= prev_visit_top {
@@ -495,12 +589,12 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
       Some(sk) if sk.starts_with("new:") => match self.resolve_pending_station(raw_st_c, sk) { Some(s) => s; None => continue }
       _ => raw_st_c
     }
-    let resolved_th : Option[Int] = match ac.thread {
-      Some(th_i64) => Some(th_i64.to_int())
+    let resolved_th : Option[Int64] = match ac.thread {
+      Some(th_i64) => Some(th_i64)
       None => match ac.session {
         Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
-          Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth); None => None }
-          None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+          Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth.to_int64()); None => None }
+          None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth.to_int64()); None => None }
           _ => None
         }
         Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
@@ -510,11 +604,11 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
     match resolved_th {
       Some(th) => {
         if explicit_focused_true {
-          self.clear_attend_failed_thread(st_c, th)
+          self.clear_attend_failed_thread_i64(st_c, th)
         }
-        match self.chat_open_sync.slots.get(cos_slot_key(st_c, th)) {
+        match self.chat_open_sync.slots.get(cos_slot_key_i64(st_c, th)) {
           Some(slot) if slot.view_rendered => {
-            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail, defer_marks_push=defer_marks_push)
+            self.attend_check_due_read_i64(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail, defer_marks_push=defer_marks_push, session_threads=Some(session_threads))
           }
           _ => ()
         }
@@ -657,7 +751,7 @@ fn compute_chat_unread_line(
   has_more : Bool,
   read_cursor : Int,
   opened_at : Int64,
-  live_ranges : Option[Array[(Int, Int)]] = None,
+  live_ranges : Option[Array[(Int64, Int64)]] = None,
 ) -> Option[Int] {
   if read_cursor <= 0 {
     return None
@@ -670,7 +764,7 @@ fn compute_chat_unread_line(
     let m = msgs[i]
     let seq = m.seq.to_int()
     let is_live_said = match live_ranges {
-      Some(rs) => seq_ranges_has(rs, seq)
+      Some(rs) => seq_ranges_has(rs, m.seq)
       None => false
     }
     if is_live_said || views::is_non_unread_notice(m) {
@@ -693,6 +787,285 @@ fn compute_chat_unread_line(
 
 fn apply_chat_unread_line(view : core_bus::TypedChatView, ul : Option[Int]) -> core_bus::TypedChatView {
   core_bus::TypedChatView::{ ..view, unread_line: match ul { Some(seq) => Some(seq.to_int64()); None => None } }
+}
+
+fn ClientCore::resolve_wide_moved_target_i64(self : ClientCore, st : String, th64 : Int64, sess_opt : Option[String]) -> (String, Int64) {
+  if self.db.is_closed() { return (st, th64) }
+  if let Some(sk) = sess_opt {
+    if sk.length() > 0 {
+      if let sql::SqlResult::Ok(Some(loc)) = store::resolve_chat_now_i64(self.db, st, sk) {
+        if loc.station != st {
+          let dt = match loc.thread {
+            Some(t) if t > 0L => t
+            _ => match store::chat_thread_by_session_i64(self.db, loc.station, loc.session) {
+              sql::SqlResult::Ok(Some(Some(t))) if t > 0L => t
+              _ => 0L
+            }
+          }
+          return (loc.station, dt)
+        }
+      }
+    }
+  }
+  match store::resolve_chat_now_by_thread_i64(self.db, st, th64) {
+    sql::SqlResult::Ok(Some(loc)) if loc.station != st => {
+      let dt = match loc.thread {
+        Some(t) if t > 0L => t
+        _ => match store::chat_thread_by_session_i64(self.db, loc.station, loc.session) {
+          sql::SqlResult::Ok(Some(Some(t))) if t > 0L => t
+          _ => 0L
+        }
+      }
+      (loc.station, dt)
+    }
+    _ => (st, th64)
+  }
+}
+
+/// Cold-open entry fetch for wide (`> Int32`) threads on the unified `answer_chat_view` path (P1-14).
+fn ClientCore::schedule_chat_open_cold_i64(self : ClientCore, st : String, th64 : Int64, slot : ChatOpenSlot) -> Unit {
+  if slot.cold_req != 0L || slot.retry_fiber.is_some() { return }
+  let my_slot_id = slot.slot_id
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.cold_req = my_req
+  let acct = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let key = cos_slot_key_i64(st, th64)
+  let finish = fn(ok : Bool) -> Unit {
+    if self.account_epoch != acct { return }
+    let cur = match self.chat_open_sync.slots.get(key) {
+      Some(s) if s.slot_id == my_slot_id && s.cold_req == my_req => s
+      _ => return
+    }
+    cur.cold_req = 0L
+    cur.cold_cancel = None
+    self.inbox_carry_resume()
+    if ok && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) {
+      cur.cancel_retry()
+      cur.retry_attempt = 0
+      cur.cold_done = true
+      cur.capped_offline = false
+      self.chat_open_sync.mark_slot_opened(cur)
+      self.sync_page_waiting_hook(st)
+      self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th64.to_string(), "chat_window"))
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" && self.chat_topic_at(t, st) })
+    } else {
+      cur.capped_offline = true
+      self.chat_open_sync.mark_slot_opened(cur)
+      self.sync_page_waiting_hook(st)
+      if self.station_read_open(st) && cur.retry_attempt < 4 && cur.retry_fiber.is_none() {
+        let delay = retry_after_ms(cur.retry_attempt)
+        cur.retry_attempt += 1
+        let fib = self.rt.fork_quiet_named("chat-open-wide-retry:" + st + ":" + th64.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+            if self.account_epoch == acct {
+              if let Some(s) = self.chat_open_sync.slots.get(key) {
+                if s.slot_id == my_slot_id {
+                  s.retry_fiber = None
+                  if !(sex is effect::Exit::Interrupted) && !s.cold_done && self.station_read_open(st) {
+                    self.schedule_chat_open_cold_i64(st, th64, s)
+                  }
+                }
+              }
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+        })
+        cur.retry_fiber = Some(fib)
+      }
+    }
+  }
+  let cut = match self.station_events(st) { Some(ev) => ev.revisions.cut; None => -1L }
+  let path = "/threads/" + th64.to_string() + "/entries?limit=" + ENTRIES_PAGE.to_string()
+  let sent = self.station_get_k(st, path, "chat-open-entries-wide", fn(got : StationGot) -> Unit {
+    if self.auth.workspace_auth_gen(ws) != gen { finish(false); return }
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
+        Some(ev) => {
+          if ev.revisions.stale_i64(th64, cut) { finish(false); return }
+          match ev.apply_thread_entries_i64(th64, body, quiet=true, cut=cut) {
+            sql::SqlResult::Ok(_) => finish(true)
+            sql::SqlResult::Err(_) => finish(false)
+          }
+        }
+        None => finish(false)
+      }
+      _ => finish(false)
+    }
+  }, on_drop=fn() -> Unit { finish(false) }, may=fn() -> Bool {
+    match self.chat_open_sync.slots.get(key) {
+      Some(s) => s.slot_id == my_slot_id && s.cold_req == my_req
+      None => false
+    }
+  }, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
+    match self.chat_open_sync.slots.get(key) {
+      Some(s) if s.slot_id == my_slot_id && s.cold_req == my_req && !h.is_over() => s.cold_cancel = Some(fn() -> Unit { h.cancel() })
+      _ => h.cancel()
+    }
+  }))
+  if !sent { finish(false) }
+}
+
+/// Shared unified `Int64` projection + cold-open + `thread_moved` tail used inside `answer_chat_view` (P1-14, P1-17).
+fn ClientCore::project_i64_chat_in_view(
+  self : ClientCore,
+  id : Int64,
+  req_st : String,
+  dst : String,
+  dth : Int64,
+  sess_opt : Option[String],
+  host : TopicHost,
+  projection : ChatProjection,
+  wrows : Int,
+  w_entries : Option[Array[(Int64, base_codec::Json)]],
+  allow_cold : Bool,
+  chat_id : Option[String] = None,
+) -> Option[protocol::CoreEvent] {
+  let online_w = self.chat_online(host, dst)
+  let usable_w = self.station_link_usable(dst, host_link_up(host, dst))
+  let raw_read_c : Array[Option[Int64]] = []
+  let mut suppress_chat_id_w = false
+  let explicit_meta_w : Option[base_codec::Json] = match chat_id {
+    Some(cid) if cid.length() > 0 => match store::rows_typed(
+      self.db,
+      "SELECT json FROM chat WHERE station = ?1 AND id = ?2 AND thread = ?3 LIMIT 1",
+      [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    ) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => match base_codec::json_parse(rs[0]) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+      _ => None
+    }
+    _ => None
+  }
+  let chat_meta_w = if explicit_meta_w.is_some() {
+    explicit_meta_w
+  } else {
+    match sess_opt {
+      Some(s) if s.length() > 0 => match resolve_target_chat_row_id_db(self.db, dst, dth, ReadRowTarget::UniqueSession(s)) {
+        sql::SqlResult::Ok(Some(exact_id)) => match store::get_chat_by_key(self.db, dst, 0, exact_id) {
+          sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+          _ => None
+        }
+        _ => {
+          suppress_chat_id_w = true
+          match store::get_chat_by_thread_any_i64(self.db, dst, dth) {
+            sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+            _ => None
+          }
+        }
+      }
+      _ => {
+        let th_cnt = match store::rows_typed(self.db, "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 LIMIT 2", [sql::SqlParam::Text(dst), sql::SqlParam::Int64(dth)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+          sql::SqlResult::Ok(xs) => xs.length()
+          _ => 0
+        }
+        if th_cnt > 1 { suppress_chat_id_w = true }
+        match store::get_chat_by_thread_any_i64(self.db, dst, dth) {
+          sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+          _ => None
+        }
+      }
+    }
+  }
+  let part_w = self.chat_overview(dst)
+  let profile_w = self.chat_profile_reader(dst, part_w)
+  let notices_w = self.notice_context(dst, part_w, profile_w)
+  let reads_w = self.chat_reads(dst, host, part_w, profile_w)
+  let settlements_w : Array[(String, Int64, views::SettledOutbox, Array[(String, Int64)])] = []
+  let w_key = rr_thread_key_i64(dst, dth)
+  let (eff_wrows, eff_at_i64) = match self.read_recovery.wide_chat_windows.get(w_key) {
+    Some((wr, wa)) => (if wr > wrows { wr } else { wrows }, wa)
+    None => (wrows, None)
+  }
+  let rendered = match views::project_chat_i64(self.db, self.md_store_for(dst), dst, dth, host.viewer_email, host.now_ms, rows=eff_wrows, at_i64=eff_at_i64, page_entries_i64=w_entries, settle_i64=Some(fn(s_st : String, s_th64 : Int64, result : views::SettledOutbox, arr64 : Array[(String, Int64)]) -> sql::SqlResult[Unit] { settlements_w.push((s_st, s_th64, result, arr64)); sql::SqlResult::Ok(()) }), utc_offset_min=host.utc_offset_min, lang=host.lang, online=online_w, station_name=if online_w { "" } else { self.chat_station_name(dst) }, chat_meta=chat_meta_w, suppress_chat_id=suppress_chat_id_w, notices=Some(notices_w), reads=reads_w, out_thread_read=Some(raw_read_c)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+  for pending in settlements_w {
+    let _ = self.settle_chat_outbox_i64(pending.0, pending.1, pending.2, pending.3)
+  }
+  if projection.for_sub && allow_cold {
+    let slot_w = self.chat_open_slot_for_i64(dst, dth)
+    let th_last_w : Int64 = match store::row_typed(self.db, "SELECT last FROM thread WHERE station = ?1 AND id = ?2 LIMIT 1", [sql::SqlParam::Text(dst), sql::SqlParam::Int64(dth)], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+      sql::SqlResult::Ok(Some(v)) => v
+      _ => 0L
+    }
+    let behind_w = th_last_w > rendered.last_entry.unwrap_or(0L)
+    if !slot_w.cold_done && usable_w && (rendered.messages.items.length() == 0 || behind_w) {
+      self.schedule_chat_open_cold_i64(dst, dth, slot_w)
+    } else if !slot_w.opened {
+      self.chat_open_sync.mark_slot_opened(slot_w)
+      self.sync_page_waiting_hook(dst)
+    }
+  }
+  let raw_read_w = if raw_read_c.length() > 0 { raw_read_c[0].unwrap_or(0L) } else { 0L }
+  let known_read_w = self.trusted_read_cursor(dst, dth, Some(raw_read_w)).unwrap_or(raw_read_w)
+  let attended = if projection.for_sub { self.attend_chat_view_i64(dst, dth, sess_opt, rendered, known_read=known_read_w, now_ms=host.now_ms) } else { rendered }
+  let shown_w = if dst != req_st { core_bus::TypedChatView::{ ..attended, thread_moved: Some(true), thread_station: Some(dst) } } else { attended }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown_w)))
+}
+
+/// Lossless `Int64` variant of `attend_chat_view` (R19 P1-6, P1-7).
+pub fn ClientCore::attend_chat_view_i64(
+  self : ClientCore,
+  st : String,
+  th : Int64,
+  sess : Option[String],
+  view : core_bus::TypedChatView,
+  known_read : Int64 = 0L,
+  now_ms : Int64 = -1L,
+  preserve_agents : Bool = false,
+) -> core_bus::TypedChatView {
+  let (shown_newest, short, shown_tail) = chat_view_shown_newest_and_short(view)
+  let slot = self.chat_open_slot_for_i64(st, th)
+  let at_now = if now_ms >= 0L { now_ms } else { self.rt.now() }
+  let kr32 = if known_read > 2147483647L { 2147483647 } else if known_read < 0L { 0 } else { known_read.to_int() }
+  slot.focus_clean = false
+  slot.focus_patchable = false
+  if !preserve_agents { slot.view_agents = slot_view_agents(view) }
+  slot.view_offline = view.offline
+  slot.view_had_future_unread = false
+  slot.view_rendered = true
+  slot.view_shown_newest = shown_newest
+  slot.view_short = short
+  slot.view_tail = shown_tail
+  slot.view_thread_read = kr32
+  slot.focus_unread = None
+  slot.view_now_ms = at_now
+  slot.view_rt_now = self.rt.now()
+  let (showing, visible) = self.focus_showing_chat_i64(st, th, sess)
+  if !showing {
+    if slot.visit_started {
+      slot.visit_started = false
+      slot.visit_again = false
+      slot.visit_made = false
+      slot.visit_settled_epoch = None
+      slot.said_seqs.clear()
+      slot.agent_statuses.clear()
+      slot.agent_turns.clear()
+      slot.started_agents.clear()
+      slot.visit_read = 0
+      slot.visit_at = 0L
+    }
+    return view
+  }
+  if !slot.visit_started {
+    slot.visit_started = true
+    slot.visit_visible = visible
+    slot.visit_again = false
+    slot.visit_made = false
+    slot.visit_top = shown_newest
+    slot.visit_read = kr32
+    slot.visit_at = at_now
+    slot.live_seqs.clear()
+    slot.visit_live_ranges.clear()
+    slot.said_seqs.clear()
+  } else if shown_newest > slot.visit_top {
+    slot.visit_top = shown_newest
+  }
+  self.attend_check_due_read_i64(st, th, sess, shown_newest, short, shown_tail)
+  view
 }
 
 /// Apply `Attend` live-message motion (`said: true`), `agents[].started`, stable `unreadLine` snapshotted per
@@ -786,13 +1159,13 @@ pub fn ClientCore::attend_chat_view(
   let mut any_live_msg = false
   for i in 0..<msgs.length() {
     let m = msgs[i]
-    let seq = m.seq.to_int()
-    if slot.live_seqs.get(seq) == Some(true) {
+    let seq64 = m.seq
+    if slot.live_seqs.get(seq64) == Some(true) {
       if m.created_at <= slot.visit_at {
-        seq_ranges_add(slot.visit_live_ranges, seq)
+        seq_ranges_add(slot.visit_live_ranges, seq64)
       }
-      if seq > live_prev_top && seq > prev_top && slot.visit_visible {
-        slot.said_seqs.set(seq, true)
+      if seq64 > live_prev_top && seq64 > prev_top && slot.visit_visible {
+        slot.said_seqs.set(seq64, true)
         any_live_msg = true
       }
     }
@@ -812,8 +1185,8 @@ pub fn ClientCore::attend_chat_view(
   let mut out = view
   if slot.said_seqs.length() > 0 {
     if msgs.length() > 0 {
-      let shown : Map[Int, Bool] = Map::new()
-      for m in msgs { shown.set(m.seq.to_int(), true) }
+      let shown : Map[Int64, Bool] = Map::new()
+      for m in msgs { shown.set(m.seq, true) }
       let sks = slot.said_seqs.keys()
       for i in 0..<sks.length() {
         if shown.get(sks[i]) != Some(true) {
@@ -835,7 +1208,7 @@ pub fn ClientCore::attend_chat_view(
     let next_msgs : Array[core_bus::TypedChatMessage] = []
     for i in 0..<msgs.length() {
       let m = msgs[i]
-      if slot.said_seqs.get(m.seq.to_int()) == Some(true) {
+      if slot.said_seqs.get(m.seq) == Some(true) {
         changed = true
         next_msgs.push(core_bus::TypedChatMessage::{ ..m, said: Some(true) })
       } else {
@@ -853,4 +1226,147 @@ pub fn ClientCore::attend_chat_view(
   out = apply_chat_unread_line(out, ul)
   self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
   out
+}
+
+fn ClientCore::call_chat_older_wide_i64(self : ClientCore, id : Int64, st : String, th64 : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let limit = match proto_int(params, "rows") { Some(n) if n > 0 => n; _ => CHAT_PAGE }
+  let before_n = match proto_int64(params, "before") {
+    Some(v) if v > 1L => v
+    _ => match store::row_typed(
+      self.db,
+      "SELECT MIN(n) FROM entry WHERE station = ?1 AND thread = ?2",
+      [sql::SqlParam::Text(st), sql::SqlParam::Int64(th64)],
+      fn(r : sql::SqlRow) -> Option[Int64] { r.col_opt_int64(0) },
+    ) {
+      sql::SqlResult::Ok(Some(Some(v))) if v > 1L => v
+      _ => return Some(page_more(id, false))
+    }
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(ws)
+  let cut = match self.station_events(st) { Some(ev) => ev.revisions.cut; None => -1L }
+  let path = "/threads/" + th64.to_string() + "/entries?before=" + before_n.to_string() + "&limit=" + limit.to_string()
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let replied = [false]
+  let fail_offline = fn() -> Unit {
+    if !replied[0] && physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.auth.workspace_auth_gen(ws) == auth_gen0 {
+      replied[0] = true
+      self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }
+  let sent = self.station_get_k(st, path, "chat-older-wide", fn(got : StationGot) -> Unit {
+    if replied[0] || !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.auth.workspace_auth_gen(ws) != auth_gen0 { return }
+    replied[0] = true
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
+        Some(ev) => if ev.revisions.stale_i64(th64, cut) {
+          self.reply_later(page_more(id, false))
+        } else {
+          match ev.apply_thread_entries_i64(th64, body, quiet=true, cut=cut) {
+            sql::SqlResult::Ok(count) => {
+              let wk = rr_thread_key_i64(st, th64)
+              let (cur_r, cur_a) = self.read_recovery.wide_chat_windows.get(wk).unwrap_or((CHAT_PAGE, None))
+              self.read_recovery.wide_chat_windows.set(wk, (cur_r + limit, cur_a))
+              self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th64.to_string(), "chat_window"))
+              self.reply_later(page_more(id, count >= limit))
+            }
+            sql::SqlResult::Err(e) => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
+        None => self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+      }
+      StationGot::Answered(sc, body) => self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, sc, base_codec::json_stringify(body).to_bytes(), origin=self.cloud_origin)))
+      _ => self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }, on_drop=fail_offline)
+  if !sent { return Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline"))) }
+  None
+}
+
+fn ClientCore::call_chat_around_wide_i64(self : ClientCore, id : Int64, st : String, th64 : Int64, seq64 : Int64) -> Option[protocol::CoreEvent] {
+  let half = (CHAT_PAGE / 2).to_int64()
+  let lo = if seq64 > half { seq64 - half } else { 1L }
+  let hi = seq64 + half
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(ws)
+  let cut = match self.station_events(st) { Some(ev) => ev.revisions.cut; None => -1L }
+  let path = "/threads/" + th64.to_string() + "/entries?from=" + lo.to_string() + "&to=" + hi.to_string()
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let replied = [false]
+  let fail_offline = fn() -> Unit {
+    if !replied[0] && physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.auth.workspace_auth_gen(ws) == auth_gen0 {
+      replied[0] = true
+      self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }
+  let sent = self.station_get_k(st, path, "chat-around-wide", fn(got : StationGot) -> Unit {
+    if replied[0] || !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.auth.workspace_auth_gen(ws) != auth_gen0 { return }
+    replied[0] = true
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
+        Some(ev) => if ev.revisions.stale_i64(th64, cut) {
+          self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "stale", message: "thread entries revision changed" }))
+        } else {
+          match ev.apply_thread_entries_i64(th64, body, quiet=true, cut=cut) {
+            sql::SqlResult::Ok(_) => {
+              let wk = rr_thread_key_i64(st, th64)
+              let (cur_r, _) = self.read_recovery.wide_chat_windows.get(wk).unwrap_or((CHAT_PAGE, None))
+              self.read_recovery.wide_chat_windows.set(wk, (if cur_r > CHAT_PAGE { cur_r } else { CHAT_PAGE }, Some(seq64)))
+              self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th64.to_string(), "chat_window"))
+              self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("seq", base_codec::json_int64(seq64))]), None))
+            }
+            sql::SqlResult::Err(e) => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
+        None => self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+      }
+      StationGot::Answered(sc, body) => self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, sc, base_codec::json_stringify(body).to_bytes(), origin=self.cloud_origin)))
+      _ => self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }, on_drop=fail_offline)
+  if !sent { return Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline"))) }
+  None
+}
+
+fn ClientCore::call_chat_around_wide_ts_i64(self : ClientCore, id : Int64, st : String, th64 : Int64, ts : String) -> Option[protocol::CoreEvent] {
+  match store::row_typed(
+    self.db,
+    "SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1",
+    [sql::SqlParam::Text(st), sql::SqlParam::Int64(th64), sql::SqlParam::Text(ts)],
+    fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) },
+  ) {
+    sql::SqlResult::Ok(Some(n64)) if n64 > 0L => return self.call_chat_around_wide_i64(id, st, th64, n64)
+    _ => ()
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(ws)
+  let path = "/threads/" + th64.to_string() + "/entries?aroundTs=" + encode_uri_component(ts)
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let replied = [false]
+  let fail_offline = fn() -> Unit {
+    if !replied[0] && physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.auth.workspace_auth_gen(ws) == auth_gen0 {
+      replied[0] = true
+      self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }
+  let sent = self.station_get_k(st, path, "chat-around-wide-ts", fn(got : StationGot) -> Unit {
+    if replied[0] || !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.auth.workspace_auth_gen(ws) != auth_gen0 { return }
+    replied[0] = true
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match j_opt_int64(body, "seq") {
+        Some(seq64) if seq64 > 0L => match self.call_chat_around_wide_i64(id, st, th64, seq64) {
+          Some(ev) => self.reply_later(ev)
+          None => ()
+        }
+        _ => self.reply_later(chat_around_answer(id, None))
+      }
+      StationGot::Answered(sc, body) => self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, sc, base_codec::json_stringify(body).to_bytes(), origin=self.cloud_origin)))
+      _ => self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+    }
+  }, on_drop=fail_offline)
+  if !sent { return Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline"))) }
+  None
 }

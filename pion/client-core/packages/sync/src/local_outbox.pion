@@ -41,7 +41,7 @@ pub struct OutboxMessage {
   pub text : String
   pub created_at : Int64
   pub mut state : String
-  pub mut seq : Option[Int]
+  pub mut seq : Option[Int64]
   pub mut final_failed : Bool
   pub mut unreached : Bool
   pub mut error : Option[String]
@@ -98,6 +98,7 @@ pub struct ChangingOverlay {
   pub lane_key : String
   pub resolved_session : Option[String]
   pub resolved_thread : Option[Int]
+  pub resolved_thread_i64 : Option[Int64]
   pub is_restore : Bool
   pub mut restore_guard : Bool
   pub mut raw_json : String
@@ -106,7 +107,7 @@ pub struct ChangingOverlay {
   pub mut done_reconcile_epoch : Int
   pub mut done_rev : Option[Int]
   /// The card a `decision.dismiss` / `decision.close` names, read once as it is made or loaded.
-  pub decision_seq : Option[Int]
+  pub decision_seq : Option[Int64]
   /// An archive its station was not reached for (`local_outbox_held.pion`), kept as its record's `held`; and whether it
   /// goes now, its link up (`release_held`).
   pub mut held : Bool
@@ -585,8 +586,8 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
         None => j_int64(item, "at")
       }
       let state = j_str(item, "state", fallback="sending")
-      let seq_opt = match base_codec::json_get(item, "seq") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      let seq_opt = match j_opt_int64(item, "seq") {
+        Some(n64) if n64 >= 0L => Some(n64)
         _ => None
       }
       let final_failed = j_bool(item, "final")
@@ -704,14 +705,9 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
             }
             let cid = j_str(cj, "chat")
             let rsess = j_opt_str(cj, "session")
-            let rth = match base_codec::json_get(cj, "thread") {
-              Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-              _ => None
-            }
-            let t_lane = match rth {
-              Some(th) => "t:" + th.to_string()
-              None => rsess.unwrap_or(cid)
-            }
+            let rth_i64 = j_opt_int64(cj, "thread")
+            let rth = match rth_i64 { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }
+            let t_lane = match rth_i64 { Some(th) => "t:" + th.to_string(); None => rsess.unwrap_or(cid) }
             let ov = ChangingOverlay::{
               order: 0L,
               station: cr.station,
@@ -730,6 +726,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               lane_key: overlay_lane_key(cr.station, kind_s, path_s, t_lane),
               resolved_session: rsess,
               resolved_thread: rth,
+              resolved_thread_i64: rth_i64,
               is_restore: restore,
               restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: raw,
@@ -883,7 +880,7 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
   }
   obj = j_set_field(obj, "state", base_codec::json_str(m.state))
   match m.seq {
-    Some(s) => { obj = j_set_field(obj, "seq", base_codec::json_int(s)) }
+    Some(s) => obj = j_set_field(obj, "seq", base_codec::json_int64(s))
     None => ()
   }
   if m.final_failed {
@@ -922,7 +919,7 @@ fn LocalOutbox::thread_after(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   for m in self.thread_messages(station, thread) {
-    match m.seq { Some(s) => if s > after { after = s }; None => () }
+    match m.seq { Some(s) => { let s32 = if s > 2147483647L { 2147483647 } else if s < 0L { 0 } else { s.to_int() }; if s32 > after { after = s32 } }; None => () }
   }
   sql::SqlResult::Ok(after)
 }
@@ -937,7 +934,7 @@ pub fn LocalOutbox::reconcile_entry_in_burst(
   client_key : String,
   station : Option[String] = None,
 ) -> sql::SqlResult[Unit] {
-  self.stage_entry_reconcile_in_burst(b, resolve_station(self.station, station), thread, server_n, client_key)
+  self.stage_entry_reconcile_in_burst_i64(b, resolve_station(self.station, station), thread, server_n.to_int64(), client_key)
 }
 
 /// Reconcile an incoming server chat carrying an exact `client_key` inside the caller's `Burst`,
@@ -1303,28 +1300,12 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             let mut reconciled = false
             match base_codec::json_parse(bytes_to_str(reply.body)) {
               base_codec::JsonParseResult::Ok(j) => {
-                let server_n_opt = match base_codec::json_get(j, "n") {
-                  Some(base_codec::Json::Num(n, _)) => {
-                    let ni = n.to_int()
-                    if ni > 0 { Some(ni) } else { None }
+                let server_n_i64_opt = match j_opt_int64(j, "n") { Some(ni) if ni > 0L => Some(ni); _ => None }
+                let ack_key = match base_codec::json_get(j, "clientKey") { Some(base_codec::Json::Str(ck)) => ck; _ => match base_codec::json_get(j, "idem") { Some(base_codec::Json::Str(ik)) => ik; _ => msg.client_key } }
+                if let Some(server_n64) = server_n_i64_opt {
+                  if ack_key == msg.client_key {
+                    reconciled = self.keep_message_ack_i64(msg.station, msg.thread, msg.client_key, server_n64, reply_body=Some(reply.body))
                   }
-                  _ => None
-                }
-                let ack_key = match base_codec::json_get(j, "clientKey") {
-                  Some(base_codec::Json::Str(ck)) => ck
-                  _ =>
-                  match base_codec::json_get(j, "idem") {
-                    Some(base_codec::Json::Str(ik)) => ik
-                    _ => msg.client_key
-                  }
-                }
-                match server_n_opt {
-                  Some(server_n) => {
-                    if ack_key == msg.client_key {
-                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n, reply_body=Some(reply.body))
-                    }
-                  }
-                  None => ()
                 }
               }
               base_codec::JsonParseResult::Err(_) => ()
@@ -1460,41 +1441,4 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
     if !self.station_flush_live(db0, station, ep0) { return }
     self.dispatch_overlay(rt, ovs[i])
   }
-}
-
-/// Update read cursor locally in SQLite and notify the exact target station via `PUT /threads/<thread>/read` `{ n }`
-/// (1:1 with `client/core-ts/src/station/sync.ts` `read`).
-pub fn LocalOutbox::mark_read(
-  self : LocalOutbox,
-  rt : effect::Runtime,
-  thread : Int,
-  read_seq : Int,
-  unread_count : Int,
-  station : Option[String] = None,
-) -> sql::SqlResult[Unit] {
-  let st = resolve_station(self.station, station)
-  match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
-  if self.online {
-    match self.transport_for(st) {
-      Some(t) => {
-        let req = chat_read_request(st, thread, read_seq)
-        let req_fn = t.request_k
-        let body = match req.body {
-          Some(b) => base_codec::json_stringify(b).to_bytes()
-          None => Bytes::new(0)
-        }
-        let _ = rt.fork_quiet_named("chat-read:" + st + ":" + thread.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-          req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(_ex : effect::Exit[HttpReply]) -> Unit {
-            k(effect::Exit::Succeeded(()))
-          })
-        })
-      }
-      None => ()
-    }
-  }
-  sql::SqlResult::Ok(())
 }

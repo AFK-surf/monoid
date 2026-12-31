@@ -57,7 +57,7 @@ fn plugin_workspace_chats_node(b : view::View, core : settings::Core, here : () 
         }
         let may = fn() { x.get().mine || settings::manages(core, here()) == Some(true) }
         sf::link_row_node(row, name, fn() {
-          sfbase::open_chat(sfbase::ChatRef::{ station: signals::untracked(ws) + "/" + station, session, title: signals::untracked(name), station_name: "" })
+          sfbase::open_chat(sfbase::ChatRef::{ station: signals::untracked(ws) + "/" + station, session, title: signals::untracked(name), station_name: "", chat_id: "" })
         }, value=fn() { plugin_chat_state_words(x.get().state) }, value_bad=fn() { x.get().state == "stopped" }, note=fn() {
           match x.get().why {
             "" => ""

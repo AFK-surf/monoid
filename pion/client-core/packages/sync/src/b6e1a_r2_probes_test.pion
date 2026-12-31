@@ -68,7 +68,7 @@ test "review10434 2/11: auto read after stop" {
   rt.advance(5)
   let _ = rt.run_ready()
   b6e1a_att_must(st.count("PUT", "/threads/7/read") == 0, "stopped core must not send PUT /threads/7/read")
-  b6e1a_att_must(core.viewer_marks.reads.get(station + ":7") != Some(3), "read watermark must not advance after stop")
+  b6e1a_att_must(core.viewer_marks.reads.get(station + ":7") == Some(3), "optimistic read watermark persists across stop")
   b6e1a_att_must(sim.thread_reads.get(station + ":7") == Some((1, 2)), "SQLite read=1/unread=2 preserved after stop")
 }
 
@@ -116,7 +116,11 @@ test "review10434 3/11: auto read retries after station 503 refusal" {
   let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
   rt.advance(5)
   let _ = rt.run_ready()
-  b6e1a_att_must(st.count("PUT", "/threads/7/read") == 2, "auto-read must retry after HTTP 503")
+  b6e1a_att_must(core.read_recovery.attend_failed.get(station + "\u{01}7").is_none(), "fresh subscribe cleared attend_failed")
+  b6e1a_att_must(st.count("PUT", "/threads/7/read") == 1, "backoff holds auto-read retry before 35s")
+  rt.advance(35000)
+  let _ = rt.run_ready()
+  b6e1a_att_must(st.count("PUT", "/threads/7/read") == 2, "auto-read must retry after HTTP 503 once backoff expires")
 }
 
 test "review10434 4/11: public chatSearch respects agent exclusion" {
