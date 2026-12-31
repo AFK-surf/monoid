@@ -198,24 +198,29 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
     let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
     if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
     if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
-    // (the count was moved on as this wait was armed)
-    let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
-    let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
-    let wait_ms = if floor > now_ms { floor - now_ms } else { 0L }
-    let timer = owner.waiting[key]
-    if now_mono_ms + wait_ms >= timer.due_mono_ms { continue }
-    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: timer.seconds })
-    woken += 1
+    if refill_wait_sooner(owner, key, ended_at, now_ms, now_mono_ms) { woken += 1 }
   }
   woken
+}
+
+// `key`, waiting for a refill since `ended_at`, is judged again as soon as the backoff its failures ask for lets it.
+// Whether that is sooner than it was.
+fn refill_wait_sooner(owner : TurnOwner, key : String, ended_at : Int64, now_ms : Int64, now_mono_ms : Int64) -> Bool {
+  // (the count was moved on as this wait was armed)
+  let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
+  let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
+  let wait_ms = if floor > now_ms { floor - now_ms } else { 0L }
+  let timer = owner.waiting[key]
+  if now_mono_ms + wait_ms >= timer.due_mono_ms { return false }
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: timer.seconds })
+  true
 }
 
 // Wakes rate-limit waiting sessions (`owner.waiting`) and cap-queued sessions (`owner.failover.cap_queue`)
 // that can go on with `id` after an allowance reset (mirroring Node hub.ts `allowanceReset` + `drainCapQueue`):
 // clears refill failure backoff, records the one-shot confirmed-reset turn signal so `fire_due_waiting` skips
 // stale 300s backoff while preserving start/capacity checks, sets matching waiting timers due now, and marks
-// `cap_redeliver_pending` when `cap_queue` is non-empty so the actor runs `deliver_pending`. A session with a level that
-// only a place on `id` is missing for is queued for it instead.
+// `cap_redeliver_pending` when `cap_queue` is non-empty so the actor runs `deliver_pending`.
 fn allowance_reset_wake_waiting(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -234,28 +239,22 @@ fn allowance_reset_wake_waiting(
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)
-      let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+      let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, effort, ws, speed, fast FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
         Ok(Some(r)) => r
         _ => continue
       }
-      let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
-        Ok(Some(r)) => r
-        _ => continue
-      }
-      if !is_rate_limit_refill(last) { continue }
+      let last = match refill_waited(db, owner, key) { Some(r) => r; None => continue }
       if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms) {
-        let (rt, effort) = (text_column(srow, "runtime"), text_column(srow, "effort"))
         // (its own allowance is back: it goes on whatever was read before. One with a level goes on for another account's
-        // only where it can go there now, else waits as it did: in the queue where only a place there is missing)
+        // only where it can go there now: else it would only meet its limit again, and waits as it did, or where only a place
+        // there is missing until its backoff is over, to be queued for it)
+        let (rt, effort) = (text_column(srow, "runtime"), text_column(srow, "effort"))
         if !holds_level(rt, effort) || session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) {
           owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
         } else {
-          let cfg = cfg_opt.unwrap_or(base_codec::json_null())
-          let moves = fn(uncapped : Bool) -> Result[(String, station_drivers::Profile), String] { level_moves(w_opt, db, owner, cfg, home, now_ms, rt, text_column(srow, "profile"), optional(text_column(srow, "model")), optional(text_column(srow, "ws")), parse_session_profiles(srow), effort, snap, chat=key, speed=kept_speed(srow), uncapped~) }
-          if moves(false).is_err() {
-            if !own_start_held(owner, key) && profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, text_column(srow, "profile"), optional(text_column(srow, "model")), snap=Some(snap)) {
-              match moves(true) { Ok((_, p)) => pause_for_alternative(w_opt, db, owner, cfg, srow, key, p.id, now_ms, WaitingWake(last, 1L)); Err(_) => () }
-            }
+          let moves = fn(uncapped : Bool) -> Bool { level_moves(w_opt, db, owner, cfg_opt.unwrap_or(base_codec::json_null()), home, now_ms, rt, text_column(srow, "profile"), optional(text_column(srow, "model")), optional(text_column(srow, "ws")), parse_session_profiles(srow), effort, snap, chat=key, speed=kept_speed(srow), uncapped~).is_ok() }
+          if !moves(false) {
+            if moves(true) && refill_wait_sooner(owner, key, int_column(last, "ended_at"), now_ms, now_mono) { woken += 1 }
             continue
           }
         }

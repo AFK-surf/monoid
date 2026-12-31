@@ -486,10 +486,10 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       None => ()
     }
   }
-  // (a new target that names none lets go of the runtime the one before it asked for, not of one a person moved it to)
-  let kept_runtime = if manual_override { None } else if target.runtime == "" {
-    let before = match cmft_sig_landed_rt_model(prev_sig, cmft_read_auto_tier(prev_meta).unwrap_or("medium")) { Some((rt, _, _)) => rt; None => "" }
-    if sig_changed && applied && (prev_sig == Some("") || cmft_kept_runtime(prev_meta) == before) { Some("") } else { None }
+  // (one a person chose stays theirs until a new target lands: one that names none lets go only of what a target asked for)
+  let theirs = cmft_kept_by_person(prev_meta)
+  let kept_runtime = if manual_override || (theirs && cmft_kept_runtime(prev_meta) == target.runtime && !(sig_changed && applied)) { None } else if target.runtime == "" {
+    if applied && !theirs { Some("") } else { None }
   } else {
     match db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2", [k, base_codec::json_str(target.runtime)]) { Ok(Some(_)) => Some(target.runtime); _ => None }
   }

@@ -299,7 +299,7 @@ fn ev_out(owner : TurnOwner, id : String, how : String, now : Int64) -> Unit {
 fn ev_asked(db : sql_db::Db, runtime : String) -> Unit {
   sched_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
   let sig = cmft_target_signature(CmftTarget::{ runtime, model: None, effort: "", profiles: None, from_bind: true })
-  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([("_auto_landed_runtime", base_codec::json_str("claude")), ("_kept_runtime", base_codec::json_str("claude"))]), Some(sig)))])
+  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([("_auto_landed_runtime", base_codec::json_str("claude")), ("_kept_runtime", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]))]), Some(sig)))])
 }
 
 // The chat as one that may go to other stations by itself: a subscription's then takes no key first (`refill_failover`).
@@ -572,17 +572,47 @@ test "a level as a chat moves by itself: a subscription elsewhere given back sta
   }
 }
 
-test "a level as a chat moves by itself: a full subscription elsewhere given back does not start it on its own account before its wait is over" (w : World) {
+test "a level as a chat moves by itself: waiting for a place on a subscription elsewhere, it goes on with its own account once that is given back" (w : World) {
   station_sys::set_world(w)
-  ev_waiting(w, "own-ready", "mar", true, 1, 10, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
-    // (its own is read as well again, and it waits only for having failed so often)
-    ev_used(db, "own", EM_MAX, 10, MFC_NOW + 3_600_000L)
-    owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 960_200L, seconds: 960L })
-    let _ = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
-    fire_due_waiting(w, s, engine, db, owner, 200L)
-    let _ = deliver_pending(w, s, engine, db, owner)
-    sched_must(launched() == 0 && owner.waiting["chat"].due_mono_ms == 960_200L, "it waits on, on " + on())
-  })
+  for runtime in ["mar", "pi"] {
+    ev_waiting(w, "own-back-" + runtime, runtime, true, 1, 10, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
+      owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 200L, seconds: 3600L })
+      fire_due_waiting(w, s, engine, db, owner, 200L)
+      sched_must(owner.failover.cap_queue.is_queued("chat") && owner.waiting["chat"].due_mono_ms > 200L, runtime + ": it waits for a place")
+      // (what is left of it is not known: it could not be read after)
+      jno_must_run(db, "UPDATE profile_status SET quota_json=NULL WHERE profile='own'", [])
+      let _ = allowance_reset_wake_waiting(Some(w), db, owner, "own", on_wake=fn() { () })
+      sched_must(owner.waiting["chat"].due_mono_ms == 200L && !owner.failover.refill_failures.contains("chat"), runtime + ": its own is given back")
+      fire_due_waiting(w, s, engine, db, owner, 200L)
+      let _ = deliver_pending(w, s, engine, db, owner)
+      sched_must(launched() == 1 && on() == runtime + " own", runtime + ": on " + on() + ", launched " + launched().to_string())
+    })
+  }
+}
+
+test "a level as a chat moves by itself: a full subscription elsewhere given back has it judged again once its backoff is over, not queued before" (w : World) {
+  station_sys::set_world(w)
+  // (how much of its own is used as that is read again, which says nothing of a reset)
+  for own in [100, 10] {
+    ev_waiting(w, "backoff-" + own.to_string(), "mar", true, 1, 10, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
+      let what = own.to_string() + "% of its own used"
+      owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 3_600_200L, seconds: 3600L })
+      owner.failover.refill_failures.set("chat", 5)
+      // (held as it is given back, as a move to another station that is called off holds it)
+      sched_must(owner.rooms.start("chat", true), what + ": held")
+      let _ = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
+      owner.rooms.end("chat")
+      ev_used(db, "own", EM_MAX, own, MFC_NOW + 3_600_000L)
+      let _ = owner.active.remove("busy")
+      fire_due_waiting(w, s, engine, db, owner, 200L)
+      let _ = deliver_pending(w, s, engine, db, owner)
+      // (960 s from its failure, 80 s ago)
+      sched_must(launched() == 0 && owner.waiting["chat"].due_mono_ms == 880_200L && owner.failover.refill_failures.get("chat") == Some(5), what + ": it waits until " + owner.waiting["chat"].due_mono_ms.to_string())
+      fire_due_waiting(w, s, engine, db, owner, 880_200L)
+      let _ = deliver_pending(w, s, engine, db, owner)
+      sched_must(launched() == 1 && on() == "claude other", what + ": then it starts on " + on())
+    })
+  }
 }
 
 test "a level as a chat moves by itself: what keeps it from an account elsewhere keeps it waiting, whoever wakes it, and it goes there after" (w : World) {
@@ -604,12 +634,7 @@ test "a level as a chat moves by itself: what keeps it from an account elsewhere
             owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: if way == "due" { 200L } else { 3_600_200L }, seconds: 3600L })
             let _ = match way {
               "read" => quota_read_wake_waiting(Some(w), db, owner, "other", MFC_NOW, 200L, flush=fn() { () })
-              "given back" => {
-                owner.failover.refill_failures.set("chat", 5)
-                let woken = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
-                sched_must(owner.failover.refill_failures.get("chat") == Some(5), what + ": its own account is as spent as before")
-                woken
-              }
+              "given back" => allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
               _ => 0
             }
             fire_due_waiting(w, s, engine, db, owner, 200L)

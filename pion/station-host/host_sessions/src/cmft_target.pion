@@ -19,8 +19,8 @@ let CMFT_AUTO_MIN_TIER_KEY : String = "_auto_min_tier"
 // Last runtime/model actually landed by auto-tiering (spoof-proof internal keys for manual-override detection).
 let CMFT_AUTO_LANDED_RUNTIME_KEY : String = "_auto_landed_runtime"
 let CMFT_AUTO_LANDED_MODEL_KEY : String = "_auto_landed_model"
-// The runtime last asked for the session: by a target, once it runs there ("": one that names none), or by a person who
-// moved it since (spoof-proof too).
+// The runtime last asked for the session and by whom (spoof-proof too): `{"runtime", "by"}`, "target" once it runs there
+// (runtime "": one that names none) or "person" as one moved it.
 let CMFT_KEPT_RUNTIME_KEY : String = "_kept_runtime"
 // The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
 let CMFT_SESSION_MCP_FRAME_ID_KEY : String = "_session_mcp_frame_id"
@@ -180,7 +180,7 @@ fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Op
     _ => ()
   }
   match applied { Some(sig) => base_codec::json_obj_set(merged, CMFT_APPLIED_TARGET_SIG_KEY, base_codec::json_str(sig)); None => () }
-  match kept_runtime { Some(rt) => base_codec::json_obj_set(merged, CMFT_KEPT_RUNTIME_KEY, base_codec::json_str(rt)); None => () }
+  match kept_runtime { Some(rt) => base_codec::json_obj_set(merged, CMFT_KEPT_RUNTIME_KEY, base_codec::json_obj([("runtime", base_codec::json_str(rt)), ("by", base_codec::json_str("target"))])); None => () }
   match auto_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_TIER_KEY, base_codec::json_str(t)); None => () }
   match auto_min_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_MIN_TIER_KEY, base_codec::json_str(t)); None => () }
   match auto_landed {
@@ -558,12 +558,17 @@ fn cmft_sig_landed_rt_model(prev_sig : Option[String], kept_tier : String) -> Op
 /// The runtime a CMFT session is to stay on ("": none). A session from before that was kept has it by where it landed.
 fn cmft_kept_runtime(meta_json : String) -> String {
   match base_codec::json_parse(meta_json) {
-    Ok(j) if prop(j, CMFT_KEPT_RUNTIME_KEY) is Str(_) => field(j, CMFT_KEPT_RUNTIME_KEY)
+    Ok(j) if prop(j, CMFT_KEPT_RUNTIME_KEY) is Obj(_) => field(prop(j, CMFT_KEPT_RUNTIME_KEY), "runtime")
     _ => match (cmft_read_auto_landed(meta_json), cmft_sig_landed_rt_model(cmft_read_target_sig(meta_json), cmft_read_auto_tier(meta_json).unwrap_or("medium"))) {
       (Some((rt, _)), _) | (None, Some((rt, _, _))) => rt
       _ => ""
     }
   }
+}
+
+/// Whether a person, no target, last said where a CMFT session is to run.
+fn cmft_kept_by_person(meta_json : String) -> Bool {
+  match base_codec::json_parse(meta_json) { Ok(j) => field(prop(j, CMFT_KEPT_RUNTIME_KEY), "by") == "person"; Err(_) => false }
 }
 
 /// Whether an existing CMFT Worker session was manually moved off the runtime/model that the station last
@@ -670,7 +675,7 @@ fn cmft_tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDeci
   }
   let _ = if lrt != "" {
     db.run(
-      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._auto_landed_runtime',?3,'$._auto_landed_model',?4,'$._kept_runtime',?3) WHERE chat_key=?5",
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._auto_landed_runtime',?3,'$._auto_landed_model',?4,'$._kept_runtime',json_object('runtime',?3,'by','target')) WHERE chat_key=?5",
       [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), base_codec::json_str(lrt), base_codec::json_str(lm), k],
     )
   } else {

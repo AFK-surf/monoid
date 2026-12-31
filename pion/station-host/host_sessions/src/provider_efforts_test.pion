@@ -416,7 +416,10 @@ test "provider efforts: a CMFT chat stays on the runtime its target landed it on
     ("limit pi", "claude"), ("person pi, limit mar", "claude"), ("person pi, limit mar, message", "mar one max"),
     ("target b", "mar one"), ("target b, limit pi", "claude"), ("person pi, target b, limit pi", "claude"),
     ("target unserved", "mar one max"), ("target unserved, limit pi", "claude"),
-    ("target none", "claude"), ("target unserved, target none", "claude"), ("person pi, target none", "pi one max"), ("target none, person pi, message", "pi one max"), ("target none, frame pi", "pi one"), ("target none, frame pi, message", "claude"),
+    ("target none", "claude"), ("target unserved, target none", "claude"), ("person pi, target none", "pi one max"), ("target unserved, person pi, target none", "pi one max"),
+    ("person pi, person mar, target none", "mar one max"), ("person pi, person mar, message, target none", "mar one max"), ("person pi, person mar, target b, target none", "claude"),
+    ("person pi, person mar, target unserved, target none", "mar one max"), ("target unserved, person pi, person mar, message, target none", "mar one max"),
+    ("target none, person pi, message", "pi one max"), ("target none, frame pi", "pi one"), ("target none, frame pi, message", "claude"),
   ] {
     let (way, to) = of
     let role = if way.contains("target") { "router" } else { "worker" }
