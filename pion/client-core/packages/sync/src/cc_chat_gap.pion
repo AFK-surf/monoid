@@ -511,16 +511,40 @@ fn ClientCore::finish_skipped_holes_on_page(self : ClientCore, st : String, th :
   }
   if page.skipped_holes.is_none() { return }
   page.skipped_holes = None
+  let anchor = self.chat_place_for(st, Some(th)).0
   if page.last.is_none() {
     match page.first {
       Some(f) => match store::chat_entry_range(self.md_store_for(st), th, f, 2147483647) {
         sql::SqlResult::Ok((raw, gap)) => {
           if !gap {
-            cap_chat_window(page, raw, false)
+            let mut keep_older = false
+            match anchor {
+              Some(seq) => {
+                let mut shown_from_anchor = 0
+                for pair in raw {
+                  if pair.0 >= seq && store::entry_json_shown(pair.1) {
+                    shown_from_anchor += 1
+                    if shown_from_anchor > CHAT_WINDOW {
+                      keep_older = true
+                      break
+                    }
+                  }
+                }
+              }
+              None => ()
+            }
+            cap_chat_window(page, raw, keep_older)
             page.has_gap = false
             page.tail_changed = false
           } else {
-            page.first = None
+            let before_gap_end = if raw.length() > 0 { raw[raw.length() - 1].0 } else { 0 }
+            let keep_anchor = match anchor {
+              Some(seq) => seq <= before_gap_end
+              None => false
+            }
+            if !keep_anchor {
+              page.first = None
+            }
             page.entries = None
             page.has_gap = false
           }
@@ -554,7 +578,10 @@ fn ClientCore::chat_pending_range_again(
 ) -> Unit {
   let (pf0, pt, pw) = match slot.pending_range {
     Some(r) => r
-    None => return
+    None => {
+      self.finish_skipped_holes_on_page(st, th)
+      return
+    }
   }
   let mut pf = pf0
   while pf <= pt {
