@@ -437,15 +437,24 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
     fresh_pages.set(old_prefix + "0", "split-a-" + i.to_string())
     fresh_pages.set(old_prefix + "1", "split-b-" + i.to_string())
   }
-  let _ = live_rebase_prune_reuse(accum, None, fresh_pages, Map::new(), Map::new(), 1000L)
+  let _ = live_rebase_prune_reuse(accum, None, fresh_pages, Map::new(), Map::new(), Map::new(), 1000L)
   debug_assert(accum.length() == 0, "R2 P2-5 all 6 split leaves pruned from accum_leaves, got " + accum.length().to_string())
 
-  // R2 P2-2: base_page_id == None prefix split pruning ("S0" -> "S00"/"S01" and "" -> "B00").
+  // R2 P2-2 + R3 P2-2: O(1) base_page_id == None pruning via page_parents ("B0" -> "B00"/"B01", "" -> non-empty),
+  // plus negative control unsplit None leaf "B1" (neither in fresh_pages nor fresh_parents) MUST remain retained.
+  let np_pages : Map[String, String] = Map::new()
+  np_pages.set("B00", "leaf-b00")
+  np_pages.set("B01", "leaf-b01")
+  let np_parents : Map[String, Int] = Map::new()
+  np_parents.set("B0", 2)
+  np_parents.set("B", 2)
   let accum_none : Map[String, PrewrittenLeaf] = Map::new()
-  accum_none.set("S0", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("S0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
+  accum_none.set("B0", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("B0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
   accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
-  let _ = live_rebase_prune_reuse(accum_none, None, fresh_pages, Map::new(), Map::new(), 1000L)
-  debug_assert(accum_none.length() == 0, "R2 P2-2 base_page_id=None split prefixes pruned, got " + accum_none.length().to_string())
+  accum_none.set("B1", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("B1", "h")], paths: ["/p/keep"], uploaded_at_ms: 1000L })
+  let _ = live_rebase_prune_reuse(accum_none, None, np_pages, np_parents, Map::new(), Map::new(), 1000L)
+  debug_assert(!accum_none.contains("B0") && !accum_none.contains("") && accum_none.contains("B1") && accum_none.length() == 1,
+    "R3 P2-2 None split B0 and root pruned while unsplit B1 retained, got len=" + accum_none.length().to_string())
 
   // P2-6: pw_leaf_puts counts only actual leaf uploads (0 when leaves are reused, excludes root PUT).
   let tracked_r1 : Array[String] = []
@@ -496,17 +505,24 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
   old_stored_keys.sort()
   debug_assert(old_stored_keys.length() > 0, "old head must have stored chunk")
   let old_ch = old_stored_keys[0]
+  let old_bytes = lpr_read_c_bytes(v0, old_ch)
+  debug_assert(crypto::sha256_hex(old_bytes) == old_ch && old_bytes.length() > 0, "R2 P2-4 old chunk integrity")
   let ref_id = crypto::sha256_hex("r2-p24-keep".to_bytes()).slice(0, 32)
   let ref_k = "a:" + ref_id
-  let ref_v = w6c_manifest_json(ref_id, 99, old_ch, 16L)
+  let ref_v = w6c_manifest_json(ref_id, 99, old_ch, old_bytes.length().to_int64())
   let extra = rig.parts("lpr-r2-p24-f-", 1, small=false)
   let next_head = w8b_make_head(2L, extra, [S3_BATCH])
   let mut injected = false
   let mut a_page_id = ""
   let mut precheck_stale_404 = 0
+  let mut locked_a_gets = 0
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let mut last_cat : Option[Catalog] = None
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
+    if injected && a_page_id != "" && w10j6b_in_commit_lock(fence_key) && m == "GET" && key.ends_with("/idx/" + a_page_id + ".enc") {
+      locked_a_gets += 1
+    }
     if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       let sc = w10j4_open(plain_client, pin_ref)
@@ -537,7 +553,12 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
   debug_assert(live_ok(vcat.get(ref_k)) == Some(ref_v), "R2 P2-4 concurrent a: ref preserved")
   let kept_key = ca_archived_object(vcat, "c:" + old_ch)
   debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(kept_key), "R2 P2-4 referenced old chunk object readable: " + kept_key)
+  let vv = live_ok(LiveView::new(plain_client, "w1", ORIGIN, vcat))
+  let after_bytes = lpr_read_c_bytes(vv, old_ch)
+  debug_assert(after_bytes == old_bytes && crypto::sha256_hex(after_bytes) == old_ch, "R2 P2-4 referenced chunk bytes match original")
   let lcat = match last_cat { Some(c) => c; None => panic("no last_cat") }
   debug_assert(lcat.last_stats.pw_root == "hit", "R2 P2-4 pw_root=hit, got " + lcat.commit_detail())
+  debug_assert(lcat.last_stats.precheck == "hit", "R3 P2-3 precheck=hit, got " + lcat.last_stats.precheck)
+  debug_assert(locked_a_gets == 0, "R3 P2-3 locked A-page GETs == 0, got " + locked_a_gets.to_string())
   brd_rm_rf(rig.root)
 }

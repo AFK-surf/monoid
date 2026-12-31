@@ -525,6 +525,8 @@ fn live_open_init(
     }) },op="live_publish_plan") })
 }
 
+let LIVE_MAX_GC_BUSY_RETRIES : Int = 2
+
 fn live_open_and_drain_init(
   level : S3Level,
   ws : String,
@@ -533,6 +535,7 @@ fn live_open_and_drain_init(
   open_plan : Option[() -> Result[LiveInit, String]],
   verified_packs : Option[LiveVerifiedPacks],
   step_stats : Option[S3StepStats],
+  carry : LiveCarry,
 ) -> Result[Option[LiveInit], String] {
   let mut attempt = 0
   while attempt <= LIVE_MAX_PREWRITE_REBASES {
@@ -548,10 +551,20 @@ fn live_open_and_drain_init(
     }
     if host_runtime::cancelled(level.stop) { return Ok(Some(init)) }
     match init.cat.drain_unconfirmed_previous_classified() {
-      Ok(CatalogDrainOutcome::Drained) => return Ok(Some(init))
-      Ok(CatalogDrainOutcome::StalePin) | Ok(CatalogDrainOutcome::GcBusy) => {
+      Ok(CatalogDrainOutcome::Drained) => {
+        if !host_runtime::cancelled(level.stop) { live_flush_pending_pw_cleanup(level, init.cat) }
+        return Ok(Some(init))
+      }
+      Ok(CatalogDrainOutcome::StalePin) => {
         init.cat.release_caches()
         if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+        attempt += 1
+      }
+      Ok(CatalogDrainOutcome::GcBusy(msg)) => {
+        init.cat.release_caches()
+        if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+        carry.gc_busy_retries += 1
+        if carry.gc_busy_retries > LIVE_MAX_GC_BUSY_RETRIES { return Err(msg) }
         attempt += 1
       }
       Err(e) => {

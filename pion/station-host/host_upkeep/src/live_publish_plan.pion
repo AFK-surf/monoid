@@ -667,3 +667,30 @@ fn live_small_prior_ok(
   }
   Ok(inv.present.contains(stored) || live_small_ok(cat, inv, stored, prior, contended)?)
 }
+
+fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
+  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
+  let prior = live_head_objects(heads)?
+  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
+  let check : Map[String, Bool] = Map::new()
+  let required : Map[String, Bool] = Map::new()
+  let mut prefix = 0
+  match base {
+    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
+    None => {
+      for g in heads.keys() {
+        if live_replaces(g, head.gen, retire) { continue }
+        let h = heads[g]
+        for batch in h.logs.keys() {
+          let key = h.logs[batch]
+          check.set(key, true)
+          required.set(key, true)
+        }
+      }
+      for batch in head.batches {
+        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
+      }
+    }
+  }
+  Ok((old_logs, prefix, check, required, prior))
+}

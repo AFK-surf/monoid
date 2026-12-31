@@ -39,10 +39,11 @@ struct LiveCarry {
   logs : Map[String, LiveStagedLog]
   verify_paths : Map[String, Bool]
   mut swept : Bool
+  mut gc_busy_retries : Int
 }
 
 fn LiveCarry::new() -> LiveCarry {
-  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), verify_paths: Map::new(), swept: false }
+  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), verify_paths: Map::new(), swept: false, gc_busy_retries: 0 }
 }
 
 struct LiveStagedPass {

@@ -80,11 +80,26 @@ fn lpr_r3_make_broker_send(
       let key = cb_query_param(url, "key").unwrap_or("")
       if key.ends_with("/tombstones.enc") { tomb_gets[0] += 1 }
       return match objects.get(key) {
-        Some(b) =>
-        if m == "HEAD" {
-          Ok(cb_res(200, Bytes::new(0), etag=etags.get(key).unwrap_or("\"e0\""), extra=[("content-length", b.length().to_string())]))
-        } else {
-          Ok(cb_res(200, b, etag=etags.get(key).unwrap_or("\"e0\"")))
+        Some(b) => {
+          let tag = etags.get(key).unwrap_or("\"e0\"")
+          match cb_kv_get(hdrs, "if-match") {
+            Some(im) if im != tag => return Ok(cb_res(412, "etag mismatch".to_bytes()))
+            _ => ()
+          }
+          if m == "HEAD" {
+            Ok(cb_res(200, Bytes::new(0), etag=tag, extra=[("content-length", b.length().to_string())]))
+          } else {
+            match cb_kv_get(hdrs, "range") {
+              Some(r) => match cb_range_slice(b, r) {
+                Some((st, en, tot, part)) => Ok(cb_res(
+                  206, part, etag=tag,
+                  extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
+                ))
+                None => Ok(cb_res(416, "bad range".to_bytes()))
+              }
+              None => Ok(cb_res(200, b, etag=tag))
+            }
+          }
         }
         None => Ok(cb_res(404, "missing".to_bytes()))
       }
@@ -115,10 +130,34 @@ fn lpr_r3_make_broker_send(
     if m == "POST" && path == "/v1/replica/gc/delete" {
       gc_calls[0] += 1
       if let Some(custom) = on_gc(url, hdrs, body) { return custom }
+      let j = match base_codec::json_parse(body.to_string()) { Ok(v) => v; Err(_) => return Ok(cb_res(400, "bad json".to_bytes())) }
+      let src = cb_kv_get(hdrs, "x-sf-source").unwrap_or("")
+      let base = cb_kv_get(hdrs, "x-sf-base").unwrap_or("")
+      let fkey = base + "/fence.enc"
+      let cur = match fences.get(fkey) { Some(v) => v; None => return Ok(cb_res(412, "missing fence".to_bytes())) }
+      let exp_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-pin").unwrap_or("")) {
+        Ok(p) => p
+        Err(_) => return Ok(cb_res(412, "bad pin".to_bytes()))
+      }
+      let exp_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-root").unwrap_or("-")) {
+        Ok(r) => r
+        Err(_) => return Ok(cb_res(412, "bad root".to_bytes()))
+      }
+      if cur.domain != src || cur.etag != cb_kv_get(hdrs, "if-match").unwrap_or("") ||
+      !station_replica::same_fence_pin(cur.pin, exp_pin) || !cb_opt_str_eq(cur.root, exp_root) {
+        return Ok(cb_res(412, "stale fence".to_bytes()))
+      }
       let deleted : Array[String] = []
-      if let Ok(j) = base_codec::json_parse(body.to_string()) {
-        if let Some(base_codec::Json::Arr(items)) = base_codec::json_get(j, "keys") {
-          for item in items { if let base_codec::Json::Str(k) = item { let _ = objects.remove(k); let _ = etags.remove(k); deleted.push(k) } }
+      if let Some(base_codec::Json::Arr(items)) = base_codec::json_get(j, "keys") {
+        for item in items {
+          if let base_codec::Json::Str(k) = item {
+            if !station_replica::is_immutable_staging_key(base, k) {
+              return Ok(cb_res(403, "protected key".to_bytes()))
+            }
+            let _ = objects.remove(k)
+            let _ = etags.remove(k)
+            deleted.push(k)
+          }
         }
       }
       let resp = base_codec::json_stringify(base_codec::json_obj([("deleted", station_common::json_str_arr(deleted)), ("errors", base_codec::json_arr([]))]))
@@ -187,7 +226,7 @@ test "R3 P1-1: CloudBroker drain classifies concurrent 412 as StalePin, 503 as G
   debug_assert(c1.drained_previous_pin == "", "R3 P1-1 must not mark drained_previous_pin on StalePin")
   debug_assert(catalog_unconfirmed_previous(target, "ws", CA_ORIGIN, f1_hash, [stale_obj]).length() == 1, "R3 P1-1 must not falsely confirm F1")
 
-  // (2) Same-pin GC contention -> 503 -> GcBusy; F2 NOT falsely confirmed; next call succeeds.
+  // (2) Same-pin GC contention -> 503 -> GcBusy(S3 503: ...); F2 NOT falsely confirmed; next call succeeds.
   let c2 = live_ok(cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
   let stale_obj2 = c2.base + "/idx/" + crypto::sha256_hex("r3-unconf-503".to_bytes()) + ".enc"
   objects.set(stale_obj2, "old2".to_bytes()); etags.set(stale_obj2, "\"prev2\"")
@@ -195,7 +234,7 @@ test "R3 P1-1: CloudBroker drain classifies concurrent 412 as StalePin, 503 as G
   let f2_hash = match c2.state { Some(s) => s.pin.hash; None => panic("no f2 state") }
   gc_mode[0] = 2
   let r2 = c2.drain_unconfirmed_previous_classified()
-  debug_assert(match r2 { Ok(CatalogDrainOutcome::GcBusy) => true; _ => false }, "R3 P1-1 expected GcBusy on same-pin 503")
+  debug_assert(match r2 { Ok(CatalogDrainOutcome::GcBusy(m)) => m.starts_with("S3 503:"); _ => false }, "R3 P1-1 expected GcBusy(S3 503:) on same-pin 503")
   debug_assert(c2.drained_previous_pin == "", "R3 P1-1 must not mark drained_previous_pin on GcBusy")
   debug_assert(catalog_unconfirmed_previous(target, "ws", CA_ORIGIN, f2_hash, [stale_obj2]).length() == 1, "R3 P1-1 must not falsely confirm F2 on 503")
 
@@ -218,7 +257,7 @@ test "R3 P1-1: CloudBroker drain classifies concurrent 412 as StalePin, 503 as G
     let oc = live_ok(cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
     oc.previous.push(stale_obj2)
     Ok(oc)
-  }, None, Some(vp), None)
+  }, None, Some(vp), None, LiveCarry::new())
   debug_assert(match init_res { Ok(Some(v)) => { v.cat.release_caches(); true }; _ => false }, "R3 P1-1 live_open_and_drain_init recovered after GcBusy")
   debug_assert(vp.packs.contains(keep_loc), "R3 P1-1 vp.packs preserved across GcBusy retry")
   debug_assert(!objects.contains(stale_obj2), "R3 P1-1 unconfirmed object drained on retry")
@@ -272,7 +311,6 @@ test "R3 P1-2 & R2 P2-1: mid-cleanup stop switches to abort_send (BYO+Broker) an
   let stop_brk = host_runtime::CancelToken::new()
   let brk_abort_gc = [0]
   let brk_normal_gc = [0]
-  let fail_once_412 = [false]
   let brk_abort_send = lpr_r3_make_broker_send(
     endpoint, objects, etags, fences, grants, tomb_gets, gc_calls,
     fn(_, _, _) {
@@ -284,10 +322,6 @@ test "R3 P1-2 & R2 P2-1: mid-cleanup stop switches to abort_send (BYO+Broker) an
     endpoint, objects, etags, fences, grants, tomb_gets, gc_calls,
     fn(_, _, _) {
       brk_normal_gc[0] += 1
-      if fail_once_412[0] {
-        fail_once_412[0] = false
-        return Some(Ok(cb_res(412, "stale etag".to_bytes())))
-      }
       if !host_runtime::cancelled(stop_brk) {
         host_runtime::cancel(stop_brk)
       }
@@ -325,36 +359,454 @@ test "R3 P1-2 & R2 P2-1: mid-cleanup stop switches to abort_send (BYO+Broker) an
     "R3 P1-2 CloudBroker mid-cleanup cancel switched to abort_send and deleted object")
   debug_assert(tomb_gets[0] == 0, "R2 P2-1 CloudBroker cleanup read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
 
-  // (c) CloudBroker 412 refresh uses committed_state/known_pin -> 0 tombstones.enc GETs.
-  let bobj2 = bcat.base + "/idx/" + crypto::sha256_hex("r3-brk-412-tomb".to_bytes()) + ".enc"
+  // (c) R3 P2-1: validating mock /v1/replica/gc/delete with original committed Catalog (old state, new committed_state).
+  let bobj2 = bcat.base + "/idx/" + crypto::sha256_hex("r3-p21-cs-ok".to_bytes()) + ".enc"
   objects.set(bobj2, "tmp2".to_bytes()); etags.set(bobj2, "\"b1\"")
-  let norm412_send = lpr_r3_make_broker_send(
+  let fence_reads = [0]
+  let raw_strict_send = lpr_r3_make_broker_send(endpoint, objects, etags, fences, grants, tomb_gets, gc_calls, fn(_, _, _) { None })
+  let tracking_send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let p = clm_url_path(u)
+    if (m == "GET" || m == "HEAD") && p == "/v1/replica/object" && cb_query_param(u, "key").unwrap_or("").ends_with("/fence.enc") {
+      fence_reads[0] += 1
+    }
+    raw_strict_send(m, u, hs, b)
+  }
+  let tracking_cloud = bpw_cloud(crig, [target], tracking_send)
+  let active_stop = host_runtime::CancelToken::new()
+  let brk_level2 = S3Level::{
+    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] }, tracking_send, abort_send=Some(raw_strict_send)),
+    key: bcat.key, base: bcat.base, stop: active_stop, sink: Some(bcat.sink),
+  }
+  // (c-i) Original committed Catalog holds OLD state + NEW committed_state -> 1st delete hits committed_state directly (0 refreshes, 0 tomb GETs).
+  let c_ref = live_ok(tracking_cloud.catalog(crig.db, target, "ws", CA_ORIGIN))
+  let old_pin = match c_ref.state { Some(s) => s.pin.hash; None => panic("no old state") }
+  live_ok(c_ref.set("x:" + crypto::sha256_hex("r3-committed-state".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  live_ok(c_ref.commit([], crig.now_ref[0] + 10L))
+  let cs_pin = match c_ref.committed_state { Some(s) => s.pin.hash; None => panic("no committed_state") }
+  debug_assert(cs_pin != old_pin, "R3 P2-1 original Catalog still holds old state vs newer committed_state")
+  tomb_gets[0] = 0; gc_calls[0] = 0; fence_reads[0] = 0
+  let del_ok1 = live_delete_prewritten_once(brk_level2, Some(c_ref), [bobj2], false)
+  debug_assert(del_ok1 && gc_calls[0] == 1 && fence_reads[0] == 0 && tomb_gets[0] == 0 && !objects.contains(bobj2),
+    "R3 P2-1 committed_state deleted in 1 GC call, 0 refreshes, 0 tomb GETs: ok=" + del_ok1.to_string() + " gc=" + gc_calls[0].to_string() + " fr=" + fence_reads[0].to_string() + " tg=" + tomb_gets[0].to_string())
+
+  // (c-ii) Advance fence via real subsequent commit -> stale c_ref gets genuine 412 -> 1 incremental fence.read (0 tomb GETs) -> 2nd delete succeeds and removes target object.
+  let bobj3 = bcat.base + "/idx/" + crypto::sha256_hex("r3-p21-412-refresh".to_bytes()) + ".enc"
+  objects.set(bobj3, "tmp3".to_bytes()); etags.set(bobj3, "\"b2\"")
+  let c_adv = live_ok(tracking_cloud.catalog(crig.db, target, "ws", CA_ORIGIN))
+  live_ok(c_adv.set("x:" + crypto::sha256_hex("r3-advance-fence".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v2".to_bytes()))))
+  live_ok(c_adv.commit([], crig.now_ref[0] + 20L))
+  tomb_gets[0] = 0; gc_calls[0] = 0; fence_reads[0] = 0
+  let del_ok2 = live_delete_prewritten_once(brk_level2, Some(c_ref), [bobj3], false)
+  debug_assert(del_ok2 && gc_calls[0] == 2 && fence_reads[0] == 1 && tomb_gets[0] == 0 && !objects.contains(bobj3),
+    "R3 P2-1 412 refreshed once (0 tomb GETs) and deleted target object: ok=" + del_ok2.to_string() + " gc=" + gc_calls[0].to_string() + " fr=" + fence_reads[0].to_string() + " tg=" + tomb_gets[0].to_string())
+  crig.db.close()
+  ca_cleanup(crig.root)
+}
+
+fn lpr_r4_broker_sources(paths : Map[String, String]) -> (Array[String]) -> Result[Map[String, String], String] {
+  fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs { if paths.contains(h) { out.set(h, paths[h]) } }
+    Ok(out)
+  }
+}
+
+fn lpr_r4_clear_pending(target : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
+  let fk = catalog_fence_key(target, ws, origin)
+  LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) {
+    if let Some(prev) = c.entries.get(fk) {
+      c.total -= prev.length()
+      if c.total < 0 { c.total = 0 }
+      let _ = c.entries.remove(fk)
+      c.order = live_pending_without(c.order, fk)
+    }
+  })
+}
+
+fn lpr_r4_setup_broker_target(
+  crig : CaRig,
+  endpoint : String,
+  domain : String,
+  token : String,
+  objects : Map[String, Bytes],
+  etags : Map[String, String],
+  fences : Map[String, CbBrokerFence],
+  grants : Map[String, CbBrokerGrant],
+  tomb_gets : Array[Int],
+  gc_calls : Array[Int],
+  tag : String,
+) -> (station_replica::NormalizedS3Target, (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String], Map[String, String], station_replica::Head, station_replica::Head, String) {
+  let target = station_replica::NormalizedS3Target::{ ..lpr_r3_broker_target(endpoint, domain, token), ws: "w1" }
+  lpr_r4_clear_pending(target, "w1", CA_ORIGIN)
+  let plain_send = lpr_r3_make_broker_send(endpoint, objects, etags, fences, grants, tomb_gets, gc_calls, fn(_, _, _) { None }, now_fn=fn() { crig.now_ref[0] })
+  let cfg_dir = crig.root + "/replica"
+  debug_assert(station_sys::mkdir_p(cfg_dir), "r4 cfg dir")
+  let cfg_db = rw3_open_db(crig.root + "/stillfail.db")
+  cfg_db.close()
+  let cfg_json = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str(target.id)),
+      ("name", base_codec::json_str(target.name)),
+      ("kind", base_codec::json_str(target.kind)),
+      ("endpoint", base_codec::json_str(target.endpoint)),
+      ("region", base_codec::json_str(target.region)),
+      ("bucket", base_codec::json_str(target.bucket)),
+      ("brokerDomain", base_codec::json_str(target.broker_domain)),
+      ("brokerToken", base_codec::json_str(target.broker_token)),
+      ("prefix", base_codec::json_str(target.prefix)),
+      ("encryptionKey", base_codec::json_str(target.encryption_key)),
+    ]),
+  ]))]))])
+  debug_assert(station_sys::write_file_atomic(crig.root + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "r4 cfg")
+  let log_dir = crig.root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir), "r4 log dir")
+  debug_assert(station_sys::write_file_atomic(log_dir + "/" + S3_BATCH, "log".to_bytes()), "r4 log")
+  let paths : Map[String, String] = Map::new()
+  let files1 : Map[String, Int64] = Map::new()
+  for i in 0..<2 {
+    let payload = ("r4-" + tag + "-s1-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(payload)
+    let p = crig.root + "/" + h
+    debug_assert(station_sys::write_file_atomic(p, payload), "r4 s1 chunk")
+    paths.set(h, p)
+    files1.set(h, payload.length().to_int64())
+  }
+  let h1 = station_replica::Head::{
+    light_files: None, v: 1, origin: CA_ORIGIN, workspace: "w1", gen: GEN,
+    made: crig.now_ref[0], to: 1L, name: "r4", data_dir: "/example",
+    batches: [S3_BATCH], files: files1, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 1, messages: 1, bytes: 1L, runs: [],
+  }
+  let files2 : Map[String, Int64] = Map::new()
+  for i in 0..<2 {
+    let payload = ("r4-" + tag + "-s2-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(payload)
+    let p = crig.root + "/" + h
+    debug_assert(station_sys::write_file_atomic(p, payload), "r4 s2 chunk")
+    paths.set(h, p)
+    files2.set(h, payload.length().to_int64())
+  }
+  let h2 = station_replica::Head::{ ..h1, to: 2L, files: files2, messages: 2, bytes: 2L }
+  let seed_cloud = bpw_cloud(crig, [target], plain_send)
+  let c_init = live_ok(seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+  live_ok(c_init.set("x:" + crypto::sha256_hex(("r4-seed-" + tag).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v0".to_bytes()))))
+  live_ok(c_init.commit([], crig.now_ref[0]))
+  (target, plain_send, paths, h1, h2, c_init.base)
+}
+
+fn lpr_r4_defer_side_commit(
+  crig : CaRig,
+  target : station_replica::NormalizedS3Target,
+  plain_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  tag : String,
+  ts : Int64,
+) -> (String, Array[String]) {
+  let cloud = bpw_cloud(crig, [target], plain_send)
+  let c = live_ok(cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+  live_ok(c.set("x:" + crypto::sha256_hex(("r4-side-" + tag).to_bytes()).slice(0, 32), Some(crypto::sha256_hex(("sv-" + tag).to_bytes()))))
+  live_ok(c.commit([], ts, defer_delete=true))
+  let after = live_ok(cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+  let pin = match after.state { Some(s) => s.pin.hash; None => panic("no deferred pin") }
+  (pin, after.previous.copy())
+}
+
+fn lpr_r4_vp_disk_has(path : String, target : station_replica::NormalizedS3Target, key : Bytes, loc : String, wall_now_ms : Int64, mono_now_ms : Int64) -> String {
+  let kind = station_sys::entry_info(path).kind
+  if kind != 1 { return "kind=" + kind.to_string() }
+  let raw = rw3_read_bytes(path)
+  if raw.length() == 0 { return "empty" }
+  let plain = match station_replica::sfb1_open(key, s3_verified_packs_ctx("w1", target, CA_ORIGIN), raw) {
+    Ok(b) => b
+    Err(e) => return "sfb1=" + e
+  }
+  let tmp = LiveVerifiedPacks::new()
+  match s3_verified_packs_decode(plain, wall_now_ms, mono_now_ms, tmp) {
+    Ok(n) => if tmp.packs.contains(loc) { "ok" } else { "missing n=" + n.to_string() }
+    Err(e) => "decode=" + e
+  }
+}
+
+test "R3 P1-1: sustained Broker 503 GcBusy stops at short budget (<=3) and preserves verified_packs on mem and disk" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  crig.now_ref[0] = clock_now_ms(w)
+  let objects : Map[String, Bytes] = Map::new()
+  let etags : Map[String, String] = Map::new()
+  let fences : Map[String, CbBrokerFence] = Map::new()
+  let grants : Map[String, CbBrokerGrant] = Map::new()
+  let tomb_gets = [0]
+  let gc_calls = [0]
+  let (target, plain_send, paths, h1, h2, _) = lpr_r4_setup_broker_target(
+    crig, "https://broker-r4-p11.example.test", "brk-r4-p11.example.test", "tok-r4-p11",
+    objects, etags, fences, grants, tomb_gets, gc_calls, "p11",
+  )
+  let handle = rw3_make_handle(crig.root)
+  let state = s3_keeping_new(handle.s3.retry_gate, "w1", target, target.id, crig.now_ref[0], 1000L)
+  let stamp_db = rw3_open_db(crig.root + "/stillfail.db")
+  let stamp_cloud = bpw_cloud(crig, [target], plain_send)
+  let _ = live_ok(stamp_cloud.catalog(stamp_db, target, "w1", CA_ORIGIN))
+  let stamp = live_ok(live_stamp(stamp_db, "w1", target, CA_ORIGIN, fn() { bpw_backup_cfg([target]) }))
+  stamp_db.close()
+  // First real s3.sync publishes h1 and seeds a real disk-persisted verified_packs entry.
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, paths)
+    handle.s3.sync(Some(w), crig.root, exports, host_runtime::CancelToken::new(), h1, target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(plain_send), now_mono_ms=fn() { 1000L })
+    debug_assert(state.done != "" && state.reason == "", "R3 P1-1 seed s3.sync succeeded: " + state.reason)
+    exports.close()
+  })
+  let vp_keys = state.verified_packs.packs.keys()
+  vp_keys.sort()
+  debug_assert(vp_keys.length() >= 1, "R3 P1-1 seed s3.sync populated real verified_packs entry")
+  let keep_loc = vp_keys[0]
+  let vp_path = s3_verified_packs_path(crig.root, "w1", target.id, CA_ORIGIN)
+  let cat_key = live_ok(bpw_cloud(crig, [target], plain_send).catalog(crig.db, target, "w1", CA_ORIGIN)).key
+  debug_assert(state.verified_packs.packs.contains(keep_loc) && station_sys::entry_info(vp_path).kind == 1, "R3 P1-1 vp seeded in mem and on disk: path=" + vp_path + " kind=" + station_sys::entry_info(vp_path).kind.to_string() + " mem=" + state.verified_packs.packs.length().to_string())
+
+  // Real deferred-delete side commit using stillfail.db (same DB as s3.sync in prod) puts a real unconfirmed previous object in fence.enc, then clear process cache.
+  let side_db = rw3_open_db(crig.root + "/stillfail.db")
+  let side_cloud = bpw_cloud(crig, [target], plain_send)
+  let c_side = live_ok(side_cloud.catalog(side_db, target, "w1", CA_ORIGIN))
+  live_ok(c_side.set("x:" + crypto::sha256_hex("r4-side-p11-def".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("sv-p11-def".to_bytes()))))
+  live_ok(c_side.commit([], crig.now_ref[0] + 10L, defer_delete=true))
+  let after_side = live_ok(side_cloud.catalog(side_db, target, "w1", CA_ORIGIN))
+  let def_pin = match after_side.state { Some(s) => s.pin.hash; None => panic("no deferred pin") }
+  let def_prev = after_side.previous.copy()
+  side_db.close()
+  debug_assert(def_prev.length() > 0, "R3 P1-1 real deferred previous list created")
+  cdr_clear_confirmed_cache()
+
+  // Sustained Broker 503 on /v1/replica/gc/delete through real s3.sync.
+  let send_503 = lpr_r3_make_broker_send(
+    "https://broker-r4-p11.example.test", objects, etags, fences, grants, tomb_gets, gc_calls,
+    fn(_, _, _) { Some(Ok(cb_res(503, "fence_busy".to_bytes()))) },
+    now_fn=fn() { crig.now_ref[0] + 20L },
+  )
+  gc_calls[0] = 0
+  state.live = None
+  state.done = ""
+  state.verified_packs.step.pin = "step-to-clear"
+  let logs : Array[String] = []
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, paths)
+    handle.s3.sync(Some(w), crig.root, exports, host_runtime::CancelToken::new(), h2, target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send_503), now_mono_ms=fn() { 1000L }, on_log=Some(fn(l) { logs.push(l) }))
+    exports.close()
+  })
+  let got_gc = gc_calls[0]
+  debug_assert(got_gc > 0 && got_gc <= LIVE_MAX_GC_BUSY_RETRIES + 1,
+    "R3 P1-1 GC calls bounded by single short budget (<=3), got " + got_gc.to_string() + " reason=" + state.reason + " logs=" + logs.join(" | "))
+  debug_assert(catalog_unconfirmed_previous(target, "w1", CA_ORIGIN, def_pin, def_prev).length() == def_prev.length(),
+    "R3 P1-1 no false confirm on exhausted 503")
+  debug_assert(state.verified_packs.packs.contains(keep_loc), "R3 P1-1 vp.packs kept in memory after 503")
+  let disk_chk = lpr_r4_vp_disk_has(vp_path, target, cat_key, keep_loc, clock_now_ms(w), 1000L)
+  debug_assert(disk_chk == "ok", "R3 P1-1 vp.packs kept on disk after 503: " + disk_chk)
+  debug_assert(state.verified_packs.step.pin == "", "R3 P1-1 vp.step cleared on 503")
+  debug_assert(state.tries >= 1 && state.again > 0L, "R3 P1-1 retry_gate entered controlled backoff: tries=" + state.tries.to_string())
+  debug_assert(logs.join(" | ").contains("503"), "R3 P1-1 error preserves 503 text: " + logs.join(" | "))
+
+  // Unlock 503 -> next real s3.sync drains previous and publishes cleanly.
+  state.live = None
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, paths)
+    handle.s3.sync(Some(w), crig.root, exports, host_runtime::CancelToken::new(), h2, target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(plain_send), now_mono_ms=fn() { 2000L })
+    exports.close()
+  })
+  debug_assert(state.done != "" && state.reason == "" && state.tries == 0,
+    "R3 P1-1 next s3.sync succeeded after 503 cleared: reason=" + state.reason)
+  for k in def_prev {
+    debug_assert(!objects.contains(k), "R3 P1-1 deferred previous drained after recovery: " + k)
+  }
+  lpr_r4_clear_pending(target, "w1", CA_ORIGIN)
+  crig.db.close()
+  ca_cleanup(crig.root)
+}
+
+test "R3 P1-2: pending prewrite cleanup queue drains abandoned /idx/ and /objects/head/ after 503 (zero orphans)" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  crig.now_ref[0] = clock_now_ms(w)
+  let objects : Map[String, Bytes] = Map::new()
+  let etags : Map[String, String] = Map::new()
+  let fences : Map[String, CbBrokerFence] = Map::new()
+  let grants : Map[String, CbBrokerGrant] = Map::new()
+  let tomb_gets = [0]
+  let gc_calls = [0]
+  let endpoint = "https://broker-r4-p12.example.test"
+  let (target, plain_send, paths, h1, h2, base_key) = lpr_r4_setup_broker_target(
+    crig, endpoint, "brk-r4-p12.example.test", "tok-r4-p12",
+    objects, etags, fences, grants, tomb_gets, gc_calls, "p12",
+  )
+  let seed_cloud = bpw_cloud(crig, [target], plain_send)
+  let c0 = live_ok(seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+  let lvl_plain = S3Level::{
+    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] }, plain_send),
+    key: c0.key, base: c0.base, stop: host_runtime::CancelToken::new(), sink: Some(c0.sink),
+  }
+  debug_assert(live_publish(lvl_plain, crig.root, h1, fn() { seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN) }, lpr_r4_broker_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}) == Ok(0), "R3 P1-2 seed h1")
+
+  // Scene A: real live_publish hits unrelated deferred-delete commit after 1st /idx/ PUT,
+  // Broker 503 locks all 3 rebase drains AND both immediate cleanup attempts (5 hits total),
+  // verifying Err(S3 503) + abandoned paths queued while 503 held, then recovery flushes zero orphans.
+  let injected_a = [false]
+  let gc_503_a = [false]
+  let gc_503_hits_a = [0]
+  let ab_puts_a : Array[String] = []
+  let send_a_base = lpr_r3_make_broker_send(
     endpoint, objects, etags, fences, grants, tomb_gets, gc_calls,
     fn(_, _, _) {
-      if fail_once_412[0] {
-        fail_once_412[0] = false
-        return Some(Ok(cb_res(412, "stale etag".to_bytes())))
+      if gc_503_a[0] {
+        gc_503_hits_a[0] += 1
+        if gc_503_hits_a[0] >= 5 { gc_503_a[0] = false }
+        return Some(Ok(cb_res(503, "fence_busy".to_bytes())))
       }
       None
     },
+    now_fn=fn() { crig.now_ref[0] + 10L },
   )
-  let norm412_cloud = bpw_cloud(crig, [target], norm412_send)
-  let active_stop = host_runtime::CancelToken::new()
-  let brk_level2 = S3Level::{
-    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] }, norm412_send, abort_send=Some(brk_abort_send)),
-    key: bcat.key, base: bcat.base, stop: active_stop, sink: Some(bcat.sink),
+  let send_a = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let p = clm_url_path(u)
+    let resp = send_a_base(m, u, hs, b)
+    if m == "PUT" && p.starts_with("/presigned/") {
+      let key = cb_pct_decode(p.slice(11, p.length()))
+      if !injected_a[0] && (w8b_is_idx_enc(key) || key.contains("/objects/head/")) {
+        ab_puts_a.push(key)
+        if w8b_is_idx_enc(key) {
+          injected_a[0] = true
+          let _ = lpr_r4_defer_side_commit(crig, target, plain_send, "p12-a", crig.now_ref[0] + 15L)
+          cdr_clear_confirmed_cache()
+          gc_503_a[0] = true
+        }
+      }
+    }
+    resp
   }
-  let c_ref = live_ok(seed_cloud.catalog(crig.db, target, "ws", CA_ORIGIN))
-  live_ok(c_ref.set("x:" + crypto::sha256_hex("r3-committed-state".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
-  live_ok(c_ref.commit([], crig.now_ref[0] + 10L))
-  debug_assert(c_ref.committed_state.is_some(), "R2 P2-1 committed_state populated on commit")
-  // Reuse bcat with committed_state set, fail first 412, confirm 0 tombstones.enc GETs.
-  let bcat_cs = live_ok(norm412_cloud.catalog(crig.db, target, "ws", CA_ORIGIN))
-  bcat_cs.committed_state = c_ref.committed_state
-  tomb_gets[0] = 0
-  fail_once_412[0] = true
-  let _ = live_delete_prewritten_once(brk_level2, Some(bcat_cs), [bobj2], false)
-  debug_assert(tomb_gets[0] == 0, "R2 P2-1 412 refresh with committed_state read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
+  let lvl_a = S3Level::{
+    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] + 10L }, send_a),
+    key: c0.key, base: c0.base, stop: host_runtime::CancelToken::new(), sink: Some(c0.sink),
+  }
+  let a_res = live_publish(lvl_a, crig.root, h2, fn() { bpw_cloud(crig, [target], send_a).catalog(crig.db, target, "w1", CA_ORIGIN) }, lpr_r4_broker_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  let a_msg = match a_res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(injected_a[0] && gc_503_hits_a[0] == 5 && ab_puts_a.length() >= 1,
+    "R3 P1-2 Scene A triggered concurrent commit + 5x 503: res=" + a_msg + " hits=" + gc_503_hits_a[0].to_string() + " puts=" + ab_puts_a.length().to_string())
+  let fk = catalog_fence_key(target, "w1", CA_ORIGIN)
+  debug_assert(match a_res { Err(e) => e.starts_with("S3 503:"); _ => false }, "R3 P1-2 Scene A returned S3 503: " + a_msg)
+  let q_n = LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) { c.entries.get(fk).unwrap_or([]).length() })
+  debug_assert(q_n >= 1, "R3 P1-2 Scene A queued abandoned paths across 503: q=" + q_n.to_string())
+  gc_503_a[0] = false
+  debug_assert(live_publish(lvl_plain, crig.root, h2, fn() { seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN) }, lpr_r4_broker_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}) == Ok(0), "R3 P1-2 Scene A recovered")
+  let c_fin_a = live_ok(seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+  let live_head_a = live_ok(c_fin_a.get("h:" + GEN)).unwrap_or("")
+  let root_a = match c_fin_a.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let leaf_a : Map[String, Bool] = Map::new()
+  for pk in c_fin_a.pages.keys() { leaf_a.set(c_fin_a.pages[pk], true) }
+  for abk in ab_puts_a {
+    let keep = (w8b_is_idx_enc(abk) && (dcu_idx_id(abk) == root_a || leaf_a.contains(dcu_idx_id(abk)))) || abk == live_head_a
+    if !keep { debug_assert(!objects.contains(abk), "R3 P1-2 abandoned object cleaned (zero orphans): " + abk) }
+  }
+  let v_fin_a = live_ok(LiveView::new(lvl_plain.client, "w1", CA_ORIGIN, c_fin_a))
+  debug_assert(live_ok(v_fin_a.all_heads()).contains(GEN), "R3 P1-2 final root and head readable")
+
+  // Scene A2 (single live_publish recovery): head changed during prewrite forces AbortToRetry while
+  // immediate cleanup hits 503 (enqueues), then next pass of the SAME live_publish unlocks and flushes.
+  let stale_idx_s1 = base_key + "/idx/" + crypto::sha256_hex("r4-p12-s1-idx".to_bytes()) + ".enc"
+  let stale_head_s1 = base_key + "/objects/head/" + crypto::sha256_hex("r4-p12-s1-head".to_bytes()) + ".enc"
+  objects.set(stale_idx_s1, "s1-idx".to_bytes()); etags.set(stale_idx_s1, "\"si0\"")
+  objects.set(stale_head_s1, "s1-head".to_bytes()); etags.set(stale_head_s1, "\"sh0\"")
+  let s1_lock = [true]
+  let send_s1 = lpr_r3_make_broker_send(
+    endpoint, objects, etags, fences, grants, tomb_gets, gc_calls,
+    fn(_, _, _) { if s1_lock[0] { Some(Ok(cb_res(503, "fence_busy".to_bytes()))) } else { None } },
+    now_fn=fn() { crig.now_ref[0] + 20L },
+  )
+  let s1_injected = [false]
+  let s1_pass = [0]
+  let send_s1_wrap = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let p = clm_url_path(u)
+    if m == "PUT" && p.starts_with("/presigned/") && w8b_is_idx_enc(cb_pct_decode(p.slice(11, p.length()))) {
+      let resp = send_s1(m, u, hs, b)
+      if !s1_injected[0] {
+        s1_injected[0] = true
+        let oc = live_ok(seed_cloud.catalog(crig.db, target, "w1", CA_ORIGIN))
+        live_ok(oc.set("z:" + stale_idx_s1, Some(crig.now_ref[0].to_string())))
+        live_ok(oc.commit([], crig.now_ref[0] + 25L))
+      }
+      return resp
+    }
+    if m == "POST" && p == "/v1/replica/gc/delete" && b.to_string().contains(stale_idx_s1) && s1_pass[0] < 2 {
+      s1_pass[0] += 1
+      return Ok(cb_res(503, "fence_busy".to_bytes()))
+    }
+    send_s1(m, u, hs, b)
+  }
+  let lvl_s1 = S3Level::{
+    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] + 20L }, send_s1_wrap),
+    key: c0.key, base: c0.base, stop: host_runtime::CancelToken::new(), sink: Some(c0.sink),
+  }
+  let pw_seed = live_empty_prewrite()
+  pw_seed.all_paths.push(stale_idx_s1)
+  pw_seed.unpublished_paths.push(stale_head_s1)
+  let c_s1 = live_ok(bpw_cloud(crig, [target], send_s1_wrap).catalog(crig.db, target, "w1", CA_ORIGIN))
+  live_finish_prewrite(lvl_s1, pw_seed, false, Some(c_s1), ws="w1", origin=CA_ORIGIN)
+  let s1_queued_pre = LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) { c.entries.get(fk).unwrap_or([]).length() })
+  debug_assert(s1_queued_pre == 2 && objects.contains(stale_idx_s1) && objects.contains(stale_head_s1),
+    "R3 P1-2 Scene A2 queued both abandoned paths before live_publish: q=" + s1_queued_pre.to_string())
+  s1_lock[0] = false
+  let s1_res = live_publish(lvl_s1, crig.root, h2, fn() { bpw_cloud(crig, [target], send_s1_wrap).catalog(crig.db, target, "w1", CA_ORIGIN) }, lpr_r4_broker_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  let s1_msg = match s1_res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(s1_res == Ok(0) && !objects.contains(stale_idx_s1) && !objects.contains(stale_head_s1),
+    "R3 P1-2 Scene A2 single live_publish flushed queued abandoned objects and returned Ok(0): res=" + s1_msg + " idx_left=" + objects.contains(stale_idx_s1).to_string() + " head_left=" + objects.contains(stale_head_s1).to_string())
+
+  // Scene B: real s3.sync hits GcBusy exhaustion with abandoned /idx/ + /objects/head/ queued under 503, then next s3.sync flushes them cleanly.
+  let stale_idx2 = base_key + "/idx/" + crypto::sha256_hex("r4-p12-b-idx".to_bytes()) + ".enc"
+  let stale_head2 = base_key + "/objects/head/" + crypto::sha256_hex("r4-p12-b-head".to_bytes()) + ".enc"
+  objects.set(stale_idx2, "ab2-idx".to_bytes()); etags.set(stale_idx2, "\"bi0\"")
+  objects.set(stale_head2, "ab2-head".to_bytes()); etags.set(stale_head2, "\"bh0\"")
+  let lock_503_b = [true]
+  let send_b = lpr_r3_make_broker_send(
+    endpoint, objects, etags, fences, grants, tomb_gets, gc_calls,
+    fn(_, _, _) { if lock_503_b[0] { Some(Ok(cb_res(503, "fence_busy".to_bytes()))) } else { None } },
+    now_fn=fn() { crig.now_ref[0] + 30L },
+  )
+  let lvl_503_b = S3Level::{
+    client: station_replica::S3Client::new(target, fn() { crig.now_ref[0] + 30L }, send_b),
+    key: c0.key, base: c0.base, stop: host_runtime::CancelToken::new(), sink: Some(c0.sink),
+  }
+  let pw_ab2 = live_empty_prewrite()
+  pw_ab2.all_paths.push(stale_idx2)
+  pw_ab2.unpublished_paths.push(stale_head2)
+  let c_503_b = live_ok(bpw_cloud(crig, [target], send_b).catalog(crig.db, target, "w1", CA_ORIGIN))
+  live_finish_prewrite(lvl_503_b, pw_ab2, false, Some(c_503_b), ws="w1", origin=CA_ORIGIN)
+  debug_assert(LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) { c.entries.get(fk).unwrap_or([]).length() }) == 2, "R3 P1-2 Scene B queued both abandoned paths")
+  let handle = rw3_make_handle(crig.root)
+  let state_b = s3_keeping_new(handle.s3.retry_gate, "w1", target, target.id, crig.now_ref[0] + 30L, 1000L)
+  let stamp_db_b = rw3_open_db(crig.root + "/stillfail.db")
+  let _ = live_ok(seed_cloud.catalog(stamp_db_b, target, "w1", CA_ORIGIN))
+  let stamp = live_ok(live_stamp(stamp_db_b, "w1", target, CA_ORIGIN, fn() { bpw_backup_cfg([target]) }))
+  stamp_db_b.close()
+  let keep_loc = crypto::sha256_hex("r4-p12-b-vp".to_bytes())
+  state_b.verified_packs.packs.set(keep_loc, LiveVerifiedPack::{ entries: Map::new(), expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: crig.now_ref[0] + LIVE_VERIFIED_PACKS_TTL_MS })
+  let side_db_b = rw3_open_db(crig.root + "/stillfail.db")
+  let side_cloud_b = bpw_cloud(crig, [target], plain_send)
+  let c_side_b = live_ok(side_cloud_b.catalog(side_db_b, target, "w1", CA_ORIGIN))
+  live_ok(c_side_b.set("x:" + crypto::sha256_hex("r4-side-p12-b".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("sv-p12-b".to_bytes()))))
+  live_ok(c_side_b.commit([], crig.now_ref[0] + 35L, defer_delete=true))
+  side_db_b.close()
+  cdr_clear_confirmed_cache()
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, paths)
+    handle.s3.sync(Some(w), crig.root, exports, host_runtime::CancelToken::new(), h2, target, state_b, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send_b), now_mono_ms=fn() { 1000L })
+    debug_assert(state_b.verified_packs.packs.contains(keep_loc) && state_b.tries >= 1, "R3 P1-2 Scene B s3.sync kept vp.packs on 503")
+    debug_assert(objects.contains(stale_idx2) && objects.contains(stale_head2), "R3 P1-2 Scene B still retained while 503 held")
+    lock_503_b[0] = false
+    state_b.live = None
+    handle.s3.sync(Some(w), crig.root, exports, host_runtime::CancelToken::new(), h2, target, state_b, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(plain_send), now_mono_ms=fn() { 2000L })
+    exports.close()
+  })
+  debug_assert(state_b.done != "" && state_b.reason == "", "R3 P1-2 Scene B second s3.sync succeeded: " + state_b.reason)
+  debug_assert(!objects.contains(stale_idx2) && !objects.contains(stale_head2), "R3 P1-2 Scene B flushed both abandoned objects")
+  debug_assert(LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) { c.entries.get(fk).unwrap_or([]).length() }) == 0, "R3 P1-2 Scene B queue empty")
+  lpr_r4_clear_pending(target, "w1", CA_ORIGIN)
   crig.db.close()
   ca_cleanup(crig.root)
 }

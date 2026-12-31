@@ -565,7 +565,7 @@ fn live_publish(
     if let Some(vp) = verified_packs { if vp.pending_clear { vp.clear_disk_unlocked() } }
     let t_plan0 = clock_monotonic_us() / 1000L
     let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
-    let init = match live_open_and_drain_init(level,ws,head.origin,open_catalog,open_plan,verified_packs,step_stats) {
+    let init = match live_open_and_drain_init(level,ws,head.origin,open_catalog,open_plan,verified_packs,step_stats,carry) {
       Ok(Some(v)) => v
       Ok(None) => {
         note_plan(); proven.clear(); if let Some(vp) = verified_packs { vp.step.clear() }
@@ -696,7 +696,7 @@ fn live_publish(
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
           if outcome is Ok(Retry(true)) || outcome is Ok(RetryKeepPacks) { if let Some(vp) = verified_packs { vp.step.clear() } }
-          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
+          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat, ws=ws, origin=head.origin, flush_pending=pw_committed && del_res.is_ok()); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {
@@ -770,31 +770,4 @@ struct LivePass {
   partial : Bool
   single : Bool
   wire_partial : Bool
-}
-
-fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
-  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
-  let prior = live_head_objects(heads)?
-  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
-  let check : Map[String, Bool] = Map::new()
-  let required : Map[String, Bool] = Map::new()
-  let mut prefix = 0
-  match base {
-    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
-    None => {
-      for g in heads.keys() {
-        if live_replaces(g, head.gen, retire) { continue }
-        let h = heads[g]
-        for batch in h.logs.keys() {
-          let key = h.logs[batch]
-          check.set(key, true)
-          required.set(key, true)
-        }
-      }
-      for batch in head.batches {
-        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
-      }
-    }
-  }
-  Ok((old_logs, prefix, check, required, prior))
 }

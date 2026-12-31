@@ -61,6 +61,7 @@ fn LiveCarry::clear(self : LiveCarry) -> Unit {
   self.logs.clear()
   self.verify_paths.clear()
   self.swept = false
+  self.gc_busy_retries = 0
 }
 
 fn LiveCarry::drop_paths(self : LiveCarry, paths : Array[String]) -> Unit {

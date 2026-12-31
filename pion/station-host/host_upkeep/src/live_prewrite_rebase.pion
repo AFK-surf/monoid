@@ -47,6 +47,7 @@ fn live_rebase_prune_reuse(
   accum_leaves : Map[String, PrewrittenLeaf],
   accum_head : Option[PrewrittenHead],
   fresh_pages : Map[String, String],
+  fresh_parents : Map[String, Int],
   prev_set : Map[String, Bool],
   retired : Map[String, Bool],
   now_ms : Int64,
@@ -58,17 +59,9 @@ fn live_rebase_prune_reuse(
       drop.push(p)
       continue
     }
-    let mut page_ok = match pw.base_page_id {
+    let page_ok = match pw.base_page_id {
       Some(id) => fresh_pages.get(p) == Some(id)
-      None => true
-    }
-    if pw.base_page_id.is_none() {
-      for fp in fresh_pages.keys() {
-        if fp.starts_with(p) {
-          page_ok = false
-          break
-        }
-      }
+      None => if p == "" { fresh_pages.length() == 0 } else { !fresh_pages.contains(p) && !fresh_parents.contains(p) }
     }
     if !page_ok {
       drop.push(p)
@@ -102,7 +95,9 @@ fn live_rebase_cleanup_err(
   if !cur_pw.commit_uncertain {
     live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
     live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.unpublished_paths)
-    live_delete_prewritten_best_effort(level, open_cat_opt=Some(cleanup_cat), paths=tracked_paths)
+    if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(cleanup_cat), paths=tracked_paths) {
+      live_note_pending_pw_cleanup(level.client.target, cleanup_cat.ws, cleanup_cat.origin, tracked_paths)
+    }
   }
   cleanup_cat.release_caches()
   if let Some(sp) = cur_pw.snap { sp.release_caches() }
@@ -264,12 +259,25 @@ fn live_rebase_prewrite_loop(
       return Err(S3_STOPPED)
     }
     match fresh.cat.drain_unconfirmed_previous_classified() {
-      Ok(CatalogDrainOutcome::Drained) => ()
-      Ok(CatalogDrainOutcome::StalePin) | Ok(CatalogDrainOutcome::GcBusy) => {
+      Ok(CatalogDrainOutcome::Drained) => live_flush_pending_pw_cleanup(level, fresh.cat)
+      Ok(CatalogDrainOutcome::StalePin) => {
         fresh.cat.release_caches()
         if stop() {
           live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(S3_STOPPED)
+        }
+        continue
+      }
+      Ok(CatalogDrainOutcome::GcBusy(msg)) => {
+        fresh.cat.release_caches()
+        if stop() {
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
+          return Err(S3_STOPPED)
+        }
+        carry.gc_busy_retries += 1
+        if carry.gc_busy_retries > LIVE_MAX_GC_BUSY_RETRIES || round == LIVE_MAX_PREWRITE_REBASES {
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
+          return Err(msg)
         }
         continue
       }
@@ -288,7 +296,7 @@ fn live_rebase_prewrite_loop(
     }
     for path in fresh.cat.previous { prev_set_union.set(path, true) }
     let now_ms = fresh.cat.client.catalog_time()
-    accum_head = live_rebase_prune_reuse(accum_leaves, accum_head, fresh.cat.pages, prev_set_union, fresh.cat.retired, now_ms)
+    accum_head = live_rebase_prune_reuse(accum_leaves, accum_head, fresh.cat.pages, fresh.cat.page_parents, prev_set_union, fresh.cat.retired, now_ms)
     let mark_swept = fresh.sweep_seq != cur_plan.sweep_seq
     let dep_res = live_verify_contended_deps(
       fresh.cat, fresh.view, fresh_heads, head, originals, light, tf,
@@ -414,4 +422,140 @@ fn live_rebase_prewrite_loop(
   live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
   release_current(cur_plan, cur_pw)
   live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
+}
+
+let LIVE_PENDING_PW_MAX_FENCES : Int = 64
+let LIVE_PENDING_PW_MAX_PER_FENCE : Int = 1024
+let LIVE_PENDING_PW_MAX_TOTAL : Int = 4096
+
+struct LivePendingPwCleanup {
+  entries : Map[String, Array[String]]
+  mut order : Array[String]
+  mut total : Int
+}
+
+let LIVE_PENDING_PW_CLEANUP : Mutex[LivePendingPwCleanup] = Mutex::new(LivePendingPwCleanup::{
+  entries: Map::new(),
+  order: [],
+  total: 0,
+})
+
+fn live_pending_without(order : Array[String], fk : String) -> Array[String] {
+  let out : Array[String] = []
+  for item in order {
+    if item != fk { out.push(item) }
+  }
+  out
+}
+
+fn live_pending_evict_oldest_fence(c : LivePendingPwCleanup) -> Unit {
+  if c.order.length() == 0 { return }
+  let oldest = c.order[0]
+  c.order = live_pending_without(c.order, oldest)
+  if let Some(prev) = c.entries.get(oldest) {
+    c.total -= prev.length()
+    if c.total < 0 { c.total = 0 }
+    let _ = c.entries.remove(oldest)
+  }
+}
+
+fn live_pending_drop_first_path(c : LivePendingPwCleanup, fk : String) -> Unit {
+  match c.entries.get(fk) {
+    Some(arr) if arr.length() > 0 => {
+      let rest : Array[String] = []
+      for i in 1..<arr.length() { rest.push(arr[i]) }
+      c.total -= 1
+      if c.total < 0 { c.total = 0 }
+      if rest.length() == 0 {
+        let _ = c.entries.remove(fk)
+        c.order = live_pending_without(c.order, fk)
+      } else {
+        c.entries.set(fk, rest)
+      }
+    }
+    _ => {
+      let _ = c.entries.remove(fk)
+      c.order = live_pending_without(c.order, fk)
+    }
+  }
+}
+
+fn live_note_pending_pw_cleanup(
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  paths : Array[String],
+) -> Unit {
+  if paths.length() == 0 || ws == "" { return }
+  let fk = catalog_fence_key(target, ws, origin)
+  LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) {
+    let seen : Map[String, Bool] = Map::new()
+    let arr : Array[String] = match c.entries.get(fk) {
+      Some(existing) => {
+        for p in existing { seen.set(p, true) }
+        existing.copy()
+      }
+      None => {
+        while c.order.length() >= LIVE_PENDING_PW_MAX_FENCES {
+          live_pending_evict_oldest_fence(c)
+        }
+        []
+      }
+    }
+    let old_len = arr.length()
+    for p in paths {
+      if p == "" || seen.contains(p) { continue }
+      seen.set(p, true)
+      if arr.length() >= LIVE_PENDING_PW_MAX_PER_FENCE {
+        let rest : Array[String] = []
+        for i in 1..<arr.length() { rest.push(arr[i]) }
+        arr.clear()
+        for r in rest { arr.push(r) }
+        c.total -= 1
+        if c.total < 0 { c.total = 0 }
+      }
+      arr.push(p)
+      c.total += 1
+    }
+    if arr.length() == 0 && old_len == 0 { return }
+    c.entries.set(fk, arr)
+    c.order = live_pending_without(c.order, fk)
+    c.order.push(fk)
+    while c.total > LIVE_PENDING_PW_MAX_TOTAL && c.order.length() > 0 {
+      live_pending_drop_first_path(c, c.order[0])
+    }
+  })
+}
+
+fn live_flush_pending_pw_cleanup(level : S3Level, cat : Catalog) -> Unit {
+  let fk = catalog_fence_key(level.client.target, cat.ws, cat.origin)
+  let pending : Array[String] = LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) {
+    match c.entries.get(fk) {
+      Some(arr) if arr.length() > 0 => arr.copy()
+      _ => []
+    }
+  })
+  if pending.length() == 0 { return }
+  if !live_delete_prewritten_best_effort(level, open_cat_opt=Some(cat), paths=pending) { return }
+  let removed : Map[String, Bool] = Map::new()
+  for p in pending { removed.set(p, true) }
+  LIVE_PENDING_PW_CLEANUP.with_lock(fn(c) {
+    match c.entries.get(fk) {
+      Some(arr) => {
+        let kept : Array[String] = []
+        for p in arr {
+          if !removed.contains(p) { kept.push(p) }
+        }
+        c.total -= arr.length() - kept.length()
+        if c.total < 0 { c.total = 0 }
+        if kept.length() == 0 {
+          let _ = c.entries.remove(fk)
+          c.order = live_pending_without(c.order, fk)
+        } else {
+          c.entries.set(fk, kept)
+        }
+      }
+      None => ()
+    }
+  })
 }

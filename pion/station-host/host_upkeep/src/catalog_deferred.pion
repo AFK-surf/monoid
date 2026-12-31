@@ -381,7 +381,7 @@ fn Catalog::note_confirmed_sync(
 enum CatalogDrainOutcome {
   Drained
   StalePin
-  GcBusy
+  GcBusy(String)
 }
 
 fn catalog_fence_state_changed(a : station_replica::FenceState, b : station_replica::FenceState) -> Bool {
@@ -417,7 +417,7 @@ fn Catalog::drain_unconfirmed_previous_classified(self : Catalog) -> Result[Cata
         Err(station_replica::S3ErrorKind::HttpError(503, msg)) => {
           return match self.fence.read(Some(st.pin), fn(_) { Ok(()) }) {
             Ok(Some(f)) if catalog_fence_state_changed(f, st) => Ok(StalePin)
-            Ok(Some(_)) => Ok(GcBusy)
+            Ok(Some(_)) => Ok(GcBusy(s3_error_text(station_replica::S3ErrorKind::HttpError(503, msg))))
             Ok(None) => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(503, msg)))
             Err(re) => Err(s3_error_text(re))
           }
@@ -444,7 +444,7 @@ fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Result[Unit, 
   match self.drain_unconfirmed_previous_classified()? {
     Drained => Ok(())
     StalePin => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(412, "stale fence")))
-    GcBusy => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(503, "fence busy")))
+    GcBusy(msg) => Err(msg)
   }
 }
 
