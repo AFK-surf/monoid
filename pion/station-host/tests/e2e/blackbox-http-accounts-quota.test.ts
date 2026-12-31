@@ -749,7 +749,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
       freeTrialInfo: { freeTrialStatus: "ACTIVE", usageLimitWithPrecision: 500.0, currentUsageWithPrecision: 500.0, freeTrialExpiry: 1799999999.0 },
       bonuses: [{ status: "ACTIVE", usageLimit: 100, currentUsage: 100 }, { status: "EXPIRED", usageLimit: 999, currentUsage: 0 }] }] } });
     const trial = await quota("k1");
-    assert.deepEqual([trial.state, trial.plan, trial.windows, trial.credits], ["ok", "Kiro Free", [{ label: "试用", kind: "trial", usedPercent: 100, resetsAt: 1799999999000 }], { hasCredits: true, unlimited: false, balance: "0 / 600" }]);
+    assert.deepEqual([trial.state, trial.plan, trial.windows, trial.credits], ["ok", "Kiro Free", [{ label: "试用", kind: "trial", usedPercent: 100, resetsAt: 1799999999000 }], { hasCredits: true, unlimited: false, balance: "0 / 600", overage: true }]);
     // An OIDC login asked with its token for its profile; a token that does not read is no login.
     kiroAnswer = () => ({ status: 200, body: okBody });
     kiroAsked.length = 0;

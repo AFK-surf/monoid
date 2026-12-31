@@ -144,8 +144,8 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
     Arr(bs) => {
       for b in bs {
         if station_common::ascii_lower(field(b, "status")) != "active" { continue }
-        let bl_one = num_of(prop(b, "usageLimit")).unwrap_or(0.0)
-        let bu_one = num_of(prop(b, "currentUsage")).unwrap_or(0.0)
+        let bl_one = match num_of(prop(b, "usageLimitWithPrecision")) { Some(n) => n; None => num_of(prop(b, "usageLimit")).unwrap_or(0.0) }
+        let bu_one = match num_of(prop(b, "currentUsageWithPrecision")) { Some(n) => n; None => num_of(prop(b, "currentUsage")).unwrap_or(0.0) }
         if bl_one > 0.0 {
           bonus_limit = bonus_limit + bl_one
           bonus_used = bonus_used + (if bu_one > 0.0 { bu_one } else { 0.0 })
@@ -162,29 +162,47 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
     }
     _ => ()
   }
-  let windows : Array[base_codec::Json] = []
   let bl = match base_limit { Some(l) if l > 0.0 => l; _ => 0.0 }
-  if bl > 0.0 {
-    windows.push(make_window("每月", "monthly", "", quota_percent(base_codec::json_num(base_used / bl * 100.0)), resets_at, Some(MONTH_MINUTES), "")) // non-ui: wire quota window label
-  }
-  if trial_limit > 0.0 {
-    windows.push(make_window("试用", "trial", "", quota_percent(base_codec::json_num(trial_used / trial_limit * 100.0)), trial_reset, None, "")) // non-ui: wire quota window label
-  }
-  if windows.length() == 0 && bonus_limit > 0.0 {
-    let br = match bonus_reset { Some(t) => Some(t); None => resets_at }
-    windows.push(make_window("赠送", "bonus", "", quota_percent(base_codec::json_num(bonus_used / bonus_limit * 100.0)), br, None, "")) // non-ui: wire quota window label
-  }
-  if windows.length() == 0 { return unavail() }
   let total_limit = bl + trial_limit + bonus_limit
-  let total_used = (if bl > 0.0 { base_used } else { 0.0 }) + trial_used + bonus_used
+  if total_limit <= 0.0 { return unavail() }
+  let base_u = if bl > 0.0 && base_used > 0.0 { base_used } else { 0.0 }
+  let trial_u = if trial_limit > 0.0 && trial_used > 0.0 { trial_used } else { 0.0 }
+  let total_used = base_u + trial_u + bonus_used
   let remaining = if total_limit > total_used { total_limit - total_used } else { 0.0 }
-  let overage = station_common::ascii_lower(field(prop(body, "overageConfiguration"), "overageStatus")) == "enabled"
+  // Base, active trial, and active bonus credits form one additive pool in Kiro; keep usedPercent < 100 while credits remain.
+  let used_pct = if total_used <= 0.0 {
+    0
+  } else if remaining <= 0.0 {
+    100
+  } else {
+    let p = quota_percent(base_codec::json_num(total_used / total_limit * 100.0))
+    if p >= 100 { 99 } else { p }
+  }
+  let windows : Array[base_codec::Json] = []
+  if bl > 0.0 {
+    windows.push(make_window("每月", "monthly", "", used_pct, resets_at, Some(MONTH_MINUTES), "")) // non-ui: wire quota window label
+  } else if trial_limit > 0.0 {
+    windows.push(make_window("试用", "trial", "", used_pct, trial_reset, None, "")) // non-ui: wire quota window label
+  } else if bonus_limit > 0.0 {
+    let br = match bonus_reset { Some(t) => Some(t); None => resets_at }
+    windows.push(make_window("赠送", "bonus", "", used_pct, br, None, "")) // non-ui: wire quota window label
+  }
+  let overage_cfg = prop(body, "overageConfiguration")
+  let overage_on = station_common::ascii_lower(field(overage_cfg, "overageStatus")) == "enabled"
+  let overage_used = match num_of(prop(item, "currentOveragesWithPrecision")) { Some(n) => n; None => num_of(prop(item, "currentOverages")).unwrap_or(0.0) }
+  let overage_cap = match num_of(prop(overage_cfg, "overageLimit")) {
+    Some(n) => Some(n)
+    None => match num_of(prop(item, "overageCapWithPrecision")) { Some(n) => Some(n); None => num_of(prop(item, "overageCap")) }
+  }
+  let overage = overage_on && match overage_cap { Some(cap) => cap > 0.0 && overage_used < cap; None => true }
   let fs = make_quota("ok", windows, None, now)
-  fs.push(("credits", base_codec::json_obj([
+  let credits_fields : Array[(String, base_codec::Json)] = [
     ("hasCredits", base_codec::json_bool(remaining > 0.0 || overage)),
     ("unlimited", base_codec::json_bool(false)),
     ("balance", base_codec::json_str(format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit))),
-  ])))
+  ]
+  if overage { credits_fields.push(("overage", base_codec::json_bool(true))) }
+  fs.push(("credits", base_codec::json_obj(credits_fields)))
   match kiro_plan_title(field(prop(body, "subscriptionInfo"), "subscriptionTitle")) {
     Some(p) => fs.push(("plan", base_codec::json_str(p)))
     None => ()

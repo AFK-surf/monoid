@@ -443,3 +443,38 @@ test "parity(accounts-quota): a borrowed Mistral Vibe copy never renews its lent
   let q3 = base_codec::json_stringify(vibe_quota_probe(w, host_runtime::CancelToken::new(), root, home, own, words, now))
   debug_assert(q3.contains("\"unanswered\":true") && !q3.contains("signedOut"), q3)
 }
+
+
+test "Kiro quota keeps profile usable while active bonus, trial, or overage credits remain" {
+  let words = parity_words()
+  let now = 1_798_700_000_000L
+
+  // Base monthly allowance exhausted (999.78/1000 and 1000/1000) with active bonus credits left.
+  let bonus_body = match base_codec::json_parse("{\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO PRO\"},\"overageConfiguration\":{\"overageStatus\":\"DISABLED\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":999.78,\"nextDateReset\":1798761600.0,\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":10000.0,\"currentUsage\":0.0},{\"status\":\"ACTIVE\",\"usageLimit\":10000.0,\"currentUsage\":54.13},{\"status\":\"ACTIVE\",\"usageLimit\":500.0,\"currentUsage\":0.0},{\"status\":\"EXPIRED\",\"usageLimit\":9999.0,\"currentUsage\":0.0}]}]}") { Ok(j) => j; Err(_) => panic("bonus json") }
+  let bonus_q = parse_kiro_quota(bonus_body, words, now)
+  let bonus_s = base_codec::json_stringify(bonus_q)
+  debug_assert(bonus_s.contains("\"usedPercent\":5") && bonus_s.contains("\"hasCredits\":true") && bonus_s.contains("\"balance\":\"20446.09 / 21500\"") && !bonus_s.contains("\"overage\":true"), "kiro active bonuses keep monthly window below 100%: " + bonus_s)
+  let parsed_bonus = station_drivers::parse_stored_profile_quota(bonus_s)
+  debug_assert(station_drivers::quota_used_max(parsed_bonus, now) == 5 && station_drivers::quota_within_windows(parsed_bonus, now), "bonus pool is within windows")
+
+  // Base exhausted with active trial credits remaining (or trial exhausted with base remaining): single additive pool.
+  let trial_body = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":1000.0,\"nextDateReset\":1798761600.0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\",\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":100.0,\"freeTrialExpiry\":1799999999.0}}]}") { Ok(j) => j; Err(_) => panic("trial json") }
+  let trial_s = base_codec::json_stringify(parse_kiro_quota(trial_body, words, now))
+  debug_assert(trial_s.contains("\"usedPercent\":73") && trial_s.contains("\"balance\":\"400 / 1500\"") && !trial_s.contains("\"kind\":\"trial\""), "base + active trial combine into one additive window: " + trial_s)
+
+  // Near-exhausted pool with positive remaining credits must not round up to 100%.
+  let near_body = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":21500.0,\"currentUsageWithPrecision\":21450.0,\"nextDateReset\":1798761600.0}]}") { Ok(j) => j; Err(_) => panic("near json") }
+  let near_s = base_codec::json_stringify(parse_kiro_quota(near_body, words, now))
+  debug_assert(near_s.contains("\"usedPercent\":99") && near_s.contains("\"balance\":\"50 / 21500\""), "positive remaining credits cap usedPercent at 99: " + near_s)
+
+  // Overage enabled keeps exhausted pool usable while below cap, and stops once overage cap is reached.
+  let ov_on = match base_codec::json_parse("{\"overageConfiguration\":{\"overageStatus\":\"ENABLED\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":1000.0,\"currentOveragesWithPrecision\":12.5,\"overageCapWithPrecision\":10000.0,\"nextDateReset\":1798761600.0}]}") { Ok(j) => j; Err(_) => panic("ov_on json") }
+  let ov_on_s = base_codec::json_stringify(parse_kiro_quota(ov_on, words, now))
+  debug_assert(ov_on_s.contains("\"usedPercent\":100") && ov_on_s.contains("\"hasCredits\":true") && ov_on_s.contains("\"overage\":true"), "overage enabled sets overage:true: " + ov_on_s)
+  debug_assert(station_drivers::quota_overage_credits(station_drivers::parse_stored_profile_quota(ov_on_s)), "overage enabled counts as usable overage credits")
+
+  let ov_cap = match base_codec::json_parse("{\"overageConfiguration\":{\"overageStatus\":\"ENABLED\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":1000.0,\"currentOveragesWithPrecision\":10000.0,\"overageCapWithPrecision\":10000.0,\"nextDateReset\":1798761600.0}]}") { Ok(j) => j; Err(_) => panic("ov_cap json") }
+  let ov_cap_s = base_codec::json_stringify(parse_kiro_quota(ov_cap, words, now))
+  debug_assert(ov_cap_s.contains("\"hasCredits\":false") && !ov_cap_s.contains("\"overage\":true"), "reached overageCap clears overage: " + ov_cap_s)
+  debug_assert(!station_drivers::quota_overage_credits(station_drivers::parse_stored_profile_quota(ov_cap_s)), "reached overageCap is not usable overage")
+}
