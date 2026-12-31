@@ -322,7 +322,13 @@ test "records: digest and publication to a hub already level read only metadata"
   p.hub.machine.records = true
   srs_row(p)
   let st = p.hub.records
-  wsr_must(st.hub.length() == 1, "hub has the row")
+  wsr_must(st.hub_inflight.length() == 1 && st.hub.length() == 0, "put is inflight until state.put.ok")
+  for f in hp_drain_outbox(p) {
+    if hub_text(f, "type") == "state.put" && hub_text(f, "kind") == "records" {
+      p.hub_state_put_answered(base_codec::json_obj([("id", base_codec::json_str(hub_text(f, "id"))), ("seq", base_codec::json_int64(1L))]), "state.put.ok")
+    }
+  }
+  wsr_must(st.hub.length() == 1 && st.hub_inflight.length() == 0, "hub has the row")
   let db = match st.store.open() { Ok(d) => d; Err(e) => panic(e) }
   let queries : Array[String] = []
   db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
@@ -549,9 +555,9 @@ test "R4 P0-1: legacy personal chat_view live and tombstone are quarantined from
     if d.kind == "remote_folder" && d.realm == "personal" && d.id == "pf1" { has_pf1 = true }
   }
   wsr_must(has_valid && has_pf1, "digest kept valid team chat_view and personal remote_folder")
-  // 2. get_row & rows omit both personal chat_view rows.
-  wsr_must(a.hub.records.store.get_row(WSR_WS, "chat_view", "personal", "ana@x", "myview") is Ok(None), "get_row blocked live")
-  wsr_must(a.hub.records.store.get_row(WSR_WS, "chat_view", "personal", "ana@x", "gone") is Ok(None), "get_row blocked tombstone")
+  // 2. rows_for_publish & rows omit both personal chat_view rows.
+  let pub_blocked = match a.hub.records.store.rows_for_publish(WSR_WS, [("chat_view", "personal", "ana@x", "myview"), ("chat_view", "personal", "ana@x", "gone")]) { Ok(rs) => rs; Err(e) => panic(e) }
+  wsr_must(pub_blocked.length() == 0, "rows_for_publish blocked legacy personal live and tombstone")
   let keys = [
     base_codec::json_arr([base_codec::json_str("chat_view"), base_codec::json_str("personal"), base_codec::json_str("ana@x"), base_codec::json_str("myview")]),
     base_codec::json_arr([base_codec::json_str("chat_view"), base_codec::json_str("personal"), base_codec::json_str("ana@x"), base_codec::json_str("gone")]),
@@ -634,7 +640,12 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   let q = MemberQueue::new()
   p.members.sink = Some((q, 0L))
 
-  // 1. Initial 50 records via state.sync.ok -> all 50 written in one batch, 1 wsRecords notification.
+  // 1. Initial 50 records via state.sync.ok -> all 50 written in one batch, 1 BEGIN IMMEDIATE, 1 wsRecords notification.
+  let store_db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let begins : Array[Int] = [0]
+  store_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == "BEGIN IMMEDIATE" { begins[0] = begins[0] + 1 }
+  }))
   let items1 : Array[base_codec::Json] = []
   let raw50 : Array[base_codec::Json] = []
   for i in 0..<50 {
@@ -644,6 +655,7 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   }
   let frame1 = base_codec::json_obj([("type", base_codec::json_str("state.sync.ok")), ("workspace", base_codec::json_str(WSR_WS)), ("headSeq", base_codec::json_int64(50L)), ("items", base_codec::json_arr(items1))])
   p.hub_peer_frame(frame1, 1000L, 1000L)
+  wsr_must(begins[0] == 1, "initial 50 used 1 BEGIN IMMEDIATE, got " + begins[0].to_string())
   wsr_must(p.hub.records.store.rev(WSR_WS) == 50L, "all 50 records persisted at rev 50")
   match q.try_take() {
     Some(Told(name, body, _, _)) => wsr_must(name == "wsRecords" && body.contains("\"rev\":50"), "one wsRecords notification at rev 50: " + body)
@@ -651,19 +663,20 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   }
   wsr_must(q.try_take() is None, "only one notification")
 
-  // 2. Repeat exact same 50 records (higher hub seqs so hub_take_state does not skip them): zero write tx & zero fsync.
+  // 2. Repeat exact same 50 records (higher hub seqs so hub_take_state does not skip them): zero BEGIN IMMEDIATE & zero fsync.
   let reader = match sql_db::Db::attach_isolated(p.hub.records.store.path, wait_ms=1000, derived=false) { Ok(d) => d; Err(e) => panic(e.message) }
   let dv_before = wsr_data_version(reader)
+  begins[0] = 0
   let items2 : Array[base_codec::Json] = []
   for i in 0..<50 { items2.push(wsr_sync_record_item(peer_id, i.to_string(), 100L, (i + 101).to_int64())) }
   let frame2 = base_codec::json_obj([("type", base_codec::json_str("state.sync.ok")), ("workspace", base_codec::json_str(WSR_WS)), ("headSeq", base_codec::json_int64(150L)), ("items", base_codec::json_arr(items2))])
   p.hub_peer_frame(frame2, 1001L, 1001L)
+  wsr_must(begins[0] == 0, "repeat 50 used 0 BEGIN IMMEDIATE, got " + begins[0].to_string())
   wsr_must(p.hub.records.store.rev(WSR_WS) == 50L, "rev unchanged on repeat")
   wsr_must(wsr_data_version(reader) == dv_before, "data_version unchanged on repeat")
   wsr_must(q.try_take() is None, "no wsRecords notification on repeat")
 
   // Hold an exclusive write lock on reader; if merge entered BEGIN IMMEDIATE it would fail SQLITE_BUSY.
-  let store_db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
   let _ = store_db.set_busy_timeout_ms(0)
   match reader.tx_err(fn(_tx : sql_db::Db) -> Result[Unit, String] {
     match p.hub.records.store.merge(WSR_WS, raw50) {
@@ -678,7 +691,8 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   let _ = store_db.set_busy_timeout_ms(1000)
   reader.close()
 
-  // 3. Mixed 1 updated + 49 old -> rev advances by exactly 1.
+  // 3. Mixed 1 updated + 49 old -> 1 BEGIN IMMEDIATE, rev advances by exactly 1.
+  begins[0] = 0
   let items3 : Array[base_codec::Json] = []
   for i in 0..<50 {
     let at = if i == 25 { 200L } else { 100L }
@@ -686,6 +700,8 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   }
   let frame3 = base_codec::json_obj([("type", base_codec::json_str("state.sync.ok")), ("workspace", base_codec::json_str(WSR_WS)), ("headSeq", base_codec::json_int64(250L)), ("items", base_codec::json_arr(items3))])
   p.hub_peer_frame(frame3, 1002L, 1002L)
+  store_db.set_query_observer(None)
+  wsr_must(begins[0] == 1, "mixed 50 used 1 BEGIN IMMEDIATE, got " + begins[0].to_string())
   wsr_must(p.hub.records.store.rev(WSR_WS) == 51L, "mixed batch updated exactly 1 record")
   match q.try_take() {
     Some(Told(name, body, _, _)) => wsr_must(name == "wsRecords" && body.contains("\"rev\":51"), "one wsRecords notification at rev 51: " + body)
