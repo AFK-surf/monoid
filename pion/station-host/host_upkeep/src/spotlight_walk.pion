@@ -1,6 +1,9 @@
 // Handle-based, zero-`real()` macOS Spotlight fallback directory walker.
-// Uses `open_verified_dir_nofollow` and `read_open_file_if_le` from `spotlight_open.pion`
-// to traverse verified roots and emit `VerifiedFileHit` metadata without re-statting paths.
+// Uses `vw_open_verified_dir_nofollow_precomp` and `read_open_file_if_le` from `spotlight_open.pion`
+// with zero cross-queue FD caching. Explicit invariant: reads directory entries via
+// `fs::dir_read_dir` (matching Linux `walk_files`, avoiding per-entry `fstatat` and unrelated
+// `EPERM` blast radius on macOS TCC paths; `FileKind::Other` / `DT_UNKNOWN` falls back to
+// `fs::dir_try_symlink_metadata_at`, as do non-skipped dirs and matched files).
 
 import "fs"
 import "host_runtime"
@@ -14,6 +17,8 @@ struct VerifiedQueueItem {
   rel_segs : Array[String]
   display_path : String
   canon_path : String
+  active_protect_disp : Array[String]
+  active_protect_canon : Array[String]
   root_dev : Int64
   depth : Int
   expected_id : (Int64, Int64)
@@ -27,6 +32,9 @@ struct VerifiedCandDir {
   rel_segs : Array[String]
   display_path : String
   canon_path : String
+  active_protect_disp : Array[String]
+  active_protect_canon : Array[String]
+  in_tcc_home_path : Bool
   dir_id : (Int64, Int64)
 }
 
@@ -35,9 +43,71 @@ struct VerifiedCandFile {
   entry : String
 }
 
+enum WalkReadOutcome {
+  Hit(VerifiedFileHit, Int64)
+  Miss(Int64)
+  Skip
+  ReadErr
+  // Carries bytes already delivered by `ReadOpenFile::Ok` (`0L` if aborted before/during `read_at`).
+  Aborted(Int64)
+}
+
+fn vw_should_mark_visit_cap(visited : Int, entry_idx : Int, entries_len : Int, has_more_dirs : Bool) -> Bool {
+  visited >= 200000 && (entry_idx + 1 < entries_len || has_more_dirs)
+}
+
+fn vw_read_file_hit(
+  w : World,
+  d : fs::Dir,
+  cur_id : (Int64, Int64),
+  entry : String,
+  path : String,
+  canon : String,
+  words : Array[String],
+  is_cut : () -> Bool,
+) -> WalkReadOutcome {
+  if is_cut() { return WalkReadOutcome::Aborted(0L) }
+  match fs::dir_open_file(w, d, entry, VW_RO_OPTS) {
+    Ok(f) => match read_open_file_if_le(w, f, VW_MAX_CONTENT_BYTES, is_cut) {
+      ReadOpenFile::Ok(bytes, sz, mt) => {
+        let nread = bytes.length().to_int64()
+        if is_cut() { return WalkReadOutcome::Aborted(nread) }
+        let lower_name = station_common::ascii_lower(entry)
+        let matched = file_search_matches_entry_and_bytes(lower_name, bytes, words)
+        if matched {
+          WalkReadOutcome::Hit(
+            VerifiedFileHit::{ path, canon, dir: false, size: sz, at: mt, parent_id: cur_id, entry },
+            nread,
+          )
+        } else {
+          WalkReadOutcome::Miss(nread)
+        }
+      }
+      ReadOpenFile::Skip => WalkReadOutcome::Skip
+      ReadOpenFile::ReadErr => WalkReadOutcome::ReadErr
+      ReadOpenFile::Aborted => WalkReadOutcome::Aborted(0L)
+    }
+    Err(_) => if is_cut() { WalkReadOutcome::Aborted(0L) } else { WalkReadOutcome::ReadErr }
+  }
+}
+
+fn vw_entry_blocked_by_active_protect(
+  path : String,
+  canon : String,
+  same_dc : Bool,
+  prot_disp : Array[String],
+  prot_canon : Array[String],
+) -> Bool {
+  if prot_disp.length() > 0 && under_protected_root(path, prot_disp) { return true }
+  if prot_canon.length() > 0 && (!same_dc || prot_disp.length() == 0) && under_protected_root(canon, prot_canon) {
+    return true
+  }
+  false
+}
+
 /// Bounded rank-first BFS walk over verified roots using open `fs::Dir` handles and `fs::dir_metadata`
-/// identity checks exclusively (zero `real()`, zero path-based `stat`). Deduplicates by `(parent_id, entry)`
-/// and emits `VerifiedFileHit` records with handle-obtained metadata so callers never re-stat hits.
+/// identity checks exclusively (zero `real()`, zero path-based `stat`, zero cross-queue FD caching).
+/// Deduplicates by `(parent_id, entry)` and emits `VerifiedFileHit` records with handle-obtained metadata.
 fn walk_verified_roots_nofollow(
   w : World,
   roots : Array[VerifiedRoot],
@@ -60,6 +130,9 @@ fn walk_verified_roots_nofollow(
       read_bytes: 0L, searched: false, hit_visit_cap: false, content_skipped: false,
     }
   }
+  let empty_strs : Array[String] = []
+  let home_tcc_segs = vw_lower_tcc_segs(priv_home, empty_strs)
+  let rhome_tcc_segs = if resolved_priv != priv_home { vw_lower_tcc_segs(resolved_priv, empty_strs) } else { empty_strs }
   let queue : Array[VerifiedQueueItem] = []
   let seen_dirs : Map[String, Bool] = Map::new()
   let mut read_err = false
@@ -77,15 +150,17 @@ fn walk_verified_roots_nofollow(
     under_protected_root(root.canon, walk_protect) {
       continue
     }
-    match open_verified_dir_nofollow(
+    match vw_open_verified_dir_nofollow_precomp(
       w, root.base_segs, Some(root.base_id), root.alias_links, root.rel_segs,
-      Some(root.dir_id), priv_home, resolved_priv, home_id, is_cut,
+      Some(root.dir_id), home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
     ) {
       OpenVerifiedDir::Opened(d, cid) => {
         let _ = fs::dir_close(w, d)
         let dkey = spot_dir_id_key(cid) + "\u{0}" + root.orig
         if seen_dirs.contains(dkey) { continue }
         seen_dirs.set(dkey, true)
+        let prot_disp = vw_filter_active_protect(root.orig, walk_protect, empty_strs)
+        let prot_canon = if root.canon == root.orig { prot_disp } else { vw_filter_active_protect(root.canon, walk_protect, empty_strs) }
         queue.push(VerifiedQueueItem::{
           orig_root: root.orig,
           base_segs: root.base_segs,
@@ -94,6 +169,8 @@ fn walk_verified_roots_nofollow(
           rel_segs: root.rel_segs,
           display_path: root.orig,
           canon_path: root.canon,
+          active_protect_disp: prot_disp,
+          active_protect_canon: prot_canon,
           root_dev: cid.0,
           depth: 0,
           expected_id: cid,
@@ -113,6 +190,7 @@ fn walk_verified_roots_nofollow(
   }
   let roots_entered = queue.length()
   let first_word = if words.length() > 0 { station_common::ascii_lower(words[0]) } else { "" }
+  let has_multi_words = words.length() > 1
   let content_skip_at = match skip_content_if_named {
     Some(lim) if lim > 0 => lim
     _ => 0
@@ -170,7 +248,11 @@ fn walk_verified_roots_nofollow(
     let mut cur_dir_idx = -1
     let mut cur_disp = ""
     let mut cur_canon = ""
+    let mut cur_same_dc = true
+    let mut cur_prot_disp = empty_strs
+    let mut cur_prot_canon = empty_strs
     let mut cur_id : (Int64, Int64) = (0L, 0L)
+    let mut cur_id_prefix = ""
     let mut cur_is_home = false
     let mut cur_d_opt : Option[fs::Dir] = None
     for item_f in cand_files {
@@ -193,24 +275,29 @@ fn walk_verified_roots_nofollow(
         cur_dir_idx = -1
         cur_disp = ""
         cur_canon = ""
+        cur_same_dc = true
+        cur_prot_disp = empty_strs
+        cur_prot_canon = empty_strs
+        cur_id_prefix = ""
         cur_is_home = false
         let cd = cand_dirs[f_idx]
-        if file_search_is_tcc_protected_path(cd.display_path, priv_home, resolved_priv) ||
-        file_search_is_tcc_protected_path(cd.canon_path, priv_home, resolved_priv) ||
-        under_protected_root(cd.display_path, walk_protect) ||
+        if under_protected_root(cd.display_path, walk_protect) ||
         under_protected_root(cd.canon_path, walk_protect) {
           continue
         }
-        match open_verified_dir_nofollow(
+        match vw_open_verified_dir_nofollow_precomp(
           w, cd.base_segs, Some(cd.base_id), cd.alias_links, cd.rel_segs,
-          Some(cd.dir_id), priv_home, resolved_priv, home_id, is_cut,
+          Some(cd.dir_id), home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
         ) {
           OpenVerifiedDir::Opened(d, cid) => {
             cur_dir_idx = f_idx
             cur_disp = cd.display_path
             cur_canon = cd.canon_path
+            cur_same_dc = cd.display_path == cd.canon_path
+            cur_prot_disp = cd.active_protect_disp
+            cur_prot_canon = cd.active_protect_canon
             cur_id = cid
-            cur_is_home = cid == home_id
+            cur_is_home = cid == home_id || cd.in_tcc_home_path
             cur_d_opt = Some(d)
           }
           OpenVerifiedDir::SkipProtected => ()
@@ -229,64 +316,46 @@ fn walk_verified_roots_nofollow(
         Some(v) => v
         None => continue
       }
-      if (cur_is_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
-      let ekey = vw_dir_entry_key(cur_id, entry)
+      if (cur_is_home && vw_is_darwin_tcc_top_name_ci(entry)) || vw_is_darwin_tcc_bundle_name_ci(entry) { continue }
+      if cur_id_prefix == "" { cur_id_prefix = spot_dir_id_key(cur_id) + ":" }
+      let ekey = cur_id_prefix + entry
       if seen_entries.contains(ekey) || content_checked.contains(ekey) { continue }
       let path = vw_join_child(cur_disp, entry)
-      let canon = vw_join_child(cur_canon, entry)
-      if file_search_is_tcc_protected_path(path, priv_home, resolved_priv) ||
-      file_search_is_tcc_protected_path(canon, priv_home, resolved_priv) ||
-      under_protected_root(path, walk_protect) ||
-      under_protected_root(canon, walk_protect) ||
+      let canon = if cur_same_dc { path } else { vw_join_child(cur_canon, entry) }
+      if vw_entry_blocked_by_active_protect(path, canon, cur_same_dc, cur_prot_disp, cur_prot_canon) ||
       !kept(path, canon) {
         continue
       }
-      if is_cut() {
-        truncated = true
-        cut = true
-        break
-      }
-      match fs::dir_open_file(w, d, entry, VW_RO_OPTS) {
-        Ok(f) => match read_open_file_if_le(w, f, VW_MAX_CONTENT_BYTES, is_cut) {
-          ReadOpenFile::Ok(bytes, sz, mt) => {
-            read_bytes += bytes.length().to_int64()
-            if is_cut() {
-              truncated = true
-              cut = true
-              break
-            }
-            let lower_name = station_common::ascii_lower(entry)
-            if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-              seen_entries.set(ekey, true)
-              content_hits.push(VerifiedFileHit::{ path, canon, dir: false, size: sz, at: mt, parent_id: cur_id, entry })
-            } else {
-              content_checked.set(ekey, true)
-            }
-            if is_cut() {
-              truncated = true
-              cut = true
-              break
-            }
-          }
-          ReadOpenFile::Skip => ()
-          ReadOpenFile::ReadErr => {
-            read_err = true
-            truncated = true
-          }
-          ReadOpenFile::Aborted => {
-            truncated = true
-            cut = true
-            break
-          }
-        }
-        Err(_) => {
+      match vw_read_file_hit(w, d, cur_id, entry, path, canon, words, is_cut) {
+        WalkReadOutcome::Hit(h, nread) => {
+          read_bytes += nread
+          seen_entries.set(ekey, true)
+          content_hits.push(h)
           if is_cut() {
             truncated = true
             cut = true
             break
           }
+        }
+        WalkReadOutcome::Miss(nread) => {
+          read_bytes += nread
+          content_checked.set(ekey, true)
+          if is_cut() {
+            truncated = true
+            cut = true
+            break
+          }
+        }
+        WalkReadOutcome::Skip => ()
+        WalkReadOutcome::ReadErr => {
           read_err = true
           truncated = true
+        }
+        WalkReadOutcome::Aborted(nread) => {
+          read_bytes += nread
+          truncated = true
+          cut = true
+          break
         }
       }
       if content_hits.length() >= content_room() {
@@ -326,15 +395,13 @@ fn walk_verified_roots_nofollow(
       stopped_early = true
       break
     }
-    if file_search_is_tcc_protected_path(item.display_path, priv_home, resolved_priv) ||
-    file_search_is_tcc_protected_path(item.canon_path, priv_home, resolved_priv) ||
-    under_protected_root(item.display_path, walk_protect) ||
+    if under_protected_root(item.display_path, walk_protect) ||
     under_protected_root(item.canon_path, walk_protect) {
       continue
     }
-    let (dir_h, cur_id) = match open_verified_dir_nofollow(
+    let (dir_h, cur_id) = match vw_open_verified_dir_nofollow_precomp(
       w, item.base_segs, Some(item.base_id), item.alias_links, item.rel_segs,
-      Some(item.expected_id), priv_home, resolved_priv, home_id, is_cut,
+      Some(item.expected_id), home_tcc_segs, rhome_tcc_segs, home_id, is_cut,
     ) {
       OpenVerifiedDir::Opened(d, cid) => (d, cid)
       OpenVerifiedDir::SkipProtected => continue
@@ -355,44 +422,39 @@ fn walk_verified_roots_nofollow(
       cut = true
       break
     }
-    let mut dir_read_failed = false
-    let mut dir_cut = false
-    let entries : Array[(String, fs::FileKind)] = match fs::dir_read_dir_meta(w, dir_h) {
-      Ok(xs) => {
-        let out : Array[(String, fs::FileKind)] = []
-        let mut idx = 0
-        for x in xs {
-          if idx > 0 && idx % 64 == 0 && is_cut() {
-            dir_cut = true
-            break
-          }
-          idx += 1
-          out.push((x.name, x.kind))
-        }
-        out
-      }
-      Err(_) => {
-        dir_read_failed = true
-        []
-      }
-    }
-    if dir_cut || is_cut() {
+    let entries_res = fs::dir_read_dir(w, dir_h)
+    if is_cut() {
       let _ = fs::dir_close(w, dir_h)
       truncated = true
       cut = true
       break
     }
-    if dir_read_failed {
-      let _ = fs::dir_close(w, dir_h)
-      read_err = true
-      truncated = true
-      continue
+    let entries = match entries_res {
+      Ok(xs) => xs
+      Err(_) => {
+        let _ = fs::dir_close(w, dir_h)
+        read_err = true
+        truncated = true
+        continue
+      }
     }
-    let in_tcc_home = cur_id == home_id
+    let parent_is_tcc_home = cur_id == home_id ||
+    vw_matches_home_tcc(item.base_segs, item.rel_segs, item.rel_segs.length(), home_tcc_segs) ||
+    vw_matches_home_tcc(item.base_segs, item.rel_segs, item.rel_segs.length(), rhome_tcc_segs) ||
+    (item.alias_links.length() > 0 && (
+      vw_path_is_home_tcc(item.display_path, home_tcc_segs) ||
+      vw_path_is_home_tcc(item.display_path, rhome_tcc_segs)
+    ))
+    let same_dc = item.display_path == item.canon_path
+    let prot_disp = item.active_protect_disp
+    let prot_canon = item.active_protect_canon
+    let mut cur_id_prefix = ""
     let mut cand_dir_idx = -1
-    for pair in entries {
-      let entry = pair.0
-      let raw_kind = pair.1
+    let entries_len = entries.length()
+    for entry_idx in 0..<entries_len {
+      let x = entries[entry_idx]
+      let entry = x.name
+      let raw_kind = x.kind
       if hits.length() >= most || visited >= 200000 {
         truncated = true
         if visited >= 200000 { hit_visit_cap = true }
@@ -406,60 +468,44 @@ fn walk_verified_roots_nofollow(
       visited += 1
       if child_depth > max_depth { max_depth = child_depth }
       if entry == "" || entry.starts_with(".") { continue }
-      if (in_tcc_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
-      let path = vw_join_child(item.display_path, entry)
-      let canon = vw_join_child(item.canon_path, entry)
-      if file_search_is_tcc_protected_path(path, priv_home, resolved_priv) ||
-      file_search_is_tcc_protected_path(canon, priv_home, resolved_priv) ||
-      under_protected_root(path, walk_protect) ||
-      under_protected_root(canon, walk_protect) {
-        continue
-      }
-      let lower_name = station_common::ascii_lower(entry)
-      let name_matches = contains_all_words(lower_name, words)
+      if (parent_is_tcc_home && vw_is_darwin_tcc_top_name_ci(entry)) || vw_is_darwin_tcc_bundle_name_ci(entry) { continue }
       if raw_kind is fs::FileKind::Symlink { continue }
+      let name_matches = vw_entry_contains_all_words_ci(entry, words)
+      if raw_kind is fs::FileKind::Dir {
+        if !name_matches && (SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app")) { continue }
+      } else if raw_kind is fs::FileKind::File && !name_matches {
+        if !vw_is_text_ext_ci(entry) { continue }
+        if !(has_multi_words && vw_ascii_folded_contains(entry, first_word)) && (stop_depth >= 0 || content_skipped) {
+          continue
+        }
+      }
+      let path = vw_join_child(item.display_path, entry)
+      let canon = if same_dc { path } else { vw_join_child(item.canon_path, entry) }
+      if vw_entry_blocked_by_active_protect(path, canon, same_dc, prot_disp, prot_canon) { continue }
       let mut kind = raw_kind
       let mut child_meta : Option[fs::Metadata] = None
       if kind is fs::FileKind::Other {
+        if is_cut() { truncated = true; cut = true; break }
         let meta_res = fs::dir_try_symlink_metadata_at(w, dir_h, entry)
-        if is_cut() {
-          truncated = true
-          cut = true
-          break
-        }
+        if is_cut() { truncated = true; cut = true; break }
         match meta_res {
-          Ok(Some(m)) => {
-            kind = m.kind
-            child_meta = Some(m)
-          }
+          Ok(Some(m)) => { kind = m.kind; child_meta = Some(m) }
           Ok(None) => continue
-          Err(_) => {
-            read_err = true
-            truncated = true
-            continue
-          }
+          Err(_) => { read_err = true; truncated = true; continue }
         }
       }
-      let ekey = vw_dir_entry_key(cur_id, entry)
       if kind is fs::FileKind::Dir {
         if !name_matches && (SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app")) { continue }
         let m_opt : Option[fs::Metadata] = match child_meta {
           Some(m) => Some(m)
           None => {
+            if is_cut() { truncated = true; cut = true; break }
             let meta_res = fs::dir_try_symlink_metadata_at(w, dir_h, entry)
-            if is_cut() {
-              truncated = true
-              cut = true
-              break
-            }
+            if is_cut() { truncated = true; cut = true; break }
             match meta_res {
               Ok(Some(m)) => Some(m)
               Ok(None) => None
-              Err(_) => {
-                read_err = true
-                truncated = true
-                None
-              }
+              Err(_) => { read_err = true; truncated = true; None }
             }
           }
         }
@@ -472,6 +518,8 @@ fn walk_verified_roots_nofollow(
           }
           None => continue
         }
+        if cur_id_prefix == "" { cur_id_prefix = spot_dir_id_key(cur_id) + ":" }
+        let ekey = cur_id_prefix + entry
         if name_matches && !seen_entries.contains(ekey) && kept(path, canon) {
           seen_entries.set(ekey, true)
           record_hit(VerifiedFileHit::{ path, canon, dir: true, size: 0L, at: m.mtime_ms, parent_id: cur_id, entry })
@@ -492,6 +540,14 @@ fn walk_verified_roots_nofollow(
         let dkey = spot_dir_id_key(child_id) + "\u{0}" + path
         if seen_dirs.contains(dkey) { continue }
         seen_dirs.set(dkey, true)
+        let child_prot_disp = if prot_disp.length() == 0 { empty_strs } else { vw_filter_active_protect(path, prot_disp, empty_strs) }
+        let child_prot_canon = if same_dc {
+          child_prot_disp
+        } else if prot_canon.length() == 0 {
+          empty_strs
+        } else {
+          vw_filter_active_protect(canon, prot_canon, empty_strs)
+        }
         queue.push(VerifiedQueueItem::{
           orig_root: item.orig_root,
           base_segs: item.base_segs,
@@ -500,91 +556,71 @@ fn walk_verified_roots_nofollow(
           rel_segs: vw_push_seg(item.rel_segs, entry),
           display_path: path,
           canon_path: canon,
+          active_protect_disp: child_prot_disp,
+          active_protect_canon: child_prot_canon,
           root_dev: item.root_dev,
           depth: child_depth,
           expected_id: child_id,
         })
       } else if kind is fs::FileKind::File {
+        if cur_id_prefix == "" { cur_id_prefix = spot_dir_id_key(cur_id) + ":" }
+        let ekey = cur_id_prefix + entry
         if seen_entries.contains(ekey) { continue }
         if name_matches {
           if !kept(path, canon) { continue }
+          if is_cut() { truncated = true; cut = true; break }
           let meta_res = match child_meta {
             Some(m) => Ok(Some(m))
             None => fs::dir_try_symlink_metadata_at(w, dir_h, entry)
           }
-          if is_cut() {
-            truncated = true
-            cut = true
-            break
-          }
+          if is_cut() { truncated = true; cut = true; break }
           match meta_res {
             Ok(Some(m)) if m.kind is fs::FileKind::File => {
               seen_entries.set(ekey, true)
               record_hit(VerifiedFileHit::{ path, canon, dir: false, size: m.size, at: m.mtime_ms, parent_id: cur_id, entry })
               note_named(path, canon, entry, child_depth, true)
               if content_skipped { cand_dir_idx = -1 }
-              if is_cut() {
-                truncated = true
-                cut = true
-                break
-              }
+              if is_cut() { truncated = true; cut = true; break }
             }
             Ok(None) => ()
-            _ => {
-              read_err = true
-              truncated = true
-            }
+            _ => { read_err = true; truncated = true }
           }
           continue
         }
-        if words.length() > 1 && lower_name.contains(first_word) {
-          if !is_text_ext_lower(lower_name) || content_checked.contains(ekey) || !kept(path, canon) { continue }
-          match fs::dir_open_file(w, dir_h, entry, VW_RO_OPTS) {
-            Ok(f) => match read_open_file_if_le(w, f, VW_MAX_CONTENT_BYTES, is_cut) {
-              ReadOpenFile::Ok(bytes, sz, mt) => {
-                read_bytes += bytes.length().to_int64()
-                if is_cut() {
-                  truncated = true
-                  cut = true
-                  break
-                }
-                if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-                  seen_entries.set(ekey, true)
-                  record_hit(VerifiedFileHit::{ path, canon, dir: false, size: sz, at: mt, parent_id: cur_id, entry })
-                  note_named(path, canon, entry, child_depth, false)
-                  if content_skipped { cand_dir_idx = -1 }
-                } else {
-                  content_checked.set(ekey, true)
-                }
-              }
-              ReadOpenFile::Skip => ()
-              ReadOpenFile::ReadErr => {
-                read_err = true
-                truncated = true
-              }
-              ReadOpenFile::Aborted => {
-                truncated = true
-                cut = true
-                break
-              }
-            }
-            Err(_) => {
+        if has_multi_words && vw_ascii_folded_contains(entry, first_word) {
+          if !vw_is_text_ext_ci(entry) || content_checked.contains(ekey) || !kept(path, canon) { continue }
+          match vw_read_file_hit(w, dir_h, cur_id, entry, path, canon, words, is_cut) {
+            WalkReadOutcome::Hit(h, nread) => {
+              read_bytes += nread
+              seen_entries.set(ekey, true)
+              record_hit(h)
+              note_named(path, canon, entry, child_depth, false)
+              if content_skipped { cand_dir_idx = -1 }
               if is_cut() {
-                truncated = true
-                cut = true
+                truncated = true; cut = true
+                if vw_should_mark_visit_cap(visited, entry_idx, entries_len, head < queue.length()) { hit_visit_cap = true }
                 break
               }
-              read_err = true
-              truncated = true
             }
+            WalkReadOutcome::Miss(nread) => {
+              read_bytes += nread
+              content_checked.set(ekey, true)
+              if is_cut() {
+                truncated = true; cut = true
+                if vw_should_mark_visit_cap(visited, entry_idx, entries_len, head < queue.length()) { hit_visit_cap = true }
+                break
+              }
+            }
+            WalkReadOutcome::Skip => ()
+            WalkReadOutcome::ReadErr => { read_err = true; truncated = true }
+            WalkReadOutcome::Aborted(nread) => { read_bytes += nread; truncated = true; cut = true; break }
           }
           continue
         }
-        if stop_depth >= 0 || content_skipped || !is_text_ext_lower(lower_name) || content_checked.contains(ekey) || !kept(path, canon) { continue }
-        if content_hits.length() >= content_room() {
-          content_truncated = true
+        if stop_depth >= 0 || content_skipped || !vw_is_text_ext_ci(entry) || content_checked.contains(ekey) || !kept(path, canon) {
           continue
         }
+        if content_hits.length() >= content_room() { content_truncated = true; continue }
         let dir_bytes = item.display_path.length() + item.canon_path.length() + 32
         let add_dir_bytes = if cand_dir_idx < 0 { dir_bytes } else { 0 }
         let entry_bytes = entry.length() + 32
@@ -595,46 +631,30 @@ fn walk_verified_roots_nofollow(
             if cut { break }
             if seen_entries.contains(ekey) || content_checked.contains(ekey) { continue }
           }
-          if content_hits.length() >= content_room() {
-            content_truncated = true
-            continue
-          }
-          match fs::dir_open_file(w, dir_h, entry, VW_RO_OPTS) {
-            Ok(f) => match read_open_file_if_le(w, f, VW_MAX_CONTENT_BYTES, is_cut) {
-              ReadOpenFile::Ok(bytes, sz, mt) => {
-                read_bytes += bytes.length().to_int64()
-                if is_cut() {
-                  truncated = true
-                  cut = true
-                  break
-                }
-                if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-                  seen_entries.set(ekey, true)
-                  content_hits.push(VerifiedFileHit::{ path, canon, dir: false, size: sz, at: mt, parent_id: cur_id, entry })
-                } else {
-                  content_checked.set(ekey, true)
-                }
-              }
-              ReadOpenFile::Skip => ()
-              ReadOpenFile::ReadErr => {
-                read_err = true
-                truncated = true
-              }
-              ReadOpenFile::Aborted => {
-                truncated = true
-                cut = true
-                break
-              }
-            }
-            Err(_) => {
+          if content_hits.length() >= content_room() { content_truncated = true; continue }
+          match vw_read_file_hit(w, dir_h, cur_id, entry, path, canon, words, is_cut) {
+            WalkReadOutcome::Hit(h, nread) => {
+              read_bytes += nread
+              seen_entries.set(ekey, true)
+              content_hits.push(h)
               if is_cut() {
-                truncated = true
-                cut = true
+                truncated = true; cut = true
+                if vw_should_mark_visit_cap(visited, entry_idx, entries_len, head < queue.length()) { hit_visit_cap = true }
                 break
               }
-              read_err = true
-              truncated = true
             }
+            WalkReadOutcome::Miss(nread) => {
+              read_bytes += nread
+              content_checked.set(ekey, true)
+              if is_cut() {
+                truncated = true; cut = true
+                if vw_should_mark_visit_cap(visited, entry_idx, entries_len, head < queue.length()) { hit_visit_cap = true }
+                break
+              }
+            }
+            WalkReadOutcome::Skip => ()
+            WalkReadOutcome::ReadErr => { read_err = true; truncated = true }
+            WalkReadOutcome::Aborted(nread) => { read_bytes += nread; truncated = true; cut = true; break }
           }
           if content_hits.length() >= content_room() { content_truncated = true }
           continue
@@ -658,6 +678,9 @@ fn walk_verified_roots_nofollow(
             rel_segs: item.rel_segs,
             display_path: item.display_path,
             canon_path: item.canon_path,
+            active_protect_disp: prot_disp,
+            active_protect_canon: prot_canon,
+            in_tcc_home_path: parent_is_tcc_home,
             dir_id: cur_id,
           })
           cand_bytes += dir_bytes

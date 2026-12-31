@@ -5285,9 +5285,14 @@ fn standing_row_narrow() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ABaseline")
 }
 
-/// The same as a card, no wider than the chats opened from this one stand in.
+/// The same as a card, no wider than the chats opened from this one stand in: all of it where the list is narrow, else its
+/// words alone, its mark in the margin as ever.
 fn standing_card() -> ui::Style {
   style_kept("standing_card", fn() { ui::css("row w=Full gap=S2 align=ABaseline p=S3").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_card_words() -> ui::Style {
+  style_kept("standing_card_words", fn() { ui::css("p=S3").then(ui::style(w=sf::grow, max_w=.Fixed(opened_card_max_w))) })
 }
 
 /// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at
@@ -5515,10 +5520,14 @@ let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 // answer, reply_written)
 // monoid-process-global: a chat has one live view in the run, each card said with its chat; emptied with reply_fields
 let reply_cards : collections::OrderedMap[String, (String, view::View, () -> Bool)] = collections::ordered_map_new()
+// monoid-process-global: live questions/picks cards with Cmd/Ctrl+Enter shortcuts, scoped by tree_id for sole-card unfocused fallback
+let decision_shortcut_cards : collections::OrderedMap[String, (Int, view::View, () -> Bool)] = collections::ordered_map_new()
 // monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
 let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
-// monoid-process-global: multi-question card drafts keyed by (station, thread, seq)
-let question_picks : collections::OrderedMap[String, signals::Signal[Array[Array[String]]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question card drafts keyed by decision_card_key -> (q_key, picked labels)
+let question_picks : collections::OrderedMap[String, signals::Signal[Array[(String, Array[String])]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question inline note drafts keyed by decision_card_key -> (q_key, note text)
+let question_notes : collections::OrderedMap[String, signals::Signal[Array[(String, String)]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {

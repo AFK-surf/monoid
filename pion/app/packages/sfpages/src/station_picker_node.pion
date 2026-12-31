@@ -162,7 +162,7 @@ fn station_pick_list(src : sfbase::Source, stations : () -> Array[codec::Json], 
         let f = group.folder
         let members : Map[String, Bool] = Map::new()
         for m in group.members {
-          let id = sfbase::station_bare_id(m.row)
+          let id = m.id()
           members.set(id, true)
           names.set(id, names.get(id).unwrap_or("") + "\n" + utf16::to_lower(f.name))
         }

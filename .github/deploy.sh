@@ -7,7 +7,8 @@
 # machine's own `wrangler login`), DEPLOY_KEYS_JSON (keys.json), GOOGLE_OAUTH_JSON (google-oauth.json), GCP_TELEMETRY_JSON (gcp-telemetry.json),
 # VAPID_JSON, FCM_SERVICE_ACCOUNT_JSON, APNS_JSON (apns.json, the APNs key), FCM_SERVICE_ACCOUNT_MORE_JSON and APNS_MORE_JSON
 # (the other product's apps' push credentials), APPLE_JSON (apple.json, Sign in with Apple), AFK_OIDC_JSON (afk-oidc.json, AFK sign-in), L4ES_OAUTH_JSON
-# (l4es-oauth.json, the cloud's confidential OAuth client at L4ES: {client_id, client_secret}), REVIEW_ACCOUNTS_JSON
+# (l4es-oauth.json, the cloud's confidential OAuth client at L4ES: {client_id, client_secret}), L4ES_PLATFORM_JSON
+# (l4es-platform.json, platform L4ES pool: {url, org_id, token}), REVIEW_ACCOUNTS_JSON
 # (review-accounts.json, App Store review's password sign-in), FEEDBACK_TOKEN (feedback-token, the feedback monitor's: reads bug reports and marks their status), GUEST_GOOGLE_OAUTH_JSON, FORWARD_TO and
 # FORWARD_SECRET (one cloud answering as the other product too: cloud/src/guests.ts), MOVING (any value: accounts moving
 # between clouds, cloud/src/move.ts). STILLFAIL_CI_NATIVE_R2=on lets monoid CI issue a temporary credential for the CI bucket.
@@ -87,6 +88,7 @@ put apns-more.json "${APNS_MORE_JSON:-}"
 put apple.json "${APPLE_JSON:-}"
 put afk-oidc.json "${AFK_OIDC_JSON:-}"
 put l4es-oauth.json "${L4ES_OAUTH_JSON:-}"
+put l4es-platform.json "${L4ES_PLATFORM_JSON:-}"
 put review-accounts.json "${REVIEW_ACCOUNTS_JSON:-}"
 put feedback-token "${FEEDBACK_TOKEN:-}"
 put guest-google-oauth.json "${GUEST_GOOGLE_OAUTH_JSON:-}"

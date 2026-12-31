@@ -1,0 +1,170 @@
+// `rigs` (`RigsView`) and `devices` (`DevicesView`) typed views (`shared/shapes/rig.ts`).
+// Reuses `TypedMeter` and `TypedSoftwareVersion`; `whole` distinguishes `DeviceGrant` from `RigGrant`.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDeviceGrant {
+  pub request : String
+  pub station : String
+  pub station_name : String
+  pub session : String
+  pub chat : String
+  pub title : String
+  pub by : String
+  pub timeout_kind : String
+  pub timeout_seconds : Option[Int64]
+  pub exp : Option[Int64]
+  pub until : Option[Int64]
+  pub whole : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRigRequestRow {
+  pub id : String
+  pub station : String
+  pub session : String
+  #json(default = "")
+  pub chat : String
+  #json(default = "")
+  pub title : String
+  #json(default = "")
+  pub by : String
+  #json(default = "")
+  pub reason : String
+  #json(default = "")
+  pub timeout_kind : String
+  pub timeout_seconds : Option[Int64]
+  pub at : Option[Int64]
+  pub status : String
+  pub target_station : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHostRow {
+  pub identity : String
+  pub os : String
+  pub meters : Rows[TypedMeter]
+  #json(default = "")
+  pub egress_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRigNetwork {
+  pub dht : Bool
+  pub dht_default : Option[Bool]
+  pub dht_env_off : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRigRow {
+  #json(default = "")
+  pub id : String
+  #json(default = "")
+  pub name : String
+  #json(default = "")
+  pub owner : String
+  #json(default = "")
+  pub owner_email : String
+  #json(default = "")
+  pub owner_name : String
+  pub managed : Option[String]
+  pub pool_id : Option[String]
+  pub pool_name : Option[String]
+  pub isolation_mode : Option[String]
+  pub vault_allow : Option[Bool]
+  #json(default = false)
+  pub mine : Bool
+  #json(default = "")
+  pub code : String
+  #json(default = false)
+  pub vouched : Bool
+  pub reached : Option[Bool]
+  #json(default = false)
+  pub known : Bool
+  #json(default = false)
+  pub open : Bool
+  pub offline : Option[Bool]
+  #json(default = Rows::of([]))
+  pub grants : Rows[TypedDeviceGrant]
+  #json(default = Rows::of([]))
+  pub requests : Rows[TypedRigRequestRow]
+  pub host : Option[TypedHostRow]
+  pub software : Option[TypedSoftwareVersion]
+  pub network : Option[TypedRigNetwork]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRigsView {
+  pub own_device_count : Option[Int64]
+  #json(default = false)
+  pub locked : Bool
+  #json(default = false)
+  pub app : Bool
+  #json(default = "none")
+  pub personal : String
+  #json(default = Rows::of([]))
+  pub rigs : Rows[TypedRigRow]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDeviceRow {
+  pub id : String
+  pub name : String
+  #json(default = "")
+  pub kind : String
+  #json(default = "")
+  pub target : String
+  pub baud : Option[Int64]
+  pub model : Option[String]
+  pub protocols : Option[Rows[String]]
+  pub paired : Option[Bool]
+  #json(default = "")
+  pub via : String
+  pub station : String
+  #json(default = "")
+  pub station_name : String
+  #json(default = "")
+  pub owner : String
+  #json(default = "")
+  pub owner_email : String
+  #json(default = "")
+  pub owner_name : String
+  #json(default = false)
+  pub mine : Bool
+  pub online : Option[Bool]
+  #json(default = false)
+  pub open : Bool
+  #json(default = false)
+  pub own_open : Bool
+  #json(default = Rows::of([]))
+  pub grants : Rows[TypedDeviceGrant]
+  #json(default = Rows::of([]))
+  pub requests : Rows[TypedRigRequestRow]
+}
+
+#derive(Eq, Json)
+pub struct TypedDevicesView {
+  #json(default = false)
+  pub app : Bool
+  pub devices : Rows[TypedDeviceRow]
+}
+
+pub fn rig_row_to_json(r : TypedRigRow) -> String {
+  strip_null_fields(normalize_exact_json_ints(json::to_string(r), i54_only=true))
+}
+
+pub fn rig_req_to_json(q : TypedRigRequestRow) -> String {
+  strip_null_fields(json::to_string(q))
+}
+
+pub fn device_row_to_json(d : TypedDeviceRow) -> String {
+  strip_null_fields(json::to_string(d))
+}

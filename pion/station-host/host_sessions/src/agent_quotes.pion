@@ -11,6 +11,8 @@ let AGENT_QUOTE_TEXT_MAX : Int = 300
 let AGENT_QUOTE_AUTO_MAX : Int = 200
 let CARD_TITLE_MAX : Int = 120
 let CARD_CONTEXT_MAX : Int = 600
+let CARD_QUESTION_CONTEXT_MAX : Int = 400
+let CARD_QUESTION_PLACEHOLDER_MAX : Int = 120
 
 struct ResolvedCardQuote {
   ts : String
@@ -160,14 +162,17 @@ fn parse_agent_quote_refs(raw : base_codec::Json) -> Result[Array[(String, Optio
         return Err("at most " + AGENT_QUOTES_MAX.to_string() + " quotes per message")
       }
       let out : Array[(String, Option[String])] = []
-      let seen : Map[String, Bool] = Map::new()
+      let seen_ts : Map[String, Bool] = Map::new()
       for x in xs {
         match parse_single_quote_ref(x, "quotes", false)? {
           Some((ts, text_opt)) => {
-            if !seen.contains(ts) {
-              seen.set(ts, true)
-              out.push((ts, text_opt))
+            // Preserve legacy bare-ts deduplication (e.g. [{ts, text}, ts] or [ts, ts]),
+            // while allowing multiple explicit excerpts of the same ts to resolve separately.
+            if text_opt is None && seen_ts.contains(ts) {
+              continue
             }
+            seen_ts.set(ts, true)
+            out.push((ts, text_opt))
           }
           None => return Err("quotes entries must include non-empty ts")
         }
@@ -384,11 +389,13 @@ fn resolve_entry_quote_in_tx(
   }
   let surface = match t.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [tid_j]) {
     Ok(Some(tr)) => text_column(tr, "surface")
-    _ => ""
+    Ok(None) => ""
+    Err(e) => return Err(e.message)
   }
   let connect = match t.first("SELECT connect FROM thread_sessions WHERE thread=?1 ORDER BY joined_at, rowid LIMIT 1", [tid_j]) {
     Ok(Some(mr)) => text_column(mr, "connect")
-    _ => ""
+    Ok(None) => ""
+    Err(e) => return Err(e.message)
   }
   let (author, role) = quote_author_for_entry(
     text_column(row, "author_kind"),
@@ -445,11 +452,91 @@ fn resolve_agent_quotes_in_tx(
     return Ok(None)
   }
   let items : Array[base_codec::Json] = []
+  let seen_resolved : Map[String, Bool] = Map::new()
   for pair in refs {
     let q = resolve_entry_quote_in_tx(t, thread_id, pair.0, pair.1, data=data, people=people)?
-    items.push(resolved_quote_to_entry_json(q))
+    let dedup_key = q.ts.trim() + "\u{1}" + normalize_quote_excerpt(q.text)
+    if !seen_resolved.contains(dedup_key) {
+      seen_resolved.set(dedup_key, true)
+      items.push(resolved_quote_to_entry_json(q))
+    }
   }
   Ok(Some(base_codec::json_stringify(base_codec::json_arr(items))))
+}
+
+fn utf8_char_count(s : String) -> Int {
+  let n = s.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n {
+    let step = quote_utf8_char_step(s, i)
+    if i + step > n {
+      break
+    }
+    i += step
+    count += 1
+  }
+  count
+}
+
+fn clean_question_context_opt(raw : Option[String]) -> Result[Option[String], String] {
+  match raw {
+    None => Ok(None)
+    Some(s) => {
+      let t = s.replace("\r\n", "\n").replace("\r", "\n").trim()
+      if t == "" {
+        Ok(None)
+      } else if utf8_char_count(t) > CARD_QUESTION_CONTEXT_MAX {
+        Err("question context must be at most " + CARD_QUESTION_CONTEXT_MAX.to_string() + " characters")
+      } else {
+        Ok(Some(t))
+      }
+    }
+  }
+}
+
+fn clean_question_placeholder_opt(raw : Option[String], allow_text : Bool) -> Result[Option[String], String] {
+  match raw {
+    None => Ok(None)
+    Some(s) => {
+      let t = s.trim()
+      if t == "" {
+        Ok(None)
+      } else if !allow_text {
+        Err("question placeholder requires allowText: true")
+      } else if has_line_break(s) {
+        Err("question placeholder must be a single line")
+      } else if utf8_char_count(t) > CARD_QUESTION_PLACEHOLDER_MAX {
+        Err("question placeholder must be at most " + CARD_QUESTION_PLACEHOLDER_MAX.to_string() + " characters")
+      } else {
+        Ok(Some(t))
+      }
+    }
+  }
+}
+
+fn card_has_any_quote_ref(card_raw_arg : base_codec::Json) -> Result[Bool, String] {
+  match card_raw_arg {
+    Null => return Ok(false)
+    _ => ()
+  }
+  if parse_single_quote_ref(prop(card_raw_arg, "quote"), "card.quote", true)?.is_some() {
+    return Ok(true)
+  }
+  if field(card_raw_arg, "type") == "questions" {
+    match prop(card_raw_arg, "questions") {
+      Arr(qs) => {
+        for qi in 0..<qs.length() {
+          let qq = prop(qs[qi], "quote")
+          if parse_single_quote_ref(qq, "card.questions[" + qi.to_string() + "].quote", true)?.is_some() {
+            return Ok(true)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(false)
 }
 
 fn resolve_and_attach_card_quote_in_tx(
@@ -461,24 +548,80 @@ fn resolve_and_attach_card_quote_in_tx(
   people~ : Option[host_connects::PeopleNames] = None,
 ) -> Result[String, String] {
   let q_raw = prop(card_raw_arg, "quote")
-  let ref_opt = parse_single_quote_ref(q_raw, "card.quote", true)?
-  let (ts, text_opt) = match ref_opt {
-    Some(pair) => pair
-    None => return Ok(serialized_card)
+  let top_ref = parse_single_quote_ref(q_raw, "card.quote", true)?
+  let top_resolved : Option[ResolvedCardQuote] = match top_ref {
+    Some((ts, text_opt)) => {
+      if field(card_raw_arg, "type") == "login" {
+        return Err("card.quote is only allowed on options, questions, or text cards")
+      }
+      Some(resolve_entry_quote_in_tx(t, thread_id, ts, text_opt, data=data, people=people)?)
+    }
+    None => None
   }
-  if field(card_raw_arg, "type") == "login" {
-    return Err("card.quote is only allowed on options, questions, or text cards")
+  let q_resolved : Array[(Int, ResolvedCardQuote)] = []
+  if field(card_raw_arg, "type") == "questions" {
+    match prop(card_raw_arg, "questions") {
+      Arr(raw_qs) => {
+        for qi in 0..<raw_qs.length() {
+          let qq = prop(raw_qs[qi], "quote")
+          match parse_single_quote_ref(qq, "card.questions[" + qi.to_string() + "].quote", true)? {
+            Some((ts, text_opt)) => {
+              let rq = resolve_entry_quote_in_tx(t, thread_id, ts, text_opt, data=data, people=people)?
+              q_resolved.push((qi, rq))
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
   }
-  let q = resolve_entry_quote_in_tx(t, thread_id, ts, text_opt, data=data, people=people)?
+  if top_resolved.is_none() && q_resolved.length() == 0 {
+    return Ok(serialized_card)
+  }
   match base_codec::json_parse(serialized_card) {
     Ok(Obj(fields)) => {
       let next : Array[(String, base_codec::Json)] = []
       for kv in fields {
-        if kv.0 != "quote" {
-          next.push(kv)
+        if kv.0 == "quote" && top_resolved.is_some() {
+          continue
         }
+        if kv.0 == "questions" && q_resolved.length() > 0 {
+          match kv.1 {
+            Arr(qs) => {
+              let out_qs : Array[base_codec::Json] = []
+              for qi in 0..<qs.length() {
+                let mut found_q : Option[ResolvedCardQuote] = None
+                for pair in q_resolved {
+                  if pair.0 == qi {
+                    found_q = Some(pair.1)
+                    break
+                  }
+                }
+                match (qs[qi], found_q) {
+                  (Obj(qfields), Some(rq)) => {
+                    let qnext : Array[(String, base_codec::Json)] = []
+                    for qkv in qfields {
+                      if qkv.0 != "quote" { qnext.push(qkv) }
+                    }
+                    qnext.push(("quote", resolved_quote_to_card_json(rq)))
+                    out_qs.push(base_codec::json_obj(qnext))
+                  }
+                  (other, _) => out_qs.push(other)
+                }
+              }
+              next.push(("questions", base_codec::json_arr(out_qs)))
+            }
+            other => next.push(("questions", other))
+          }
+          continue
+        }
+        next.push(kv)
       }
-      next.push(("quote", resolved_quote_to_card_json(q)))
+      match top_resolved {
+        Some(q) => next.push(("quote", resolved_quote_to_card_json(q)))
+        None => ()
+      }
       Ok(base_codec::json_stringify(base_codec::json_obj(next)))
     }
     _ => Ok(serialized_card)
@@ -490,9 +633,34 @@ fn strip_raw_card_quote_for_decode(value : base_codec::Json) -> base_codec::Json
     Obj(fields) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fields {
-        if kv.0 != "quote" {
-          out.push(kv)
+        if kv.0 == "quote" {
+          continue
         }
+        if kv.0 == "questions" {
+          match kv.1 {
+            Arr(qs) => {
+              let out_qs : Array[base_codec::Json] = []
+              for q in qs {
+                match q {
+                  Obj(qfields) => {
+                    let qout : Array[(String, base_codec::Json)] = []
+                    for qkv in qfields {
+                      if qkv.0 != "quote" {
+                        qout.push(qkv)
+                      }
+                    }
+                    out_qs.push(base_codec::json_obj(qout))
+                  }
+                  other => out_qs.push(other)
+                }
+              }
+              out.push(("questions", base_codec::json_arr(out_qs)))
+            }
+            other => out.push(("questions", other))
+          }
+          continue
+        }
+        out.push(kv)
       }
       base_codec::json_obj(out)
     }
@@ -530,14 +698,31 @@ fn format_external_quote_line(q : base_codec::Json) -> String {
   }
 }
 
-fn quotes_raw_contains_ts(quotes_raw : Option[String], target_ts : String) -> Bool {
-  let want = target_ts.trim()
-  if want == "" { return false }
+fn normalize_quote_excerpt(text : String) -> String {
+  let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+  let parts : Array[String] = []
+  for line in clean.split("\n") {
+    for tok in line.split(" ") {
+      let t = tok.trim()
+      if t != "" { parts.push(t) }
+    }
+  }
+  parts.join(" ")
+}
+
+fn quote_dedup_key(q : base_codec::Json) -> Option[String] {
+  let qts = field(q, "ts").trim()
+  if qts == "" { return None }
+  Some(qts + "\u{1}" + normalize_quote_excerpt(field(q, "text")))
+}
+
+fn quotes_raw_contains_quote(quotes_raw : Option[String], target : base_codec::Json) -> Bool {
+  let want = match quote_dedup_key(target) { Some(k) => k; None => return false }
   let raw = match quotes_raw { Some(s) => s; None => return false }
   match base_codec::json_parse(raw) {
     Ok(Arr(xs)) => {
       for q in xs {
-        if field(q, "ts").trim() == want { return true }
+        if quote_dedup_key(q) == Some(want) { return true }
       }
       false
     }
@@ -548,8 +733,7 @@ fn quotes_raw_contains_ts(quotes_raw : Option[String], target_ts : String) -> Bo
 fn card_quote_fallback_line(card : base_codec::Json, quotes_raw : Option[String]) -> String {
   let q = prop(card, "quote")
   if !(q is Obj(_)) { return "" }
-  let qts = field(q, "ts").trim()
-  if qts != "" && quotes_raw_contains_ts(quotes_raw, qts) { return "" }
+  if quotes_raw_contains_quote(quotes_raw, q) { return "" }
   format_external_quote_line(q)
 }
 

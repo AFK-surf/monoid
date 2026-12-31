@@ -249,6 +249,10 @@ let beside_title_look : ui::TextStyle = ui::text_style(size=.Title, weight=.Semi
 // origin: board.mbt:329:1:43:70
 let board_kept_chat : collections::OrderedMap[String, sfbase::Page] = collections::ordered_map_new()
 
+// Active `chat_view_host_shell` notification landing hook (per-window, registered via shell_kept_ref in desk_shell.pion).
+// First element is a monotonic registration token so an outgoing shell never clears a newer shell's hook.
+let chat_view_notice_hook : signals::Ref[(Int, Option[(sfbase::ChatRef, Double) -> Bool])] = signals::ref_new((0, Option::None))
+
 // origin: brand.mbt:141:1:32:32
 let update_key_side : Double = 32.0
 

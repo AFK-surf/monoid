@@ -914,18 +914,20 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10258, "out1 byte length must match TS 10258, got " + len1.to_string())
+  expect(len1 == 10546, "out1 byte length must match updated instructions 10546, got " + len1.to_string())
+  expect(station_common::str_contains(out1, "After a long report, multiple images, or across turns"), "out1 mentions long-report title/context/quote guidance")
+  expect(station_common::str_contains(out1, "use a questions card with one item per decision"), "out1 mentions questions card for multi-item decisions")
   expect(
-    sha1 == "9104a6f003f52551b29b1500de075a5b63c6f64c9829b37ef8453326959d2701",
-    "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
+    sha1 == "1066e82cfafb562128ae94a989720d98556c505c8be798812043e5d7cd60b08f",
+    "out1 sha256 mismatch, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9794, "out2 byte length must match TS 9794, got " + len2.to_string())
+  expect(len2 == 10082, "out2 byte length must match updated instructions 10082, got " + len2.to_string())
   expect(
-    sha2 == "a5ff25d8f9804f8731570a717f64c262237be44a16ff6873aa4043fe062c3565",
-    "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
+    sha2 == "2c65ea4adbdd3c029dd9c69510c7ff782f59f5399463c47b2abc331c9b21d910",
+    "out2 sha256 mismatch, got " + sha2,
   )
 
   // Comma memory overlay: layers <comma-memory> after read-only host <memory>, omits four-layer write rules and PROJECTS_BLOCK,
@@ -953,10 +955,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8856, "out_cm byte length must match TS 8856, got " + len_cm.to_string())
+  expect(len_cm == 9144, "out_cm byte length must match updated instructions 9144, got " + len_cm.to_string())
   expect(
-    sha_cm == "3ca527492f7212aa43aeb7a1f3d362bf24fa184cefafcd1ce29f456b2d87a813",
-    "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
+    sha_cm == "bb997ab5dff93f3bef963784fb87ab9717013fcca53caf64a7759a591f0c6c20",
+    "out_cm sha256 mismatch, got " + sha_cm,
   )
 
   let out_cm_empty = session_instructions(
@@ -977,10 +979,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8806, "out_cm_empty byte length must match TS 8806, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 9094, "out_cm_empty byte length must match updated instructions 9094, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "17b3d887549d199dae72074815f83861c7f071a2825c2a4aff327eb7ad33cf36",
-    "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
+    sha_cm_empty == "6892c1e0f1df174640c2e9392549d3fd4d385f029285302ed1e661eb3e8d437d",
+    "out_cm_empty sha256 mismatch, got " + sha_cm_empty,
   )
 
   let out_norm = session_instructions(
@@ -998,10 +1000,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10183, "out_norm byte length must match TS 10183, got " + len_norm.to_string())
+  expect(len_norm == 10471, "out_norm byte length must match updated instructions 10471, got " + len_norm.to_string())
   expect(
-    sha_norm == "9893885d8ec9d44f5a431d0201997c5b5060060bd2ddaea06efb714faff0fbeb",
-    "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
+    sha_norm == "9e83897e726f37358d3df54a08786e5a182f2561603f7b8a5f12e3cd67e10c80",
+    "out_norm sha256 mismatch, got " + sha_norm,
   )
 
   // P2-2: build_hermes_launch wires session_hermes_home on resume

@@ -1,0 +1,107 @@
+// How often a chat's own tries came to nothing goes to the next process with it (handover_file.pion): a limit on tries
+// that a restart, or an update of the station, began anew would hold nothing back.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+let HCT_NOW : Int64 = 1_800_000_000_000L
+let HCT_MONO : Int64 = 50_000L
+
+// All that `owner` hands over, taken up from the file by another process of the same station, `after` ms on.
+fn hct_next(dir : String, db : sql_db::Db, owner : TurnOwner, after : Int64) -> (TurnOwner, SessionEngine, Array[base_codec::Json]) {
+  let run_dir = dir + "/run"
+  debug_assert(station_sys::mkdir_p(run_dir), "mkdir run")
+  let clock = ActorClock::new(HCT_NOW + after, HCT_MONO + after)
+  let snaps = handover_sessions(db, dir, br_clock_owner(owner, clock), Map::new(), Map::new(), HCT_NOW + after)
+  debug_assert(write_handover_file(run_dir, snaps).is_ok(), "written")
+  let (claimed, why) = claim_handover_file(run_dir)
+  debug_assert(why.is_none() && claimed.has_snapshot, "claimed")
+  let (next, engine) = sr_make_owner(dir)
+  reconcile_claimed_handover(db, claimed)
+  settle_and_restore_handed(db, next, claimed, HCT_NOW + after, HCT_MONO + after)
+  (next, engine, snaps)
+}
+
+fn hct_said(snaps : Array[base_codec::Json], key : String, name : String) -> String {
+  for snap in snaps { if field(snap, "key") == key { return base_codec::json_stringify(prop(snap, name)) } }
+  "not handed on"
+}
+
+test "a start that reached no model is tried three times in all, whatever restart comes between" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("handed-starts")
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  let fails = fn(o : TurnOwner, e : SessionEngine, turn : String, after : Int64) -> Bool {
+    let _ = o.waiting.remove("s1")
+    r2_seed_turn(db, "s1", turn, "cc1", "message", HCT_NOW + after)
+    o.active.set("s1", oo_opening("cc1", turn))
+    actor_handle_ended_with(None, None, e, db, o, "s1", turn, Some("API Error: Can't reach the API server (EAI_AGAIN)"), dir, HCT_NOW + after, HCT_MONO + after)
+  }
+  debug_assert(fails(owner, engine, "t1", 0L) && fails(owner, engine, "t2", 31_000L) && fails(owner, engine, "t3", 92_000L), "tried again three times")
+  let (next, engine2, snaps) = hct_next(dir, db, owner, 100_000L)
+  debug_assert(hct_said(snaps, "s1", "openRetries") == "3" && hct_said(snaps, "s1", "netFailures") == "null", "said as starts: " + hct_said(snaps, "s1", "openRetries"))
+  debug_assert(next.retries.count_of(RetryCountKind::NetStarts, "s1") == 3 && net_failures_of(next, "s1") == 0, "and taken up as such")
+  debug_assert(next.waiting.get("s1") is Some(t) && t.due_mono_ms == HCT_MONO + 212_000L, "its last try still to come, when it was")
+  debug_assert(!fails(next, engine2, "t4", 212_000L) && !next.waiting.contains("s1"), "that one failed too: left for a person")
+  engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "an allowance said to be back that is not is tried less and less often, whatever restart comes between" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("handed-refills")
+  fo_seed_session(db, "s2", "claude", "cc1", 0, "NULL", "opus")
+  let waits = fn(o : TurnOwner, turn : String, after : Int64) -> Int64 {
+    b5_insert_turn(db, turn, "s2", "failed", "limit:opus: 5h", None, None, ended_at=HCT_NOW + after - 1L)
+    // (its account says that it has room, its model refuses all the same)
+    mad_seed_quota(db, "cc1", 3, HCT_NOW + 18_000_000L, HCT_NOW + after)
+    let on = br_clock_owner(o, ActorClock::new(HCT_NOW + after, HCT_MONO + after))
+    debug_assert(limit_waited_for(w, db, on, "s2", turn, "limit:opus: 5h", HCT_NOW + after).is_ok(), "waits for it")
+    match o.waiting.get("s2") { Some(t) => t.due_mono_ms - HCT_MONO - after; None => -1L }
+  }
+  debug_assert(waits(owner, "r1", 0L) == 60_000L && waits(owner, "r2", 60_000L) == 120_000L && waits(owner, "r3", 180_000L) == 240_000L, "each twice the one before")
+  let (next, engine2, snaps) = hct_next(dir, db, owner, 200_000L)
+  debug_assert(hct_said(snaps, "s2", "refillFailures") == "3", "said: " + hct_said(snaps, "s2", "refillFailures"))
+  debug_assert(next.waiting.get("s2") is Some(t) && t.due_mono_ms == HCT_MONO + 420_000L, "waits on till then")
+  let after = waits(next, "r4", 420_000L)
+  debug_assert(after == 480_000L, "and then twice as long, not a minute again: " + after.to_string())
+  engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a chat with a count alone is handed on, a count of a turn that is over is not taken up" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("handed-counts")
+  for key in ["s3", "s4", "s5"] { fo_seed_session(db, key, "claude", "cc1", 0, "NULL", "opus") }
+  owner.retries.set_count(RetryCountKind::NetStarts, "s3", 2)
+  owner.failover.refill_failures.set("s4", 1)
+  let (next, engine2, snaps) = hct_next(dir, db, owner, 0L)
+  debug_assert(hct_said(snaps, "s3", "openRetries") == "2" && hct_said(snaps, "s4", "refillFailures") == "1" && hct_said(snaps, "s5", "openRetries") == "not handed on", "those with a count, and no other")
+  debug_assert(next.retries.count_of(RetryCountKind::NetStarts, "s3") == 2 && next.failover.refill_failures.get("s4") == Some(1), "taken up")
+
+  // (a file of long ago read again: its turn over since, another under way)
+  r2_seed_turn(db, "s5", "over", "cc1", "message", HCT_NOW)
+  jno_must_run(db, "UPDATE turns SET ended_at=?1,outcome='completed' WHERE id='over'", [base_codec::json_int64(HCT_NOW + 1L)])
+  r2_seed_turn(db, "s5", "now", "cc1", "message", HCT_NOW + 2L)
+  jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='s5'", [])
+  for by_turn in [true, false] {
+    let (turns, agents) : (Map[String, String], Map[String, String]) = (Map::new(), Map::new())
+    if by_turn { turns.set("s5", "over") } else { agents.set("s5", "a1") }
+    let (open_retries, refill_failures) : (Map[String, Int], Map[String, Int]) = (Map::new(), Map::new())
+    open_retries.set("s5", 3)
+    refill_failures.set("s5", 4)
+    let old = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, turns, agents, open_retries, refill_failures }
+    reconcile_claimed_handover(db, old)
+    debug_assert(old.turns.get("s5") == Some("now") && !old.open_retries.contains("s5") && !old.refill_failures.contains("s5"), "the turn of now, with nothing told of the one before")
+  }
+  engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

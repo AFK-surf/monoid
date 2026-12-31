@@ -38,7 +38,9 @@ pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String,
 /// to what it offers as it is typed in; `edited`: its words as the person's edit changes them (ui's field's), never
 /// as the app puts words in it; `placeholder_by`: its placeholder as it is now, followed (in place of
 /// `placeholder`); `label`: what a screen reader calls it, where no placeholder does (it shows none). While
-/// `disabled()`, faded, taking no press nor the focus (losing it then). `solid`: on a card's ground (input's
+/// `disabled()`, faded, taking no press nor the focus, nothing typed and no caret in it: one written in till then keeps
+/// the focus with a computer's keyboard, written on in as that ends, and lets go of it (the keyboard away) with a
+/// screen's. `solid`: on a card's ground (input's
 /// `solid`, field_solid): on the canvas's ground, its line the canvas's too, the border's while it is pointed
 /// at or written in. `end`: what stands in the capsule after what is typed (a search's count), made in a box at its
 /// end; `lead`: what stands in it before what is typed (a search's mark), made in a box at its start. `card_words`:
@@ -109,7 +111,7 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
       }, loc="src/controls/field_node.pion@ui") |> ignore
       Option::None => ()
     }
-    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, shorter=shorter, line=line, max_lines=most, enter_sends=true, label=label, secret=secret, leaves=leaves, submitted?=submitted, edited?=edited, edit?=edit, size_by=fn() {
+    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, disabled=disabled, shorter=shorter, line=line, max_lines=most, enter_sends=true, label=label, secret=secret, leaves=leaves, submitted?=submitted, edited?=edited, edit?=edit, size_by=fn() {
       match words {
         Some(w) => ui::tree_theme().text_size(w).0
         Option::None => theme().t.body
@@ -177,7 +179,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
     .padding(.Is((x, ui::Space::px(.S2), x, ui::Space::px(.S2))), loc="src/controls/field_node.pion@ui")
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
     |> ignore
-    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, command_sends=command_sends, submitted?=submitted, edited?=edited, colors_by=fn() {
+    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, disabled=disabled, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, command_sends=command_sends, submitted?=submitted, edited?=edited, colors_by=fn() {
       let th = ui::tree_theme()
       (th.fg, field_placeholder_ink(solid=solid), th.accent)
     })
@@ -204,7 +206,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
 /// A line to type in's frame in `parent` (a row where `row`, else a column): on the surface, a line round it, the
 /// border's hairline where what `body` makes in it (its field, the node it gives back) is written in, or pointed at
 /// (a mouse's pointer on it or its field, nothing over it there; a finger pressing its field: Ctx::lit's); faded to
-/// O55 (input_box's `disabled`) over dur_ms while `disabled()`, its field then taking no press nor the focus. `solid`:
+/// O55 (input_box's `disabled`) over dur_ms while `disabled()`, its field then as input_bar_node says. `solid`:
 /// on the canvas's ground, its line the canvas's but where it is pointed at or written in (field_solid). Its padding
 /// round the field is the field's to a press (@ui.field_backdrop: a tap there its tap, a long press its 粘贴). The
 /// field's node.
@@ -216,7 +218,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
   let live = fn() { !disabled() }
   let enable_editor = fn() {
     let v = collections::opt_unwrap(made.v)
-    v.presses(.By(live)).focusable(.By(live), keys=0) |> ignore
+    v.presses(.By(live)).focusable(.By(live), keys=0, keeps=!soft_keyboard()) |> ignore
   }
   if comma_look_set.untracked() {
     // (Comma's frame: its fade, presses, cursor, edge and ring are input_frame_node's; the editor focused by a press
@@ -275,7 +277,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
     mount(f)
     let v = collections::opt_unwrap(made.v)
     let hot = fn() {
-      v.focused() ||
+      (live() && v.focused()) ||
       (match ui::pointing() {
         .Mouse => f.pointed_in()
         .Finger => v.press_shown() || f.press_shown()

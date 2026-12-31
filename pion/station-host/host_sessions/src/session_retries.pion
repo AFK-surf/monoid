@@ -114,6 +114,7 @@ struct RetryHandoverSnapshot {
   silent_retries : Map[String, Int]
   silent_waiting : Map[String, Bool]
   net_retries : Map[String, Int]
+  net_starts : Map[String, Int]
   exited_retries : Map[String, Int]
   mid_waiting : Map[String, (Int64, Int64, Int64)]
 }
@@ -401,16 +402,18 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, now_mono_ms : Int64)
   let silent_retries : Map[String, Int] = Map::new()
   let silent_waiting : Map[String, Bool] = Map::new()
   let net_retries : Map[String, Int] = Map::new()
+  let net_starts : Map[String, Int] = Map::new()
   let exited_retries : Map[String, Int] = Map::new()
   for key in self.sessions.keys() {
     let s = self.sessions[key]
     if s.silent_retries > 0 { silent_retries.set(key, s.silent_retries) }
     if s.silent_waiting { silent_waiting.set(key, true) }
     if s.net_retries > 0 { net_retries.set(key, s.net_retries) }
+    if s.net_starts > 0 { net_starts.set(key, s.net_starts) }
     if s.exited_retries > 0 { exited_retries.set(key, s.exited_retries) }
   }
   let mid_waiting = self.mid_waits.snapshot(now_mono_ms)
-  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, exited_retries, mid_waiting }
+  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, net_starts, exited_retries, mid_waiting }
 }
 
 // Terminal session cleanup on `TurnOwner.retries` (including `mid_waits`).

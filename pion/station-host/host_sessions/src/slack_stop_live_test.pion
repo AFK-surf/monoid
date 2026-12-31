@@ -116,6 +116,20 @@ test "parity(slack-stop): apply_slack_stop_in_db enforces bot isolation, retry o
   let ok5 = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000003.000000"), "ws1", fn(_sk : String) -> Bool { cl_calls += 1; true })
   debug_assert(ok5 && cl_calls == 3, "fresh stop aborts turn-2")
 
+  // 4b) Turn-2 is stopped to go on with another model, and the person's stop of it fails: asked again, it is stopped, once.
+  owner.stopping.set("cl:C1:1700000000.000100", "turn-2")
+  owner.switching.set("cl:C1:1700000000.000100", "turn-2")
+  let again : Array[Bool] = []
+  for works in [false, true, true] {
+    again.push(apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl", "1700000003.500000"), "ws1", fn(sk : String) -> Bool {
+      cl_calls += 1
+      if works { goes_on_no_more(owner, sk) }
+      works
+    }))
+  }
+  debug_assert(!again[0] && again[1] && again[2] && cl_calls == 5, "a stop that failed is tried again though the turn was ending for its switch: " + cl_calls.to_string())
+  let _ = owner.stopping.remove("cl:C1:1700000000.000100")
+
   // 5) Empty-target dedup DB write failure propagates false (does not swallow error and ACK).
   let _ = owner.active.remove("cl:C1:1700000000.000100")
   debug_assert(

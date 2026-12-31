@@ -275,10 +275,9 @@ fn signin_bitwarden_vault(v : Option[codec::Json]) -> String {
 /// The Bitwarden plugin of `station`'s workspace now, as `core`'s `passwords` topic says it (signin_bitwarden_vault):
 /// "" while it is off or let go of, None while the topic is not read yet.
 fn signin_bitwarden_now(core : settings::Core, station : String) -> Option[String] {
-  let view = (core.topic)("passwords", ({ let p : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(p) })).get().value
-  match view {
-    Option::None => Option::None
-    Some(_) => Some(if settings::flag(view, "enabled") && settings::flag(view, "connected") { signin_bitwarden_vault(view) } else { "" })
+  match settings::passwords_of(core, settings::workspace_of(station)) {
+    None => None
+    Some(p) => Some(if p.enabled && p.connected { p.server_url + "\n" + p.email + "\n" + p.folder_name + "\n" + p.unlock_epoch.to_string() } else { "" })
   }
 }
 
@@ -868,8 +867,7 @@ fn signin_bitwarden_on(core : settings::Core, station : String, ask : core_bus::
   if ask.farview.unwrap_or(true) || !is_canonical_ascii_origin(ask.origin.unwrap_or("")) || ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
     return false
   }
-  let view = (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(station)))]; collections::ordered_map_from_array(pairs) })).get().value
-  settings::flag(view, "enabled") && settings::flag(view, "connected")
+  match settings::passwords_of(core, settings::workspace_of(station)) { Some(p) => p.enabled && p.connected; None => false }
 }
 
 ///|
