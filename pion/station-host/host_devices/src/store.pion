@@ -167,11 +167,13 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
     ("table", "jobs"),
     ("table", "rig_person_chains"),
     ("table", "rig_grant_usage"),
+    ("table", "rig_outbox"),
+    ("index", "rig_outbox_by_rig"),
   ]) {
     Ok(xs) => xs
     Err(e) => return Err(sql_err(e))
   }
-  let mut schema_ready = has.length() == 15
+  let mut schema_ready = has.length() == 17
   for ok in has {
     if !ok { schema_ready = false; break }
   }
@@ -185,7 +187,7 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
       return Err(sql_err(e))
     }
     self.with_immediate_tx(fn() -> Result[Unit, String] {
-      self.exec_raw(DEVICES_DDL)
+      self.exec_raw(store_ddl())
     })?
   }
   if card_outbox_needs_widening_ddl(card_outbox_sql) {

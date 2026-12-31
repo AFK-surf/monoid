@@ -1,0 +1,197 @@
+// Static guard: no non-test `.pion` file under `pion/station-host/host_*/src/` may swallow a
+// `has_schemas(...)` `Err` (or wildcard without an explicit returning `Err` arm) and fall through
+// into DDL. Every `match ... has_schemas(...)` must propagate or return early on `Err`.
+
+fn hs_guard_find_byte(s : String, start : Int, target : Int) -> Int {
+  for i in start..<s.length() {
+    if (s.code_unit_at(i) & 0xFF) == target { return i }
+  }
+  -1
+}
+
+fn hs_guard_match_brace(s : String, open_pos : Int) -> Int {
+  let mut i = open_pos + 1
+  let mut depth = 1
+  let n = s.length()
+  while i < n && depth > 0 {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 34 {
+      i += 1
+      while i < n {
+        let sc = s.code_unit_at(i) & 0xFF
+        if sc == 92 { i += 2; continue }
+        if sc == 34 { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if c == 47 && i + 1 < n && (s.code_unit_at(i + 1) & 0xFF) == 47 {
+      while i < n && (s.code_unit_at(i) & 0xFF) != 10 { i += 1 }
+      continue
+    }
+    if c == 123 { depth += 1 } else if c == 125 { depth -= 1 }
+    if depth == 0 { return i }
+    i += 1
+  }
+  -1
+}
+
+fn hs_guard_match_paren(s : String, open_pos : Int) -> Int {
+  let mut i = open_pos + 1
+  let mut depth = 1
+  let n = s.length()
+  while i < n && depth > 0 {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 34 {
+      i += 1
+      while i < n {
+        let sc = s.code_unit_at(i) & 0xFF
+        if sc == 92 { i += 2; continue }
+        if sc == 34 { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if c == 40 { depth += 1 } else if c == 41 { depth -= 1 }
+    if depth == 0 { return i }
+    i += 1
+  }
+  -1
+}
+
+// Returns the arm bodies (as raw slices) for top-level `=>` arms inside `body`.
+fn hs_guard_top_arms(body : String) -> Array[(String, String)] {
+  let arms : Array[(String, String)] = []
+  let lines = body.split("\n")
+  let mut cur_pat = ""
+  let mut cur_body = StringBuilder()
+  let mut has_cur = false
+  let mut depth = 0
+  for raw in lines {
+    let line = raw.trim()
+    if line == "" || line.starts_with("//") { continue }
+    let arrow = if depth == 0 { line.index_of("=>") } else { -1 }
+    if arrow >= 0 {
+      if has_cur { arms.push((cur_pat, cur_body.to_string())) }
+      cur_pat = line.slice(0, arrow).trim()
+      cur_body = StringBuilder()
+      cur_body.write_string(line.slice(arrow + 2, line.length()).trim())
+      has_cur = true
+    } else if has_cur {
+      cur_body.write_string(" ")
+      cur_body.write_string(line)
+    }
+    // Track brace depth across lines so nested `match`/`if` arms are ignored.
+    let mut i = 0
+    while i < line.length() {
+      let c = line.code_unit_at(i) & 0xFF
+      if c == 34 {
+        i += 1
+        while i < line.length() {
+          let sc = line.code_unit_at(i) & 0xFF
+          if sc == 92 { i += 2; continue }
+          if sc == 34 { i += 1; break }
+          i += 1
+        }
+        continue
+      }
+      if c == 47 && i + 1 < line.length() && (line.code_unit_at(i + 1) & 0xFF) == 47 { break }
+      if c == 123 { depth += 1 } else if c == 125 { depth -= 1 }
+      i += 1
+    }
+  }
+  if has_cur { arms.push((cur_pat, cur_body.to_string())) }
+  arms
+}
+
+fn hs_guard_is_err_pat(pat : String) -> Bool {
+  pat == "Err" || pat.starts_with("Err(") || pat.starts_with("Err ")
+}
+
+fn hs_guard_is_wild_pat(pat : String) -> Bool {
+  pat == "_" || pat.starts_with("_ ")
+}
+
+fn hs_guard_body_exits(rhs : String) -> Bool {
+  rhs.contains("return") || rhs.contains("panic(")
+}
+
+fn hs_guard_body_has_ddl(rhs : String) -> Bool {
+  rhs.contains(".exec(") || rhs.contains("tx_err(") || rhs.contains("CREATE TABLE") || rhs.contains("CREATE INDEX") || rhs.contains("CREATE TRIGGER")
+}
+
+fn hs_guard_check_file(rel : String, text : String, found : Array[String]) -> Int {
+  let needle = ".has_schemas("
+  let mut seen = 0
+  let mut pos = 0
+  let n = text.length()
+  while pos < n {
+    let rel_idx = text.slice(pos, n).index_of(needle)
+    if rel_idx < 0 { break }
+    let idx = pos + rel_idx
+    pos = idx + needle.length()
+    // Ignore comment lines.
+    let mut line_start = idx
+    while line_start > 0 && (text.code_unit_at(line_start - 1) & 0xFF) != 10 { line_start -= 1 }
+    if text.slice(line_start, idx).trim().starts_with("//") { continue }
+    seen += 1
+
+    let open_paren = idx + needle.length() - 1
+    let close_paren = hs_guard_match_paren(text, open_paren)
+    if close_paren < 0 { continue }
+    let after = text.slice(close_paren + 1, if close_paren + 48 < n { close_paren + 48 } else { n })
+    if after.contains(".unwrap_or") {
+      found.push(rel + ": has_schemas(...).unwrap_or swallows errors")
+      continue
+    }
+    let before = text.slice(line_start, idx)
+    if !before.contains("match ") { continue }
+    let open_brace = hs_guard_find_byte(text, close_paren + 1, 123)
+    if open_brace < 0 { continue }
+    let close_brace = hs_guard_match_brace(text, open_brace)
+    if close_brace < 0 { continue }
+    let body = text.slice(open_brace + 1, close_brace)
+    let arms = hs_guard_top_arms(body)
+    let mut saw_err = false
+    for arm in arms {
+      let pat = arm.0
+      let rhs = arm.1
+      if hs_guard_is_err_pat(pat) {
+        saw_err = true
+        if !hs_guard_body_exits(rhs) || hs_guard_body_has_ddl(rhs) {
+          found.push(rel + ": `match has_schemas` Err arm does not fail closed (" + pat + " => " + rhs + ")")
+        }
+      }
+    }
+    if !saw_err {
+      for arm in arms {
+        let pat = arm.0
+        let rhs = arm.1
+        if hs_guard_is_wild_pat(pat) {
+          if !hs_guard_body_exits(rhs) || hs_guard_body_has_ddl(rhs) {
+            found.push(rel + ": `match has_schemas` wildcard arm swallows Err without returning (" + pat + " => " + rhs + ")")
+          }
+        }
+      }
+    }
+  }
+  seen
+}
+
+test "station-host never swallows has_schemas Err into DDL" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let host = root + "/pion/station-host"
+  let found : Array[String] = []
+  let mut seen = 0
+  for pkg in guard_read_dir(w, host).unwrap_or([]) {
+    if !pkg.starts_with("host_") || pkg == "host_static_guards" { continue }
+    let src = host + "/" + pkg + "/src"
+    for name in guard_read_dir(w, src).unwrap_or([]) {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + pkg + "/" + name) }
+      seen += hs_guard_check_file(pkg + "/src/" + name, text, found)
+    }
+  }
+  debug_assert(seen >= 20, "expected >= 20 has_schemas call sites in pion/station-host, saw " + seen.to_string())
+  debug_assert(found.length() == 0, "has_schemas Err must fail closed instead of falling into DDL:\n" + found.join("\n"))
+}

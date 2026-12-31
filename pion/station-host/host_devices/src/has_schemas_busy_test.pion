@@ -1,0 +1,158 @@
+// Deterministic SQLITE_BUSY regression tests for `has_schemas` fail-closed guards in `host_devices`.
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+fn hsb_temp_dir(tag : String) -> String {
+  let suffix = station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-hd-hsb-" + tag + "-" + suffix
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn hsb_cleanup(dir : String, path : String) -> Unit {
+  for end in ["", "-wal", "-shm", "-journal"] {
+    let _ = station_sys::unlink(path + end)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+fn hsb_count_creates(prints : Array[sql_db::RanPrint]) -> Int {
+  let mut total = 0
+  for p in prints {
+    let t = ascii_lower(p.text)
+    if t.contains("create table") || t.contains("create index") || t.contains("create trigger") {
+      total = total + p.calls
+    }
+  }
+  total
+}
+
+fn hsb_print_summary(prints : Array[sql_db::RanPrint]) -> String {
+  let parts : Array[String] = []
+  for p in prints {
+    parts.push(p.calls.to_string() + "x " + p.text)
+  }
+  parts.join(" | ")
+}
+
+fn hsb_seed_unlocked_db(path : String) -> Unit {
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("seed create: " + e.message)
+  }
+  // Rollback journal mode ensures BEGIN EXCLUSIVE blocks PRAGMA schema_version and SELECTs too.
+  debug_assert(seed.exec("CREATE TABLE hsb_seed (id INTEGER PRIMARY KEY); INSERT INTO hsb_seed VALUES (1);").is_ok(), "seed table")
+  seed.close()
+}
+
+fn hsb_lock_exclusive(path : String) -> sqlite_ffi::Db {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("locker open: " + e.message)
+  }
+  debug_assert(locker.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;").is_ok(), "locker BEGIN EXCLUSIVE")
+  locker
+}
+
+test "host_devices: ensure_*_schema fail closed under SQLITE_BUSY with zero CREATE DDL" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsb_temp_dir("busy")
+  let path = dir + "/busy.db"
+  hsb_seed_unlocked_db(path)
+
+  let db = match sql_db::Db::attach(path, wait_ms=1) {
+    Ok(d) => d
+    Err(e) => panic("attach: " + e.message)
+  }
+  let locker = hsb_lock_exclusive(path)
+
+  // 1. rig_outbox: ensure_rig_outbox_schema, rig_outbox_rows_checked, rig_outbox_hydrate_carry, rig_outbox_queue, rig_outbox_has_added
+  let m1 = db.meter_mark()
+  let r_outbox = ensure_rig_outbox_schema(db)
+  let (p1, w1) = db.ran_since(m1)
+  debug_assert(w1, "rig_outbox meter complete")
+  let c1 = hsb_count_creates(p1)
+  debug_assert(r_outbox.is_err(), "ensure_rig_outbox_schema must return Err under SQLITE_BUSY")
+  debug_assert(c1 == 0, "ensure_rig_outbox_schema ran CREATE=" + c1.to_string() + " under busy lock: " + hsb_print_summary(p1))
+
+  let m2 = db.meter_mark()
+  let r_rows = rig_outbox_rows_checked(db, "ws-1", "rig-1")
+  let (p2, w2) = db.ran_since(m2)
+  debug_assert(w2, "rig_outbox_rows_checked meter complete")
+  let c2 = hsb_count_creates(p2)
+  debug_assert(r_rows.is_err(), "rig_outbox_rows_checked must return Err under SQLITE_BUSY")
+  debug_assert(c2 == 0, "rig_outbox_rows_checked ran CREATE=" + c2.to_string() + " under busy lock: " + hsb_print_summary(p2))
+
+  let m3 = db.meter_mark()
+  let outbox_state = RigOutboxState::new()
+  rig_outbox_hydrate_carry(db, outbox_state, 1000L)
+  let (p3, w3) = db.ran_since(m3)
+  debug_assert(w3, "rig_outbox_hydrate_carry meter complete")
+  let c3 = hsb_count_creates(p3)
+  debug_assert(c3 == 0, "rig_outbox_hydrate_carry ran CREATE=" + c3.to_string() + " under busy lock: " + hsb_print_summary(p3))
+  debug_assert(outbox_state.carry.length() == 0, "rig_outbox_hydrate_carry must not populate carry on Err")
+
+  let m4 = db.meter_mark()
+  let queued = rig_outbox_queue(db, "ws-1", "rig-1", "settings", "{}")
+  let (p4, w4) = db.ran_since(m4)
+  debug_assert(w4, "rig_outbox_queue meter complete")
+  let c4 = hsb_count_creates(p4)
+  debug_assert(!queued, "rig_outbox_queue must return false under SQLITE_BUSY")
+  debug_assert(c4 == 0, "rig_outbox_queue ran CREATE=" + c4.to_string() + " under busy lock: " + hsb_print_summary(p4))
+
+  let m5 = db.meter_mark()
+  let has_added = rig_outbox_has_added(db, "ws-1", "rig-1")
+  let (p5, w5) = db.ran_since(m5)
+  debug_assert(w5, "rig_outbox_has_added meter complete")
+  let c5 = hsb_count_creates(p5)
+  debug_assert(!has_added, "rig_outbox_has_added must return false under SQLITE_BUSY")
+  debug_assert(c5 == 0, "rig_outbox_has_added ran CREATE=" + c5.to_string() + " under busy lock: " + hsb_print_summary(p5))
+
+  // 2. rig_cloud_revokes: ensure_rig_cloud_revokes_schema
+  let m6 = db.meter_mark()
+  let r_rev = ensure_rig_cloud_revokes_schema(db)
+  let (p6, w6) = db.ran_since(m6)
+  debug_assert(w6, "rig_cloud_revokes meter complete")
+  let c6 = hsb_count_creates(p6)
+  debug_assert(r_rev.is_err(), "ensure_rig_cloud_revokes_schema must return Err under SQLITE_BUSY")
+  debug_assert(c6 == 0, "ensure_rig_cloud_revokes_schema ran CREATE=" + c6.to_string() + " under busy lock: " + hsb_print_summary(p6))
+
+  // 3. phone_card_outbox: ensure_card_outbox_in_tx
+  let m7 = db.meter_mark()
+  let r_card = ensure_card_outbox_in_tx(db)
+  let (p7, w7) = db.ran_since(m7)
+  debug_assert(w7, "card_outbox meter complete")
+  let c7 = hsb_count_creates(p7)
+  debug_assert(r_card.is_err(), "ensure_card_outbox_in_tx must return Err under SQLITE_BUSY")
+  debug_assert(c7 == 0, "ensure_card_outbox_in_tx ran CREATE=" + c7.to_string() + " under busy lock: " + hsb_print_summary(p7))
+
+  let _ = locker.exec("COMMIT;")
+  locker.close()
+
+  // Unlocked: genuinely missing tables must still be created cleanly.
+  debug_assert(ensure_rig_outbox_schema(db).is_ok(), "unlocked ensure_rig_outbox_schema creates table")
+  debug_assert(db.has_schema("table", "rig_outbox").unwrap_or(false), "rig_outbox exists after unlock")
+  debug_assert(db.has_schema("index", "rig_outbox_by_rig").unwrap_or(false), "rig_outbox_by_rig exists after unlock")
+  debug_assert(ensure_rig_cloud_revokes_schema(db).is_ok(), "unlocked ensure_rig_cloud_revokes_schema creates table")
+  debug_assert(db.has_schema("table", "rig_cloud_revokes").unwrap_or(false), "rig_cloud_revokes exists after unlock")
+  debug_assert(ensure_card_outbox_in_tx(db).is_ok(), "unlocked ensure_card_outbox_in_tx creates table")
+  debug_assert(db.has_schema("table", "card_outbox").unwrap_or(false), "card_outbox exists after unlock")
+
+  db.close()
+  hsb_cleanup(dir, path)
+}
+
+test "host_devices: DevicesStore::init_schema creates rig_outbox and rig_outbox_by_rig" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsb_temp_dir("init")
+  let path = dir + "/devices.db"
+  let store = match DevicesStore::open(path, "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("DevicesStore::open: " + e)
+  }
+  debug_assert(store.db.has_schema("table", "rig_outbox").unwrap_or(false), "init_schema creates rig_outbox")
+  debug_assert(store.db.has_schema("index", "rig_outbox_by_rig").unwrap_or(false), "init_schema creates rig_outbox_by_rig")
+  store.close()
+  hsb_cleanup(dir, path)
+}

@@ -475,7 +475,7 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
     Some(d) => { self.spent_db = Some(d); d }
     None => match self.spent_db { Some(d) => d; None => return }
   }
-  let make = fn() -> Unit {
+  let make = fn() -> Bool {
     let objs : Array[(String, String)] = []
     for o in station_store::PROFILE_SPENT_SCHEMA_OBJECTS {
       objs.push(o)
@@ -488,18 +488,21 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
         }
         all
       }
-      Err(_) => false
+      Err(_) => return false
     }
     if ready {
       self.spent_table_ready = true
-      return
+      return true
     }
-    match d.exec(station_store::PROFILE_SPENT_DDL) { Ok(_) => self.spent_table_ready = true; Err(_) => self.spent_table_ready = false }
+    match d.exec(station_store::PROFILE_SPENT_DDL) {
+      Ok(_) => { self.spent_table_ready = true; true }
+      Err(_) => { self.spent_table_ready = false; false }
+    }
   }
-  make()
+  if !make() { return }
   if op(d) { return }
   self.spent_table_ready = false
-  make()
+  if !make() { return }
   let _ = op(d)
 }
 
