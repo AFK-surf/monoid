@@ -148,7 +148,7 @@ test "search window from operator resolves remote chat hits from cached chat row
   rt.advance(SEARCH_SETTLE_MS)
   rdc_answer(
     station,
-    "GET /search?q=rollback&limit=200",
+    "GET /search?q=rollback&kinds=chat%2Cmessage%2Cjob&limit=200",
     0,
     200,
     "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
@@ -159,6 +159,7 @@ test "search window from operator resolves remote chat hits from cached chat row
     "{\"chat\":\"c-unknown\",\"thread\":99,\"title\":\"Unknown chat\",\"text\":\"rollback mystery\",\"at\":2200}" +
     "]}]}",
   )
+  rdc_answer(station, "GET /search?q=rollback&kinds=file&limit=200", 0, 200, "{\"groups\":[]}")
   let _ = rt.run_ready()
 
   let mine_view = dp_value(dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"rollback from:me\",\"elsewhere\":false"))
