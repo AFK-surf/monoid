@@ -645,6 +645,16 @@ fn marks_kept_prefix(lang : String) -> String {
   store::LISTED_CHAT_KEY_PREFIX + lang + "/"
 }
 
+/// Stage 1 of `marks_kept_rows`: probe `chat_row` only (zero `chat` B-tree open on hits).
+pub fn sql_marks_kept_by_keys_state() -> String {
+  "SELECT j.key, r.state FROM json_each(?1) AS j CROSS JOIN chat_row AS r ON r.station IS (j.value->>0) AND r.id IS (j.value->>1) WHERE instr(r.key, ?2) = 1 AND r.state IS NOT NULL"
+}
+
+/// Stage 2 of `marks_kept_rows`: probe `chat` only for keys absent from `chat_row` (or missing `r.state`).
+pub fn sql_marks_kept_by_keys_miss() -> String {
+  "SELECT j.key, c.json, c.unread FROM json_each(?1) AS j CROSS JOIN chat AS c ON c.station IS (j.value->>0) AND c.archived = 0 AND c.id IS (j.value->>1)"
+}
+
 /// `marks_kept_rows`' statement by id where `chat_row` stands, `?1` the keys `[[station, id], …]`, `?2` the language's
 /// prefix (`marks_kept_prefix`): a chat whose state is kept reads no record (its `chat` lookup keyed null, skipped).
 pub fn sql_marks_kept_by_keys() -> String {
@@ -789,14 +799,40 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
   }
   let by_key : Map[String, MarksKeptFound] = Map::new()
   if key_arr.length() > 0 {
+    let hit_state : Array[Bool] = []
+    for _ in 0..<key_arr.length() { hit_state.push(false) }
     let rows : Array[(Int, Option[String], Option[String], Option[Int], Bool)] = []
-    match db.query_each(sql_marks_kept_by_keys(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(key_arr))), sql::SqlParam::Text(prefix)], fn(r : sql::SqlRow) -> Bool {
-      let unread = match r.col_opt_int64(3) { Some(n) => Some(n.to_int()); None => None }
-      rows.push((r.col_int(0), r.col_opt_text(1), r.col_opt_text(2), unread, !r.col_is_null(4)))
+    match db.query_each(sql_marks_kept_by_keys_state(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(key_arr))), sql::SqlParam::Text(prefix)], fn(r : sql::SqlRow) -> Bool {
+      let at = r.col_int(0)
+      if at >= 0 && at < hit_state.length() {
+        hit_state[at] = true
+        rows.push((at, r.col_opt_text(1), None, None, false))
+      }
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
+    }
+    let miss_arr : Array[base_codec::Json] = []
+    let miss_slots : Array[Int] = []
+    for i in 0..<key_arr.length() {
+      if !hit_state[i] {
+        miss_arr.push(key_arr[i])
+        miss_slots.push(i)
+      }
+    }
+    if miss_arr.length() > 0 {
+      match db.query_each(sql_marks_kept_by_keys_miss(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(miss_arr)))], fn(r : sql::SqlRow) -> Bool {
+        let mi = r.col_int(0)
+        if mi >= 0 && mi < miss_slots.length() {
+          let unread = match r.col_opt_int64(2) { Some(n) => Some(n.to_int()); None => None }
+          rows.push((miss_slots[mi], None, r.col_opt_text(1), unread, true))
+        }
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
     }
     for row in rows {
       let (at, kept, json, unread, has) = row
