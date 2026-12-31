@@ -1,10 +1,10 @@
 // Only the test bundler imports this entry: the relay Worker (src/relay-worker.ts) with a stand-in for the relay
 // process (an echo, or TEST_RELAY, counting like iroh-relay's metrics) and ways to look into its budget.
 import { DurableObject } from "cloudflare:workers";
-import worker, { Relay as ProductionRelay, RelayBudget as ProductionRelayBudget, relayTokenOf } from "../src/relay-worker";
-import type { BudgetStanding, Quota } from "../src/relay";
+import worker, { Relay as ProductionRelay, RelayBudget as ProductionRelayBudget, relayTokenOf } from "../relay/relay-worker";
+import { relayClock, type BudgetStanding, type Quota } from "../relay/relay";
 import { clock, nowSeconds } from "../src/auth";
-import { LIMITS } from "../src/limits";
+import { LIMITS } from "../relay/limits";
 import { TEST_CONNECTIONS } from "./relay-limit";
 let testGen = "";
 let adminTokenOverride: string | null = null;
@@ -44,7 +44,10 @@ export default {
       const body = (await request.json()) as { gen?: string; adminToken?: string };
       testGen = body.gen ?? "";
       adminTokenOverride = body.adminToken ?? null;
-      if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
+      if (TEST_NOW_MS !== null) {
+        clock.now = () => TEST_NOW_MS;
+        relayClock.now = () => TEST_NOW_MS;
+      }
       return new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
     }
     return worker.fetch(request, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as Parameters<typeof worker.fetch>[1]);
@@ -52,7 +55,10 @@ export default {
 };
 
 declare const TEST_NOW_MS: number | null;
-if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
+if (TEST_NOW_MS !== null) {
+  clock.now = () => TEST_NOW_MS;
+  relayClock.now = () => TEST_NOW_MS;
+}
 
 let nextBudgetInstance = 0;
 
@@ -73,6 +79,7 @@ export class RelayBudget extends ProductionRelayBudget {
   advanceClock(secs: number) {
     const now = clock.now() + secs * 1000;
     clock.now = () => now;
+    relayClock.now = () => now;
     return nowSeconds();
   }
   exhaustBudget(kind: "bytes" | "frames" = "bytes") {

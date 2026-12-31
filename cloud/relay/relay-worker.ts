@@ -7,11 +7,32 @@
 //   /generate_204     iroh's captive portal check
 //   /v1/admin/relay/* for operators: restart the relay process, where it runs
 import { Container } from "@cloudflare/containers";
-import { bearerToken, denied, digest, limited, reply } from "./auth";
-import { publicOrigins } from "./compat";
-import { RELAY_TOKEN_TYPE } from "./grants";
+import { publicOrigins } from "../src/compat.ts";
 import type { RelayBudget } from "./relay";
 export { RelayBudget } from "./relay";
+
+const RELAY_TOKEN_TYPE = "stillfail-relay+jwt";
+const encoder = new TextEncoder();
+const b64url = (value: Uint8Array) =>
+  btoa(String.fromCharCode(...value))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+const digest = async (value: string) => b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
+
+function bearerToken(request: Request): string | null {
+  const match = /^Bearer ([A-Za-z0-9._-]{1,4096})$/i.exec(request.headers.get("authorization") ?? "");
+  return match?.[1] ?? null;
+}
+
+function reply(body: unknown, status = 200, headers: HeadersInit = {}): Response {
+  return Response.json(body, {
+    status,
+    headers: { "cache-control": "no-store", "referrer-policy": "no-referrer", ...headers },
+  });
+}
+const denied = () => reply({ error: "invalid_session" }, 401);
+const limited = (seconds = 60) => reply({ error: "rate_limited" }, 429, { "retry-after": String(seconds) });
 
 export interface RelayEnv {
   RELAY_BUDGET: DurableObjectNamespace<RelayBudget>;
@@ -21,7 +42,7 @@ export interface RelayEnv {
   PUBLIC_ORIGIN_ALIASES?: string;
   ADMIN_TOKEN?: string;
   /**
-   * Whether the relay process asks clients for a relay token (grants.ts signRelayToken; relay-entrypoint.sh): `off`
+   * Whether the relay process asks clients for a relay token (relay-entrypoint.sh): `off`
    * (unset: anyone, as before), `observe` (anyone, counting who carries a valid one), `enforce` (only those). Anything
    * but `off` needs RELAY_TOKEN_KEYS and a relay image whose iroh-relay knows `access.signed_token`.
    */
@@ -39,7 +60,7 @@ export function relayAccess(env: Pick<RelayEnv, "RELAY_ACCESS" | "RELAY_TOKEN_KE
 
 /**
  * A client's relay token, as iroh sends it (`Authorization: Bearer`, or `?token=` from a browser): only a JWT whose
- * header says it is one (grants.ts RELAY_TOKEN_TYPE), or one handed on by the endpoint it names to another endpoint of
+ * header says it is one (RELAY_TOKEN_TYPE), or one handed on by the endpoint it names to another endpoint of
  * its own (`<token>~<its Ed25519 signature, base64url>`: zzj3720/iroh `iroh_relay::delegate`, checked by the relay).
  * Clients also send their account's access token here, which the budget once read (relay.ts); that never goes on to
  * the relay process, nor anything else that is not a relay token.

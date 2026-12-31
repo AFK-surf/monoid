@@ -2,7 +2,7 @@
 // - GET /v1/workspaces/:ws/lock?after= blank/whitespace query parsing
 // - POST /v1/workspaces/:ws/lock/requests/:id/ready best-effort push isolation
 // - mailAdded retry & best-effort mailFailed recording after committed writes
-// - unread DO response body cancellation in GET /v1/events (403) and blockAccount (404 fallback)
+// - unread DO response body cancellation in GET /v1/events (403)
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +14,6 @@ import { exportPKCS8, generateKeyPair } from "jose";
 
 interface ApiBundle {
   api: (request: Request, env: unknown, url: URL) => Promise<Response | null>;
-  blockAccount: (env: unknown, sub: string, on: boolean) => Promise<Response>;
   mailAdded: (
     env: unknown,
     lang: "en" | "zh",
@@ -68,7 +67,7 @@ function loadBundle(): Promise<ApiBundle> {
       const built = await esbuild.build({
         stdin: {
           contents: `
-            export { api, blockAccount, mailAdded } from "./api.ts";
+            export { api, mailAdded } from "./api.ts";
             export { signToken, nowSeconds } from "./auth.ts";
           `,
           resolveDir: cloudSrc,
@@ -332,31 +331,5 @@ test("GET /v1/events cancels unread 403 DO response body before returning not_be
   const res = await api(req, env, url);
   assert.equal(res?.status, 403);
   assert.equal(((await res?.json()) as { error: string }).error, "not_beta");
-  assert.equal(upstream.cancelled(), true);
-});
-
-test("blockAccount cancels unread 404 Account DO response body on directory profile fallback", async () => {
-  const { blockAccount } = await loadBundle();
-  const upstream = trackedResponse(404, JSON.stringify({ error: "not_found" }));
-  let blockedCalls = 0;
-  const env = {
-    ACCOUNTS: {
-      getByName: () => ({
-        administer: async () => upstream.response,
-      }),
-    },
-    DIRECTORY: {
-      getByName: () => ({
-        identityProfile: async () => ({ name: "Alice", blocked: false }),
-        setBlocked: async () => {
-          blockedCalls++;
-        },
-      }),
-    },
-  };
-  const res = await blockAccount(env, "u1", true);
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { blocked: true });
-  assert.equal(blockedCalls, 1);
   assert.equal(upstream.cancelled(), true);
 });

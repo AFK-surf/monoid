@@ -123,25 +123,13 @@ test("the app's scripts go as their build brotlied them, and what a build names 
   }
 });
 
-test("the console's host answers only the calls its core makes; other API paths are 404 there, and other hosts 421", async () => {
+test("the console's host serves only ADMIN_TOKEN relay/account/move routes; other hosts are 421", async () => {
   const h = await harness();
   try {
     const tokens = await h.login("alice");
     const admin = h.as(tokens, "admin");
-    assert.equal((await admin("GET", "/v1/me")).status, 200);
-    assert.equal((await admin("GET", "/v1/admin/users")).status, 200);
-    for (const path of ["/v1/workspaces", "/v1/auth/sessions", "/v1/nothing-here"]) assert.equal((await admin("GET", path)).status, 404, path);
-    assert.equal((await admin("POST", "/v1/workspaces", { name: "W" })).status, 404);
-    // Its core's events socket is served there (admin.test.ts), with a token as anywhere.
-    assert.equal((await h.fetchAdmin("/v1/events", { headers: { upgrade: "websocket" } })).status, 401);
-    assert.equal((await h.fetchAdmin("/v1/stations/enroll", { method: "POST" })).status, 404);
-    // Refreshing and signing out work there, as the core does them.
-    const refreshed = await h.fetchAdmin("/v1/auth/refresh", { method: "POST", headers: { authorization: `Bearer ${tokens.refresh_token}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01J0000000000000000000000A" }) });
-    assert.equal(refreshed.status, 200);
-    const next = (await refreshed.json()) as { refresh_token: string };
-    const out = await h.fetchAdmin("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${next.refresh_token}`, "content-type": "application/json" }, body: JSON.stringify({ all: false }) });
-    assert.equal(out.status, 200);
-    // Neither origin is a wildcard: the API turns away a host it is not routed on.
+    for (const path of ["/v1/workspaces", "/v1/auth/sessions", "/v1/nothing-here"]) assert.equal((await admin("GET", path)).status, 421, path);
+    assert.equal((await admin("POST", "/v1/workspaces", { name: "W" })).status, 421);
     for (const origin of ["https://other.relay.example", "https://admin.relay.example.evil"]) {
       const response = await h.fetchWorker("api", `${origin}/v1/me`, { headers: { authorization: `Bearer ${tokens.access_token}` } });
       assert.equal(response.status, 421, origin);
@@ -165,10 +153,6 @@ test("signing in to the console starts on the main host, where Google returns, a
     assert.equal(flow.google.searchParams.get("redirect_uri"), `${h.origin}/v1/auth/google/callback`, "Google's redirect is the main origin's, as registered");
     const { redirect, code } = await h.complete(flow);
     assert.equal(`${redirect.origin}${redirect.pathname}`, callback);
-    const exchanged = await h.fetchAdmin("/v1/auth/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, code_verifier: flow.verifier, redirect_uri: callback }) });
-    assert.equal(exchanged.status, 200);
-    const tokens = (await exchanged.json()) as { access_token: string };
-    assert.equal((await h.fetchAdmin("/v1/admin/me", { headers: { authorization: `Bearer ${tokens.access_token}` } })).status, 200);
 
     // Any other page on the console's host is no place to come back to.
     const elsewhere = new URLSearchParams({ state: "s".repeat(43), redirect_uri: `${h.adminOrigin}/users`, code_challenge: "c".repeat(43), code_challenge_method: "S256" });

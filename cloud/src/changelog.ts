@@ -10,7 +10,6 @@ import { reachedAt, reachedOrigin } from "./guests";
 import { sharedRelease } from "./install.ts";
 export { reachedAt };
 import { retryRead, unavailable, type ReleaseBucket } from "./releases";
-import { noted, stationSender, type SpanNotes } from "./tracing";
 
 export type Part = "station" | "web" | "android" | "desktop" | "cloud";
 export type Channel = "stable" | "beta";
@@ -283,7 +282,7 @@ const channelOf = (request: Request, env: Env): Channel => (new URL(request.url)
 export async function serveChangelog(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   const ttl = changelogCacheSeconds(env);
   const channel = channelOf(request, env);
-  const from = (source: Source, response: Response) => noted(response, { "stillfail.changelog.source": source, "stillfail.changelog.channel": channel });
+  const from = (_source: Source, response: Response) => response;
   const clientIfNoneMatch = request.headers.get("if-none-match");
   const notModifiedHeaders = (etag: string) => ({
     "cache-control": CHANGELOG_HEADERS["cache-control"],
@@ -378,69 +377,4 @@ export async function serveChangelog(request: Request, env: Env, ctx?: Pick<Exec
   return from("direct", new Response(body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag } }));
 }
 
-/** Marks the reports the changelog fixes, and gives what has been fixed of a station's reports and is out on their channel. */
-export async function fixedFor(env: Env, station: string, told: string[], notes?: SpanNotes): Promise<FixedReport[]> {
-  const dir = env.DIRECTORY.getByName("primary");
-  const ttl = changelogCacheSeconds(env);
-  const status = ttl > 0 && env.SERVICE_STATUS ? env.SERVICE_STATUS.getByName("primary") : null;
-  const fixesStart = clock.now();
-  const fixes = status
-    ? await status.changelogFixes(ttl).catch(async (error) => {
-        console.error("changelog cache unavailable:", error);
-        return changelogFixesOf(await changelog(env.RELEASES));
-      })
-    : changelogFixesOf(await changelog(env.RELEASES));
-  const dirStart = clock.now();
-  const reports = await dir.fixedForStation(station, fixes, told);
-  const releasedStart = clock.now();
-  const have: Partial<Record<Channel, PlatformReleases>> = {};
-  const fixed: FixedReport[] = [];
-  for (const report of reports) {
-    have[report.channel] ??= status
-      ? await status.releasedVersions(report.channel, env.RELEASES_UPSTREAM ?? null, ttl).catch((error) => {
-          console.error("changelog cache unavailable:", error);
-          return released(env.RELEASES, report.channel, env.RELEASES_UPSTREAM);
-        })
-      : await released(env.RELEASES, report.channel, env.RELEASES_UPSTREAM);
-    const { desktopPlatform, ...details } = report;
-    const { macos, windows, ...parts } = have[report.channel]!;
-    if (desktopPlatform === "macos") parts.desktop = macos;
-    if (desktopPlatform === "windows") parts.desktop = windows;
-    if (out(details, parts)) fixed.push({ ...details, released: parts });
-  }
-  const done = clock.now();
-  if (notes) {
-    notes["stillfail.fixed.fixes_ms"] = Math.max(0, dirStart - fixesStart);
-    notes["stillfail.fixed.dir_ms"] = Math.max(0, releasedStart - dirStart);
-    notes["stillfail.fixed.released_ms"] = Math.max(0, done - releasedStart);
-    notes["stillfail.fixed.reports"] = reports.length;
-  }
-  return fixed;
-}
-
-/**
- * POST /v1/feedback/fixed, from a station, signed like its reports (tag station-feedback-fixed-v1): { told?: [id] } →
- * { fixed: FixedReport[] }: its reports fixed and out, but those it says it has told.
- */
-export async function serveFixed(request: Request, env: Env): Promise<Response> {
-  let raw: string;
-  try {
-    raw = await readText(request, 64 * 1024);
-  } catch {
-    return reply({ error: "too_large" }, 413);
-  }
-  const authStart = clock.now();
-  const station = await stationSender(request, env, raw, "station-feedback-fixed-v1");
-  const authMs = Math.max(0, clock.now() - authStart);
-  if (!station) return reply({ error: "invalid_session" }, 401);
-  let told: string[] = [];
-  try {
-    const value = JSON.parse(raw || "{}") as { told?: unknown };
-    told = Array.isArray(value.told) ? value.told.filter((t): t is string => typeof t === "string" && /^[0-9A-Z]{26}$/.test(t)).slice(0, 100) : [];
-  } catch {
-    return reply({ error: "invalid_request" }, 400);
-  }
-  const notes: SpanNotes = { "stillfail.fixed.auth_ms": authMs };
-  const fixed = await fixedFor(env, station, told, notes);
-  return noted(reply({ fixed }), notes);
-}
+/** The reports the changelog fixes — empty when feedback service is stripped from this deployment. */

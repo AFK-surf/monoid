@@ -184,13 +184,6 @@ const SAID = [
     'match base_codec::json_get(parsed,"personal") {',
     '[("personal",station_drivers::git_personal_json(now))]',
   ]],
-  ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
-  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), [
-    'request.headers.get("content-type")?.split(";")[0] !== "application/json"',
-    'if (!Array.isArray(list)) throw new Error("shape");',
-    'spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");',
-  ]],
-
   ["pion/station-host/host_sessions/src/member_move.pion", moveRoutes, [
     '("GET","/moved") => self.moves.moved_later(',
     '("POST","/move/pause") => self.moves.pause_later(',
@@ -351,7 +344,7 @@ const SAID = [
     '(409, "login_cancelled")',
     "resp.status == 202",
   ]],
-  ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied(), "no_session"', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
+  ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied());', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401));', "session.retry = {"]],
   ["cloud/src/password.ts", passwordTs, [
     'a && typeof a.email === "string" && a.email.includes("@") && typeof a.password === "string" && a.password.length >= 12 && (a.name === undefined || typeof a.name === "string")',
     'body = await readJson(request);',

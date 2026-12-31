@@ -5,93 +5,52 @@ import { stationCaps } from "./station-caps";
 // traces and notices). `api` returns null for paths it does not own. The
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
-import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
-import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_DEVICES, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
 import { bearerToken, clock, denied, digest, isSupportToken, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
-import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
+import { betaOrigin, header, onceMore, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
 import { openPairing, pairingMachine, validSlot } from "./pairing";
-import { cleanEmoji, cleanName, fail, type PaidPlan } from "./directory/types";
+import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
-import type { AdminFeedback, AdminKeyScope, AdminKeyView, FeedbackStatus } from "./types";
-import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signHubJwtWithSeed, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
-import { serveChangelog, serveFixed } from "./changelog";
-import { changelogFixesNow } from "./admin-isolate";
-import { noteOperatorOnce } from "./admin-noted";
+import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { serveChangelog } from "./changelog";
 import { serveModels } from "./models";
-import { FEEDBACK_LIMITS, receiveFeedback, receiveReply, safeSlice } from "./feedback";
 import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
-import { receiveHubLoad } from "./hub-load";
-import { beginL4esConnect, createServerlessStation, deleteServerlessStation, disconnectL4es, finishL4esConnect, l4esCallback, receiveHubWake, revokeRetired, wakeServerlessStation } from "./l4es";
-import { beginGardenConnect, disconnectGarden, finishGardenConnect } from "./garden";
-import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
-import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
-import { cloudEnterprise } from "./enterprise";
-import {
-  HANDLED_STRIPE_EVENTS,
-  MAX_STRIPE_WEBHOOK_BYTES,
-  StripeApiError,
-  billingOffers,
-  cancelStripeSubscription,
-  constantTimeSecretEqual,
-  createCheckoutSession,
-  createCustomer,
-  createPortalSession,
-  expireCheckoutSession,
-  extractSubscriptionId,
-  getCheckoutSession,
-  getSubscription,
-  listCustomerSubscriptions,
-  parseStripeConfig,
-  priceIdForPlan,
-  priceToPlan,
-  resolveStripeEnv,
-  validateReturnUrl,
-  verifyStripeSignature,
-  withCheckoutQuery,
-  type StripeConfig,
-  type StripeEnvConfig,
-  type StripeSubscription,
-} from "./stripe";
-import { isNonTerminalBillingStatus, type BillingDeleteContext } from "./directory/billing";
-import type { BillingEnv } from "./types";
+function isAdmin(env: { ADMIN_EMAIL?: string }, email: string, sub?: string): boolean {
+  return Boolean(env.ADMIN_EMAIL && !(sub?.startsWith("apple_") || sub?.startsWith("pw-")) && email.toLowerCase() === env.ADMIN_EMAIL.toLowerCase());
+}
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
   workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, install_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
-  forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403, sso_required: 403,
+  forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409, not_alone: 409, stations_changed: 409,
   too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429, too_many_rigs: 429,
   invite_code_required: 403, invite_code_invalid: 404, invite_code_used: 409, invite_code_expired: 410, owner_invitation_needs_email: 400,
-  referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, invalid_scopes: 400, too_many_keys: 409, key_not_found: 404,
-  feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
+  unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_platform_not_configured: 503, l4es_expired: 409, cloud_station_expired: 403, cloud_station_system_not_allowed: 403, cloud_station_size_not_allowed: 403, too_many_cloud_stations: 429, platform_force_delete_forbidden: 409, station_failed: 409, station_starting: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
+  credential_cooldown: 503,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
-  active_subscription: 409, account_deleting: 409, already_subscribed: 409, checkout_in_progress: 409, billing_env_changed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
-  storage_not_available: 403, replica_not_configured: 503, replica_put_limit: 429, replica_storage_limit: 429, key_conflict: 409, fence_busy: 503,
+  account_deleting: 409,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
 const PROVISION_KEY = new RegExp(`^${PROVISION_KEY_PREFIX}[A-Za-z0-9_-]{43}$`);
-
-const FEEDBACK_STATUSES: readonly FeedbackStatus[] = ["new", "triaged", "fixed", "wontfix"];
 
 /** still.fail's station image (.github/workflows/station-docker.yml). */
 const DOCKER_IMAGE = "ghcr.io/afk-surf/stillfail-station";
@@ -221,29 +180,8 @@ const readDirectoryUnion = <T>(env: Env, call: (dir: DurableObjectStub<Directory
   onceMore(async () => (await call(env.DIRECTORY.getByName("primary"))) as T, isDirectoryRefusal);
 
 function errorStatus(code: string): number | undefined {
-  if (Object.hasOwn(STATUS, code)) return STATUS[code];
-  const extra = cloudEnterprise().extraErrorStatus;
-  return extra && Object.hasOwn(extra, code) ? extra[code] : undefined;
+  return Object.hasOwn(STATUS, code) ? STATUS[code] : undefined;
 }
-
-/**
- * Best-effort revocation of retired L4ES tokens after an account or workspace deletion commits.
- * The minute cron (`index.ts` `scheduled`) retries any tokens left in `l4es_retired`, so a transient failure here
- * must not skip Account erasure, fail a committed deletion with 500, or drop its audit entry.
- */
-export async function revokeRetiredBestEffort(env: Env): Promise<void> {
-  try {
-    await revokeRetired(env);
-  } catch (error) {
-    console.error("revokeRetired: failed after delete", error);
-  }
-}
-
-const ssoRequiredReply = (sso: { org: string; label: string }) =>
-  reply({ error: "sso_required", org: sso.org, label: sso.label }, 403);
-
-const isSsoRequired = (value: unknown): value is { sso_required: { org: string; label: string } } =>
-  Boolean(value && typeof value === "object" && "sso_required" in value && (value as { sso_required?: unknown }).sso_required);
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
@@ -252,11 +190,10 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
     return reply(value ?? { ok: true }, status);
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
-    if (error instanceof StripeApiError) return reply({ error: "stripe_error" }, 502);
     const code = error instanceof Error ? error.message : "";
     const mapped = errorStatus(code);
     if (mapped !== undefined) {
-      const headers: HeadersInit = code === "hub_kick_cooldown" || code === "credential_cooldown" ? { "retry-after": "1" } : {};
+      const headers: HeadersInit = code === "credential_cooldown" ? { "retry-after": "1" } : {};
       return reply({ error: code }, mapped, headers);
     }
     throw error;
@@ -393,402 +330,10 @@ async function readWebhookBody(request: Request, maxBytes: number): Promise<Uint
   return combined;
 }
 
-type SyncTaskResult = Awaited<ReturnType<Directory["billingApplyStripeSync"]>>;
-const syncQueues = new Map<string, { tail: Promise<unknown> }>();
-
-async function applyStripeSubscriptionObject(
-  dir: DurableObjectStub<Directory>,
-  envName: BillingEnv,
-  envCfg: StripeEnvConfig,
-  sub: StripeSubscription,
-  eventId: string | null,
-  expectedVersion?: number,
-  requireDeletingToken?: string,
-): Promise<SyncTaskResult> {
-  const mapped = priceToPlan(envCfg, sub.price_id);
-  return dir.billingApplyStripeSync({
-    env: envName,
-    eventId,
-    subscriptionId: sub.id,
-    customerId: sub.customer,
-    metadataSub: sub.metadata_sub,
-    plan: mapped?.plan ?? null,
-    interval: mapped?.interval ?? null,
-    status: sub.status,
-    currentPeriodEnd: sub.current_period_end,
-    cancelAt: sub.cancel_at,
-    cancelAtPeriodEnd: sub.cancel_at_period_end,
-    endedAt: sub.ended_at,
-    ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-    ...(requireDeletingToken !== undefined ? { requireDeletingToken } : {}),
-  });
-}
-
-function serializeSub<T>(envName: BillingEnv, subscriptionId: string, fn: () => Promise<T>): Promise<T> {
-  const key = `${envName}:${subscriptionId}`;
-  const prev = syncQueues.get(key)?.tail ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const entry = { tail: run };
-  syncQueues.set(key, entry);
-  const cleanup = () => {
-    if (syncQueues.get(key) === entry) syncQueues.delete(key);
-  };
-  run.then(cleanup, cleanup);
-  return run;
-}
-
-const SYNC_CONFLICT_RETRIES = 2;
-
-function syncStripeSub(
-  dir: DurableObjectStub<Directory>,
-  envName: BillingEnv,
-  envCfg: StripeEnvConfig,
-  subscriptionId: string,
-  eventId: string | null,
-): Promise<SyncTaskResult> {
-  return serializeSub(envName, subscriptionId, async () => {
-    for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
-      const expectedVersion = await dir.billingSubscriptionVersion(envName, subscriptionId);
-      const sub = await getSubscription(envCfg, subscriptionId);
-      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, eventId, expectedVersion);
-      if (!result.conflict) return result;
-    }
-    throw new StripeApiError(502, "stripe_sync_conflict");
-  });
-}
-
-async function syncPrefetchedTerminalSub(
-  dir: DurableObjectStub<Directory>,
-  envName: BillingEnv,
-  envCfg: StripeEnvConfig,
-  sub: StripeSubscription,
-  requireDeletingToken?: string,
-): Promise<SyncTaskResult> {
-  return serializeSub(envName, sub.id, async () => {
-    for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
-      const expectedVersion = await dir.billingSubscriptionVersion(envName, sub.id);
-      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, null, expectedVersion, requireDeletingToken);
-      if (!result.conflict) return result;
-    }
-    throw new StripeApiError(502, "stripe_sync_conflict");
-  });
-}
-
-const TERMINAL_STRIPE_STATUSES = new Set(["canceled", "incomplete_expired"]);
-
-function assertKnownStripeSubscriptionStatus(status: string): void {
-  if (!isNonTerminalBillingStatus(status) && !TERMINAL_STRIPE_STATUSES.has(status)) {
-    throw new StripeApiError(502, "stripe_invalid_subscription_status");
-  }
-}
-
-function cancelAndSyncStripeSub(
-  dir: DurableObjectStub<Directory>,
-  envName: BillingEnv,
-  envCfg: StripeEnvConfig,
-  userSub: string,
-  item: StripeSubscription,
-  onBeforeStripeWrite?: () => void | Promise<void>,
-  requireDeletingToken?: string,
-): Promise<SyncTaskResult> {
-  return serializeSub(envName, item.id, async () => {
-    await onBeforeStripeWrite?.();
-    const idempotencyKey = `del-cancel:${userSub}:${item.id}`;
-    let canceled: StripeSubscription | null;
-    try {
-      canceled = await cancelStripeSubscription(envCfg, item.id, idempotencyKey);
-    } catch (error) {
-      if (!(error instanceof StripeApiError) || error.httpStatus !== 400) throw error;
-      const refreshed = await getSubscription(envCfg, item.id);
-      if (!TERMINAL_STRIPE_STATUSES.has(refreshed.status)) throw error;
-      canceled = refreshed;
-    }
-    const terminal: StripeSubscription =
-      canceled === null
-        ? { ...item, status: "canceled", ended_at: item.ended_at ?? nowSeconds() }
-        : canceled;
-    if (!TERMINAL_STRIPE_STATUSES.has(terminal.status)) {
-      throw new StripeApiError(502, "stripe_cancel_incomplete");
-    }
-    for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
-      const expectedVersion = await dir.billingSubscriptionVersion(envName, item.id);
-      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, terminal, null, expectedVersion, requireDeletingToken);
-      if (!result.conflict) return result;
-    }
-    throw new StripeApiError(502, "stripe_sync_conflict");
-  });
-}
-
-async function syncCustomerSubs(
-  dir: DurableObjectStub<Directory>,
-  envName: BillingEnv,
-  envCfg: StripeEnvConfig,
-  customerId: string,
-): Promise<void> {
-  const subs = await listCustomerSubscriptions(envCfg, customerId);
-  for (const item of subs) {
-    await syncStripeSub(dir, envName, envCfg, item.id, null);
-  }
-}
-
-async function verifyBillingBeforeDelete(
-  dir: DurableObjectStub<Directory>,
-  config: StripeConfig | null,
-  ctx: BillingDeleteContext,
-  mode: "delete" | "check",
-  onBeforeStripeWrite?: () => void | Promise<void>,
-  requireDeletingToken?: string,
-): Promise<{ blocked: boolean }> {
-  if (ctx.pending.length === 0 && ctx.customers.length === 0) {
-    return { blocked: false };
-  }
-  if (!config) {
-    if (mode === "delete") {
-      if (await dir.hasBlockingSubscriptionAnyEnv(ctx.sub)) {
-        return { blocked: true };
-      }
-      throw new StripeApiError(502, "stripe_not_configured");
-    }
-    return { blocked: true };
-  }
-
-  if (mode === "check") {
-    // Strictly read-only: only Stripe GET calls and local SELECTs; never prune, clear, sync, expire, or cancel.
-    for (const pending of ctx.pending) {
-      if (pending.state === "creating") return { blocked: true };
-      const envCfg = config.envs[pending.env];
-      if (!envCfg) return { blocked: true };
-      const session = await getCheckoutSession(envCfg, pending.sessionId);
-      if (session.status === "open") return { blocked: true };
-      if (session.status === "complete") {
-        if (session.subscription) {
-          const sub = await getSubscription(envCfg, session.subscription);
-          if (isNonTerminalBillingStatus(sub.status)) return { blocked: true };
-        }
-      } else if (session.status !== "expired") {
-        return { blocked: true };
-      }
-    }
-    for (const customer of ctx.customers) {
-      const envCfg = config.envs[customer.env];
-      if (!envCfg) return { blocked: true };
-      const subs = await listCustomerSubscriptions(envCfg, customer.customerId);
-      if (subs.some((item) => isNonTerminalBillingStatus(item.status))) return { blocked: true };
-    }
-    return { blocked: false };
-  }
-
-  // Phase A (delete mode): read-only preflight across ALL envs (live + test) before ANY Stripe write.
-  const prefetchedPending: Array<{
-    pending: BillingDeleteContext["pending"][number];
-    envCfg: StripeEnvConfig;
-    status: "open" | "complete" | "expired";
-    subscriptionId: string | null;
-  }> = [];
-  const subsToProcess = new Map<string, { envName: BillingEnv; envCfg: StripeEnvConfig; item: StripeSubscription }>();
-
-  for (const pending of ctx.pending) {
-    if (pending.state === "creating") {
-      return { blocked: true };
-    }
-    const envCfg = config.envs[pending.env];
-    if (!envCfg) {
-      if (await dir.hasBlockingSubscription(ctx.sub, pending.env)) return { blocked: true };
-      throw new StripeApiError(502, "stripe_env_missing");
-    }
-    const session = await getCheckoutSession(envCfg, pending.sessionId);
-    if (session.status !== "open" && session.status !== "complete" && session.status !== "expired") {
-      throw new StripeApiError(502, "stripe_invalid_session_status");
-    }
-    prefetchedPending.push({
-      pending,
-      envCfg,
-      status: session.status,
-      subscriptionId: session.subscription,
-    });
-  }
-
-  for (const customer of ctx.customers) {
-    const envCfg = config.envs[customer.env];
-    if (!envCfg) {
-      if (await dir.hasBlockingSubscription(ctx.sub, customer.env)) return { blocked: true };
-      throw new StripeApiError(502, "stripe_env_missing");
-    }
-    const subs = await listCustomerSubscriptions(envCfg, customer.customerId);
-    for (const item of subs) {
-      subsToProcess.set(`${customer.env}:${item.id}`, { envName: customer.env, envCfg, item });
-    }
-  }
-
-  for (const entry of prefetchedPending) {
-    if (entry.status === "complete" && entry.subscriptionId) {
-      const key = `${entry.pending.env}:${entry.subscriptionId}`;
-      if (!subsToProcess.has(key)) {
-        const sub = await getSubscription(entry.envCfg, entry.subscriptionId);
-        subsToProcess.set(key, { envName: entry.pending.env, envCfg: entry.envCfg, item: sub });
-      }
-    }
-  }
-
-  for (const { item } of subsToProcess.values()) {
-    assertKnownStripeSubscriptionStatus(item.status);
-  }
-
-  // Phase B (delete mode): all preflights succeeded; perform Stripe writes and sync local state.
-  for (const entry of prefetchedPending) {
-    const { pending, envCfg, status } = entry;
-    if (status === "open") {
-      await onBeforeStripeWrite?.();
-      try {
-        await expireCheckoutSession(envCfg, pending.sessionId);
-      } catch (error) {
-        if (!(error instanceof StripeApiError)) throw error;
-        const refreshed = await getCheckoutSession(envCfg, pending.sessionId);
-        if (refreshed.status === "complete") {
-          if (refreshed.subscription) {
-            const key = `${pending.env}:${refreshed.subscription}`;
-            if (!subsToProcess.has(key)) {
-              const sub = await getSubscription(envCfg, refreshed.subscription);
-              assertKnownStripeSubscriptionStatus(sub.status);
-              subsToProcess.set(key, { envName: pending.env, envCfg, item: sub });
-            }
-          }
-          await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
-          continue;
-        }
-        if (refreshed.status !== "expired") throw error;
-      }
-      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
-    } else {
-      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
-    }
-  }
-
-  for (const { envName, envCfg, item } of subsToProcess.values()) {
-    if (isNonTerminalBillingStatus(item.status)) {
-      await cancelAndSyncStripeSub(dir, envName, envCfg, ctx.sub, item, onBeforeStripeWrite, requireDeletingToken);
-    } else {
-      await syncPrefetchedTerminalSub(dir, envName, envCfg, item, requireDeletingToken);
-    }
-  }
-  return { blocked: false };
-}
-
-async function billingStatusResponse(
-  env: Env,
-  sub: string,
-  email: string,
-  resolved: { env: BillingEnv; cfg: StripeEnvConfig } | null,
-) {
-  const data = await readDirectory(env, (d) => d.billingStatusData(sub, email, resolved?.env ?? null));
-  const { plan, ...limits } = data.caps;
-  const enabled = resolved !== null;
-  return {
-    enabled,
-    test_mode: enabled ? resolved.env === "test" : false,
-    plan,
-    limits,
-    subscription: data.subscription,
-    pending_checkout: enabled ? data.pendingCheckout : null,
-    can_manage: enabled && data.hasCustomer,
-    has_any_non_terminal: data.hasAnyNonTerminal,
-    has_any_non_terminal_subscription: data.hasAnyNonTerminalSubscription,
-    offers: billingOffers(enabled),
-  };
-}
-
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
-  const enterprise = cloudEnterprise();
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
-  if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
-    return reply(await readDirectory(env, (d) => d.hubKeys()), 200, { "cache-control": "public, max-age=60" });
-  }
-
-  if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
-  if (path === "/v1/hub/wake" && method === "POST") return receiveHubWake(request, env);
-  // L4ES sending a manager's browser back from authorizing still.fail (l4es.ts): the state names who began it.
-  if (path === "/v1/l4es/callback" && method === "GET") return l4esCallback(url, env);
-
-  // ── Stripe webhooks (public; HMAC-SHA256 verified, authoritative GET re-fetch) ──
-  const webhookMatch = /^\/v1\/billing\/webhook(?:\/(live|test))?$/.exec(path);
-  if (webhookMatch && method === "POST") {
-    const config = parseStripeConfig(env);
-    if (!config) return reply({ error: "billing_not_configured" }, 503);
-    const targetEnv = webhookMatch[1] as BillingEnv | undefined;
-    const resolved = resolveStripeEnv(config, null, targetEnv ?? null);
-    if (!resolved) return reply({ error: "billing_not_configured" }, 503);
-    const rawBody = await readWebhookBody(request, MAX_STRIPE_WEBHOOK_BYTES);
-    if (rawBody instanceof Response) return rawBody;
-    const ok = await verifyStripeSignature(rawBody, request.headers.get("stripe-signature"), resolved.cfg.webhook_secret, nowSeconds());
-    if (!ok) return reply({ error: "invalid_signature" }, 400);
-    let event: { id?: unknown; type?: unknown; data?: { object?: unknown } };
-    try {
-      const textBody = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBody);
-      const parsed = JSON.parse(textBody);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reply({ error: "invalid_request" }, 400);
-      event = parsed as typeof event;
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    const eventId = typeof event.id === "string" && event.id.trim() !== "" ? event.id.trim() : null;
-    const eventType = typeof event.type === "string" ? event.type : "";
-    if (!eventId || !eventType) return reply({ error: "invalid_request" }, 400);
-    if (!HANDLED_STRIPE_EVENTS.has(eventType)) return reply({ ok: true, ignored: true });
-    const subscriptionId = extractSubscriptionId(eventType, event.data?.object);
-    if (!subscriptionId) return reply({ ok: true, ignored: true });
-    try {
-      const dir = env.DIRECTORY.getByName("primary");
-      const result = await syncStripeSub(dir, resolved.env, resolved.cfg, subscriptionId, eventId);
-      return reply({
-        ok: result.ok,
-        ...(result.duplicate ? { duplicate: true } : {}),
-        ...(result.ignored ? { ignored: true } : {}),
-        ...(result.reason ? { reason: result.reason } : {}),
-        ...(result.sub ? { sub: result.sub } : {}),
-      });
-    } catch (error) {
-      if (error instanceof StripeApiError) return reply({ error: "stripe_error" }, 502);
-      throw error;
-    }
-  }
-
-  // ── AFK ID deletion pre-check hook (shared bearer token; fail-closed) ──
-  if (path === "/v1/internal/afk/can-delete" && method === "POST") {
-    const expected = env.AFK_CAN_DELETE_TOKEN?.trim();
-    if (!expected) return reply({ error: "not_configured" }, 503);
-    const supplied = bearerToken(request);
-    if (!supplied || !(await constantTimeSecretEqual(supplied, expected))) return denied();
-    const input = await jsonBody(request, 4096);
-    if (input instanceof Response) return input;
-    const targetSub = typeof input.sub === "string" ? input.sub.trim() : "";
-    if (!targetSub) return reply({ error: "invalid_request" }, 400);
-    return directory(async () => {
-      const portalUrl = `${env.PUBLIC_ORIGIN}/account`;
-      const dir = env.DIRECTORY.getByName("primary");
-      const targets = await readDirectory(env, (d) => d.afkDeleteTargets(targetSub));
-      const config = parseStripeConfig(env);
-      for (const ctx of targets) {
-        try {
-          const checked = await verifyBillingBeforeDelete(dir, config, ctx, "check");
-          if (checked.blocked) return { allowed: false, billing_portal_url: portalUrl };
-        } catch (error) {
-          if (error instanceof StripeApiError) return { allowed: false, billing_portal_url: portalUrl };
-          throw error;
-        }
-      }
-      const allowed = await readDirectory(env, (d) => d.afkCanDelete(targetSub));
-      return allowed
-        ? { allowed: true }
-        : { allowed: false, billing_portal_url: portalUrl };
-    });
-  }
-
-  // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
-  if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
-  // A relay putting itself on the cloud's list with a token its operator made (relay-registry.ts, relay-enroll.sh):
-  // { token, url } (url where the token names none). Answers its secret, which its counters come with.
   if (path === "/v1/relays/mesh/events" && method === "POST") {
     const input = await jsonBody(request, 4096);
     if (input instanceof Response) return input;
@@ -838,69 +383,30 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // "stillfail-station-connect-v1:<origin>:<station>:<ts>", and
   // x-stillfail-version. (The origin is any of the cloud's.)
   if (path === "/v1/stations/connect" && method === "GET") {
-    // Why an opening was refused rides on the answer for its span and WARN line (index.ts `observe`): what the
-    // station sent, never its signature, and of its key only enough to tell one station's retries apart.
-    if (!isUpgrade(request)) return noted(reply({ error: "websocket_required" }, 426), { "stillfail.ws.reason": "websocket_required" });
+    if (!isUpgrade(request)) return reply({ error: "websocket_required" }, 426);
     const station = header(request, "station");
     const signature = header(request, "signature") ?? "";
-    // (a missing header is no timestamp, never `Number(null)`'s 0)
     const tsRaw = header(request, "ts");
     const ts = tsRaw === null || tsRaw.trim() === "" ? Number.NaN : Number(tsRaw);
     const version = header(request, "version");
-    const said = shownVersion(version);
-    const by = (reason: string, more: SpanNotes = {}): SpanNotes => ({ "stillfail.ws.reason": reason, ...more, ...(said ? { "stillfail.version": said } : {}) });
-    if (!validKeyHex(station)) return noted(reply({ error: "invalid_request" }, 400), by(station === null ? "missing_station" : "bad_station"));
-    const shortStation = { "stillfail.station": station.slice(0, 12) };
-    if (!Number.isSafeInteger(ts)) return noted(reply({ error: "invalid_request" }, 400), by(tsRaw === null || tsRaw.trim() === "" ? "missing_ts" : "bad_ts", shortStation));
+    if (!validKeyHex(station)) return reply({ error: "invalid_request" }, 400);
+    if (!Number.isSafeInteger(ts)) return reply({ error: "invalid_request" }, 400);
     const skew = ts - clock.now() / 1000;
-    if (Math.abs(skew) > 300) return noted(reply({ error: "invalid_request" }, 400), by("clock_skew", { "stillfail.ws.skew_sec": Math.round(skew), ...shortStation }));
-    if (!(await verifyAnySignature(station, signature, signedMessages("station-connect-v1", publicOrigins(env), `${station}:${ts}`)))) return noted(reply({ error: "invalid_signature" }, 401), by("invalid_signature", shortStation));
+    if (Math.abs(skew) > 300) return reply({ error: "invalid_request" }, 400);
+    if (!(await verifyAnySignature(station, signature, signedMessages("station-connect-v1", publicOrigins(env), `${station}:${ts}`)))) return reply({ error: "invalid_signature" }, 401);
     const headers = new Headers({ upgrade: "websocket", "x-stillfail-station": station });
-    // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
     headers.set("x-stillfail-caps", stationCaps(header(request, "caps")));
-    const answer = await onceMore(() =>
+    return onceMore(() =>
       sockets.where(env) === "primary"
         ? env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
         : env.STATIONS.getByName(station).fetch(new Request("https://station/connect", { headers })),
     );
-    return answer.status === 404 ? noted(answer, by("station_removed", shortStation)) : answer;
   }
 
   // Spans from a signed-in client, or from a station signing them with its key (tracing.ts).
   // (their own budget by sender, tracing.ts: not the account's, which the account system's requests need)
-  if (path === "/v1/telemetry/traces" && method === "POST") {
-    const token = bearerToken(request);
-    const claims = token ? await verifyToken(env, token, "access") : null;
-    if (token && !claims) return denied();
-    if (claims) {
-      let live: boolean;
-      try {
-        live = await onceMore(() => env.ACCOUNTS.getByName(claims.sub).signedIn(claims));
-      } catch (error) {
-        return telemetryUnreached("account", error);
-      }
-      if (!live) return denied();
-    }
-    return receiveTraces(request, env, claims?.sub ?? null, ctx);
-  }
-
-  // A station's log, signed with its key (tracing.ts).
-  if (path === "/v1/telemetry/logs" && method === "POST") return receiveLogs(request, env);
-
-  // A bug report about still.fail itself, from a station's agent (signed with its key) or a signed-in account (feedback.ts).
-  if (path === "/v1/feedback" && method === "POST") {
-    const token = bearerToken(request);
-    const claims = token ? await account(token, env, request) : null;
-    if (claims instanceof Response) return claims;
-    return receiveFeedback(request, env, claims?.sub ?? null);
-  }
-
-  // Which of its reports are fixed and out, for a station to tell who reported them; what changed, for anyone (changelog.ts).
-  if (path === "/v1/feedback/fixed" && method === "POST") return serveFixed(request, env);
-  // Its agents' answers on its reports (feedback.ts). A station reads none of the team's replies: they are the apps'.
-  if (path === "/v1/feedback/reply" && method === "POST") return receiveReply(request, env);
   if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env, ctx);
   // What models can do and cost, for stations (models.ts): models.dev's, as still.fail reads it. No secret.
   if (path === "/v1/models" && method === "GET") return serveModels(request);
@@ -913,37 +419,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env, ctx);
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
-  if (path === "/v1/stations/hub/token" && method === "POST") {
-    let rawBody: string;
-    try {
-      rawBody = await readText(request, 4096);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    const station = await stationSender(request, env, rawBody, "station-hub-token-v1").catch(() => null);
-    if (!station) return reply({ error: "invalid_signature" }, 401);
-    let parsed: Record<string, unknown>;
-    try {
-      const value = JSON.parse(rawBody);
-      if (!value || typeof value !== "object" || Array.isArray(value)) return reply({ error: "invalid_request" }, 400);
-      parsed = value as Record<string, unknown>;
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    if (!validKeyHex(parsed.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
-    const pkSha256 = parsed.pk_sha256 as string;
-    return directory(async () => {
-      const ctx = await readDirectory(env, (d) => d.hubTokenContextForStation(station));
-      const signed = signHubJwtWithSeed(ctx.seed, {
-        role: "station",
-        sub: station,
-        iat: ctx.iat,
-        workspaces: ctx.workspaces,
-        pk_sha256: pkSha256,
-      }, ctx.keyId, ctx.expiresAt);
-      return { hub_url: ctx.hubUrl, station, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces };
-    });
-  }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
   // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
   // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
@@ -969,26 +444,21 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return registration(request, env, claims.sub, claims.sid);
   }
 
-  if ((path === "/v1/events" || path.startsWith("/v1/admin/")) && cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
-
   if (path === "/v1/events" && method === "GET") {
-    // Why an opening was refused, for its span and WARN line (index.ts `observe`): never the token or whose it is.
-    if (!isUpgrade(request)) return noted(reply({ error: "websocket_required" }, 426), { "stillfail.ws.reason": "websocket_required" });
+    if (!isUpgrade(request)) return reply({ error: "websocket_required" }, 426);
     const socket = socketToken(request);
-    if (!socket) return noted(denied(), { "stillfail.ws.reason": "missing_token" });
+    if (!socket) return denied();
     const claims = await verifyToken(env, socket.token, "access");
-    if (!claims) return noted(denied(), { "stillfail.ws.reason": "invalid_token" });
+    if (!claims) return denied();
     const eventHeaders = { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, "x-stillfail-request-id": crypto.randomUUID(), ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) };
     const answer = sockets.where(env) === "primary"
       ? await primaryEvents(request, env, claims, socket.protocol)
-      // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
       : await onceMore(() => env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: eventHeaders })));
     if (answer.status === 403) {
       await answer.body?.cancel().catch(() => {});
-      return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+      return notBetaReply(env, request);
     }
-    const reason = EVENTS_REFUSED[answer.status];
-    return reason ? noted(answer, { "stillfail.ws.reason": reason }) : answer;
+    return answer;
   }
 
   // ── the pictures put up as icons: to anyone with the address (icons.ts) ──
@@ -1004,13 +474,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/provision/verify" || path === "/v1/provision/enrollments") {
     const unauthorized = () => reply({ error: "unauthorized" }, 401);
     const supplied = bearerToken(request);
-    const orgKey = supplied && enterprise.isOrgProvisionKey?.(supplied);
-    if (!supplied || !(PROVISION_KEY.test(supplied) || orgKey)) return unauthorized();
+    if (!supplied || !PROVISION_KEY.test(supplied)) return unauthorized();
     const rate = await checkApiKeyRate(env, request, "sfpk");
     if (!rate.ok) return limited(rate.retryAfter);
     const dir = env.DIRECTORY.getByName("primary");
     const hash = await digest(supplied);
-    if (orgKey) return enterprise.handleOrgProvisionKey?.(request, env, url, hash) ?? unauthorized();
     if (path === "/v1/provision/verify" && method === "GET") {
       return directory(async () => {
         const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
@@ -1041,16 +509,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return reply({ error: "not_found" }, 404);
   }
 
-  const extension = await enterprise.handleSupportExchange?.(request, env, url)
-    ?? await enterprise.handleRestrictedToken?.(request, env, url)
-    ?? await enterprise.handleOrgApi?.(request, env, url);
-  if (extension) return extension;
-
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/billing/status" || path === "/v1/billing/checkout" || path === "/v1/billing/portal" || path === "/v1/billing/sync" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const presentedToken = bearerToken(request);
-  if (path === "/v1/auth/identity-token" && (cloudEnterprise().isRestrictedToken?.(presentedToken) || isSupportToken(presentedToken))) return denied();
+  if (path === "/v1/auth/identity-token" && isSupportToken(presentedToken)) return denied();
   const claims = await account(presentedToken, env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
@@ -1102,17 +565,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // where it is one: every device of everyone asked it at every open of its events socket, the locks' end to end,
     // 2026-11-15). `console`: asked on the console's host, which serves no workspace's calls (index.ts CONSOLE_CALLS).
     // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
-    const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
-    const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
-    const includeSso = url.searchParams.get("sso") === "1";
     return directory(async () => {
-      const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
       const [me, invitations, classic, experimental] = await Promise.all([
-        readDirectory(env, (d) => d.me(sub, claims.sid, includeSso)),
+        readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
         onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
         onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()),
-        note,
       ]);
       const { classic_rev: dirClassicRev, ...meView } = me;
       if (classic.rev > (dirClassicRev ?? 0)) {
@@ -1121,46 +579,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       return {
         ...meView,
         invitations,
-        operator,
-        ...(onConsole ? { console: true as const } : {}),
+        operator: false,
         ...(classic.rev > 0 ? { user_classic: classic } : {}),
         ...(experimental.rev > 0 ? { user_experimental: experimental } : {}),
       };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
-  if (path === "/v1/hub/token" && method === "POST") {
-    if (!validKeyHex(input.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
-    const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
-    const pkSha256 = input.pk_sha256 as string;
-    return directory(async () => {
-      const ctx = await readDirectoryUnion<ReturnType<Directory["hubTokenContextForUser"]>>(env, (d) => d.hubTokenContextForUser(sub, requestedWs, claims.sid));
-      if (isSsoRequired(ctx)) return ssoRequiredReply(ctx.sso_required);
-      const clientId = `cli-${pkSha256.slice(0, 16)}`;
-      const signed = signHubJwtWithSeed(ctx.seed, {
-        role: "client",
-        sub: clientId,
-        account: sub,
-        readOnly: ctx.readOnly === true,
-        iat: ctx.iat,
-        workspaces: ctx.workspaces,
-        admin_workspaces: ctx.adminWorkspaces,
-        ...(ctx.orgWorkspaces ? { org_workspaces: ctx.orgWorkspaces } : {}),
-        pk_sha256: pkSha256,
-      }, ctx.keyId, ctx.expiresAt);
-      return {
-        hub_url: ctx.hubUrl,
-        client_id: clientId,
-        token: signed.token,
-        expires_at: signed.expires_at,
-        ...(signed.org_workspaces ? { org_workspaces: signed.org_workspaces, org_exp: signed.org_exp } : {}),
-        workspaces: ctx.workspaces,
-        read_only: ctx.readOnly === true,
-        ...(ctx.ssoBlocked && ctx.ssoBlocked.length > 0 ? { sso_blocked: ctx.ssoBlocked } : {}),
-      };
-    });
-  }
-  // The person's own lock, coordinated on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;
@@ -1218,285 +643,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "DELETE") return directory(() => dir.setOwnPicture(sub, null));
   }
   // The account's referral code, its link, and what its referrals came to; claiming someone's (directory/referrals.ts).
-  if (path === "/v1/me/referral" && method === "GET") {
-    const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;
-    return directory(async () => {
-      const made = await dir.referral(sub, isAdmin(env, claims.email, sub));
-      return { ...made, url: `${origin}/?ref=${made.code}` };
-    });
-  }
-  if (path === "/v1/me/referral/claim" && method === "POST") return directory(() => dir.claimReferral(sub, input.code, isAdmin(env, claims.email, sub)));
-  if (path === "/v1/billing/status" && method === "GET") {
-    return directory(async () => {
-      const config = parseStripeConfig(env);
-      const userEnv = config ? await readDirectory(env, (d) => d.billingUserEnv(sub)) : null;
-      const resolved = config ? resolveStripeEnv(config, userEnv) : null;
-      return billingStatusResponse(env, sub, claims.email, resolved);
-    });
-  }
-  if (path === "/v1/billing/checkout" && method === "POST") {
-    return directory(async () => {
-      const plan = input.plan;
-      const interval = input.interval;
-      if ((plan !== "pro" && plan !== "team") || (interval !== "month" && interval !== "year")) return fail(400, "invalid_plan");
-      const paidPlan: PaidPlan = plan;
-      const returnUrl = validateReturnUrl(env, input.return_url);
-      if (!returnUrl) return fail(400, "invalid_return_url");
-      const config = parseStripeConfig(env);
-      if (!config) return fail(503, "billing_not_configured");
-      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
-      const resolved = resolveStripeEnv(config, userEnv);
-      if (!resolved) return fail(503, "billing_not_configured");
-      const expectedOffer = billingOffers(true).find((o) => o.plan === paidPlan && o.interval === interval)!;
-      if (input.expected_env !== undefined) {
-        if ((input.expected_env !== "live" && input.expected_env !== "test") || input.expected_env !== resolved.env) {
-          return fail(409, "billing_env_changed");
-        }
-      }
-      if (input.expected_amount_cents !== undefined && input.expected_amount_cents !== expectedOffer.amount_cents) {
-        return fail(409, "billing_env_changed");
-      }
-      if (
-        input.expected_currency !== undefined &&
-        (typeof input.expected_currency !== "string" || input.expected_currency.toLowerCase() !== expectedOffer.currency)
-      ) {
-        return fail(409, "billing_env_changed");
-      }
-      let expectedAttemptId: string | undefined;
-      if (input.expected_attempt_id !== undefined) {
-        if (typeof input.expected_attempt_id !== "string" || input.expected_attempt_id.trim() === "") {
-          return fail(409, "billing_env_changed");
-        }
-        expectedAttemptId = input.expected_attempt_id.trim();
-      }
-      const customIdempotencyKey =
-        typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
-          ? input.idempotency_key.trim()
-          : undefined;
-      const customAttemptId = customIdempotencyKey
-        ? (await digest(`attempt:${resolved.env}:${sub}:${customIdempotencyKey}`)).slice(0, 32)
-        : undefined;
-      const expectedPriceId = priceIdForPlan(resolved.cfg, paidPlan, interval);
-      let reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
-        idempotencyKey: customIdempotencyKey,
-        attemptId: customAttemptId,
-        expectedAttemptId,
-      });
-      let checkedOpenPending = false;
-      if (reserved.kind === "open") {
-        checkedOpenPending = true;
-        const existingSession = await getCheckoutSession(resolved.cfg, reserved.pending.session_id);
-        if (existingSession.status === "complete") {
-          if (existingSession.subscription) {
-            await syncStripeSub(dir, resolved.env, resolved.cfg, existingSession.subscription, null);
-          }
-          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, reserved.pending.session_id);
-          if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) {
-            return fail(409, "already_subscribed");
-          }
-          reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
-            replaceSessionId: reserved.pending.session_id,
-            idempotencyKey: customIdempotencyKey,
-            attemptId: customAttemptId,
-            expectedAttemptId,
-          });
-        } else if (existingSession.status === "open") {
-          if (
-            reserved.pending.plan === paidPlan &&
-            reserved.pending.interval === interval &&
-            reserved.pending.price_id === expectedPriceId
-          ) {
-            return {
-              url: existingSession.url ?? reserved.pending.url,
-              session_id: existingSession.id,
-              attempt_id: reserved.pending.attempt_id,
-            };
-          }
-          try {
-            await expireCheckoutSession(resolved.cfg, reserved.pending.session_id);
-          } catch (error) {
-            if (!(error instanceof StripeApiError)) throw error;
-            const refreshed = await getCheckoutSession(resolved.cfg, reserved.pending.session_id);
-            if (refreshed.status === "complete") {
-              if (refreshed.subscription) {
-                await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
-              }
-              await dir.billingClearPendingCheckoutBySession(sub, resolved.env, reserved.pending.session_id);
-              return fail(409, "already_subscribed");
-            }
-            if (refreshed.status !== "expired") throw error;
-          }
-          reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
-            replaceSessionId: reserved.pending.session_id,
-            idempotencyKey: customIdempotencyKey,
-            attemptId: customAttemptId,
-            expectedAttemptId,
-          });
-        } else if (existingSession.status === "expired") {
-          if (expectedAttemptId !== undefined) {
-            await dir.billingClearPendingCheckoutBySession(sub, resolved.env, reserved.pending.session_id);
-            return fail(409, "billing_env_changed");
-          }
-          reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
-            replaceSessionId: reserved.pending.session_id,
-            idempotencyKey: customIdempotencyKey,
-            attemptId: customAttemptId,
-          });
-        } else {
-          throw new StripeApiError(502, "stripe_invalid_session_status");
-        }
-        if (reserved.kind !== "reserved") {
-          return reserved.pending.plan === paidPlan &&
-            reserved.pending.interval === interval &&
-            reserved.pending.price_id === expectedPriceId
-            ? {
-                url: reserved.pending.url,
-                session_id: reserved.pending.session_id,
-                attempt_id: reserved.pending.attempt_id,
-              }
-            : fail(409, "checkout_in_progress");
-        }
-      }
-      try {
-        let customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
-        if (!customerId) {
-          const info = (await readDirectory(env, (d) => d.billingUserInfo(sub))) ?? { email: claims.email, name: claims.name ?? "" };
-          const created = await createCustomer(resolved.cfg, {
-            sub,
-            email: info.email,
-            name: info.name,
-            idempotencyKey: `customer:${resolved.env}:${sub}`,
-          });
-          customerId = await dir.billingSetCustomer(sub, resolved.env, created.id);
-        } else if (!checkedOpenPending) {
-          await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-          if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) {
-            return fail(409, "already_subscribed");
-          }
-        }
-        const session = await createCheckoutSession(resolved.cfg, {
-          customerId,
-          priceId: expectedPriceId,
-          sub,
-          successUrl: withCheckoutQuery(returnUrl, "billing=success&session_id={CHECKOUT_SESSION_ID}"),
-          cancelUrl: withCheckoutQuery(returnUrl, `billing=cancel&attempt_id=${encodeURIComponent(reserved.attemptId)}`),
-          idempotencyKey: reserved.idempotencyKey,
-        });
-        if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
-        const now = nowSeconds();
-        const expiresAt = typeof session.expires_at === "number" && session.expires_at > now ? session.expires_at : now + 86400;
-        const finalized = await dir.billingFinalizePendingCheckout(sub, resolved.env, {
-          attemptId: reserved.attemptId,
-          leaseId: reserved.leaseId,
-          plan: paidPlan,
-          interval,
-          priceId: expectedPriceId,
-          sessionId: session.id,
-          url: session.url,
-          expiresAt,
-        });
-        if (!finalized) return fail(409, "checkout_in_progress");
-        return { url: session.url, session_id: session.id, attempt_id: reserved.attemptId };
-      } catch (error) {
-        await dir.billingReleasePendingCheckout(sub, resolved.env, reserved.leaseId).catch(() => {});
-        throw error;
-      }
-    });
-  }
-  if (path === "/v1/billing/portal" && method === "POST") {
-    return directory(async () => {
-      const hasExplicitReturn = typeof input.return_url === "string" && input.return_url.trim() !== "";
-      const returnUrl = validateReturnUrl(env, input.return_url);
-      if (!returnUrl) return fail(400, "invalid_return_url");
-      const config = parseStripeConfig(env);
-      if (!config) return fail(503, "billing_not_configured");
-      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
-      const resolved = resolveStripeEnv(config, userEnv);
-      if (!resolved) return fail(503, "billing_not_configured");
-      const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
-      if (!customerId) return fail(404, "no_billing_customer");
-      const portal = await createPortalSession(resolved.cfg, {
-        customerId,
-        returnUrl: hasExplicitReturn ? returnUrl : withCheckoutQuery(returnUrl, "billing=portal"),
-      });
-      return { url: portal.url };
-    });
-  }
-  if (path === "/v1/billing/sync" && method === "POST") {
-    return directory(async () => {
-      const config = parseStripeConfig(env);
-      if (!config) return fail(503, "billing_not_configured");
-      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
-      const resolved = resolveStripeEnv(config, userEnv);
-      if (!resolved) return fail(503, "billing_not_configured");
-      const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
-      if (input.cancel === true) {
-        const attemptId = typeof input.attempt_id === "string" && input.attempt_id.trim() !== "" ? input.attempt_id.trim() : null;
-        if (!attemptId) {
-          return billingStatusResponse(env, sub, claims.email, resolved);
-        }
-        const pending = await dir.billingPendingCheckout(sub, resolved.env);
-        if (!pending || pending.state !== "open" || pending.attempt_id !== attemptId) {
-          return billingStatusResponse(env, sub, claims.email, resolved);
-        }
-        const session = await getCheckoutSession(resolved.cfg, pending.session_id);
-        if (session.status === "open") {
-          try {
-            await expireCheckoutSession(resolved.cfg, pending.session_id);
-          } catch (error) {
-            if (!(error instanceof StripeApiError)) throw error;
-            const refreshed = await getCheckoutSession(resolved.cfg, pending.session_id);
-            if (refreshed.status === "complete") {
-              if (refreshed.subscription) {
-                await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
-              }
-              await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-              return billingStatusResponse(env, sub, claims.email, resolved);
-            }
-            if (refreshed.status !== "expired") throw error;
-          }
-          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-          if (session.subscription) {
-            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-          } else if (customerId) {
-            await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-          }
-        } else if (session.status === "complete") {
-          if (session.subscription) {
-            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-          }
-          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-        } else if (session.status === "expired") {
-          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-          if (session.subscription) {
-            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-          } else if (customerId) {
-            await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-          }
-        }
-        return billingStatusResponse(env, sub, claims.email, resolved);
-      }
-      const sessionId = typeof input.session_id === "string" && input.session_id.trim() !== "" ? input.session_id.trim() : null;
-      if (sessionId) {
-        if (!customerId) return fail(404, "no_billing_customer");
-        const session = await getCheckoutSession(resolved.cfg, sessionId);
-        if (session.customer !== customerId) return fail(403, "forbidden");
-        if (session.client_reference_id && session.client_reference_id !== sub) return fail(403, "forbidden");
-        if (session.subscription) {
-          await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-        }
-        if (session.status === "complete" || session.status === "expired") {
-          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, session.id);
-        }
-      } else if (customerId) {
-        await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-      }
-      return billingStatusResponse(env, sub, claims.email, resolved);
-    });
-  }
-  // Deleting the account: read-only pre-check first (never cancel Stripe if blocked by sole_owner/l4es_in_use),
-  // then expire open checkouts and immediately cancel non-terminal Stripe subscriptions (Apple 5.1.1(v)),
-  // then delete the account, erase sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
       const accountInstanceId = await env.ACCOUNTS.getByName(sub).instanceIdForSession(claims.sid);
@@ -1507,31 +653,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);
         return { deleted: true };
       }
-      let wroteToStripe = false;
       let appleTokens: string[];
       try {
-        const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub, true, true));
-        const config = parseStripeConfig(env);
-        const checked = await verifyBillingBeforeDelete(
-          dir,
-          config,
-          billingCtx,
-          "delete",
-          async () => {
-            await dir.renewDeleteAccount(sub, deleteToken);
-            wroteToStripe = true;
-          },
-          deleteToken,
-        );
-        if (checked.blocked) fail(409, "active_subscription");
         ({ appleTokens } = await dir.deleteAccount(sub, deleteToken));
       } catch (error) {
-        await dir.releaseDeleteAccount(sub, deleteToken, wroteToStripe || begun.wasDeleting).catch(() => {});
+        await dir.releaseDeleteAccount(sub, deleteToken, begun.wasDeleting).catch(() => {});
         throw error;
       }
       await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);
-      // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
-      await revokeRetiredBestEffort(env);
       for (const sealed of appleTokens) {
         const token = await unsealAppleToken(env, sealed);
         if (!token) continue;
@@ -1546,12 +675,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   const byId = /^\/v1\/invitations\/([0-9A-HJKMNP-TV-Z]{26})\/(accept|decline)$/.exec(path);
   if (byId && method === "POST") {
-    if (byId[2] === "accept") return directory(async () => await (dir.acceptById(sub, claims.email, byId[1]!, claims.sid) as unknown as Promise<unknown>));
+    if (byId[2] === "accept") return directory(async () => await (dir.acceptById(sub, claims.email, byId[1]!) as unknown as Promise<unknown>));
     return directory(() => dir.declineById(claims.email, byId[1]!));
   }
   if (path === "/v1/workspaces" && method === "POST") return directory(() => dir.createWorkspace(sub, text("name"), isAdmin(env, claims.email, sub), input.invite_code));
   if (path === "/v1/invitations/preview" && method === "POST") return directory(() => dir.previewInvitation(text("token"), claims.email));
-  if (path === "/v1/invitations/accept" && method === "POST") return directory(async () => await (dir.acceptInvitation(sub, claims.email, text("token"), claims.sid) as unknown as Promise<unknown>));
+  if (path === "/v1/invitations/accept" && method === "POST") return directory(async () => await (dir.acceptInvitation(sub, claims.email, text("token")) as unknown as Promise<unknown>));
 
   let parts: string[];
   try {
@@ -1561,14 +690,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   const [ws, kind, target, action] = parts;
   if (!ws || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ws)) return reply({ error: "not_found" }, 404);
-  // Unified org SSO gate across every /v1/workspaces/:ws/** subroute (pairings, enrollments, provision-keys, rigs, l4es,
-  // garden, lock, members, invitations, etc.). Hot paths (GET workspace view and POST credential) pass `claims.sid`
-  // inside their existing single Directory RPC to avoid an extra RTT.
-  const isHotWsRoute = (!kind && method === "GET") || (kind === "credential" && !target && method === "POST");
-  if (!isHotWsRoute && cloudEnterprise().ssoEnabled) {
-    const sso = await readDirectory(env, (d) => d.checkWorkspaceSso(sub, claims.sid, ws));
-    if (sso) return ssoRequiredReply(sso);
-  }
   // A picture sent as the icon, kept in the bucket once the caller and other fields pass checks (icons.ts).
   const icon = async (station?: string) => {
     if (typeof input.icon !== "string" || !input.icon.startsWith("data:")) return input.icon;
@@ -1578,39 +699,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return keptIcon(env, input.icon);
   };
   if (!kind) {
-    if (method === "GET") return directory(async () => {
-      const view = await readDirectoryUnion<ReturnType<Directory["workspace"]>>(env, (d) => d.workspace(sub, ws, claims.sid));
-      if (isSsoRequired(view)) return ssoRequiredReply(view.sso_required);
-      return view;
-    });
+    if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspace(sub, ws)));
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(async () => {
       await dir.deleteWorkspace(sub, ws);
-      await revokeRetiredBestEffort(env);
     });
   }
   // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
-  if (kind === "l4es" && parts.length === 2) {
-    if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspaceL4es(sub, ws)));
-    if (method === "DELETE") return directory(() => disconnectL4es(dir, sub, ws, env));
-  }
-  if (kind === "l4es" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginL4esConnect(dir, sub, ws, env));
-  if (kind === "l4es" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishL4esConnect(dir, sub, ws, input, env));
-  // The workspace's Monoid Garden binding (garden.ts): device authorization flow and best-effort token revoke on disconnect.
-  if (kind === "garden" && parts.length === 2 && method === "DELETE") return directory(() => disconnectGarden(dir, sub, ws));
-  if (kind === "garden" && target === "files" && parts.length === 3 && method === "PUT") return directory(() => dir.gardenFiles(sub, ws, input.files));
-  if (kind === "garden" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginGardenConnect(dir, sub, ws, env));
-  if (kind === "garden" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishGardenConnect(dir, sub, ws));
-  // Encrypted replica broker management (directory/replica.ts): member status, manager token issue/rotate/revoke.
-  if (kind === "replica" && parts.length === 2 && method === "GET") return directory(() => readDirectory(env, (d) => d.replicaStatus(sub, ws)));
-  if (kind === "replica" && target === "token" && parts.length === 3) {
-    if (method === "POST") return directory(() => dir.replicaIssueToken(sub, ws));
-    if (method === "DELETE") return directory(() => dir.replicaRevokeToken(sub, ws));
-  }
-  if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
-  if (kind === "serverless-stations" && target && action === "wake" && parts.length === 4 && method === "POST") return directory(() => wakeServerlessStation(dir, sub, ws, target, env));
-  if (kind === "serverless-stations" && target && !action && parts.length === 3 && method === "PATCH") return directory(() => dir.updateManagedSleepMode(sub, ws, target, input.sleep_mode));
-  if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target, url.searchParams.get("force") === "1", env));
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
     const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;
@@ -1621,12 +716,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The bug reports from the workspace's chats the team replied on, with the replies, for its members' apps to show in
   // those chats; a member's answer on one: { text }.
-  if (kind === "feedback" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.feedbackOf(sub, ws)));
-  if (kind === "feedback" && target && action === "reply" && method === "POST") {
-    const said = safeSlice(text("text").trim(), FEEDBACK_LIMITS.reply);
-    if (!said || !/^[0-9A-Z]{26}$/.test(target)) return reply({ error: "invalid_request" }, 400);
-    return directory(() => dir.memberFeedbackReply(sub, ws, target, said));
-  }
   if (kind === "relays" && !target && method === "PUT") return directory(() => dir.setRelays(sub, ws, input.relays));
   if (kind === "ways" && !target && method === "PUT") return directory(() => dir.setWay(sub, ws, input.way, input.on));
   if (kind === "invitations" && target && method === "DELETE") return directory(() => dir.revokeInvitation(sub, ws, target));
@@ -1676,9 +765,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
   // Its owners and admins turn off what the admin let on making it: platform operators making its keys without being its owners.
-  if (kind === "operator-provision" && !target && method === "DELETE") return directory(() => dir.revokeOperatorProvision(sub, ws));
-  // Its owner revokes explicit platform cloud station Hub opt-in and immediately pushes updated state to disconnect Hub.
-  if (kind === "platform-hub" && !target && method === "DELETE") return directory(() => dir.revokePlatformHubOptIn(sub, ws));
   if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(async () => {
     const { id, name, prefix } = await dir.revokeProvisionKey(sub, ws, target);
     return { id, name, prefix, ok: true };
@@ -1702,17 +788,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const ip = request.headers.get("cf-connecting-ip")?.trim() || undefined;
-      const result = await readDirectoryUnion<ReturnType<Directory["credentialDevice"]>>(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip, claims.sid));
-      if (isSsoRequired(result)) return ssoRequiredReply(result.sso_required);
-      const { role, issued_at, account, credential_expires_at, no_download, ...told } = result;
-      // (the token's own where the Directory is still the one from before, as a deploy goes out, which gives no `issued_at`
-      // either: then it is issued as it is signed)
+      const result = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
+      const { role, issued_at, account, ...told } = result;
       const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };
-      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid, ...(no_download === true ? { no_dl: true as const } : {}) }, "EdDSA", credential_expires_at, issued_at);
-      // The device's relay token (grants.ts signRelayToken), renewed with its credential.
+      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid }, "EdDSA", undefined, issued_at);
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
-      return { ...signed, ...told, ...(no_download === true ? { no_download: true as const } : {}), relay_token: relay.token, relay_token_expires_at: relay.expires_at };
+      return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };
     });
   }
   // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
@@ -1809,85 +890,7 @@ function inviteLinks(env: Env, code: string): { url: string; links?: { product: 
 }
 
 /**
- * Runs an operator's change and notes it in the console's 操作记录 once it answered well (Directory recordAudit):
- * `target` named as it is before the change (`user:<sub>`, `workspace:<id>` and `feedback:<id>` as their email, name
- * and FB-<n>: what a deleted one was called stays).
- */
-export async function audited(env: Env, actor: string, action: string, target: string, detail: string | (() => string | null), run: () => Promise<Response>): Promise<Response> {
-  const dir = env.DIRECTORY.getByName("primary");
-  const named = await dir.auditName(target).catch(() => target);
-  const response = await run();
-  // (a detail made of the answer is read once it came; null: nothing changed, nothing to note)
-  const said = response.ok ? (typeof detail === "string" ? detail : detail()) : null;
-  if (said !== null) await dir.recordAudit(actor, action, named, said).catch(() => undefined);
-  return response;
-}
-
-/** Blocks an account or lets it back, in its own object (which keeps it out) and in the directory (which lists it). */
-export async function blockAccount(env: Env, sub: string, on: boolean): Promise<Response> {
-  const dir = env.DIRECTORY.getByName("primary");
-  const answer = await env.ACCOUNTS.getByName(sub).administer(on);
-  if (answer.ok) {
-    await dir.setBlocked(sub, on);
-    return answer;
-  }
-  if (answer.status === 404 && (await dir.identityProfile(sub))) {
-    await answer.body?.cancel().catch(() => {});
-    await dir.setBlocked(sub, on);
-    return reply({ blocked: on });
-  }
-  return answer;
-}
-
-/**
- * The console's bug reports (feedback.ts), those the changelog fixes marked first, in the same Directory call (the
- * Directory marks nothing when they are as last time). `slim`: the console's list, each without its logs (`has_logs`
- * says whether it has any); the feedback monitor's has them whole. The fixes are held by this isolate a while
- * (admin-isolate.ts): admin reads may lag by up to CHANGELOG_CACHE_SECONDS unless invalidated by /v1/releases/out.
- */
-export async function feedbackList(env: Env, slim = false): Promise<AdminFeedback[]> {
-  return env.DIRECTORY.getByName("primary").adminFeedback(slim, await changelogFixesNow(env));
-}
-
-/** Where a report's status is marked: the console's admin's, and the feedback monitor's with its token (index.ts). */
-export const FEEDBACK_STATUS_PATH = /^\/v1\/admin\/feedback\/([0-9A-Z]{26})\/status$/;
-
-/**
- * Marks where a report is. Only its status: a station is told of a fix only once the changelog marks it (markFixed,
- * fixedUntold), and a report marked otherwise is not told of until it is marked fixed again.
- */
-export async function setFeedbackStatus(env: Env, id: string, status: unknown): Promise<Response> {
-  if (!FEEDBACK_STATUSES.includes(status as FeedbackStatus)) return reply({ error: "invalid_request" }, 400);
-  return directory(() => env.DIRECTORY.getByName("primary").setFeedbackStatus(id, status as FeedbackStatus));
-}
-
-/** Where the team replies to a report: the console's admin, and the feedback monitor with its token (index.ts). */
-export const FEEDBACK_REPLY_PATH = /^\/v1\/admin\/feedback\/([0-9A-Z]{26})\/reply$/;
-
-/**
- * The team's reply on a report, `by` the admin's email or the feedback monitor: { text } → 201 { id, delivery:
- * "pending" }, shown to the people of the chat it came from in their apps, never to a station or its agents; 409 {
- * error: "undeliverable", reason } where there is no such chat (`no_station`: an account's report; `no_chat`: one
- * whose chat or its workspace cannot be told, or the station left it), not kept.
- */
-export async function replyToFeedback(env: Env, id: string, by: string, text: unknown): Promise<Response> {
-  const said = typeof text === "string" ? text.trim().slice(0, FEEDBACK_LIMITS.reply) : "";
-  if (!said) return reply({ error: "invalid_request" }, 400);
-  try {
-    const made = await env.DIRECTORY.getByName("primary").replyToFeedback(id, by, said);
-    if ("undeliverable" in made) return reply({ error: "undeliverable", reason: made.undeliverable }, 409);
-    return reply(made, 201);
-  } catch (error) {
-    if (error instanceof Error && error.message === "feedback_not_found") return reply({ error: "feedback_not_found" }, 404);
-    throw error;
-  }
-}
-
-/**
- * The cloud's list of relays, its operator's (relay-registry.ts): on the console (adminApi) and with ADMIN_TOKEN
- * (index.ts), `by` who asked. POST /v1/admin/relays/list: the list and the tokens not used yet; /put { url, name,
- * target? }: one put on it (or named anew); /remove { url }: one taken off; /token { name, url?, target? }: a token
- * for a relay to put itself on it with, and the command its machine runs (relay-enroll.sh). Null: not one of these.
+ * Basic relay registry mutations run with `ADMIN_TOKEN` (index.ts).
  */
 export async function relayAdmin(env: Env, by: string, path: string, method: string, input: Record<string, unknown>): Promise<Response | null> {
   if (method !== "POST" || !path.startsWith("/v1/admin/relays/")) return null;
@@ -1900,560 +903,28 @@ export async function relayAdmin(env: Env, by: string, path: string, method: str
   });
   if (call === "put") {
     const moveToDetail = input.move_to === undefined ? "" : ` move_to=${input.move_to === null ? "null" : Array.isArray(input.move_to) ? input.move_to.join(",") : said(input.move_to)}`;
-    return audited(env, by, "relay.put", said(input.name) || said(input.url), `${said(input.url)}${moveToDetail}`, () => directory(() => dir.relayPut(by, input)));
+    return directory(() => dir.relayPut(by, input));
   }
-  if (call === "remove") return audited(env, by, "relay.remove", said(input.url), "", () => directory(async () => (await dir.relayRemove(input.url), { removed: true })));
-  if (call === "mesh-remove") return audited(env, by, "relay.remove", said(input.node), "", () => directory(async () => (await dir.meshRelayRemove(input.node), { removed: true })));
+  if (call === "remove") return directory(async () => (await dir.relayRemove(input.url), { removed: true }));
+  if (call === "mesh-remove") return directory(async () => (await dir.meshRelayRemove(input.node), { removed: true }));
   if (call === "mesh-token") {
-    return audited(env, by, "relay.token", said(input.name), "", () => directory(async () => {
+    return directory(async () => {
       if (input.url !== undefined || input.target !== undefined) throw new Error("invalid_request");
       const made = await dir.relayToken(by, { name: input.name });
       const listed = relays(await dir.relaysNow());
       return { name: made.name, expires_at: made.expires_at,
         invitation: { origin: env.PUBLIC_ORIGIN, token: made.token, relays: listed.relay_urls },
         command: "mesh-relay --global DATA_DIRECTORY INVITATION_JSON_FILE" };
-    }));
+    });
   }
   if (call === "token") {
-    return audited(env, by, "relay.token", said(input.name), said(input.url) || said(input.target), () => directory(async () => {
+    return directory(async () => {
       const made = await dir.relayToken(by, input);
       return { ...made, command: `sh relay-enroll.sh ${env.PUBLIC_ORIGIN} ${made.token}${made.url ? "" : " <https://this relay's URL>"}` };
-    }));
+    });
   }
   // A token not used yet taken back: { id } (relayList's).
-  if (call === "token/revoke") return audited(env, by, "relay.token_revoke", said(input.id), "", () => directory(() => dir.relayTokenRevoke(input.id)));
+  if (call === "token/revoke") return directory(() => dir.relayTokenRevoke(input.id));
   return null;
 }
 
-/**
- * A page of a console's list asked for (`?limit=` 1..PAGE_MOST, with `cursor`, `q`, `filter`, `sort`: directory/admin-pages.ts);
- * null where none is (the whole list, as before and for the scripts), or the refusal of one asked wrong.
- */
-function adminPage(request: Request): PageAsk | Response | null {
-  const p = new URL(request.url).searchParams;
-  const limit = p.get("limit");
-  if (limit === null) return null;
-  if (!/^[0-9]{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > PAGE_MOST) return reply({ error: "invalid_limit" }, 400);
-  const q = p.get("q") ?? "";
-  const cursor = p.get("cursor") || null;
-  const filter = p.get("filter") || null;
-  const sort = p.get("sort") || null;
-  // (a whole email may be looked for: 64@190, and some space about it)
-  if (q.length > 320) return reply({ error: "invalid_query" }, 400);
-  if (cursor !== null && cursor.length > CURSOR_MOST) return reply({ error: "invalid_cursor" }, 400);
-  if ((filter?.length ?? 0) > 64 || (sort?.length ?? 0) > 64) return reply({ error: "invalid_request" }, 400);
-  return { limit: Number(limit), cursor, q, filter, sort };
-}
-
-type AdminActor = {
-  sub: string;
-  email: string;
-  auditBy: string;
-  key?: { id: string; name: string; prefix: string; scopes: AdminKeyScope[] };
-};
-
-/** Whether a Durable Object RPC error indicates the target DO revision does not implement `method` (version skew). */
-const isMissingRpcMethod = (error: unknown, method: string): boolean => {
-  if (!(error instanceof Error)) return false;
-  const msg = error.message;
-  return (
-    (error instanceof TypeError || error.name === "TypeError") &&
-    (msg.includes(`does not implement the method "${method}"`) || msg.includes(`${method} is not a function`))
-  );
-};
-
-export async function adminApi(request: Request, env: Env, path: string): Promise<Response> {
-  if (cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
-  const method = request.method;
-  const claims = await account(bearerToken(request), env, request);
-  if (claims instanceof Response) {
-    logAdminDenied({ path, method, status: claims.status, reason: "invalid_session" });
-    return notFound();
-  }
-  const authz = await consoleAdminResult(request, env, claims.email, claims.sub);
-  if (!authz.ok) {
-    logAdminDenied({ path, method, status: 403, reason: authz.reason, actor: claims.email });
-    return notFound();
-  }
-  const auditBy =
-    authz.accessEmail && authz.accessEmail.toLowerCase() !== claims.email.toLowerCase()
-      ? `${claims.email} [access:${authz.accessEmail}]`
-      : claims.email;
-  const dir = env.DIRECTORY.getByName("primary");
-  await noteOperatorOnce(claims.sub, claims.email, () => dir.noteOperator(claims.sub, claims.email), () => clock.now());
-  if (path === "/v1/admin/keys" && method === "GET") {
-    return directory(async () => ({ keys: await dir.adminKeys() }));
-  }
-  if ((path === "/v1/admin/keys" || path === "/v1/admin/keys/scoped") && method === "POST") {
-    let input: Record<string, unknown>;
-    try {
-      input = await body(request);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    if (path === "/v1/admin/keys/scoped" && input.scopes === undefined) {
-      return reply({ error: "invalid_scopes" }, 400);
-    }
-    const expectedScopes = parseAdminKeyScopes(input.scopes);
-    if (!expectedScopes) {
-      return reply({ error: "invalid_scopes" }, 400);
-    }
-    let made: { name: string; prefix: string; scopes: AdminKeyScope[] } | undefined;
-    const response = await directory(async () => {
-      let created: AdminKeyView & { key: string };
-      try {
-        // Call the scoped-only DO RPC so older Directory DOs fail closed with zero SQLite writes before inserting a row.
-        created = await dir.createScopedAdminKey(claims.sub, claims.email, input.name, input.days, expectedScopes);
-      } catch (error) {
-        if (isMissingRpcMethod(error, "createScopedAdminKey")) {
-          logAdminDenied({ path, method, status: 503, reason: "scopes_unavailable", actor: auditBy });
-          return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
-        }
-        throw error;
-      }
-      // Defense-in-depth: if a skewed/corrupted DO ever returned missing or mismatched scopes, revoke immediately
-      // and never silently swallow a revocation failure.
-      const granted = Array.isArray(created.scopes) ? parseAdminKeyScopes(created.scopes) : null;
-      if (!granted || granted.length !== expectedScopes.length || !granted.every((s, i) => s === expectedScopes[i])) {
-        let revokeFailed = false;
-        try {
-          await dir.revokeAdminKey(created.id, auditBy);
-        } catch (revokeError) {
-          revokeFailed = true;
-          console.error(`failed to revoke scope-mismatched admin key ${created.id}:`, revokeError);
-        }
-        logAdminDenied({
-          path,
-          method,
-          status: 503,
-          reason: revokeFailed ? "scopes_mismatch_revoke_failed" : "scopes_unavailable",
-          actor: auditBy,
-          key_prefix: created.prefix,
-        });
-        return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
-      }
-      made = { name: created.name, prefix: created.prefix, scopes: granted };
-      return { ...created, scopes: granted, origin: env.PUBLIC_ORIGIN, host: new URL(env.PUBLIC_ORIGIN).hostname };
-    }, 201);
-    const createdMeta = made as { name: string; prefix: string; scopes: AdminKeyScope[] } | undefined;
-    if (response.ok && createdMeta) {
-      const detail = [
-        createdMeta.prefix,
-        typeof input.days === "number" ? `days=${input.days}` : "never",
-        `scopes=${createdMeta.scopes.join(",")}`,
-      ].join(" · ");
-      await dir.recordAudit(auditBy, "key.create", createdMeta.name, detail).catch(() => undefined);
-    }
-    return response;
-  }
-  const revokeKey = /^\/v1\/admin\/keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
-  if (revokeKey && method === "POST") {
-    return directory(async () => {
-      await dir.revokeAdminKey(revokeKey[1]!, auditBy);
-      return { ok: true };
-    });
-  }
-  return handleAdmin(request, env, path, { sub: claims.sub, email: claims.email, auditBy });
-}
-
-export async function adminKeyApi(request: Request, env: Env, path: string, supplied: string): Promise<Response> {
-  const method = request.method;
-  if (accessConfigState(env) === "misconfigured") {
-    logAdminDenied({ path, method, status: 401, reason: "access_misconfigured", key_prefix: safeKeyPrefix(supplied) });
-    return denied();
-  }
-  if (!ADMIN_KEY_FORMAT.test(supplied)) {
-    logAdminDenied({ path, method, status: 401, reason: "invalid_key_format", key_prefix: safeKeyPrefix(supplied) });
-    return denied();
-  }
-  const rate = await checkApiKeyRate(env, request, "sfa");
-  if (!rate.ok) return limited(rate.retryAfter);
-  const dir = env.DIRECTORY.getByName("primary");
-  const found = await dir.verifyAdminKey(await digest(supplied));
-  if (!found) {
-    await recordApiKeyFailure(env, request, "sfa");
-    logAdminDenied({ path, method, status: 401, reason: "invalid_key", key_prefix: supplied.slice(0, 12) });
-    return denied();
-  }
-  const auditBy = `${found.created_by_email} (key:${found.name})`;
-  // Unlinked Apple (`apple_`) and password review (`pw-`) accounts are unconditionally disallowed regardless of Access mode.
-  if (!isAllowedAdminAccount(found.created_by)) {
-    logAdminDenied({ path, method, status: 401, reason: "disallowed_account_kind", actor: auditBy, key_prefix: found.prefix });
-    return denied();
-  }
-  // Without Access, the console is ADMIN_EMAIL's alone (consoleAdmin): a key made by an account that is no longer it
-  // (ADMIN_EMAIL changed, or the account's email) opens nothing.
-  if (accessConfigState(env) !== "on" && !isAdmin(env, found.created_by_email, found.created_by)) {
-    logAdminDenied({ path, method, status: 401, reason: "maker_not_admin", actor: auditBy, key_prefix: found.prefix });
-    return denied();
-  }
-  if (path === "/v1/admin/keys" || path.startsWith("/v1/admin/keys/")) {
-    logAdminDenied({ path, method, status: 403, reason: "keys_forbidden", actor: auditBy, key_prefix: found.prefix });
-    return reply({ error: "forbidden" }, 403);
-  }
-  const rule = adminRouteScope(method, path);
-  if (!rule) {
-    logAdminDenied({ path, method, status: 403, reason: "insufficient_scope", actor: auditBy, key_prefix: found.prefix });
-    return reply({ error: "insufficient_scope", required: "unknown" }, 403);
-  }
-  // Fail closed under Worker/Directory version skew (e.g. a pre-scopes Directory DO returning `scopes: undefined`):
-  // never treat missing scopes as wildcard and never crash with TypeError; answer retryable 503 until DO rolls over.
-  if (!Array.isArray(found.scopes)) {
-    logAdminDenied({ path, method, status: 503, reason: "scopes_unavailable", actor: auditBy, key_prefix: found.prefix });
-    return reply({ error: "admin_scopes_unavailable" }, 503, { "retry-after": "5" });
-  }
-  if (!scopeSatisfies(found.scopes, rule.allow)) {
-    logAdminDenied({ path, method, status: 403, reason: "insufficient_scope", actor: auditBy, key_prefix: found.prefix });
-    return reply({ error: "insufficient_scope", required: rule.required }, 403);
-  }
-  return handleAdmin(request, env, path, {
-    sub: found.created_by,
-    email: found.created_by_email,
-    auditBy,
-    key: { id: found.id, name: found.name, prefix: found.prefix, scopes: found.scopes },
-  });
-}
-
-async function handleAdmin(request: Request, env: Env, path: string, actor: AdminActor): Promise<Response> {
-  const method = request.method;
-  let input: Record<string, unknown>;
-  try {
-    input = await body(request);
-  } catch {
-    return reply({ error: "invalid_request" }, 400);
-  }
-  const dir = env.DIRECTORY.getByName("primary");
-  // (`pages`: this cloud serves the console a page at a time, so a 404 of one of them is no cloud from before: web/src/admin/store.ts)
-  if (path === "/v1/admin/me" && method === "GET") return reply({ email: actor.email, pages: true, ...(actor.key ? { key: actor.key } : {}) });
-  // With the emails given rights before anyone signed in with them (`pending`; a console from before reads no such list).
-  // A page of it where one is asked for (`?limit=`: adminPage), in the console's order (directory/admin-pages.ts).
-  if (path === "/v1/admin/users" && method === "GET") {
-    const ask = adminPage(request);
-    if (ask instanceof Response) return ask;
-    if (ask) return directory(() => dir.adminUsersPage(ask));
-    return directory(async () => {
-      const [users, pending] = await Promise.all([dir.adminUsers(), dir.adminPending()]);
-      return { users, pending };
-    });
-  }
-  // The console's first page: what it counts of the lists, counted by the Directory (the reports marked fixed first,
-  // as their list is: feedbackList).
-  if (path === "/v1/admin/overview" && method === "GET") {
-    const fixes = await changelogFixesNow(env).catch(() => undefined);
-    return directory(() => dir.adminOverview(fixes));
-  }
-  // How many workspaces' locks are linear, moved or turned off, and the moved ones (directory/admin.ts adminLocks).
-  if (path === "/v1/admin/locks" && method === "GET") return directory(() => dir.adminLocks());
-  // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
-  const by = actor.auditBy;
-  const text = (v: unknown) => (typeof v === "string" ? v : "");
-  const onOff = (v: unknown) => (v === true ? "on" : v === false ? "off" : "");
-  if (path === "/v1/admin/pending" && method === "POST") {
-    const right = (v: unknown) => v === undefined || v === null || typeof v === "boolean";
-    if (!right(input.beta) || !right(input.may_create)) return reply({ error: "invalid_request" }, 400);
-    const rights = [input.beta !== undefined && input.beta !== null ? `beta=${onOff(input.beta)}` : "", input.may_create !== undefined && input.may_create !== null ? `may_create=${onOff(input.may_create)}` : ""].filter(Boolean).join(" ");
-    return audited(env, by, "pending.set", text(input.email).trim().toLowerCase(), rights, () => directory(() => dir.setPending(actor.sub, input.email, input.beta as boolean | null | undefined, input.may_create as boolean | null | undefined)));
-  }
-  if (path === "/v1/admin/pending/remove" && method === "POST") {
-    let removed = false;
-    const response = await directory(async () => {
-      const done = await dir.removePending(input.email);
-      removed = done.removed !== false;
-      return { ok: true };
-    });
-    if (response.ok && removed) {
-      await dir.recordAudit(by, "pending.remove", text(input.email).trim().toLowerCase(), "").catch(() => undefined);
-    }
-    return response;
-  }
-  const canSeeInviteCodes = !actor.key || scopeSatisfies(actor.key.scopes, ["users"]);
-  // What the operators changed here, the newest first (the console's 操作记录). Read-only API keys see redacted invite codes.
-  if (path === "/v1/admin/audit" && method === "GET") {
-    return directory(async () => {
-      const rows = await dir.adminAudit();
-      return {
-        audit: canSeeInviteCodes
-          ? rows
-          : rows.map((entry) => ({ ...entry, target: redactAuditTarget(entry.action, entry.target) })),
-      };
-    });
-  }
-  // Lets an account into the test channel (BETA_ORIGIN) or out of it: { on: boolean }.
-  const beta = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/beta$/.exec(path);
-  if (beta && method === "POST") {
-    if (typeof input.on !== "boolean") return reply({ error: "invalid_request" }, 400);
-    return audited(env, by, "user.beta", `user:${beta[1]!}`, onOff(input.on), () => directory(() => dir.setBeta(beta[1]!, input.on as boolean)));
-  }
-  // Gives an account the right to create workspaces, as a code would, or takes it back: { on: boolean }.
-  const mayCreate = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/may-create$/.exec(path);
-  if (mayCreate && method === "POST") {
-    if (typeof input.on !== "boolean") return reply({ error: "invalid_request" }, 400);
-    return audited(env, by, "user.may_create", `user:${mayCreate[1]!}`, onOff(input.on), () => directory(() => dir.setMayCreate(mayCreate[1]!, input.on as boolean)));
-  }
-  // Overrides an account's Stripe billing environment: { env: "test" | "live" | null }.
-  const billingEnv = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/billing-env$/.exec(path);
-  if (billingEnv && method === "POST") {
-    if (input.env !== null && input.env !== "test" && input.env !== "live") return reply({ error: "invalid_billing_env" }, 400);
-    const targetSub = billingEnv[1]!;
-    return audited(env, by, "user.billing_env", `user:${targetSub}`, input.env === null ? "default" : input.env, () =>
-      directory(async () => {
-        const config = parseStripeConfig(env);
-        const nextEnv = input.env ?? config?.default_env ?? "live";
-        if (nextEnv !== "live") {
-          const ctx = await readDirectory(env, (d) => d.billingDeleteContext(targetSub));
-          const liveCtx: BillingDeleteContext = {
-            ...ctx,
-            customers: ctx.customers.filter((c) => c.env === "live"),
-            pending: ctx.pending.filter((p) => p.env === "live"),
-          };
-          if (liveCtx.customers.length > 0 || liveCtx.pending.length > 0) {
-            const checked = await verifyBillingBeforeDelete(dir, config, liveCtx, "check");
-            if (checked.blocked) return fail(409, "active_subscription");
-          }
-        }
-        return dir.adminSetBillingEnv(targetSub, input.env);
-      }),
-    );
-  }
-  // Blocks an account (signs it out everywhere) or lets it back: { on: boolean }. Not the operator's own, nor ADMIN_EMAIL's
-  // (with Access, others of the team operate the console too).
-  const block = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/block$/.exec(path);
-  if (block && method === "POST") {
-    if (typeof input.on !== "boolean") return reply({ error: "invalid_request" }, 400);
-    if (block[1] === actor.sub || (await dir.isAdminAccount(block[1]!))) {
-      logAdminDenied({ path, method, status: 403, reason: "protected_account", actor: by, key_prefix: actor.key?.prefix ?? null });
-      return reply({ error: "forbidden" }, 403);
-    }
-    return audited(env, by, "user.block", `user:${block[1]!}`, onOff(input.on), () => blockAccount(env, block[1]!, input.on as boolean));
-  }
-  if (path === "/v1/admin/workspaces" && method === "GET") {
-    const ask = adminPage(request);
-    if (ask instanceof Response) return ask;
-    if (ask) return directory(() => dir.adminWorkspacesPage(ask));
-    return directory(async () => ({ workspaces: await dir.adminWorkspaces() }));
-  }
-  // One user's page, read alone: its sub, or `email:<address>` (an email given rights), URL-encoded.
-  const userItem = RE_USER_ITEM.exec(path);
-  if (userItem && method === "GET") {
-    let id: string;
-    try {
-      id = decodeURIComponent(userItem[1]!);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    // (an account's id, at most 128; an email given rights, `email:` and at most 64@190: directory/admin.ts setPending)
-    if (id.length > "email:".length + 255) return reply({ error: "invalid_request" }, 400);
-    return directory(async () => {
-      const found = await dir.adminUser(id);
-      return "user" in found && !canSeeInviteCodes ? { ...found, codes: found.codes.map((c) => ({ ...c, code: redactInviteCode(c.code) })) } : found;
-    });
-  }
-  // One workspace's page, read alone.
-  const wsItem = RE_WS_ITEM.exec(path);
-  if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
-  // One workspace's devices (last `days` days from Directory, default 31, max 365) and members' active Account DO sessions (read-only).
-  const wsDevices = RE_WS_DEVICES.exec(path);
-  if (wsDevices && method === "GET") {
-    const rawDays = new URL(request.url).searchParams.get("days");
-    const days = rawDays === null ? 31 : /^[0-9]+$/.test(rawDays) ? Number(rawDays) : NaN;
-    if (!Number.isInteger(days) || days < 1 || days > 365) return reply({ error: "invalid_days" }, 400);
-    return directory(async () => {
-      const { devices, members } = await readDirectory(env, (d) => d.adminDevices(wsDevices[1]!, days));
-      const sessions: { sub: string; email: string; role: Role; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] = [];
-      for (let i = 0; i < members.length; i += 16) {
-        const batch = await Promise.all(
-          members.slice(i, i + 16).map(async (m) => {
-            const rows = await onceMore(() => env.ACCOUNTS.getByName(m.sub).adminSessions());
-            return rows.map((s) => ({ sub: m.sub, email: m.email, role: m.role, ...s }));
-          }),
-        );
-        for (const rows of batch) sessions.push(...rows);
-      }
-      return { devices, sessions };
-    });
-  }
-  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }, and with
-  // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
-  // transaction. That transaction notes `workspace.create`, then `workspace.provision_key_create` (the key itself in this answer alone).
-  if (path === "/v1/admin/workspaces" && method === "POST") return directory(() => dir.adminCreateWorkspace(actor.sub, input, by));
-  // Its limits: { members?, stations?, cloud_stations?, cloud_station_size?, storage_gib?, replica_monthly_puts? }; { reset: true } back to its creator's plan.
-  const limits = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/limits$/.exec(path);
-  if (limits && method === "POST") {
-    const isReset = input.reset === true || (input.members === null && input.cloud_stations === undefined && input.cloud_station_size === undefined && input.storage_gib === undefined && input.replica_monthly_puts === undefined);
-    const detail = isReset
-      ? "reset"
-      : [
-          input.members !== undefined ? `members=${String(input.members)}` : "",
-          input.stations !== undefined ? `stations=${String(input.stations)}` : "",
-          input.cloud_stations !== undefined ? `cloud_stations=${String(input.cloud_stations)}` : "",
-          input.cloud_station_size !== undefined ? `cloud_station_size=${String(input.cloud_station_size)}` : "",
-          input.storage_gib !== undefined ? `storage_gib=${String(input.storage_gib)}` : "",
-          input.replica_monthly_puts !== undefined ? `replica_monthly_puts=${String(input.replica_monthly_puts)}` : "",
-        ].filter(Boolean).join(" ");
-    return audited(env, by, "workspace.limits", `workspace:${limits[1]!}`, detail, () => directory(() => dir.adminSetLimits(limits[1]!, input)));
-  }
-  // Owners put in by the admin, not in it: { emails } (a company whose owner left); told by mail as members added are.
-  const owners = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/owners$/.exec(path);
-  if (owners && method === "POST") {
-    const emails = Array.isArray(input.emails) ? input.emails.map(String).join(", ") : "";
-    return audited(env, by, "workspace.owners", `workspace:${owners[1]!}`, emails, () => directory(async () => {
-      const { mail, ...made } = await dir.adminAddOwners(actor.sub, owners[1]!, input.emails);
-      return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), owners[1]!, mail) };
-    }));
-  }
-  // An email added that has not signed in yet, taken back: { email }.
-  const addedRemove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/added\/remove$/.exec(path);
-  if (addedRemove && method === "POST") return audited(env, by, "workspace.added_remove", `workspace:${addedRemove[1]!}`, text(input.email).trim().toLowerCase(), () => directory(() => dir.adminRemoveAdded(addedRemove[1]!, input.email)));
-  // A station's enrollment for a company's workspace before any owner is in it, the admin not in it: { name }. The
-  // stable channel's installer.
-  const enroll = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/enrollments$/.exec(path);
-  if (enroll && method === "POST") return audited(env, by, "workspace.enroll", `workspace:${enroll[1]!}`, text(input.name).trim(), () => directory(async () => withCommands(env, await dir.adminEnrollment(actor.sub, enroll[1]!, input.name), false, enrollLang(input, request))));
-  // A workspace's provisioning keys: listed, created ({ name, days? }), or revoked, by its owners and admins; also by a
-  // platform operator (the console's own session, or a key with `workspaces:provision`, `workspaces:admin` or `*`)
-  // when the workspace was made letting them (`operator_provision`, until its owners turn it off), never added to it.
-  // A key with `read` alone only for workspaces its account owns or admins.
-  const allowOperatorProvision = !actor.key || scopeSatisfies(actor.key.scopes, ["workspaces:provision"]);
-  const logIfDenied = (response: Response) => {
-    if (response.status === 403) {
-      logAdminDenied({ path, method, status: 403, reason: "forbidden", actor: by, key_prefix: actor.key?.prefix ?? null });
-    }
-    return response;
-  };
-  const provisionKeys = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys$/.exec(path);
-  if (provisionKeys && method === "GET") return logIfDenied(await directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true, allowOperatorProvision)) })));
-  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone), in the same
-  // SQLite transaction as the key's row.
-  if (provisionKeys && method === "POST") return logIfDenied(await directory(() => dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true, by, allowOperatorProvision)));
-  // Noted as `<prefix> · <id> · <name>`, once, in the same SQLite transaction as `UPDATE revoked_at`.
-  const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
-  if (revokeProvisionKey && method === "POST") {
-    return logIfDenied(await directory(async () => {
-      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by, allowOperatorProvision);
-      return { id: done.id, name: done.name, prefix: done.prefix, ok: true };
-    }));
-  }
-  // Deletes a workspace as its owner would: its stations are let go, its people told.
-  const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
-  if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(async () => {
-    await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
-    await revokeRetiredBestEffort(env);
-  }));
-  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled?: boolean, transport_mode?: "hybrid" | "hub_only" | null, platform_hub_opt_in?: boolean }.
-  const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
-  if (wsHub && method === "POST") {
-    const hasEnabled = input.enabled !== undefined;
-    const hasPlatformOptIn = input.platform_hub_opt_in !== undefined;
-    if ((!hasEnabled && !hasPlatformOptIn) || (hasEnabled && typeof input.enabled !== "boolean") || (hasPlatformOptIn && typeof input.platform_hub_opt_in !== "boolean")) {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    const detail = [
-      hasEnabled ? onOff(input.enabled as boolean) : "",
-      hasPlatformOptIn ? `platform_hub_opt_in=${onOff(input.platform_hub_opt_in as boolean)}` : "",
-      typeof input.transport_mode === "string" ? `transport_mode=${input.transport_mode}` : input.transport_mode === null ? "transport_mode=hybrid" : "",
-    ].filter(Boolean).join(" ");
-    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceHub(
-      wsHub[1]!,
-      hasEnabled ? (input.enabled as boolean) : undefined,
-      input.transport_mode,
-      hasPlatformOptIn ? (input.platform_hub_opt_in as boolean) : undefined,
-    )));
-  }
-  // Enables or disables L4ES compute for a workspace (allowlist): { enabled: boolean }.
-  const wsL4es = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/l4es$/.exec(path);
-  if (wsL4es && method === "POST") {
-    if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
-    return audited(env, by, "workspace.l4es", `workspace:${wsL4es[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceL4es(wsL4es[1]!, input.enabled as boolean)));
-  }
-  // Turns a workspace's app switches on or off for its members, a merge of what it has: { chats_mine_only: boolean | null }.
-  const wsUi = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/ui-config$/.exec(path);
-  if (wsUi && method === "POST") {
-    const detail = Object.entries(input).map(([key, value]) => `${key}=${value === true ? "on" : "off"}`).join(" ");
-    return audited(env, by, "workspace.ui_config", `workspace:${wsUi[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceUiConfig(wsUi[1]!, input)));
-  }
-  // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
-  // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
-  // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).
-  const orgs = await cloudEnterprise().handleAdminOrgApi?.(env, path, method, input, actor.sub, by, actor.email);
-  if (orgs) return orgs;
-  if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
-  if (path === "/v1/admin/hub" && method === "POST") {
-    const detail = [typeof input.mode === "string" ? `mode=${input.mode}` : "", typeof input.url === "string" ? (input.url.trim() || "cleared") : ""].filter(Boolean).join(" · ");
-    return audited(env, by, "hub.config", "monoid-hub", detail, () => directory(() => dir.adminSetHubConfig(by, input)));
-  }
-  if (path === "/v1/admin/hub/rotate-key" && method === "POST") {
-    const force = input.force === true;
-    return audited(env, by, "hub.rotate_key", "monoid-hub", force ? "force" : "", () => directory(() => dir.adminRotateHubKey(by, force)));
-  }
-  if (path === "/v1/admin/hub/load" && method === "GET") {
-    return reply(await env.RELAY_LOAD.getByName("primary").hubView());
-  }
-  if (path === "/v1/admin/client-metrics" && method === "GET") {
-    return reply(await env.RELAY_LOAD.getByName("primary").clientMetricsView());
-  }
-  // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
-  // Read-only API keys (without `users` or `*`) receive redacted codes without redeemable links.
-  if (path === "/v1/admin/invite-codes" && method === "GET") {
-    const ask = adminPage(request);
-    if (ask instanceof Response) return ask;
-    if (ask) {
-      return directory(async () => {
-        const page = await dir.adminInviteCodesPage(ask, !canSeeInviteCodes);
-        return { ...page, codes: canSeeInviteCodes ? page.codes.map((c) => ({ ...c, ...inviteLinks(env, c.code) })) : page.codes };
-      });
-    }
-    return directory(async () => ({
-      codes: (await dir.inviteCodes()).map((c) =>
-        canSeeInviteCodes ? { ...c, ...inviteLinks(env, c.code) } : { ...c, code: redactInviteCode(c.code) },
-      ),
-    }));
-  }
-  // { note?, days?, beta?: boolean, cloud_stations?, cloud_station_size?, cloud_station_ttl_seconds?, platform_hub_opt_in?: boolean }
-  if (path === "/v1/admin/invite-codes" && method === "POST") {
-    if (input.beta !== undefined && input.beta !== null && typeof input.beta !== "boolean") return reply({ error: "invalid_request" }, 400);
-    const detail = [
-      text(input.note).trim(),
-      typeof input.days === "number" ? `days=${input.days}` : "",
-      input.beta === true ? "beta" : "",
-      typeof input.cloud_stations === "number" ? `cloud_stations=${input.cloud_stations}` : "",
-      typeof input.cloud_station_size === "string" ? `size=${input.cloud_station_size}` : "",
-      typeof input.cloud_station_ttl_seconds === "number" ? `ttl=${input.cloud_station_ttl_seconds}s` : "",
-      input.platform_hub_opt_in === true ? "platform_hub_opt_in" : "",
-    ].filter(Boolean).join(" · ");
-    let made = "";
-    const response = await directory(async () => {
-      const code = await dir.createInviteCode(actor.sub, input.note, input.days, input.beta === true, {
-        cloud_stations: input.cloud_stations,
-        cloud_station_size: input.cloud_station_size,
-        cloud_station_ttl_seconds: input.cloud_station_ttl_seconds,
-        platform_hub_opt_in: input.platform_hub_opt_in,
-      });
-      made = code.code;
-      return { ...code, ...inviteLinks(env, code.code) };
-    });
-    if (response.ok) await dir.recordAudit(by, "code.create", made, detail).catch(() => undefined);
-    return response;
-  }
-  // Bug reports about still.fail (feedback.ts), and marking where each is: { status }.
-  // Those the changelog fixes marked first (changelog.ts).
-  if (path === "/v1/admin/feedback" && method === "GET") {
-    return directory(async () => ({ feedback: await feedbackList(env, true) }));
-  }
-  const status = FEEDBACK_STATUS_PATH.exec(path);
-  if (status && method === "POST") return audited(env, by, "feedback.status", `feedback:${status[1]!}`, text(input.status), () => setFeedbackStatus(env, status[1]!, input.status));
-  // A reply to the session that reported it: { text }.
-  const replied = FEEDBACK_REPLY_PATH.exec(path);
-  if (replied && method === "POST") return audited(env, by, "feedback.reply", `feedback:${replied[1]!}`, "", () => replyToFeedback(env, replied[1]!, actor.email, input.text));
-  // One report whole, its logs too, by its id or its number (FB-12): any of them, not only those the list holds.
-  const item = /^\/v1\/admin\/feedback\/([A-Za-z0-9_-]{1,32})$/.exec(path);
-  if (item && method === "GET") {
-    const fixes = await changelogFixesNow(env);
-    return directory(async () => ({ item: await dir.adminFeedbackItem(item[1]!, fixes) }));
-  }
-  // How loaded the relays are (relay-load.ts).
-  if (path === "/v1/admin/relays" && method === "GET") return reply(await relaysLoad(env));
-  const relayCall = await relayAdmin(env, by, path, method, input);
-  if (relayCall) return relayCall;
-  const revoke = /^\/v1\/admin\/invite-codes\/([A-Za-z0-9-]{1,32})\/revoke$/.exec(path);
-  if (revoke && method === "POST") return audited(env, by, "code.revoke", revoke[1]!, "", () => directory(() => dir.revokeInviteCode(revoke[1]!)));
-  return notFound();
-}

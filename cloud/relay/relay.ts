@@ -1,6 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
 import type { RelayEnv as Env } from "./relay-worker";
-import { clock, nowSeconds } from "./auth";
 
 // A bounded shared service budget, never a Mesh membership authority.
 import { LIMITS } from "./limits";
@@ -56,6 +55,8 @@ const POLL_MS = 60_000;
 /** An admitted connection may take this long to reach the relay process (the Worker's dial timeout plus the handshake). */
 const DIAL_MS = 20_000;
 
+export const relayClock = { now: () => Date.now() };
+
 /**
  * Admits relay connections; it is not in their path. Frames go straight between the Worker and the relay process,
  * so this object sleeps between connects instead of being held (and billed) by every open socket and every frame.
@@ -69,7 +70,7 @@ export class RelayBudget extends DurableObject<Env> {
 
   /** Loads UTC minute/day quota counters while keeping the relay process baseline (`seen`, `processGen`) and `pending` intact across midnight. */
   protected load(): Quota {
-    const now = nowSeconds();
+    const now = Math.floor(relayClock.now() / 1000);
     const minute = Math.floor(now / 60),
       day = Math.floor(now / 86400);
     const kept = (this.quota ??= this.ctx.storage.kv.get<Quota>("quota"));
@@ -153,7 +154,7 @@ export class RelayBudget extends DurableObject<Env> {
       // A stopped container has no live process; advance process generation and zero the baseline.
       q.processGen = (q.processGen ?? 0) + 1;
       q.seen = { ...ZERO_COUNTERS };
-      this.reconcilePending(q, result, clock.now());
+      this.reconcilePending(q, result, relayClock.now());
     }
   }
 
@@ -210,7 +211,7 @@ export class RelayBudget extends DurableObject<Env> {
   async admit(): Promise<Refusal | null> {
     const read = await this.read();
     const q = this.load();
-    const now = clock.now();
+    const now = relayClock.now();
     const known = read.status === "ok" ? read.counters : read.status === "error" ? (q.seen ?? ZERO_COUNTERS) : ZERO_COUNTERS;
     const accepts = known.accepts;
     const open = Math.max(0, known.accepts - known.disconnects);
@@ -228,13 +229,13 @@ export class RelayBudget extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     const read = await this.read();
     const q = this.load();
-    const dialing = this.reconcilePending(q, read, clock.now());
+    const dialing = this.reconcilePending(q, read, relayClock.now());
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
       const destroyGen = q.processGen ?? 0;
       this.ctx.storage.kv.put("quota", q);
       await this.env.RELAY.getByName("primary").destroy();
-      const after = this.resetDestroyedProcess(destroyGen, clock.now());
+      const after = this.resetDestroyedProcess(destroyGen, relayClock.now());
       if ((after.pending?.length ?? 0) > 0 && (await this.ctx.storage.getAlarm()) === null) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while post-destroy dials remain pending
       }

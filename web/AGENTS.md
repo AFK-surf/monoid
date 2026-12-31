@@ -4,15 +4,12 @@
   public/mbui by `pion/app/scripts/web-app.sh`) on a canvas, over the
   core in the tab's worker (`src/core/worker.ts`). A page people use is made in the app, once for every screen, never
   here. What is left of the web's own is light and loads no app (`src/main.tsx`: signing in, Slack's way back, a
-  service's way back to the vault, a console's request to add a machine's station, a station's web service on a page;
-  `src/admin/` the operator's console), in Preact.
+  service's way back to the vault, a console's request to add a machine's station, a station's web service on a page),
+  in Preact.
 - No page makes a request of a station or the cloud: it names what it wants done (an operation of `shared/ops.ts`)
-  and draws the topics the core keeps current. The operator's console
-  (`src/admin/`) is the one exception: it calls its origin's `/v1/admin/*` and `/v1/events` itself and shares the account
-  store format. Keep its build free of the core, SQLite, iroh and the full catalog. Keep its views
-  (`src/admin/views/admin.ts`) usable in Node without Preact. Where the cloud serves them it reads the first page's counts, the lists a
-  page at a time and an item alone (`src/admin/pages.ts`), which `cloud/src/directory/admin-pages.ts` filters, sorts and
-  searches as those views do: a change to them is made in both, held by `cloud/test/admin-scale.test.ts`.
+  and draws the topics the core keeps current. The operator's console lives in `AFK-surf/monoid-enterprise`; this
+  repository retains `admin-build.ts`, `ui/`, styles, catalogs, and `src/app/auth-hint.ts` for its build and sign-in
+  compatibility.
 - `ui/` (`@stillfail/ui`) is the design system and stands alone: nothing of `src/` (its core, station, cloud,
   preferences); the app gives it what it needs through its setters. `ui/src/palette.ts` is the web's colours and
   `ui/src/tokens.ts` its type scale, lines and corners, the app's (`pion/ui`'s `sf` palette and tokens) kept the same by

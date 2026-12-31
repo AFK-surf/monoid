@@ -14,7 +14,7 @@ operator's, read from the environment as it starts, so one build serves any name
 | Google sign-in | Google with the operator's client, or any OpenID provider (`OIDC_ISSUER`); and codes sent to an email |
 | The relay's Container (`relay-worker.ts`, `Dockerfile`) | `iroh-relay` itself, on a name of its own (`RELAY_URL`) |
 | TLS, the hosts | A reverse proxy in front (Caddy, say) |
-| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog, and :17 for Classic mode adoption telemetry if GCP_TELEMETRY is set) |
+| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog) |
 
 ## Build
 
@@ -42,7 +42,7 @@ iroh-relay --config-path relay.toml             # HTTP on 127.0.0.1:3340; cloud/
 the cloud's names and sends `X-Forwarded-Proto` and `X-Forwarded-For` (Caddy does by default):
 
 ```
-cloud.example.com, admin.cloud.example.com, preview.cloud.example.com {
+cloud.example.com, preview.cloud.example.com {
 	reverse_proxy 127.0.0.1:8080
 }
 relay.cloud.example.com {
@@ -55,20 +55,19 @@ relay.cloud.example.com {
 | Variable | |
 | --- | --- |
 | `PUBLIC_ORIGIN` | The cloud: the web app and the API (`https://cloud.example.com`). Stations enroll with it; the web app needs nothing else, as it talks to the origin it is served from. |
-| `ORG_ORIGIN` | Optional HTTPS origin for the organization console, e.g. `https://org.example.com`. Use a separate host without a trailing slash. Route only `/v1/*` here. Serve the console separately. Leave unset to keep this host disabled. |
-| `ADMIN_ORIGIN`, `PREVIEW_ORIGIN` | The console's host and the preview host (stations' web services): each a name of its own. |
-| `RELAY_URL` | iroh-relay. More relays are the cloud's list, kept by its operator as it runs (on the console, or `POST /v1/admin/relays/put` and `/token` with `ADMIN_TOKEN`; a relay puts itself on it with a token: `cloud/relay-enroll.sh`), not a variable. |
+| `PREVIEW_ORIGIN` | The preview host (stations' web services): a name of its own. |
+| `RELAY_URL` | iroh-relay. More relays are the cloud's list, kept by its operator as it runs (`POST /v1/admin/relays/put` and `/token` with `ADMIN_TOKEN`; a relay puts itself on it with a token: `cloud/relay-enroll.sh`), not a variable. |
 | `PUBLIC_ORIGIN_ALIASES` | Other names of the cloud, answered the same (comma-separated). |
 | `AUTH_SIGNING_KEY`, `ADMIN_TOKEN` | 43 random characters or more each (`head -c 32 /dev/urandom \| basenc --base64url \| tr -d =`). |
 | `GRANT_SIGNING_JWK` | An Ed25519 private JWK with a `kid`: `node -e 'const k=require("crypto").generateKeyPairSync("ed25519").privateKey.export({format:"jwk"});console.log(JSON.stringify({...k,kid:"selfhost-1"}))'`. Keep it and the two above: losing them signs everyone out and makes stations distrust new grants. |
-| `ADMIN_EMAIL` | The console's admin. |
+| `ADMIN_EMAIL` | Optional operator email granted the `admin` self-hosted limits. |
 | `EMAIL_FROM`, `SMTP_URL`, `SMTP_HELO` | Signing in with a code sent to an email: from `EMAIL_FROM`, through `smtp://user:password@host:587` (STARTTLS, required) or `smtps://…:465`. Without `SMTP_URL` the codes are written to the log (`MAIL to …`): enough for a cloud only its operator signs in to, who reads its log. |
-| `L4ES_ORIGIN`, `L4ES_CLIENT_ID`, `L4ES_CLIENT_SECRET` | The L4ES service workspaces connect their compute from (its OAuth 2.0 issuer, default `https://l4es.afk.surf`; `http://` only on loopback) and this cloud's confidential client there: the id and secret L4ES gives as the client is registered with the redirect URI `$PUBLIC_ORIGIN/v1/l4es/callback`. Without them, connecting L4ES answers that it is not set up. The workerd outbound network must permit the service. |
 | `OUTBOUND_ALLOW`, `OUTBOUND_DENY`, `EXTRA_CA_CERTS` | Where the API may connect (workerd's network rules: `public`, `private`, `local` or CIDRs, comma-separated; default `public`, so nothing it is asked to fetch reaches the operator's own network), and a PEM file of certificates trusted beside the browsers' roots, by the API and the mail (an OpenID provider's or a relay's own CA). The mail reaches private and local addresses as well. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The OAuth client people sign in through, its redirect URI `$PUBLIC_ORIGIN/v1/auth/google/callback`: Google's, or with `OIDC_ISSUER` that provider's (its discovery document at `$OIDC_ISSUER/.well-known/openid-configuration`; a public client with PKCE needs no secret). `OIDC_NAME` is what the sign-in page calls it, `OIDC_ROLE_CLAIM` the claim of its ID token that says someone's role (the setup socket's `open_to_sign_in`). Its accounts are named apart from Google's (`oi-…`) and join one with the same email. |
 
-The API's other settings (`env.ts`: push, traces) are read from the environment under their own names too; settings
-that are JSON on Cloudflare (`STATUS_PAGES`) are not available.
+The API's other settings (`env.ts`: push) are read from the environment under their own names too; settings
+that are JSON on Cloudflare (`STATUS_PAGES`) are not available. Admin console, billing, L4ES, replica broker, Hub,
+Garden, enterprise org SSO, feedback, and production telemetry live exclusively in `AFK-surf/monoid-enterprise`.
 
 ### The setup socket
 
