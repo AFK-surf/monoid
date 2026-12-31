@@ -1183,3 +1183,60 @@ test "Monoid Garden settings: attachments are off till a manager turns them on, 
     sf::presenters_reset()
   }
 }
+
+///|
+test "members_node bar_actions: moves add-member action out of page_node into caller bar and keeps role/org gating" {
+  let mount_bar = fn(named : Bool, over : (sfbase::Source) -> sfbase::Source) -> (ui::Tester, Int) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let src = over(sffixture::fixture("settings"))
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    settings::frame(core, here())
+    let handed = signals::ref_new(0)
+    let bar_maker : signals::Ref[Option[(view::View) -> Unit]] = signals::ref_new(Option::None)
+    let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: named } }
+    let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.row(.Is(false), loc="src/sfpages/workspace_page_wbtest_test.pion@stillfail") |> ignore
+      let bar_slot = root.box(fn(_) { () }, loc="src/sfpages/workspace_page_wbtest_test.pion@stillfail")
+      bar_slot.row(.Is(true), loc="src/sfpages/workspace_page_wbtest_test.pion@stillfail") |> ignore
+      members_node(root, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=fn() { 820.0 }, bar_actions=fn(make, side) {
+        handed.v += 1
+        if !(side(sf::Look::Wide) > 0.0) { panic("bar_actions side height must be > 0") }
+        bar_maker.v = Some(make)
+      })
+      match bar_maker.v {
+        Some(make) => {
+          sf::pane_bar_actions_lent(bar_slot)
+          make(bar_slot)
+        }
+        Option::None => ()
+      }
+      sf::presented_nodes(root, loc="src/sfpages/workspace_page_wbtest_test.pion@stillfail")
+    }, w=820.0, h=680.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfpages/workspace_page_wbtest_test.pion@stillfail")
+    t.draw()
+    (t, handed.v)
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let (t, handed) = mount_bar(true, fn(s) { ws_changing(s, calls) })
+  if handed != 1 { panic("expected bar_actions called once, got \{handed}") }
+  let btns = t.all(.Button, label="添加成员")
+  if btns.length() != 1 { panic("expected exactly 1 添加成员 button via bar_actions, got \{btns.length()}") }
+  if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit/squeeze: " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | ")) }
+  // Member role hides button in bar_actions
+  let (tm, handed_m) = mount_bar(true, fn(s) { ws_changing(s, calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) }) })
+  if handed_m != 1 { panic("expected bar_actions called once for member, got \{handed_m}") }
+  if tm.all(.Button, label="添加成员").length() != 0 { panic("member must not see 添加成员") }
+  if !(tm.audit() == [] && tm.squeeze_faults() == []) { panic("member audit/squeeze: " + tm.audit().join(" | ") + " / " + tm.squeeze_faults().join(" | ")) }
+  // Org with allow_guests: false hides button in bar_actions
+  let org = settings::obj([("id", settings::str("o1")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::False)])
+  let (to, handed_o) = mount_bar(true, fn(s) { ws_changing(s, calls, workspace=fn(v) { ws_said(v, "org", org) }) })
+  if handed_o != 1 { panic("expected bar_actions called once for org, got \{handed_o}") }
+  if to.all(.Button, label="添加成员").length() != 0 { panic("org allow_guests=false must not see 添加成员") }
+  if !(to.audit() == [] && to.squeeze_faults() == []) { panic("org audit/squeeze: " + to.audit().join(" | ") + " / " + to.squeeze_faults().join(" | ")) }
+}
