@@ -1,17 +1,17 @@
 // What the `plugins` and `plugin` topics show of a station's answer to `GET /plugins` (pion/station-host host_plugins
 // `read_here`), 1:1 with `client/core-ts/src/plugins-view.ts` (`readOf`, `cut`, `tierOfGrant`, `pluginsValue`,
-// `pluginValue`): a page of rows and one plugin whole, each held to what a topic may send whatever the registry holds,
-// never carrying the registry's or a manifest's text. The registry is read by `plugin_registry` itself
-// (`parse_registry`, which takes only its one text); lengths are counted in UTF-8 bytes, each character as it would be
+// `pluginValue`): a page of rows and one plugin whole, emitted directly as `core_bus` typed views and held to what a
+// topic may send whatever the registry holds, never carrying the registry's or a manifest's text. The registry is read
+// by `plugin_registry` itself (`parse_registry`); lengths are counted in UTF-8 bytes, each character as it would be
 // escaped at most (`plugins_cost`), so both cores cut at the same place.
 
-import "base_codec"
+import "base_codec" as bc
+import "core_bus" as cb
 import "plugin_proto" as proto
 import "plugin_registry" as reg
 
 /// Rows a page holds at most (`PAGE_SIZE`).
 pub let PLUGINS_PAGE_SIZE : Int = 64
-/// Grants a plugin's page lists at most (`MOST_PERMISSIONS`), and what `plugins-view.ts` holds the rest to.
 let PLUGIN_MOST_PERMISSIONS : Int = 32
 let PLUGIN_MOST_PARAMS : Int = 16
 let PLUGIN_PARAM_BYTES : Int = 128
@@ -41,31 +41,38 @@ pub struct PluginsViewer {
   can_sign : Bool
 }
 
-fn pv_str(v : Option[base_codec::Json]) -> String {
-  match v {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
+fn pv_get(v : bc::Json, k : String) -> Option[bc::Json] { bc::json_get(v, k) }
+
+fn pv_str(v : Option[bc::Json]) -> String {
+  match v { Some(bc::Json::Str(s)) => s; _ => "" }
+}
+
+fn pv_s(o : bc::Json, k : String) -> String { pv_str(pv_get(o, k)) }
+
+fn pv_arr(o : bc::Json, k : String) -> Array[bc::Json] {
+  match pv_get(o, k) { Some(bc::Json::Arr(xs)) => xs; _ => [] }
+}
+
+fn pv_is_obj(v : bc::Json) -> Bool { v is bc::Json::Obj(_) }
+
+fn pv_obj_of(text : String) -> Option[bc::Json] {
+  match bc::json_parse(text) {
+    bc::JsonParseResult::Ok(j) => if pv_is_obj(j) { Some(j) } else { None }
+    _ => None
   }
 }
 
-fn pv_arr(v : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  match v {
-    Some(base_codec::Json::Arr(xs)) => xs
+fn pv_granted_of(granted : String) -> Array[bc::Json] {
+  match bc::json_parse(granted) {
+    bc::JsonParseResult::Ok(bc::Json::Arr(xs)) => xs
     _ => []
   }
 }
 
-fn pv_is_obj(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Obj(_) => true
-    _ => false
-  }
-}
-
 /// `nat`: a whole number a JS number holds exactly, not below 0; else 0.
-fn pv_nat(v : Option[base_codec::Json]) -> Int64 {
-  match v {
-    Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n { n.to_int64() } else { 0L }
+fn pv_nat(o : bc::Json, k : String) -> Int64 {
+  match pv_get(o, k) {
+    Some(bc::Json::Num(n, _)) => if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n { n.to_int64() } else { 0L }
     _ => 0L
   }
 }
@@ -74,54 +81,39 @@ fn pv_state_known(s : String) -> Bool {
   s == "ready" || s == "disabled" || s == "quarantined" || s == "needs_reapproval" || s == "invalid"
 }
 
+fn pv_cap(len : Int, max : Int) -> Int { if len < max { len } else { max } }
+
 /// A station's answer to `GET /plugins` of workspace `ws`, read (`readOf`); None where it is not one.
-pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[PluginsRead] {
-  if !pv_is_obj(answer) {
-    return None
-  }
-  let text = match base_codec::json_get(answer, "registry") {
-    Some(base_codec::Json::Str(t)) => t
+pub fn plugins_read_of(answer : bc::Json, ws : String) -> Option[PluginsRead] {
+  if !pv_is_obj(answer) { return None }
+  let text = match pv_get(answer, "registry") {
+    Some(bc::Json::Str(t)) => t
     _ => return None
   }
   let registry = match reg::parse_registry(text) {
     Ok(r) => r
     Err(_) => return None
   }
-  if registry.workspace != ws {
-    return None
-  }
-  // (what is kept of the rest is bounded whatever the station said: the first MAX_PLUGINS of each list, of plugins
-  // the registry has alone, their words cut as they are shown)
+  if registry.workspace != ws { return None }
   let installed : Map[String, Bool] = Map::new()
-  for e in registry.entries {
-    installed.set(e.id, true)
-  }
+  for e in registry.entries { installed.set(e.id, true) }
   let states : Map[String, (String, String)] = Map::new()
   let api_issues : Map[String, String] = Map::new()
-  let listed = pv_arr(base_codec::json_get(answer, "plugins"))
-  for i in 0..<(if listed.length() < reg::MAX_PLUGINS { listed.length() } else { reg::MAX_PLUGINS }) {
+  let listed = pv_arr(answer, "plugins")
+  for i in 0..<pv_cap(listed.length(), reg::MAX_PLUGINS) {
     let p = listed[i]
-    if !pv_is_obj(p) {
-      continue
-    }
-    match base_codec::json_get(p, "id") {
-      Some(base_codec::Json::Str(id)) =>
+    if !pv_is_obj(p) { continue }
+    match pv_get(p, "id") {
+      Some(bc::Json::Str(id)) =>
       if installed.get(id).is_some() {
-        let s = pv_str(base_codec::json_get(p, "state"))
-        states.set(id, (if pv_state_known(s) { s } else { "invalid" }, plugins_cut(pv_str(base_codec::json_get(p, "why")), PLUGIN_WHY_BYTES)))
-        let issues = pv_arr(base_codec::json_get(p, "apiIssues"))
-        let cap = if issues.length() < 32 { issues.length() } else { 32 }
-        for k in 0..<cap {
+        let s = pv_s(p, "state")
+        states.set(id, (if pv_state_known(s) { s } else { "invalid" }, plugins_cut(pv_s(p, "why"), PLUGIN_WHY_BYTES)))
+        let issues = pv_arr(p, "apiIssues")
+        for k in 0..<pv_cap(issues.length(), 32) {
           let issue = issues[k]
-          if !pv_is_obj(issue) {
-            continue
-          }
-          if pv_str(base_codec::json_get(issue, "path")).contains("provider") {
-            let code = plugins_cut(pv_str(base_codec::json_get(issue, "code")), PLUGIN_KEY_BYTES)
-            if code != "" {
-              api_issues.set(id, code)
-              break
-            }
+          if pv_is_obj(issue) && pv_s(issue, "path").contains("provider") {
+            let code = plugins_cut(pv_s(issue, "code"), PLUGIN_KEY_BYTES)
+            if code != "" { api_issues.set(id, code); break }
           }
         }
       }
@@ -129,116 +121,75 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
     }
   }
   let quarantines : Map[String, (String, Int64, Int64)] = Map::new()
-  let local = base_codec::json_get(answer, "local").unwrap_or(base_codec::json_null())
-  if pv_is_obj(local) {
-    let kept = pv_arr(base_codec::json_get(local, "plugins"))
-    for i in 0..<(if kept.length() < reg::MAX_PLUGINS { kept.length() } else { reg::MAX_PLUGINS }) {
-      let p = kept[i]
-      if !pv_is_obj(p) {
-        continue
-      }
-      let q = base_codec::json_get(p, "quarantined").unwrap_or(base_codec::json_null())
-      match base_codec::json_get(p, "id") {
-        Some(base_codec::Json::Str(id)) =>
-        if pv_is_obj(q) && installed.get(id).is_some() {
-          quarantines.set(id, (plugins_cut(pv_str(base_codec::json_get(q, "reason")), PLUGIN_REASON_BYTES), pv_nat(base_codec::json_get(q, "trap_count")), pv_nat(base_codec::json_get(q, "at_ms"))))
+  match pv_get(answer, "local") {
+    Some(local) => {
+      if pv_is_obj(local) {
+        let kept = pv_arr(local, "plugins")
+        for i in 0..<pv_cap(kept.length(), reg::MAX_PLUGINS) {
+          let p = kept[i]
+          if !pv_is_obj(p) { continue }
+          match (pv_get(p, "id"), pv_get(p, "quarantined")) {
+            (Some(bc::Json::Str(id)), Some(q)) =>
+            if pv_is_obj(q) && installed.get(id).is_some() {
+              quarantines.set(id, (plugins_cut(pv_s(q, "reason"), PLUGIN_REASON_BYTES), pv_nat(q, "trap_count"), pv_nat(q, "at_ms")))
+            }
+            _ => ()
+          }
         }
-        _ => ()
       }
     }
+    None => ()
   }
-  let head_ok = match base_codec::json_get(answer, "headOk") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let head_ok = pv_get(answer, "headOk") is Some(bc::Json::Bool(true))
   Some(PluginsRead::{ registry, head_ok, states, quarantines, api_issues })
 }
 
 // ---- lengths ----
 
-/// The bytes of the UTF-8 character `b` begins.
 fn pv_char_len(b : Int) -> Int {
-  if b < 128 {
-    1
-  } else if b >= 240 {
-    4
-  } else if b >= 224 {
-    3
-  } else if b >= 192 {
-    2
-  } else {
-    1
-  }
+  if b < 128 { 1 } else if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
 }
 
 /// What a character costs (`cost`): its UTF-8 bytes, a quote or backslash 2, a control 6.
 fn plugins_cost(b : Int, len : Int) -> Int {
-  if len > 1 {
-    len
-  } else if b < 32 || b == 127 {
-    6
-  } else if b == 34 || b == 92 {
-    2
-  } else {
-    1
-  }
+  if len > 1 { len } else if b < 32 || b == 127 { 6 } else if b == 34 || b == 92 { 2 } else { 1 }
 }
 
-/// The cost of `s` whole.
-fn plugins_cost_of(s : String) -> Int {
+fn plugins_cut_cost(s : String, most : Int, limit : Bool) -> (String, Int) {
   let mut used = 0
   let mut i = 0
   while i < s.length() {
     let b = s.code_unit_at(i) & 0xFF
-    let n = if i + pv_char_len(b) > s.length() { s.length() - i } else { pv_char_len(b) }
-    used += plugins_cost(b, n)
-    i += n
-  }
-  used
-}
-
-/// `s` as long as it costs at most `most`, cut before the first character that would cost more (`cut`).
-pub fn plugins_cut(s : String, most : Int) -> String {
-  let mut used = 0
-  let mut i = 0
-  while i < s.length() {
-    let b = s.code_unit_at(i) & 0xFF
-    let n = if i + pv_char_len(b) > s.length() { s.length() - i } else { pv_char_len(b) }
+    let n = pv_cap(pv_char_len(b), s.length() - i)
     let c = plugins_cost(b, n)
-    if used + c > most {
-      return s.slice(0, i)
-    }
+    if limit && used + c > most { return (s.slice(0, i), used) }
     used += c
     i += n
   }
-  s
+  (s, used)
 }
 
-/// `s` where it is printable text of at most `most` UTF-8 bytes, else empty (`fits`).
-fn pv_fits(v : Option[base_codec::Json], most : Int) -> String {
-  let s = match v {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return ""
-  }
+fn plugins_cost_of(s : String) -> Int { plugins_cut_cost(s, 0, false).1 }
+
+/// `s` as long as it costs at most `most`, cut before the first character that would cost more (`cut`).
+pub fn plugins_cut(s : String, most : Int) -> String { plugins_cut_cost(s, most, true).0 }
+
+fn pv_fits_str(s : String, most : Int) -> String {
   for i in 0..<s.length() {
     let b = s.code_unit_at(i) & 0xFF
-    if b < 32 || b == 127 {
-      return ""
-    }
+    if b < 32 || b == 127 { return "" }
   }
   if s.length() <= most { s } else { "" }
 }
 
-/// A manifest's name and summary, where they fit (`shownOf`).
-fn pv_shown_of(manifest : String) -> (String, String) {
-  match base_codec::json_parse(manifest) {
-    base_codec::JsonParseResult::Ok(m) =>
-    if pv_is_obj(m) {
-      (pv_fits(base_codec::json_get(m, "name"), PLUGIN_NAME_BYTES), pv_fits(base_codec::json_get(m, "summary"), PLUGIN_SUMMARY_BYTES))
-    } else {
-      ("", "")
-    }
-    base_codec::JsonParseResult::Err(_) => ("", "")
+fn pv_fits(o : bc::Json, k : String, most : Int) -> String {
+  match pv_get(o, k) { Some(bc::Json::Str(s)) => pv_fits_str(s, most); _ => "" }
+}
+
+fn pv_shown_of(m : Option[bc::Json]) -> (String, String) {
+  match m {
+    Some(o) => (pv_fits(o, "name", PLUGIN_NAME_BYTES), pv_fits(o, "summary", PLUGIN_SUMMARY_BYTES))
+    None => ("", "")
   }
 }
 
@@ -247,170 +198,81 @@ pub let PLUGIN_ROW_VIEWS : Int = 2
 /// The chat-list views a single plugin row may list, at most.
 pub let PLUGIN_CHAT_LIST_ROW_VIEWS : Int = 8
 
-/// The titles of the views of `slot` `granted` (an entry's `granted_caps`) gives (`viewsGranted`): `ui.view` of two
-/// words, the slot and the title (`plugin_proto` grants.pion `grant_key`).
-fn pv_views_granted(granted : String, slot : String) -> Array[String] {
+fn pv_views_granted(all : Array[bc::Json], slot : String) -> Array[String] {
   let out : Array[String] = []
-  let all = match base_codec::json_parse(granted) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
-    _ => return out
-  }
   for g in all {
-    if !pv_is_obj(g) || pv_str(base_codec::json_get(g, "key")) != "ui.view" {
-      continue
-    }
-    let params = pv_arr(base_codec::json_get(g, "params"))
-    if params.length() != 2 || pv_str(Some(params[0])) != slot {
-      continue
-    }
-    match params[1] {
-      base_codec::Json::Str(t) => out.push(t)
-      _ => ()
+    if !pv_is_obj(g) || pv_s(g, "key") != "ui.view" { continue }
+    let params = pv_arr(g, "params")
+    if params.length() == 2 && pv_str(Some(params[0])) == slot {
+      match params[1] { bc::Json::Str(t) => out.push(t); _ => () }
     }
   }
   out
 }
 
-/// A view's title: the empty one where it names none; None where it is no text.
-fn pv_view_title(v : base_codec::Json) -> Option[String] {
-  match base_codec::json_get(v, "title") {
-    Some(base_codec::Json::Str(t)) => Some(t)
+fn pv_view_title(v : bc::Json) -> Option[String] {
+  match pv_get(v, "title") {
+    Some(bc::Json::Str(t)) => Some(t)
     Some(_) => None
     None => Some("")
   }
 }
 
-/// The ids of the sidebar applets a plugin was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as
-/// `plugin_proto`'s manifest has one, as `proto::effective_manifest` cuts them: by its title, none of two that share
-/// one), `PLUGIN_ROW_VIEWS` at most (`shownOf`'s `views`).
-fn pv_views_of(manifest : String, granted : String) -> Array[String] {
-  let out : Array[String] = []
-  let m = match base_codec::json_parse(manifest) {
-    base_codec::JsonParseResult::Ok(m) => m
-    base_codec::JsonParseResult::Err(_) => return out
+fn pv_contributes(m : Option[bc::Json]) -> Option[bc::Json] {
+  match m {
+    Some(o) =>
+    match pv_get(o, "contributes") {
+      Some(c) => if pv_is_obj(c) { Some(c) } else { None }
+      None => None
+    }
+    None => None
   }
-  let applets : Array[base_codec::Json] = []
-  match base_codec::json_get(m, "contributes") {
-    Some(c) =>
-    if pv_is_obj(c) {
-      for v in pv_arr(base_codec::json_get(c, "views")) {
-        if pv_is_obj(v) && pv_str(base_codec::json_get(v, "slot")) == "sidebar_applet" {
-          applets.push(v)
-        }
-      }
-    }
-    None => ()
-  }
-  if applets.length() == 0 {
-    return out
-  }
-  let given = pv_views_granted(granted, "sidebar_applet")
-  for v in applets {
-    if out.length() >= PLUGIN_ROW_VIEWS {
-      break
-    }
-    let title = match pv_view_title(v) {
-      Some(t) => t
-      None => continue
-    }
-    let mut same = 0
-    for x in applets {
-      match pv_view_title(x) {
-        Some(t) => if t == title { same += 1 }
-        None => ()
-      }
-    }
-    let id = pv_str(base_codec::json_get(v, "id"))
-    if same == 1 && given.contains(title) && pv_is_view_id(id) {
-      out.push(id)
-    }
-  }
-  out
 }
 
-/// The granted views of a titled slot (`main_page`, `chat_list`), `max_views` at most.
-fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String, max_views : Int) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let m = match base_codec::json_parse(e.manifest_json) {
-    base_codec::JsonParseResult::Ok(m) => m
-    base_codec::JsonParseResult::Err(_) => return out
-  }
-  let pages : Array[base_codec::Json] = []
-  match base_codec::json_get(m, "contributes") {
-    Some(c) =>
-    if pv_is_obj(c) {
-      for v in pv_arr(base_codec::json_get(c, "views")) {
-        if pv_is_obj(v) && pv_str(base_codec::json_get(v, "slot")) == slot {
-          pages.push(v)
-        }
+/// Granted views of `slot` (`sidebar_applet`, `main_page`, `chat_list`), capped at `max_views`.
+fn pv_slot_views(m : Option[bc::Json], granted : Array[bc::Json], slot : String, max_views : Int) -> Array[cb::TypedPluginSlotView] {
+  let out : Array[cb::TypedPluginSlotView] = []
+  let pages : Array[bc::Json] = []
+  match pv_contributes(m) {
+    Some(c) => {
+      for v in pv_arr(c, "views") {
+        if pv_is_obj(v) && pv_s(v, "slot") == slot { pages.push(v) }
       }
     }
     None => ()
   }
-  if pages.length() == 0 {
-    return out
-  }
-  let given = pv_views_granted(e.granted_caps, slot)
+  if pages.length() == 0 { return out }
+  let given = pv_views_granted(granted, slot)
   for v in pages {
-    if out.length() >= max_views {
-      break
-    }
-    let title = match pv_view_title(v) {
-      Some(t) => t
-      None => continue
-    }
+    if out.length() >= max_views { break }
+    let title = match pv_view_title(v) { Some(t) => t; None => continue }
     let mut same = 0
     for x in pages {
-      match pv_view_title(x) {
-        Some(t) => if t == title { same += 1 }
-        None => ()
-      }
+      if pv_view_title(x) == Some(title) { same += 1 }
     }
-    let id = pv_str(base_codec::json_get(v, "id"))
+    let id = pv_s(v, "id")
     if same == 1 && given.contains(title) && pv_is_view_id(id) {
-      let fields = [
-        ("id", base_codec::json_str(id)),
-        ("title", base_codec::json_str(pv_fits(Some(base_codec::json_str(title)), PLUGIN_NAME_BYTES))),
-      ]
-      let icon = pv_str(base_codec::json_get(v, "icon"))
-      if proto::is_icon_name(icon) {
-        fields.push(("icon", base_codec::json_str(icon)))
-      }
-      out.push(base_codec::json_obj(fields))
+      let icon = pv_s(v, "icon")
+      out.push(cb::TypedPluginSlotView::{
+        id,
+        title: pv_fits_str(title, PLUGIN_NAME_BYTES),
+        icon: if proto::is_icon_name(icon) { Some(icon) } else { None },
+      })
     }
   }
   out
 }
 
-/// The granted full-width main-pane views (`contributes.views[]` of slot `main_page`), `PLUGIN_ROW_VIEWS` at most.
-fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
-  pv_slot_views_json(e, "main_page", PLUGIN_ROW_VIEWS)
-}
-
-/// The granted full-width chat-list views (`contributes.views[]` of slot `chat_list`), `PLUGIN_CHAT_LIST_ROW_VIEWS` at most.
-fn pv_chat_list_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
-  pv_slot_views_json(e, "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS)
-}
-
-fn pv_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for v in pv_views_of(e.manifest_json, e.granted_caps) {
-    out.push(base_codec::json_str(v))
-  }
-  out
+fn pv_opt_slots(xs : Array[cb::TypedPluginSlotView]) -> Option[cb::Rows[cb::TypedPluginSlotView]] {
+  if xs.length() > 0 { Some(cb::Rows::of(xs)) } else { None }
 }
 
 /// Whether `s` is a view's id: `[a-z][a-z0-9_]{0,63}` (`plugin_proto` manifest.pion `is_ident`).
 fn pv_is_view_id(s : String) -> Bool {
-  if s.length() == 0 || s.length() > 64 {
-    return false
-  }
+  if s.length() == 0 || s.length() > 64 { return false }
   for i in 0..<s.length() {
     let c = s.code_unit_at(i)
-    let lower = c >= 97 && c <= 122
-    if !(lower || (i > 0 && ((c >= 48 && c <= 57) || c == 95))) {
-      return false
-    }
+    if !((c >= 97 && c <= 122) || (i > 0 && ((c >= 48 && c <= 57) || c == 95))) { return false }
   }
   true
 }
@@ -436,209 +298,133 @@ pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
   }
 }
 
-/// What a plugin was granted, to show, and how many grants in all (`permissionsOf`).
-fn pv_permissions_of(granted : String) -> (Array[base_codec::Json], Int) {
-  let all = match base_codec::json_parse(granted) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
-    _ => return ([], 0)
-  }
+fn pv_permissions_of(all : Array[bc::Json]) -> (cb::Rows[cb::TypedPluginPermission], Int) {
   let mut left = PLUGIN_PARAMS_BUDGET
-  let out : Array[base_codec::Json] = []
+  let out : Array[cb::TypedPluginPermission] = []
   for g in all {
-    if out.length() >= PLUGIN_MOST_PERMISSIONS {
-      break
+    if out.length() >= PLUGIN_MOST_PERMISSIONS { break }
+    let (key, raw) = if pv_is_obj(g) {
+      let rs : Array[String] = []
+      for p in pv_arr(g, "params") { rs.push(pv_str(Some(p))) }
+      (pv_s(g, "key"), rs)
+    } else {
+      ("", [])
     }
-    let is_obj = pv_is_obj(g)
-    let key = if is_obj { pv_str(base_codec::json_get(g, "key")) } else { "" }
-    let raw : Array[String] = []
-    if is_obj {
-      for p in pv_arr(base_codec::json_get(g, "params")) {
-        raw.push(pv_str(Some(p)))
-      }
-    }
-    let params : Array[base_codec::Json] = []
-    let mut truncated = plugins_cut(key, PLUGIN_KEY_BYTES) != key
+    let params : Array[String] = []
+    let ckey = plugins_cut(key, PLUGIN_KEY_BYTES)
+    let mut truncated = ckey != key
     for p in raw {
-      if params.length() >= PLUGIN_MOST_PARAMS {
-        truncated = true
-        break
-      }
-      let c = plugins_cut(p, PLUGIN_PARAM_BYTES)
-      let n = plugins_cost_of(c)
-      if n > left {
-        truncated = true
-        break
-      }
-      if c != p {
-        truncated = true
-      }
+      if params.length() >= PLUGIN_MOST_PARAMS { truncated = true; break }
+      let (c, n) = plugins_cut_cost(p, PLUGIN_PARAM_BYTES, true)
+      if n > left { truncated = true; break }
+      if c != p { truncated = true }
       left -= n
-      params.push(base_codec::json_str(c))
+      params.push(c)
     }
-    let row : Array[(String, base_codec::Json)] = [
-      ("key", base_codec::json_str(plugins_cut(key, PLUGIN_KEY_BYTES))),
-      ("params", base_codec::json_arr(params)),
-      ("tier", base_codec::json_str(plugin_tier_of_grant(key, raw))),
-    ]
-    if truncated {
-      row.push(("truncated", base_codec::json_bool(true)))
-    }
-    out.push(base_codec::json_obj(row))
+    out.push(cb::TypedPluginPermission::{
+      key: ckey,
+      params: cb::Rows::of(params),
+      tier: plugin_tier_of_grant(key, raw),
+      truncated: if truncated { Some(true) } else { None },
+    })
   }
-  (out, all.length())
+  (cb::Rows::of(out), all.length())
 }
 
-/// What a speech-to-text provider may say of its audio (`STT_MODES`, `STT_FORMATS`, `STT_MOST_SEC`, `STT_DEFAULT_SEC`;
-/// `plugin_proto` manifest.pion's).
 let PV_STT_MODES : Array[String] = ["stream", "batch"]
-
 let PV_STT_FORMATS : Array[String] = ["pcm_s16le", "wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"]
 
-/// Whether `granted` gives a provider of kind `kind` (`providerGranted`).
-fn pv_provider_granted(granted : String, kind : String) -> Bool {
-  let all = match base_codec::json_parse(granted) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
-    _ => return false
-  }
+fn pv_provider_granted(all : Array[bc::Json], kind : String) -> Bool {
   for g in all {
-    if !pv_is_obj(g) || pv_str(base_codec::json_get(g, "key")) != "provider" {
-      continue
-    }
-    let params = pv_arr(base_codec::json_get(g, "params"))
-    if params.length() == 1 && pv_str(Some(params[0])) == kind {
-      return true
-    }
+    if !pv_is_obj(g) || pv_s(g, "key") != "provider" { continue }
+    let params = pv_arr(g, "params")
+    if params.length() == 1 && pv_str(Some(params[0])) == kind { return true }
   }
   false
 }
 
-/// What a speech-to-text provider the manifest names and `granted` gives says of its audio (`sttOf`): its mode,
-/// formats and longest recording, the defaults where it says none; None where it has none granted or says what the
-/// manifest's reader would refuse.
-pub fn plugin_stt_of(manifest : String, granted : String) -> Option[base_codec::Json] {
-  let m = match base_codec::json_parse(manifest) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => return None
-  }
-  let p = match base_codec::json_get(m, "contributes") {
-    Some(c) if pv_is_obj(c) =>
-    match base_codec::json_get(c, "provider") {
-      Some(x) if pv_is_obj(x) => x
+fn pv_stt_of(m : Option[bc::Json], granted : Array[bc::Json]) -> Option[cb::TypedPluginStt] {
+  let p = match pv_contributes(m) {
+    Some(c) =>
+    match pv_get(c, "provider") {
+      Some(x) => if pv_is_obj(x) { x } else { return None }
       _ => return None
     }
-    _ => return None
+    None => return None
   }
-  if pv_str(base_codec::json_get(p, "kind")) != "stt" || !pv_provider_granted(granted, "stt") {
-    return None
-  }
-  let mode = match base_codec::json_get(p, "mode") {
+  if pv_s(p, "kind") != "stt" || !pv_provider_granted(granted, "stt") { return None }
+  let mode = match pv_get(p, "mode") {
     None => "stream"
-    Some(base_codec::Json::Str(x)) if PV_STT_MODES.contains(x) => x
+    Some(bc::Json::Str(x)) => if PV_STT_MODES.contains(x) { x } else { return None }
     _ => return None
   }
-  let formats : Array[base_codec::Json] = []
-  match base_codec::json_get(p, "formats") {
-    None => formats.push(base_codec::json_str("pcm_s16le"))
-    Some(base_codec::Json::Arr(xs)) => {
-      if xs.length() == 0 || xs.length() > PV_STT_FORMATS.length() {
-        return None
-      }
-      let seen : Array[String] = []
+  let formats : Array[String] = []
+  match pv_get(p, "formats") {
+    None => formats.push("pcm_s16le")
+    Some(bc::Json::Arr(xs)) => {
+      if xs.length() == 0 || xs.length() > PV_STT_FORMATS.length() { return None }
       for x in xs {
         match x {
-          base_codec::Json::Str(f) if PV_STT_FORMATS.contains(f) && !seen.contains(f) => {
-            seen.push(f)
-            formats.push(base_codec::json_str(f))
-          }
+          bc::Json::Str(f) => if PV_STT_FORMATS.contains(f) && !formats.contains(f) { formats.push(f) } else { return None }
           _ => return None
         }
       }
     }
     _ => return None
   }
-  let most = match base_codec::json_get(p, "maxDurationSec") {
-    None => 300.0
-    Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n => n
+  let max_duration_sec = match pv_get(p, "maxDurationSec") {
+    None => 300
+    Some(bc::Json::Num(n, _)) => if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n { n.to_int() } else { return None }
     _ => return None
   }
-  Some(base_codec::json_obj([("mode", base_codec::json_str(mode)), ("formats", base_codec::Json::Arr(formats)), ("maxDurationSec", base_codec::json_int64(most.to_int64()))]))
+  Some(cb::TypedPluginStt::{ mode, formats: cb::Rows::of(formats), max_duration_sec })
 }
 
-/// What a `provider.runtime` plugin the manifest names and `granted` gives says of its runtime contract, parsed by
-/// `plugin_proto::parse_manifest` so client and station share one authority; None where ungranted or invalid.
-pub fn plugin_runtime_of(manifest : String, granted : String) -> Option[base_codec::Json] {
-  if !pv_provider_granted(granted, "runtime") {
-    return None
-  }
-  let m = match proto::parse_manifest(manifest) {
-    Ok(m) => m
-    Err(_) => return None
-  }
-  if m.contributes.provider != Some("runtime") {
-    return None
-  }
-  let rt = match m.contributes.runtime {
-    Some(rt) => rt
-    None => return None
-  }
-  let transports : Array[base_codec::Json] = []
-  for t in rt.transports {
-    transports.push(base_codec::json_str(t))
-  }
-  let caps : Array[base_codec::Json] = []
-  for cap in rt.capabilities {
-    caps.push(base_codec::json_str(cap))
-  }
-  let fields : Array[(String, base_codec::Json)] = []
-  if rt.label != "" {
-    fields.push(("label", base_codec::json_str(rt.label)))
-  }
-  fields.push(("transports", base_codec::Json::Arr(transports)))
-  fields.push(("framing", base_codec::json_str(rt.framing)))
-  fields.push(("capabilities", base_codec::Json::Arr(caps)))
-  Some(base_codec::json_obj(fields))
+fn pv_runtime_of(manifest : String, granted : Array[bc::Json], api_issue : Option[String]) -> Option[cb::TypedPluginRuntime] {
+  if !pv_provider_granted(granted, "runtime") { return None }
+  let m = match proto::parse_manifest(manifest) { Ok(m) => m; Err(_) => return None }
+  if m.contributes.provider != Some("runtime") { return None }
+  let rt = match m.contributes.runtime { Some(rt) => rt; None => return None }
+  Some(cb::TypedPluginRuntime::{
+    label: if rt.label != "" { Some(rt.label) } else { None },
+    transports: cb::Rows::of(rt.transports),
+    framing: rt.framing,
+    capabilities: cb::Rows::of(rt.capabilities),
+    api_issue,
+  })
+}
+
+/// What a `provider.runtime` plugin the manifest names and `granted` gives says of its runtime contract.
+pub fn plugin_runtime_of(manifest : String, granted : String) -> Option[cb::TypedPluginRuntime] {
+  pv_runtime_of(manifest, pv_granted_of(granted), None)
 }
 
 // ---- the topics ----
 
-fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String, base_codec::Json)] {
+fn pv_row_parts(read : PluginsRead, e : reg::InstalledPlugin) -> (cb::TypedPluginRow, String, Array[bc::Json]) {
+  let m = pv_obj_of(e.manifest_json)
+  let granted = pv_granted_of(e.granted_caps)
+  let (name, summary) = pv_shown_of(m)
   let state = match read.states.get(e.id) {
     Some(s) => s.0
     None => if read.head_ok { "invalid" } else { "needs_reapproval" }
   }
-  let out = [
-    ("id", base_codec::json_str(e.id)),
-    ("name", base_codec::json_str(pv_shown_of(e.manifest_json).0)),
-    ("version", base_codec::json_str(e.version)),
-    ("tier", base_codec::json_str(proto::tier_name(e.tier))),
-    ("enabled", base_codec::json_bool(e.enabled)),
-    ("state", base_codec::json_str(state)),
-    ("views", base_codec::Json::Arr(pv_views_json(e))),
-  ]
-  let main_pages = pv_main_pages_json(e)
-  if main_pages.length() > 0 {
-    out.push(("mainPages", base_codec::Json::Arr(main_pages)))
+  let views : Array[String] = []
+  for v in pv_slot_views(m, granted, "sidebar_applet", PLUGIN_ROW_VIEWS) { views.push(v.id) }
+  let row = cb::TypedPluginRow::{
+    id: e.id,
+    name,
+    version: e.version,
+    tier: proto::tier_name(e.tier),
+    enabled: e.enabled,
+    state,
+    views: cb::Rows::of(views),
+    main_pages: pv_opt_slots(pv_slot_views(m, granted, "main_page", PLUGIN_ROW_VIEWS)),
+    chat_list_views: pv_opt_slots(pv_slot_views(m, granted, "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS)),
+    stt: pv_stt_of(m, granted),
+    runtime: pv_runtime_of(e.manifest_json, granted, read.api_issues.get(e.id)),
   }
-  let chat_list_views = pv_chat_list_views_json(e)
-  if chat_list_views.length() > 0 {
-    out.push(("chatListViews", base_codec::Json::Arr(chat_list_views)))
-  }
-  match plugin_stt_of(e.manifest_json, e.granted_caps) {
-    Some(st) => out.push(("stt", st))
-    None => ()
-  }
-  match plugin_runtime_of(e.manifest_json, e.granted_caps) {
-    Some(base_codec::Json::Obj(fs)) => {
-      match read.api_issues.get(e.id) {
-        Some(code) => fs.push(("apiIssue", base_codec::json_str(code)))
-        None => ()
-      }
-      out.push(("runtime", base_codec::Json::Obj(fs)))
-    }
-    Some(rt) => out.push(("runtime", rt))
-    None => ()
-  }
-  out
+  (row, summary, granted)
 }
 
 /// The last page there can be (`LAST_PAGE`: `MAX_PLUGINS` / `PAGE_SIZE`): a page asked past it is said as it.
@@ -646,70 +432,69 @@ pub let PLUGINS_LAST_PAGE : Int = 2
 
 /// The `plugins` topic's value (`pluginsValue`): page `asked` of the station's plugins (`PLUGINS_LAST_PAGE` at most),
 /// by id.
-pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewer, asked : Int64) -> base_codec::Json {
+pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewer, asked : Int64) -> cb::TypedPluginsView {
   let page = if asked < 0L { 0 } else if asked > PLUGINS_LAST_PAGE.to_int64() { PLUGINS_LAST_PAGE } else { asked.to_int() }
   let entries = read.registry.entries
-  let rows : Array[base_codec::Json] = []
-  let from = page.to_int64() * PLUGINS_PAGE_SIZE.to_int64()
-  let mut i = from
-  while i < entries.length().to_int64() && i < from + PLUGINS_PAGE_SIZE.to_int64() {
-    rows.push(base_codec::json_obj(pv_row_fields(read, entries[i.to_int()])))
-    i += 1L
+  let rows : Array[cb::TypedPluginRow] = []
+  let from = page * PLUGINS_PAGE_SIZE
+  let end = pv_cap(entries.length(), from + PLUGINS_PAGE_SIZE)
+  for i in from..<end {
+    rows.push(pv_row_parts(read, entries[i]).0)
   }
-  base_codec::json_obj([
-    ("station", base_codec::json_str(station)),
-    ("epoch", base_codec::json_int64(read.registry.epoch)),
-    ("locked", base_codec::json_bool(viewer.locked)),
-    ("canWrite", base_codec::json_bool(viewer.can_write)),
-    ("canSign", base_codec::json_bool(viewer.can_sign)),
-    ("headOk", base_codec::json_bool(read.head_ok)),
-    ("total", base_codec::json_int(entries.length())),
-    ("page", base_codec::json_int(page)),
-    ("pageSize", base_codec::json_int(PLUGINS_PAGE_SIZE)),
-    ("plugins", base_codec::json_arr(rows)),
-  ])
+  cb::TypedPluginsView::{
+    station,
+    epoch: read.registry.epoch,
+    locked: viewer.locked,
+    can_write: viewer.can_write,
+    can_sign: viewer.can_sign,
+    head_ok: read.head_ok,
+    total: entries.length(),
+    page,
+    page_size: PLUGINS_PAGE_SIZE,
+    plugins: cb::Rows::of(rows),
+  }
 }
 
-/// The `plugin` topic's value (`pluginValue`): plugin `id` whole; null where it is not installed on the station.
-pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer, id : String) -> base_codec::Json {
+/// The `plugin` topic's value (`pluginValue`): plugin `id` whole; None where it is not installed on the station.
+pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer, id : String) -> Option[cb::TypedPluginView] {
   let mut found : Option[reg::InstalledPlugin] = None
   for e in read.registry.entries {
-    if e.id == id && found.is_none() {
-      found = Some(e)
-    }
+    if e.id == id { found = Some(e); break }
   }
-  let e = match found {
-    Some(e) => e
-    None => return base_codec::json_null()
+  let e = match found { Some(e) => e; None => return None }
+  let (row, summary, granted) = pv_row_parts(read, e)
+  let (permissions, permissions_total) = pv_permissions_of(granted)
+  let why = match read.states.get(id) { Some(s) => s.1; None => "" }
+  let quarantine = match read.quarantines.get(id) {
+    Some(q) => Some(cb::TypedPluginQuarantine::{ reason: plugins_cut(q.0, PLUGIN_REASON_BYTES), trap_count: q.1, at_ms: q.2 })
+    None => None
   }
-  let (permissions, total) = pv_permissions_of(e.granted_caps)
-  let out = pv_row_fields(read, e)
-  out.push(("station", base_codec::json_str(station)))
-  out.push(("epoch", base_codec::json_int64(read.registry.epoch)))
-  out.push(("locked", base_codec::json_bool(viewer.locked)))
-  out.push(("canWrite", base_codec::json_bool(viewer.can_write)))
-  out.push(("canSign", base_codec::json_bool(viewer.can_sign)))
-  out.push(("headOk", base_codec::json_bool(read.head_ok)))
-  out.push(("summary", base_codec::json_str(pv_shown_of(e.manifest_json).1)))
-  let why = match read.states.get(id) {
-    Some(s) => s.1
-    None => ""
-  }
-  out.push(("why", base_codec::json_str(plugins_cut(why, PLUGIN_WHY_BYTES))))
-  out.push(("wasmSha256", base_codec::json_str(e.wasm_sha256)))
-  out.push(("wasmSize", base_codec::json_int64(e.wasm_size)))
-  out.push(("installedBy", base_codec::json_str(e.installed_by)))
-  out.push(("installedEpoch", base_codec::json_int64(e.installed_epoch)))
-  out.push(("permissions", base_codec::json_arr(permissions)))
-  out.push(("permissionsTotal", base_codec::json_int(total)))
-  match read.quarantines.get(id) {
-    Some(q) =>
-    out.push(("quarantine", base_codec::json_obj([
-      ("reason", base_codec::json_str(plugins_cut(q.0, PLUGIN_REASON_BYTES))),
-      ("trapCount", base_codec::json_int64(q.1)),
-      ("atMs", base_codec::json_int64(q.2)),
-    ])))
-    None => ()
-  }
-  base_codec::json_obj(out)
+  Some(cb::TypedPluginView::{
+    id: row.id,
+    name: row.name,
+    version: row.version,
+    tier: row.tier,
+    enabled: row.enabled,
+    state: row.state,
+    views: row.views,
+    main_pages: row.main_pages,
+    chat_list_views: row.chat_list_views,
+    stt: row.stt,
+    runtime: row.runtime,
+    station,
+    epoch: read.registry.epoch,
+    locked: viewer.locked,
+    can_write: viewer.can_write,
+    can_sign: viewer.can_sign,
+    head_ok: read.head_ok,
+    summary,
+    why: plugins_cut(why, PLUGIN_WHY_BYTES),
+    wasm_sha256: e.wasm_sha256,
+    wasm_size: e.wasm_size,
+    installed_by: e.installed_by,
+    installed_epoch: e.installed_epoch,
+    permissions,
+    permissions_total,
+    quarantine,
+  })
 }

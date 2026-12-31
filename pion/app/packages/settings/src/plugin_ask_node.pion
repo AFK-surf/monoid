@@ -74,9 +74,15 @@ fn plugin_viewer(core : Core, ws : String, station : String) -> PluginStanding {
     Option::None => return if w.error is Some(_) { PluginStanding::NotManager } else { PluginStanding::Unknown }
   }
   let ps = (core.topic)("plugins", collections::ordered_map_from_array([("workspace", str(ws)), ("station", str(station))])).get()
-  match ps.value {
-    Some(_) if flag(ps.value, "canWrite") => PluginStanding::Approves
-    Some(_) => if flag(ps.value, "locked") { PluginStanding::OwnerDevice } else { PluginStanding::NotManager }
+  match (plugins_view_read.v)(ps.value) {
+    Some(v) =>
+    if v.can_write {
+      PluginStanding::Approves
+    } else if v.locked {
+      PluginStanding::OwnerDevice
+    } else {
+      PluginStanding::NotManager
+    }
     Option::None => if ps.error is Some(_) { PluginStanding::Unchecked } else { PluginStanding::Checking }
   }
 }

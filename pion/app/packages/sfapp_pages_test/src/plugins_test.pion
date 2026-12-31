@@ -666,3 +666,58 @@ test "plugins: runtime plugin add-account row gates on apiIssue, admin rights, a
   run_case("", true, false, true, "这台 station 暂未列出该插件，可能是没开实验开关或版本较旧，请开启开关或更新 station。")
   run_case("", true, true, false, "正在读取这台 station…")
 }
+
+///|
+test "plugins: readonly note updates reactively when locked flips with canWrite false" {
+  let locked_sig : signals::Signal[Bool] = signals::signal(false)
+  let base = sffixture::fixture("settings-ws-plugins-member")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      if name == "plugins" {
+        let on = locked_sig.get()
+        match got.value {
+          Some(codec::Json::Object(m)) => {
+            let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+            let it = collections::ordered_map_iter_lazy(m)
+            while true {
+              match (it.next)() {
+                Some((k, v)) => next.set(k, v)
+                None => break
+              }
+            }
+            next.set("canWrite", codec::Json::False)
+            next.set("locked", if on { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..got, value: Some(codec::Json::Object(next)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-ws-plugins-member", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  let role_msg = "只有工作区的所有者和管理员可以更改插件。"
+  let locked_msg = "安全模式下，只有工作区所有者本人的受信任设备可以更改插件。"
+  if t.find(role_msg) is Option::None { panic("initial unlocked readonly note, got: " + said()) }
+  locked_sig.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find(locked_msg) is Option::None || t.find(role_msg) is Some(_) {
+    panic("expected locked readonly note after flip false->true, got: " + said())
+  }
+  locked_sig.set(false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find(role_msg) is Option::None || t.find(locked_msg) is Some(_) {
+    panic("expected role readonly note after flip true->false, got: " + said())
+  }
+}

@@ -4,6 +4,7 @@
 // taken by `verify_registry` for its owner alone, and the pages a station's answer makes, value for value.
 
 import "base_codec"
+import "core_bus"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
 
@@ -111,11 +112,21 @@ test "plugins parity: a station's answer makes the TypeScript core's pages and p
     }
     let v = plp_viewer(c.1)
     let got = if c.2 == "page" {
-      plugins_value("st1", read, v, plp_int64(c.3))
+      let pv = plugins_value("st1", read, v, plp_int64(c.3))
+      let wire = core_bus::view_text(core_bus::TypedView::Plugins(pv)).1
+      plp_must(core_bus::same_view(core_bus::view_read("plugins", wire), Some(core_bus::TypedView::Plugins(pv))), c.0 + " page view_read roundtrip")
+      wire
     } else {
-      plugin_value("st1", read, v, c.3)
+      match plugin_value("st1", read, v, c.3) {
+        Some(pv) => {
+          let wire = core_bus::view_text(core_bus::TypedView::Plugin(pv)).1
+          plp_must(core_bus::same_view(core_bus::view_read("plugin", wire), Some(core_bus::TypedView::Plugin(pv))), c.0 + " plugin view_read roundtrip")
+          wire
+        }
+        None => "null"
+      }
     }
-    plp_eq(base_codec::json_stringify(got), base_codec::json_stringify(plp_json(c.4)), c.0 + " " + c.2 + " " + c.3)
+    plp_eq(got, base_codec::json_stringify(plp_json(c.4)), c.0 + " " + c.2 + " " + c.3)
   }
 }
 

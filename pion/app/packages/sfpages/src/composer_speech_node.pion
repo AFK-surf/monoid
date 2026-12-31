@@ -112,21 +112,19 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
     }
     sfbase::speech_source_set(src)
     let c = signals::untracked(choice)
-    let v = signals::untracked(plugin)
-    let formats : Array[String] = []
-    for f in settings::items(settings::field(v, "stt"), "formats") {
-      match f {
-        codec::Json::String(x) => formats.push(x)
-        _ => ()
-      }
+    let v = sfbase::plugin_detail_of(signals::untracked(plugin))
+    let formats : Array[String] = match v {
+      Some(p) => match p.stt { Some(s) => s.formats.items.to_array(); Option::None => [] }
+      Option::None => []
     }
+    let sha = match v { Some(p) => p.wasm_sha256; Option::None => "" }
     // (a provider built in: begun in the workspace in view, handed the person's choices for it)
     let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     let ws_now = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
       Some(x) => x.id
       Option::None => ""
     }
-    sfbase::speech_begin(src, draft, c, "", settings::text(v, "wasmSha256"), formats, fn(words) { speech_put(src, w, words) }, ws_now~, config=sfbase::speech_config_of(prefs, c.plugin))
+    sfbase::speech_begin(src, draft, c, "", sha, formats, fn(words) { speech_put(src, w, words) }, ws_now~, config=sfbase::speech_config_of(prefs, c.plugin))
   }
   let finish = fn(commit : Bool) {
     held.set(false)
@@ -541,8 +539,11 @@ fn speech_put(src : sfbase::Source, w : sfbase::Writing, words : String) -> Unit
 fn speech_plugin_usable(v : Option[codec::Json]) -> Option[Bool] {
   match v {
     Option::None => Option::None
-    Some(codec::Json::Object(_)) => Some(settings::flag(v, "enabled") && settings::text(v, "state") == "ready")
-    Some(_) => Some(false)
+    Some(_) =>
+    match sfbase::plugin_detail_of(v) {
+      Some(p) => Some(p.enabled && p.state == "ready")
+      Option::None => Some(false)
+    }
   }
 }
 

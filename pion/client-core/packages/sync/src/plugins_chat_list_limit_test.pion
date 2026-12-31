@@ -70,9 +70,9 @@ test "plugins view: single plugin lists up to 8 chat_list views while sidebar_ap
   }
   let viewer = PluginsViewer::{ locked: false, can_write: true, can_sign: false }
   let page_val = plugins_value("st1", read, viewer, 0L)
-  let row = pv_arr(base_codec::json_get(page_val, "plugins"))[0]
-  let cl = pv_arr(base_codec::json_get(row, "chatListViews"))
-  let mp = pv_arr(base_codec::json_get(row, "mainPages"))
-  pcl_must(cl.length() == 8, "expected 8 chatListViews, got " + cl.length().to_string())
-  pcl_must(mp.length() == 2, "expected 2 mainPages, got " + mp.length().to_string())
+  let row = page_val.plugins.items[0]
+  let cl_len = match row.chat_list_views { Some(xs) => xs.items.length(); None => 0 }
+  let mp_len = match row.main_pages { Some(xs) => xs.items.length(); None => 0 }
+  pcl_must(cl_len == 8, "expected 8 chatListViews, got " + cl_len.to_string())
+  pcl_must(mp_len == 2, "expected 2 mainPages, got " + mp_len.to_string())
 }
