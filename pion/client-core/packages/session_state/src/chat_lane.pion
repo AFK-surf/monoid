@@ -1,0 +1,324 @@
+// Viewer-independent base lane (`watching`/`waiting`/`working`/`done`), optional `doneAt`,
+// and canonical raw person identity keys shared by `store`, `views`, and `sync` without
+// creating reverse dependencies from `store` to `views`.
+import "base_codec"
+
+fn cl_is_obj(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+}
+
+fn cl_get_opt(v : Option[base_codec::Json], k : String) -> Option[base_codec::Json] {
+  match v {
+    Some(obj) => base_codec::json_get(obj, k)
+    None => None
+  }
+}
+
+fn cl_trimmed(v : Option[base_codec::Json]) -> Option[String] {
+  match v {
+    Some(base_codec::Json::Str(s)) => {
+      let t = s.trim()
+      if t.length() > 0 { Some(t) } else { None }
+    }
+    _ => None
+  }
+}
+
+/// ASCII-only lowercase (`A-Z` -> `a-z`) that preserves all UTF-8 multi-byte sequences verbatim.
+/// Matches SQLite's built-in `lower()` byte-for-byte.
+pub fn ascii_lower_utf8(s : String) -> String {
+  let bytes = s.to_bytes()
+  let mut changed = false
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 {
+      changed = true
+      break
+    }
+  }
+  if !changed {
+    return s
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32).to_byte())
+    } else {
+      sb.write_byte(bytes[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn cl_ascii_lower(s : String) -> String {
+  ascii_lower_utf8(s)
+}
+
+fn cl_is_dismissed(card : base_codec::Json) -> Bool {
+  match base_codec::json_get(card, "dismissed") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+}
+
+/// `decisions.ts led(row)` / `chat-stage.ts isLedSubchat(row)`.
+pub fn is_led_subchat_row(row : base_codec::Json) -> Bool {
+  match cl_get_opt(base_codec::json_get(row, "opener"), "led") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+}
+
+/// `decisions.ts ofRow(row)`.
+pub fn card_of_chat_row(row : base_codec::Json) -> Option[base_codec::Json] {
+  let card = base_codec::json_get(row, "card")
+  if card.is_some() && j_u64(cl_get_opt(card, "seq")).is_some() && cl_is_obj(cl_get_opt(card, "card")) {
+    return card
+  }
+  let decision = base_codec::json_get(row, "decision")
+  if decision.is_none() || j_u64(cl_get_opt(decision, "seq")).is_none() {
+    return None
+  }
+  match decision {
+    Some(base_codec::Json::Obj(fs)) => {
+      if cl_is_obj(cl_get_opt(decision, "card")) {
+        return decision
+      }
+      let opts = match cl_get_opt(decision, "options") {
+        Some(o) => o
+        None => base_codec::json_null()
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 != "card" {
+          out.push(fs[i])
+        }
+      }
+      out.push(("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("options", opts),
+      ])))
+      Some(base_codec::json_obj(out))
+    }
+    _ => None
+  }
+}
+
+/// `decisions.ts asked(row)`.
+pub fn asked_of_chat_row(row : base_codec::Json) -> Option[base_codec::Json] {
+  match card_of_chat_row(row) {
+    Some(c) => return Some(c)
+    None => ()
+  }
+  let need = base_codec::json_get(row, "need")
+  if j_u64(cl_get_opt(need, "seq")).is_none() || !cl_is_obj(cl_get_opt(need, "message")) {
+    return None
+  }
+  match need {
+    Some(base_codec::Json::Obj(fs)) => {
+      let asks = cl_trimmed(cl_get_opt(need, "decider"))
+      let card_fields : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("text"))]
+      match asks {
+        Some(a) => card_fields.push(("assignee", base_codec::json_str(a)))
+        None => ()
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 != "card" {
+          out.push(fs[i])
+        }
+      }
+      out.push(("card", base_codec::json_obj(card_fields)))
+      Some(base_codec::json_obj(out))
+    }
+    _ => None
+  }
+}
+
+/// Whether `row` has an undecided (non-dismissed) card, decision, or need.
+pub fn has_undecided_ask_row(row : base_codec::Json) -> Bool {
+  match asked_of_chat_row(row) {
+    Some(d) => !cl_is_dismissed(d)
+    None => false
+  }
+}
+
+/// Counts `(total, active_led, asking_led)` from compact `~opened` or full `opened`.
+pub fn opened_counts_of_row(row : base_codec::Json) -> (Int, Int, Int) {
+  match base_codec::json_get(row, "~opened") {
+    Some(base_codec::Json::Arr(ns)) if ns.length() == 3 => match (ns[0], ns[1], ns[2]) {
+      (base_codec::Json::Num(n, _), base_codec::Json::Num(a, _), base_codec::Json::Num(q, _)) => return (n.to_int(), a.to_int(), q.to_int())
+      _ => ()
+    }
+    _ => ()
+  }
+  match base_codec::json_get(row, "opened") {
+    Some(base_codec::Json::Arr(opened)) => {
+      let mut active_n = 0
+      let mut asking_n = 0
+      for i in 0..<opened.length() {
+        if j_bool(opened[i], "led") && j_bool(opened[i], "active") {
+          active_n += 1
+          if j_bool(opened[i], "asks") {
+            asking_n += 1
+          }
+        }
+      }
+      (opened.length(), active_n, asking_n)
+    }
+    _ => (0, 0, 0)
+  }
+}
+
+/// Viewer-independent base lane (`watching` | `waiting` | `working` | `done`).
+/// Never stores a 5th state: `needs_viewer` is overlaid per viewer as `need_human`.
+pub fn base_lane_of_row(row : base_codec::Json) -> String {
+  let agents = raw_sessions_of_row(row)
+  if has_active_watch(agents) {
+    return "watching"
+  }
+  if !is_led_subchat_row(row) && has_undecided_ask_row(row) {
+    return "waiting"
+  }
+  if j_bool(row, "pending") {
+    return "working"
+  }
+  if agents.length() == 0 {
+    return "working"
+  }
+  let mut has_wait = false
+  for i in 0..<agents.length() {
+    let a = agents[i]
+    if a.at_work() {
+      return "working"
+    }
+    let s = session_status(a)
+    if s == "running" || s == "queued" || j_bool(a.as_json(), "waitingAsync") {
+      has_wait = true
+    }
+  }
+  if has_wait || opened_counts_of_row(row).1 > 0 {
+    return "waiting"
+  }
+  "done"
+}
+
+/// Strict UTC-millisecond integer extractor for optional `doneAt` (NULL/unknown otherwise).
+pub fn done_at_of_row(row : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(row, "doneAt") {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if n != n.floor() || n < 0.0 {
+        return None
+      }
+      if repr.length() > 0 {
+        match base_codec::parse_int64_str(repr) {
+          Some(iv) => if iv >= 0L { Some(iv) } else { None }
+          None => if n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+        }
+      } else if n <= 9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// Strict UTC-millisecond integer extractor for any timestamp JSON field (`createdAt`/`lastActiveAt`/`doneAt`).
+pub fn timestamp_ms_of_field(row : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(row, key) {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if n != n.floor() || n < 0.0 {
+        return None
+      }
+      if repr.length() > 0 {
+        match base_codec::parse_int64_str(repr) {
+          Some(iv) => if iv >= 0L { Some(iv) } else { None }
+          None => if n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+        }
+      } else if n <= 9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn cl_seed_row_email(p : base_codec::Json, id_to_email : Map[String, String]) -> Unit {
+  if !(p is base_codec::Json::Obj(_)) { return }
+  guard cl_trimmed(base_codec::json_get(p, "email")) is Some(em) else { return }
+  let em_low = cl_ascii_lower(em)
+  for k in ["id", "sub"] {
+    if cl_trimmed(base_codec::json_get(p, k)) is Some(id) {
+      let id_low = cl_ascii_lower(id)
+      if !id_to_email.contains(id_low) {
+        id_to_email.set(id_low, em_low)
+      }
+    }
+  }
+}
+
+/// Deduplicated canonical raw identity keys from `creator`, `people`, and legacy `participants`
+/// (lowercase email, `id`, `sub`, and string keys preserved so lookups by email OR ID both match).
+pub fn row_person_keys(row : base_codec::Json) -> Array[String] {
+  let id_to_email : Map[String, String] = Map::new()
+  let seed_all = fn(field : String) -> Unit {
+    match base_codec::json_get(row, field) {
+      Some(base_codec::Json::Arr(xs)) => { for x in xs { cl_seed_row_email(x, id_to_email) } }
+      Some(v) => cl_seed_row_email(v, id_to_email)
+      None => ()
+    }
+  }
+  seed_all("creator")
+  seed_all("people")
+  seed_all("participants")
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_key = fn(raw : String) -> Unit {
+    let k = cl_ascii_lower(raw.trim())
+    if k.length() > 0 && !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  let add = fn(p : base_codec::Json) -> Unit {
+    match p {
+      base_codec::Json::Str(s) => {
+        let low = cl_ascii_lower(s.trim())
+        if low.length() > 0 {
+          if id_to_email.get(low) is Some(em) { push_key(em) }
+          push_key(low)
+        }
+      }
+      base_codec::Json::Obj(_) => {
+        if cl_trimmed(base_codec::json_get(p, "email")) is Some(em) { push_key(em) }
+        for k in ["id", "sub"] {
+          if cl_trimmed(base_codec::json_get(p, k)) is Some(id) {
+            let low = cl_ascii_lower(id)
+            if id_to_email.get(low) is Some(em) { push_key(em) }
+            push_key(low)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let add_all = fn(field : String) -> Unit {
+    match base_codec::json_get(row, field) {
+      Some(base_codec::Json::Arr(xs)) => { for x in xs { add(x) } }
+      Some(v) => add(v)
+      None => ()
+    }
+  }
+  add_all("creator")
+  add_all("people")
+  add_all("participants")
+  out
+}

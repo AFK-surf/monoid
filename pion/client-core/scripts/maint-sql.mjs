@@ -24,11 +24,13 @@ export const countsTable = `CREATE TABLE IF NOT EXISTS chat_counts (
   alert INTEGER NOT NULL,
   waiting INTEGER NOT NULL,
   active INTEGER NOT NULL DEFAULT 0,
+  lane_waiting INTEGER NOT NULL DEFAULT 0,
+  lane_working INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (station, project, project_null, mine, hidden, watched, unread)
 ) WITHOUT ROWID;`;
 
 const keys = ["station", "project", "project_null", "mine", "hidden", "watched", "unread"];
-const metrics = ["n", "run", "group_run", "asks", "done", "alert", "waiting", "active"];
+const metrics = ["n", "run", "group_run", "asks", "done", "alert", "waiting", "active", "lane_waiting", "lane_working"];
 const listed = (r) => `${r}.archived = 0 AND coalesce(${r}.led, 0) = 0`;
 const flags = (prefix) => [
   `coalesce(${prefix}mine = 1, 0)`, `(coalesce(${prefix}hidden, 0) = 1)`,
@@ -41,6 +43,7 @@ const values = (r) => [
   "1", `(${r}.state IS 'run')`, `(CASE WHEN ${r}.state IS NOT NULL THEN ${r}.state IS 'run' ELSE coalesce(${r}.running, 0) = 1 END)`,
   `coalesce(${r}.asks = 1, 0)`, `(${r}.tone IS 'done')`, `(${r}.tone IS 'alert')`, `coalesce(${r}.waiting = 1, 0)`,
   `(CASE WHEN ${r}.state IS NOT NULL OR coalesce(${r}.asks, 0) = 1 OR ${r}.pinned_at IS NOT NULL THEN 1 ELSE 0 END)`,
+  `(${r}.lane IS 'waiting')`, `(${r}.lane IS 'working')`,
 ];
 const contribution = (r) => [`(${listed(r)})`, ...bucket(r), ...values(r).slice(1)].join(", ");
 const changed = `(${contribution("old")}) IS NOT (${contribution("new")})`;
@@ -69,7 +72,7 @@ export const countsTriggers = [
       BEGIN
         ${add("")}
       END`],
-  ["chat_counts_set", `CREATE TRIGGER chat_counts_set AFTER UPDATE OF station, archived, led, project, mine, hidden, watched, unread, state, running, asks, tone, waiting, pinned_at ON chat
+  ["chat_counts_set", `CREATE TRIGGER chat_counts_set AFTER UPDATE OF station, archived, led, project, mine, hidden, watched, unread, state, running, asks, tone, waiting, pinned_at, lane ON chat
       WHEN (old.made IS NOT new.made OR old.json IS new.json) AND ${changed}
       BEGIN
         ${move("")}

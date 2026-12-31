@@ -1,0 +1,326 @@
+// Unit + exhaustive oracle tests for `views` unified `chats` `sections` query plan engine.
+
+import "base_codec"
+
+fn cs_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chats_sections_test: " + msg) }
+}
+
+fn cs_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+fn cs_row(
+  station : String,
+  id : String,
+  last_active : Int64,
+  status : String,
+  base_lane : String,
+  tags : Array[String] = [],
+  persons : Array[String] = [],
+  pin_folder : Option[String] = None,
+  pinned_at : Option[Int64] = None,
+  created_at : Option[Int64] = None,
+  done_at : Option[Int64] = None,
+  mine : Bool = false,
+  hidden : Bool = false,
+  led : Bool = false,
+  unread : Bool = false,
+  archived : Int = 0,
+  ord : Double = 0.0,
+  title : String = "",
+) -> SectionRowData {
+  SectionRowData::{
+    station, archived, id, ord, pinned_at, created_at, last_active, done_at,
+    mine, hidden, led, unread, status, base_lane, tags, persons, pin_folder, title, rest_text: "",
+  }
+}
+
+test "sections parser rejects invalid shapes wholesale" {
+  // Valid minimal plan.
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"all\"}]}")).is_some(), "minimal valid")
+  // Unknown top-level key.
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"extra\":1}")).is_none(), "unknown top key")
+  // Duplicate key in object (constructed directly since base_codec::json_parse deduplicates last-value-wins).
+  let dup_obj = base_codec::json_obj([
+    ("items", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("a")), ("key", base_codec::json_str("b"))])])),
+  ])
+  cs_must(parse_sections_plan(dup_obj).is_none(), "dup key")
+  // Duplicate item keys.
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"},{\"key\":\"a\"}]}")).is_none(), "dup item key")
+  // Empty items.
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[]}")).is_none(), "empty items")
+  // > 32 items.
+  let too_many : Array[String] = []
+  for i in 0..<33 { too_many.push("{\"key\":\"k" + i.to_string() + "\"}") }
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[" + too_many.join(",") + "]}")).is_none(), ">32 items")
+  // Empty set in `in` / `all` / `any`.
+  cs_must(parse_sections_plan(cs_parse("{\"where\":{\"field\":\"status\",\"op\":\"in\",\"value\":[]},\"items\":[{\"key\":\"a\"}]}")).is_none(), "empty in")
+  cs_must(parse_sections_plan(cs_parse("{\"where\":{\"all\":[]},\"items\":[{\"key\":\"a\"}]}")).is_none(), "empty all")
+  cs_must(parse_sections_plan(cs_parse("{\"where\":{\"any\":[]},\"items\":[{\"key\":\"a\"}]}")).is_none(), "empty any")
+  // Invalid status / axis / when.
+  cs_must(parse_sections_plan(cs_parse("{\"where\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"bogus\"]},\"items\":[{\"key\":\"a\"}]}")).is_none(), "bad status")
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"subGroupBy\":\"project\"}")).is_none(), "project axis rejected")
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"ordering\":\"updated\"}")).is_none(), "bad ordering")
+  // Non-ascending dateBucket edges / < 2 edges / bad range.
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"active\",\"edgesMs\":[100]}}}")).is_none(), "<2 edges")
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"active\",\"edgesMs\":[100,100]}}}")).is_none(), "equal edges")
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"a\"}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"active\",\"edgesMs\":[200,100]}}}")).is_none(), "descending edges")
+  cs_must(parse_sections_plan(cs_parse("{\"where\":{\"field\":\"active\",\"op\":\"range\",\"value\":[200,100]},\"items\":[{\"key\":\"a\"}]}")).is_none(), "bad range")
+  // Over-deep nesting (> 8).
+  let mut deep = "{\"field\":\"mine\",\"op\":\"eq\",\"value\":true}"
+  for _ in 0..<10 { deep = "{\"all\":[" + deep + "]}" }
+  cs_must(parse_sections_plan(cs_parse("{\"where\":" + deep + ",\"items\":[{\"key\":\"a\"}]}")).is_none(), "over-deep")
+  // Over-long key (> 120 chars).
+  let sb = StringBuilder::new()
+  for _ in 0..<121 { sb.write_string("x") }
+  cs_must(parse_sections_plan(cs_parse("{\"items\":[{\"key\":\"" + sb.to_string() + "\"}]}")).is_none(), "over-long key")
+  // Windows validation: Σrows > max_rows, >64 slots, duplicate key.
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"a\\\"]\",\"rows\":30},{\"key\":\"[\\\"b\\\"]\",\"rows\":21}]"), 50).is_none(), "sum>max")
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"a\\\"]\",\"rows\":1},{\"key\":\"[\\\"a\\\"]\",\"rows\":0}]"), 50).is_none(), "dup window key")
+  let w65 : Array[String] = []
+  for i in 0..<65 { w65.push("{\"key\":\"[\\\"k" + i.to_string() + "\\\"]\",\"rows\":0}") }
+  cs_must(parse_section_windows(cs_parse("[" + w65.join(",") + "]"), 50).is_none(), ">64 windows")
+  // 64 windows including rows:0 allowed.
+  let w64 : Array[String] = []
+  for i in 0..<64 { w64.push("{\"key\":\"[\\\"k" + i.to_string() + "\\\"]\",\"rows\":" + (if i == 0 { "10" } else { "0" }) + "}") }
+  cs_must(parse_section_windows(cs_parse("[" + w64.join(",") + "]"), 50).is_some(), "64 windows ok")
+}
+
+test "compact JSON tuple keys and canonicalization" {
+  let rk = encode_root_bucket_key("col:1")
+  cs_must(rk == "[\"col:1\"]", "root key: " + rk)
+  cs_must(parse_section_bucket_key(rk) is Some(SectionBucketKey::Root("col:1")), "parse root")
+
+  let tk = encode_axis_bucket_key("c1", SectionAxis::Tag, None)
+  cs_must(tk == "[\"c1\",\"tag\",null]", "empty tag key: " + tk)
+  cs_must(parse_section_bucket_key(tk) is Some(SectionBucketKey::AxisChild("c1", SectionAxis::Tag, None)), "parse empty tag")
+
+  let fk = encode_axis_bucket_key("c1", SectionAxis::Folder, None)
+  cs_must(parse_section_bucket_key(fk) is Some(SectionBucketKey::AxisChild("c1", SectionAxis::Folder, None)), "parse empty folder")
+
+  // status/station/person do not allow null.
+  cs_must(parse_section_bucket_key("[\"c1\",\"status\",null]").is_none(), "status null rejected")
+  cs_must(parse_section_bucket_key("[\"c1\",\"person\",null]").is_none(), "person null rejected")
+
+  let dk = encode_date_bucket_key("cal", SectionWhen::DoneAt, 1000L, 2000L)
+  cs_must(dk == "[\"cal\",\"date\",\"doneAt\",1000,2000]", "date key: " + dk)
+  cs_must(parse_section_bucket_key(dk) is Some(SectionBucketKey::DateChild("cal", SectionWhen::DoneAt, 1000L, 2000L)), "parse date")
+
+  // Set deduplication and sorting produce identical canonical JSON and hash.
+  let p1 = match parse_sections_plan(cs_parse("{\"where\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"b\",\"a\",\"a\"]},\"items\":[{\"key\":\"x\"}]}")) { Some(v) => v; None => panic("p1") }
+  let p2 = match parse_sections_plan(cs_parse("{\"where\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"a\",\"b\"]},\"items\":[{\"key\":\"x\"}]}")) { Some(v) => v; None => panic("p2") }
+  cs_must(p1.canonical_json == p2.canonical_json && p1.plan_hash == p2.plan_hash, "canonical dedup/sort")
+}
+
+test "exhaustive oracle parity: multi-tag, untagged, 2 viewers, watch+ask, E-B delta, doneAt unknown, DST" {
+  // Construct a small rich dataset covering all edge cases.
+  let base_rows : Array[SectionRowData] = [
+    // c1: multi-tag A+B, working base, watching? No, working base -> Alice sees need_human (decision), Bob sees waiting.
+    cs_row("s1", "c1", 500L, "working", "working", tags=["A", "B"], persons=["alice@example.com", "bob@example.com"], created_at=Some(100L), done_at=None),
+    // c2: watch + ask (base lane is watching, never overwritten by waiting).
+    cs_row("s1", "c2", 400L, "watching", "watching", tags=["A"], persons=["alice@example.com"], created_at=Some(110L), done_at=None),
+    // c3: untagged done with known doneAt.
+    cs_row("s2", "c3", 300L, "done", "done", tags=[], persons=["bob@example.com"], created_at=Some(120L), done_at=Some(1500L), pin_folder=Some("inbox")),
+    // c4: untagged done with UNKNOWN doneAt (must match isEmpty and sort last even with reverse=true).
+    cs_row("s2", "c4", 200L, "done", "done", tags=[], persons=["bob@example.com"], created_at=Some(130L), done_at=None),
+    // c5: hidden or led excluded from global live scope.
+    cs_row("s1", "c5", 600L, "working", "working", tags=["A"], led=true),
+    // c6: archived row excluded when plan does not request archived.
+    cs_row("s1", "c6", 700L, "done", "done", tags=["A"], archived=1, done_at=Some(1600L)),
+  ]
+  // Effective rows for Alice (c1 flipped to need_human, c2 stays watching).
+  let alice_rows : Array[SectionRowData] = []
+  for r in base_rows {
+    if r.id == "c1" {
+      alice_rows.push(SectionRowData::{ ..r, status: "need_human" })
+    } else {
+      alice_rows.push(r)
+    }
+  }
+  let plan = match parse_sections_plan(cs_parse(
+    "{\"items\":[{\"key\":\"need\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"need_human\"]}},{\"key\":\"work\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}},{\"key\":\"watch\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"watching\"]}},{\"key\":\"done\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"done\"]}},{\"key\":\"all\"}],\"subGroupBy\":\"tag\"}",
+  )) { Some(v) => v; None => panic("plan") }
+  let alice_keys = ["alice@example.com"]
+  let delta_pairs : Array[(Option[SectionRowData], Option[SectionRowData])] = [
+    (Some(base_rows[0]), Some(alice_rows[0])),
+    // Duplicate entry for c1 must be deduplicated (counted only once!).
+    (Some(base_rows[0]), Some(alice_rows[0])),
+  ]
+  let test_buckets : Array[SectionBucketKey] = [
+    SectionBucketKey::Root("need"),
+    SectionBucketKey::Root("work"),
+    SectionBucketKey::Root("watch"),
+    SectionBucketKey::Root("done"),
+    SectionBucketKey::Root("all"),
+    SectionBucketKey::AxisChild("need", SectionAxis::Tag, Some("A")),
+    SectionBucketKey::AxisChild("need", SectionAxis::Tag, Some("B")),
+    SectionBucketKey::AxisChild("work", SectionAxis::Tag, Some("A")),
+    SectionBucketKey::AxisChild("work", SectionAxis::Tag, Some("B")),
+    SectionBucketKey::AxisChild("done", SectionAxis::Tag, None),
+  ]
+  for bk in test_buckets {
+    let mut base_n = 0L
+    for b in base_rows { if eval_section_bucket(plan, bk, b, alice_keys, true) { base_n += 1L } }
+    let mut oracle_n = 0L
+    for e in alice_rows { if eval_section_bucket(plan, bk, e, alice_keys, false) { oracle_n += 1L } }
+    let delta_n = section_exact_count_with_deltas(base_n, plan, bk, delta_pairs, alice_keys)
+    cs_must(delta_n == oracle_n, "E-B delta mismatch: got " + delta_n.to_string() + " want " + oracle_n.to_string())
+  }
+
+  // DoneAt ordering: unknown doneAt ALWAYS last, even under reverse=true.
+  let done_plan = match parse_sections_plan(cs_parse("{\"ordering\":\"doneAt\",\"reverse\":true,\"items\":[{\"key\":\"all\"}]}")) { Some(v) => v; None => panic("done plan") }
+  cs_must(section_row_cmp(base_rows[2], base_rows[3], done_plan) < 0, "known doneAt precedes unknown even reversed")
+  cs_must(section_row_cmp(base_rows[3], base_rows[2], done_plan) > 0, "unknown doneAt follows known even reversed")
+
+  // Cursor binding rejects plan/bucket/order/direction mismatch.
+  let cur = encode_section_cursor(plan, "[\"all\"]", base_rows[1])
+  cs_must(decode_section_cursor(cur, plan, "[\"all\"]").is_some(), "cursor valid")
+  cs_must(decode_section_cursor(cur, plan, "[\"done\"]").is_none(), "cursor rejects wrong bucket")
+  cs_must(decode_section_cursor(cur, done_plan, "[\"all\"]").is_none(), "cursor rejects wrong plan")
+
+  // DST-safe local midnight edges: spring forward (UTC-5 -> UTC-4, 23h day) & fall back (25h day).
+  let dst_spring = fn(ms : Int64) -> Int {
+    if ms < 1741503600000L { -300 } else { -240 }
+  }
+  let edges = local_day_edges_ms_dst(1741478400000L, 4, dst_spring)
+  cs_must(edges.length() == 5, "5 edges for 4 days")
+  for i in 1..<edges.length() {
+    cs_must(edges[i] > edges[i - 1], "DST edges strictly ascending")
+  }
+  cs_must(edges[1] - edges[0] == 23L * 3600000L || edges[2] - edges[1] == 23L * 3600000L, "spring-forward 23h day detected")
+
+  // Same-name members stay distinct by canonical key (email/id).
+  let m1 = cs_row("s1", "m1", 100L, "working", "working", persons=["lin-a@example.com"])
+  let m2 = cs_row("s1", "m2", 100L, "working", "working", persons=["lin-b@example.com"])
+  let by_person = SectionBucketKey::AxisChild("all", SectionAxis::Person, Some("lin-a@example.com"))
+  cs_must(eval_section_bucket(plan, by_person, m1, [], false), "matches lin-a")
+  cs_must(!eval_section_bucket(plan, by_person, m2, [], false), "does not match lin-b")
+}
+
+test "unicode CJK titles and non-ASCII person IDs survive ASCII lowering intact" {
+  // Mixed ASCII uppercase + CJK title search must preserve every UTF-8 byte verbatim.
+  let cjk_plan = match parse_sections_plan(cs_parse(
+    "{\"where\":{\"field\":\"text\",\"op\":\"contains\",\"value\":\"Deploy 部署看板 v2\"},\"items\":[{\"key\":\"all\"}]}",
+  )) { Some(v) => v; None => panic("cjk plan") }
+  let hit = cs_row("s1", "u1", 100L, "working", "working", title="API deploy 部署看板 V2 上线")
+  let miss = cs_row("s1", "u2", 100L, "working", "working", title="API deploy 其他看板 V2 上线")
+  cs_must(eval_section_bucket(cjk_plan, SectionBucketKey::Root("all"), hit, [], false), "CJK title matched")
+  cs_must(!eval_section_bucket(cjk_plan, SectionBucketKey::Root("all"), miss, [], false), "different CJK title rejected")
+
+  // Non-ASCII person IDs/emails must not be truncated to single bytes.
+  let jp_a = "ユーザーA@Example.com"
+  let jp_b = "ユーザーB@Example.com"
+  let cn_a = "林小美@Example.com"
+  let p_plan = match parse_sections_plan(cs_parse(
+    "{\"where\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"id\":\"" + cn_a + "\"}]},\"items\":[{\"key\":\"all\"}],\"subGroupBy\":\"person\"}",
+  )) { Some(v) => v; None => panic("person plan") }
+  let r_cn = cs_row("s1", "p1", 100L, "working", "working", persons=[session_state::ascii_lower_utf8(cn_a)])
+  let r_jp = cs_row("s1", "p2", 100L, "working", "working", persons=[session_state::ascii_lower_utf8(jp_a), session_state::ascii_lower_utf8(jp_b)])
+  cs_must(eval_section_bucket(p_plan, SectionBucketKey::Root("all"), r_cn, [], false), "non-ASCII person matched")
+  cs_must(!eval_section_bucket(p_plan, SectionBucketKey::Root("all"), r_jp, [], false), "different non-ASCII person rejected")
+  cs_must(session_state::ascii_lower_utf8(jp_a) == "ユーザーa@example.com", "katakana preserved with ASCII lowered")
+  cs_must(session_state::ascii_lower_utf8(cn_a) == "林小美@example.com", "CJK preserved with ASCII lowered")
+  cs_must(session_state::ascii_lower_utf8(jp_a) != session_state::ascii_lower_utf8(jp_b), "distinct non-ASCII keys stay distinct")
+}
+
+test "mixed live and archived domains keep per-bucket isolation" {
+  // item live: archived=false; item arch: archived=true; item either: any([archived=true, unread=true]).
+  let mix_plan = match parse_sections_plan(cs_parse(
+    "{\"items\":[{\"key\":\"live\",\"match\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}},{\"key\":\"arch\",\"match\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true}},{\"key\":\"either\",\"match\":{\"any\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"unread\",\"op\":\"eq\",\"value\":true}]}}]}",
+  )) { Some(v) => v; None => panic("mix plan") }
+  cs_must(mix_plan.needs_live && mix_plan.needs_archived && mix_plan.uses_archived, "plan needs both domains")
+  cs_must(section_bucket_domains(mix_plan, SectionBucketKey::Root("live")) == (true, false), "live domain only")
+  cs_must(section_bucket_domains(mix_plan, SectionBucketKey::Root("arch")) == (false, true), "archived domain only")
+  cs_must(section_bucket_domains(mix_plan, SectionBucketKey::Root("either")) == (true, true), "either bucket spans both domains")
+
+  let r_live = cs_row("s1", "l1", 100L, "done", "done", archived=0, unread=true)
+  let r_arch = cs_row("s1", "a1", 100L, "done", "done", archived=1, unread=false)
+  cs_must(eval_section_bucket(mix_plan, SectionBucketKey::Root("live"), r_live, [], false), "live bucket gets live row")
+  cs_must(!eval_section_bucket(mix_plan, SectionBucketKey::Root("live"), r_arch, [], false), "live bucket excludes archived row")
+  cs_must(!eval_section_bucket(mix_plan, SectionBucketKey::Root("arch"), r_live, [], false), "arch bucket excludes live row")
+  cs_must(eval_section_bucket(mix_plan, SectionBucketKey::Root("arch"), r_arch, [], false), "arch bucket gets archived row")
+  cs_must(eval_section_bucket(mix_plan, SectionBucketKey::Root("either"), r_live, [], false), "either bucket gets live unread row")
+  cs_must(eval_section_bucket(mix_plan, SectionBucketKey::Root("either"), r_arch, [], false), "either bucket gets archived row")
+
+  // Impossible contradiction `all([archived=true, archived=false])` has empty domain `(false, false)`.
+  let empty_plan = match parse_sections_plan(cs_parse(
+    "{\"where\":{\"all\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}]},\"items\":[{\"key\":\"none\"}]}",
+  )) { Some(v) => v; None => panic("empty plan") }
+  cs_must(section_bucket_domains(empty_plan, SectionBucketKey::Root("none")) == (false, false), "empty domain")
+  cs_must(!eval_section_bucket(empty_plan, SectionBucketKey::Root("none"), r_live, [], false), "empty excludes live")
+  cs_must(!eval_section_bucket(empty_plan, SectionBucketKey::Root("none"), r_arch, [], false), "empty excludes archived")
+}
+
+test "R3 views: me semantics, doneAt requires done, cursor hash<=512 & pin check, window validation, DST day1" {
+  // P0-3: `me` matches empty members regardless of mine; non-empty members match iff viewer is in persons.
+  let me_plan = match parse_sections_plan(cs_parse(
+    "{\"where\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"me\":true}]},\"items\":[{\"key\":\"all\"}]}",
+  )) { Some(v) => v; None => panic("me plan") }
+  let empty_non_mine = cs_row("s1", "e1", 100L, "done", "done", mine=false, persons=[])
+  let other_mine = cs_row("s1", "e2", 100L, "done", "done", mine=true, persons=["bob@example.com"])
+  let self_match = cs_row("s1", "e3", 100L, "done", "done", mine=false, persons=["u-alice"])
+  cs_must(eval_section_bucket(me_plan, SectionBucketKey::Root("all"), empty_non_mine, ["alice@example.com", "u-alice"], false), "empty non-mine matches me")
+  cs_must(!eval_section_bucket(me_plan, SectionBucketKey::Root("all"), other_mine, ["alice@example.com", "u-alice"], false), "other-members mine excluded from me")
+  cs_must(eval_section_bucket(me_plan, SectionBucketKey::Root("all"), self_match, ["alice@example.com", "u-alice"], false), "id alias matches me")
+
+  // P0-4: doneAt range & dateBucket MUST require effective status == done.
+  let da_plan = match parse_sections_plan(cs_parse(
+    "{\"items\":[{\"key\":\"d\",\"match\":{\"field\":\"doneAt\",\"op\":\"range\",\"value\":[1000,2000]}}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"doneAt\",\"edgesMs\":[1000,1500,2000]}}}",
+  )) { Some(v) => v; None => panic("doneAt plan") }
+  let done_ok = SectionRowData::{ ..cs_row("s1", "d1", 1500L, "done", "done"), done_at: Some(1200L) }
+  let done_need = SectionRowData::{ ..cs_row("s1", "d2", 1500L, "need_human", "done"), done_at: Some(1200L) }
+  cs_must(eval_section_bucket(da_plan, SectionBucketKey::Root("d"), done_ok, [], false), "done matches doneAt range")
+  cs_must(!eval_section_bucket(da_plan, SectionBucketKey::Root("d"), done_need, [], false), "need_human excluded from doneAt range")
+  let dbk = SectionBucketKey::DateChild("d", SectionWhen::DoneAt, 1000L, 1500L)
+  cs_must(eval_section_bucket(da_plan, dbk, done_ok, [], false), "done matches doneAt date bucket")
+  cs_must(!eval_section_bucket(da_plan, dbk, done_need, [], false), "need_human excluded from doneAt date bucket")
+
+  // P1-2: 120 double-quotes bucket key cursor stays <= 512 chars; pinned=true with pinned_at=null rejected; scope mismatch rejected.
+  let q_sb = StringBuilder::new()
+  for _ in 0..<120 { q_sb.write_char('"') }
+  let q_key = encode_root_bucket_key(q_sb.to_string())
+  let q_plan = match parse_sections_plan(cs_parse(
+    "{\"items\":[{\"key\":" + base_codec::json_stringify(base_codec::json_str(q_sb.to_string())) + "}]}",
+  )) { Some(v) => v; None => panic("q plan") }
+  let cur_q = encode_section_cursor(q_plan, q_key, done_ok, scope_hash="sh1")
+  cs_must(cur_q.length() <= 512, "120-quote cursor <= 512 chars: " + cur_q.length().to_string())
+  cs_must(decode_section_cursor(cur_q, q_plan, q_key, scope_hash="sh1").is_some(), "120-quote cursor decodes")
+  cs_must(decode_section_cursor(cur_q, q_plan, q_key, scope_hash="sh2").is_none(), "scope mismatch rejected")
+  let bad_pin_cur = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(SECTIONS_CURSOR_VERSION),
+    base_codec::json_str(q_plan.plan_hash),
+    base_codec::json_str(sc_fnv1a_hex(q_key)),
+    base_codec::json_str("sh1"),
+    base_codec::json_str("active"),
+    base_codec::json_bool(false),
+    base_codec::json_bool(false),
+    base_codec::json_bool(true),
+    base_codec::json_null(),
+    base_codec::json_int64(1500L),
+    base_codec::json_str("s1"),
+    base_codec::json_int(0),
+    base_codec::json_num(0.0),
+    base_codec::json_str("d1"),
+  ]))
+  cs_must(decode_section_cursor(bad_pin_cur, q_plan, q_key, scope_hash="sh1").is_none(), "pinned=true with pinned_at=null rejected")
+
+  // P1-5: strict window key validation against plan + canonical duplicate rejection.
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"missing\\\"]\",\"rows\":1}]"), 50, plan=Some(da_plan)).is_none(), "undeclared root rejected")
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"d\\\",\\\"tag\\\",\\\"a\\\"]\",\"rows\":1}]"), 50, plan=Some(da_plan)).is_none(), "undeclared subAxis rejected")
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",1000,2000]\",\"rows\":1}]"), 50, plan=Some(da_plan)).is_none(), "non-adjacent date interval rejected")
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"d\\\"]\",\"rows\":1},{\"key\":\"[ \\\"d\\\" ]\",\"rows\":1}]"), 50, plan=Some(da_plan)).is_none(), "whitespace-duplicate window key rejected")
+  cs_must(parse_section_windows(cs_parse("[{\"key\":\"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",1000,1500]\",\"rows\":1}]"), 50, plan=Some(da_plan)).is_some(), "exact adjacent date interval accepted")
+
+  // P2-3: DST crossing on first midnight recomputes target midnight offset (23h spring-forward day, not 24h).
+  let spring_start = 1000000000L
+  let edges_dst = local_day_edges_ms_dst(spring_start, 2, fn(ms : Int64) -> Int {
+    // Jump from UTC+0 (0 min) to UTC+1 (+60 min) right at the first midnight boundary.
+    if ms >= 1036800000L { 60 } else { 0 }
+  })
+  cs_must(edges_dst.length() == 3, "dst edges len 3")
+  cs_must(edges_dst[1] - edges_dst[0] == 82800000L, "dst spring-forward day0 is 23h after recomputing offset: " + (edges_dst[1] - edges_dst[0]).to_string())
+}

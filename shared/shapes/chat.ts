@@ -193,10 +193,17 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["icon", opt("String"), { doc: "Optional custom folder icon (glyph:<name>[:<colour>] or emoji) from PROJECTS.jsonl; absent for default folder icon." }],
     ["items", vec("ListedChat"), { doc: "Chats belonging to this group within the currently loaded window (`chats.window`)." }],
   ], { doc: "A group of the Arc sidebar's chat list (`groupBy` \"arc\", the one list grouped). Header counters reflect the full filtered scope; `items` contains the current window's rows (pinned first within each group) with optional `dayBreaks`." }),
+  GroupResult: struct([
+    ["key", "String", { doc: "Compact JSON tuple key identifying the root section or child bucket." }],
+    ["totalCount", "i64", { client: "I54", doc: "Exact full-scope chat count matching this bucket." }],
+    ["items", opt(vec("ListedChat")), { doc: "Loaded window rows; absent means counts only, empty array means loaded empty page." }],
+    ["nextCursor", opt("String"), { doc: "Stable seek cursor after the last returned item; absent at end of page." }],
+  ], { doc: "One section or sub-bucket result in unified `chats` `sections` queries." }),
   ChatsView: struct([
     ["stations", vec("StationState")],
     ["days", vec("ChatDay")],
     ["groups", opt(vec("ChatProjectGroup")), { doc: "The Arc sidebar's groups when `groupBy` is \"arc\" (each pinned chat a group of its own, out of its folder, mixed with the folders at the top as `project.reorder` `top` and `chat.pin` put them, then the unclassified). Absent when no `groupBy` is asked (a flat list: the board's, a workspace's counts)." }],
+    ["groupResults", opt(vec("GroupResult")), { skipNone: true, doc: "Unified section/sub-bucket results when `sections` is requested (mutually exclusive with `groups`)." }],
     ["more", opt("i64"), { client: opt("I54"), doc: "How many rows the list has past its window (`chats.window`: its days hold those alone); absent when\nit has none." }],
     ["trouble", opt("StationTrouble"), { doc: "The stations not working as they should, in a line (\"Maple 离线\", \"正在重连 Willow\", \"2 台 station 异常\"), for a\ncorner of the list; absent while all are (a station first connecting is not one)." }],
     ["members", opt("i64"), { client: opt("I54"), doc: "How many people the scope has, for how rows are pictured; absent until known." }],

@@ -1,0 +1,731 @@
+// Unified view derived columns (`chat.lane`, `chat.done_at`, `chat_tag.lane`), `chat_person`
+// membership table, and resumable `chat.views` backfill (≤256 rows/page, independent of `CHAT_MADE=8`).
+import "base_codec"
+import "session_state"
+import "sql"
+
+/// `meta` key recording completion (`"1"`) or in-progress `[station, archived, id]` cursor of `chat.views`.
+pub let CHAT_VIEWS_KEY : String = "chat_views"
+
+/// Task name in `maintenance.json` and readiness flag on `Sql::verified_tables`.
+pub let CHAT_VIEWS_TASK : String = "chat.views"
+
+/// Readiness flag indicating `chat_counts` carries `lane_waiting` and `lane_working` and is synced.
+pub let CHAT_COUNTS_VIEWS_READY : String = "chat_counts_views"
+
+pub let CHAT_PERSON_TABLE_DDL : String = "CREATE TABLE IF NOT EXISTS chat_person (person TEXT NOT NULL, archived INTEGER NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (person, archived, station, id)) WITHOUT ROWID"
+pub let CHAT_NEEDS_GAP_TABLE_DDL : String = "CREATE TABLE IF NOT EXISTS chat_needs_gap (archived INTEGER NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (archived, station, id)) WITHOUT ROWID"
+pub let CHAT_PERSON_ROW_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_person_row ON chat_person (station, archived, id)"
+pub let CHAT_VIEWS_PENDING_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_views_pending ON chat (station, archived, id) WHERE lane IS NULL"
+pub let CHAT_LANE_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_lane ON chat (archived, lane, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden) WHERE archived = 0 AND coalesce(led, 0) = 0"
+pub let CHAT_TAG_LANE_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_tag_lane ON chat_tag (archived, tag, lane, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden) WHERE archived = 0 AND led = 0"
+pub let CHAT_MARKS_NEED_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_marks_need ON chat (station, archived, id) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IN ('alert', 'wait') OR asks = 1)"
+pub let CHAT_LANE_CREATED_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_lane_created ON chat (archived, lane, created_at DESC, station, ord, id) WHERE archived = 0 AND coalesce(led, 0) = 0"
+pub let CHAT_DONE_AT_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS chat_done_at ON chat (archived, lane, done_at DESC, station, ord, id) WHERE archived = 0 AND coalesce(led, 0) = 0"
+
+/// Unified SQL expression matching `session_state::done_at_of_row` for both integer (`100`) and
+/// integer-valued real (`100.0`) JSON numbers while rejecting fractional, negative, and >2^53 reals.
+pub fn chat_done_at_sql(j : String) -> String {
+  "(CASE WHEN json_type(" + j + ", '$.doneAt') = 'integer' AND json_extract(" + j + ", '$.doneAt') >= 0 THEN json_extract(" + j + ", '$.doneAt')" +
+  " WHEN json_type(" + j + ", '$.doneAt') = 'real' AND json_extract(" + j + ", '$.doneAt') >= 0 AND json_extract(" + j + ", '$.doneAt') <= 9007199254740991" +
+  " AND json_extract(" + j + ", '$.doneAt') = CAST(json_extract(" + j + ", '$.doneAt') AS INTEGER) THEN CAST(json_extract(" + j + ", '$.doneAt') AS INTEGER) END)"
+}
+
+pub fn chat_needs_gap_drop_ddl() -> String {
+  "CREATE TRIGGER chat_needs_gap_drop AFTER DELETE ON chat BEGIN DELETE FROM chat_needs_gap WHERE archived = old.archived AND station = old.station AND id = old.id; END"
+}
+
+pub fn chat_needs_gap_move_ddl() -> String {
+  "CREATE TRIGGER chat_needs_gap_move AFTER UPDATE OF station, archived, id ON chat WHEN old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id BEGIN DELETE FROM chat_needs_gap WHERE archived = old.archived AND station = old.station AND id = old.id; UPDATE chat SET lane = NULL WHERE rowid = new.rowid; END"
+}
+
+/// Column `(name, DDL fragment)` pairs for CREATE/ALTER (keeps bare names on legacy columns for TS parity).
+pub fn chat_added_column_defs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for name in chat_added_columns() {
+    let ddl = if name == "lane" { "lane TEXT" } else if name == "done_at" { "done_at INTEGER" } else { name }
+    out.push((name, ddl))
+  }
+  out
+}
+
+pub fn chat_added_column_defs_sql() -> String {
+  let parts : Array[String] = []
+  for pair in chat_added_column_defs() { parts.push(pair.1) }
+  parts.join(", ")
+}
+
+pub fn chat_person_drop_ddl() -> String {
+  "CREATE TRIGGER chat_person_drop AFTER DELETE ON chat BEGIN DELETE FROM chat_person WHERE station = old.station AND archived = old.archived AND id = old.id; END"
+}
+
+pub fn chat_person_move_ddl() -> String {
+  "CREATE TRIGGER chat_person_move AFTER UPDATE OF station, archived, id ON chat WHEN old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id BEGIN DELETE FROM chat_person WHERE station = old.station AND archived = old.archived AND id = old.id; UPDATE chat SET lane = NULL WHERE rowid = new.rowid; END"
+}
+
+/// Whether `chat.lane`, `chat.done_at`, `chat_tag.lane`, and `chat_person` are fully derived and verified.
+pub fn views_columns_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.get(CHAT_VIEWS_TASK) == Some(true)
+}
+
+/// O(1) partial-index probe checking whether any `chat` row still has `lane IS NULL`.
+pub fn chat_views_has_pending_null(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if !chat_has_col(db, "lane") {
+    return sql::SqlResult::Ok(true)
+  }
+  let idx = if db.indexes_later.contains("chat_views_pending") { "" } else { " INDEXED BY chat_views_pending" }
+  match db.all("SELECT 1 FROM chat" + idx + " WHERE lane IS NULL AND station >= '' LIMIT 1") {
+    sql::SqlResult::Ok(rs) => sql::SqlResult::Ok(rs.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Whether `chat_counts` holds `lane_waiting`/`lane_working` and both `chat.counts` and `chat.views` are ready.
+pub fn chat_counts_views_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.get("chat_counts") == Some(true) &&
+  db.verified_tables.get(CHAT_COUNTS_VIEWS_READY) == Some(true) &&
+  views_columns_ready(db)
+}
+
+/// Whether `chat.views` has rows left to backfill or pending `lane IS NULL` rows.
+pub fn maint_chat_views_pending(db : sql::Sql) -> Bool {
+  !db.is_read_only() && !views_columns_ready(db)
+}
+
+/// Whether `chat_made_set` came from an older core that did not clear `lane` on JSON-only updates.
+fn views_columns_left(was : Option[String]) -> Bool {
+  match was {
+    Some(q) => !q.contains("lane = NULL")
+    None => true
+  }
+}
+
+/// Structured check for whether a row belongs in the sparse `chat_needs_gap` complement table:
+/// rows NOT already covered by viewer-actionable live `chat_marks` (`archived=0 AND (tone IN ('alert','wait') OR asks=1)`)
+/// that still carry an undecided ask, a `failed` agent state, or an `"unsent": true` flag (any JSON spacing).
+pub fn row_needs_gap_of_json(cj : base_codec::Json, archived : Int, tone : Option[String], asks : Int) -> Bool {
+  if session_state::is_led_subchat_row(cj) {
+    return false
+  }
+  let covered_by_marks = archived == 0 && (tone == Some("alert") || tone == Some("wait") || asks == 1)
+  if covered_by_marks {
+    return false
+  }
+  if session_state::has_undecided_ask_row(cj) {
+    return true
+  }
+  match base_codec::json_get(cj, "unsent") {
+    Some(base_codec::Json::Bool(true)) => return true
+    _ => ()
+  }
+  let agents = session_state::raw_sessions_of_row(cj)
+  if session_state::row_state(agents) == Some("failed") {
+    return true
+  }
+  false
+}
+
+/// Update `chat_needs_gap` for one row inside an existing burst (no-op if `chat_needs_gap` is absent).
+pub fn sync_chat_needs_gap_in_burst(
+  b : sql::Burst,
+  archived : Int,
+  station : String,
+  id : String,
+  need_gap : Bool,
+  prev_need_gap : Option[Bool] = None,
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains("chat_needs_gap") {
+    return sql::SqlResult::Ok(())
+  }
+  match prev_need_gap {
+    Some(prev) if prev == need_gap => return sql::SqlResult::Ok(())
+    _ => ()
+  }
+  if need_gap {
+    match b.run_typed("INSERT OR IGNORE INTO chat_needs_gap (archived, station, id) VALUES (?1, ?2, ?3)", params=[
+      sql::SqlParam::Int(archived),
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(id),
+    ]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  } else {
+    match b.run_typed("DELETE FROM chat_needs_gap WHERE archived = ?1 AND station = ?2 AND id = ?3", params=[
+      sql::SqlParam::Int(archived),
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(id),
+    ]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Maintain `chat.views` readiness during open: empty DB is immediately ready; older trigger, missing
+/// schema/table, or any remaining `lane IS NULL` row clears `chat_views` so backfill re-runs safely.
+fn views_columns_open(db : sql::Sql, b : sql::Burst, left : Bool, empty : Bool, had_ready : Bool) -> sql::SqlResult[Bool] {
+  if empty {
+    if !had_ready {
+      match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_VIEWS_KEY), base_codec::json_str("1")]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  if !left && had_ready {
+    match chat_views_has_pending_null(db) {
+      sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(true)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(true) => ()
+    }
+  }
+  if !left && !had_ready {
+    return sql::SqlResult::Ok(false)
+  }
+  match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_VIEWS_KEY)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(false)
+  }
+}
+
+/// Replace a chat's `chat_person` rows (called only when creator/people or PK changed).
+/// Uses `chat_person_row` to delete stale keys cleanly before inserting deduplicated canonical keys.
+pub fn replace_chat_persons_in_burst(
+  b : sql::Burst,
+  station : String,
+  archived : Int,
+  id : String,
+  persons : Array[String],
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains("chat_person") {
+    return sql::SqlResult::Ok(())
+  }
+  match b.run_typed("DELETE FROM chat_person WHERE station = ?1 AND archived = ?2 AND id = ?3", params=[
+    sql::SqlParam::Text(station),
+    sql::SqlParam::Int(archived),
+    sql::SqlParam::Text(id),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for p in persons {
+    if p.length() == 0 { continue }
+    match b.run_typed("INSERT OR IGNORE INTO chat_person (person, archived, station, id) VALUES (?1, ?2, ?3, ?4)", params=[
+      sql::SqlParam::Text(p),
+      sql::SqlParam::Int(archived),
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(id),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Update `chat_person` only if the canonical deduplicated set differs from existing rows.
+pub fn sync_chat_persons_if_changed_in_burst(
+  b : sql::Burst,
+  station : String,
+  archived : Int,
+  id : String,
+  persons : Array[String],
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains("chat_person") {
+    return sql::SqlResult::Ok(())
+  }
+  let existing = match rows_typed(
+    b.db,
+    "SELECT person FROM chat_person WHERE station = ?1 AND archived = ?2 AND id = ?3",
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> String { r.col_text(0) },
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let mut same = existing.length() == persons.length()
+  if same {
+    let seen : Map[String, Bool] = Map::new()
+    for e in existing { seen.set(e, true) }
+    for p in persons {
+      if !seen.contains(p) {
+        same = false
+        break
+      }
+    }
+  }
+  if same {
+    return sql::SqlResult::Ok(())
+  }
+  replace_chat_persons_in_burst(b, station, archived, id, persons)
+}
+
+/// Derive `(lane, done_at, persons)` for one full chat row JSON using stored `chat_opened` counts when `~opened` is absent.
+pub fn derive_chat_views_with_opened(
+  db : sql::Sql,
+  station : String,
+  archived : Int,
+  id : String,
+  json_str : String,
+) -> (String, Option[Int64], Array[String]) {
+  match base_codec::json_parse(json_str) {
+    base_codec::JsonParseResult::Ok(cj) => {
+      let row_for_lane = if base_codec::json_get(cj, "~opened").is_some() || base_codec::json_get(cj, "opened").is_some() {
+        cj
+      } else if db.verified_tables.contains("chat_opened") {
+        match row_typed(
+          db,
+          "SELECT json FROM chat_opened WHERE station = ?1 AND archived = ?2 AND id = ?3",
+          [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)],
+          fn(r : sql::SqlRow) -> String { r.col_text(0) },
+        ) {
+          sql::SqlResult::Ok(Some(op_json)) => match base_codec::json_parse(op_json) {
+            base_codec::JsonParseResult::Ok(op_val) => match cj {
+              base_codec::Json::Obj(fs) => {
+                let nfs = fs.copy()
+                nfs.push(("opened", op_val))
+                base_codec::json_obj(nfs)
+              }
+              other => other
+            }
+            _ => cj
+          }
+          _ => cj
+        }
+      } else {
+        cj
+      }
+      let lane = session_state::base_lane_of_row(row_for_lane)
+      let done_at = session_state::done_at_of_row(cj)
+      let persons = session_state::row_person_keys(cj)
+      (lane, done_at, persons)
+    }
+    base_codec::JsonParseResult::Err(_) => ("working", None, [])
+  }
+}
+
+/// Apply `(lane, done_at, persons)` to a chat row inside an existing burst (also refreshes `chat_tag.lane`
+/// via the `chat_tag_set` trigger when `lane` changes).
+pub fn write_chat_views_row_in_burst(
+  b : sql::Burst,
+  station : String,
+  archived : Int,
+  id : String,
+  lane : String,
+  done_at : Option[Int64],
+  persons : Array[String],
+) -> sql::SqlResult[Unit] {
+  let done_p = match done_at { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }
+  match b.run_typed(
+    "UPDATE chat SET lane = ?1, done_at = ?2 WHERE station = ?3 AND archived = ?4 AND id = ?5 AND (lane IS NOT ?1 OR done_at IS NOT ?2)",
+    params=[
+      sql::SqlParam::Text(lane),
+      done_p,
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Int(archived),
+      sql::SqlParam::Text(id),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  sync_chat_persons_if_changed_in_burst(b, station, archived, id, persons)
+}
+
+fn cv_same_field(a : base_codec::Json, b : base_codec::Json, k : String) -> Bool {
+  match (base_codec::json_get(a, k), base_codec::json_get(b, k)) {
+    (None, None) => true
+    (Some(x), Some(y)) => base_codec::json_eq(x, y)
+    _ => false
+  }
+}
+
+/// Hot-path `chat_needs_gap` updater matching `sync_chat_persons_after_write_in_burst`: skips SQL
+/// whenever both old and new rows have identical gap membership.
+pub fn sync_chat_needs_gap_after_write_in_burst(
+  b : sql::Burst,
+  station : String,
+  archived : Int,
+  id : String,
+  prev_doc : Option[base_codec::Json],
+  merged : base_codec::Json,
+  tone : Option[String],
+  asks : Int,
+  prev_tone : Option[String],
+  prev_asks : Int,
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains("chat_needs_gap") {
+    return sql::SqlResult::Ok(())
+  }
+  let next_gap = row_needs_gap_of_json(merged, archived, tone, asks)
+  let prev_gap = match prev_doc {
+    Some(prev) => Some(row_needs_gap_of_json(prev, archived, prev_tone, prev_asks))
+    None => None
+  }
+  sync_chat_needs_gap_in_burst(b, archived, station, id, next_gap, prev_need_gap=prev_gap)
+}
+
+/// Hot-path `chat_person` updater for `station_events_burst`: never writes `chat` (the caller writes
+/// `lane` and `done_at` inside its single `chat` statement so `table_generation("chat")` and
+/// `HotChatRows::settle` stay exact). Skips `chat_person` reads whenever `creator`/`people` match.
+pub fn sync_chat_persons_after_write_in_burst(
+  b : sql::Burst,
+  station : String,
+  archived : Int,
+  id : String,
+  prev_doc : Option[base_codec::Json],
+  merged : base_codec::Json,
+  targeted : Bool,
+  is_insert~ : Bool = false,
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains("chat_person") {
+    return sql::SqlResult::Ok(())
+  }
+  let need_persons = match prev_doc {
+    Some(prev) if targeted || views_columns_ready(b.db) =>
+    !(cv_same_field(prev, merged, "creator") && cv_same_field(prev, merged, "people") && cv_same_field(prev, merged, "participants"))
+    _ => true
+  }
+  if !need_persons {
+    return sql::SqlResult::Ok(())
+  }
+  let next_persons = session_state::row_person_keys(merged)
+  if is_insert {
+    for p in next_persons {
+      if p.length() == 0 { continue }
+      match b.run_typed("INSERT OR IGNORE INTO chat_person (person, archived, station, id) VALUES (?1, ?2, ?3, ?4)", params=[
+        sql::SqlParam::Text(p),
+        sql::SqlParam::Int(archived),
+        sql::SqlParam::Text(station),
+        sql::SqlParam::Text(id),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    return sql::SqlResult::Ok(())
+  }
+  sync_chat_persons_if_changed_in_burst(b, station, archived, id, next_persons)
+}
+
+/// One paginated step of `chat.views` (≤ `limit` rows per page, default 256).
+/// Phase 1: sweep all rows by `(station, archived, id)` cursor in `meta['chat_views']` filling `lane`, `done_at`, `chat_person`.
+/// Phase 2 (once cursor reaches end, marked `"p:"`): drain any `lane IS NULL` rows written before cursor / by legacy triggers
+/// using partial index `chat_views_pending` when available; mark `"1"` only when both phases are empty.
+pub fn chat_views_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool] {
+  let n = if limit < 1 { 1 } else if limit > 256 { 256 } else { limit }
+  let b = sql::Burst::in_step(db)
+  let raw_meta = match b.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_VIEWS_KEY)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_text(rows[0], 0))
+    sql::SqlResult::Ok(_) => None
+  }
+  let mut pending_phase = false
+  let mut cursor : Option[(String, Int, String)] = None
+  match raw_meta {
+    Some("1") => {
+      // Double-check `lane IS NULL` via index if present so stale ready flags never leave NULL rows.
+      let idx = if db.indexes_later.contains("chat_views_pending") { "" } else { " INDEXED BY chat_views_pending" }
+      match b.all("SELECT 1 FROM chat" + idx + " WHERE lane IS NULL AND station >= '' LIMIT 1") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) if rs.length() == 0 => return sql::SqlResult::Ok(false)
+        sql::SqlResult::Ok(_) => pending_phase = true
+      }
+    }
+    Some("p:") => pending_phase = true
+    Some(s) => cursor = parse_chat_cursor(s)
+    None => ()
+  }
+  let rows = if pending_phase {
+    let idx = if db.indexes_later.contains("chat_views_pending") { "" } else { " INDEXED BY chat_views_pending" }
+    match rows_typed(
+      db,
+      "SELECT station, archived, id, json, tone, coalesce(asks, 0) FROM chat" + idx + " WHERE lane IS NULL AND station >= '' LIMIT ?1",
+      [sql::SqlParam::Int(n)],
+      fn(r : sql::SqlRow) -> (String, Int, String, String, Option[String], Int) {
+        (r.col_text(0), r.col_int(1), r.col_text(2), r.col_text(3), r.col_opt_text(4), r.col_int(5))
+      },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+  } else {
+    match cursor {
+      None => match rows_typed(
+        db,
+        "SELECT station, archived, id, json, tone, coalesce(asks, 0) FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?1",
+        [sql::SqlParam::Int(n)],
+        fn(r : sql::SqlRow) -> (String, Int, String, String, Option[String], Int) {
+          (r.col_text(0), r.col_int(1), r.col_text(2), r.col_text(3), r.col_opt_text(4), r.col_int(5))
+        },
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => rs
+      }
+      Some((cs, ca, ci)) => match rows_typed(
+        db,
+        "SELECT station, archived, id, json, tone, coalesce(asks, 0) FROM chat WHERE (station, archived, id) > (?1, ?2, ?3) ORDER BY station, archived, id LIMIT ?4",
+        [sql::SqlParam::Text(cs), sql::SqlParam::Int(ca), sql::SqlParam::Text(ci), sql::SqlParam::Int(n)],
+        fn(r : sql::SqlRow) -> (String, Int, String, String, Option[String], Int) {
+          (r.col_text(0), r.col_int(1), r.col_text(2), r.col_text(3), r.col_opt_text(4), r.col_int(5))
+        },
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => rs
+      }
+    }
+  }
+  for row in rows {
+    let (st, arch, id, j, tone, asks) = row
+    let (lane, done_at, persons) = derive_chat_views_with_opened(db, st, arch, id, j)
+    match write_chat_views_row_in_burst(b, st, arch, id, lane, done_at, persons) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let need_gap = match base_codec::json_parse(j) {
+      base_codec::JsonParseResult::Ok(cj) => row_needs_gap_of_json(cj, arch, tone, asks)
+      base_codec::JsonParseResult::Err(_) => false
+    }
+    match sync_chat_needs_gap_in_burst(b, arch, st, id, need_gap) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if pending_phase {
+    if rows.length() < n {
+      match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_VIEWS_KEY), base_codec::json_str("1")]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      return sql::SqlResult::Ok(false)
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  if rows.length() < n {
+    let idx = if db.indexes_later.contains("chat_views_pending") { "" } else { " INDEXED BY chat_views_pending" }
+    let has_pending = match b.all("SELECT 1 FROM chat" + idx + " WHERE lane IS NULL AND station >= '' LIMIT 1") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs.length() > 0
+    }
+    let next_meta = if has_pending { "p:" } else { "1" }
+    match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_VIEWS_KEY), base_codec::json_str(next_meta)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    return sql::SqlResult::Ok(has_pending)
+  }
+  let last = rows[rows.length() - 1]
+  let next_cur = chat_cursor_json(last.0, last.1, last.2)
+  match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_VIEWS_KEY), base_codec::json_str(next_cur)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  sql::SqlResult::Ok(true)
+}
+
+/// Run one budgeted step of `chat.views` for `maint.pion`.
+pub fn maint_chat_views(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  let step = maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { chat_views_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
+  if step is MaintStepped::More(false) {
+    db.verified_tables.set(CHAT_VIEWS_TASK, true)
+  }
+  step
+}
+
+fn ddl_ident_char(b : Int) -> Bool {
+  (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36 || b >= 128
+}
+
+fn ddl_match_quoted(bytes : Bytes, start : Int, close_q : Int, target : Bytes) -> (Bool, Int) {
+  let mut j = start
+  let mut k = 0
+  let mut eq = true
+  while j < bytes.length() {
+    let ch = bytes[j].to_int()
+    if ch == close_q {
+      // Escaped doubled quote (`""` or `` `` ``) inside quoted SQLite identifier (not `]`).
+      if close_q != 93 && j + 1 < bytes.length() && bytes[j + 1].to_int() == close_q {
+        if k >= target.length() || target[k].to_int() != close_q { eq = false }
+        k += 1
+        j += 2
+        continue
+      }
+      return (eq && k == target.length(), j + 1)
+    }
+    let mut x = ch
+    if x >= 65 && x <= 90 { x += 32 }
+    if k >= target.length() {
+      eq = false
+    } else {
+      let mut y = target[k].to_int()
+      if y >= 65 && y <= 90 { y += 32 }
+      if x != y { eq = false }
+    }
+    k += 1
+    j += 1
+  }
+  (false, j)
+}
+
+/// Token-boundary column check against a `CREATE TABLE (...)` DDL string (handles escaped quotes `""`,
+/// single-quoted string literals, comments, `$`, and UTF-8 identifier continuation bytes).
+pub fn ddl_has_column(ddl : String, col : String) -> Bool {
+  if ddl.length() == 0 || col.length() == 0 {
+    return false
+  }
+  let bytes = ddl.to_bytes()
+  let target = col.to_bytes()
+  let mut i = 0
+  let mut paren = 0
+  let mut started = false
+  let mut expect_name = true
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if !started {
+      if b == 40 {
+        started = true
+        paren = 1
+        expect_name = true
+      }
+      i += 1
+      continue
+    }
+    // Skip whitespace
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      i += 1
+      continue
+    }
+    // Skip line comments
+    if b == 45 && i + 1 < bytes.length() && bytes[i + 1].to_int() == 45 {
+      i += 2
+      while i < bytes.length() && bytes[i].to_int() != 10 { i += 1 }
+      continue
+    }
+    // Skip block comments
+    if b == 47 && i + 1 < bytes.length() && bytes[i + 1].to_int() == 42 {
+      i += 2
+      while i + 1 < bytes.length() && !(bytes[i].to_int() == 42 && bytes[i + 1].to_int() == 47) { i += 1 }
+      i += 2
+      continue
+    }
+    // Single-quoted column names are valid in SQLite CREATE TABLE definitions when in name position.
+    if b == 39 && !(paren == 1 && expect_name) {
+      i += 1
+      while i < bytes.length() {
+        if bytes[i].to_int() == 39 {
+          if i + 1 < bytes.length() && bytes[i + 1].to_int() == 39 { i += 2; continue }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    // Skip quoted identifiers outside column-name position (e.g. DEFAULT "x" or CHECK ("lane" <> ''))
+    if !(paren == 1 && expect_name) && (b == 34 || b == 96 || b == 91) {
+      let close_q = if b == 34 { 34 } else if b == 96 { 96 } else { 93 }
+      let (_, next_i) = ddl_match_quoted(bytes, i + 1, close_q, target)
+      i = next_i
+      continue
+    }
+    if paren == 1 && b == 44 {
+      expect_name = true
+      i += 1
+      continue
+    }
+    if b == 40 {
+      paren += 1
+      expect_name = false
+      i += 1
+      continue
+    }
+    if b == 41 {
+      paren -= 1
+      if paren <= 0 { break }
+      i += 1
+      continue
+    }
+    if paren == 1 && expect_name {
+      let close_q = if b == 34 { 34 } else if b == 96 { 96 } else if b == 91 { 93 } else if b == 39 { 39 } else { 0 }
+      if close_q != 0 {
+        let (matched, next_i) = ddl_match_quoted(bytes, i + 1, close_q, target)
+        expect_name = false
+        if matched { return true }
+        i = next_i
+        continue
+      }
+      if ddl_ident_char(b) {
+        let s = i
+        let mut j = s
+        while j < bytes.length() && ddl_ident_char(bytes[j].to_int()) { j += 1 }
+        expect_name = false
+        if j - s == target.length() {
+          let mut eq = true
+          for k in 0..<target.length() {
+            let mut x = bytes[s + k].to_int()
+            let mut y = target[k].to_int()
+            if x >= 65 && x <= 90 { x += 32 }
+            if y >= 65 && y <= 90 { y += 32 }
+            if x != y { eq = false; break }
+          }
+          if eq { return true }
+        }
+        i = j
+        continue
+      }
+      i += 1
+      continue
+    }
+    i += 1
+  }
+  false
+}
+
+/// Read-only verification of all Phase 1B-Core view columns, tables, and indexes directly from
+/// `main.sqlite_master` DDLs already fetched during open (0 extra PRAGMA/sqlite_master statements).
+/// Also records per-column availability flags so legacy read-only queries never reference missing
+/// columns and fall back to JSON extraction instead of hardcoded `0`/`NULL`.
+pub fn verify_chat_views_read_only(
+  db : sql::Sql,
+  chat_ddl : String,
+  tag_ddl : String,
+  counts_ddl : String,
+  has_chat_person : Bool,
+  has_needs_gap~ : Bool = false,
+) -> Unit {
+  for col in ["hidden", "led", "watched", "title", "project", "tags_json", "pin_folder", "created_at", "done_at", "lane"] {
+    if !ddl_has_column(chat_ddl, col) {
+      db.verified_tables.set("chat_no_col:" + col, true)
+    }
+  }
+  if tag_ddl.length() > 0 {
+    db.verified_tables.set("chat_tag", true)
+  }
+  let has_lane = ddl_has_column(chat_ddl, "lane")
+  let has_done = ddl_has_column(chat_ddl, "done_at")
+  let has_tag_lane = ddl_has_column(tag_ddl, "lane")
+  let has_counts_cols = ddl_has_column(counts_ddl, "lane_waiting") && ddl_has_column(counts_ddl, "lane_working")
+  if has_counts_cols && db.verified_tables.get("chat_counts") == Some(true) {
+    db.verified_tables.set(CHAT_COUNTS_VIEWS_READY, true)
+  }
+  if has_chat_person {
+    db.verified_tables.set("chat_person", true)
+  }
+  if has_needs_gap {
+    db.verified_tables.set("chat_needs_gap", true)
+  }
+  if !(has_lane && has_done && has_tag_lane && has_chat_person && has_needs_gap && !db.indexes_later.contains("chat_views_pending")) {
+    return
+  }
+  match db.all("SELECT 1 FROM chat INDEXED BY chat_views_pending WHERE lane IS NULL AND station >= '' LIMIT 1") {
+    sql::SqlResult::Ok(rs) if rs.length() == 0 => {
+      db.verified_tables.set(CHAT_VIEWS_TASK, true)
+    }
+    _ => ()
+  }
+}

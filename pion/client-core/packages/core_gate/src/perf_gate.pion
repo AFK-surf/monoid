@@ -1414,6 +1414,8 @@ fn perf_main(world : World, root : String) -> Int {
         ("workspaceMarks reads every station's alerts in one statement cold and none again until an overview moves", t_workspace_marks),
         ("a TypeScript core's write on thread drops the digests it makes stale, and the rest survive a cold open", t_thread_digest),
         ("physical SQLite dirty_pages and real COMMIT regression gates", t_physical),
+        ("unified sections queries (1/32 cols, 31 days, 32x31 matrix, rapid scroll, atomic switch) stay bounded", t_sections_matrix),
+        ("unified sections rows=1 SQLite VM steps stay O(1) from 300 to 900 rows (D=0 and all busy)", t_sections_vm_scaling),
       ]
       for i in 0..<tests.length() {
         let (name, t) = tests[i]

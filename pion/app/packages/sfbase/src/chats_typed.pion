@@ -376,6 +376,18 @@ pub fn chats_projects_writable_of(j : Option[codec::Json]) -> Bool {
   }
 }
 
+/// Optional unified section results (`groupResults`) when a `chats` topic requested `sections`.
+/// Returns `None` for legacy flat/Arc responses so existing UI rendering stays unchanged.
+pub fn chats_group_results_of(j : Option[codec::Json]) -> Option[Array[core_bus::TypedChatGroupResult]] {
+  match chats_typed_opt(j) {
+    Some(s) => match s.group_results {
+      Some(rs) => Some(rs.items.to_array())
+      None => None
+    }
+    None => None
+  }
+}
+
 ///|
 /// The chats' list as the core handed it typed (`snap`), each row made again only where it is not the row made last
 /// (`prev`): the list, and each row with what was made of it (for the next).

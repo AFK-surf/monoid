@@ -50,7 +50,95 @@ pub fn Topic::to_json(self : Topic) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
+fn canon_sections_str_set(xs : Array[base_codec::Json]) -> base_codec::Json {
+  let strs : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for x in xs {
+    match x {
+      base_codec::Json::Str(s) => if !seen.contains(s) { seen.set(s, true); strs.push(s) }
+      _ => return base_codec::json_arr(xs)
+    }
+  }
+  strs.sort()
+  let out : Array[base_codec::Json] = []
+  for s in strs { out.push(base_codec::json_str(s)) }
+  base_codec::json_arr(out)
+}
+
+fn canon_sections_person_set(xs : Array[base_codec::Json]) -> base_codec::Json {
+  let mut has_me = false
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for x in xs {
+    match x {
+      base_codec::Json::Obj(fs) => {
+        if fs.length() == 1 && fs[0].0 == "me" && fs[0].1 is base_codec::Json::Bool(true) {
+          has_me = true
+        } else if fs.length() == 1 && fs[0].0 == "id" && fs[0].1 is base_codec::Json::Str(id) {
+          if !seen.contains(id) { seen.set(id, true); ids.push(id) }
+        } else {
+          return base_codec::json_arr(xs)
+        }
+      }
+      _ => return base_codec::json_arr(xs)
+    }
+  }
+  ids.sort()
+  let out : Array[base_codec::Json] = []
+  if has_me { out.push(base_codec::json_obj([("me", base_codec::json_bool(true))])) }
+  for id in ids { out.push(base_codec::json_obj([("id", base_codec::json_str(id))])) }
+  base_codec::json_arr(out)
+}
+
+fn canon_sections_json(j : base_codec::Json, is_root : Bool = true) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let mut is_in = false
+      let mut is_person = false
+      let mut has_rev = false
+      for f in fs {
+        if f.0 == "op" && f.1 is base_codec::Json::Str("in") { is_in = true }
+        if f.0 == "field" && f.1 is base_codec::Json::Str("person") { is_person = true }
+        if is_root && f.0 == "reverse" { has_rev = true }
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if is_in && f.0 == "value" && f.1 is base_codec::Json::Arr(xs) {
+          if is_person {
+            out.push((f.0, canon_sections_person_set(xs)))
+          } else {
+            out.push((f.0, canon_sections_str_set(xs)))
+          }
+        } else {
+          out.push((f.0, canon_sections_json(f.1, is_root=false)))
+        }
+      }
+      if is_root && !has_rev {
+        out.push(("reverse", base_codec::json_bool(false)))
+      }
+      base_codec::json_obj(out)
+    }
+    base_codec::Json::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(canon_sections_json(x, is_root=false)) }
+      base_codec::json_arr(out)
+    }
+    other => other
+  }
+}
+
 pub fn topic_key(t : Topic) -> String {
+  if t.name == "chats" && t.param("sections").is_some() {
+    let fields : Array[(String, base_codec::Json)] = [("topic", base_codec::json_str(t.name))]
+    for p in t.params {
+      if p.0 == "sections" {
+        fields.push(("sections", canon_sections_json(p.1)))
+      } else {
+        fields.push(p)
+      }
+    }
+    return to_sorted_json_str(base_codec::json_obj(fields))
+  }
   to_sorted_json_str(t.to_json())
 }
 
@@ -250,6 +338,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("unclassified", ParamKind::PBool, ParamHow::HSkipFalse),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
       ("groupBy", ParamKind::PStr, ParamHow::HSkip),
+      ("sections", ParamKind::PObj, ParamHow::HSkip),
     ])
   }
   if name == "folder" {
@@ -708,11 +797,21 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
     }
   }
   if name == "chats" {
-    match base_codec::json_obj_get(params, "groupBy") {
+    let has_group_by = match base_codec::json_obj_get(params, "groupBy") {
       // (the Arc sidebar the one list grouped: the lists by project and by time are retired; none asked is flat)
-      Some(base_codec::Json::Str(g)) => if g != "arc" { return None }
+      Some(base_codec::Json::Str(g)) => { if g != "arc" { return None }; true }
       Some(_) => return None
-      None => ()
+      None => false
+    }
+    let has_sections = base_codec::json_obj_get(params, "sections").is_some()
+    if has_sections {
+      if has_group_by { return None }
+      for bad in ["group", "groupRows"] {
+        match base_codec::json_get(raw, bad) {
+          None | Some(base_codec::Json::Null) => ()
+          Some(_) => return None
+        }
+      }
     }
   }
   Some(Topic::{ name: name, params: params })

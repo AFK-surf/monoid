@@ -20,6 +20,7 @@ fn tc_sample_list(rows : Array[TypedChatItem]) -> TypedChatsView {
     stations: Rows::of([TypedStationState::{ station: "ws/st1", folders: Some(true), offline: None, updating: None, late: None, reconnecting: None }]),
     days: Rows::of([TypedChatDay::{ days_ago: 0L, label: "Today", items: Rows::of(rows) }]),
     groups: None,
+    group_results: None,
     more: Some(4L),
     trouble: None,
     members: None,

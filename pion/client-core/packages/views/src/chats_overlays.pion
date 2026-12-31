@@ -404,6 +404,48 @@ pub fn resolve_row_changing_overlay(
   (ov, matched)
 }
 
+/// Apply a `ChatChangeOverlay` onto scalar row metadata (`title`, `pinned_at`, `archived`, `hidden`,
+/// `pin_folder`, `project`, `tags`, `deleted`) using the exact same rules as `build_listed_chat`.
+pub fn apply_overlay_to_section_meta(
+  ov : ChatChangeOverlay,
+  archived : Int,
+  pinned_at : Option[Int64],
+  hidden : Bool,
+  pin_folder : Option[String],
+  tags : Array[String],
+  project : Option[String],
+  title : String,
+) -> (Int, Option[Int64], Bool, Option[String], Array[String], Option[String], String, Bool) {
+  let eff_arch = match ov.archive_override {
+    Some(true) => 1
+    Some(false) => 0
+    None => archived
+  }
+  let eff_pin = match ov.pin_override {
+    Some(false) => None
+    Some(true) => match ov.pinned_at_override { Some(v) => Some(v); None => match pinned_at { Some(v) => Some(v); None => Some(1L) } }
+    None => match ov.pinned_at_override { Some(v) => Some(v); None => pinned_at }
+  }
+  let eff_hidden = match ov.hidden_override { Some(b) => b; None => hidden }
+  let eff_folder = match ov.pin_folder { Some(f) => if f.length() > 0 { Some(f) } else { None }; None => pin_folder }
+  let eff_title = match ov.rename_title { Some(t) => t; None => title }
+  let eff_project = match base_codec::json_obj_get(ov.classify, "project") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    Some(base_codec::Json::Null) => None
+    _ => project
+  }
+  let eff_tags = match base_codec::json_obj_get(ov.classify, "tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { if x is base_codec::Json::Str(s) && s.length() > 0 { out.push(s) } }
+      out
+    }
+    Some(base_codec::Json::Null) => []
+    _ => tags.copy()
+  }
+  (eff_arch, eff_pin, eff_hidden, eff_folder, eff_tags, eff_project, eff_title, ov.deleted_override)
+}
+
 /// Apply optimistic `dismissed` and `closed_cards` overlay changes onto `raw`'s `card`, `decision`, and `need` fields.
 pub fn apply_card_overlay(raw : base_codec::Json, overlay : ChatChangeOverlay) -> base_codec::Json {
   if overlay.dismissed.length() == 0 && overlay.closed_cards.length() == 0 {

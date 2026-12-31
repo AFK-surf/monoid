@@ -44,7 +44,7 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "  unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n" +
     "  tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n" +
     "  json TEXT NOT NULL,\n" +
-    (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
+    (if whole { "  " + chat_added_column_defs_sql() + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
     "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
@@ -1024,13 +1024,30 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       }
       _ => ()
     }
-    // Read all `main` indexes once (defending against `TEMP` shadowing, wrong-table indexes, and incompatible DDL).
-    // Checked before `chat_counts` so an absent, wrong-table, or legacy `chat_unmade` skips `INDEXED BY chat_unmade`.
-    match db.all("SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index'") {
+    // Read all `main` indexes and tables once (defending against `TEMP` shadowing, wrong-table indexes, and incompatible DDL)
+    // with zero extra PRAGMA/sqlite_master queries on read-only open.
+    let mut ro_chat_ddl = ""
+    let mut ro_tag_ddl = ""
+    let mut ro_counts_ddl = ""
+    let mut ro_has_person = false
+    let mut ro_has_needs_gap = false
+    match db.all("SELECT type, name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index' OR type = 'table'") {
       sql::SqlResult::Ok(rows) => {
         let idx_defs : Map[String, (String, String)] = Map::new()
         for r in rows {
-          idx_defs.set(ascii_lower_preserve(sql::col_text(r, 0)), (ascii_lower_preserve(sql::col_text(r, 1)), sql::col_text(r, 2)))
+          let typ = sql::col_text(r, 0)
+          let name = ascii_lower_preserve(sql::col_text(r, 1))
+          let tbl = ascii_lower_preserve(sql::col_text(r, 2))
+          let ddl = sql::col_text(r, 3)
+          if typ == "table" {
+            if name == "chat" { ro_chat_ddl = ddl }
+            else if name == "chat_tag" { ro_tag_ddl = ddl }
+            else if name == "chat_counts" { ro_counts_ddl = ddl }
+            else if name == "chat_person" { ro_has_person = true }
+            else if name == "chat_needs_gap" { ro_has_needs_gap = true }
+          } else {
+            idx_defs.set(name, (tbl, ddl))
+          }
         }
         for idx in CHAT_INDEX_OWNER_MAP.keys() {
           let owner = CHAT_INDEX_OWNER_MAP.get(idx).unwrap_or("")
@@ -1075,6 +1092,7 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
         _ => ()
       }
     }
+    verify_chat_views_read_only(db, ro_chat_ddl, ro_tag_ddl, ro_counts_ddl, ro_has_person, has_needs_gap=ro_has_needs_gap)
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()

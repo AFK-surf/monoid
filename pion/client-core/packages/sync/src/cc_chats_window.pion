@@ -31,6 +31,9 @@ struct ChatsWindows {
   mut open_only : Bool
   mut binding : Option[FocusBinding]
   rows : Map[String, Int]
+  /// Visible grid window requests for `sections`-mode `chats` queries (merged across holders).
+  section_windows : Map[String, Array[views::SectionWindowReq]]
+  section_windows_by_holder : Map[String, Map[String, Array[views::SectionWindowReq]]]
   /// How many rows each of its project groups shows, of a list grouped by project (`#groupRows`), by the list as `rows`:
   /// told only of groups shown more of than `views::GROUP_PREVIEW_ROWS`, let go of with its window.
   groups : Map[String, Map[String, Int]]
@@ -69,7 +72,7 @@ struct ChatsWindows {
 
 fn ChatsWindows::new() -> ChatsWindows {
   ChatsWindows::{
-    last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0,
+    last_group: None, open_only: false, binding: None, rows: Map::new(), section_windows: Map::new(), section_windows_by_holder: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0,
     arc_folders_prev: Map::new(), arc_folders_prev_db: -1, arc_folders_snap: None,
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
@@ -80,6 +83,8 @@ fn ChatsWindows::new() -> ChatsWindows {
 fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.last_group = None
   self.rows.clear()
+  self.section_windows.clear()
+  self.section_windows_by_holder.clear()
   self.groups.clear()
   self.scopes.clear()
   self.bases.clear()
@@ -106,6 +111,8 @@ fn ChatsWindows::forget_made(self : ChatsWindows) -> Unit {
 fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
   self.last_group = None
   self.rows.remove(key)
+  self.section_windows.remove(key)
+  self.section_windows_by_holder.remove(key)
   self.groups.remove(key)
   self.scopes.remove(key)
   self.bases.remove(key)
@@ -126,7 +133,7 @@ fn cw_str_or_null(t : protocol::Topic, k : String) -> base_codec::Json {
 
 /// A chat list's key among the windows (`windowKey`): its topic's params, said or left to their defaults.
 pub fn chats_window_key(list : protocol::Topic) -> String {
-  base_codec::json_stringify(base_codec::json_arr([
+  let parts : Array[base_codec::Json] = [
     match list.param("scope") {
       Some(v) => v
       None => base_codec::json_null()
@@ -141,7 +148,15 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     base_codec::json_str(
       if list.param_str("groupBy") == Some("arc") { "arc" } else { "time" },
     ),
-  ]))
+  ]
+  match chats_sections_canonical(list) {
+    Some(sec) => parts.push(base_codec::json_str(sec))
+    None => match list.param("sections") {
+      Some(raw) => parts.push(base_codec::json_str("invalid:" + base_codec::json_stringify(raw)))
+      None => ()
+    }
+  }
+  base_codec::json_stringify(base_codec::json_arr(parts))
 }
 
 /// How many of chat list `list`'s rows go out (`chatsWindow`): as it was told, `WINDOW_UNTOLD` where it was not.
@@ -487,6 +502,14 @@ pub fn workspace_start_keys() -> Array[String] {
 /// groupRows?}` (`chatsWindow`): the list as its topic `chats` names it shows that many rows, and its group `group` (both
 /// or neither) that many of its own; answered null.
 fn ClientCore::call_chats_window_told(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  match base_codec::json_get(params, "sections") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(_) => return self.call_chats_sections_window(id, params)
+  }
+  match base_codec::json_get(params, "windows") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "windows")]))))
+  }
   let p = match read_params(self.lang, params, [
     param("scope", ParamKind::Str, ParamMode::Req),
     param("mine", ParamKind::Bool, ParamMode::Default),

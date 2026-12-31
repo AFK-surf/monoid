@@ -1,0 +1,1221 @@
+// Unified `chats` `sections` query plan parser, canonicalizer, compact tuple key codec,
+// pure oracle predicate evaluator, exact `E - B` delta counter, and stable tuple seek cursor.
+// Strictly implements frozen contract §2 without altering legacy flat or Arc chat lists.
+
+import "base_codec"
+import "session_state"
+
+pub let SECTIONS_MAX_ITEMS : Int = 32
+pub let SECTIONS_MAX_KEY_LEN : Int = 120
+pub let SECTIONS_MAX_DEPTH : Int = 8
+pub let SECTIONS_MAX_EDGES : Int = 64
+pub let SECTIONS_MAX_WINDOWS : Int = 64
+pub let SECTIONS_MAX_SET_VALUES : Int = 64
+pub let SECTIONS_MAX_TEXT_LEN : Int = 256
+pub let SECTIONS_DEFAULT_ROWS : Int = 50
+pub let SECTIONS_MAX_WIRE_BYTES : Int = 32768
+pub let SECTIONS_CURSOR_VERSION : String = "s1"
+
+#derive(Eq)
+pub enum SectionWhen {
+  Created
+  Active
+  DoneAt
+}
+
+#derive(Eq)
+pub enum SectionAxis {
+  Status
+  Station
+  Person
+  Tag
+  Folder
+}
+
+pub enum SectionPersonSel {
+  Id(String)
+  Me
+}
+
+pub enum SectionCond {
+  All(Array[SectionCond])
+  Any(Array[SectionCond])
+  StatusIn(Array[String])
+  StationIn(Array[String])
+  TagIn(Array[String])
+  FolderIn(Array[String])
+  PersonIn(Array[SectionPersonSel])
+  TagEmpty
+  FolderEmpty
+  DoneAtEmpty
+  UnreadEq(Bool)
+  MineEq(Bool)
+  ArchivedEq(Bool)
+  TimeRange(SectionWhen, Int64, Int64)
+  TextContains(String)
+}
+
+pub struct SectionDateBucket {
+  pub field : SectionWhen
+  pub edges_ms : Array[Int64]
+}
+
+pub enum SectionSubGroup {
+  ByAxis(SectionAxis)
+  ByDate(SectionDateBucket)
+}
+
+pub struct SectionItemDef {
+  pub key : String
+  pub match_cond : Option[SectionCond]
+}
+
+pub struct SectionsPlan {
+  pub where_cond : Option[SectionCond]
+  pub ordering : SectionWhen
+  pub explicit_order : Bool
+  pub reverse : Bool
+  pub items : Array[SectionItemDef]
+  pub sub_group_by : Option[SectionSubGroup]
+  pub canonical_json : String
+  pub plan_hash : String
+  pub uses_archived : Bool
+  pub needs_live : Bool
+  pub needs_archived : Bool
+  pub needs_text : Bool
+  pub has_status_pred : Bool
+  pub has_person_pred : Bool
+}
+
+pub struct SectionWindowReq {
+  pub key : String
+  pub rows : Int
+  pub after : Option[String]
+}
+
+pub struct SectionCursor {
+  pub plan_hash : String
+  pub bucket_key : String
+  pub ordering : SectionWhen
+  pub explicit_order : Bool
+  pub reverse : Bool
+  pub pinned : Bool
+  pub pinned_at : Option[Int64]
+  pub sort_time : Option[Int64]
+  pub station : String
+  pub archived : Int
+  pub ord : Double
+  pub id : String
+}
+
+pub enum SectionBucketKey {
+  Root(String)
+  AxisChild(String, SectionAxis, Option[String])
+  DateChild(String, SectionWhen, Int64, Int64)
+}
+
+/// Pure row view used by predicate evaluation, exact `E - B` delta counting, sorting, and oracle tests.
+pub struct SectionRowData {
+  pub station : String
+  pub archived : Int
+  pub id : String
+  pub ord : Double
+  pub pinned_at : Option[Int64]
+  pub created_at : Option[Int64]
+  pub last_active : Int64
+  pub done_at : Option[Int64]
+  pub mine : Bool
+  pub hidden : Bool
+  pub led : Bool
+  pub unread : Bool
+  pub status : String
+  pub base_lane : String
+  pub tags : Array[String]
+  pub persons : Array[String]
+  pub pin_folder : Option[String]
+  pub title : String
+  pub rest_text : String
+}
+
+/// Lightweight `(fromMs, untilMs)` UTC day boundary helper shifted by `utc_offset_min`.
+/// For DST-aware callers, pass `offset_for_ms` returning the local UTC offset in minutes at that instant.
+pub fn local_day_edges_ms(
+  start_ms : Int64,
+  days : Int,
+  utc_offset_min : Int,
+) -> Array[Int64] {
+  if days <= 0 {
+    return []
+  }
+  let day_ms = 86400000L
+  let off = utc_offset_min.to_int64() * 60000L
+  let shifted = start_ms + off
+  let rem = ((shifted % day_ms) + day_ms) % day_ms
+  let first_midnight = shifted - rem - off
+  let edges : Array[Int64] = []
+  for i in 0..<(days + 1) {
+    edges.push(first_midnight + i.to_int64() * day_ms)
+  }
+  edges
+}
+
+/// DST-safe local-midnight edges: `offset_min_at(utc_ms)` supplies the zone offset at each approximate midnight.
+pub fn local_day_edges_ms_dst(
+  start_ms : Int64,
+  days : Int,
+  offset_min_at : (Int64) -> Int,
+) -> Array[Int64] {
+  if days <= 0 {
+    return []
+  }
+  let day_ms = 86400000L
+  // Recompute the offset at the target midnight instant (not just `start_ms`) so day 1 does not
+  // gain or lose an hour when `start_ms` and local midnight straddle a DST transition.
+  let start_off = offset_min_at(start_ms).to_int64() * 60000L
+  let s0 = start_ms + start_off
+  let r0 = ((s0 % day_ms) + day_ms) % day_ms
+  // Determine the input's local calendar date first, then resolve that local midnight in UTC.
+  let naive_midnight = s0 - r0
+  let mut cur = naive_midnight - offset_min_at(naive_midnight - start_off).to_int64() * 60000L
+  cur = naive_midnight - offset_min_at(cur).to_int64() * 60000L
+  if cur > start_ms {
+    let alt = naive_midnight - offset_min_at(cur - 3600000L).to_int64() * 60000L
+    if alt <= start_ms && alt < cur {
+      cur = alt
+    } else {
+      let prev_approx = cur - day_ms
+      let prev_off = offset_min_at(prev_approx).to_int64() * 60000L
+      let sp = prev_approx + 43200000L + prev_off
+      let rp = ((sp % day_ms) + day_ms) % day_ms
+      cur = sp - rp - prev_off
+    }
+  }
+  let edges : Array[Int64] = [cur]
+  for _ in 0..<days {
+    let approx = cur + day_ms
+    let next_off = offset_min_at(approx).to_int64() * 60000L
+    let s2 = approx + 43200000L + next_off
+    let r2 = ((s2 % day_ms) + day_ms) % day_ms
+    let mut next_mid = s2 - r2 - next_off
+    if next_mid <= cur {
+      next_mid = cur + day_ms
+    }
+    edges.push(next_mid)
+    cur = next_mid
+  }
+  edges
+}
+
+pub fn section_when_name(w : SectionWhen) -> String {
+  match w {
+    SectionWhen::Created => "created"
+    SectionWhen::Active => "active"
+    SectionWhen::DoneAt => "doneAt"
+  }
+}
+
+pub fn parse_section_when(s : String) -> Option[SectionWhen] {
+  match s {
+    "created" => Some(SectionWhen::Created)
+    "active" => Some(SectionWhen::Active)
+    "doneAt" => Some(SectionWhen::DoneAt)
+    _ => None
+  }
+}
+
+pub fn section_axis_name(a : SectionAxis) -> String {
+  match a {
+    SectionAxis::Status => "status"
+    SectionAxis::Station => "station"
+    SectionAxis::Person => "person"
+    SectionAxis::Tag => "tag"
+    SectionAxis::Folder => "folder"
+  }
+}
+
+pub fn parse_section_axis(s : String) -> Option[SectionAxis] {
+  match s {
+    "status" => Some(SectionAxis::Status)
+    "station" => Some(SectionAxis::Station)
+    "person" => Some(SectionAxis::Person)
+    "tag" => Some(SectionAxis::Tag)
+    "folder" => Some(SectionAxis::Folder)
+    _ => None
+  }
+}
+
+fn is_valid_section_status(s : String) -> Bool {
+  s == "need_human" || s == "watching" || s == "waiting" || s == "working" || s == "done"
+}
+
+fn sc_ascii_lower(s : String) -> String {
+  session_state::ascii_lower_utf8(s)
+}
+
+fn sc_norm_person_key(s : String) -> String {
+  sc_ascii_lower(s.trim())
+}
+
+fn sc_sort_dedup(xs : Array[String]) -> Array[String] {
+  let out = xs.copy()
+  for i in 1..<out.length() {
+    let v = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1] > v {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = v
+  }
+  let uniq : Array[String] = []
+  for x in out {
+    if uniq.length() == 0 || uniq[uniq.length() - 1] != x {
+      uniq.push(x)
+    }
+  }
+  uniq
+}
+
+fn sc_parse_strict_i64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(n, repr) => {
+      if n != n.floor() || n != n || n > 9007199254740991.0 || n < -9007199254740991.0 {
+        return None
+      }
+      if repr.contains(".") || repr.contains("e") || repr.contains("E") {
+        return None
+      }
+      if repr.length() > 0 {
+        base_codec::parse_int64_str(repr)
+      } else {
+        Some(n.to_int64())
+      }
+    }
+    _ => None
+  }
+}
+
+/// Extract object entries rejecting duplicate keys or any key outside `allowed`.
+fn sc_obj_checked(j : base_codec::Json, allowed : Array[String]) -> Option[Map[String, base_codec::Json]] {
+  guard j is base_codec::Json::Obj(fs) else { return None }
+  let m : Map[String, base_codec::Json] = Map::new()
+  for f in fs {
+    let (k, v) = f
+    if m.contains(k) { return None }
+    let mut ok = false
+    for a in allowed {
+      if a == k { ok = true; break }
+    }
+    if !ok { return None }
+    m.set(k, v)
+  }
+  Some(m)
+}
+
+fn sc_parse_nonempty_str_set(j : base_codec::Json, status_only : Bool = false) -> Option[Array[String]] {
+  guard j is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() == 0 || xs.length() > SECTIONS_MAX_SET_VALUES { return None }
+  let raw : Array[String] = []
+  for x in xs {
+    guard x is base_codec::Json::Str(s) else { return None }
+    if s.length() == 0 || s.length() > SECTIONS_MAX_KEY_LEN { return None }
+    if status_only && !is_valid_section_status(s) { return None }
+    raw.push(s)
+  }
+  Some(sc_sort_dedup(raw))
+}
+
+fn sc_parse_person_set(j : base_codec::Json) -> Option[Array[SectionPersonSel]] {
+  guard j is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() == 0 || xs.length() > SECTIONS_MAX_SET_VALUES { return None }
+  let mut has_me = false
+  let ids : Array[String] = []
+  for x in xs {
+    guard x is base_codec::Json::Obj(fs) else { return None }
+    if fs.length() != 1 { return None }
+    let (k, v) = fs[0]
+    if k == "me" {
+      guard v is base_codec::Json::Bool(true) else { return None }
+      has_me = true
+    } else if k == "id" {
+      guard v is base_codec::Json::Str(s) else { return None }
+      if s.length() == 0 || s.length() > SECTIONS_MAX_KEY_LEN { return None }
+      ids.push(s)
+    } else {
+      return None
+    }
+  }
+  let out : Array[SectionPersonSel] = []
+  if has_me { out.push(SectionPersonSel::Me) }
+  for id in sc_sort_dedup(ids) { out.push(SectionPersonSel::Id(id)) }
+  Some(out)
+}
+
+fn sc_parse_cond(j : base_codec::Json, depth : Int) -> Option[SectionCond] {
+  if depth > SECTIONS_MAX_DEPTH { return None }
+  guard j is base_codec::Json::Obj(fs) else { return None }
+  if fs.length() == 0 { return None }
+  let seen : Map[String, base_codec::Json] = Map::new()
+  for f in fs {
+    if seen.contains(f.0) { return None }
+    seen.set(f.0, f.1)
+  }
+  if seen.contains("all") {
+    if seen.length() != 1 { return None }
+    guard seen.get("all") is Some(base_codec::Json::Arr(xs)) else { return None }
+    if xs.length() == 0 || xs.length() > SECTIONS_MAX_SET_VALUES { return None }
+    let out : Array[SectionCond] = []
+    for x in xs {
+      match sc_parse_cond(x, depth + 1) {
+        Some(c) => out.push(c)
+        None => return None
+      }
+    }
+    return Some(SectionCond::All(out))
+  }
+  if seen.contains("any") {
+    if seen.length() != 1 { return None }
+    guard seen.get("any") is Some(base_codec::Json::Arr(xs)) else { return None }
+    if xs.length() == 0 || xs.length() > SECTIONS_MAX_SET_VALUES { return None }
+    let out : Array[SectionCond] = []
+    for x in xs {
+      match sc_parse_cond(x, depth + 1) {
+        Some(c) => out.push(c)
+        None => return None
+      }
+    }
+    return Some(SectionCond::Any(out))
+  }
+  guard seen.get("field") is Some(base_codec::Json::Str(field)) else { return None }
+  guard seen.get("op") is Some(base_codec::Json::Str(op)) else { return None }
+  if op == "isEmpty" {
+    if seen.length() != 2 { return None }
+    return match field {
+      "tag" => Some(SectionCond::TagEmpty)
+      "folder" => Some(SectionCond::FolderEmpty)
+      "doneAt" => Some(SectionCond::DoneAtEmpty)
+      _ => None
+    }
+  }
+  if seen.length() != 3 { return None }
+  let value = match seen.get("value") { Some(v) => v; None => return None }
+  if op == "in" {
+    return match field {
+      "status" => match sc_parse_nonempty_str_set(value, status_only=true) { Some(xs) => Some(SectionCond::StatusIn(xs)); None => None }
+      "station" => match sc_parse_nonempty_str_set(value) { Some(xs) => Some(SectionCond::StationIn(xs)); None => None }
+      "tag" => match sc_parse_nonempty_str_set(value) { Some(xs) => Some(SectionCond::TagIn(xs)); None => None }
+      "folder" => match sc_parse_nonempty_str_set(value) { Some(xs) => Some(SectionCond::FolderIn(xs)); None => None }
+      "person" => match sc_parse_person_set(value) { Some(xs) => Some(SectionCond::PersonIn(xs)); None => None }
+      _ => None
+    }
+  }
+  if op == "eq" {
+    guard value is base_codec::Json::Bool(b) else { return None }
+    return match field {
+      "unread" => Some(SectionCond::UnreadEq(b))
+      "mine" => Some(SectionCond::MineEq(b))
+      "archived" => Some(SectionCond::ArchivedEq(b))
+      _ => None
+    }
+  }
+  if op == "range" {
+    let w = match parse_section_when(field) { Some(w) => w; None => return None }
+    guard value is base_codec::Json::Arr(xs) else { return None }
+    if xs.length() != 2 { return None }
+    let from_ms = match sc_parse_strict_i64(xs[0]) { Some(v) => v; None => return None }
+    let until_ms = match sc_parse_strict_i64(xs[1]) { Some(v) => v; None => return None }
+    if from_ms >= until_ms { return None }
+    return Some(SectionCond::TimeRange(w, from_ms, until_ms))
+  }
+  if op == "contains" && field == "text" {
+    guard value is base_codec::Json::Str(s) else { return None }
+    let t = s.trim()
+    if t.length() == 0 || t.length() > SECTIONS_MAX_TEXT_LEN { return None }
+    return Some(SectionCond::TextContains(sc_ascii_lower(t)))
+  }
+  None
+}
+
+fn sc_cond_list_to_json(xs : Array[SectionCond]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(sc_cond_to_json(x)) }
+  out
+}
+
+fn sc_str_list_to_json(xs : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  out
+}
+
+fn sc_i64_list_to_json(xs : Array[Int64]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_int64(x)) }
+  out
+}
+
+fn sc_cond_to_json(c : SectionCond) -> base_codec::Json {
+  match c {
+    SectionCond::All(xs) => base_codec::json_obj([("all", base_codec::json_arr(sc_cond_list_to_json(xs)))])
+    SectionCond::Any(xs) => base_codec::json_obj([("any", base_codec::json_arr(sc_cond_list_to_json(xs)))])
+    SectionCond::StatusIn(xs) => base_codec::json_obj([("field", base_codec::json_str("status")), ("op", base_codec::json_str("in")), ("value", base_codec::json_arr(sc_str_list_to_json(xs)))])
+    SectionCond::StationIn(xs) => base_codec::json_obj([("field", base_codec::json_str("station")), ("op", base_codec::json_str("in")), ("value", base_codec::json_arr(sc_str_list_to_json(xs)))])
+    SectionCond::TagIn(xs) => base_codec::json_obj([("field", base_codec::json_str("tag")), ("op", base_codec::json_str("in")), ("value", base_codec::json_arr(sc_str_list_to_json(xs)))])
+    SectionCond::FolderIn(xs) => base_codec::json_obj([("field", base_codec::json_str("folder")), ("op", base_codec::json_str("in")), ("value", base_codec::json_arr(sc_str_list_to_json(xs)))])
+    SectionCond::PersonIn(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for p in xs {
+        match p {
+          SectionPersonSel::Me => arr.push(base_codec::json_obj([("me", base_codec::json_bool(true))]))
+          SectionPersonSel::Id(id) => arr.push(base_codec::json_obj([("id", base_codec::json_str(id))]))
+        }
+      }
+      base_codec::json_obj([("field", base_codec::json_str("person")), ("op", base_codec::json_str("in")), ("value", base_codec::json_arr(arr))])
+    }
+    SectionCond::TagEmpty => base_codec::json_obj([("field", base_codec::json_str("tag")), ("op", base_codec::json_str("isEmpty"))])
+    SectionCond::FolderEmpty => base_codec::json_obj([("field", base_codec::json_str("folder")), ("op", base_codec::json_str("isEmpty"))])
+    SectionCond::DoneAtEmpty => base_codec::json_obj([("field", base_codec::json_str("doneAt")), ("op", base_codec::json_str("isEmpty"))])
+    SectionCond::UnreadEq(b) => base_codec::json_obj([("field", base_codec::json_str("unread")), ("op", base_codec::json_str("eq")), ("value", base_codec::json_bool(b))])
+    SectionCond::MineEq(b) => base_codec::json_obj([("field", base_codec::json_str("mine")), ("op", base_codec::json_str("eq")), ("value", base_codec::json_bool(b))])
+    SectionCond::ArchivedEq(b) => base_codec::json_obj([("field", base_codec::json_str("archived")), ("op", base_codec::json_str("eq")), ("value", base_codec::json_bool(b))])
+    SectionCond::TimeRange(w, f, u) => base_codec::json_obj([("field", base_codec::json_str(section_when_name(w))), ("op", base_codec::json_str("range")), ("value", base_codec::json_arr([base_codec::json_int64(f), base_codec::json_int64(u)]))])
+    SectionCond::TextContains(s) => base_codec::json_obj([("field", base_codec::json_str("text")), ("op", base_codec::json_str("contains")), ("value", base_codec::json_str(s))])
+  }
+}
+
+/// Returns `(may_live, may_arch, mentions_archived)` for condition `c`.
+/// Non-archived leaves constrain neither domain (`(true, true, false)`).
+fn sc_cond_arch_info(c : SectionCond) -> (Bool, Bool, Bool) {
+  match c {
+    SectionCond::ArchivedEq(true) => (false, true, true)
+    SectionCond::ArchivedEq(false) => (true, false, true)
+    SectionCond::All(xs) => {
+      let mut live = true
+      let mut arch = true
+      let mut mentions = false
+      for x in xs {
+        let (l, a, m) = sc_cond_arch_info(x)
+        live = live && l
+        arch = arch && a
+        if m { mentions = true }
+      }
+      (live, arch, mentions)
+    }
+    SectionCond::Any(xs) => {
+      let mut live = false
+      let mut arch = false
+      let mut mentions = false
+      for x in xs {
+        let (l, a, m) = sc_cond_arch_info(x)
+        live = live || l
+        arch = arch || a
+        if m { mentions = true }
+      }
+      (live, arch, mentions)
+    }
+    _ => (true, true, false)
+  }
+}
+
+fn sc_item_domains(where_cond : Option[SectionCond], item_cond : Option[SectionCond]) -> (Bool, Bool) {
+  let (wl, wa, wm) = match where_cond {
+    Some(wc) => sc_cond_arch_info(wc)
+    None => (true, true, false)
+  }
+  let (il, ia, im) = match item_cond {
+    Some(ic) => sc_cond_arch_info(ic)
+    None => (true, true, false)
+  }
+  if !(wm || im) {
+    (true, false)
+  } else {
+    (wl && il, wa && ia)
+  }
+}
+
+/// Exact `(want_live, want_archived)` domain pair for a single root item or child bucket.
+pub fn section_bucket_domains(plan : SectionsPlan, bucket : SectionBucketKey) -> (Bool, Bool) {
+  let root_id = match bucket {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  for it in plan.items {
+    if it.key == root_id {
+      return sc_item_domains(plan.where_cond, it.match_cond)
+    }
+  }
+  (false, false)
+}
+
+pub fn section_cond_mentions_status(c : SectionCond) -> Bool {
+  match c {
+    SectionCond::All(xs) | SectionCond::Any(xs) => {
+      for x in xs { if section_cond_mentions_status(x) { return true } }
+      false
+    }
+    SectionCond::StatusIn(_) => true
+    SectionCond::DoneAtEmpty => true
+    SectionCond::TimeRange(SectionWhen::DoneAt, _, _) => true
+    _ => false
+  }
+}
+
+/// Whether evaluating `bucket` depends on `status` (hence on per-viewer `need_human` overlay).
+pub fn section_bucket_uses_status(plan : SectionsPlan, bucket : SectionBucketKey) -> Bool {
+  if match plan.where_cond { Some(wc) => section_cond_mentions_status(wc); None => false } {
+    return true
+  }
+  let root_id = match bucket {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  for it in plan.items {
+    if it.key == root_id {
+      if match it.match_cond { Some(mc) => section_cond_mentions_status(mc); None => false } {
+        return true
+      }
+      break
+    }
+  }
+  match bucket {
+    SectionBucketKey::AxisChild(_, SectionAxis::Status, _) => true
+    SectionBucketKey::DateChild(_, SectionWhen::DoneAt, _, _) => true
+    _ => false
+  }
+}
+
+/// Whether a bucket matches ONLY viewer-overlaid `need_human` rows (so base SQL matches 0 rows
+/// and the dynamic `D` set supplies 100% of matching rows).
+pub fn section_bucket_pure_need_human(plan : SectionsPlan, bucket : SectionBucketKey) -> Bool {
+  match bucket {
+    SectionBucketKey::AxisChild(_, SectionAxis::Status, Some("need_human")) => return true
+    _ => ()
+  }
+  let root_id = match bucket {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  for it in plan.items {
+    if it.key == root_id {
+      match it.match_cond {
+        Some(SectionCond::StatusIn(xs)) if xs.length() == 1 && xs[0] == "need_human" => return true
+        _ => ()
+      }
+      break
+    }
+  }
+  match plan.where_cond {
+    Some(SectionCond::StatusIn(xs)) if xs.length() == 1 && xs[0] == "need_human" => true
+    _ => false
+  }
+}
+
+/// If a bucket is constrained by a single base lane (`watching`/`waiting`/`working`/`done`),
+/// return it for `chat_lane` / `chat_tag_lane` index selection.
+pub fn section_bucket_single_base_lane(plan : SectionsPlan, bucket : SectionBucketKey) -> Option[String] {
+  match bucket {
+    SectionBucketKey::AxisChild(_, SectionAxis::Status, Some(v)) if v != "need_human" => return Some(v)
+    _ => ()
+  }
+  let root_id = match bucket {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  for it in plan.items {
+    if it.key == root_id {
+      match it.match_cond {
+        Some(SectionCond::StatusIn(xs)) if xs.length() == 1 && xs[0] != "need_human" => return Some(xs[0])
+        _ => ()
+      }
+      break
+    }
+  }
+  match plan.where_cond {
+    Some(SectionCond::StatusIn(xs)) if xs.length() == 1 && xs[0] != "need_human" => Some(xs[0])
+    _ => None
+  }
+}
+
+fn sc_cond_flags(c : SectionCond) -> (Bool, Bool, Bool, Bool) {
+  match c {
+    SectionCond::All(xs) | SectionCond::Any(xs) => {
+      let mut arch = false; let mut txt = false; let mut st = false; let mut pe = false
+      for x in xs {
+        let (a, t, s, p) = sc_cond_flags(x)
+        if a { arch = true }
+        if t { txt = true }
+        if s { st = true }
+        if p { pe = true }
+      }
+      (arch, txt, st, pe)
+    }
+    SectionCond::ArchivedEq(true) => (true, false, false, false)
+    SectionCond::TextContains(_) => (false, true, false, false)
+    SectionCond::StatusIn(_) => (false, false, true, false)
+    SectionCond::PersonIn(_) => (false, false, false, true)
+    _ => (false, false, false, false)
+  }
+}
+
+fn sc_fnv1a_hex(s : String) -> String {
+  let mut h : UInt64 = 14695981039346656037UL
+  let bytes = s.to_bytes()
+  for i in 0..<bytes.length() {
+    h = (h ^ bytes[i].to_int().to_int64().to_uint64()) * 1099511628211UL
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for shift in 0..<16 {
+    let nibble = ((h >> ((15 - shift) * 4)) & 15UL).to_int()
+    sb.write_byte(hex.code_unit_at(nibble) as Byte)
+  }
+  sb.to_string()
+}
+
+/// Strictly parse and canonicalize a `Sections` object; rejects any unknown key, duplicate key,
+/// empty set, invalid enum, over-long key, over-deep predicate, >32 items, or non-ascending edges.
+pub fn parse_sections_plan(raw : base_codec::Json) -> Option[SectionsPlan] {
+  let m = match sc_obj_checked(raw, ["where", "ordering", "reverse", "items", "subGroupBy"]) {
+    Some(x) => x
+    None => return None
+  }
+  let where_cond : Option[SectionCond] = match m.get("where") {
+    None | Some(base_codec::Json::Null) => None
+    Some(w) => match sc_parse_cond(w, 0) { Some(c) => Some(c); None => return None }
+  }
+  let (ordering, explicit_order) = match m.get("ordering") {
+    None | Some(base_codec::Json::Null) => (SectionWhen::Active, false)
+    Some(base_codec::Json::Str(s)) => match parse_section_when(s) { Some(w) => (w, true); None => return None }
+    Some(_) => return None
+  }
+  let reverse = match m.get("reverse") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return None
+  }
+  guard m.get("items") is Some(base_codec::Json::Arr(raw_items)) else { return None }
+  if raw_items.length() == 0 || raw_items.length() > SECTIONS_MAX_ITEMS { return None }
+  let items : Array[SectionItemDef] = []
+  let seen_keys : Map[String, Bool] = Map::new()
+  let mut uses_archived = false
+  let mut needs_text = false
+  let mut has_status_pred = false
+  let mut has_person_pred = false
+  if where_cond is Some(wc) {
+    let (a, t, s, p) = sc_cond_flags(wc)
+    if a { uses_archived = true }
+    if t { needs_text = true }
+    if s { has_status_pred = true }
+    if p { has_person_pred = true }
+  }
+  for raw_it in raw_items {
+    let im = match sc_obj_checked(raw_it, ["key", "match"]) { Some(x) => x; None => return None }
+    guard im.get("key") is Some(base_codec::Json::Str(k)) else { return None }
+    if k.length() == 0 || k.length() > SECTIONS_MAX_KEY_LEN || seen_keys.contains(k) { return None }
+    seen_keys.set(k, true)
+    let mc : Option[SectionCond] = match im.get("match") {
+      None | Some(base_codec::Json::Null) => None
+      Some(mv) => match sc_parse_cond(mv, 0) { Some(c) => Some(c); None => return None }
+    }
+    if mc is Some(c) {
+      let (a, t, s, p) = sc_cond_flags(c)
+      if a { uses_archived = true }
+      if t { needs_text = true }
+      if s { has_status_pred = true }
+      if p { has_person_pred = true }
+    }
+    items.push(SectionItemDef::{ key: k, match_cond: mc })
+  }
+  let sub_group_by : Option[SectionSubGroup] = match m.get("subGroupBy") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(axis_s)) => match parse_section_axis(axis_s) {
+      Some(a) => {
+        if a == SectionAxis::Status { has_status_pred = true }
+        if a == SectionAxis::Person { has_person_pred = true }
+        Some(SectionSubGroup::ByAxis(a))
+      }
+      None => return None
+    }
+    Some(sg_obj) => {
+      let sm = match sc_obj_checked(sg_obj, ["dateBucket"]) { Some(x) => x; None => return None }
+      guard sm.get("dateBucket") is Some(db_obj) else { return None }
+      let dm = match sc_obj_checked(db_obj, ["field", "edgesMs"]) { Some(x) => x; None => return None }
+      guard dm.get("field") is Some(base_codec::Json::Str(fs)) else { return None }
+      let field = match parse_section_when(fs) { Some(w) => w; None => return None }
+      guard dm.get("edgesMs") is Some(base_codec::Json::Arr(raw_edges)) else { return None }
+      if raw_edges.length() < 2 || raw_edges.length() > SECTIONS_MAX_EDGES { return None }
+      let edges : Array[Int64] = []
+      for re in raw_edges {
+        let v = match sc_parse_strict_i64(re) { Some(x) => x; None => return None }
+        if edges.length() > 0 && v <= edges[edges.length() - 1] { return None }
+        edges.push(v)
+      }
+      Some(SectionSubGroup::ByDate(SectionDateBucket::{ field, edges_ms: edges }))
+    }
+    Some(_) => return None
+  }
+  let items_json : Array[base_codec::Json] = []
+  for it in items {
+    let fs : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(it.key))]
+    if it.match_cond is Some(c) { fs.push(("match", sc_cond_to_json(c))) }
+    items_json.push(base_codec::json_obj(fs))
+  }
+  let plan_fs : Array[(String, base_codec::Json)] = []
+  if where_cond is Some(wc) { plan_fs.push(("where", sc_cond_to_json(wc))) }
+  if explicit_order { plan_fs.push(("ordering", base_codec::json_str(section_when_name(ordering)))) }
+  if reverse { plan_fs.push(("reverse", base_codec::json_bool(true))) }
+  plan_fs.push(("items", base_codec::json_arr(items_json)))
+  match sub_group_by {
+    Some(SectionSubGroup::ByAxis(a)) => plan_fs.push(("subGroupBy", base_codec::json_str(section_axis_name(a))))
+    Some(SectionSubGroup::ByDate(db)) => plan_fs.push(("subGroupBy", base_codec::json_obj([
+      ("dateBucket", base_codec::json_obj([
+        ("field", base_codec::json_str(section_when_name(db.field))),
+        ("edgesMs", base_codec::json_arr(sc_i64_list_to_json(db.edges_ms))),
+      ])),
+    ])))
+    None => ()
+  }
+  let mut needs_live = false
+  let mut needs_archived = false
+  for it in items {
+    let (il, ia) = sc_item_domains(where_cond, it.match_cond)
+    if il { needs_live = true }
+    if ia { needs_archived = true }
+  }
+  let _ = uses_archived
+  let canonical_json = base_codec::json_stringify(base_codec::json_obj(plan_fs))
+  Some(SectionsPlan::{
+    where_cond, ordering, explicit_order, reverse, items, sub_group_by,
+    canonical_json, plan_hash: sc_fnv1a_hex(canonical_json),
+    uses_archived: needs_archived, needs_live, needs_archived, needs_text, has_status_pred, has_person_pred,
+  })
+}
+
+/// Compact JSON tuple keys: `[id]`, `[id,axis,value]` (`null` for empty tag/folder), `[id,"date",field,fromMs,untilMs]`.
+pub fn encode_root_bucket_key(id : String) -> String {
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(id)]))
+}
+
+pub fn encode_axis_bucket_key(id : String, axis : SectionAxis, value : Option[String]) -> String {
+  let v = match value { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(section_axis_name(axis)), v]))
+}
+
+pub fn encode_date_bucket_key(id : String, field : SectionWhen, from_ms : Int64, until_ms : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(id),
+    base_codec::json_str("date"),
+    base_codec::json_str(section_when_name(field)),
+    base_codec::json_int64(from_ms),
+    base_codec::json_int64(until_ms),
+  ]))
+}
+
+pub fn parse_section_bucket_key(raw : String) -> Option[SectionBucketKey] {
+  if raw.length() == 0 || raw.length() > SECTIONS_MAX_KEY_LEN * 4 { return None }
+  let parsed = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  guard parsed is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() == 1 {
+    guard xs[0] is base_codec::Json::Str(id) else { return None }
+    if id.length() == 0 { return None }
+    return Some(SectionBucketKey::Root(id))
+  }
+  if xs.length() == 3 {
+    guard xs[0] is base_codec::Json::Str(id) && xs[1] is base_codec::Json::Str(ax_s) else { return None }
+    let ax = match parse_section_axis(ax_s) { Some(a) => a; None => return None }
+    let value_opt = match xs[2] {
+      base_codec::Json::Str(s) => {
+        if s.length() == 0 { return None }
+        if ax == SectionAxis::Status && !is_valid_section_status(s) { return None }
+        Some(s)
+      }
+      base_codec::Json::Null => if ax == SectionAxis::Tag || ax == SectionAxis::Folder { None } else { return None }
+      _ => return None
+    }
+    return Some(SectionBucketKey::AxisChild(id, ax, value_opt))
+  }
+  if xs.length() == 5 {
+    guard xs[0] is base_codec::Json::Str(id) && xs[1] is base_codec::Json::Str(tag) && xs[2] is base_codec::Json::Str(fs) else { return None }
+    if tag != "date" { return None }
+    let field = match parse_section_when(fs) { Some(w) => w; None => return None }
+    let from_ms = match sc_parse_strict_i64(xs[3]) { Some(v) => v; None => return None }
+    let until_ms = match sc_parse_strict_i64(xs[4]) { Some(v) => v; None => return None }
+    if from_ms >= until_ms { return None }
+    return Some(SectionBucketKey::DateChild(id, field, from_ms, until_ms))
+  }
+  None
+}
+
+/// Canonical string form of a parsed bucket key (strips JSON whitespace variations).
+pub fn canonical_section_bucket_key(bk : SectionBucketKey) -> String {
+  match bk {
+    SectionBucketKey::Root(id) => encode_root_bucket_key(id)
+    SectionBucketKey::AxisChild(id, ax, v) => encode_axis_bucket_key(id, ax, v)
+    SectionBucketKey::DateChild(id, field, f, u) => encode_date_bucket_key(id, field, f, u)
+  }
+}
+
+/// Strict validation that a bucket key matches a declared root item, declared `subGroupBy` axis,
+/// or exact adjacent `[edges[i], edges[i+1])` interval in `plan`.
+pub fn section_bucket_key_valid_for_plan(plan : SectionsPlan, bk : SectionBucketKey) -> Bool {
+  let root_id = match bk {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  let mut has_root = false
+  for it in plan.items {
+    if it.key == root_id { has_root = true; break }
+  }
+  if !has_root { return false }
+  match bk {
+    SectionBucketKey::Root(_) => true
+    SectionBucketKey::AxisChild(_, axis, _) => match plan.sub_group_by {
+      Some(SectionSubGroup::ByAxis(declared)) => declared == axis
+      _ => false
+    }
+    SectionBucketKey::DateChild(_, field, from_ms, until_ms) => match plan.sub_group_by {
+      Some(SectionSubGroup::ByDate(db)) => {
+        if db.field != field { return false }
+        for i in 0..<(db.edges_ms.length() - 1) {
+          if db.edges_ms[i] == from_ms && db.edges_ms[i + 1] == until_ms {
+            return true
+          }
+        }
+        false
+      }
+      _ => false
+    }
+  }
+}
+
+/// Strictly validate `windows` from `chats.window` (`Σrows <= max_rows`, ≤64 slots incl. `rows:0`,
+/// canonicalized unique keys, optionally validated against `plan`).
+pub fn parse_section_windows(
+  raw : base_codec::Json,
+  max_rows : Int,
+  plan~ : Option[SectionsPlan] = None,
+) -> Option[Array[SectionWindowReq]] {
+  guard raw is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() > SECTIONS_MAX_WINDOWS { return None }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[SectionWindowReq] = []
+  let mut sum = 0
+  for x in xs {
+    let m = match sc_obj_checked(x, ["key", "rows", "after"]) { Some(v) => v; None => return None }
+    guard m.get("key") is Some(base_codec::Json::Str(raw_key)) else { return None }
+    let bk = match parse_section_bucket_key(raw_key) { Some(b) => b; None => return None }
+    if plan is Some(p) && !section_bucket_key_valid_for_plan(p, bk) { return None }
+    let key = canonical_section_bucket_key(bk)
+    if seen.contains(key) { return None }
+    seen.set(key, true)
+    let r = match m.get("rows") {
+      Some(v) => match sc_parse_strict_i64(v) { Some(n) if n >= 0L && n <= 10000L => n.to_int(); _ => return None }
+      None => return None
+    }
+    sum += r
+    if sum > max_rows { return None }
+    let after = match m.get("after") {
+      None | Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 && s.length() <= 512 { Some(s) } else { return None }
+      Some(_) => return None
+    }
+    out.push(SectionWindowReq::{ key, rows: r, after })
+  }
+  Some(out)
+}
+
+pub fn section_row_time(row : SectionRowData, w : SectionWhen) -> Option[Int64] {
+  match w {
+    SectionWhen::Created => row.created_at
+    SectionWhen::Active => Some(row.last_active)
+    SectionWhen::DoneAt => row.done_at
+  }
+}
+
+/// Evaluate a single condition against `row`. `viewer_keys` contains normalized lowercase email/id aliases for `me`.
+pub fn eval_section_cond(c : SectionCond, row : SectionRowData, viewer_keys : Array[String], use_base_lane : Bool) -> Bool {
+  match c {
+    SectionCond::All(xs) => {
+      for x in xs { if !eval_section_cond(x, row, viewer_keys, use_base_lane) { return false } }
+      true
+    }
+    SectionCond::Any(xs) => {
+      for x in xs { if eval_section_cond(x, row, viewer_keys, use_base_lane) { return true } }
+      false
+    }
+    SectionCond::StatusIn(xs) => {
+      let st = if use_base_lane { row.base_lane } else { row.status }
+      xs.contains(st)
+    }
+    SectionCond::StationIn(xs) => xs.contains(row.station)
+    SectionCond::TagIn(xs) => {
+      for t in row.tags { if xs.contains(t) { return true } }
+      false
+    }
+    SectionCond::FolderIn(xs) => match row.pin_folder { Some(f) => xs.contains(f); None => false }
+    SectionCond::PersonIn(xs) => {
+      for sel in xs {
+        match sel {
+          SectionPersonSel::Me => {
+            // Contract §1.2: rows with no members match `me` regardless of `mine`; rows WITH members
+            // match `me` iff at least one member matches the viewer (even if `mine == true`).
+            if row.persons.length() == 0 {
+              return true
+            }
+            for p in row.persons {
+              let lp = sc_norm_person_key(p)
+              if lp.length() > 0 && viewer_keys.contains(lp) { return true }
+            }
+          }
+          SectionPersonSel::Id(id) => {
+            let lid = sc_norm_person_key(id)
+            for p in row.persons {
+              if p == id || (lid.length() > 0 && sc_norm_person_key(p) == lid) { return true }
+            }
+          }
+        }
+      }
+      false
+    }
+    SectionCond::TagEmpty => row.tags.length() == 0
+    SectionCond::FolderEmpty => match row.pin_folder { None => true; Some(s) => s.length() == 0 }
+    SectionCond::DoneAtEmpty => (if use_base_lane { row.base_lane } else { row.status }) == "done" && row.done_at.is_none()
+    SectionCond::UnreadEq(b) => row.unread == b
+    SectionCond::MineEq(b) => row.mine == b
+    SectionCond::ArchivedEq(b) => (row.archived == 1) == b
+    SectionCond::TimeRange(w, from_ms, until_ms) => {
+      if w == SectionWhen::DoneAt && (if use_base_lane { row.base_lane } else { row.status }) != "done" {
+        return false
+      }
+      match section_row_time(row, w) {
+        Some(t) => t >= from_ms && t < until_ms
+        None => false
+      }
+    }
+    SectionCond::TextContains(needle) => {
+      sc_ascii_lower(row.title).contains(needle) || sc_ascii_lower(row.rest_text).contains(needle)
+    }
+  }
+}
+
+pub fn eval_section_bucket(
+  plan : SectionsPlan,
+  bucket : SectionBucketKey,
+  row : SectionRowData,
+  viewer_keys : Array[String],
+  use_base_lane : Bool,
+) -> Bool {
+  if row.led { return false }
+  let (want_live, want_arch) = section_bucket_domains(plan, bucket)
+  if row.archived == 0 && !want_live { return false }
+  if row.archived == 1 && !want_arch { return false }
+  if plan.where_cond is Some(wc) {
+    if !eval_section_cond(wc, row, viewer_keys, use_base_lane) { return false }
+  }
+  let root_id = match bucket {
+    SectionBucketKey::Root(id) => id
+    SectionBucketKey::AxisChild(id, _, _) => id
+    SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  let mut root_match : Option[SectionItemDef] = None
+  for it in plan.items {
+    if it.key == root_id { root_match = Some(it); break }
+  }
+  let item = match root_match { Some(it) => it; None => return false }
+  if item.match_cond is Some(mc) {
+    if !eval_section_cond(mc, row, viewer_keys, use_base_lane) { return false }
+  }
+  match bucket {
+    SectionBucketKey::Root(_) => true
+    SectionBucketKey::AxisChild(_, axis, value_opt) => match axis {
+      SectionAxis::Status => match value_opt {
+        Some(v) => (if use_base_lane { row.base_lane } else { row.status }) == v
+        None => false
+      }
+      SectionAxis::Station => match value_opt { Some(v) => row.station == v; None => false }
+      SectionAxis::Person => match value_opt {
+        Some(v) => {
+          let lv = sc_norm_person_key(v)
+          for p in row.persons {
+            if p == v || (lv.length() > 0 && sc_norm_person_key(p) == lv) { return true }
+          }
+          false
+        }
+        None => false
+      }
+      SectionAxis::Tag => match value_opt {
+        None => row.tags.length() == 0
+        Some(v) => row.tags.contains(v)
+      }
+      SectionAxis::Folder => match value_opt {
+        None => match row.pin_folder { None => true; Some(s) => s.length() == 0 }
+        Some(v) => row.pin_folder == Some(v)
+      }
+    }
+    SectionBucketKey::DateChild(_, field, from_ms, until_ms) => {
+      if field == SectionWhen::DoneAt && (if use_base_lane { row.base_lane } else { row.status }) != "done" {
+        return false
+      }
+      match section_row_time(row, field) {
+        Some(t) => t >= from_ms && t < until_ms
+        None => false
+      }
+    }
+  }
+}
+
+/// Exact `E - B` delta count formula:
+/// `totalCount(g) = baseCount(g) + Σ_{k ∈ D} [ I(g, E(k)) - I(g, B(k)) ]`
+/// Each distinct `(station, archived, id)` is evaluated at most once even if listed multiple times.
+pub fn section_exact_count_with_deltas(
+  base_count : Int64,
+  plan : SectionsPlan,
+  bucket : SectionBucketKey,
+  delta_pairs : Array[(Option[SectionRowData], Option[SectionRowData])],
+  viewer_keys : Array[String],
+) -> Int64 {
+  let seen : Map[String, Bool] = Map::new()
+  let mut total = base_count
+  for pair in delta_pairs {
+    let (b_opt, e_opt) = pair
+    let key_row = match e_opt { Some(r) => r; None => match b_opt { Some(r) => r; None => continue } }
+    let rk = key_row.station + "\u{0}" + key_row.archived.to_string() + "\u{0}" + key_row.id
+    if seen.contains(rk) { continue }
+    seen.set(rk, true)
+    let ib = match b_opt { Some(b) => if eval_section_bucket(plan, bucket, b, viewer_keys, true) { 1L } else { 0L }; None => 0L }
+    let ie = match e_opt { Some(e) => if eval_section_bucket(plan, bucket, e, viewer_keys, false) { 1L } else { 0L }; None => 0L }
+    total = total + (ie - ib)
+  }
+  total
+}
+
+/// Stable comparison for section rows:
+/// - Default (implicit `Active`): pinned first (`pinned_at DESC`), then `last_active DESC, station ASC, ord ASC, id ASC` (reversed if `reverse`).
+/// - Explicit date order: unknown (`None`) times ALWAYS sort last regardless of `reverse`.
+pub fn section_row_cmp(a : SectionRowData, b : SectionRowData, plan : SectionsPlan) -> Int {
+  let dir = if plan.reverse { -1 } else { 1 }
+  if !plan.explicit_order {
+    let ap = a.pinned_at.is_some()
+    let bp = b.pinned_at.is_some()
+    if ap != bp {
+      return (if ap { -1 } else { 1 }) * dir
+    }
+    match (a.pinned_at, b.pinned_at) {
+      (Some(x), Some(y)) if x != y => return (if x > y { -1 } else { 1 }) * dir
+      _ => ()
+    }
+    if a.last_active != b.last_active {
+      return (if a.last_active > b.last_active { -1 } else { 1 }) * dir
+    }
+  } else {
+    let ta = section_row_time(a, plan.ordering)
+    let tb = section_row_time(b, plan.ordering)
+    match (ta, tb) {
+      (None, None) => ()
+      (None, Some(_)) => return 1
+      (Some(_), None) => return -1
+      (Some(x), Some(y)) if x != y => return (if x > y { -1 } else { 1 }) * dir
+      _ => ()
+    }
+  }
+  if a.station != b.station { return (if a.station < b.station { -1 } else { 1 }) * dir }
+  if a.archived != b.archived { return (if a.archived < b.archived { -1 } else { 1 }) * dir }
+  if a.ord != b.ord { return (if a.ord < b.ord { -1 } else { 1 }) * dir }
+  if a.id != b.id { return (if a.id < b.id { -1 } else { 1 }) * dir }
+  0
+}
+
+pub fn encode_section_cursor(
+  plan : SectionsPlan,
+  bucket_key : String,
+  row : SectionRowData,
+  scope_hash~ : String = "",
+) -> String {
+  let pinned_at = match row.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }
+  let sort_time = match section_row_time(row, plan.ordering) { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }
+  let bk_hash = sc_fnv1a_hex(bucket_key)
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(SECTIONS_CURSOR_VERSION),
+    base_codec::json_str(plan.plan_hash),
+    base_codec::json_str(bk_hash),
+    base_codec::json_str(scope_hash),
+    base_codec::json_str(section_when_name(plan.ordering)),
+    base_codec::json_bool(plan.explicit_order),
+    base_codec::json_bool(plan.reverse),
+    base_codec::json_bool(row.pinned_at.is_some()),
+    pinned_at,
+    sort_time,
+    base_codec::json_str(row.station),
+    base_codec::json_int(row.archived),
+    base_codec::json_num(row.ord),
+    base_codec::json_str(row.id),
+  ]))
+}
+
+pub fn decode_section_cursor(
+  raw : String,
+  plan : SectionsPlan,
+  bucket_key : String,
+  scope_hash~ : String = "",
+) -> Option[SectionCursor] {
+  if raw.length() == 0 || raw.length() > 512 { return None }
+  let parsed = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  guard parsed is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() != 14 { return None }
+  guard xs[0] is base_codec::Json::Str(ver) && xs[1] is base_codec::Json::Str(ph) && xs[2] is base_codec::Json::Str(bkh) &&
+  xs[3] is base_codec::Json::Str(sh) && xs[4] is base_codec::Json::Str(ord_s) && xs[5] is base_codec::Json::Bool(exp) &&
+  xs[6] is base_codec::Json::Bool(rev) && xs[7] is base_codec::Json::Bool(pin) && xs[10] is base_codec::Json::Str(st) &&
+  xs[12] is base_codec::Json::Num(ord, _) && xs[13] is base_codec::Json::Str(id) else { return None }
+  if ver != SECTIONS_CURSOR_VERSION || ph != plan.plan_hash || bkh != sc_fnv1a_hex(bucket_key) || sh != scope_hash ||
+  exp != plan.explicit_order || rev != plan.reverse || id.length() == 0 {
+    return None
+  }
+  let archived = match sc_parse_strict_i64(xs[11]) {
+    Some(0L) => 0
+    Some(1L) => 1
+    _ => return None
+  }
+  let ordering = match parse_section_when(ord_s) { Some(w) => w; None => return None }
+  if ordering != plan.ordering { return None }
+  let pinned_at = match xs[8] {
+    base_codec::Json::Null => None
+    v => match sc_parse_strict_i64(v) { Some(x) => Some(x); None => return None }
+  }
+  if pin != pinned_at.is_some() { return None }
+  let sort_time = match xs[9] {
+    base_codec::Json::Null => None
+    v => match sc_parse_strict_i64(v) { Some(x) => Some(x); None => return None }
+  }
+  if sort_time.is_none() && (!exp || ordering == SectionWhen::Active) {
+    return None
+  }
+  Some(SectionCursor::{
+    plan_hash: ph, bucket_key, ordering, explicit_order: exp, reverse: rev,
+    pinned: pin, pinned_at, sort_time, station: st, archived, ord, id,
+  })
+}
+
+/// Whether `row` falls strictly after seek cursor `cur` under `plan`.
+pub fn section_row_after_cursor(row : SectionRowData, cur : SectionCursor, plan : SectionsPlan) -> Bool {
+  let dummy = SectionRowData::{
+    station: cur.station, archived: cur.archived, id: cur.id, ord: cur.ord,
+    pinned_at: cur.pinned_at,
+    created_at: if cur.ordering == SectionWhen::Created { cur.sort_time } else { None },
+    last_active: if cur.ordering == SectionWhen::Active { cur.sort_time.unwrap_or(0L) } else { 0L },
+    done_at: if cur.ordering == SectionWhen::DoneAt { cur.sort_time } else { None },
+    mine: false, hidden: false, led: false, unread: false,
+    status: "done", base_lane: "done", tags: [], persons: [], pin_folder: None, title: "", rest_text: "",
+  }
+  section_row_cmp(row, dummy, plan) > 0
+}

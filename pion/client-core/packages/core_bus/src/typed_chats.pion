@@ -542,10 +542,20 @@ pub struct TypedInterruptedStation {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedChatGroupResult {
+  pub key : String
+  pub total_count : Int64
+  pub items : Option[Rows[TypedChatItem]]
+  pub next_cursor : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatsView {
   pub stations : Rows[TypedStationState]
   pub days : Rows[TypedChatDay]
   pub groups : Option[Rows[TypedChatProjectGroup]]
+  pub group_results : Option[Rows[TypedChatGroupResult]]
   pub more : Option[Int64]
   pub trouble : Option[TypedStationTrouble]
   pub members : Option[Int64]

@@ -197,9 +197,9 @@ test "station unprotected: with_chats_station reports unprotected whole station,
   ]
   let host = TopicHost::{ now_ms: rt.now(), utc_offset_min: 0, lang: core.lang, viewer_email: "", is_online: None }
   let parts : Map[String, base_codec::Json] = Map::new()
-  let base_v = stv_chats_json(core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None })
+  let base_v = stv_chats_json(core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, group_results: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None })
   let _ = base_v
-  let base_tv = core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None }
+  let base_tv = core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, group_results: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None }
   let chats = stv_chats_json(core.with_chats_station(base_tv, LW_WS, briefs, parts, host, [], []))
   let trouble = present::cj_at(chats, "trouble")
   lw_must(cj_string(trouble, "state") == Some("unprotected"), "online unprotected whole station is chats trouble: " + base_codec::json_stringify(trouble))

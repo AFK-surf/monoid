@@ -851,7 +851,20 @@ fn ClientCore::with_chats_station(self : ClientCore, v : core_bus::TypedChatsVie
       })
     }
   }
-  let any = v.days.items.length() > 0 || (match v.groups { Some(gs) => gs.items.length() > 0; None => false }) || v.more.unwrap_or(0L) > 0L
+  let has_group_result = match v.group_results {
+    Some(grs) => {
+      let mut found = false
+      for g in grs.items {
+        if g.total_count > 0L || (match g.items { Some(its) => its.items.length() > 0; None => false }) {
+          found = true
+          break
+        }
+      }
+      found
+    }
+    None => false
+  }
+  let any = v.days.items.length() > 0 || (match v.groups { Some(gs) => gs.items.length() > 0; None => false }) || has_group_result || v.more.unwrap_or(0L) > 0L
   let (glyph, note) = views::chats_header_status(ins, briefs, working, any, host.lang, filtered=filtered)
   let app_keys = self.device_kind == "app" && self.device_app != "web"
   let trouble = views::chats_trouble(ins, host.lang, app_keys=app_keys, unknown_runtimes=unknown_runtimes, web=self.device_app == "web")
@@ -938,7 +951,25 @@ fn ClientCore::with_chats_moves(self : ClientCore, v : core_bus::TypedChatsView,
     }
     None => None
   }
-  core_bus::TypedChatsView::{ ..v, days: core_bus::Rows::of(days), groups }
+  let group_results = match v.group_results {
+    Some(grs) => {
+      let out : Array[core_bus::TypedChatGroupResult] = []
+      for g in grs.items {
+        let items = match g.items {
+          Some(its) => {
+            let arr : Array[core_bus::TypedChatItem] = []
+            for row in its.items { arr.push(moved(row)) }
+            Some(core_bus::Rows::of(arr))
+          }
+          None => None
+        }
+        out.push(core_bus::TypedChatGroupResult::{ ..g, items })
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    None => None
+  }
+  core_bus::TypedChatsView::{ ..v, days: core_bus::Rows::of(days), groups, group_results }
 }
 
 /// A thread's refusals kept in memory whose write failed, as its page is drawn: written first where they can be, the

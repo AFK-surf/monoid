@@ -8,7 +8,7 @@ pub struct TagChange {
   pub to : Option[String]
 }
 
-fn shown_tag(changes : Array[TagChange], station : String, tag : String) -> Option[String] {
+pub fn shown_tag(changes : Array[TagChange], station : String, tag : String) -> Option[String] {
   let mut name = tag
   for c in changes {
     if c.station == station && c.from == name {
@@ -28,7 +28,7 @@ fn tag_sources(changes : Array[TagChange], station : String, tag : String) -> Ar
   names
 }
 
-fn shown_tags(row : core_bus::TypedChatItem, changes : Array[TagChange], station : String) -> core_bus::TypedChatItem {
+pub fn shown_tags(row : core_bus::TypedChatItem, changes : Array[TagChange], station : String) -> core_bus::TypedChatItem {
   if changes.length() == 0 { return row }
   let raw = match row.tags { Some(ts) => ts.items; None => return row }
   let names : Array[String] = []

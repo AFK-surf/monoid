@@ -665,12 +665,90 @@ test "r21probe C: PUT answer for older read 9 while newer read 12 is queued keep
   if !s2.starts_with("col=NULL|native=|plugin=0|vr=12") { panic("R21 C2 before answer s2=" + s2) }
   if !s3.starts_with("col=NULL|native=|plugin=0|vr=12") { panic("R21 C3 older PUT answer flipped row unread s3=" + s3) }
   if !s3b.starts_with("col=NULL|native=|plugin=0|vr=12") { panic("R21 C3b older SSE echo flipped row unread s3b=" + s3b) }
-  if put_ks.length() >= 2 {
-    (put_ks[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":12}".to_bytes() }))
-    let _ = rt.run_ready()
-    r12_flush(c.db)
-    let s4 = r21p_state(c, st, true)
-    if !s4.starts_with("col=0|native=|plugin=0|vr=12") { panic("R21 C4 confirm PUT 12 failed s4=" + s4) }
+  if put_ks.length() < 2 { panic("R21 C3c second PUT 12 never sent: puts=" + put_ns.join(";") + " state=" + s3b) }
+  (put_ks[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":12}".to_bytes() }))
+  let _ = rt.run_ready()
+  r12_flush(c.db)
+  let s4 = r21p_state(c, st, true)
+  if !s4.starts_with("col=0|native=|plugin=0|vr=12") { panic("R21 C4 confirm PUT 12 failed s4=" + s4) }
+  c.stop()
+}
+
+test "zzprobe S1: stale SSE read 5 after confirmed 9 keeps NULL row (last 8) read" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "zzp-s1", LwStation::new(rt))
+  let st = r12_st()
+  r21p_seed(c, st, "8", "9")
+  c.viewer_marks.set_read_confirmed_i64(st, 7L, Some(9L))
+  let s0 = r21p_state(c, st, false)
+  r21p_sse(c, "5")
+  let s1 = r21p_state(c, st, false)
+  if !s1.starts_with("col=NULL|native=|plugin=0") && !s1.starts_with("col=0|native=|plugin=0") {
+    panic("ZZ S1 stale SSE 5 flipped row unread s0=" + s0 + " s1=" + s1)
+  }
+  c.stop()
+}
+
+test "zzprobe S2: PUT 9 answered, row rewritten NULL by station, then stale SSE read 5" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "zzp-s2", LwStation::new(rt))
+  let st = r12_st()
+  let put_ks : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(method_name, path, _h, _body, k) -> Unit {
+      if method_name == "PUT" && path == "/threads/7/read" { put_ks.push(k) }
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  c.attach_station_transport(st, tr, workspace=LW_WS)
+  c.local_outbox.set_online(true)
+  c.live = true
+  r21p_seed(c, st, "8", "1")
+  let _ = c.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"seq\":9}}")
+  let _ = rt.run_ready()
+  r12_flush(c.db)
+  if put_ks.length() != 1 { panic("ZZ S2 expected 1 PUT got " + put_ks.length().to_string()) }
+  (put_ks[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":9}".to_bytes() }))
+  let _ = rt.run_ready()
+  r12_flush(c.db)
+  let s1 = r21p_state(c, st, true)
+  let _ = pcb_ok(c.db.run("UPDATE chat SET unread = NULL WHERE id = 'x'"))
+  r12_flush(c.db)
+  let s2 = r21p_state(c, st, true)
+  r21p_sse(c, "5")
+  let s3 = r21p_state(c, st, true)
+  if !s3.starts_with("col=NULL|native=|plugin=0") && !s3.starts_with("col=0|native=|plugin=0") {
+    panic("ZZ S2 stale SSE 5 after confirmed 9 flipped row unread s1=" + s1 + " s2=" + s2 + " s3=" + s3)
+  }
+  c.stop()
+}
+
+test "zzprobe S3: stale SSE 5 then echo 9 in a later chunk heals; both in one batch never shows" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "zzp-s3", LwStation::new(rt))
+  let st = r12_st()
+  r21p_seed(c, st, "8", "9")
+  c.viewer_marks.set_read_confirmed_i64(st, 7L, Some(9L))
+  r21p_sse(c, "5")
+  let s1 = r21p_state(c, st, false)
+  r21p_sse(c, "9")
+  let s2 = r21p_state(c, st, false)
+  let _ = pcb_ok(c.db.run("UPDATE chat SET unread = NULL WHERE id = 'x'"))
+  r12_flush(c.db)
+  let _ = pcb_ok(c.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "read", data: "{\"thread\":7,\"n\":5}" },
+    wire::Event::{ id: None, name: "read", data: "{\"thread\":7,\"n\":9}" },
+  ]))
+  r12_flush(c.db)
+  let s3 = r21p_state(c, st, false)
+  if !s1.starts_with("col=NULL|native=|plugin=0") && !s1.starts_with("col=0|native=|plugin=0") {
+    panic("ZZ S3 s1 stale SSE 5 flipped row unread s1=" + s1)
+  }
+  if !s2.starts_with("col=NULL|native=|plugin=0") && !s2.starts_with("col=0|native=|plugin=0") {
+    panic("ZZ S3 s2 echo 9 not read s2=" + s2)
+  }
+  if !s3.starts_with("col=NULL|native=|plugin=0") && !s3.starts_with("col=0|native=|plugin=0") {
+    panic("ZZ S3 s3 same-batch [5,9] not read s3=" + s3)
   }
   c.stop()
 }

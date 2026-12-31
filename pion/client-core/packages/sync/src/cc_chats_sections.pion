@@ -1,0 +1,1380 @@
+// Unified `chats` `sections` query engine in `sync`:
+// - Single subscription slot per canonical query (`chats_window_key`)
+// - `chats.window` `windows` replaces visible grid cells (`Σrows <= N`, ≤64 slots incl. `rows:0`),
+//   with conflict-checked per-holder merge and immediate shrink on unsubscribe (`drop_router_sub`)
+// - Exact `E - B` delta counts: full-table SQL aggregate `B` (`chat_counts` fast path only when
+//   `chat.views` ready and no NULL lane; complete JSON fallback when `chat_person`/columns unready)
+//   + complete dynamic delta set `D` (`chat_marks` + `chat_needs_gap` + `lane IS NULL` + viewer
+//   `fails_gone`/unsent + id/session overlays + `tag_changes` + pending marks + unmade pending chats)
+// - Robust doubling-batch bounded SQL window pushdown (no 32-round fake EOF) and fail-closed
+//   identity-bound keyset cursor validation (checked even while archive is syncing)
+// - Full `stations`/`working`/`moves`/`any` decoration chain + strict final UTF-8 byte budget (≤32,768 B)
+// - Archive-domain queries wait for `!reading && current` settlement instead of emitting fake `0`
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "protocol"
+import "session_state"
+import "sql"
+import "store"
+import "views"
+
+/// Canonical `sections` parameter string when present and valid (empty when absent or invalid).
+fn chats_sections_canonical(topic : protocol::Topic) -> Option[String] {
+  match topic.param("sections") {
+    Some(raw) => match views::parse_sections_plan(raw) {
+      Some(plan) => Some(plan.canonical_json)
+      None => None
+    }
+    None => None
+  }
+}
+
+/// Whether a `chats` topic requests an archive-domain `sections` plan.
+fn ClientCore::chats_sections_uses_archive(self : ClientCore, topic : protocol::Topic) -> Bool {
+  if topic.name != "chats" { return false }
+  match topic.param("sections") {
+    Some(raw) => match views::parse_sections_plan(raw) {
+      Some(plan) => plan.uses_archived
+      None => false
+    }
+    None => false
+  }
+}
+
+/// Merge per-holder windows deterministically, rejecting incompatible `after` cursors for the same bucket.
+fn sec_merge_holder_windows(
+  by_holder : Map[String, Array[views::SectionWindowReq]],
+) -> Result[Array[views::SectionWindowReq], String] {
+  let raw_holders : Array[String] = []
+  for h in by_holder.keys() { raw_holders.push(h) }
+  let holders = sec_sort_strings(raw_holders)
+  let order : Array[String] = []
+  let best : Map[String, views::SectionWindowReq] = Map::new()
+  for h in holders {
+    let ws = by_holder.get(h).unwrap_or([])
+    for w in ws {
+      match best.get(w.key) {
+        None => {
+          order.push(w.key)
+          best.set(w.key, w)
+        }
+        Some(prev) => {
+          match (prev.after, w.after) {
+            (Some(a), Some(b)) if a != b => return Err("after")
+            _ => ()
+          }
+          let merged_after = match prev.after { Some(a) => Some(a); None => w.after }
+          let merged_rows = if w.rows > prev.rows { w.rows } else { prev.rows }
+          best.set(w.key, views::SectionWindowReq::{ key: w.key, rows: merged_rows, after: merged_after })
+        }
+      }
+    }
+  }
+  let out : Array[views::SectionWindowReq] = []
+  for k in order {
+    if best.get(k) is Some(w) { out.push(w) }
+  }
+  Ok(out)
+}
+
+fn sec_sum_window_rows(ws : Array[views::SectionWindowReq]) -> Int {
+  let mut sum = 0
+  for w in ws { sum += w.rows }
+  sum
+}
+
+/// Replace (not grow-only) the visible grid windows for a `sections`-mode `chats` topic.
+/// When `holder` is non-empty, merges across active holders taking max `rows` per bucket key.
+pub fn ClientCore::set_chats_section_windows(
+  self : ClientCore,
+  list : protocol::Topic,
+  max_rows : Int,
+  windows : Array[views::SectionWindowReq],
+  holder~ : String = "",
+) -> Unit {
+  let key = chats_window_key(list)
+  self.chats_windows.rows.set(key, max_rows)
+  if holder.length() > 0 {
+    let hm = match self.chats_windows.section_windows_by_holder.get(key) {
+      Some(m) => m
+      None => {
+        let m : Map[String, Array[views::SectionWindowReq]] = Map::new()
+        self.chats_windows.section_windows_by_holder.set(key, m)
+        m
+      }
+    }
+    if windows.length() == 0 {
+      hm.remove(holder)
+    } else {
+      hm.set(holder, windows)
+    }
+    if hm.length() == 0 {
+      self.chats_windows.section_windows_by_holder.remove(key)
+      self.chats_windows.section_windows.remove(key)
+    } else {
+      match sec_merge_holder_windows(hm) {
+        Ok(merged) => self.chats_windows.section_windows.set(key, merged)
+        Err(_) => ()
+      }
+    }
+  } else {
+    self.chats_windows.section_windows_by_holder.remove(key)
+    self.chats_windows.section_windows.set(key, windows)
+  }
+  self.chats_windows.scopes.set(key, list.param_str("scope").unwrap_or(""))
+  if !self.chats_window_held(key) {
+    return
+  }
+  if !self.device_pages.touched.contains("chats") {
+    self.device_pages.window_keys.set(key, true)
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" && chats_window_key(t) == key })
+}
+
+/// Immediately release a router subscription's held `sections` window so merged rows shrink on unsubscribe.
+fn ClientCore::drop_section_window_holder(self : ClientCore, topic : protocol::Topic, holder : String) -> Unit {
+  if topic.name != "chats" || topic.param("sections").is_none() { return }
+  let key = chats_window_key(topic)
+  let mut changed = false
+  if self.chats_windows.section_windows_by_holder.get(key) is Some(hm) {
+    if hm.contains(holder) {
+      hm.remove(holder)
+      changed = true
+      if hm.length() == 0 {
+        self.chats_windows.section_windows_by_holder.remove(key)
+        self.chats_windows.section_windows.remove(key)
+      } else {
+        match sec_merge_holder_windows(hm) {
+          Ok(merged) => self.chats_windows.section_windows.set(key, merged)
+          Err(_) => ()
+        }
+      }
+    }
+  } else if !self.chats_window_held(key) && self.chats_windows.section_windows.contains(key) {
+    self.chats_windows.section_windows.remove(key)
+    changed = true
+  }
+  if changed && self.chats_window_held(key) {
+    if !self.device_pages.touched.contains("chats") {
+      self.device_pages.window_keys.set(key, true)
+    }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" && chats_window_key(t) == key })
+  }
+}
+
+pub fn ClientCore::chats_section_windows_for(self : ClientCore, list : protocol::Topic) -> Array[views::SectionWindowReq] {
+  match self.chats_windows.section_windows.get(chats_window_key(list)) {
+    Some(ws) => ws
+    None => []
+  }
+}
+
+fn sec_scope_hash(
+  ws_scope : String,
+  gf : SectionGlobalFilters,
+  viewer_email : String,
+  marks : views::ViewerMarks,
+  account_epoch : Int64,
+) -> String {
+  let st_sorted = sec_sort_strings(gf.stations)
+  let selves_sorted = sec_sort_strings(marks.selves)
+  let slack_parts : Array[String] = []
+  for st in st_sorted {
+    let users = sec_sort_strings(marks.xshare_slack_users(st))
+    slack_parts.push(st + "=" + users.join(","))
+  }
+  let raw = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(ws_scope),
+    base_codec::json_str(st_sorted.join("\u{1}")),
+    base_codec::json_int(gf.hidden_mode),
+    base_codec::json_bool(gf.mine_only),
+    base_codec::json_bool(gf.watching_only),
+    base_codec::json_bool(gf.unread_only),
+    match gf.filter_project { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+    base_codec::json_bool(gf.filter_unclassified),
+    match gf.filter_tag { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+    base_codec::json_str(session_state::ascii_lower_utf8(viewer_email.trim())),
+    base_codec::json_str(session_state::ascii_lower_utf8(marks.me.trim())),
+    base_codec::json_str(session_state::ascii_lower_utf8(marks.sub.trim())),
+    base_codec::json_str(selves_sorted.join("\u{1}")),
+    base_codec::json_str(slack_parts.join("\u{1}")),
+    base_codec::json_str(marks.members_key),
+    base_codec::json_int64(account_epoch),
+  ]))
+  sec_fnv1a_str(raw)
+}
+
+/// Handle `chats.window` when `sections` is provided (mutually exclusive with `groupBy`/`group`/`groupRows`).
+fn ClientCore::call_chats_sections_window(
+  self : ClientCore,
+  id : Int64,
+  params : base_codec::Json,
+) -> Option[protocol::CoreEvent] {
+  guard params is base_codec::Json::Obj(_) else {
+    return Some(protocol::CoreEvent::Err(id, invalid_params("params")))
+  }
+  for bad in ["groupBy", "group", "groupRows"] {
+    match base_codec::json_get(params, bad) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", bad)]))))
+    }
+  }
+  let list_scope = match base_codec::json_get(params, "scope") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "scope")))
+  }
+  let raw_sections = match base_codec::json_get(params, "sections") {
+    Some(v) => v
+    None => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "sections")))
+  }
+  let plan = match views::parse_sections_plan(raw_sections) {
+    Some(p) => p
+    None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "sections")]))))
+  }
+  let max_rows = match base_codec::json_get(params, "rows") {
+    None | Some(base_codec::Json::Null) => views::SECTIONS_DEFAULT_ROWS
+    Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 10000.0 => n.to_int()
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "rows")]))))
+  }
+  let windows = match base_codec::json_get(params, "windows") {
+    None | Some(base_codec::Json::Null) => []
+    Some(raw_w) => match views::parse_section_windows(raw_w, max_rows, plan=Some(plan)) {
+      Some(ws) => ws
+      None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "windows")]))))
+    }
+  }
+  let holder = match base_codec::json_get(params, "holder") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    None | Some(base_codec::Json::Null) => ""
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "holder")]))))
+  }
+  let mine_only = self.membership.chats_mine_only(list_scope) || match base_codec::json_get(params, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let watching_only = match base_codec::json_get(params, "watching") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let hidden_mode = match base_codec::json_get(params, "hidden") { Some(base_codec::Json::Bool(true)) => 1; _ => 0 }
+  let unread_only = match base_codec::json_get(params, "unread") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let filter_project = match base_codec::json_get(params, "project") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+  let filter_unclassified = match base_codec::json_get(params, "unclassified") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let filter_tag = match base_codec::json_get(params, "tag") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("topic", base_codec::json_str("chats")),
+    ("scope", base_codec::json_str(list_scope)),
+    ("mine", base_codec::json_bool(match base_codec::json_get(params, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false })),
+    ("watching", base_codec::json_bool(watching_only)),
+    ("hidden", base_codec::json_bool(hidden_mode == 1)),
+    ("sections", raw_sections),
+  ]
+  if unread_only { fields.push(("unread", base_codec::json_bool(true))) }
+  if filter_project is Some(s) { fields.push(("project", base_codec::json_str(s))) }
+  if filter_unclassified { fields.push(("unclassified", base_codec::json_bool(true))) }
+  if filter_tag is Some(s) { fields.push(("tag", base_codec::json_str(s))) }
+  let list = match protocol::parse_topic(base_codec::json_obj(fields)) {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, invalid_params("sections")))
+  }
+  if self.can_read_workspace(list_scope) {
+    let _ = store::preload_workspace_prefs(self.db, list_scope, workspace_start_keys())
+  }
+  // Fail-closed cursor validation on `chats.window` too (binds `plan`, `bucket_key`, `scope_hash`, and tuple).
+  let reachable = self.confirmed_station_briefs(list_scope, is_online=self.own_topic_host().is_online, lang=Some(self.lang))
+  let stations : Array[String] = []
+  let row_parts : Array[(String, base_codec::Json)] = []
+  for b in reachable {
+    stations.push(b.address)
+    row_parts.push((b.address, self.chat_station_parts_one(b.address)))
+  }
+  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_member_index(self.live_members_index(list_scope))
+  let gf = SectionGlobalFilters::{
+    stations, hidden_mode, mine_only, watching_only, unread_only, filter_project, filter_unclassified, filter_tag,
+  }
+  let scope_hash = sec_scope_hash(list_scope, gf, self.own_topic_host().viewer_email, marks, self.account_epoch)
+  for wr in windows {
+    if wr.after is Some(raw_cur) {
+      let bk = match views::parse_section_bucket_key(wr.key) {
+        Some(b) => b
+        None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "windows")]))))
+      }
+      match views::decode_section_cursor(raw_cur, plan, wr.key, scope_hash=scope_hash) {
+        Some(cur) if sec_cursor_valid_for_bucket(cur, stations, plan, bk) => ()
+        _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "after")]))))
+      }
+    }
+  }
+  // Validate merged multi-holder compatibility and global `Σrows <= max_rows` BEFORE mutating state.
+  if holder.length() > 0 && windows.length() > 0 {
+    let key = chats_window_key(list)
+    let tmp : Map[String, Array[views::SectionWindowReq]] = Map::new()
+    if self.chats_windows.section_windows_by_holder.get(key) is Some(existing) {
+      for h in existing.keys() {
+        if h != holder {
+          tmp.set(h, existing.get(h).unwrap_or([]))
+        }
+      }
+    }
+    tmp.set(holder, windows)
+    match sec_merge_holder_windows(tmp) {
+      Err(reason) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", reason)]))))
+      Ok(merged) => {
+        if sec_sum_window_rows(merged) > max_rows {
+          return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "windows")]))))
+        }
+      }
+    }
+  }
+  self.set_chats_section_windows(list, max_rows, windows, holder=holder)
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+}
+
+fn ClientCore::chat_station_parts_one(self : ClientCore, st : String) -> base_codec::Json {
+  self.chat_overview(st)
+}
+
+fn sec_row_key(r : store::SectionDbRow) -> String {
+  r.station + "\u{0}" + r.archived.to_string() + "\u{0}" + r.id
+}
+
+fn sec_row_pair_key(station : String, archived : Int, id : String) -> String {
+  station + "\u{0}" + archived.to_string() + "\u{0}" + id
+}
+
+fn sec_push_unique_str(xs : Array[String], seen : Map[String, Bool], v : String) -> Unit {
+  if v.length() > 0 && !seen.contains(v) {
+    seen.set(v, true)
+    xs.push(v)
+  }
+}
+
+fn sec_push_unique_i64(xs : Array[Int64], seen : Map[Int64, Bool], v : Int64) -> Unit {
+  if !seen.contains(v) {
+    seen.set(v, true)
+    xs.push(v)
+  }
+}
+
+fn sec_parse_json_obj(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+  }
+}
+
+fn sec_json_tags(parsed : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(parsed, "tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if x is base_codec::Json::Str(s) && s.length() > 0 && !out.contains(s) {
+          out.push(s)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn sec_apply_tag_changes_list(tags : Array[String], changes : Array[views::TagChange], station : String) -> Array[String] {
+  if changes.length() == 0 {
+    return tags.copy()
+  }
+  let out : Array[String] = []
+  for t in tags {
+    match views::shown_tag(changes, station, t) {
+      Some(next) if next.length() > 0 && !out.contains(next) => out.push(next)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn sec_has_failed_send_i64(failed_map : Map[String, Map[Int, String]], station : String, thread_opt : Option[Int64]) -> Option[String] {
+  let th64 = match thread_opt { Some(t) => t; None => return None }
+  let threads = match failed_map.get(station) { Some(m) => m; None => return None }
+  for th_i in threads.keys() {
+    if th_i.to_int64() == th64 {
+      return threads.get(th_i)
+    }
+  }
+  None
+}
+
+fn sec_pending_read_of(marks : views::ViewerMarks, station : String, thread_opt : Option[Int64]) -> Option[Int64] {
+  let th_s = match thread_opt { Some(t) => t.to_string(); None => return None }
+  if marks.pending_reads_i64_by_st.get(station) is Some(m) {
+    if m.get(th_s) is Some(v) { return Some(v) }
+  }
+  if marks.pending_reads_by_st.get(station) is Some(m) {
+    if m.get(th_s) is Some(v) { return Some(v.to_int64()) }
+  }
+  None
+}
+
+fn sec_pending_hidden_of(marks : views::ViewerMarks, station : String, thread_opt : Option[Int64]) -> Option[Bool] {
+  let th_s = match thread_opt { Some(t) => t.to_string(); None => return None }
+  if marks.pending_hidden_by_st.get(station) is Some(m) {
+    if m.get(th_s) is Some(v) { return Some(v) }
+  }
+  if marks.hidden.get(station + ":" + th_s).is_some() { return Some(true) }
+  None
+}
+
+fn sec_passes_meta_global_filters(
+  hidden : Bool,
+  mine : Bool,
+  watched : Bool,
+  unread : Bool,
+  project : Option[String],
+  tags : Array[String],
+  gf : SectionGlobalFilters,
+) -> Bool {
+  if gf.hidden_mode == 0 && hidden { return false }
+  if gf.hidden_mode == 1 && !hidden { return false }
+  if gf.mine_only && !mine { return false }
+  if gf.watching_only && !watched { return false }
+  if gf.unread_only && !unread { return false }
+  if gf.filter_unclassified {
+    if project is Some(p) && p.length() > 0 { return false }
+  } else if gf.filter_project is Some(fp) {
+    if project.unwrap_or("") != fp { return false }
+  }
+  if gf.filter_tag is Some(ft) {
+    if !tags.contains(ft) { return false }
+  }
+  true
+}
+
+fn sec_row_project_of(parsed : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(parsed, "project") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+/// Exact structured searchable text matching SQL `TextContains`: `project`, `tags`, `last.text`, `last.preview`, `origin.title`.
+/// Uses effective post-overlay values so old tags/projects stop matching after classification edits.
+fn sec_search_rest_text(parsed : base_codec::Json, tags : Array[String], project : Option[String]) -> String {
+  let sb = StringBuilder::new()
+  let push = fn(s : String) -> Unit {
+    if s.length() > 0 {
+      sb.write_char('\n')
+      sb.write_string(s)
+    }
+  }
+  if project is Some(p) { push(p) }
+  if base_codec::json_get(parsed, "last") is Some(last_obj) {
+    if base_codec::json_get(last_obj, "text") is Some(base_codec::Json::Str(s)) { push(s) }
+    if base_codec::json_get(last_obj, "preview") is Some(base_codec::Json::Str(s)) { push(s) }
+  }
+  if base_codec::json_get(parsed, "origin") is Some(orig_obj) {
+    if base_codec::json_get(orig_obj, "title") is Some(base_codec::Json::Str(s)) { push(s) }
+  }
+  for t in tags { push(t) }
+  sb.to_string()
+}
+
+fn sec_build_eval_pair(
+  r : store::SectionDbRow,
+  parsed : base_codec::Json,
+  persons : Array[String],
+  plan : views::SectionsPlan,
+  me : base_codec::Json,
+  marks : views::ViewerMarks,
+  tag_changes : Array[views::TagChange],
+  ov : views::ChatChangeOverlay,
+  gf : SectionGlobalFilters,
+  fails_gone : Map[String, Array[String]],
+  failed_map : Map[String, Map[Int, String]],
+) -> (Option[views::SectionRowData], Option[views::SectionRowData], Option[String], Option[Int]) {
+  let raw_tags = if r.tags.length() > 0 { r.tags.copy() } else { sec_json_tags(parsed) }
+  let raw_project = sec_row_project_of(parsed)
+  let raw_title = match base_codec::json_get(parsed, "title") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let raw_unread = match r.unread { Some(n) => n == 1L; None => false }
+  let b_lane_valid = match r.lane {
+    Some(l) if l == "watching" || l == "waiting" || l == "working" || l == "done" => Some(l)
+    _ => None
+  }
+  let b_lane = match b_lane_valid {
+    Some(l) => l
+    None => session_state::base_lane_of_row(parsed)
+  }
+  let created_at = match r.created_at { Some(v) => Some(v); None => session_state::timestamp_ms_of_field(parsed, "createdAt") }
+  let done_at = match r.done_at { Some(v) => Some(v); None => session_state::done_at_of_row(parsed) }
+  let b_rest = if plan.needs_text { sec_search_rest_text(parsed, raw_tags, raw_project) } else { "" }
+  let b_data = views::SectionRowData::{
+    station: r.station, archived: r.archived, id: r.id, ord: r.ord,
+    pinned_at: r.pinned_at, created_at, last_active: r.last_active, done_at,
+    mine: r.mine, hidden: r.hidden, led: r.led, unread: raw_unread,
+    status: b_lane, base_lane: b_lane, tags: raw_tags.copy(), persons: persons.copy(),
+    pin_folder: r.pin_folder, title: raw_title, rest_text: b_rest,
+  }
+  let b_ok = !r.led &&
+  sec_passes_meta_global_filters(r.hidden, r.mine, r.watched, raw_unread, raw_project, raw_tags, gf)
+  let b_opt = if b_ok { Some(b_data) } else { None }
+
+  // Apply optimistic changing overlay, tag changes, viewer marks, and card overlay for `E`.
+  let (ov_arch, ov_pin, _ov_hidden, ov_folder, ov_tags, ov_project, ov_title, is_deleted) =
+  views::apply_overlay_to_section_meta(ov, r.archived, r.pinned_at, r.hidden, r.pin_folder, raw_tags, raw_project, raw_title)
+  let failed_send = sec_has_failed_send_i64(failed_map, r.station, r.thread)
+  if is_deleted {
+    return (b_opt, None, failed_send, None)
+  }
+  let eff_tags = sec_apply_tag_changes_list(ov_tags, tag_changes, r.station)
+  let sess = r.session.unwrap_or(r.id)
+  let cards = views::apply_card_overlay(parsed, ov)
+  let eff_pin = views::listed_pinned_at_state(cards, ov_pin, r.last_active, marks.pin_state(r.station, r.id, sess), ov)
+  let eff_hidden = match ov.hidden_override {
+    Some(h) => h
+    None => match sec_pending_hidden_of(marks, r.station, r.thread) {
+      Some(h) => h
+      None => r.hidden
+    }
+  }
+  let unread_override : Option[Int] = match sec_pending_read_of(marks, r.station, r.thread) {
+    Some(rs) => Some(if views::parse_strict_last_seq_i64(cards) > rs { 1 } else { 0 })
+    None => None
+  }
+  let eff_unread = match unread_override {
+    Some(u) => u != 0
+    None => raw_unread
+  }
+  let agents = session_state::raw_sessions_of_row(cards)
+  let st_fails = fails_gone.get(r.station).unwrap_or([])
+  let failed_gone = st_fails.length() > 0 && st_fails.contains(views::failure_key_at(r.station, cards, views::failure_at_of(agents)))
+  let eff_base_lane = session_state::base_lane_of_row(cards)
+  let unsent_opt : Option[Bool] = if failed_send.is_some() { Some(true) } else { None }
+  let eff_status = if views::needs_viewer(cards, me, failure_gone=failed_gone, unsent_opt=unsent_opt) {
+    "need_human"
+  } else {
+    eff_base_lane
+  }
+  let eff_rest = if plan.needs_text { sec_search_rest_text(cards, eff_tags, ov_project) } else { "" }
+  let e_data = views::SectionRowData::{
+    station: r.station, archived: ov_arch, id: r.id, ord: r.ord,
+    pinned_at: eff_pin, created_at, last_active: r.last_active, done_at,
+    mine: r.mine, hidden: eff_hidden, led: r.led, unread: eff_unread,
+    status: eff_status, base_lane: eff_base_lane, tags: eff_tags.copy(), persons: persons.copy(),
+    pin_folder: ov_folder, title: ov_title, rest_text: eff_rest,
+  }
+  let e_ok = !r.led &&
+  sec_passes_meta_global_filters(eff_hidden, r.mine, r.watched, eff_unread, ov_project, eff_tags, gf)
+  let e_opt = if e_ok { Some(e_data) } else { None }
+  (b_opt, e_opt, failed_send, unread_override)
+}
+
+fn sec_pending_op_to_json(op : PendingChatOp) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("title", base_codec::json_str(op.title)),
+    ("createdAt", base_codec::json_int64(op.created_at)),
+    ("listed", base_codec::json_bool(op.listed)),
+    ("queue", base_codec::json_arr(op.queue.copy())),
+  ]
+  if op.ask is Some(a) { fs.push(("ask", a)) }
+  if op.made is Some((ms, mth)) {
+    fs.push(("made", base_codec::json_arr([base_codec::json_str(ms), base_codec::json_int(mth)])))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn sec_collect_local_delta_keys(
+  stations : Array[String],
+  fails_gone : Map[String, Array[String]],
+  failed_map : Map[String, Map[Int, String]],
+  changing_id_map : Map[String, Map[String, views::ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int64, views::ChatChangeOverlay]],
+  marks : views::ViewerMarks,
+) -> (Array[String], Array[String], Array[Int64], Bool) {
+  let extra_ids : Array[String] = []
+  let seen_ids : Map[String, Bool] = Map::new()
+  let extra_sessions : Array[String] = []
+  let seen_sess : Map[String, Bool] = Map::new()
+  let extra_threads : Array[Int64] = []
+  let seen_th : Map[Int64, Bool] = Map::new()
+  let mut has_archive_flip = false
+  for st in stations {
+    let prefix = st + "/"
+    for raw in fails_gone.get(st).unwrap_or([]) {
+      let body = if raw.starts_with(prefix) { raw.slice(prefix.length(), raw.length()) } else { raw }
+      let mut at_pos = -1
+      let mut p = body.length() - 1
+      while p >= 0 {
+        if body.code_unit_at(p) == 64 {
+          at_pos = p
+          break
+        }
+        p -= 1
+      }
+      let id_part = if at_pos >= 0 { body.slice(0, at_pos) } else { body }
+      if id_part.starts_with("thread:") {
+        let th_s = id_part.slice(7, id_part.length())
+        if base_codec::parse_int64_str(th_s) is Some(th) { sec_push_unique_i64(extra_threads, seen_th, th) }
+      } else if id_part.length() > 0 {
+        sec_push_unique_str(extra_ids, seen_ids, st + "\u{0}" + id_part)
+      }
+    }
+    if failed_map.get(st) is Some(threads) {
+      for th_i in threads.keys() { sec_push_unique_i64(extra_threads, seen_th, th_i.to_int64()) }
+    }
+    if changing_id_map.get(st) is Some(m) {
+      for cid in m.keys() {
+        sec_push_unique_str(extra_ids, seen_ids, st + "\u{0}" + cid)
+        sec_push_unique_str(extra_sessions, seen_sess, st + "\u{0}" + cid)
+        if m.get(cid) is Some(ov) && ov.archive_override.is_some() { has_archive_flip = true }
+      }
+    }
+    if changing_th_map.get(st) is Some(m) {
+      for th in m.keys() {
+        sec_push_unique_i64(extra_threads, seen_th, th)
+        if m.get(th) is Some(ov) && ov.archive_override.is_some() { has_archive_flip = true }
+      }
+    }
+    if marks.pending_reads_i64_by_st.get(st) is Some(m) {
+      for th_s in m.keys() {
+        if base_codec::parse_int64_str(th_s) is Some(th) { sec_push_unique_i64(extra_threads, seen_th, th) }
+      }
+    }
+    if marks.pending_reads_by_st.get(st) is Some(m) {
+      for th_s in m.keys() {
+        if base_codec::parse_int64_str(th_s) is Some(th) { sec_push_unique_i64(extra_threads, seen_th, th) }
+      }
+    }
+    if marks.pending_hidden_by_st.get(st) is Some(m) {
+      for th_s in m.keys() {
+        if base_codec::parse_int64_str(th_s) is Some(th) { sec_push_unique_i64(extra_threads, seen_th, th) }
+      }
+    }
+    if marks.pending_pins_by_st.get(st) is Some(m) {
+      for pid in m.keys() {
+        sec_push_unique_str(extra_ids, seen_ids, st + "\u{0}" + pid)
+        sec_push_unique_str(extra_sessions, seen_sess, st + "\u{0}" + pid)
+      }
+    }
+    for hk in marks.hidden.keys() {
+      if hk.starts_with(st + ":") {
+        let th_s = hk.slice(st.length() + 1, hk.length())
+        if base_codec::parse_int64_str(th_s) is Some(th) { sec_push_unique_i64(extra_threads, seen_th, th) }
+      }
+    }
+  }
+  (extra_ids, extra_sessions, extra_threads, has_archive_flip)
+}
+
+fn sec_collect_tag_change_ids(
+  db : sql::Sql,
+  changes : Array[views::TagChange],
+  stations : Array[String],
+  out : Array[String],
+  seen : Map[String, Bool],
+) -> Unit {
+  if changes.length() == 0 {
+    return
+  }
+  let has_tbl = db.verified_tables.contains("chat_tag")
+  for c in changes {
+    if !stations.contains(c.station) { continue }
+    let q = if has_tbl {
+      "SELECT id FROM chat_tag WHERE station = ?1 AND tag = ?2"
+    } else {
+      "SELECT c.id FROM chat c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') jt WHERE c.station = ?1 AND jt.type = 'text' AND jt.value = ?2"
+    }
+    let _ = db.query_each(
+      q,
+      [sql::SqlParam::Text(c.station), sql::SqlParam::Text(c.from)],
+      fn(r : sql::SqlRow) -> Bool {
+        sec_push_unique_str(out, seen, c.station + "\u{0}" + r.col_text(0))
+        true
+      },
+    )
+  }
+}
+
+fn sec_row_cursor_from_db(r : store::SectionDbRow) -> views::SectionRowData {
+  views::SectionRowData::{
+    station: r.station, archived: r.archived, id: r.id, ord: r.ord,
+    pinned_at: r.pinned_at, created_at: r.created_at, last_active: r.last_active, done_at: r.done_at,
+    mine: r.mine, hidden: r.hidden, led: r.led, unread: false,
+    status: "done", base_lane: "done", tags: [], persons: [], pin_folder: r.pin_folder, title: "", rest_text: "",
+  }
+}
+
+fn sec_json_str_bytes(s : String) -> Int {
+  base_codec::json_stringify(base_codec::json_str(s)).to_bytes().length()
+}
+
+fn sec_build_result_item(
+  db_row : store::SectionDbRow,
+  parsed : base_codec::Json,
+  brief_map : Map[String, views::StationBrief],
+  multi_station : Bool,
+  ov : views::ChatChangeOverlay,
+  marks : views::ViewerMarks,
+  tag_changes : Array[views::TagChange],
+  st_fails : Array[String],
+  failed_send : Option[String],
+  unread_override : Option[Int],
+  lang : String,
+) -> core_bus::TypedChatItem {
+  let brief = match brief_map.get(db_row.station) {
+    Some(b) => b
+    None => views::StationBrief::{
+      address: db_row.station, id: db_row.station, name: db_row.station, online: true, updating: false, late: false,
+      running: 0, emoji: None, icon: None, offline_text: None, reconnecting_text: None,
+    }
+  }
+  let db_unread : Option[Int] = match unread_override {
+    Some(u) => Some(u)
+    None => match db_row.unread { Some(n) => Some(if n == 1L { 1 } else { 0 }); None => None }
+  }
+  let (built, _, _, _, _) = views::listed_chat_row_with_overlay(
+    brief, multi_station, db_row.id, parsed, db_row.pinned_at, db_row.last_active, ov, marks,
+    db_unread, "done", lang, fails_gone=st_fails, failed_send=failed_send, viewer_sub=marks.sub,
+  )
+  let with_tags = views::shown_tags(built, tag_changes, db_row.station)
+  let with_arch = if db_row.archived == 1 && ov.archive_override.is_none() {
+    core_bus::TypedChatItem::{ ..with_tags, archived: Some(true) }
+  } else {
+    with_tags
+  }
+  views::row_station_on(with_arch, brief)
+}
+
+fn sec_initial_station_states(briefs : Array[views::StationBrief], lang : String) -> Array[core_bus::TypedStationState] {
+  let out : Array[core_bus::TypedStationState] = []
+  for st in briefs {
+    if !st.online {
+      let off_txt = match st.offline_text {
+        Some(t) => t
+        None => i18n::tr(lang, "core-views.station.offline", args=[("name", st.name)])
+      }
+      out.push(core_bus::TypedStationState::{
+        station: st.address, folders: None, offline: Some(off_txt),
+        updating: if st.updating { Some(true) } else { None },
+        late: if !st.updating && st.late { Some(true) } else { None },
+        reconnecting: None,
+      })
+    } else {
+      out.push(core_bus::TypedStationState::{
+        station: st.address, folders: None, offline: None,
+        updating: None, late: None, reconnecting: st.reconnecting_text,
+      })
+    }
+  }
+  out
+}
+
+fn ClientCore::sec_working_stations(self : ClientCore, briefs : Array[views::StationBrief]) -> Array[String] {
+  let out : Array[String] = []
+  let has_cc = self.db.verified_tables.get("chat_counts") == Some(true)
+  for b in briefs {
+    if b.running > 0 {
+      out.push(b.address)
+      continue
+    }
+    let mut busy = false
+    let q = if has_cc {
+      "SELECT 1 FROM chat_counts WHERE station = ?1 AND run > 0 LIMIT 1"
+    } else {
+      "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND coalesce(led, 0) = 0 AND state = 'run' LIMIT 1"
+    }
+    let _ = self.db.query_each(
+      q,
+      [sql::SqlParam::Text(b.address)],
+      fn(_r : sql::SqlRow) -> Bool { busy = true; false },
+    )
+    if busy { out.push(b.address) }
+  }
+  out
+}
+
+fn sec_slim_interrupted(v : core_bus::TypedChatsView, stage : Int) -> core_bus::TypedChatsView {
+  if stage >= 4 {
+    return core_bus::TypedChatsView::{ ..v, interrupted: None }
+  }
+  match v.interrupted {
+    None => v
+    Some(ins) => {
+      let out : Array[core_bus::TypedInterruptedStation] = []
+      for s in ins.items {
+        if stage >= 3 {
+          out.push(core_bus::TypedInterruptedStation::{ ..s, chats: core_bus::Rows::of([]) })
+        } else {
+          let cs : Array[core_bus::TypedInterruptedChat] = []
+          for c in s.chats.items {
+            cs.push(core_bus::TypedInterruptedChat::{
+              ..c,
+              last: if stage >= 1 { None } else { c.last },
+              title: if stage >= 2 { "" } else { c.title },
+            })
+          }
+          out.push(core_bus::TypedInterruptedStation::{ ..s, chats: core_bus::Rows::of(cs) })
+        }
+      }
+      core_bus::TypedChatsView::{ ..v, interrupted: Some(core_bus::Rows::of(out)) }
+    }
+  }
+}
+
+fn ClientCore::sec_decorate_and_fit(
+  self : ClientCore,
+  base : core_bus::TypedChatsView,
+  ws_scope : String,
+  briefs : Array[views::StationBrief],
+  parts : Map[String, base_codec::Json],
+  host : TopicHost,
+  moves : Array[(String, base_codec::Json)],
+  working : Array[String],
+) -> (core_bus::TypedChatsView, Int) {
+  let with_moves = self.with_chats_moves(base, ws_scope, moves)
+  let mut decorated = self.with_chats_station(with_moves, ws_scope, briefs, parts, host, [], working, filtered=true)
+  let mut bytes = core_bus::view_text(core_bus::TypedView::Chats(decorated)).1.to_bytes().length()
+  if bytes > views::SECTIONS_MAX_WIRE_BYTES {
+    for stage in 1..<5 {
+      decorated = sec_slim_interrupted(decorated, stage)
+      bytes = core_bus::view_text(core_bus::TypedView::Chats(decorated)).1.to_bytes().length()
+      if bytes <= views::SECTIONS_MAX_WIRE_BYTES { break }
+    }
+  }
+  (decorated, bytes)
+}
+
+fn ClientCore::sec_landed_client_keys(self : ClientCore, pending_ops : Array[PendingChatOp], stations : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let pairs : Array[(String, String)] = []
+  for op in pending_ops {
+    if stations.contains(op.station) && op.client_key.length() > 0 && op.made.is_none() {
+      pairs.push((op.station, op.client_key))
+    }
+  }
+  if pairs.length() == 0 { return out }
+  let mut i = 0
+  while i < pairs.length() {
+    let end = if i + 64 < pairs.length() { i + 64 } else { pairs.length() }
+    let params : Array[sql::SqlParam] = []
+    let conds : Array[String] = []
+    for j in i..<end {
+      let ps = "?" + (params.length() + 1).to_string()
+      let pk = "?" + (params.length() + 2).to_string()
+      params.push(sql::SqlParam::Text(pairs[j].0))
+      params.push(sql::SqlParam::Text(pairs[j].1))
+      conds.push("(station = " + ps + " AND client_key = " + pk + ")")
+    }
+    let _ = self.db.query_each(
+      "SELECT station, client_key FROM chat WHERE " + conds.join(" OR "),
+      params,
+      fn(r : sql::SqlRow) -> Bool {
+        out.set(r.col_text(0) + "\u{0}" + r.col_text(1), true)
+        true
+      },
+    )
+    i = end
+  }
+  out
+}
+
+/// Evaluate a `chats` topic with `sections`. Rejects invalid plans, conflicting legacy params,
+/// mismatched/stale cursors, and oversized bucket headers wholesale (never falls back to page 1).
+fn ClientCore::answer_chats_sections_topic(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  raw_sections : base_codec::Json,
+  ws_scope : String,
+  briefs : Array[views::StationBrief],
+  parts : Map[String, base_codec::Json],
+  host : TopicHost,
+  marks : views::ViewerMarks,
+  fails_gone : Map[String, Array[String]],
+  mine_only : Bool,
+  watching_only : Bool,
+  hidden_mode : Int,
+  unread_only : Bool,
+  moves~ : Array[(String, base_codec::Json)] = [],
+) -> Option[protocol::CoreEvent] {
+  for bad in ["groupBy", "group", "groupRows"] {
+    if topic.param(bad).is_some() {
+      return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", bad)]))))
+    }
+  }
+  let plan = match views::parse_sections_plan(raw_sections) {
+    Some(p) => p
+    None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", "sections")]))))
+  }
+  let stations : Array[String] = []
+  let brief_map : Map[String, views::StationBrief] = Map::new()
+  for b in briefs {
+    stations.push(b.address)
+    brief_map.set(b.address, b)
+  }
+  let multi_station = briefs.length() > 1
+  let gf = SectionGlobalFilters::{
+    stations,
+    hidden_mode,
+    mine_only,
+    watching_only,
+    unread_only,
+    filter_project: topic.param_str("project"),
+    filter_unclassified: topic.param_bool("unclassified") == Some(true),
+    filter_tag: topic.param_nonempty_str("tag"),
+  }
+  let scope_hash = sec_scope_hash(ws_scope, gf, host.viewer_email, marks, self.account_epoch)
+  let win_reqs = self.chats_section_windows_for(topic)
+  let win_map : Map[String, views::SectionWindowReq] = Map::new()
+  let decoded_cursors : Map[String, views::SectionCursor] = Map::new()
+  for wr in win_reqs {
+    let bk = match views::parse_section_bucket_key(wr.key) {
+      Some(b) if views::section_bucket_key_valid_for_plan(plan, b) => b
+      _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", "windows")]))))
+    }
+    win_map.set(wr.key, wr)
+    if wr.after is Some(raw_cur) {
+      match views::decode_section_cursor(raw_cur, plan, wr.key, scope_hash=scope_hash) {
+        Some(cur) if sec_cursor_valid_for_bucket(cur, stations, plan, bk) => decoded_cursors.set(wr.key, cur)
+        _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", "after")]))))
+      }
+    }
+  }
+  let working = self.sec_working_stations(briefs)
+  // Archive completeness gate: wait until `!reading && current` across every station before emitting totals.
+  let mut archive_syncing : Option[String] = None
+  if plan.needs_archived {
+    for st in stations {
+      self.archive_tune(st, opening=Some(topic))
+      if !self.archive_listed(st) || !self.archive_rows_confirmed(st) || !self.archive_slot_settled(st) {
+        archive_syncing = Some(i18n::tr(host.lang, "core-views.archive.reading", []))
+      }
+    }
+  }
+  if archive_syncing is Some(sync_msg) {
+    let empty_base = core_bus::TypedChatsView::{
+      stations: core_bus::Rows::of(sec_initial_station_states(briefs, host.lang)),
+      days: core_bus::Rows::of([]),
+      groups: None, group_results: None, more: None, trouble: None, members: None,
+      leading: Some("agents"), glyph: None, note: None, syncing: Some(sync_msg),
+      interrupted: None, folders: None, projects: None, projects_writable: None,
+    }
+    let (value, _) = self.sec_decorate_and_fit(empty_base, ws_scope, briefs, parts, host, moves, working)
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chats(value)))
+  }
+  let ordered_keys : Array[String] = []
+  let seen_bk : Map[String, Bool] = Map::new()
+  for it in plan.items {
+    let rk = views::encode_root_bucket_key(it.key)
+    ordered_keys.push(rk)
+    seen_bk.set(rk, true)
+  }
+  for wr in win_reqs {
+    if !seen_bk.contains(wr.key) {
+      ordered_keys.push(wr.key)
+      seen_bk.set(wr.key, true)
+    }
+  }
+  let parsed_buckets : Array[Option[views::SectionBucketKey]] = []
+  let mut any_status = false
+  for bk_str in ordered_keys {
+    let bk_opt = views::parse_section_bucket_key(bk_str)
+    parsed_buckets.push(bk_opt)
+    if bk_opt is Some(bk) && views::section_bucket_uses_status(plan, bk) {
+      any_status = true
+    }
+  }
+  // Per-station viewer identity aliases (never merges Slack aliases across stations).
+  let viewer_keys_by_st : Map[String, Array[String]] = Map::new()
+  let me_by_st : Map[String, base_codec::Json] = Map::new()
+  for st in stations {
+    let vks = sec_viewer_keys_for_station(host.viewer_email, marks, st)
+    viewer_keys_by_st.set(st, vks)
+    me_by_st.set(st, sec_viewer_me_json_for_station(host.viewer_email, marks, vks))
+  }
+  let default_vks = sec_viewer_keys_for_station(host.viewer_email, marks, "")
+  viewer_keys_by_st.set("", default_vks)
+  let person_aliases = if plan.has_person_pred { sec_build_person_aliases(marks) } else { Map::new() }
+  let cols = store::chat_col_exprs(self.db, "")
+  let include_pending = !store::views_columns_ready(self.db) || !cols.has_lane_col ||
+  match store::chat_views_has_pending_null(self.db) { sql::SqlResult::Ok(b) => b; _ => true }
+  let person_ready = store::views_columns_ready(self.db) && self.db.verified_tables.contains("chat_person") && cols.has_lane_col
+  let pctx = SecPersonCtx::{ ready: person_ready, include_pending, stations, viewer_keys_by_st, person_aliases }
+  // Step 1: exact full-table base counts `B`.
+  let base_counts = match sec_compute_base_counts(self.db, plan, gf, parsed_buckets, pctx) {
+    sql::SqlResult::Ok(cs) => cs
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+  // Step 2: load local overlays, tag changes, pending viewer marks, and pending new chats unconditionally.
+  let changing_rows = match store::list_changing_for_stations(self.db, stations) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
+  }
+  let changing_by_st : Map[String, Array[store::ChangingRow]] = Map::new()
+  for cr in changing_rows {
+    let list = match changing_by_st.get(cr.station) {
+      Some(xs) => xs
+      None => {
+        let xs : Array[store::ChangingRow] = []
+        changing_by_st.set(cr.station, xs)
+        xs
+      }
+    }
+    list.push(cr)
+  }
+  let changing_id_map : Map[String, Map[String, views::ChatChangeOverlay]] = Map::new()
+  let changing_th_map : Map[String, Map[Int64, views::ChatChangeOverlay]] = Map::new()
+  for st in changing_by_st.keys() {
+    let (idm, thm) = views::collect_changing_overlays(changing_by_st.get(st).unwrap_or([]))
+    changing_id_map.set(st, idm)
+    changing_th_map.set(st, thm)
+  }
+  let tag_changes = self.tag_changes(ws_scope)
+  let failed_map = self.local_outbox.failed_chat_sends()
+  let pending_ops = self.local_outbox.pending_chats_all()
+  let (extra_ids, extra_sessions, extra_threads, has_archive_flip) = sec_collect_local_delta_keys(
+    stations, fails_gone, failed_map, changing_id_map, changing_th_map, marks,
+  )
+  let extra_seen : Map[String, Bool] = Map::new()
+  for eid in extra_ids { extra_seen.set(eid, true) }
+  if tag_changes.length() > 0 {
+    sec_collect_tag_change_ids(self.db, tag_changes, stations, extra_ids, extra_seen)
+  }
+  let need_delta = any_status || include_pending || extra_ids.length() > 0 || extra_sessions.length() > 0 || extra_threads.length() > 0 || pending_ops.length() > 0
+  // (eff_rk, b_opt, b_has_valid_lane, e_opt, row_data_for_item_opt, pending_item_opt)
+  let delta_entries : Array[(String, Option[views::SectionRowData], Bool, Option[views::SectionRowData], Option[(store::SectionDbRow, base_codec::Json, views::ChatChangeOverlay, Option[String], Option[Int])], Option[core_bus::TypedChatItem])] = []
+  let delta_eff_idx : Map[String, Int] = Map::new()
+  let delta_base_key_set : Map[String, Bool] = Map::new()
+  if need_delta {
+    let raw_d : Array[store::SectionDbRow] = []
+    let d_domains : Array[Int] = []
+    if plan.needs_live || has_archive_flip { d_domains.push(0) }
+    if (plan.needs_archived || has_archive_flip) && !d_domains.contains(1) { d_domains.push(1) }
+    for arch in d_domains {
+      match store::query_section_delta_rows(self.db, stations, arch, any_status, include_pending, extra_threads, extra_ids=extra_ids, extra_sessions=extra_sessions) {
+        sql::SqlResult::Ok(rs) => {
+          for r in rs {
+            let rk = sec_row_key(r)
+            if !delta_base_key_set.contains(rk) {
+              delta_base_key_set.set(rk, true)
+              raw_d.push(r)
+            }
+          }
+        }
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    }
+    let persons_d = if plan.has_person_pred && person_ready && raw_d.length() > 0 {
+      match store::load_persons_for_rows(self.db, raw_d) {
+        sql::SqlResult::Ok(pm) => pm
+        sql::SqlResult::Err(_) => Map::new()
+      }
+    } else { Map::new() }
+    for r in raw_d {
+      let parsed = sec_parse_json_obj(r.json)
+      let src_rk = sec_row_key(r)
+      let raw_persons = if person_ready && r.lane.is_some() {
+        match persons_d.get(src_rk) {
+          Some(ps) if ps.length() > 0 => ps
+          _ => if plan.has_person_pred { session_state::row_person_keys(parsed) } else { [] }
+        }
+      } else if plan.has_person_pred {
+        session_state::row_person_keys(parsed)
+      } else {
+        []
+      }
+      let persons = if plan.has_person_pred { sec_expand_row_persons(raw_persons, person_aliases) } else { [] }
+      let sess = r.session.unwrap_or(r.id)
+      let (ov, _) = views::resolve_row_changing_overlay(r.station, r.id, sess, r.thread, changing_id_map, changing_th_map)
+      let me_st = me_by_st.get(r.station).unwrap_or(base_codec::json_null())
+      let (b_opt, e_opt, failed_send, unread_ov) = sec_build_eval_pair(
+        r, parsed, persons, plan, me_st, marks, tag_changes, ov, gf, fails_gone, failed_map,
+      )
+      let b_has_lane = match r.lane {
+        Some(l) if l == "watching" || l == "waiting" || l == "working" || l == "done" => true
+        _ => false
+      }
+      // Effective PK dedup (P0-08): when an archive flip maps `(st, 0, id)` onto an existing `(st, 1, id)`,
+      // keep ONE effective entry per `(station, eff_archived, id)` while preserving `B` subtraction for both sources.
+      match e_opt {
+        None => if b_opt.is_some() {
+          delta_entries.push((src_rk, b_opt, b_has_lane, None, Some((r, parsed, ov, failed_send, unread_ov)), None))
+        }
+        Some(e_data) => {
+          let eff_rk = sec_row_pair_key(e_data.station, e_data.archived, e_data.id)
+          match delta_eff_idx.get(eff_rk) {
+            None => {
+              delta_eff_idx.set(eff_rk, delta_entries.length())
+              delta_entries.push((eff_rk, b_opt, b_has_lane, Some(e_data), Some((r, parsed, ov, failed_send, unread_ov)), None))
+            }
+            Some(existing_i) => {
+              if b_opt.is_some() {
+                delta_entries.push((src_rk, b_opt, b_has_lane, None, None, None))
+              }
+              let prev = delta_entries[existing_i]
+              if r.archived != e_data.archived {
+                // Prefer the flipped overlay row over the shadowed duplicate target row.
+                delta_entries[existing_i] = (eff_rk, prev.1, prev.2, Some(e_data), Some((r, parsed, ov, failed_send, unread_ov)), None)
+              }
+            }
+          }
+        }
+      }
+    }
+    // Include unmade local pending chats (`b_opt = None`, status `"working"` per contract §43, deduped by `clientKey`).
+    let landed_ck = self.sec_landed_client_keys(pending_ops, stations)
+    for op in pending_ops {
+      if !stations.contains(op.station) { continue }
+      if op.client_key.length() > 0 && landed_ck.contains(op.station + "\u{0}" + op.client_key) {
+        continue
+      }
+      let pj = sec_pending_op_to_json(op)
+      let made = views::pending_made_of(pj)
+      if made.is_some() || views::pending_unshown(pj, made) { continue }
+      let brief = match brief_map.get(op.station) {
+        Some(b) => b
+        None => continue
+      }
+      let (row_id, is_pending, p_at, base_row) = views::pending_list_row(brief, multi_station, op.client_key, pj, made, host.lang, host.now_ms)
+      let p_item = views::pending_row_unsent(base_row, pj, is_pending, host.lang)
+      let has_failed = views::pending_failed_text(pj).is_some()
+      let eff_status = if has_failed { "need_human" } else { "working" }
+      let p_project = match views::pending_ask_of(pj) {
+        Some(ask) => sec_row_project_of(ask)
+        None => None
+      }
+      if !sec_passes_meta_global_filters(false, true, false, false, p_project, [], gf) {
+        continue
+      }
+      let p_rest = if plan.needs_text { p_item.title + "\n" + p_project.unwrap_or("") } else { "" }
+      let e_data = views::SectionRowData::{
+        station: op.station, archived: 0, id: row_id, ord: 0.0,
+        pinned_at: None, created_at: Some(op.created_at), last_active: p_at, done_at: None,
+        mine: true, hidden: false, led: false, unread: false,
+        status: eff_status, base_lane: "working", tags: [], persons: [],
+        pin_folder: None, title: p_item.title, rest_text: p_rest,
+      }
+      let eff_rk = sec_row_pair_key(op.station, 0, row_id)
+      if !delta_eff_idx.contains(eff_rk) {
+        delta_eff_idx.set(eff_rk, delta_entries.length())
+        delta_entries.push((eff_rk, None, false, Some(e_data), None, Some(p_item)))
+      }
+    }
+  }
+  // Measure exact decorated shell overhead for `SECTIONS_MAX_WIRE_BYTES = 32,768`.
+  let shell_base = core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of(sec_initial_station_states(briefs, host.lang)),
+    days: core_bus::Rows::of([]),
+    groups: None, group_results: Some(core_bus::Rows::of([])), more: None, trouble: None, members: None,
+    leading: Some("agents"), glyph: None, note: None, syncing: None, interrupted: None,
+    folders: None, projects: None, projects_writable: None,
+  }
+  let (_, shell_bytes) = self.sec_decorate_and_fit(shell_base, ws_scope, briefs, parts, host, moves, working)
+  let mut budget = views::SECTIONS_MAX_WIRE_BYTES - shell_bytes
+  if budget < 0 { budget = 0 }
+  // Step 3: compute exact `totalCount` per bucket and verify ALL requested bucket headers fit.
+  let totals : Array[Int64] = []
+  let mut reserved_headers = 0
+  for i in 0..<ordered_keys.length() {
+    let bk_str = ordered_keys[i]
+    let total = match parsed_buckets[i] {
+      Some(bk) if delta_entries.length() > 0 => {
+        let bk_uses_st = views::section_bucket_uses_status(plan, bk)
+        let bk_uses_p = sec_bucket_uses_person(plan, bk)
+        let mut acc = base_counts[i]
+        for de in delta_entries {
+          let b_eff = if (bk_uses_st || (bk_uses_p && person_ready)) && !de.2 { None } else { de.1 }
+          let st_name = match b_eff {
+            Some(b) => b.station
+            None => match de.3 { Some(e) => e.station; None => "" }
+          }
+          let vks = viewer_keys_by_st.get(st_name).unwrap_or(default_vks)
+          if b_eff is Some(b) && views::eval_section_bucket(plan, bk, b, vks, true) {
+            acc -= 1L
+          }
+          if de.3 is Some(e) && views::eval_section_bucket(plan, bk, e, vks, false) {
+            acc += 1L
+          }
+        }
+        if acc < 0L { 0L } else { acc }
+      }
+      Some(_) => base_counts[i]
+      None => 0L
+    }
+    totals.push(total)
+    reserved_headers += 40 + sec_json_str_bytes(bk_str) + total.to_string().length() + (if i > 0 { 1 } else { 0 })
+  }
+  if reserved_headers > budget {
+    // Fail explicitly rather than silently dropping half of the requested bucket headers.
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", "sections")]))))
+  }
+  let mut remaining_bytes = budget - reserved_headers
+  // Step 4: fetch bounded visible windows for all buckets.
+  let results : Array[core_bus::TypedChatGroupResult] = []
+  for i in 0..<ordered_keys.length() {
+    let bk_str = ordered_keys[i]
+    let total = totals[i]
+    let bk = match parsed_buckets[i] {
+      Some(b) => b
+      None => {
+        results.push(core_bus::TypedChatGroupResult::{ key: bk_str, total_count: 0L, items: None, next_cursor: None })
+        continue
+      }
+    }
+    let wr = match win_map.get(bk_str) {
+      Some(w) if w.rows > 0 => w
+      _ => {
+        results.push(core_bus::TypedChatGroupResult::{ key: bk_str, total_count: total, items: None, next_cursor: None })
+        continue
+      }
+    }
+    let cursor_opt = decoded_cursors.get(bk_str)
+    let page_entries : Array[(views::SectionRowData, Option[(store::SectionDbRow, base_codec::Json, views::ChatChangeOverlay, Option[String], Option[Int])], Option[core_bus::TypedChatItem])] = []
+    let page_seen : Map[String, Bool] = Map::new()
+    for de in delta_entries {
+      let (eff_rk, _, _, e_opt, db_opt, pend_opt) = de
+      let e_data = match e_opt { Some(e) => e; None => continue }
+      let vks = viewer_keys_by_st.get(e_data.station).unwrap_or(default_vks)
+      if views::eval_section_bucket(plan, bk, e_data, vks, false) {
+        let ok_cur = match cursor_opt {
+          Some(cur) => views::section_row_after_cursor(e_data, cur, plan)
+          None => true
+        }
+        if ok_cur && !page_seen.contains(eff_rk) {
+          page_seen.set(eff_rk, true)
+          page_entries.push((e_data, db_opt, pend_opt))
+        }
+      }
+    }
+    // Doubling-batch bounded SQL window fetch (eliminates 32-round small-step fake EOF).
+    if !views::section_bucket_pure_need_human(plan, bk) {
+      let (wl, wa) = views::section_bucket_domains(plan, bk)
+      let domains : Array[Int] = []
+      if wl { domains.push(0) }
+      if wa { domains.push(1) }
+      let need_sql = wr.rows + 1
+      for arch in domains {
+        let mut seek_cur = cursor_opt
+        let mut kept_in_domain = 0
+        let mut batch_lim = if wr.rows + 1 < 4 { 4 } else { wr.rows + 1 }
+        while kept_in_domain < need_sql {
+          let rs = match sec_fetch_domain_window_rows(self.db, plan, gf, bk, arch, pctx, seek_cur, batch_lim) {
+            sql::SqlResult::Ok(x) => x
+            sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+          if rs.length() == 0 { break }
+          for r in rs {
+            let src_rk = sec_row_key(r)
+            if !delta_base_key_set.contains(src_rk) {
+              let parsed = sec_parse_json_obj(r.json)
+              let sess = r.session.unwrap_or(r.id)
+              let (ov, _) = views::resolve_row_changing_overlay(r.station, r.id, sess, r.thread, changing_id_map, changing_th_map)
+              let me_st = me_by_st.get(r.station).unwrap_or(base_codec::json_null())
+              let raw_ps = if plan.has_person_pred { session_state::row_person_keys(parsed) } else { [] }
+              let ps = if plan.has_person_pred { sec_expand_row_persons(raw_ps, person_aliases) } else { [] }
+              let (_, e_opt, failed_send, unread_ov) = sec_build_eval_pair(
+                r, parsed, ps, plan, me_st, marks, tag_changes, ov, gf, fails_gone, failed_map,
+              )
+              if e_opt is Some(e_data) {
+                let eff_rk = sec_row_pair_key(e_data.station, e_data.archived, e_data.id)
+                if !page_seen.contains(eff_rk) {
+                  page_seen.set(eff_rk, true)
+                  page_entries.push((e_data, Some((r, parsed, ov, failed_send, unread_ov)), None))
+                  kept_in_domain += 1
+                }
+              }
+            }
+          }
+          if rs.length() < batch_lim { break }
+          let last_r = rs[rs.length() - 1]
+          let next_cur_s = views::encode_section_cursor(plan, bk_str, sec_row_cursor_from_db(last_r), scope_hash=scope_hash)
+          match views::decode_section_cursor(next_cur_s, plan, bk_str, scope_hash=scope_hash) {
+            Some(nc) => seek_cur = Some(nc)
+            None => break
+          }
+          if kept_in_domain < need_sql {
+            batch_lim = if batch_lim * 2 < 1024 { batch_lim * 2 } else { 1024 }
+          }
+        }
+      }
+    }
+    for a_idx in 1..<page_entries.length() {
+      let cur = page_entries[a_idx]
+      let mut j = a_idx
+      while j > 0 && views::section_row_cmp(cur.0, page_entries[j - 1].0, plan) < 0 {
+        page_entries[j] = page_entries[j - 1]
+        j -= 1
+      }
+      page_entries[j] = cur
+    }
+    let built_items : Array[core_bus::TypedChatItem] = []
+    let mut last_data : Option[views::SectionRowData] = None
+    let mut truncated = false
+    let mut has_more = false
+    for entry in page_entries {
+      if built_items.length() >= wr.rows {
+        has_more = true
+        break
+      }
+      let (e_data, db_opt, pend_opt) = entry
+      let item = match pend_opt {
+        Some(pi) => pi
+        None => match db_opt {
+          Some((db_row, parsed, ov, failed_send, unread_ov)) => {
+            let st_fails = fails_gone.get(db_row.station).unwrap_or([])
+            sec_build_result_item(db_row, parsed, brief_map, multi_station, ov, marks, tag_changes, st_fails, failed_send, unread_ov, host.lang)
+          }
+          None => continue
+        }
+      }
+      let real_bytes = core_bus::chat_item_to_json(item).to_bytes().length() + (if built_items.length() > 0 { 1 } else { 0 })
+      let cur_reserve = if built_items.length() + 1 >= wr.rows || page_entries.length() > built_items.length() + 1 {
+        let nc_preview = views::encode_section_cursor(plan, bk_str, e_data, scope_hash=scope_hash)
+        16 + sec_json_str_bytes(nc_preview)
+      } else {
+        0
+      }
+      if real_bytes + cur_reserve > remaining_bytes {
+        truncated = true
+        has_more = true
+        break
+      }
+      remaining_bytes -= real_bytes
+      built_items.push(item)
+      last_data = Some(e_data)
+    }
+    let (items_out, next_cursor) = if truncated && built_items.length() == 0 {
+      (None, None)
+    } else {
+      let nc = if has_more {
+        match last_data {
+          Some(ld) => {
+            let enc = views::encode_section_cursor(plan, bk_str, ld, scope_hash=scope_hash)
+            let cc = 16 + sec_json_str_bytes(enc)
+            if cc <= remaining_bytes {
+              remaining_bytes -= cc
+              Some(enc)
+            } else {
+              None
+            }
+          }
+          None => None
+        }
+      } else {
+        None
+      }
+      (Some(core_bus::Rows::of(built_items)), nc)
+    }
+    results.push(core_bus::TypedChatGroupResult::{
+      key: bk_str,
+      total_count: total,
+      items: items_out,
+      next_cursor,
+    })
+  }
+  let base_view = core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of(sec_initial_station_states(briefs, host.lang)),
+    days: core_bus::Rows::of([]),
+    groups: None, group_results: Some(core_bus::Rows::of(results)), more: None, trouble: None, members: None,
+    leading: Some("agents"), glyph: None, note: None, syncing: None, interrupted: None,
+    folders: None, projects: None, projects_writable: None,
+  }
+  let (value, final_bytes) = self.sec_decorate_and_fit(base_view, ws_scope, briefs, parts, host, moves, working)
+  if final_bytes > views::SECTIONS_MAX_WIRE_BYTES {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(host.lang, "core-misc.params.invalid", [("error", "sections")]))))
+  }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chats(value)))
+}

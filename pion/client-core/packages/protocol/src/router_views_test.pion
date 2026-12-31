@@ -395,6 +395,7 @@ fn rv_chats_view(days : Array[core_bus::TypedChatDay], groups : Option[Array[cor
     stations: core_bus::Rows::of([]),
     days: core_bus::Rows::of(days),
     groups: match groups { Some(g) => Some(core_bus::Rows::of(g)); None => None },
+    group_results: None,
     more, trouble: None, members: None, leading: None, glyph: None, note: None,
     syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None,
   })

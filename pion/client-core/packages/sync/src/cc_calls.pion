@@ -113,6 +113,7 @@ pub fn ClientCore::drop_router_sub(self : ClientCore, id : Int64) -> Unit {
       let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false))
       self.close_chat_sub_snapshot(id)
       self.chat_page_reads.drop_sub(id)
+      self.drop_section_window_holder(topic, id.to_string())
       self.chat_windows_let_go(topic)
       self.topic_hidden(topic)
     }

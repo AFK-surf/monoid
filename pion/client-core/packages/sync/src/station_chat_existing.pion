@@ -4,6 +4,7 @@
 // needs it.
 
 import "base_codec"
+import "session_state"
 import "sql"
 import "views"
 
@@ -234,6 +235,7 @@ fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -
 fn ChatExistingRow::creator_and_time_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
   let prev = match self.prev_fields() { Some(doc) => doc; None => return false }
   if j_opt_int64(prev, "createdAt") != j_opt_int64(merged, "createdAt") { return false }
+  if j_opt_int64(prev, "doneAt") != j_opt_int64(merged, "doneAt") { return false }
   if arc_pin_folder(Some(prev)) != arc_pin_folder(Some(merged)) { return false }
   match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
     (None, None) => true
@@ -271,8 +273,16 @@ fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Js
 }
 
 /// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
-/// `kept`), its `creator`, `createdAt` and `pinFolder` (`creator_and_time_unchanged`) and its `tags` (`chat_tags_match`).
-let PREV_FIELDS : Array[String] = ["hidden", "muted", "mentionedSeq", "readSeq", "kept", "creator", "createdAt", "tags", "pinFolder"]
+/// `kept`), its `creator`, `createdAt`, `doneAt`, `people`, `pinFolder` and lane inputs.
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "mentionedSeq", "readSeq", "kept", "creator", "createdAt", "doneAt", "people", "tags", "pinFolder", "pending", "~opened", "card", "decision", "need"]
+
+fn sce_same_field(a : base_codec::Json, b : base_codec::Json, k : String) -> Bool {
+  match (base_codec::json_get(a, k), base_codec::json_get(b, k)) {
+    (None, None) => true
+    (Some(x), Some(y)) => base_codec::json_eq(x, y)
+    _ => false
+  }
+}
 
 /// `chat_row_held` of it, of its `chat.json` parsed once.
 fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {
@@ -391,6 +401,27 @@ fn sql_chat_targeted_update(cols : Array[String]) -> String {
 let sql_chat_update_json : String = sql_chat_targeted_update([])
 let sql_chat_update_json_active : String = sql_chat_targeted_update(["last_active"])
 
+/// `sql_chat_upsert` writing derived `lane` (20th parameter) in the same statement so `chat`
+/// table generation and `HotChatRows::settle` see one write.
+pub fn sql_chat_upsert_with_lane(only_new : Bool = false) -> String {
+  let names : Array[String] = []
+  let exprs : Array[String] = []
+  let updates : Array[String] = []
+  for col in ["ord","thread","session","client_key","last_active","pinned_at","unread","mine","running","tone","asks","desk","json","state","watched","waiting","lane"] {
+    updates.push(col + " = excluded." + col)
+  }
+  for col in store::chat_columns("r.json") {
+    names.push(col.0)
+    exprs.push(col.1)
+    updates.push(col.0 + " = excluded." + col.0)
+  }
+  updates.push("made = CASE WHEN chat.made = 8 THEN -8 ELSE 8 END")
+  let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
+  "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, lane, made, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, r.lane, 8, " +
+  exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched, ? AS waiting, ? AS lane) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
+}
+
 fn pick_targeted_chat_update(
   existing : Option[ChatExistingRow],
   station : String,
@@ -472,6 +503,25 @@ fn pick_targeted_chat_update(
   let unread_changed = prev_unread != unread
   let title_changed = prev_title != d.title
   let watched_changed = prev_watched != Some(watched_i64)
+  let next_lane = session_state::base_lane_of_row(merged)
+  let agents_empty_risk = t.agents_json == Some(None) && (next_lane == "working" || next_lane == "done")
+  let lane_changed = match existing {
+    Some(r) => match r.parsed {
+      Some(prev) => session_state::base_lane_of_row(prev) != next_lane
+      None =>
+      state_changed || running_changed || waiting_changed || watched_changed || asks_changed || agents_empty_risk ||
+      match r.prev_fields() {
+        Some(pf) =>
+        !sce_same_field(pf, merged, "pending") ||
+        !sce_same_field(pf, merged, "~opened") ||
+        !sce_same_field(pf, merged, "card") ||
+        !sce_same_field(pf, merged, "decision") ||
+        !sce_same_field(pf, merged, "need")
+        None => true
+      }
+    }
+    None => true
+  }
   let doc = sql::SqlParam::Text(raw)
   let st = sql::SqlParam::Text(station)
   let arch = sql::SqlParam::Int(archived)
@@ -479,7 +529,7 @@ fn pick_targeted_chat_update(
   let sess = opt_str_p(session)
   // The two common fixed statements need no column list or growing bind array.
   if !ord_changed && !state_changed && !running_changed && !waiting_changed &&
-  !tone_changed && !asks_changed && !unread_changed && !title_changed && !watched_changed {
+  !tone_changed && !asks_changed && !unread_changed && !title_changed && !watched_changed && !lane_changed {
     if last_active_changed {
       return Some((sql_chat_update_json_active, [doc, sql::SqlParam::Int64(last_active), st, arch, id, sess]))
     }
@@ -527,6 +577,10 @@ fn pick_targeted_chat_update(
   if watched_changed {
     cols.push("watched")
     params.push(sql::SqlParam::Int64(watched_i64))
+  }
+  if lane_changed {
+    cols.push("lane")
+    params.push(sql::SqlParam::Text(next_lane))
   }
   params.push(st)
   params.push(arch)

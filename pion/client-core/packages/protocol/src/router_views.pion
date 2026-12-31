@@ -152,6 +152,41 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
     }
     out[gi] = ("groups", base_codec::Json::Arr(next_groups))
   }
+  if !(pv.group_results == nv.group_results) {
+    guard (pv.group_results, nv.group_results) is (Some(pg), Some(ng)) && pg.length() == ng.length() else {
+      return view_as_json(core_bus::TypedView::Chats(nv))
+    }
+    let ri = obj_find_key(out, "groupResults")
+    guard ri >= 0 && out[ri].1 is base_codec::Json::Arr(pj_rs) && pj_rs.length() == pg.length() else {
+      return view_as_json(core_bus::TypedView::Chats(nv))
+    }
+    let next_rs : Array[base_codec::Json] = []
+    for i in 0..<ng.length() {
+      let a = pg.items[i]
+      let b = ng.items[i]
+      if physical_equal(a, b) {
+        next_rs.push(pj_rs[i])
+        continue
+      }
+      guard a.key == b.key && a.total_count == b.total_count && a.next_cursor == b.next_cursor && pj_rs[i] is base_codec::Json::Obj(rf) else {
+        return view_as_json(core_bus::TypedView::Chats(nv))
+      }
+      match (a.items, b.items) {
+        (Some(ai), Some(bi)) => {
+          let ii = obj_find_key(rf, "items")
+          guard ii >= 0 && rf[ii].1 is base_codec::Json::Arr(pj_items) && pj_items.length() == ai.length() else {
+            return view_as_json(core_bus::TypedView::Chats(nv))
+          }
+          let rf2 = rf.copy()
+          rf2[ii] = ("items", rv_share_items(ai, pj_items, bi))
+          next_rs.push(base_codec::Json::Obj(rf2))
+        }
+        (None, None) => next_rs.push(pj_rs[i])
+        _ => return view_as_json(core_bus::TypedView::Chats(nv))
+      }
+    }
+    out[ri] = ("groupResults", base_codec::Json::Arr(next_rs))
+  }
   base_codec::Json::Obj(out)
 }
 

@@ -52,7 +52,7 @@ fn tv_move_failed_json(v : Option[core_bus::TypedMoveFailed]) -> Option[base_cod
 
 fn tv_dummy_chats() -> core_bus::TypedChatsView {
   core_bus::TypedChatsView::{
-    stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None,
+    stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, group_results: None, more: None,
     trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None,
     interrupted: None, folders: None, projects: None, projects_writable: None,
   }

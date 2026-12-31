@@ -1,0 +1,147 @@
+// Lifecycle tests for `chat.views` derived columns (`chat.lane`, `chat.done_at`, `chat_tag.lane`,
+// `chat_person`, `chat_counts.lane_waiting/lane_working`) covering legacy ±8 DBs, half-filled rows,
+// downgrade+re-upgrade trigger checks, read-only old DBs, multi-page interrupt/resume, rollback,
+// second-open zero-rebuild, and SSE revoke / `~opened` lane recomputation.
+
+import "base_codec"
+import "store"
+
+fn cvm_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_views_migration_test: " + msg) }
+}
+
+fn cvm_open_handle(d : B6aDb) -> store::AccountDbHandle {
+  d.ran.clear()
+  b6a_ok(store::open_account_db(d.shell(effect::Runtime::new()), "real", slack_read=Some(slack_read_item)), "open_account_db")
+}
+
+fn cvm_drain_views(db : sql::Sql, page : Int) -> Unit {
+  let mut steps = 0
+  while steps < 20 {
+    steps += 1
+    match store::maint_chat_views(db, None, page) {
+      store::MaintStepped::More(true) => continue
+      store::MaintStepped::More(false) => return
+      store::MaintStepped::Out => cvm_must(false, "maint_chat_views out")
+      store::MaintStepped::Refused(r) => cvm_must(false, "maint_chat_views refused: " + r)
+      store::MaintStepped::Failed(f) => cvm_must(false, "maint_chat_views failed: " + f)
+    }
+  }
+  cvm_must(false, "maint_chat_views did not finish in 20 steps")
+}
+
+test "chat.views backfills legacy made=8 rows, handles half-filled, downgrade+re-upgrade, and second-open zero-write" {
+  let d = B6aDb::new("views_mig")
+  let sql = d.raw
+  sql.exec(b6s_lines(B6S_TS_MIGRATED))
+  sql.exec("PRAGMA user_version = 1")
+  let _ = d.open()
+  // Finish deferred tasks from initial open.
+  let _ = d.deferred()
+  // Seed legacy rows already stamped `made=8` / `-8` but with NULL `lane` (simulating upgraded 1A DB).
+  sql.exec("INSERT INTO chat (station, archived, id, ord, thread, session, last_active, mine, hidden, led, watched, made, json) VALUES " +
+    "('ws/st', 0, 'c_watch', 1, 1, 's1', 100, 1, 0, 0, 1, 8, '{\"title\":\"w\",\"agents\":[{\"key\":\"s1\",\"process\":\"idle\",\"watch\":{\"names\":[\"w1\"]}}],\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"options\":[]}}}')," +
+    "('ws/st', 0, 'c_wait', 2, 2, 's2', 200, 1, 0, 0, 0, -8, '{\"title\":\"q\",\"agents\":[{\"key\":\"s2\",\"process\":\"idle\"}],\"card\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[]}}}')," +
+    "('ws/st', 0, 'c_work', 3, 3, 's3', 300, 1, 0, 0, 0, 8, '{\"title\":\"r\",\"agents\":[{\"key\":\"s3\",\"process\":\"running\"}]}')," +
+    "('ws/st', 0, 'c_done', 4, 4, 's4', 400, 1, 0, 0, 0, -8, '{\"title\":\"d\",\"doneAt\":123456,\"people\":[{\"id\":\"u1\",\"email\":\"Alice@Example.com\"}],\"agents\":[{\"key\":\"s4\",\"process\":\"idle\"}]}')")
+  // Clear chat_views ready flag to simulate upgrade from core before `chat.views`.
+  sql.exec("DELETE FROM meta WHERE key = 'chat_views'")
+  let h1 = cvm_open_handle(d)
+  cvm_drain_views(h1.db, 2)
+  cvm_must(store::views_columns_ready(h1.db), "chat.views ready after paging")
+  let rows = b6a_json(base_codec::json_arr(sql.all("SELECT id, lane, done_at FROM chat WHERE id IN ('c_watch','c_wait','c_work','c_done') ORDER BY id")))
+  cvm_must(rows == "[[\"c_done\",\"done\",123456],[\"c_wait\",\"waiting\",null],[\"c_watch\",\"watching\",null],[\"c_work\",\"working\",null]]", "lanes derived: " + rows)
+  let persons = b6a_json(base_codec::json_arr(sql.all("SELECT person, id FROM chat_person WHERE id = 'c_done' ORDER BY person")))
+  cvm_must(persons == "[[\"alice@example.com\",\"c_done\"],[\"u1\",\"c_done\"]]", "chat_person canonical email+id: " + persons)
+
+  // Half-filled case: reset one row to NULL, clear meta, re-run drains only pending row via Phase 2 / sweep.
+  sql.exec("UPDATE chat SET lane = NULL WHERE id = 'c_done'")
+  sql.exec("DELETE FROM meta WHERE key = 'chat_views'")
+  let h2 = cvm_open_handle(d)
+  cvm_drain_views(h2.db, 2)
+  let done_lane = b6a_json(base_codec::json_arr(sql.all("SELECT lane FROM chat WHERE id = 'c_done'")))
+  cvm_must(done_lane == "[[\"done\"]]", "half-fill restored: " + done_lane)
+
+  // Downgrade + re-upgrade simulation: plant old `chat_made_set` without `lane = NULL`.
+  sql.exec("DROP TRIGGER chat_made_set")
+  sql.exec("CREATE TRIGGER chat_made_set AFTER UPDATE OF json ON chat WHEN old.json IS NOT new.json BEGIN UPDATE chat SET made = -8 WHERE rowid = new.rowid; END")
+  let h3 = cvm_open_handle(d)
+  cvm_must(!store::views_columns_ready(h3.db), "old trigger clears chat.views ready")
+
+  // Re-run backfill to ready, then verify second open does zero rebuilds.
+  cvm_drain_views(h3.db, 256)
+  let ran2 = d.open()
+  for w in b6a_writes(ran2) {
+    let quiet = w.starts_with("BEGIN") || w.starts_with("COMMIT") || w.contains("IF NOT EXISTS") || w.starts_with("PRAGMA user_version")
+    cvm_must(quiet, "second open zero write: " + w)
+  }
+
+  // Re-deriving after a raw SQL JSON update recomputes `lane` (`waiting` -> `done`) via `chat.views` backfill.
+  let burst = sql::Burst::new(h3.db)
+  sql.exec("UPDATE chat SET json = '{\"title\":\"q\",\"agents\":[{\"key\":\"s2\",\"status\":\"idle\"}],\"card\":{\"seq\":6,\"dismissed\":true,\"card\":{\"type\":\"options\",\"options\":[]}}}' WHERE id = 'c_wait'")
+  cvm_drain_views(h3.db, 256)
+  let after_dismiss = b6a_json(base_codec::json_arr(sql.all("SELECT lane FROM chat WHERE id = 'c_wait'")))
+  cvm_must(after_dismiss == "[[\"done\"]]", "dismiss recomputed waiting->done: " + after_dismiss)
+
+  // Rollback leaves `chat.lane` unchanged.
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::write_chat_views_row_in_burst(b, "ws/st", 0, "c_wait", "working", None, [])
+    sql::SqlResult::Err(shell::ShellError::{ message: "forced rollback" })
+  })
+  let after_rb = b6a_json(base_codec::json_arr(sql.all("SELECT lane FROM chat WHERE id = 'c_wait'")))
+  cvm_must(after_rb == "[[\"done\"]]", "rollback preserved done: " + after_rb)
+
+  // `~opened` active led subchat switches `done` -> `waiting`.
+  sql.exec("UPDATE chat SET json = '{\"title\":\"q\",\"agents\":[{\"key\":\"s2\",\"status\":\"idle\"}],\"~opened\":[1,1,0]}' WHERE id = 'c_wait'")
+  cvm_drain_views(h3.db, 256)
+  let after_opened = b6a_json(base_codec::json_arr(sql.all("SELECT lane FROM chat WHERE id = 'c_wait'")))
+  cvm_must(after_opened == "[[\"waiting\"]]", "~opened active led switched done->waiting: " + after_opened)
+  d.dispose()
+}
+
+test "read-only legacy database without lane/done_at opens safely" {
+  let d = B6aDb::new("views_ro")
+  let sql = d.raw
+  sql.exec(b6s_lines(B6S_TS_MIGRATED))
+  sql.exec("PRAGMA user_version = 1")
+  d.put_chat("r1", b6a_q("{'title':'legacy','agents':[]}"))
+  // Verify read-only guard on missing `chat.lane`/`chat.done_at`/`chat_tag.lane`/`chat_person` never crashes.
+  sql.exec("PRAGMA user_version = 1000; PRAGMA query_only = ON")
+  let h_ro = cvm_open_handle(d)
+  cvm_must(h_ro.read_only, "opened read-only")
+  cvm_must(!store::views_columns_ready(h_ro.db), "legacy RO db not marked views ready")
+  let rows = store::query_section_delta_rows(h_ro.db, ["ws/st"], 0, true, true, [])
+  match rows {
+    sql::SqlResult::Ok(rs) => cvm_must(rs.length() == 1 && rs[0].lane.is_none(), "legacy RO query works without lane col")
+    sql::SqlResult::Err(e) => cvm_must(false, "legacy RO query err: " + e.to_string())
+  }
+  d.dispose()
+}
+
+test "upgrade chat.views before chat.counts keeps lane_waiting and lane_working 100% consistent" {
+  let d = B6aDb::new("views_counts_parity")
+  let sql = d.raw
+  sql.exec(b6s_lines(B6S_TS_MIGRATED))
+  sql.exec("PRAGMA user_version = 1")
+  let _ = d.open()
+  let _ = d.deferred()
+  sql.exec("INSERT INTO chat (station, archived, id, ord, thread, session, last_active, mine, hidden, led, watched, made, json) VALUES " +
+    "('ws/st', 0, 'p_wait1', 1, 1, 's1', 100, 1, 0, 0, 0, 8, '{\"title\":\"w1\",\"agents\":[{\"key\":\"s1\",\"process\":\"idle\"}],\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"options\":[]}}}')," +
+    "('ws/st', 0, 'p_wait2', 2, 2, 's2', 200, 1, 0, 0, 0, 8, '{\"title\":\"w2\",\"agents\":[{\"key\":\"s2\",\"process\":\"idle\",\"waitingAsync\":true}]}')," +
+    "('ws/st', 0, 'p_work1', 3, 3, 's3', 300, 1, 0, 0, 0, 8, '{\"title\":\"r1\",\"agents\":[{\"key\":\"s3\",\"process\":\"running\"}]}')," +
+    "('ws/st', 0, 'p_watch', 4, 4, 's4', 400, 1, 0, 0, 1, 8, '{\"title\":\"wa\",\"agents\":[{\"key\":\"s4\",\"process\":\"idle\",\"watch\":{\"names\":[\"w\"]}}],\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"options\":[]}}}')," +
+    "('ws/st', 0, 'p_led', 5, 5, 's5', 500, 1, 0, 1, 0, 8, '{\"title\":\"led\",\"opener\":{\"led\":true},\"agents\":[{\"key\":\"s5\",\"process\":\"running\"}]}')," +
+    "('ws/st', 0, 'p_done', 6, 6, 's6', 600, 1, 0, 0, 0, 8, '{\"title\":\"dn\",\"agents\":[{\"key\":\"s6\",\"process\":\"idle\"}]}')")
+  // Reset both meta flags to simulate upgrading an existing database.
+  sql.exec("DELETE FROM meta WHERE key = 'chat_views'")
+  let h = cvm_open_handle(d)
+  cvm_drain_views(h.db, 2)
+  let _ = d.deferred()
+  let cc_waiting = b6a_json(base_codec::json_arr(sql.all("SELECT coalesce(SUM(lane_waiting), 0) FROM chat_counts WHERE station = 'ws/st' AND hidden = 0")))
+  let real_waiting = b6a_json(base_codec::json_arr(sql.all("SELECT COUNT(*) FROM chat WHERE station = 'ws/st' AND archived = 0 AND coalesce(led, 0) = 0 AND lane = 'waiting'")))
+  cvm_must(cc_waiting == real_waiting && cc_waiting == "[[2]]", "lane_waiting parity: cc=" + cc_waiting + " real=" + real_waiting)
+  let cc_working = b6a_json(base_codec::json_arr(sql.all("SELECT coalesce(SUM(lane_working), 0) FROM chat_counts WHERE station = 'ws/st' AND hidden = 0")))
+  let real_working = b6a_json(base_codec::json_arr(sql.all("SELECT COUNT(*) FROM chat WHERE station = 'ws/st' AND archived = 0 AND coalesce(led, 0) = 0 AND lane = 'working'")))
+  cvm_must(cc_working == real_working && cc_working == "[[1]]", "lane_working parity: cc=" + cc_working + " real=" + real_working)
+  d.dispose()
+}

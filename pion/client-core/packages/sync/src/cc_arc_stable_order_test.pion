@@ -113,7 +113,7 @@ test "Arc stable order survives a version 7 upgrade before the folder index is r
       cmt_exec(db, old)
     }
   }
-  cmt_exec(db, "ALTER TABLE chat DROP COLUMN pin_folder; ALTER TABLE chat DROP COLUMN created_at")
+  cmt_exec(db, "DROP INDEX IF EXISTS chat_lane_created; ALTER TABLE chat DROP COLUMN pin_folder; ALTER TABLE chat DROP COLUMN created_at")
   cmt_exec(db, "UPDATE chat SET made = 7")
   cmt_exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('chat_made', '7')")
   let made = match store::ensure_chat_tag(db, later=true) {

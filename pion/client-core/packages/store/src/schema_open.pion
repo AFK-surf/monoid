@@ -66,10 +66,12 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
   "chat_find_set",
   "chat_find_drop",
   "chat_opened_named_drop_upd_v2",
+  "chat_person",
+  "chat_needs_gap",
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM main.sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
-"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','entry_person_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept chat_gpus_row','kept station_model_head','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','entry_person_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept chat_gpus_row','kept station_model_head','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_views','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
 CHAT_COUNTS_REMAKE +
 "') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
 "UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
@@ -107,7 +109,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   }
   if typ != "index" && SCHEMA_INDEX_NAME_SET.contains(name) { return None }
   if !(typ == "trigger" && tbl_name == "chat") && SCHEMA_CHAT_TRIGGER_SET.contains(name) { return None }
-  if typ != "table" && name == "chat_counts" { return None }
+  if typ != "table" && (name == "chat_counts" || name == "chat_person" || name == "chat_needs_gap") { return None }
   if is_schema_told_name(name) {
     if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { return Some("match") }
     if (name == "session_connect_set" && raw_sql == SCHEMA_PRIOR_CONNECT_SET) || (name == "session_connect_active_set" && raw_sql == SCHEMA_PRIOR_CONNECT_ACTIVE_SET) { return Some("prior") }
@@ -528,6 +530,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
+  db.verified_tables.set(CHAT_VIEWS_TASK, station_triggers.get(CHAT_VIEWS_KEY) == Some("1"))
   let _ = drop_workspace_counts(db, station_triggers)
   let was_ro = db.is_read_only()
   let mut legacy_ro = false

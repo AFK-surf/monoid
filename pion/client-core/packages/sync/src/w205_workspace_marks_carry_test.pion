@@ -169,7 +169,7 @@ test "w205 keep_opened_reply does not advance inbox_memo.kept when cg_after - cg
           Some(base_codec::Json::Str(t)) => t
           _ => ""
         }
-        if q.contains("UPDATE chat SET json = ?1, made = CASE made") {
+        if q.contains("UPDATE chat SET json = ?1, lane = ?4, made = CASE made") {
           inject[0] = false
           let _ = db_slot[0].run("UPDATE chat SET unread=0 WHERE station=? AND id='l1'", params=[base_codec::json_str(st1)])
         }

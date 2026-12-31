@@ -1,0 +1,234 @@
+// End-to-end R3 regression tests for unified `chats` `sections` on real SQLite (`sqlite_shell`):
+// Covers P0-1, P0-2, P0-3, P0-5, P0-6, P0-7, P0-8, P0-9, P1-1, P1-2, P1-3, P2-4.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn csr3_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chats_sections_r3_test: " + msg) }
+}
+
+fn csr3_setup(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, name, held)
+  let ws_doc = "{\"id\":\"ws\",\"name\":\"WS\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"St1\"}]}"
+  wsq_in(core.db, fn(b) {
+    match b.run_typed("INSERT OR REPLACE INTO workspace(id, json, confirmed) VALUES ('ws', ?1, 1)", params=[sql::SqlParam::Text(ws_doc)]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  core.note_station_link("ws/st1", ConnectionState::Connected)
+  (rt, s, core)
+}
+
+fn csr3_drain_views(db : sql::Sql) -> Unit {
+  let mut steps = 0
+  while steps < 50 {
+    steps += 1
+    match store::maint_chat_views(db, None, 256) {
+      store::MaintStepped::More(true) => continue
+      _ => return
+    }
+  }
+}
+
+fn csr3_sub(core : ClientCore, sec_json : String, win_json : String, id : Int) -> base_codec::Json {
+  let w_msg = "{\"id\":" + id.to_string() + ",\"call\":\"chats.window\",\"params\":{\"scope\":\"ws\",\"rows\":50,\"sections\":" + sec_json + ",\"windows\":" + win_json + "}}"
+  match core.handle_wire(w_msg) {
+    Some((reply, _)) => csr3_must(!reply.contains("\"error\""), "chats.window unexpected error: " + reply)
+    None => csr3_must(false, "chats.window returned None")
+  }
+  let s_msg = "{\"id\":" + (id + 1).to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"sections\":" + sec_json + "}}"
+  match core.handle_wire(s_msg) {
+    Some((reply, _)) => {
+      csr3_must(reply.to_bytes().length() <= views::SECTIONS_MAX_WIRE_BYTES, "wire exceeded 32768 B: " + reply.to_bytes().length().to_string())
+      match base_codec::json_parse(reply) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+      }
+    }
+    None => panic("subscribe returned None")
+  }
+}
+
+fn csr3_gr_count(resp : base_codec::Json, key : String) -> Int64 {
+  let v = match base_codec::json_get(resp, "value") { Some(x) => x; None => return -1L }
+  let grs = match base_codec::json_get(v, "groupResults") { Some(base_codec::Json::Arr(xs)) => xs; _ => return -1L }
+  for gr in grs {
+    if base_codec::json_get(gr, "key") is Some(base_codec::Json::Str(k)) && k == key {
+      if base_codec::json_get(gr, "totalCount") is Some(base_codec::Json::Num(n, _)) {
+        return n.to_int64()
+      }
+    }
+  }
+  -1L
+}
+
+fn csr3_gr_items_len(resp : base_codec::Json, key : String) -> Int {
+  let v = match base_codec::json_get(resp, "value") { Some(x) => x; None => return -1 }
+  let grs = match base_codec::json_get(v, "groupResults") { Some(base_codec::Json::Arr(xs)) => xs; _ => return -1 }
+  for gr in grs {
+    if base_codec::json_get(gr, "key") is Some(base_codec::Json::Str(k)) && k == key {
+      return match base_codec::json_get(gr, "items") {
+        Some(base_codec::Json::Arr(xs)) => xs.length()
+        _ => -1
+      }
+    }
+  }
+  -1
+}
+
+fn csr3_insert_chat(db : sql::Sql, id : String, arch : Int, arch_mark : Int, th : Int64, la : Int64, mine : Int, cj : String) -> Unit {
+  wsq_in(db, fn(b) {
+    match b.run_typed(
+      "INSERT INTO chat (station, archived, archived_mark, id, ord, thread, session, last_active, mine, hidden, led, watched, made, tags_json, json) VALUES ('ws/st1', ?1, ?2, ?3, 1, ?4, ?3, ?5, ?6, 0, 0, 0, 8, json_extract(?7, '$.tags'), ?7)",
+      params=[
+        sql::SqlParam::Int(arch),
+        sql::SqlParam::Int(arch_mark),
+        sql::SqlParam::Text(id),
+        sql::SqlParam::Int64(th),
+        sql::SqlParam::Int64(la),
+        sql::SqlParam::Int(mine),
+        sql::SqlParam::Text(cj),
+      ],
+    ) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+}
+
+test "R3 E2E: P0-1 multi-tag copy, P0-2 JSON-only update, P0-3 creator ID+email, P0-9 no raw JSON search" {
+  let (rt, s, core) = csr3_setup("csr3_core")
+  let _ = rt; let _ = s
+  csr3_insert_chat(core.db, "c1", 0, 0, 1L, 5000L, 1, "{\"title\":\"alpha deploy\",\"tags\":[\"t1\",\"t2\"],\"creator\":{\"id\":\"u-alice\",\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"s1\",\"process\":\"idle\"}]}")
+  csr3_insert_chat(core.db, "c2", 0, 0, 2L, 4000L, 1, "{\"title\":\"beta\",\"tags\":[\"t1\"],\"agents\":[{\"key\":\"s2\",\"process\":\"running\"}]}")
+  csr3_drain_views(core.db)
+
+  // P0-1: Opening the first tag column must not clear `tags` for subsequent tag buckets.
+  let sec_tags = "{\"items\":[{\"key\":\"t1\",\"match\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"t1\"]}},{\"key\":\"t2\",\"match\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"t2\"]}}]}"
+  let win_tags = "[{\"key\":\"[\\\"t1\\\"]\",\"rows\":10},{\"key\":\"[\\\"t2\\\"]\",\"rows\":10}]"
+  let r_tags = csr3_sub(core, sec_tags, win_tags, 10)
+  csr3_must(csr3_gr_count(r_tags, "[\"t1\"]") == 2L, "P0-1 t1 count == 2: " + csr3_gr_count(r_tags, "[\"t1\"]").to_string())
+  csr3_must(csr3_gr_count(r_tags, "[\"t2\"]") == 1L, "P0-1 t2 count == 1: " + csr3_gr_count(r_tags, "[\"t2\"]").to_string())
+  csr3_must(csr3_gr_items_len(r_tags, "[\"t1\"]") == 2 && csr3_gr_items_len(r_tags, "[\"t2\"]") == 1, "P0-1 tag items preserved")
+
+  // P0-3: creator with both id and email matches by ID selector.
+  let sec_pid = "{\"where\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"id\":\"u-alice\"}]},\"items\":[{\"key\":\"p\"}]}"
+  let r_pid = csr3_sub(core, sec_pid, "[{\"key\":\"[\\\"p\\\"]\",\"rows\":5}]", 20)
+  csr3_must(csr3_gr_count(r_pid, "[\"p\"]") == 1L, "P0-3 ID selector matched creator with email+id")
+
+  // P0-9: TextContains("lastActiveAt") must NOT match JSON property names (0/2).
+  let sec_txt = "{\"where\":{\"field\":\"text\",\"op\":\"contains\",\"value\":\"lastActiveAt\"},\"items\":[{\"key\":\"q\"}]}"
+  let r_txt = csr3_sub(core, sec_txt, "[{\"key\":\"[\\\"q\\\"]\",\"rows\":5}]", 30)
+  csr3_must(csr3_gr_count(r_txt, "[\"q\"]") == 0L, "P0-9 TextContains lastActiveAt hits 0")
+
+  // P0-2: JSON-only UPDATE on working row nulls `lane`; must NOT fall into `done` or double count.
+  wsq_in(core.db, fn(b) {
+    match b.run_typed("UPDATE chat SET json = json_set(json, '$.title', 'beta-updated') WHERE id = 'c2'", params=[]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  let sec_st = "{\"items\":[{\"key\":\"work\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}},{\"key\":\"done\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"done\"]}}]}"
+  let r_st = csr3_sub(core, sec_st, "[{\"key\":\"[\\\"work\\\"]\",\"rows\":5},{\"key\":\"[\\\"done\\\"]\",\"rows\":5}]", 40)
+  csr3_must(csr3_gr_count(r_st, "[\"work\"]") == 1L, "P0-2 NULL lane working row stays working")
+  csr3_must(csr3_gr_count(r_st, "[\"done\"]") == 1L, "P0-2 done count exact (no double count, no NULL-as-done)")
+}
+
+test "R3 E2E: P0-5 local overlays + pending chat, P0-6 64-bit threads & spaced unsent, P0-8 archive_mark" {
+  let (rt, s, core) = csr3_setup("csr3_local")
+  let _ = rt; let _ = s
+  csr3_insert_chat(core.db, "c_live", 0, 0, 7L, 1000L, 1, "{\"title\":\"live\",\"agents\":[{\"key\":\"s1\",\"process\":\"idle\"}]}")
+  csr3_insert_chat(core.db, "c_unsent", 0, 0, 4294967303L, 2000L, 1, "{\"title\":\"sp\",\"unsent\": true,\"agents\":[{\"key\":\"s2\",\"process\":\"idle\"}]}")
+  csr3_insert_chat(core.db, "c_unmarked", 1, 0, 99L, 3000L, 1, "{\"title\":\"ghost-arch\",\"agents\":[{\"key\":\"s3\",\"process\":\"idle\"}]}")
+  csr3_drain_views(core.db)
+
+  // P0-6: spaced `"unsent": true` with 64-bit thread `4294967303` must be `need_human` without colliding with thread `7`.
+  let sec_st = "{\"items\":[{\"key\":\"need\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"need_human\"]}},{\"key\":\"done\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"done\"]}}]}"
+  let r_st = csr3_sub(core, sec_st, "[{\"key\":\"[\\\"need\\\"]\",\"rows\":5},{\"key\":\"[\\\"done\\\"]\",\"rows\":5}]", 50)
+  csr3_must(csr3_gr_count(r_st, "[\"need\"]") == 1L, "P0-6 spaced unsent on 64-bit thread detected as need_human")
+  csr3_must(csr3_gr_count(r_st, "[\"done\"]") == 1L, "P0-6 thread 7 stays done (no 32-bit collision)")
+
+  // P0-5: optimistic delete overlay on plan WITHOUT status removes c_live from count immediately.
+  wsq_in(core.db, fn(b) {
+    match b.run_typed("INSERT INTO changing (station, id, json) VALUES ('ws/st1', 1, '{\"kind\":\"session.delete\",\"id\":\"c_live\"}')", params=[]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  let sec_all = "{\"items\":[{\"key\":\"all\"}]}"
+  let r_del = csr3_sub(core, sec_all, "[{\"key\":\"[\\\"all\\\"]\",\"rows\":5}]", 60)
+  csr3_must(csr3_gr_count(r_del, "[\"all\"]") == 1L, "P0-5 local delete overlay applied without status predicate")
+
+  // P0-8: `archived=1, archived_mark=0` excluded even after archive settled.
+  wsq_in(core.db, fn(b) {
+    match b.run_typed("INSERT OR REPLACE INTO list(station, list, confirmed) VALUES ('ws/st1', 'archived', 1)", params=[]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  core.archives.set("ws/st1", ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 0, reading: false, current: true, floor: None, failure: None, request: None })
+  core.archives_unconfirmed.remove("ws/st1")
+  let sec_arch = "{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"arch\"}]}"
+  let r_arch = csr3_sub(core, sec_arch, "[{\"key\":\"[\\\"arch\\\"]\",\"rows\":5}]", 70)
+  csr3_must(csr3_gr_count(r_arch, "[\"arch\"]") == 0L, "P0-8 archived_mark=0 excluded")
+}
+
+test "R3 E2E: P0-7 archive syncing & P1-2 fail-closed cursor while syncing, P1-3 32KB wire cap, P2-4 multi-holder merge" {
+  let (rt, s, core) = csr3_setup("csr3_sync_wire")
+  let _ = rt; let _ = s
+  // P0-7: archive not settled -> syncing set, no groupResults emitted yet.
+  let sec_arch = "{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"arch\"}]}"
+  let r_sync = csr3_sub(core, sec_arch, "[{\"key\":\"[\\\"arch\\\"]\",\"rows\":5}]", 80)
+  let val_sync = match base_codec::json_get(r_sync, "value") { Some(v) => v; None => panic("missing value") }
+  csr3_must(base_codec::json_get(val_sync, "syncing").is_some(), "P0-7 unsettled archive reports syncing")
+  csr3_must(base_codec::json_get(val_sync, "groupResults").is_none(), "P0-7 unsettled archive omits groupResults")
+
+  // P1-2: invalid `after` cursor fails closed even while archive is syncing.
+  let bad_w = "{\"id\":82,\"call\":\"chats.window\",\"params\":{\"scope\":\"ws\",\"rows\":50,\"sections\":" + sec_arch + ",\"windows\":[{\"key\":\"[\\\"arch\\\"]\",\"rows\":5,\"after\":\"bad-cursor\"}]}}"
+  match core.handle_wire(bad_w) {
+    Some((reply, _)) => csr3_must(reply.contains("\"error\""), "P1-2 invalid cursor fails closed while syncing: " + reply)
+    None => csr3_must(false, "bad_w returned None")
+  }
+
+  // P1-3: 32 heavily-escaped long bucket keys stay strictly <= 32,768 B real wire bytes.
+  let big_sb = StringBuilder::new()
+  for _ in 0..<100 { big_sb.write_char('"') }
+  let big_pfx = big_sb.to_string()
+  let items : Array[String] = []
+  for i in 0..<32 {
+    let k = base_codec::json_stringify(base_codec::json_str(big_pfx + i.to_string()))
+    items.push("{\"key\":" + k + "}")
+  }
+  let sec_big = "{\"items\":[" + items.join(",") + "]}"
+  let r_big = csr3_sub(core, sec_big, "[]", 90)
+  let big_len = base_codec::json_stringify(r_big).to_bytes().length()
+  csr3_must(big_len <= views::SECTIONS_MAX_WIRE_BYTES, "P1-3 escaped big headers <= 32768 B: " + big_len.to_string())
+
+  // P2-4: multi-holder window merge takes max `rows` per key and clears empty holders.
+  let sec_m = "{\"items\":[{\"key\":\"a\"},{\"key\":\"b\"}]}"
+  let list = match protocol::parse_topic(match base_codec::json_parse("{\"topic\":\"chats\",\"scope\":\"ws\",\"sections\":" + sec_m + "}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("topic")
+  }) { Some(t) => t; None => panic("topic none") }
+  core.set_chats_section_windows(list, 50, [views::SectionWindowReq::{ key: "[\"a\"]", rows: 5, after: None }], holder="h1")
+  core.set_chats_section_windows(list, 50, [views::SectionWindowReq::{ key: "[\"a\"]", rows: 12, after: None }, views::SectionWindowReq::{ key: "[\"b\"]", rows: 3, after: None }], holder="h2")
+  let merged = core.chats_section_windows_for(list)
+  csr3_must(merged.length() == 2, "P2-4 merged len == 2")
+  let mut a_rows = 0
+  for w in merged { if w.key == "[\"a\"]" { a_rows = w.rows } }
+  csr3_must(a_rows == 12, "P2-4 max rows wins across holders: " + a_rows.to_string())
+  core.set_chats_section_windows(list, 50, [], holder="h2")
+  let after_clear = core.chats_section_windows_for(list)
+  csr3_must(after_clear.length() == 1 && after_clear[0].rows == 5, "P2-4 clearing h2 retains h1")
+}

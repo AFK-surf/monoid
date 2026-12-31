@@ -56,6 +56,7 @@ export const TOPICS = {
     unclassified: ["bool", "skipFalse"],
     tag: ["string", "skip"],
     groupBy: ["string", "skip"],
+    sections: ["object", "skip"],
   },
   folders: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   folder: { scope: S, id: S, cursor: ["string", "skip"] },

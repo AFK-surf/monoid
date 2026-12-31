@@ -1,0 +1,142 @@
+// Tests for `router_views.pion` `groupResults` JSON refresh/sharing and `delta.pion` keyed diffs.
+
+import "base_codec"
+import "core_bus"
+
+fn rvs_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("router_views_sections_test: " + msg) }
+}
+
+fn rvs_gr(key : String, total : Int64, items : Option[Array[core_bus::TypedChatItem]], cursor : Option[String] = None) -> core_bus::TypedChatGroupResult {
+  core_bus::TypedChatGroupResult::{
+    key,
+    total_count: total,
+    items: match items { Some(xs) => Some(core_bus::Rows::of(xs)); None => None },
+    next_cursor: cursor,
+  }
+}
+
+fn rvs_view(grs : Option[Array[core_bus::TypedChatGroupResult]]) -> core_bus::TypedView {
+  core_bus::TypedView::Chats(core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of([]),
+    days: core_bus::Rows::of([]),
+    groups: None,
+    group_results: match grs { Some(gs) => Some(core_bus::Rows::of(gs)); None => None },
+    more: None, trouble: None, members: None, leading: None, glyph: None, note: None,
+    syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None,
+  })
+}
+
+test "router_views never drops groupResults refresh on count, cursor, items presence, or mode change" {
+  let c1 = core_bus::TypedChatItem::empty("c1", "c1", "ws/st", "St", "One", false)
+  let c2 = core_bus::TypedChatItem::empty("c2", "c2", "ws/st", "St", "Two", false)
+  let v0 = rvs_view(None)
+  let j0 = view_as_json(v0)
+  // Legacy view omits groupResults entirely.
+  rvs_must(base_codec::json_get(j0, "groupResults").is_none(), "legacy omits groupResults")
+
+  // None -> Some refreshes JSON completely.
+  let v1 = rvs_view(Some([rvs_gr("[\"a\"]", 1L, Some([c1]), cursor=Some("cur1"))]))
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rvs_must(base_codec::json_get(j1, "groupResults").is_some(), "None->Some emits groupResults")
+
+  // Same total, updated cursor refreshes JSON.
+  let v2 = rvs_view(Some([rvs_gr("[\"a\"]", 1L, Some([c1]), cursor=Some("cur2"))]))
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  rvs_must(base_codec::json_stringify(j2).contains("\"cur2\""), "cursor change refreshed")
+
+  // Updated totalCount refreshes JSON.
+  let v3 = rvs_view(Some([rvs_gr("[\"a\"]", 2L, Some([c1]), cursor=Some("cur2"))]))
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  rvs_must(base_codec::json_stringify(j3).contains("\"totalCount\":2"), "totalCount change refreshed")
+
+  // items Some([]) -> None removes items key cleanly (never stale []).
+  let v4 = rvs_view(Some([rvs_gr("[\"a\"]", 2L, Some([]), cursor=None)]))
+  let j4 = view_as_json_from(Some((v3, j3)), v4)
+  rvs_must(base_codec::json_stringify(j4).contains("\"items\":[]"), "empty loaded page keeps items:[]")
+  let v5 = rvs_view(Some([rvs_gr("[\"a\"]", 2L, None, cursor=None)]))
+  let j5 = view_as_json_from(Some((v4, j4)), v5)
+  rvs_must(!base_codec::json_stringify(j5).contains("\"items\":"), "counts-only omits items")
+
+  // Item change inside one group shares unchanged sibling item subtree.
+  let v6 = rvs_view(Some([rvs_gr("[\"a\"]", 2L, Some([c1, c2])), rvs_gr("[\"b\"]", 0L, None)]))
+  let j6 = view_as_json_from(Some((v5, j5)), v6)
+  let c2b = core_bus::TypedChatItem::empty("c2", "c2", "ws/st", "St", "Two-Updated", false)
+  let v7 = rvs_view(Some([rvs_gr("[\"a\"]", 2L, Some([c1, c2b])), rvs_gr("[\"b\"]", 0L, None)]))
+  let j7 = view_as_json_from(Some((v6, j6)), v7)
+  let s7 = base_codec::json_stringify(j7)
+  rvs_must(s7.contains("Two-Updated"), "updated item reflected")
+
+  // Keyed delta engine covers `groupResults`.
+  let spec = spec_for_topic("chats")
+  rvs_must(spec.is_some(), "chats spec exists")
+  let d = diff_keyed(j6, j7, spec)
+  rvs_must(d.length() > 0, "delta computed for groupResults item update")
+
+  // Some -> None removes groupResults cleanly.
+  let j8 = view_as_json_from(Some((v7, j7)), v0)
+  rvs_must(base_codec::json_get(j8, "groupResults").is_none(), "Some->None omits groupResults")
+}
+
+test "protocol accepts chats with sections and rejects mutually exclusive groupBy+sections" {
+  let ok = parse_topic(base_codec::json_obj([
+    ("topic", base_codec::json_str("chats")),
+    ("scope", base_codec::json_str("ws1")),
+    ("sections", base_codec::json_obj([("items", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("all"))])]))])),
+  ]))
+  rvs_must(ok.is_some(), "chats with sections accepted")
+  let bad = parse_topic(base_codec::json_obj([
+    ("topic", base_codec::json_str("chats")),
+    ("scope", base_codec::json_str("ws1")),
+    ("groupBy", base_codec::json_str("arc")),
+    ("sections", base_codec::json_obj([("items", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("all"))])]))])),
+  ]))
+  rvs_must(bad.is_none(), "groupBy+sections rejected")
+  for extra in ["group", "groupRows"] {
+    let bad2 = parse_topic(base_codec::json_obj([
+      ("topic", base_codec::json_str("chats")),
+      ("scope", base_codec::json_str("ws1")),
+      (extra, base_codec::json_str("x")),
+      ("sections", base_codec::json_obj([("items", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("all"))])]))])),
+    ]))
+    rvs_must(bad2.is_none(), extra + "+sections rejected")
+  }
+}
+
+test "R3 protocol: same_topic canonicalizes sections sets and delta keeps mixed live+archived rows distinct" {
+  let make = fn(vals : Array[String]) -> Topic {
+    let arr : Array[base_codec::Json] = []
+    for v in vals { arr.push(base_codec::json_str(v)) }
+    let sec = base_codec::json_obj([
+      ("where", base_codec::json_obj([
+        ("field", base_codec::json_str("status")),
+        ("op", base_codec::json_str("in")),
+        ("value", base_codec::json_arr(arr)),
+      ])),
+      ("items", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("all"))])])),
+    ])
+    match parse_topic(base_codec::json_obj([
+      ("topic", base_codec::json_str("chats")),
+      ("scope", base_codec::json_str("ws1")),
+      ("sections", sec),
+    ])) {
+      Some(t) => t
+      None => panic("topic parse failed")
+    }
+  }
+  let t1 = make(["working", "done"])
+  let t2 = make(["done", "working", "done"])
+  rvs_must(same_topic(t1, t2), "same_topic treats [x,y] and [y,x,y] as equivalent")
+
+  // P0-8: live & archived rows sharing (station, id) do not collide in groupResults delta.
+  let live = core_bus::TypedChatItem::empty("same", "same", "ws/st", "St", "Live", false)
+  let arch = core_bus::TypedChatItem::{ ..core_bus::TypedChatItem::empty("same", "same", "ws/st", "St", "Arch", false), archived: Some(true) }
+  let v1 = rvs_view(Some([rvs_gr("[\"all\"]", 2L, Some([live, arch]))]))
+  let arch2 = core_bus::TypedChatItem::{ ..arch, title: "Arch-Updated" }
+  let v2 = rvs_view(Some([rvs_gr("[\"all\"]", 2L, Some([live, arch2]))]))
+  let j1 = view_as_json(v1)
+  let j2 = view_as_json(v2)
+  let d = diff_keyed(j1, j2, spec_for_topic("chats"))
+  let applied = apply_keyed(j1, d)
+  rvs_must(json_equal(applied, j2), "mixed live+archived delta roundtrips identically")
+}

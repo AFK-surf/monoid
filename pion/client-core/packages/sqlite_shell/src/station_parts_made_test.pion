@@ -65,10 +65,10 @@ test "station_part made whole at once reads as one made before and given its col
   let upgraded = spm_open(s, "old")
   must(spm_asked(s, from, "ALTER TABLE station ADD COLUMN ") == ["ALTER TABLE station ADD COLUMN made INTEGER"], "station upgrade")
   let chat_alters = spm_asked(s, from, "ALTER TABLE chat ADD COLUMN ")
-  let extra = store::chat_added_columns()
+  let extra = store::chat_added_column_defs()
   must(chat_alters.length() == extra.length(), "each missing chat column")
   for i in 0..<extra.length() {
-    must(chat_alters[i] == "ALTER TABLE chat ADD COLUMN " + extra[i], "chat upgrade order")
+    must(chat_alters[i] == "ALTER TABLE chat ADD COLUMN " + extra[i].1, "chat upgrade order")
   }
   for q in ["PRAGMA user_version", "PRAGMA table_info(chat)", "PRAGMA table_info(station)", "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY type, name"] {
     must(spm_rows(fresh, q) == spm_rows(upgraded, q), "same schema after upgrade for " + q)

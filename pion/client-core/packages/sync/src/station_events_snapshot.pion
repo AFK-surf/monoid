@@ -806,6 +806,7 @@ fn StationEvents::write_chat_listing_in_burst(
   skip_unchanged : Option[SharedListingSkip] = None,
   // (the events heard meanwhile that stand in `chats` for the list's own rows, `retold_shared_rows`)
   heard : Option[Map[String, Option[base_codec::Json]]] = None,
+  authoritative_list : Bool = false,
 ) -> sql::SqlResult[Int] {
   match chats_listed_in_burst(b, self.station) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -838,7 +839,7 @@ fn StationEvents::write_chat_listing_in_burst(
       let put_res = if is_shared_chat_row(item) {
         match held_marks.get(b, self.station, item) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, source, held_marks=marks, viewer=viewer, known=Some(known))
+          sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, source, held_marks=marks, viewer=viewer, known=Some(known), clear_omitted_done_at=authoritative_list && source == ChatWriteSource::Listed)
         }
       } else {
         match held_marks.get(b, self.station, item, for_plain=true) {
@@ -848,7 +849,7 @@ fn StationEvents::write_chat_listing_in_burst(
               Some(marks) => project_plain_held_marks(item, marks)
               None => item
             }
-            upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats), source~)
+            upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats), source~, clear_omitted_done_at=authoritative_list && source == ChatWriteSource::Listed)
           }
         }
       }
@@ -1021,7 +1022,7 @@ pub fn StationEvents::apply_snapshot(
         }
         _ => None
       }
-      match self.write_chat_listing_in_burst(b, rows, changed_chats, first, skip_unchanged=skip, heard~) {
+      match self.write_chat_listing_in_burst(b, rows, changed_chats, first, skip_unchanged=skip, heard~, authoritative_list=reconcile) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => count += n
       }

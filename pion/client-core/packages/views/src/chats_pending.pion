@@ -10,7 +10,7 @@ import "sql"
 import "store"
 
 /// Its session and thread once its station made it (`Pending.made`).
-fn pending_made_of(pj : base_codec::Json) -> Option[(String, Int)] {
+pub fn pending_made_of(pj : base_codec::Json) -> Option[(String, Int)] {
   match base_codec::json_get(pj, "made") {
     Some(base_codec::Json::Arr(xs)) if xs.length() == 2 =>
     match (xs[0], xs[1]) {
@@ -22,7 +22,7 @@ fn pending_made_of(pj : base_codec::Json) -> Option[(String, Int)] {
 }
 
 /// The words of its first message that did not go (`local.ts` `unsent`: `queue.find((m) => m.state === "failed")`).
-fn pending_failed_text(pj : base_codec::Json) -> Option[String] {
+pub fn pending_failed_text(pj : base_codec::Json) -> Option[String] {
   for m in j_arr(pj, "queue") {
     if j_str(m, "state") == "failed" { return Some(j_str(m, "text")) }
   }
@@ -30,7 +30,7 @@ fn pending_failed_text(pj : base_codec::Json) -> Option[String] {
 }
 
 /// What it asks: its project, where the chat was asked for in one (`Pending.ask`).
-fn pending_ask_of(pj : base_codec::Json) -> Option[base_codec::Json] {
+pub fn pending_ask_of(pj : base_codec::Json) -> Option[base_codec::Json] {
   match base_codec::json_get(pj, "ask") {
     Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
     _ => None
@@ -38,13 +38,13 @@ fn pending_ask_of(pj : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 /// Whether it is no row at all: listed by its station already, or a `chat.create` asked with nothing sent to it.
-fn pending_unshown(pj : base_codec::Json, made : Option[(String, Int)]) -> Bool {
+pub fn pending_unshown(pj : base_codec::Json, made : Option[(String, Int)]) -> Bool {
   j_bool(pj, "listed") || (pending_ask_of(pj).is_some() && made.is_none() && j_arr(pj, "queue").length() == 0)
 }
 
 /// Its row (`#chatsMade`'s `make` of `pendingRows`' row): its id (its key until made), thread, whether still not made
 /// (`pending`), when it was asked for, and the row.
-fn pending_list_row(
+pub fn pending_list_row(
   st_brief : StationBrief,
   multi_station : Bool,
   key : String,
@@ -90,7 +90,7 @@ fn pending_list_row(
 
 /// Its row with its first message that did not go said (`#unsentRow` by its key): one not made yet alone, a made one's
 /// being its thread's outbox's (`chat_rows_failed_sends`).
-fn pending_row_unsent(row : core_bus::TypedChatItem, pj : base_codec::Json, is_pending : Bool, lang : String) -> core_bus::TypedChatItem {
+pub fn pending_row_unsent(row : core_bus::TypedChatItem, pj : base_codec::Json, is_pending : Bool, lang : String) -> core_bus::TypedChatItem {
   if !is_pending { return row }
   match pending_failed_text(pj) {
     Some(text) => chat_row_failed_send(row, text, lang)

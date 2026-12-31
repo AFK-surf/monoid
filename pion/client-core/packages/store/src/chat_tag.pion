@@ -34,6 +34,7 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
     ("creator", "(json_extract(" + j + ", '$.creator'))"),
     ("created_at", "(CASE WHEN json_type(" + j + ", '$.createdAt') IN ('integer', 'real') THEN json_extract(" + j + ", '$.createdAt') END)"),
     ("pin_folder", "(CASE json_type(" + j + ", '$.pinFolder') WHEN 'text' THEN json_extract(" + j + ", '$.pinFolder') END)"),
+    ("done_at", chat_done_at_sql(j)),
   ]
 }
 
@@ -55,29 +56,25 @@ fn chat_columns_v5_set(j : String) -> String {
   let cols = chat_columns(j)
   let parts : Array[String] = []
   for i in 0..<cols.length() {
-    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" && cols[i].0 != "creator" && cols[i].0 != "created_at" && cols[i].0 != "pin_folder" {
+    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" && cols[i].0 != "creator" && cols[i].0 != "created_at" && cols[i].0 != "pin_folder" && cols[i].0 != "done_at" {
       parts.push(cols[i].0 + " = " + cols[i].1)
     }
   }
   parts.join(", ")
 }
 
-/// Every column `ensureChatColumns` adds to `chat`: those only the TypeScript core says, then `chat_columns`.
+/// Every column name added to `chat` (bare names only, safe for schema checks on read-only old DBs).
 pub fn chat_added_columns() -> Array[String] {
   let out = ["state", "watched", "waiting", "made"]
-  let cols = chat_columns("json")
-  for i in 0..<cols.length() {
-    out.push(cols[i].0)
-  }
+  for c in chat_columns("json") { out.push(c.0) }
+  out.push("lane")
   out
 }
 
 pub fn chat_columns_set(j : String) -> String {
   let cols = chat_columns(j)
   let parts : Array[String] = []
-  for i in 0..<cols.length() {
-    parts.push(cols[i].0 + " = " + cols[i].1)
-  }
+  for i in 0..<cols.length() { parts.push(cols[i].0 + " = " + cols[i].1) }
   parts.join(", ")
 }
 
@@ -91,7 +88,7 @@ pub fn sql_chat_json_put(extra : String, where_ : String) -> String {
 }
 
 fn chat_tag_columns() -> String {
-  "tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark"
+  "tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, lane"
 }
 
 fn tags_of(row : String) -> String {
@@ -130,7 +127,7 @@ fn chat_tags_put_from(row : String, from_ : String) -> String {
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          coalesce(" + row + ".hidden, 0), coalesce(" + row + ".led, 0), coalesce(" + row + ".watched, 0),\n" +
   "          " + row + ".thread, " + row + ".session, " + row + ".project, " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
-  "          " + row + ".archived_at, coalesce(" + row + ".archived_mark, 0)\n" +
+  "          " + row + ".archived_at, coalesce(" + row + ".archived_mark, 0), " + row + ".lane\n" +
   "        FROM " + from_ + "\n" +
   "        WHERE t.type = 'text' AND t.value <> ''"
 }
@@ -145,7 +142,7 @@ fn chat_tags_derived(row : String) -> String {
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          (json_type(" + j + ", '$.hidden') IS 'true'), (json_type(" + j + ", '$.opener.led') IS 'true'), coalesce(" + row + ".watched, 0),\n" +
   "          " + row + ".thread, " + row + ".session, (CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END), " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
-  "          " + archived_at_expr + ", (json_type(" + j + ", '$.archived') IS 'object')\n" +
+  "          " + archived_at_expr + ", (json_type(" + j + ", '$.archived') IS 'object'), NULL\n" +
   "        FROM " + tags_of(row) + "\n" +
   "        WHERE t.type = 'text' AND t.value <> '';"
 }
@@ -175,6 +172,7 @@ fn chat_tag_copied() -> Array[(String, String)] {
     ("unread", "new.unread"),
     ("archived_at", "new.archived_at"),
     ("archived_mark", "coalesce(new.archived_mark, 0)"),
+    ("lane", "new.lane"),
   ]
 }
 
@@ -376,7 +374,7 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
     ),
     (
       "chat_tag_set",
-      "CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, tags_json, json ON chat\n" +
+      "CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, lane, tags_json, json ON chat\n" +
       "      WHEN (old.made IS NOT new.made OR old.json IS new.json)\n" +
       "        AND (old.tags_json IS NOT NULL OR new.tags_json IS NOT NULL OR NOT " + chat_fresh("old") + " OR NOT " + chat_fresh("new") + ")\n" +
       "        AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id\n" +
@@ -385,6 +383,7 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
       "        OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.state IS NOT new.state\n" +
       "        OR old.tone IS NOT new.tone OR old.asks IS NOT new.asks OR old.unread IS NOT new.unread\n" +
       "        OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark\n" +
+      "        OR old.lane IS NOT new.lane\n" +
       "        OR old.tags_json IS NOT new.tags_json OR " + chat_json_moved("tags") + ")\n" +
       "      BEGIN\n" +
       "        " + chat_tags_moved() + "\n" +
@@ -397,13 +396,13 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
       "        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;\n" +
       "      END",
     ),
-    ("chat_counts_put", CHAT_COUNTS_PUT),
-    ("chat_counts_set", CHAT_COUNTS_SET),
-    ("chat_counts_drop", CHAT_COUNTS_DROP),
+    ("chat_counts_put", CHAT_COUNTS_PUT), ("chat_counts_set", CHAT_COUNTS_SET), ("chat_counts_drop", CHAT_COUNTS_DROP),
+    ("chat_person_drop", chat_person_drop_ddl()), ("chat_person_move", chat_person_move_ddl()),
+    ("chat_needs_gap_drop", chat_needs_gap_drop_ddl()), ("chat_needs_gap_move", chat_needs_gap_move_ddl()),
     (
       "chat_made_set",
       CHAT_COUNTS_MADE + "\n" +
-      "        UPDATE chat SET made = NULL, " + chat_columns_set("new.json") + " WHERE rowid = new.rowid;\n" +
+      "        UPDATE chat SET made = NULL, lane = NULL, " + chat_columns_set("new.json") + " WHERE rowid = new.rowid;\n" +
       "        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n" +
       "        " + chat_tags_derived("new") + "\n" +
       "      END",
@@ -416,13 +415,16 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
 fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
   let w = spaced(was)
-  // Older rows have no folder pin. NULL is correct without a new made version or a full scan.
-  let v8 = stmt.replace(", pin_folder = " + chat_column_of("pin_folder", "new.json"), "")
-  if w == spaced(v8) { return (true, true) }
-  let v7 = v8.replace("IN (8, -8)", "IN (7, -7)").replace(", created_at = " + chat_column_of("created_at", "new.json"), "")
-  if w == spaced(v7) { return (true, true) }
-  let v6 = v7.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
-  if w == spaced(v6) { return (true, true) }
+  let v9 = stmt.replace(", lane = NULL", "").replace("lane = NULL, ", "").replace(", done_at = " + chat_column_of("done_at", "new.json"), "").replace(", lane = new.lane", "").replace(", lane, tags_json", ", tags_json").replace("OR old.lane IS NOT new.lane ", "")
+  for base in [stmt, v9] {
+    if w == spaced(base) { return (true, true) }
+    let v8 = base.replace(", pin_folder = " + chat_column_of("pin_folder", "new.json"), "")
+    if w == spaced(v8) { return (true, true) }
+    let v7 = v8.replace("IN (8, -8)", "IN (7, -7)").replace(", created_at = " + chat_column_of("created_at", "new.json"), "")
+    if w == spaced(v7) { return (true, true) }
+    let v6 = v7.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
+    if w == spaced(v6) { return (true, true) }
+  }
   let mut v5 = stmt
   for t in chat_tag_triggers_v5() {
     if t.0 == name { v5 = t.1 }
@@ -518,9 +520,14 @@ pub fn sql_chat_tag_ddl() -> String {
   "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
   "  mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n" +
   "  thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n" +
-  "  archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,\n" +
+  "  archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0, lane TEXT,\n" +
   "  PRIMARY KEY (tag, archived, station, id)\n" +
   ") WITHOUT ROWID;\n" +
+  CHAT_PERSON_TABLE_DDL + ";\n" +
+  CHAT_NEEDS_GAP_TABLE_DDL + ";\n" +
+  CHAT_PERSON_ROW_INDEX_DDL + ";\n" +
+  CHAT_VIEWS_PENDING_INDEX_DDL + ";\n" + CHAT_LANE_INDEX_DDL + ";\n" + CHAT_TAG_LANE_INDEX_DDL + ";\n" +
+  CHAT_MARKS_NEED_INDEX_DDL + ";\n" + CHAT_LANE_CREATED_INDEX_DDL + ";\n" + CHAT_DONE_AT_INDEX_DDL + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1));\n" +
   "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
@@ -540,9 +547,11 @@ pub fn sql_chat_tag_tables() -> String {
   "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
   "  mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n" +
   "  thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n" +
-  "  archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,\n" +
+  "  archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0, lane TEXT,\n" +
   "  PRIMARY KEY (tag, archived, station, id)\n" +
-  ") WITHOUT ROWID;\n"
+  ") WITHOUT ROWID;\n" +
+  CHAT_PERSON_TABLE_DDL + ";\n" +
+  CHAT_NEEDS_GAP_TABLE_DDL + ";\n"
 }
 
 /// Every index of `chat`, `chat_agent` and `chat_tag` either core makes, by name, of its table, in the order
@@ -588,6 +597,9 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_station_archive_project_top", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_project_top ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"),
     ("chat_tag_archive_top", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_archive_top ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1 AND archived_mark = 1 AND led = 0"),
     ("chat_unread_null", "chat", CHAT_UNREAD_NULL_INDEX),
+    ("chat_person_row", "chat_person", CHAT_PERSON_ROW_INDEX_DDL),
+    ("chat_views_pending", "chat", CHAT_VIEWS_PENDING_INDEX_DDL), ("chat_lane", "chat", CHAT_LANE_INDEX_DDL), ("chat_tag_lane", "chat_tag", CHAT_TAG_LANE_INDEX_DDL),
+    ("chat_marks_need", "chat", CHAT_MARKS_NEED_INDEX_DDL), ("chat_lane_created", "chat", CHAT_LANE_CREATED_INDEX_DDL), ("chat_done_at", "chat", CHAT_DONE_AT_INDEX_DDL),
   ]
 }
 
@@ -744,7 +756,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     Some(m) => m
     None => {
       let m : Map[String, Bool] = Map::new()
-      match db.all("SELECT name, sql, tbl_name FROM main.sqlite_master WHERE type = 'index' AND tbl_name COLLATE NOCASE IN ('chat', 'chat_agent', 'chat_tag')") {
+      match db.all("SELECT name, sql, tbl_name FROM main.sqlite_master WHERE type = 'index' AND tbl_name COLLATE NOCASE IN ('chat', 'chat_agent', 'chat_tag', 'chat_person')") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           let mut retired = false
@@ -839,7 +851,7 @@ fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
   db.tasks_later.remove(CHAT_INDEX_TASK + name)
   if name == "chat_at_work" { for r in CHAT_INDEXES_RETIRED { db.verified_tables.remove(r) } }
-  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" || name == "chat_client" { db.verified_tables.set(name, true) }
+  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" || name == "chat_client" || name == "chat_marks_need" || name == "chat_lane_created" || name == "chat_done_at" { db.verified_tables.set(name, true) }
 }
 
 /// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of
@@ -919,7 +931,7 @@ pub fn sql_chat_tag_refill() -> String {
   "        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,\n" +
   "          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),\n" +
   "          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,\n" +
-  "          c.archived_at, coalesce(c.archived_mark, 0)\n" +
+  "          c.archived_at, coalesce(c.archived_mark, 0), c.lane\n" +
   "        FROM chat AS c, " + tags_of("c") + "\n" +
   "        WHERE t.type = 'text' AND t.value <> ''"
 }
@@ -933,7 +945,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_project","chat_pin_folder","chat_unread_null","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_window","chat_tag_unread","chat_tag_station","chat_tag_row","chat_agent_row","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
+  ["chat_project","chat_pin_folder","chat_unread_null","chat_person_row","chat_views_pending","chat_lane","chat_tag_lane","chat_marks_need","chat_lane_created","chat_done_at","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_window","chat_tag_unread","chat_tag_station","chat_tag_row","chat_agent_row","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -993,7 +1005,7 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
   "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
   sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND (name IN ('" +
-  names.join("','") + "') OR (tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')))) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
+  names.join("','") + "') OR (tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')))) OR (type = 'table' AND name IN ('chat_counts', 'chat_person', 'chat_needs_gap')) UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
@@ -1055,18 +1067,12 @@ fn collapse_spaces(s : String) -> String {
 
 fn column_names(rows : Array[Array[base_codec::Json]]) -> Array[String] {
   let out : Array[String] = []
-  for i in 0..<rows.length() {
-    out.push(sql::col_text(rows[i], 1))
-  }
+  for i in 0..<rows.length() { out.push(sql::col_text(rows[i], 1)) }
   out
 }
 
 fn has_name(xs : Array[String], name : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == name {
-      return true
-    }
-  }
+  for i in 0..<xs.length() { if xs[i] == name { return true } }
   false
 }
 
@@ -1139,13 +1145,10 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       had
     }
   }
-  let wanted = chat_added_columns()
+  let wanted = chat_added_column_defs()
   let missing : Array[String] = []
-  for i in 0..<wanted.length() {
-    if !has_name(has, wanted[i]) {
-      missing.push(wanted[i])
-    }
-  }
+  let missing_ddl : Array[String] = []
+  for w in wanted { if !has_name(has, w.0) { missing.push(w.0); missing_ddl.push(w.1) } }
   let remake : Array[(String, String)] = []
   for i in 0..<triggers.length() {
     match had.get(triggers[i].0) {
@@ -1153,7 +1156,8 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       None => remake.push(triggers[i])
     }
   }
-  let tag_ok = has_name(tag_cols, "unread") && has_name(tag_cols, "archived_at") && has_name(tag_cols, "archived_mark")
+  let tag_lane_ok = tag_cols.length() == 0 || has_name(tag_cols, "lane")
+  let tag_ok = has_name(tag_cols, "unread") && has_name(tag_cols, "archived_at") && has_name(tag_cols, "archived_mark") && tag_lane_ok
   let pin_folder_old = match had.get("chat_pin_folder") { Some(q) => !chat_index_current("chat_pin_folder", q); None => false }
   // (made wide by an older core: replaced by the ones of fewer columns)
   let wide : Array[String] = []
@@ -1174,20 +1178,23 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let archive_old = had.get("chat_archive").is_some() && !chat_index_covers(had.get("chat_archive"), ["station"])
   let tag_archive_old = had.get("chat_tag_archive").is_some() && !chat_index_covers(had.get("chat_tag_archive"), ["archived_mark"])
   let counts_old = had.contains("chat_counts") && !had.get("chat_counts").unwrap_or("").contains("active INTEGER")
-  let mut counts_changed = !had.contains("chat_counts") || counts_old
+  let counts_need_lane = had.contains("chat_counts") && !counts_old && !had.get("chat_counts").unwrap_or("").contains("lane_waiting")
+  let mut counts_changed = !had.contains("chat_counts") || counts_old || counts_need_lane
   let mut tags_changed = false
   let mut folders_left = false
+  let mut views_left = false
   for item in remake {
     let (name, stmt) = item
-    if name == "chat_made_set" { folders_left = folder_columns_left(had.get(name)) }
-    // (a trigger of `CHAT_MADE` 5, or `chat_tag_set` as it was before writing only what moved, keeps the same rows: no
-    // `chat_agent`, `chat_tag` or `chat_counts` made again; `chat_counts_*` made again are counted again)
+    if name == "chat_made_set" {
+      folders_left = folder_columns_left(had.get(name))
+      views_left = views_columns_left(had.get(name))
+    }
     let (same_tags, same_counts) = match had.get(name) {
       Some(was) => chat_trigger_same_rows(name, stmt, was)
       None => (false, false)
     }
     if (name.starts_with("chat_counts_") || name == "chat_made_set") && !same_counts { counts_changed = true }
-    if name != "chat_creator_put" && !name.starts_with("chat_counts_") && !same_tags {
+    if name != "chat_creator_put" && !name.starts_with("chat_person_") && !name.starts_with("chat_needs_gap_") && !name.starts_with("chat_counts_") && !same_tags {
       tags_changed = true
     }
   }
@@ -1211,14 +1218,29 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let only_legacy_retire = later && core_current && !idx_ok
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   let mut pending = had.contains(CHAT_COUNTS_REMAKE)
-  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && chat_made_now == Some(CHAT_MADE) {
+  let views_missing_tbl = !had.contains("chat_person") || !had.contains("chat_needs_gap")
+  if views_missing_tbl { views_left = true }
+  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && !views_missing_tbl && chat_made_now == Some(CHAT_MADE) {
     match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
-        if !pending { db.verified_tables.set("chat_counts", true) }
-        db.verified_tables.set("chat_creator", true)
-        db.verified_tables.set("chat_summary_plain", true)
-        return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
+        let had_views = db.verified_tables.get(CHAT_VIEWS_TASK) == Some(true)
+        let views_pend = if had_views {
+          match chat_views_has_pending_null(db) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+        } else {
+          true
+        }
+        if !had_views || !views_pend {
+          db.verified_tables.set("chat_creator", true); db.verified_tables.set("chat_tag", true)
+          db.verified_tables.set("chat_person", true); db.verified_tables.set("chat_needs_gap", true)
+          db.verified_tables.set("chat_marks_need", true); db.verified_tables.set("chat_lane_created", true); db.verified_tables.set("chat_done_at", true)
+          db.verified_tables.set("chat_summary_plain", true)
+          if !pending {
+            db.verified_tables.set("chat_counts", true)
+            db.verified_tables.set(CHAT_COUNTS_VIEWS_READY, !views_pend)
+          }
+          return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
+        }
       }
     }
   }
@@ -1227,7 +1249,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let mut derive = false
   for i in 0..<made_of_json.length() {
     // (`tags_json` and `agents_json` are of no `chat_tag` row: the triggers read the JSON where a row has none yet)
-    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json" || made_of_json[i].0 == "creator" || made_of_json[i].0 == "created_at" || made_of_json[i].0 == "pin_folder"
+    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json" || made_of_json[i].0 == "creator" || made_of_json[i].0 == "created_at" || made_of_json[i].0 == "pin_folder" || made_of_json[i].0 == "done_at"
     if !own && has_name(missing, made_of_json[i].0) {
       derive = true
     }
@@ -1235,14 +1257,15 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let burst = sql::Burst::new(db)
   let mut ready = false
   let mut folders_ready = false
+  let mut views_ready = false
   let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
     // Acquire `BEGIN IMMEDIATE` before any `b.all(...)` ownership re-check so concurrent DDL cannot swap indexes mid-check.
     match b.begin() {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-    for i in 0..<missing.length() {
-      match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
+    for i in 0..<missing_ddl.length() {
+      match b.exec("ALTER TABLE chat ADD COLUMN " + missing_ddl[i]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -1271,6 +1294,9 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
         }
         tag_altered = true
       }
+      if !has_name(tag_cols, "lane") {
+        if b.exec("ALTER TABLE chat_tag ADD COLUMN lane TEXT") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
     }
     // (`chat` holding rows at an open: keep outdated indexes on disk until maintenance swaps them atomically,
     // avoiding a zero-index gap during cold open; empty tables and synchronous opens rebuild immediately.)
@@ -1290,6 +1316,9 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     }
     if counts_old {
       match b.exec("DROP TABLE chat_counts") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    } else if counts_need_lane {
+      if b.exec("ALTER TABLE chat_counts ADD COLUMN lane_waiting INTEGER NOT NULL DEFAULT 0") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if b.exec("ALTER TABLE chat_counts ADD COLUMN lane_working INTEGER NOT NULL DEFAULT 0") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
     match b.all("SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1359,6 +1388,11 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     match folder_columns_open(db, b, folders_left, chat_empty) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(said) => folders_ready = said
+    }
+    let had_views_ready = db.verified_tables.get(CHAT_VIEWS_TASK) == Some(true)
+    match views_columns_open(db, b, views_left || has_name(missing, "lane") || !tag_lane_ok, chat_empty, had_views_ready) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(said) => views_ready = said
     }
     let made_val = if unmade_old { None } else { read_chat_made() }
     // (versions 5 through 7 lack only tags, agents, creator or creation time, which no count reads and the
@@ -1446,8 +1480,17 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     sql::SqlResult::Ok(_) => {
       if ready { db.verified_tables.set("chat_creator", true) }
       db.verified_tables.set(CHAT_FOLDERS_TASK, folders_ready)
+      db.verified_tables.set(CHAT_VIEWS_TASK, views_ready)
+      db.verified_tables.set("chat_person", true); db.verified_tables.set("chat_tag", true)
+      db.verified_tables.set("chat_needs_gap", true)
       if !db.indexes_later.contains("chat_summary_plain") { db.verified_tables.set("chat_summary_plain", true) }
-      if !pending { db.verified_tables.set("chat_counts", true) }
+      if !db.indexes_later.contains("chat_marks_need") { db.verified_tables.set("chat_marks_need", true) }
+      if !db.indexes_later.contains("chat_lane_created") { db.verified_tables.set("chat_lane_created", true) }
+      if !db.indexes_later.contains("chat_done_at") { db.verified_tables.set("chat_done_at", true) }
+      if !pending {
+        db.verified_tables.set("chat_counts", true)
+        db.verified_tables.set(CHAT_COUNTS_VIEWS_READY, views_ready)
+      }
     }
     _ => ()
   }

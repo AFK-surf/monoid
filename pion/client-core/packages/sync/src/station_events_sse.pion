@@ -653,14 +653,18 @@ fn StationEvents::apply_one_sse_event_untimed(
             }
           }
           let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
-          match put_chat_edit(b, self.station, cid, 0, updated, store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
+          let new_lane = session_state::base_lane_of_row(updated)
+          let cur_tone = match base_codec::json_get(updated, "tone") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None }
+          match put_chat_edit(b, self.station, cid, 0, updated, store::sql_chat_json_put(", asks = ?2, lane = ?5", "station = ?3 AND archived = 0 AND id = ?4"),
             [
               sql::SqlParam::Int(new_asks),
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Text(cid),
+              sql::SqlParam::Text(new_lane),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => {
+              if store::sync_chat_needs_gap_in_burst(b, 0, self.station, cid, store::row_needs_gap_of_json(updated, 0, cur_tone, new_asks)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
               self.note_untracked_chat_row(1L, cid, arch=0, session=j_str(cj, "session"), thread=if th >= -2147483648L && th <= 2147483647L { Some(th.to_int()) } else { None }, named_dropped=n > 0)
               changed_chats.push(cid)
             }

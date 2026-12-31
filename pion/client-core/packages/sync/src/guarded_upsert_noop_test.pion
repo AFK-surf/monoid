@@ -984,7 +984,7 @@ test "guarded upsert noop: chat_tag meta writes update in place and skip unchang
   let _ = pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str(store::CHAT_REMAKE), base_codec::json_str("1")]))
   let r_counts = meta_rowid("chat_counts_rebuild")
   let r_remake = meta_rowid(store::CHAT_REMAKE)
-  let _ = pcb_ok(db.exec("INSERT INTO chat (station, archived, id, ord, json) VALUES ('s1', 0, 'c1', 0, '{}')"))
+  let _ = pcb_ok(db.exec("INSERT INTO chat (station, archived, id, ord, lane, json) VALUES ('s1', 0, 'c1', 0, 'done', '{}')"))
   let _ = pcb_ok(db.exec("DROP TRIGGER chat_counts_put"))
   let _ = pcb_ok(db.exec("DROP TRIGGER chat_tag_set"))
   let mod0 = mod_count()

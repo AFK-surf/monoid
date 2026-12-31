@@ -1450,6 +1450,7 @@ pub fn project_chats(
     stations: core_bus::Rows::of([]),
     days,
     groups,
+    group_results: None,
     more: if more > 0 { Some(more.to_int64()) } else { None },
     trouble: None,
     members: None,

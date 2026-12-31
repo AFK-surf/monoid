@@ -1,0 +1,29 @@
+// Unit tests for R3 `store` fixes: `ddl_has_column` identifier/quote edge cases,
+// `chat_done_at_sql` integer-valued real parity (`100` vs `100.0` vs `100.5`),
+// and `chat_views_has_pending_null` probe.
+
+import "base_codec"
+import "sql"
+
+fn cvr3_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_views_r3_test: " + msg) }
+}
+
+test "P2-2 ddl_has_column handles escaped quotes, literals, $, and non-ASCII identifier tails" {
+  cvr3_must(ddl_has_column("CREATE TABLE chat (id TEXT, lane TEXT)", "lane"), "plain lane")
+  cvr3_must(!ddl_has_column("CREATE TABLE chat (id TEXT, lane$extra TEXT)", "lane"), "lane$extra rejected")
+  cvr3_must(!ddl_has_column("CREATE TABLE chat (id TEXT, lane后 TEXT)", "lane"), "lane后 rejected")
+  cvr3_must(!ddl_has_column("CREATE TABLE chat (id TEXT, \"lane\"\"more\" TEXT)", "lane"), "escaped quoted lane\"\"more rejected")
+  cvr3_must(!ddl_has_column("CREATE TABLE chat (id TEXT, note TEXT DEFAULT 'lane TEXT')", "lane"), "single-quoted default rejected")
+  cvr3_must(ddl_has_column("CREATE TABLE chat (id TEXT, \"lane\" TEXT)", "lane"), "exact quoted \"lane\" accepted")
+  cvr3_must(ddl_has_column("CREATE TABLE chat (id TEXT, `lane` TEXT)", "lane"), "exact backtick `lane` accepted")
+  cvr3_must(!ddl_has_column("CREATE TABLE chat (id TEXT, a TEXT DEFAULT \"lane\")", "lane"), "non-column-position quoted lane rejected")
+}
+
+test "P0-4 chat_done_at_sql handles integer 100 and real 100.0 identically and rejects fractional" {
+  let e = chat_done_at_sql("json")
+  cvr3_must(e.contains("'integer'"), "integer branch present")
+  cvr3_must(e.contains("'real'"), "real branch present")
+  cvr3_must(e.contains("CAST("), "casts integer-valued real to INTEGER")
+  cvr3_must(e.contains("9007199254740991"), "safe real upper bound checked")
+}

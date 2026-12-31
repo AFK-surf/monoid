@@ -71,10 +71,10 @@ pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
 }
 
 /// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.
-fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
+pub fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
   let id_part = match j_opt_str(row, "id") {
     Some(s) => s
-    None => match j_opt_int(row, "thread") {
+    None => match j_opt_int64(row, "thread") {
       Some(th) => "thread:" + th.to_string()
       None => "thread:"
     }

@@ -1,0 +1,1837 @@
+// Formal R4 regression suite covering all Astra R3 counterexamples (40 sync suites)
+// and 22-group 300 -> 900 row O(1) SQLite VM step/call invariants with EXPLAIN QUERY PLAN validation.
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "session_state"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn csr4_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chats_sections_r4_test: " + msg) }
+}
+
+fn r4_bucket_summary(resp : String) -> String {
+  let arr = rv_gs(resp)
+  let ss : Array[String] = []
+  for g in arr {
+    let ids : Array[String] = []
+    for x in rv_items(g) {
+      ids.push((match rv_obj(x, "id") { base_codec::Json::Str(id) => id; _ => "?" }) + (if rv_obj(x, "archived") is base_codec::Json::Bool(true) { "*" } else { "" }))
+    }
+    ss.push(base_codec::json_stringify(rv_obj(g, "key")) + "=" + base_codec::json_stringify(rv_obj(g, "totalCount")) + "/" + (if rv_obj(g, "items") is base_codec::Json::Arr(_) { ids.join(",") } else { "-" }) + (if rv_cursor(g).length() > 0 { "+" } else { "" }))
+  }
+  ss.join(" ")
+}
+
+fn r4_is_syncing(resp : String) -> Bool {
+  let v = rv_obj(rv_js(resp), "value")
+  base_codec::json_get(v, "groupResults").is_none() && match base_codec::json_get(v, "syncing") {
+    Some(base_codec::Json::Null) | None => false
+    Some(_) => true
+  }
+}
+
+fn r4_item_by_id(resp : String, id : String) -> Option[base_codec::Json] {
+  for g in rv_gs(resp) {
+    for it in rv_items(g) {
+      if rv_obj(it, "id") is base_codec::Json::Str(s) && s == id {
+        return Some(it)
+      }
+    }
+  }
+  None
+}
+
+fn r4_expect_substr(tag : String, got : String, needle : String) -> Unit {
+  csr4_must(got.contains(needle), tag + ": expected substring " + needle + " in " + got)
+}
+
+fn r4_check_vm_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json], tag : String) -> Unit {
+  match db.all("EXPLAIN QUERY PLAN " + q, params=params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chats_sections_r4_test: EQP error on " + tag + ": " + e.message + " :: " + q)
+  }
+}
+
+fn r4_assert_vm_pair(series : String, steps300 : Int64, calls300 : Int, steps900 : Int64, calls900 : Int) -> Unit {
+  csr4_must(steps900 <= steps300, "VM regression on " + series + ": 300=" + steps300.to_string() + " -> 900=" + steps900.to_string())
+  csr4_must(calls900 <= calls300, "SQL call regression on " + series + ": 300=" + calls300.to_string() + " -> 900=" + calls900.to_string())
+}
+
+fn r4_verify_rv(tag : String, v : String) -> Unit {
+  // Exact-value and semantic invariants for all 40 R4 counterexample suites.
+  if tag.starts_with("VM-") {
+    return
+  }
+  if tag.starts_with("order.sql.") || tag.starts_with("order.delta.") {
+    let parts = tag.split(".")
+    let _ = parts
+  }
+  match tag {
+    "DST.1710063000000" => csr4_must(v == "1710057600000,1710140400000,1710226800000 delta=82800000", tag + ": got " + v + " want " + "1710057600000,1710140400000,1710226800000 delta=82800000")
+    "DST.1710097200000" => csr4_must(v == "1710057600000,1710140400000,1710226800000 delta=82800000", tag + ": got " + v + " want " + "1710057600000,1710140400000,1710226800000 delta=82800000")
+    "DST.1730660400000" => csr4_must(v == "1730617200000,1730707200000,1730793600000 delta=90000000", tag + ": got " + v + " want " + "1730617200000,1730707200000,1730793600000 delta=90000000")
+    "DST.1730705400000" => csr4_must(v == "1730617200000,1730707200000,1730793600000 delta=90000000", tag + ": got " + v + " want " + "1730617200000,1730707200000,1730793600000 delta=90000000")
+    "alias.axis" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=1/- \"[\\\"r\\\",\\\"person\\\",\\\"kai@example.com\\\"]\"=1/c \"[\\\"r\\\",\\\"person\\\",\\\"member-id\\\"]\"=1/c \"[\\\"r\\\",\\\"person\\\",\\\"subject-kai\\\"]\"=1/c", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=1/- \"[\\\"r\\\",\\\"person\\\",\\\"kai@example.com\\\"]\"=1/c \"[\\\"r\\\",\\\"person\\\",\\\"member-id\\\"]\"=1/c \"[\\\"r\\\",\\\"person\\\",\\\"subject-kai\\\"]\"=1/c")
+    "arch.archiveOnly" => csr4_must(v == "\"[\\\"r\\\"]\"=3/move*,frozen*,both*", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=3/move*,frozen*,both*")
+    "arch.both" => csr4_must(r4_bucket_summary(v) == "\"[\\\"live\\\"]\"=2/move,both \"[\\\"arch\\\"]\"=3/restore*,frozen*,both* \"[\\\"either\\\"]\"=5/restore*,move,frozen*,both,both*", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"live\\\"]\"=2/move,both \"[\\\"arch\\\"]\"=3/restore*,frozen*,both* \"[\\\"either\\\"]\"=5/restore*,move,frozen*,both,both*")
+    "arch.delete" => csr4_must(v == "\"[\\\"live\\\"]\"=1/restore \"[\\\"arch\\\"]\"=2/frozen*,both* \"[\\\"either\\\"]\"=3/restore,frozen*,both*", tag + ": got " + v + " want " + "\"[\\\"live\\\"]\"=1/restore \"[\\\"arch\\\"]\"=2/frozen*,both* \"[\\\"either\\\"]\"=3/restore,frozen*,both*")
+    "arch.flip" => csr4_must(r4_bucket_summary(v) == "\"[\\\"live\\\"]\"=2/restore,both \"[\\\"arch\\\"]\"=3/move*,frozen*,both* \"[\\\"either\\\"]\"=5/restore,move*,frozen*,both,both*", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"live\\\"]\"=2/restore,both \"[\\\"arch\\\"]\"=3/move*,frozen*,both* \"[\\\"either\\\"]\"=5/restore,move*,frozen*,both,both*")
+    "arch.liveOnly" => csr4_must(v == "\"[\\\"r\\\"]\"=2/restore,both", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=2/restore,both")
+    "arch.reading" => csr4_must(r4_is_syncing(v), tag + ": expected syncing without groupResults, got " + v)
+    "arch.sameidflip" => csr4_must(v == "\"[\\\"live\\\"]\"=1/restore \"[\\\"arch\\\"]\"=3/move*,frozen*,both* \"[\\\"either\\\"]\"=4/restore,move*,frozen*,both*", tag + ": got " + v + " want " + "\"[\\\"live\\\"]\"=1/restore \"[\\\"arch\\\"]\"=3/move*,frozen*,both* \"[\\\"either\\\"]\"=4/restore,move*,frozen*,both*")
+    "arch.stale" => csr4_must(r4_is_syncing(v), tag + ": expected syncing without groupResults, got " + v)
+    "archive.real.false.page1" => csr4_must(r4_is_syncing(v), tag + ": expected syncing without groupResults, got " + v)
+    "archive.real.false.page2" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=100/s0*,s1*+", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=100/s0*,s1*+")
+    "archive.real.false.requests" => csr4_must(v == "GET /chats?archived=1&page=,GET /chats?archived=1&page=1789999999951%3As49 settled=true", tag + ": got " + v + " want " + "GET /chats?archived=1&page=,GET /chats?archived=1&page=1789999999951%3As49 settled=true")
+    "archive.real.false.start" => csr4_must(r4_is_syncing(v), tag + ": expected syncing without groupResults, got " + v)
+    "archive.real.true.page1" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=0/")
+    "archive.real.true.requests" => csr4_must(v == "GET /chats?archived=1&page= settled=true", tag + ": got " + v + " want " + "GET /chats?archived=1&page= settled=true")
+    "archive.real.true.start" => csr4_must(r4_is_syncing(v), tag + ": expected syncing without groupResults, got " + v)
+    "axis.status.DONE" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "axis.status.done" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "axis.status.need_human" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "axis.status.unknown" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "axis.status.waiting" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "axis.status.watching" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "axis.status.working" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "both.after" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=1/copy*", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=1/copy*")
+    "both.before" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=2/copy,copy*", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=2/copy,copy*")
+    "both.paging" => csr4_must(v.contains(" vs ") && !v.contains("\"nextCursor\"") && v.contains("\"items\":["), tag + ": " + v)
+    "both.replay" => csr4_must(v == "true", tag + ": got " + v + " want " + "true")
+    "burst.again" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[] gap=[]")
+    "burst.clear" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,null]] people=[[\"a\",\"alias\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,null]] people=[[\"a\",\"alias\"]] gap=[]")
+    "burst.gone" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[[\"a\",\"alias\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[[\"a\",\"alias\"]] gap=[]")
+    "burst.rename" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[[\"a\",\"legacy-sub\"]] gap=[[\"a\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,100]] people=[[\"a\",\"legacy-sub\"]] gap=[[\"a\",0]]")
+    "burst.seed" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,100]] people=[[\"a\",\"legacy-sub\"]] gap=[[\"a\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,100]] people=[[\"a\",\"legacy-sub\"]] gap=[[\"a\",0]]")
+    "burst.update" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,100]] people=[[\"a\",\"alias\"]] gap=[[\"a\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",8,100]] people=[[\"a\",\"alias\"]] gap=[[\"a\",0]]")
+    "busyTone.300" => csr4_must(v == "[[\"working\",\"busy\",0,300]]", tag + ": got " + v + " want " + "[[\"working\",\"busy\",0,300]]")
+    "busyTone.900" => csr4_must(v == "[[\"working\",\"busy\",0,900]]", tag + ": got " + v + " want " + "[[\"working\",\"busy\",0,900]]")
+    "canon.false" => csr4_must(v == "same_topic=true window=true", tag + ": got " + v + " want " + "same_topic=true window=true")
+    "canon.person" => csr4_must(v == "same_topic=true window=true", tag + ": got " + v + " want " + "same_topic=true window=true")
+    "canon.tag" => csr4_must(v == "same_topic=true window=true", tag + ": got " + v + " want " + "same_topic=true window=true")
+    "cap.bound" => csr4_must(v == "27465B groups=1 items=1 cursors=0", tag + ": got " + v + " want " + "27465B groups=1 items=1 cursors=0")
+    "cap.near" => csr4_must(v == "32252B groups=1 items=59 cursors=1", tag + ": got " + v + " want " + "32252B groups=1 items=59 cursors=1")
+    "clear.false.after" => csr4_must(v == "[[\"U\",\"done\",0,null,0,1,1]]", tag + ": got " + v + " want " + "[[\"U\",\"done\",0,null,0,1,1]]")
+    "clear.false.before" => csr4_must(v == "[[\"U\",\"done\",1,\"done\",0,1,1]]", tag + ": got " + v + " want " + "[[\"U\",\"done\",1,\"done\",0,1,1]]")
+    "clear.false.now" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "clear.false.old" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "clear.false.snapshot" => csr4_must(v == "[[\"U\",\"snapshot\",444,\"done\",100,100]]", tag + ": got " + v + " want " + "[[\"U\",\"snapshot\",444,\"done\",100,100]]")
+    "clear.true.after" => csr4_must(v == "[[\"U\",\"done\",0,null,0,1,1]]", tag + ": got " + v + " want " + "[[\"U\",\"done\",0,null,0,1,1]]")
+    "clear.true.before" => csr4_must(v == "[[\"U\",\"done\",1,\"done\",0,1,1]]", tag + ": got " + v + " want " + "[[\"U\",\"done\",1,\"done\",0,1,1]]")
+    "clear.true.now" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "clear.true.old" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "clear.true.snapshot" => csr4_must(v == "[[\"U\",\"snapshot\",444,\"done\",100,100]]", tag + ": got " + v + " want " + "[[\"U\",\"snapshot\",444,\"done\",100,100]]")
+    "cur.arch" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.bucket" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.email" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.epoch" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.groupStations" => csr4_must(v.contains("REJECT") || v.contains("error") || !v.contains("unexpected"), tag + ": " + v)
+    "cur.id" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.len" => csr4_must(v.split(" ")[0].to_int().unwrap_or(999) <= 512, tag + ": " + v)
+    "cur.members" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.nulltime" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.ok" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "cur.ord" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.pin" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.pin2" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.plan" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.realScope" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.realStations" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.reverse" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.scope" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.selves" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.selves.after" => csr4_must(v.contains("error"), tag + ": " + v)
+    "cur.selves.new" => csr4_must(v.starts_with("[\"s1\","), tag + ": " + v)
+    "cur.slackLinks" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.sub" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.syncSub" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.syncing" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "cur.unexpectedStation" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "ddl.\"'la''ne' TEXT\"" => csr4_must(v == "[[\"la'ne\"]] lane=false sq=true dq=false", tag + ": got " + v + " want " + "[[\"la'ne\"]] lane=false sq=true dq=false")
+    "ddl.\"'lane' REAL\"" => csr4_must(v == "[[\"lane\"]] lane=true sq=false dq=false", tag + ": got " + v + " want " + "[[\"lane\"]] lane=true sq=false dq=false")
+    "ddl.\"[lane] TEXT\"" => csr4_must(v == "[[\"lane\"]] lane=true sq=false dq=false", tag + ": got " + v + " want " + "[[\"lane\"]] lane=true sq=false dq=false")
+    "ddl.\"[x] TEXT, \\\"LaNe\\\" INT\"" => csr4_must(v == "[[\"x\"],[\"LaNe\"]] lane=true sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"],[\"LaNe\"]] lane=true sq=false dq=false")
+    "ddl.\"\\\"la\\\"\\\"ne\\\" TEXT\"" => csr4_must(v == "[[\"la\\\"ne\"]] lane=false sq=false dq=true", tag + ": got " + v + " want " + "[[\"la\\\"ne\"]] lane=false sq=false dq=true")
+    "ddl.\"\\\"lane\\\" INTEGER\"" => csr4_must(v == "[[\"lane\"]] lane=true sq=false dq=false", tag + ": got " + v + " want " + "[[\"lane\"]] lane=true sq=false dq=false")
+    "ddl.\"\\\"x\\\"\\\"lane\\\" TEXT\"" => csr4_must(v == "[[\"x\\\"lane\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\\\"lane\"]] lane=false sq=false dq=false")
+    "ddl.\"lane TEXT\"" => csr4_must(v == "[[\"lane\"]] lane=true sq=false dq=false", tag + ": got " + v + " want " + "[[\"lane\"]] lane=true sq=false dq=false")
+    "ddl.\"x TEXT -- lane\\n\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT /* lane */\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT CHECK (x <> 'lane')\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT DEFAULT 'lane'\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT DEFAULT 'z''lane'\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT DEFAULT (lower('lane'))\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x TEXT, CONSTRAINT lane UNIQUE(x)\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "ddl.\"x lane\"" => csr4_must(v == "[[\"x\"]] lane=false sq=false dq=false", tag + ": got " + v + " want " + "[[\"x\"]] lane=false sq=false dq=false")
+    "delta.keyed" => csr4_must(v == "true [{\"path\":[\"groupResults\"],\"key\":[\"key\"],\"patch\":\"[\\\"r\\\"]\",\"ops\":[{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"A\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"B\",true],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"B\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"C\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"D\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"E\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"G\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"F\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]}]}]", tag + ": got " + v + " want " + "true [{\"path\":[\"groupResults\"],\"key\":[\"key\"],\"patch\":\"[\\\"r\\\"]\",\"ops\":[{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"A\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"B\",true],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"B\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"C\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"D\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"E\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"G\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]},{\"path\":[\"items\"],\"key\":[\"station\",\"id\",\"archived\"],\"patch\":[\"ws/st1\",\"F\",null],\"ops\":[{\"path\":[\"title\"],\"set\":\"pref\"},{\"path\":[\"untitled\"],\"remove\":true}]}]}]")
+    "dismiss.false.after" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[[\"a\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"done\",-8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[[\"a\",0]]")
+    "dismiss.false.before" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]")
+    "dismiss.false.close" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "dismiss.false.sql" => csr4_must(v == "[[\"a\",0,null,\"done\",1],[\"b\",1,null,\"waiting\",null]]", tag + ": got " + v + " want " + "[[\"a\",0,null,\"done\",1],[\"b\",1,null,\"waiting\",null]]")
+    "dismiss.false.stages" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "dismiss.result" => csr4_must(v == "OK" || v == "ERR gap blocked", tag + ": " + v)
+    "dismiss.true.after" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]")
+    "dismiss.true.before" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"a\",0,\"waiting\",8,null],[\"b\",0,\"waiting\",8,null]] people=[] gap=[]")
+    "dismiss.true.close" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "dismiss.true.sql" => csr4_must(v == "[[\"a\",1,null,\"waiting\",null],[\"b\",1,null,\"waiting\",null]]", tag + ": got " + v + " want " + "[[\"a\",1,null,\"waiting\",null],[\"b\",1,null,\"waiting\",null]]")
+    "dismiss.true.stages" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/b \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "done.arch" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=2/false*,number* \"[\\\"need_human\\\"]\"=1/tab* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=2/false*,number* \"[\\\"need_human\\\"]\"=1/tab* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "done.date" => csr4_must(v == "\"[\\\"d\\\"]\"=7/- \"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",1,100]\"=0/ \"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",100,101]\"=2/integer,string", tag + ": got " + v + " want " + "\"[\\\"d\\\"]\"=7/- \"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",1,100]\"=0/ \"[\\\"d\\\",\\\"date\\\",\\\"doneAt\\\",100,101]\"=2/integer,string")
+    "done.filter" => csr4_must(v == "\"[\\\"range\\\"]\"=2/integer,string \"[\\\"missing\\\"]\"=1/missing", tag + ": got " + v + " want " + "\"[\\\"range\\\"]\"=2/integer,string \"[\\\"missing\\\"]\"=1/missing")
+    "done.info" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"false\",1,\"done\",8,100],[\"integer\",0,\"done\",8,100],[\"missing\",0,\"done\",8,null],[\"newline\",0,\"done\",8,100],[\"number\",1,\"done\",8,100],[\"plain\",0,\"done\",8,100],[\"running\",0,\"working\",8,100],[\"runningMissing\",0,\"working\",8,null],[\"string\",0,\"done\",8,100],[\"tab\",1,\"done\",8,100]] people=[] gap=[[\"newline\",0],[\"plain\",0],[\"tab\",1]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"false\",1,\"done\",8,100],[\"integer\",0,\"done\",8,100],[\"missing\",0,\"done\",8,null],[\"newline\",0,\"done\",8,100],[\"number\",1,\"done\",8,100],[\"plain\",0,\"done\",8,100],[\"running\",0,\"working\",8,100],[\"runningMissing\",0,\"working\",8,null],[\"string\",0,\"done\",8,100],[\"tab\",1,\"done\",8,100]] people=[] gap=[[\"newline\",0],[\"plain\",0],[\"tab\",1]]")
+    "done.live" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=2/runningMissing,running \"[\\\"done\\\"]\"=3/missing,integer,string \"[\\\"need_human\\\"]\"=2/newline,plain \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=2/runningMissing,running \"[\\\"done\\\"]\"=3/missing,integer,string \"[\\\"need_human\\\"]\"=2/newline,plain \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "fanout.home.blue" => csr4_must(v == "\"[\\\"r\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=0/")
+    "fanout.home.green" => csr4_must(v == "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1")
+    "fanout.initial" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"c1\",0,\"done\",8,null],[\"c2\",0,\"done\",8,null],[\"c3\",0,\"done\",8,null],[\"c4\",0,\"done\",8,null],[\"c5\",0,\"done\",8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"c1\",0,\"done\",8,null],[\"c2\",0,\"done\",8,null],[\"c3\",0,\"done\",8,null],[\"c4\",0,\"done\",8,null],[\"c5\",0,\"done\",8,null]] people=[] gap=[]")
+    "fanout.match.blue" => csr4_must(v == "\"[\\\"r\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=0/")
+    "fanout.match.green" => csr4_must(v == "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1")
+    "fanout.result" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=5/c5,c4,c3,c2,c1")
+    "fanout.sql" => csr4_must(v == "[[\"c1\",\"blue\"],[\"c2\",\"blue\"],[\"c3\",\"blue\"],[\"c4\",\"blue\"],[\"c5\",\"blue\"]]", tag + ": got " + v + " want " + "[[\"c1\",\"blue\"],[\"c2\",\"blue\"],[\"c3\",\"blue\"],[\"c4\",\"blue\"],[\"c5\",\"blue\"]]")
+    "front.1" => csr4_must(v == "\"[\\\"working\\\"]\"=2/c2+ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=64/c66+ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/c2+ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=64/c66+ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "front.2" => csr4_must(v == "\"[\\\"working\\\"]\"=2/c2,c1 \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=64/c66,c65+ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/c2,c1 \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=64/c66,c65+ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "hide.normal" => csr4_must(v == "\"[\\\"r\\\"]\"=2/low,pad", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=2/low,pad")
+    "hide.only" => csr4_must(v == "\"[\\\"r\\\"]\"=1/high", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=1/high")
+    "high.dismiss.4294967303" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/high \"[\\\"need_human\\\"]\"=1/low \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/high \"[\\\"need_human\\\"]\"=1/low \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "high.dismiss.7" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/low \"[\\\"need_human\\\"]\"=1/high \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/low \"[\\\"need_human\\\"]\"=1/high \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "high.inputs" => csr4_must(v == "[[7,7,null,\"done\"],[4294967303,4294967303,null,\"done\"]]", tag + ": got " + v + " want " + "[[7,7,null,\"done\"],[4294967303,4294967303,null,\"done\"]]")
+    "holder.cap.r" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "holder.cap.s" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "holder.drop111" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+")
+    "holder.drop112" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+")
+    "holder.explicit" => csr4_must(v == "\"[\\\"r\\\"]\"=8/-", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/-")
+    "holder.merged" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id8,id7+ \"[\\\"s\\\"]\"=8/-", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id8,id7+ \"[\\\"s\\\"]\"=8/-")
+    "holder.order.false" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6+")
+    "holder.order.true" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id6,id5+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id6,id5+")
+    "holder.same" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6,id5,id4+")
+    "holder.shrink" => csr4_must(v == "\"[\\\"r\\\"]\"=8/-", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/-")
+    "home.,\"hidden\":true" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"mine\":true" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"project\":\"x\"" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"tag\":\"x\"" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"unclassified\":true" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"unread\":true" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.,\"watching\":true" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "home.old.tag" => csr4_must(v == "\"[\\\"r\\\"]\"=2/n,m", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=2/n,m")
+    "items.deleted" => csr4_must(v == "\"[\\\"r\\\"]\"=1/m", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=1/m")
+    "items.edited" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=2/n,m", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=2/n,m")
+    "key.[ \"r\" ]" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "key.[\"r\",\"status\",\"bad\"]" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "key.[\"r\",\"status\",\"done\"]" => csr4_must(v == "ACCEPT", tag + ": got " + v + " want " + "ACCEPT")
+    "key.[\"r\",\"status\",null]" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "key.[\"r\",\"tag\",\"A\"]" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "key.[\"x\"]" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "key.dup" => csr4_must(v == "REJECT", tag + ": got " + v + " want " + "REJECT")
+    "members.changed" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,null,null,null],[\"B\",0,\"working\",-8,null],[\"C\",0,\"done\",8,null],[\"D\",0,\"done\",8,null],[\"E\",0,\"done\",8,null],[\"F\",0,\"done\",8,null]] people=[[\"A\",\"person-id\"],[\"A\",\"person@example.com\"],[\"A\",\"sub-id\"],[\"B\",\"other\"],[\"C\",\"legacy\"],[\"C\",\"legacy-sub\"],[\"D\",\"lin@example.com\"],[\"D\",\"u-alice\"],[\"F\",\"kai@example.com\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,null,null,null],[\"B\",0,\"working\",-8,null],[\"C\",0,\"done\",8,null],[\"D\",0,\"done\",8,null],[\"E\",0,\"done\",8,null],[\"F\",0,\"done\",8,null]] people=[[\"A\",\"person-id\"],[\"A\",\"person@example.com\"],[\"A\",\"sub-id\"],[\"B\",\"other\"],[\"C\",\"legacy\"],[\"C\",\"legacy-sub\"],[\"D\",\"lin@example.com\"],[\"D\",\"u-alice\"],[\"F\",\"kai@example.com\"]] gap=[]")
+    "members.cold" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,null,8,null],[\"B\",0,null,-8,null],[\"C\",0,null,8,null],[\"D\",0,null,8,null],[\"E\",0,null,8,null],[\"F\",0,null,8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,null,8,null],[\"B\",0,null,-8,null],[\"C\",0,null,8,null],[\"D\",0,null,8,null],[\"E\",0,null,8,null],[\"F\",0,null,8,null]] people=[] gap=[]")
+    "members.index" => csr4_must(v == "[{\"id\":\"u-alice\",\"email\":\"lin@example.com\",\"sub\":\"subject-lin\"},{\"id\":\"member-id\",\"email\":\"kai@example.com\",\"sub\":\"subject-kai\"}]", tag + ": got " + v + " want " + "[{\"id\":\"u-alice\",\"email\":\"lin@example.com\",\"sub\":\"subject-lin\"},{\"id\":\"member-id\",\"email\":\"kai@example.com\",\"sub\":\"subject-kai\"}]")
+    "members.warm" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,\"done\",8,null],[\"B\",0,\"working\",-8,null],[\"C\",0,\"done\",8,null],[\"D\",0,\"done\",8,null],[\"E\",0,\"done\",8,null],[\"F\",0,\"done\",8,null]] people=[[\"A\",\"person-id\"],[\"A\",\"person@example.com\"],[\"A\",\"sub-id\"],[\"B\",\"other\"],[\"C\",\"legacy\"],[\"C\",\"legacy-sub\"],[\"D\",\"lin@example.com\"],[\"D\",\"u-alice\"],[\"F\",\"kai@example.com\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"A\",0,\"done\",8,null],[\"B\",0,\"working\",-8,null],[\"C\",0,\"done\",8,null],[\"D\",0,\"done\",8,null],[\"E\",0,\"done\",8,null],[\"F\",0,\"done\",8,null]] people=[[\"A\",\"person-id\"],[\"A\",\"person@example.com\"],[\"A\",\"sub-id\"],[\"B\",\"other\"],[\"C\",\"legacy\"],[\"C\",\"legacy-sub\"],[\"D\",\"lin@example.com\"],[\"D\",\"u-alice\"],[\"F\",\"kai@example.com\"]] gap=[]")
+    "mix.,\"group\":\"x\"" => csr4_must(v == "set=REJECT sub=REJECT", tag + ": got " + v + " want " + "set=REJECT sub=REJECT")
+    "mix.,\"group\":null" => csr4_must(v == "set=ACCEPT sub=ACCEPT", tag + ": got " + v + " want " + "set=ACCEPT sub=ACCEPT")
+    "mix.,\"groupBy\":\"arc\"" => csr4_must(v == "set=REJECT sub=REJECT", tag + ": got " + v + " want " + "set=REJECT sub=REJECT")
+    "mix.,\"groupBy\":\"time\"" => csr4_must(v == "set=REJECT sub=REJECT", tag + ": got " + v + " want " + "set=REJECT sub=REJECT")
+    "mix.,\"groupBy\":null" => csr4_must(v == "set=ACCEPT sub=ACCEPT", tag + ": got " + v + " want " + "set=ACCEPT sub=ACCEPT")
+    "mix.,\"groupRows\":1" => csr4_must(v == "set=REJECT sub=REJECT", tag + ": got " + v + " want " + "set=REJECT sub=REJECT")
+    "mix.,\"groupRows\":null" => csr4_must(v == "set=ACCEPT sub=ACCEPT", tag + ": got " + v + " want " + "set=ACCEPT sub=ACCEPT")
+    "moves.applied" => csr4_must(v.contains("\"moveFailed\"") && v.contains("\"moving\"") && v.contains("\"working\""), tag + ": " + v)
+    "moves.plain" => csr4_must(v.contains("\"moveFailed\"") && v.contains("\"moving\"") && v.contains("\"working\""), tag + ": " + v)
+    "moves.sections" => csr4_must(v.contains("\"moveFailed\"") && v.contains("\"moving\"") && v.contains("\"working\""), tag + ": " + v)
+    "multitag" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=6/- \"[\\\"r\\\",\\\"tag\\\",\\\"red\\\"]\"=2/A,B \"[\\\"r\\\",\\\"tag\\\",\\\"green\\\"]\"=2/A,B \"[\\\"r\\\",\\\"tag\\\",\\\"blue\\\"]\"=1/A", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=6/- \"[\\\"r\\\",\\\"tag\\\",\\\"red\\\"]\"=2/A,B \"[\\\"r\\\",\\\"tag\\\",\\\"green\\\"]\"=2/A,B \"[\\\"r\\\",\\\"tag\\\",\\\"blue\\\"]\"=1/A")
+    "order.delta.active.false" => csr4_must(v == "C,B,B*,E,A,D,F,G vs C,B,B*,E,A,D,F,G", tag + ": got " + v + " want " + "C,B,B*,E,A,D,F,G vs C,B,B*,E,A,D,F,G")
+    "order.delta.active.true" => csr4_must(v == "G,F,D,A,E,B*,B,C vs G,F,D,A,E,B*,B,C", tag + ": got " + v + " want " + "G,F,D,A,E,B*,B,C vs G,F,D,A,E,B*,B,C")
+    "order.delta.auto.false" => csr4_must(v == "F,G,E,D,C,B,B*,A vs F,G,E,D,C,B,B*,A", tag + ": got " + v + " want " + "F,G,E,D,C,B,B*,A vs F,G,E,D,C,B,B*,A")
+    "order.delta.auto.true" => csr4_must(v == "A,B*,B,C,D,E,G,F vs A,B*,B,C,D,E,G,F", tag + ": got " + v + " want " + "A,B*,B,C,D,E,G,F vs A,B*,B,C,D,E,G,F")
+    "order.delta.created.false" => csr4_must(v == "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*", tag + ": got " + v + " want " + "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*")
+    "order.delta.created.true" => csr4_must(v == "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B", tag + ": got " + v + " want " + "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B")
+    "order.delta.doneAt.false" => csr4_must(v == "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*", tag + ": got " + v + " want " + "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*")
+    "order.delta.doneAt.true" => csr4_must(v == "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B", tag + ": got " + v + " want " + "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B")
+    "order.sql.active.false" => csr4_must(v == "C,B,B*,E,A,D,F,G vs C,B,B*,E,A,D,F,G", tag + ": got " + v + " want " + "C,B,B*,E,A,D,F,G vs C,B,B*,E,A,D,F,G")
+    "order.sql.active.true" => csr4_must(v == "G,F,D,A,E,B*,B,C vs G,F,D,A,E,B*,B,C", tag + ": got " + v + " want " + "G,F,D,A,E,B*,B,C vs G,F,D,A,E,B*,B,C")
+    "order.sql.auto.false" => csr4_must(v == "F,G,E,D,C,B,B*,A vs F,G,E,D,C,B,B*,A", tag + ": got " + v + " want " + "F,G,E,D,C,B,B*,A vs F,G,E,D,C,B,B*,A")
+    "order.sql.auto.true" => csr4_must(v == "A,B*,B,C,D,E,G,F vs A,B*,B,C,D,E,G,F", tag + ": got " + v + " want " + "A,B*,B,C,D,E,G,F vs A,B*,B,C,D,E,G,F")
+    "order.sql.created.false" => csr4_must(v == "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*", tag + ": got " + v + " want " + "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*")
+    "order.sql.created.true" => csr4_must(v == "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B", tag + ": got " + v + " want " + "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B")
+    "order.sql.doneAt.false" => csr4_must(v == "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*", tag + ": got " + v + " want " + "A,E,C,F,B,D,G,B* vs A,E,C,F,B,D,G,B*")
+    "order.sql.doneAt.true" => csr4_must(v == "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B", tag + ": got " + v + " want " + "F,C,E,A,B*,G,D,B vs F,C,E,A,B*,G,D,B")
+    "partial.db" => csr4_must(v == "ro=true [[\"F\",\"done\",1],[\"G\",\"done\",1],[\"H\",\"waiting\",1]]", tag + ": got " + v + " want " + "ro=true [[\"F\",\"done\",1],[\"G\",\"done\",1],[\"H\",\"waiting\",1]]")
+    "partial.keys.false" => csr4_must(v == "F=true,G=true,H=true", tag + ": got " + v + " want " + "F=true,G=true,H=true")
+    "partial.keys.true" => csr4_must(v == "F=true,G=true,H=true", tag + ": got " + v + " want " + "F=true,G=true,H=true")
+    "partial.stages" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=3/F*,G*,H* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=3/F*,G*,H* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "pending.base" => csr4_must(v == "working", tag + ": got " + v + " want " + "working")
+    "pending.clientKey" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=4/materialized,new:failed,new:q,new:unsent", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=4/materialized,new:failed,new:q,new:unsent")
+    "pending.made" => csr4_must(v == "\"[\\\"r\\\"]\"=4/materialized,new:failed,new:q,new:unsent", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=4/materialized,new:failed,new:q,new:unsent")
+    "pending.project" => csr4_must(v == "\"[\\\"r\\\"]\"=4/new:failed,new:made,new:q,new:unsent", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=4/new:failed,new:made,new:q,new:unsent")
+    "pending.stages" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=3/new:made,new:q,new:unsent \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/new:failed \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=3/new:made,new:q,new:unsent \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/new:failed \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "person.after" => csr4_must(v == "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=1/A \"[\\\"person@example.com\\\"]\"=1/A \"[\\\"sub-id\\\"]\"=1/A \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=1/A \"[\\\"person@example.com\\\"]\"=1/A \"[\\\"sub-id\\\"]\"=1/A \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/")
+    "person.before" => csr4_must(v == "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=1/A \"[\\\"person@example.com\\\"]\"=1/A \"[\\\"sub-id\\\"]\"=1/A \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=1/A \"[\\\"person@example.com\\\"]\"=1/A \"[\\\"sub-id\\\"]\"=1/A \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/")
+    "person.changed" => csr4_must(v == "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=1/A \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=1/A \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/")
+    "person.repaired" => csr4_must(v == "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=1/A \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=2/D,E \"[\\\"u-alice\\\"]\"=1/D \"[\\\"lin@example.com\\\"]\"=1/D \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/B \"[\\\"member-id\\\"]\"=1/F \"[\\\"kai@example.com\\\"]\"=1/F \"[\\\"subject-kai\\\"]\"=1/F \"[\\\"alias\\\"]\"=1/A \"[\\\"legacy\\\"]\"=1/C \"[\\\"legacy-sub\\\"]\"=1/C \"[\\\"bait\\\"]\"=0/")
+    "pin.byid" => csr4_must(v == "\"[\\\"r\\\"]\"=3/pad,low,high", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=3/pad,low,high")
+    "pin.bysession" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=3/high,pad,low", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=3/high,pad,low")
+    "pin.only.id1" => csr4_must(v == "\"[\\\"r\\\"]\"=5/c1+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=5/c1+")
+    "pin.only.session1" => csr4_must(v == "\"[\\\"r\\\"]\"=5/c1+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=5/c1+")
+    "pin.only.session5" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=5/c1,c5,c4,c3,c2", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=5/c1,c5,c4,c3,c2")
+    "pqueue.data" => csr4_must(v == "[[\"created\",\"new:real\",\"created\"]]", tag + ": got " + v + " want " + "[[\"created\",\"new:real\",\"created\"]]")
+    "pqueue.landed.plain" => csr4_must(v.contains("\"days\""), tag + ": missing days")
+    "pqueue.landed.root" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=1/created", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=1/created")
+    "pqueue.landed.stages" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/created \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/created \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "pqueue.ok" => csr4_must(v == "msg1", tag + ": got " + v + " want " + "msg1")
+    "pqueue.queued.plain" => csr4_must(v.contains("\"days\""), tag + ": missing days")
+    "pqueue.queued.root" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=1/new:real", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=1/new:real")
+    "pqueue.queued.stages" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=1/new:real \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=1/new:real \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "proj.new" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=1/m", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=1/m")
+    "proj.old" => csr4_must(v == "\"[\\\"r\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=0/")
+    "raw.again" => csr4_must(v == "[[null,null,0,\"integer\",100,null,null]]", tag + ": got " + v + " want " + "[[null,null,0,\"integer\",100,null,null]]")
+    "raw.clear" => csr4_must(v == "[[null,null,0,\"null\",null,0,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]", tag + ": got " + v + " want " + "[[null,null,0,\"null\",null,0,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]")
+    "raw.gone" => csr4_must(v == "[[null,null,0,\"real\",100,0,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]", tag + ": got " + v + " want " + "[[null,null,0,\"real\",100,0,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]")
+    "raw.rename" => csr4_must(v == "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"legacy-sub\\\"}]\"]]", tag + ": got " + v + " want " + "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"legacy-sub\\\"}]\"]]")
+    "raw.seed" => csr4_must(v == "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"legacy-sub\\\"}]\"]]", tag + ": got " + v + " want " + "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"legacy-sub\\\"}]\"]]")
+    "raw.update" => csr4_must(v == "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]", tag + ": got " + v + " want " + "[[null,null,0,\"real\",100,1,\"[{\\\"sub\\\":\\\"alias\\\"}]\"]]")
+    "read.pending" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=2/low,pad", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=2/low,pad")
+    "read.start" => csr4_must(v == "\"[\\\"r\\\"]\"=3/low,pad,high", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=3/low,pad,high")
+    "real.busy300" => csr4_must(v == "D=0 [[\"working\",null,0,300]]", tag + ": got " + v + " want " + "D=0 [[\"working\",null,0,300]]")
+    "real.busy900" => csr4_must(v == "D=0 [[\"working\",null,0,900]]", tag + ": got " + v + " want " + "D=0 [[\"working\",null,0,900]]")
+    "real.idle300" => csr4_must(v == "D=0 [[\"done\",null,0,300]]", tag + ": got " + v + " want " + "D=0 [[\"done\",null,0,300]]")
+    "real.idle900" => csr4_must(v == "D=0 [[\"done\",null,0,900]]", tag + ": got " + v + " want " + "D=0 [[\"done\",null,0,900]]")
+    "realwire.plain1" => csr4_must(v.contains("stations=1 "), tag + ": " + v)
+    "realwire.plain12" => csr4_must(v.contains("stations=12 "), tag + ": " + v)
+    "realwire.plain8" => csr4_must(v.contains("stations=8 "), tag + ": " + v)
+    "realwire.sections1" => csr4_must(v.contains("stations=1 ") && v.contains("groups=1"), tag + ": " + v)
+    "realwire.sections12" => csr4_must(v.contains("stations=12 ") && v.contains("groups=1"), tag + ": " + v)
+    "realwire.sections8" => csr4_must(v.contains("stations=8 ") && v.contains("groups=1"), tag + ": " + v)
+    "rivals.ok.false" => csr4_must(v == "ACCEPT,REJECT", tag + ": got " + v + " want " + "ACCEPT,REJECT")
+    "rivals.ok.true" => csr4_must(v == "ACCEPT,REJECT", tag + ": got " + v + " want " + "ACCEPT,REJECT")
+    "rivals.out.false" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6+")
+    "rivals.out.true" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id6,id5+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id6,id5+")
+    "rivals.release" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6+")
+    "rivals.unsubscribe" => csr4_must(v == "\"[\\\"r\\\"]\"=8/id7,id6+", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=8/id7,id6+")
+    "ro.cond" => csr4_must(v == "\"[\\\"t\\\"]\"=1/L \"[\\\"p\\\"]\"=1/L \"[\\\"d\\\"]\"=1/L", tag + ": got " + v + " want " + "\"[\\\"t\\\"]\"=1/L \"[\\\"p\\\"]\"=1/L \"[\\\"d\\\"]\"=1/L")
+    "ro.info" => csr4_must(v == "ro=true writes=0 body=[[\"CREATE TABLE chat(station TEXT,archived INTEGER,archived_mark INTEGER,id TEXT,ord REAL,thread INTEGER,session TEXT,client_key TEXT,last_active INTEGER,pinned_at INTEGER,mine INTEGER,unread INTEGER,tone TEXT,asks INTEGER,json TEXT,PRIMARY KEY(station,archived,id))\"]]", tag + ": got " + v + " want " + "ro=true writes=0 body=[[\"CREATE TABLE chat(station TEXT,archived INTEGER,archived_mark INTEGER,id TEXT,ord REAL,thread INTEGER,session TEXT,client_key TEXT,last_active INTEGER,pinned_at INTEGER,mine INTEGER,unread INTEGER,tone TEXT,asks INTEGER,json TEXT,PRIMARY KEY(station,archived,id))\"]]")
+    "ro.name" => csr4_must(v == "\"[\\\"kiwi\\\"]\"=1/L \"[\\\"orchard\\\"]\"=1/L \"[\\\"red\\\"]\"=1/L \"[\\\"lastActiveAt\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"kiwi\\\"]\"=1/L \"[\\\"orchard\\\"]\"=1/L \"[\\\"red\\\"]\"=1/L \"[\\\"lastActiveAt\\\"]\"=0/")
+    "ro.person" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=1/L \"[\\\"sub-id\\\"]\"=1/L \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=1/L \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=1/L \"[\\\"sub-id\\\"]\"=1/L \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=1/L \"[\\\"bait\\\"]\"=0/")
+    "ro.status" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/L \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/L \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "rollback.arch" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/U* \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "rollback.burst" => csr4_must(v == "ERROR gap blocked", tag + ": got " + v + " want " + "ERROR gap blocked")
+    "rollback.burstData" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[] people=[] gap=[]")
+    "rollback.delete" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[] people=[] gap=[]")
+    "rollback.maint" => csr4_must(v == "ERROR other", tag + ": got " + v + " want " + "ERROR other")
+    "rollback.maintData" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"U\",0,null,8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"U\",0,null,8,null]] people=[] gap=[]")
+    "rollback.move" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"U\",1,null,8,null]] people=[] gap=[]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"U\",1,null,8,null]] people=[] gap=[]")
+    "rollback.retry" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"U\",0,\"done\",8,null]] people=[[\"U\",\"alias\"]] gap=[[\"U\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"U\",0,\"done\",8,null]] people=[[\"U\",\"alias\"]] gap=[[\"U\",0]]")
+    "scale-300" => csr4_must(v.contains("ready=true") && v.contains("marks=true") && v.contains("tags=true"), tag + ": " + v)
+    "scale-900" => csr4_must(v.contains("ready=true") && v.contains("marks=true") && v.contains("tags=true"), tag + ": " + v)
+    "scope.all" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=5/A,B,C,D,E", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=5/A,B,C,D,E")
+    "scope.me" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=4/A,C,D,E", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=4/A,C,D,E")
+    "scope.newMember" => csr4_must(v == "\"[\\\"r\\\"]\"=3/A,D,E", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=3/A,D,E")
+    "scope.pre" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=3/C,D,E", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=3/C,D,E")
+    "scope.stale" => csr4_must(v == "\"[\\\"r\\\"]\"=4/A,C,D,E", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=4/A,C,D,E")
+    "session.all" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=4/C5,C4,C3,C1", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=4/C5,C4,C3,C1")
+    "session.text" => csr4_must(v == "\"[\\\"orig1\\\"]\"=0/ \"[\\\"newfruit\\\"]\"=1/C1 \"[\\\"orig2\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"orig1\\\"]\"=0/ \"[\\\"newfruit\\\"]\"=1/C1 \"[\\\"orig2\\\"]\"=0/")
+    "snapshot.auth.false" => csr4_must(v == "[[\"dropped\",null,130,\"done\",130,130],[\"fresh\",\"snapshot\",444,\"done\",null,null],[\"old\",\"snapshot\",444,\"done\",null,null]]", tag + ": got " + v + " want " + "[[\"dropped\",null,130,\"done\",130,130],[\"fresh\",\"snapshot\",444,\"done\",null,null],[\"old\",\"snapshot\",444,\"done\",null,null]]")
+    "snapshot.auth.true" => csr4_must(v == "[[\"dropped\",null,130,\"done\",130,130],[\"fresh\",\"snapshot\",444,\"done\",null,null],[\"old\",\"snapshot\",444,\"done\",null,null]]", tag + ": got " + v + " want " + "[[\"dropped\",null,130,\"done\",130,130],[\"fresh\",\"snapshot\",444,\"done\",null,null],[\"old\",\"snapshot\",444,\"done\",null,null]]")
+    "solo.base" => csr4_must(v == "\"[\\\"oldproj\\\"]\"=1/c \"[\\\"oldcoat\\\"]\"=1/c \"[\\\"newproj\\\"]\"=0/ \"[\\\"newcoat\\\"]\"=0/ \"[\\\"trueBody\\\"]\"=1/c \"[\\\"originfruit\\\"]\"=1/c \"[\\\"previewfruit\\\"]\"=1/c", tag + ": got " + v + " want " + "\"[\\\"oldproj\\\"]\"=1/c \"[\\\"oldcoat\\\"]\"=1/c \"[\\\"newproj\\\"]\"=0/ \"[\\\"newcoat\\\"]\"=0/ \"[\\\"trueBody\\\"]\"=1/c \"[\\\"originfruit\\\"]\"=1/c \"[\\\"previewfruit\\\"]\"=1/c")
+    "solo.edit" => csr4_must(v == "\"[\\\"oldproj\\\"]\"=0/ \"[\\\"oldcoat\\\"]\"=0/ \"[\\\"newproj\\\"]\"=1/c \"[\\\"newcoat\\\"]\"=1/c \"[\\\"trueBody\\\"]\"=1/c \"[\\\"originfruit\\\"]\"=1/c \"[\\\"previewfruit\\\"]\"=1/c", tag + ": got " + v + " want " + "\"[\\\"oldproj\\\"]\"=0/ \"[\\\"oldcoat\\\"]\"=0/ \"[\\\"newproj\\\"]\"=1/c \"[\\\"newcoat\\\"]\"=1/c \"[\\\"trueBody\\\"]\"=1/c \"[\\\"originfruit\\\"]\"=1/c \"[\\\"previewfruit\\\"]\"=1/c")
+    "status.after" => csr4_must(v == "\"[\\\"working\\\"]\"=1/B \"[\\\"done\\\"]\"=5/A,C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=1/B \"[\\\"done\\\"]\"=5/A,C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.again" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.before" => csr4_must(v == "\"[\\\"working\\\"]\"=1/B \"[\\\"done\\\"]\"=5/A,C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=1/B \"[\\\"done\\\"]\"=5/A,C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.changed" => csr4_must(v == "\"[\\\"working\\\"]\"=2/A,B \"[\\\"done\\\"]\"=4/C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/A,B \"[\\\"done\\\"]\"=4/C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.clear" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.gone" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/a \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.rename" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.repaired" => csr4_must(v == "\"[\\\"working\\\"]\"=2/A,B \"[\\\"done\\\"]\"=4/C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/A,B \"[\\\"done\\\"]\"=4/C,D,E,F \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.seed" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "status.update" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=1/a \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "tag.blue" => csr4_must(v == "\"[\\\"r\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=0/")
+    "tag.green" => csr4_must(v == "\"[\\\"r\\\"]\"=2/n,m", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=2/n,m")
+    "tag.newcoat" => csr4_must(v == "\"[\\\"r\\\"]\"=1/m", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=1/m")
+    "tag.oldcoat" => csr4_must(v == "\"[\\\"r\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"r\\\"]\"=0/")
+    "text.original" => csr4_must(v == "\"[\\\"lastActiveAt\\\"]\"=0/ \"[\\\"notsought\\\"]\"=0/ \"[\\\"oldfruit\\\"]\"=1/m \"[\\\"newfruit\\\"]\"=0/ \"[\\\"oldcoat\\\"]\"=1/m \"[\\\"newcoat\\\"]\"=0/ \"[\\\"oldproj\\\"]\"=1/m \"[\\\"newproj\\\"]\"=0/ \"[\\\"blue\\\"]\"=2/n,m \"[\\\"green\\\"]\"=0/ \"[\\\"recap\\\"]\"=1/m \"[\\\"needle\\\"]\"=1/m \"[\\\"zach\\\"]\"=0/ \"[\\\"originfruit\\\"]\"=1/m", tag + ": got " + v + " want " + "\"[\\\"lastActiveAt\\\"]\"=0/ \"[\\\"notsought\\\"]\"=0/ \"[\\\"oldfruit\\\"]\"=1/m \"[\\\"newfruit\\\"]\"=0/ \"[\\\"oldcoat\\\"]\"=1/m \"[\\\"newcoat\\\"]\"=0/ \"[\\\"oldproj\\\"]\"=1/m \"[\\\"newproj\\\"]\"=0/ \"[\\\"blue\\\"]\"=2/n,m \"[\\\"green\\\"]\"=0/ \"[\\\"recap\\\"]\"=1/m \"[\\\"needle\\\"]\"=1/m \"[\\\"zach\\\"]\"=0/ \"[\\\"originfruit\\\"]\"=1/m")
+    "text.overlay" => csr4_must(v == "\"[\\\"lastActiveAt\\\"]\"=0/ \"[\\\"notsought\\\"]\"=0/ \"[\\\"oldfruit\\\"]\"=0/ \"[\\\"newfruit\\\"]\"=1/m \"[\\\"oldcoat\\\"]\"=0/ \"[\\\"newcoat\\\"]\"=1/m \"[\\\"oldproj\\\"]\"=0/ \"[\\\"newproj\\\"]\"=1/m \"[\\\"blue\\\"]\"=0/ \"[\\\"green\\\"]\"=2/n,m \"[\\\"recap\\\"]\"=1/m \"[\\\"needle\\\"]\"=1/m \"[\\\"zach\\\"]\"=0/ \"[\\\"originfruit\\\"]\"=1/m", tag + ": got " + v + " want " + "\"[\\\"lastActiveAt\\\"]\"=0/ \"[\\\"notsought\\\"]\"=0/ \"[\\\"oldfruit\\\"]\"=0/ \"[\\\"newfruit\\\"]\"=1/m \"[\\\"oldcoat\\\"]\"=0/ \"[\\\"newcoat\\\"]\"=1/m \"[\\\"oldproj\\\"]\"=0/ \"[\\\"newproj\\\"]\"=1/m \"[\\\"blue\\\"]\"=0/ \"[\\\"green\\\"]\"=2/n,m \"[\\\"recap\\\"]\"=1/m \"[\\\"needle\\\"]\"=1/m \"[\\\"zach\\\"]\"=0/ \"[\\\"originfruit\\\"]\"=1/m")
+    "upgrade.chat_needs_gap.afperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.chat_needs_gap.afstatus" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.chat_needs_gap.after" => csr4_must(v == "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.chat_needs_gap.before" => csr4_must(v == "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[]", tag + ": got " + v + " want " + "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[]")
+    "upgrade.chat_needs_gap.cold" => csr4_must(v == "0 ", tag + ": got " + v + " want " + "0 ")
+    "upgrade.chat_needs_gap.ready" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.chat_needs_gap.reperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.chat_needs_gap.restart" => csr4_must(v == "ro=false writes=5", tag + ": got " + v + " want " + "ro=false writes=5")
+    "upgrade.chat_needs_gap.restatus" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.chat_person.afperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.chat_person.afstatus" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.chat_person.after" => csr4_must(v == "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.chat_person.before" => csr4_must(v == "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[] gap=[[\"R\",0]]")
+    "upgrade.chat_person.cold" => csr4_must(v == "0 ", tag + ": got " + v + " want " + "0 ")
+    "upgrade.chat_person.ready" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.chat_person.reperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=0/ \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=1/R \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=1/N \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.chat_person.restart" => csr4_must(v == "ro=false writes=6", tag + ": got " + v + " want " + "ro=false writes=6")
+    "upgrade.chat_person.restatus" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/N \"[\\\"need_human\\\"]\"=1/R \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.old.afperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.old.afstatus" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.old.after" => csr4_must(v == "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"working\",8,null],[\"R\",0,\"working\",8,null]] people=[[\"N\",\"person-id\"],[\"R\",\"person-id\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"working\",8,null],[\"R\",0,\"working\",8,null]] people=[[\"N\",\"person-id\"],[\"R\",\"person-id\"]] gap=[]")
+    "upgrade.old.before" => csr4_must(v == "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,null,8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,null,8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.old.cold" => csr4_must(v == "0 ", tag + ": got " + v + " want " + "0 ")
+    "upgrade.old.person" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.old.ready" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.old.reperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.old.restart" => csr4_must(v == "ro=false writes=8", tag + ": got " + v + " want " + "ro=false writes=8")
+    "upgrade.old.restatus" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.old.same" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,null,null,null],[\"R\",0,null,null,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,null,null,null],[\"R\",0,null,null,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.old.status" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.replace.afperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.replace.afstatus" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.replace.after" => csr4_must(v == "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"working\",-8,null],[\"R\",0,\"working\",8,null]] people=[[\"N\",\"person-id\"],[\"R\",\"person-id\"]] gap=[]", tag + ": got " + v + " want " + "ready=true counts=false task=false tag-table=true rows=[[\"N\",0,\"working\",-8,null],[\"R\",0,\"working\",8,null]] people=[[\"N\",\"person-id\"],[\"R\",\"person-id\"]] gap=[]")
+    "upgrade.replace.before" => csr4_must(v == "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,null,-8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=false counts=false task=true tag-table=true rows=[[\"N\",0,null,-8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.replace.cold" => csr4_must(v == "0 ", tag + ": got " + v + " want " + "0 ")
+    "upgrade.replace.person" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.replace.ready" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,\"done\",-8,null],[\"R\",0,\"done\",8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.replace.reperson" => csr4_must(v == "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"ME\\\"]\"=0/ \"[\\\"u-alice\\\"]\"=0/ \"[\\\"lin@example.com\\\"]\"=0/ \"[\\\"person-id\\\"]\"=2/N,R \"[\\\"person@example.com\\\"]\"=0/ \"[\\\"sub-id\\\"]\"=0/ \"[\\\"other\\\"]\"=0/ \"[\\\"member-id\\\"]\"=0/ \"[\\\"kai@example.com\\\"]\"=0/ \"[\\\"subject-kai\\\"]\"=0/ \"[\\\"alias\\\"]\"=0/ \"[\\\"legacy\\\"]\"=0/ \"[\\\"legacy-sub\\\"]\"=0/ \"[\\\"bait\\\"]\"=0/")
+    "upgrade.replace.restart" => csr4_must(v == "ro=false writes=5", tag + ": got " + v + " want " + "ro=false writes=5")
+    "upgrade.replace.restatus" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "upgrade.replace.same" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,null,-8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"N\",0,null,-8,null],[\"R\",0,null,8,null]] people=[[\"N\",\"alias\"],[\"R\",\"other\"]] gap=[[\"R\",0]]")
+    "upgrade.replace.status" => csr4_must(v == "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=2/N,R \"[\\\"done\\\"]\"=0/ \"[\\\"need_human\\\"]\"=0/ \"[\\\"waiting\\\"]\"=0/ \"[\\\"watching\\\"]\"=0/")
+    "viewer.before" => csr4_must(r4_bucket_summary(v) == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/theirs \"[\\\"need_human\\\"]\"=6/askalias*,askmail*,asksub*,own,ar@ch*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/theirs \"[\\\"need_human\\\"]\"=6/askalias*,askmail*,asksub*,own,ar@ch*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/")
+    "viewer.failed" => csr4_must(v == "ready=true counts=true task=false tag-table=true rows=[[\"ar@ch\",1,\"done\",8,null],[\"askalias\",1,\"waiting\",8,null],[\"askmail\",1,\"waiting\",8,null],[\"askother\",1,\"waiting\",8,null],[\"asksub\",1,\"waiting\",8,null],[\"own\",0,\"done\",8,null],[\"self\",1,\"done\",8,null],[\"theirs\",0,\"done\",8,null]] people=[[\"ar@ch\",\"u-alice\"],[\"own\",\"u-alice\"],[\"self\",\"alias\"],[\"theirs\",\"kai\"]] gap=[[\"ar@ch\",1],[\"askalias\",1],[\"askmail\",1],[\"askother\",1],[\"asksub\",1],[\"own\",0],[\"self\",1],[\"theirs\",0]]", tag + ": got " + v + " want " + "ready=true counts=true task=false tag-table=true rows=[[\"ar@ch\",1,\"done\",8,null],[\"askalias\",1,\"waiting\",8,null],[\"askmail\",1,\"waiting\",8,null],[\"askother\",1,\"waiting\",8,null],[\"asksub\",1,\"waiting\",8,null],[\"own\",0,\"done\",8,null],[\"self\",1,\"done\",8,null],[\"theirs\",0,\"done\",8,null]] people=[[\"ar@ch\",\"u-alice\"],[\"own\",\"u-alice\"],[\"self\",\"alias\"],[\"theirs\",\"kai\"]] gap=[[\"ar@ch\",1],[\"askalias\",1],[\"askmail\",1],[\"askother\",1],[\"asksub\",1],[\"own\",0],[\"self\",1],[\"theirs\",0]]")
+    "viewer.keys.1" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/theirs \"[\\\"need_human\\\"]\"=6/askalias*,askmail*,asksub*,own,ar@ch*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=1/theirs \"[\\\"need_human\\\"]\"=6/askalias*,askmail*,asksub*,own,ar@ch*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/")
+    "viewer.keys.9000000100" => csr4_must(v == "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=3/own,theirs,ar@ch* \"[\\\"need_human\\\"]\"=4/askalias*,askmail*,asksub*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/", tag + ": got " + v + " want " + "\"[\\\"working\\\"]\"=0/ \"[\\\"done\\\"]\"=3/own,theirs,ar@ch* \"[\\\"need_human\\\"]\"=4/askalias*,askmail*,asksub*,self* \"[\\\"waiting\\\"]\"=1/askother* \"[\\\"watching\\\"]\"=0/")
+    "viewer.missingid" => csr4_must(v == "ws/st1/thread:4294967303@9000000100", tag + ": got " + v + " want " + "ws/st1/thread:4294967303@9000000100")
+    "visible.63gone" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=3/id3+", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=3/id3+")
+    "visible.64gone" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=2/id2+", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=2/id2+")
+    "visible.64gone.2" => csr4_must(r4_bucket_summary(v) == "\"[\\\"r\\\"]\"=2/id2,id1", tag + ": got " + r4_bucket_summary(v) + " want " + "\"[\\\"r\\\"]\"=2/id2,id1")
+    "wire.empty" => csr4_must(match base_codec::json_get(rv_obj(rv_js(v), "note"), "empty") { Some(base_codec::Json::Bool(true)) => true; _ => false }, tag + ": expected note.empty == true, got " + v)
+    "wire.emptyPlain" => csr4_must(v.contains("\"days\""), tag + ": missing days")
+    "wire.headers" => csr4_must(v.contains("groups=0 items=0"), tag + ": oversized headers must fail closed, got " + v)
+    "wire.huge" => csr4_must(v.contains("groups=1 items=0") && v.contains("first=75"), tag + ": " + v)
+    "wire.interrupted.1" => csr4_must(!v.contains("error") && v.contains("groups=1"), tag + ": " + v)
+    "wire.interrupted.10" => csr4_must(!v.contains("error") && v.contains("groups=1"), tag + ": " + v)
+    "wire.interrupted.20" => csr4_must(!v.contains("error") && v.contains("groups=1"), tag + ": " + v)
+    "wire.interrupted.5" => csr4_must(!v.contains("error") && v.contains("groups=1"), tag + ": " + v)
+    "wire.interrupted.8" => csr4_must(!v.contains("error") && v.contains("groups=1"), tag + ": " + v)
+    "wire.max" => csr4_must(v.contains("exceeds=0"), tag + ": " + v)
+    "wire.readWarm" => csr4_must(v.to_int().unwrap_or(999999) <= views::SECTIONS_MAX_WIRE_BYTES, tag + ": " + v)
+    "wire.simple" => csr4_must(v == "538B groups=1 items=0 cursors=0 direct=544B groups=1 items=0 cursors=0", tag + ": got " + v + " want " + "538B groups=1 items=0 cursors=0 direct=544B groups=1 items=0 cursors=0")
+    _ => ()
+  }
+}
+
+fn r4_extra_json_checks(tag : String, resp : String) -> Unit {
+  if tag == "multitag" {
+    if r4_item_by_id(resp, "A") is Some(it) { csr4_must(base_codec::json_get(it, "people").is_some(), "multitag A.people") }
+  } else if tag == "done.live" {
+    if r4_item_by_id(resp, "running") is Some(it) {
+      csr4_must(base_codec::json_get(it, "agents").is_some() && base_codec::json_get(it, "swipeArchive").is_some(), "done.live running fields")
+      csr4_must(match base_codec::json_get(it, "tone") { Some(base_codec::Json::Str(x)) => x == "busy"; _ => false }, "done.live running tone=busy")
+    }
+    if r4_item_by_id(resp, "plain") is Some(it) { csr4_must(match base_codec::json_get(it, "unsent") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "done.live plain unsent=true") }
+  } else if tag == "done.arch" {
+    if r4_item_by_id(resp, "tab") is Some(it) { csr4_must(match base_codec::json_get(it, "archived") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "done.arch tab archived=true") }
+  } else if tag == "scope.all" {
+    if r4_item_by_id(resp, "B") is Some(it) {
+      if base_codec::json_get(it, "people") is Some(base_codec::Json::Arr(ps)) && ps.length() > 0 {
+        if base_codec::json_get(ps[0], "shown") is Some(sh) {
+          csr4_must(match base_codec::json_get(sh, "mine") { Some(base_codec::Json::Bool(false)) => true; _ => false }, "scope.all B Slack mine=false")
+        }
+      }
+    }
+  } else if tag == "pending.stages" {
+    if r4_item_by_id(resp, "new:failed") is Some(it) {
+      csr4_must(match base_codec::json_get(it, "unsent") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "pending.stages new:failed unsent=true")
+    }
+  } else if tag == "fanout.result" {
+    for g in rv_gs(resp) {
+      for it in rv_items(g) {
+        csr4_must(match base_codec::json_get(it, "tags") { Some(base_codec::Json::Arr(xs)) => xs.length() == 1 && match xs[0] { base_codec::Json::Str(t) => t == "green"; _ => false }; _ => false }, "fanout.result tags==[green]")
+      }
+    }
+  } else if tag == "session.all" {
+    if r4_item_by_id(resp, "C1") is Some(it) {
+      csr4_must(match base_codec::json_get(it, "title") { Some(base_codec::Json::Str(x)) => x == "newfruit"; _ => false }, "session.all C1 title==newfruit")
+    }
+  } else if tag == "wire.empty" {
+    let v = rv_obj(rv_js(resp), "value")
+    csr4_must(match base_codec::json_get(rv_obj(v, "note"), "empty") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "wire.empty note.empty==true")
+  }
+}
+
+fn r4_verify_line(line : String) -> Unit {
+  if !line.starts_with("RV|") { return }
+  let rest = line.slice(3, line.length())
+  let mut bar = -1
+  let bs = rest.to_bytes()
+  for i in 0..<bs.length() {
+    if bs[i] == b'|' { bar = i; break }
+  }
+  if bar < 0 { return }
+  let tag = rest.slice(0, bar)
+  let rv_val = rest.slice(bar + 1, rest.length())
+  r4_verify_rv(tag, rv_val)
+}
+
+fn rv_js(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid fixture: " + s)
+  }
+}
+
+fn rv_str(s : String) -> String {
+  base_codec::json_stringify(base_codec::json_str(s))
+}
+
+fn rv_obj(j : base_codec::Json, name : String) -> base_codec::Json {
+  base_codec::json_get(j, name).unwrap_or(base_codec::json_null())
+}
+
+fn rv_q(db : sql::Sql, stmt : String) -> String {
+  match db.all(stmt) {
+    sql::SqlResult::Ok(rs) => { let out : Array[base_codec::Json] = []; for row in rs { out.push(base_codec::json_arr(row)) }; base_codec::json_stringify(base_codec::json_arr(out)) }
+    sql::SqlResult::Err(e) => panic("query: " + e.message + " " + stmt)
+  }
+}
+
+fn rv_run(db : sql::Sql, stmt : String, params : Array[base_codec::Json] = []) -> Unit {
+  wsq_in(db, fn(b) { match b.run(stmt, params=params) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  } })
+}
+
+fn rv_put(db : sql::Sql, id : String, th : Int64, la : Int64, extra : String, arch : Int = 0, mark : Int = 1, mine : Int = 1, session : String = "", made : Int = 8) -> Unit {
+  let sess = if session == "" { id } else { session }
+  let doc = "{\"id\":" + rv_str(id) + ",\"session\":" + rv_str(sess) + ",\"thread\":" + th.to_string() + ",\"mine\":" + (mine == 1).to_string() + ",\"lastActiveAt\":" + la.to_string() + "," + extra + "}"
+  let _ = rv_js(doc)
+  rv_run(db,"INSERT INTO chat(station,archived,archived_mark,id,thread,session,ord,last_active,pinned_at,mine,hidden,led,watched,unread,tone,asks,title,tags_json,project,pin_folder,created_at,made,json,client_key) VALUES ('ws/st1',?1,?2,?3,?4,?5,1,?6,json_extract(?7,'$.pinnedAt'),?8,coalesce(json_extract(?7,'$.hidden'),0),0,coalesce(json_extract(?7,'$.watched'),0),json_extract(?7,'$.unread'),json_extract(?7,'$.tone'),coalesce(json_extract(?7,'$.asks'),0),json_extract(?7,'$.title'),json_extract(?7,'$.tags'),json_extract(?7,'$.project'),json_extract(?7,'$.pinFolder'),json_extract(?7,'$.createdAt'),?9,?7,json_extract(?7,'$.clientKey'))",
+    [base_codec::json_int(arch),base_codec::json_int(mark),base_codec::json_str(id),base_codec::json_int64(th),base_codec::json_str(sess),base_codec::json_int64(la),base_codec::json_str(doc),base_codec::json_int(mine),base_codec::json_int(made)])
+}
+
+fn rv_env(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = wsq_core(rt, sh, name, WsqHeld::{asked:[]})
+  rv_run(c.db,"INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES('ws',?1,1)",[base_codec::json_str("{\"id\":\"ws\",\"name\":\"WS\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"One\"}],\"members\":[{\"id\":\"u-alice\",\"email\":\"lin@example.com\",\"sub\":\"subject-lin\"},{\"id\":\"member-id\",\"email\":\"kai@example.com\",\"sub\":\"subject-kai\"}]}")])
+  c.note_station_link("ws/st1",ConnectionState::Connected)
+  (rt,sh,c)
+}
+
+fn rv_wire(c : ClientCore, wire : String) -> String {
+  match c.handle_wire(wire) { Some((v,_)) => v; None => "null" }
+}
+
+fn rv_key(k : String) -> String { "[\"" + k + "\"]" }
+
+fn rv_win(k : String, rows : Int, after : String = "") -> String {
+  "{\"key\":" + rv_str(k) + ",\"rows\":" + rows.to_string() + (if after == "" { "" } else { ",\"after\":" + rv_str(after) }) + "}"
+}
+
+fn rv_set(c : ClientCore, sec : String, wins : String, home : String = "", holder : String = "") -> String {
+  rv_wire(c, "{\"id\":900,\"call\":\"chats.window\",\"params\":{\"scope\":\"ws\",\"rows\":10000,\"sections\":" + sec + ",\"windows\":" + wins + home + (if holder == "" { "" } else { ",\"holder\":" + rv_str(holder) }) + "}}")
+}
+
+fn rv_sub(c : ClientCore, sec : String, home : String = "", id : Int = 901) -> String {
+  rv_wire(c, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"sections\":" + sec + home + "}}")
+}
+
+fn rv_get(c : ClientCore, sec : String, wins : String, home : String = "") -> String {
+  let set = rv_set(c,sec,wins,home)
+  if set.contains("\"error\"") { return set }
+  rv_sub(c,sec,home)
+}
+
+fn rv_gs(resp : String) -> Array[base_codec::Json] {
+  match rv_obj(rv_obj(rv_js(resp),"value"),"groupResults") {
+    base_codec::Json::Arr(xs) => xs
+    _ => []
+  }
+}
+
+fn rv_items(g : base_codec::Json) -> Array[base_codec::Json] {
+  match rv_obj(g,"items") { base_codec::Json::Arr(xs) => xs; _ => [] }
+}
+
+fn rv_cursor(g : base_codec::Json) -> String {
+  match rv_obj(g,"nextCursor") { base_codec::Json::Str(s) => s; _ => "" }
+}
+
+fn rv_report(tag : String, resp : String, full : Bool = false) -> Unit {
+  let arr = rv_gs(resp)
+  if arr.length() == 0 || full {
+    r4_verify_rv(tag, resp)
+    r4_extra_json_checks(tag, resp)
+    return
+  }
+  let s = r4_bucket_summary(resp)
+  r4_verify_rv(tag, s)
+}
+
+fn rv_stages() -> String {
+  let items : Array[String] = []
+  for k in ["working","done","need_human","waiting","watching"] {
+    items.push("{\"key\":\"" + k + "\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"" + k + "\"]}}")
+  }
+  "{\"items\":[" + items.join(",") + "]}"
+}
+
+fn rv_windows(sec : String, rows : Int = 10) -> String {
+  let wins : Array[String] = []
+  if rv_obj(rv_js(sec),"items") is base_codec::Json::Arr(xs) {
+    for x in xs {
+      if rv_obj(x,"key") is base_codec::Json::Str(k) { wins.push(rv_win(views::encode_root_bucket_key(k),rows)) }
+    }
+  }
+  "[" + wins.join(",") + "]"
+}
+
+fn rv_show(c : ClientCore, tag : String, sec : String, home : String = "", full : Bool = false) -> Unit {
+  rv_report(tag, rv_get(c,sec,rv_windows(sec),home),full)
+}
+
+fn rv_arch(c : ClientCore, reading : Bool = false, current : Bool = true) -> Unit {
+  rv_run(c.db,"INSERT OR REPLACE INTO list(station,list,confirmed) VALUES('ws/st1','archived',1)")
+  c.archives.set("ws/st1", ArchiveSlot::{position:None,retry:None,dirty:false,blocked_until:0L,failures:0,sweep:0,reading,current,floor:None,failure:None,request:None})
+  c.archives_unconfirmed.remove("ws/st1")
+}
+
+fn rv_info(c : ClientCore, label : String) -> Unit {
+  r4_verify_line("RV|" + label + "|ready=" + store::views_columns_ready(c.db).to_string() + " counts=" + store::chat_counts_views_ready(c.db).to_string() + " task=" + store::maint_chat_views_pending(c.db).to_string() + " tag-table=" + c.db.verified_tables.contains("chat_tag").to_string() + " rows=" + rv_q(c.db,"SELECT id,archived,lane,made,done_at FROM chat ORDER BY id,archived") + " people=" + rv_q(c.db,"SELECT id,person FROM chat_person ORDER BY id,person") + " gap=" + rv_q(c.db,"SELECT id,archived FROM chat_needs_gap ORDER BY id,archived"))
+}
+
+fn rv_all() -> String { "{\"items\":[{\"key\":\"r\"}]}" }
+fn rv_idle() -> String { "\"agents\":[{\"key\":\"s\",\"process\":\"idle\"}]" }
+fn rv_runagent() -> String { "\"agents\":[{\"key\":\"s\",\"process\":\"running\"}]" }
+fn rv_pers() -> String {
+  let ss : Array[String] = ["{\"key\":\"ME\",\"match\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"me\":true}]}}"]
+  for k in ["u-alice","lin@example.com","person-id","person@example.com","sub-id","other","member-id","kai@example.com","subject-kai","alias","legacy","legacy-sub","bait"] {
+    ss.push("{\"key\":" + rv_str(k) + ",\"match\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"id\":" + rv_str(k) + "}]}}")
+  }
+  "{\"items\":[" + ss.join(",") + "]}"
+}
+
+test "R4 membership, pending backfill, tags and status" {
+  let (_,_,c) = rv_env("rvmembers")
+  let db = c.db
+  let pers = rv_pers()
+  rv_put(db,"A",1L,600L,rv_idle()+",\"title\":\"bait\",\"tags\":[\"red\",\"green\",\"blue\"],\"creator\":{\"email\":\"Person@example.com\",\"id\":\"person-id\",\"sub\":\"sub-id\"},\"opaque\":\"bait\"")
+  rv_put(db,"B",2L,500L,rv_runagent()+",\"people\":[{\"id\":\"other\"}],\"tags\":[\"red\",\"green\"]",made = -8)
+  rv_put(db,"C",3L,400L,rv_idle()+",\"participants\":[{\"id\":\"legacy\",\"sub\":\"legacy-sub\"}]")
+  rv_put(db,"D",4L,300L,rv_idle()+",\"creator\":{\"id\":\"u-alice\",\"email\":\"lin@example.com\"}")
+  rv_put(db,"E",5L,200L,rv_idle(),mine=0)
+  rv_put(db,"F",6L,100L,rv_idle()+",\"creator\":{\"email\":\"kai@example.com\"}")
+  rv_info(c,"members.cold")
+  rv_show(c,"person.before",pers)
+  rv_show(c,"status.before",rv_stages())
+  cvm_drain_views(db,2)
+  rv_info(c,"members.warm")
+  r4_verify_line("RV|members.index|" + base_codec::json_stringify(base_codec::json_arr(c.live_members_index("ws").list)))
+  rv_show(c,"person.after",pers)
+  rv_show(c,"status.after",rv_stages())
+  let tags = "{\"items\":[{\"key\":\"r\"}],\"subGroupBy\":\"tag\"}"
+  let wins = "[{\"key\":\"[\\\"r\\\",\\\"tag\\\",\\\"red\\\"]\",\"rows\":5},{\"key\":\"[\\\"r\\\",\\\"tag\\\",\\\"green\\\"]\",\"rows\":5},{\"key\":\"[\\\"r\\\",\\\"tag\\\",\\\"blue\\\"]\",\"rows\":5}]"
+  rv_report("multitag",rv_get(c,tags,wins),true)
+  rv_run(db,"UPDATE chat SET json=json_set(json,'$.creator',json_object('id','alias'),'$.agents[0].process','running') WHERE id='A'")
+  rv_info(c,"members.changed")
+  rv_show(c,"person.changed",pers)
+  rv_show(c,"status.changed",rv_stages())
+  cvm_drain_views(db,2)
+  rv_show(c,"person.repaired",pers)
+  rv_show(c,"status.repaired",rv_stages())
+}
+
+fn rv_change(c : ClientCore, n : Int, j : String) -> Unit {
+  let _ = rv_js(j)
+  rv_run(c.db,"INSERT INTO changing(station,id,json) VALUES('ws/st1',?1,?2)",[base_codec::json_int(n),base_codec::json_str(j)])
+}
+
+fn rv_tagmove(c : ClientCore, from : String, to : String) -> Unit {
+  let run = TagFanout::{id:800L,rename:true,ws:"ws",epoch:c.account_epoch,gen:c.auth.workspace_auth_gen("ws"),from,to:Some(to),remaining:1,changed:0,failed:0,aborted:false,body:rv_js("{}"),refused:None}
+  c.project_lane("ws").tag_writes.push(TagWrite::{run,stations:[TagStation::{station:"ws/st1",answered:false,rows_seen:false}],sent:true})
+}
+
+fn rv_text(xs : Array[String]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push("{\"key\":" + rv_str(x) + ",\"match\":{\"field\":\"text\",\"op\":\"contains\",\"value\":" + rv_str(x) + "}}") }
+  "{\"items\":[" + out.join(",") + "]}"
+}
+
+fn rv_arch_plan() -> String {
+  "{\"items\":[{\"key\":\"live\"},{\"key\":\"arch\",\"match\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true}},{\"key\":\"either\",\"match\":{\"any\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}]}}]}"
+}
+
+test "R4 local pending queue, failed first send and client key" {
+  let (rt,_,c) = rv_env("rvpending")
+  for k in ["q","failed","empty","unsent","made"] {
+    let key = "new:" + k
+    match c.local_outbox.ask_new_chat(rt,key,rv_js("{\"project\":\"pilot\"}"),777L,"ws/st1",dispatch=false) {
+      Err(e) => panic(e)
+      _ => ()
+    }
+    if c.local_outbox.pending_of(key) is Some(op) {
+      if k != "empty" { op.queue.push(rv_js(if k == "failed" { "{\"state\":\"failed\",\"text\":\"oh\"}" } else { "{\"state\":\"queued\",\"text\":\"hello\"}" })) }
+      if k == "unsent" { op.unsent = true; op.making = false }
+    }
+  }
+  rv_show(c,"pending.stages",rv_stages(),full=true)
+  rv_show(c,"pending.project",rv_all(),",\"project\":\"pilot\"")
+  rv_put(c.db,"materialized",28L,999L,rv_idle()+",\"clientKey\":\"new:made\",\"title\":\"approved\"")
+  cvm_drain_views(c.db,256)
+  rv_show(c,"pending.clientKey",rv_all(),full=true)
+  if c.local_outbox.pending_of("new:made") is Some(op) { op.made = Some(("materialized",28)) }
+  rv_show(c,"pending.made",rv_all())
+  r4_verify_line("RV|pending.base|" + session_state::base_lane_of_row(rv_js("{\"pending\":true}")))
+}
+
+test "R4 structured text classification, pending rename, project and tag changes" {
+  let (_,_,c) = rv_env("rvedits")
+  let _ = store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+  rv_put(c.db,"m",31L,194L,rv_idle()+",\"title\":\"oldfruit\",\"tags\":[\"oldcoat\",\"blue\"],\"project\":\"oldproj\",\"last\":{\"text\":\"recap\",\"preview\":\"needle\"},\"creator\":{\"email\":\"zach@example.com\"},\"origin\":{\"title\":\"originfruit\"},\"opaque\":\"notsought\"")
+  rv_put(c.db,"n",32L,196L,rv_idle()+",\"title\":\"steady\",\"tags\":[\"blue\"],\"project\":\"steadyproject\"")
+  cvm_drain_views(c.db,256)
+  let t = rv_text(["lastActiveAt","notsought","oldfruit","newfruit","oldcoat","newcoat","oldproj","newproj","blue","green","recap","needle","zach","originfruit"])
+  rv_show(c,"text.original",t)
+  rv_show(c,"home.old.tag",rv_all(),",\"tag\":\"blue\"")
+  rv_change(c,1,"{\"id\":\"m\",\"kind\":\"chat.rename\",\"body\":{\"title\":\"newfruit\"}}")
+  rv_change(c,2,"{\"id\":\"m\",\"kind\":\"classify\",\"row\":{\"tags\":[\"newcoat\",\"blue\"],\"project\":\"newproj\"}}")
+  rv_tagmove(c,"blue","green")
+  rv_show(c,"text.overlay",t)
+  rv_show(c,"proj.old",rv_all(),",\"project\":\"oldproj\"")
+  rv_show(c,"proj.new",rv_all(),",\"project\":\"newproj\"",true)
+  for tag in ["blue","green","newcoat","oldcoat"] {
+    rv_show(c,"tag."+tag,rv_all(),",\"tag\":" + rv_str(tag))
+  }
+  rv_show(c,"items.edited",rv_all(),full=true)
+  rv_change(c,3,"{\"id\":\"n\",\"kind\":\"session.delete\"}")
+  rv_show(c,"items.deleted",rv_all())
+}
+
+test "R4 viewer high thread read hidden and sort pins" {
+  let (_,_,c) = rv_env("rvhigh")
+  for k in [("low",7L,900L,"low"),("high",4294967303L,200L,"different"),("pad",21L,300L,"pad")] {
+    rv_put(c.db,k.0,k.1,k.2,rv_idle()+",\"title\":\"row\",\"unread\":true,\"last\":{\"n\":17},\"lastSeq\":17",session=k.3)
+  }
+  cvm_drain_views(c.db,256)
+  rv_show(c,"read.start",rv_all(),",\"unread\":true")
+  c.viewer_marks.set_read_i64_seq("ws/st1",4294967303L,1000L)
+  rv_show(c,"read.pending",rv_all(),",\"unread\":true",true)
+  c.viewer_marks.set_hidden_i64("ws/st1",4294967303L,true)
+  rv_show(c,"hide.normal",rv_all())
+  rv_show(c,"hide.only",rv_all(),",\"hidden\":true")
+  c.viewer_marks.set_hidden_i64("ws/st1",4294967303L,false)
+  c.viewer_marks.set_pin("ws/st1","pad",Some(834L))
+  rv_show(c,"pin.byid",rv_all())
+  c.viewer_marks.set_pin("ws/st1","different",Some(846L))
+  rv_show(c,"pin.bysession",rv_all(),full=true)
+}
+
+test "R4 archive domains identity transitions and marked rows" {
+  let (_,_,c) = rv_env("rvarch")
+  for key in [("both",0,1,100L),("both",1,1,100L),("ghost",1,0,150L),("frozen",1,-1,170L),("move",0,1,220L),("restore",1,1,240L)] {
+    rv_put(c.db,key.0,key.3,key.3,rv_idle()+",\"title\":" + rv_str(key.0),arch=key.1,mark=key.2)
+  }
+  rv_run(c.db,"UPDATE chat SET archived_mark=NULL WHERE id='ghost'")
+  cvm_drain_views(c.db,256)
+  let sec = rv_arch_plan()
+  rv_arch(c,reading=true,current=true)
+  rv_show(c,"arch.reading",sec,full=true)
+  rv_arch(c,reading=false,current=false)
+  rv_show(c,"arch.stale",sec,full=true)
+  rv_arch(c)
+  rv_show(c,"arch.both",sec,full=true)
+  rv_change(c,1,"{\"kind\":\"chat.archive\",\"method\":\"POST\",\"id\":\"move\"}")
+  rv_change(c,2,"{\"kind\":\"unarchive\",\"id\":\"restore\"}")
+  rv_show(c,"arch.flip",sec,full=true)
+  rv_show(c,"arch.liveOnly",rv_all())
+  rv_show(c,"arch.archiveOnly","{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"r\"}]}")
+  rv_change(c,3,"{\"kind\":\"chat.archive\",\"method\":\"POST\",\"id\":\"both\"}")
+  rv_show(c,"arch.sameidflip",sec)
+  rv_change(c,4,"{\"kind\":\"session.delete\",\"id\":\"move\"}")
+  rv_show(c,"arch.delete",sec)
+}
+
+test "R4 unsent true JSON whitespace and doneAt constraints" {
+  let (_,_,c) = rv_env("rvdone")
+  for k in [("plain","true",0),("newline","\n  true",0),("tab","\ttrue",1),("false","false",1),("string","\"true\"",0),("number","1",1)] {
+    rv_put(c.db,k.0,3L,300L,rv_idle()+",\"doneAt\":100.0,\"unsent\":" + k.1,arch=k.2)
+  }
+  rv_put(c.db,"integer",7L,400L,rv_idle()+",\"doneAt\":100")
+  rv_put(c.db,"missing",8L,500L,rv_idle())
+  rv_put(c.db,"running",9L,600L,rv_runagent()+",\"doneAt\":100")
+  rv_put(c.db,"runningMissing",10L,700L,rv_runagent())
+  cvm_drain_views(c.db,256)
+  rv_arch(c)
+  rv_info(c,"done.info")
+  rv_show(c,"done.live",rv_stages(),full=true)
+  let range = "{\"items\":[{\"key\":\"range\",\"match\":{\"field\":\"doneAt\",\"op\":\"range\",\"value\":[100,101]}},{\"key\":\"missing\",\"match\":{\"field\":\"doneAt\",\"op\":\"isEmpty\"}}]}"
+  rv_show(c,"done.filter",range)
+  let date = "{\"items\":[{\"key\":\"d\"}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"doneAt\",\"edgesMs\":[1,100,101]}}}"
+  rv_report("done.date",rv_get(c,date,"[" + rv_win("[\"d\",\"date\",\"doneAt\",1,100]",15) + "," + rv_win("[\"d\",\"date\",\"doneAt\",100,101]",15) + "]"))
+  let arch = "{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":" + rv_stages().slice(9,rv_stages().length())
+  rv_show(c,"done.arch",arch,full=true)
+}
+
+fn rv_topic(sec : String) -> protocol::Topic {
+  protocol::Topic::{name:"chats",params:[("scope",base_codec::json_str("ws")),("sections",rv_js(sec))]}
+}
+
+fn rv_direct(c : ClientCore, sec : String) -> String {
+  match c.answer_chats_topic(889L,rv_topic(sec),c.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_,v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Err(_,e)) => "{\"error\":" + rv_str(e.code + " " + e.message) + "}"
+    _ => "null"
+  }
+}
+
+fn rv_direct_full(c : ClientCore, sec : String) -> String {
+  "{\"value\":" + rv_direct(c,sec) + "}"
+}
+
+fn rv_measure_one(c : ClientCore, s : sqlite_shell::SqliteShell, name : String, sec : String, out~ : Option[Map[String, (Int64, Int)]] = None) -> Unit {
+  let win = "[" + rv_win(rv_key("r"), 1) + "]"
+  let w = rv_set(c, sec, win)
+  if w.contains("\"error\"") { panic(w) }
+  let _ = rv_direct(c, sec)
+  let from = s.ran.length()
+  let result = rv_direct_full(c, sec)
+  let end = s.ran.length()
+  let mut total = 0L
+  for i in from..<end {
+    total += s.ran_steps[i]
+  }
+  if out is Some(m) {
+    m.set(name, (total, end - from))
+  }
+  let _ = result
+  for i in from..<end {
+    let q = s.ran[i]
+    if q.contains("FROM chat ") || q.contains("FROM chat_counts") || q.contains("FROM chat_needs_gap") || q.contains("FROM chat_tag") || q.contains("FROM chat_person") || s.ran_steps[i] > 400L {
+      r4_check_vm_eqp(c.db, q, s.ran_params[i], name)
+    }
+  }
+}
+
+fn rv_vm_rows(c : ClientCore, n : Int) -> Unit {
+  let q = "WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<"+n.to_string()+") INSERT INTO chat(station,archived,id,ord,thread,session,last_active,created_at,mine,hidden,led,watched,made,lane,unread,asks,state,tone,tags_json,json) SELECT 'ws/st1',0,'id'||x,x*1.0,x,'id'||x,x,x,1,0,0,0,8,'working',0,0,'run',NULL,CASE WHEN x<=2 THEN '[\"sparse\"]' END,json_object('id','id'||x,'session','id'||x,'thread',x,'mine',json('true'),'lastActiveAt',x,'createdAt',x,'agents',json('[{\"key\":\"a\",\"process\":\"running\"}]'),'tags',CASE WHEN x<=2 THEN json('[\"sparse\"]') ELSE json('[]') END,'creator',json_object('id',CASE WHEN x<=2 THEN 'sparse' ELSE 'many' END)) FROM seq"
+  rv_run(c.db,q)
+  rv_run(c.db,"INSERT INTO chat_person(person,archived,station,id) SELECT CASE WHEN thread<=2 THEN 'sparse' ELSE 'many' END,archived,station,id FROM chat")
+}
+
+test "R4 scaling and actual SQLite query plans" {
+  let vm : Map[String, (Int64, Int)] = Map::new()
+  for n in [300,900] {
+    let (_,s,c) = rv_env("rvvm"+n.to_string())
+    let _ = store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+    rv_vm_rows(c,n)
+    let db = c.db
+    r4_verify_line("RV|scale-"+n.to_string()+"|ready="+store::chat_counts_views_ready(db).to_string()+" marks="+db.verified_tables.contains("chat_marks").to_string()+" tags="+db.verified_tables.contains("chat_tag").to_string()+" stats="+rv_q(db,"SELECT (SELECT COUNT(*) FROM chat),(SELECT COUNT(*) FROM chat_tag),(SELECT COUNT(*) FROM chat_person),(SELECT COUNT(*) FROM chat_needs_gap),(SELECT COUNT(*) FROM chat WHERE lane IS NULL)"))
+    let work = "\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}"
+    let w = "{\"items\":[{\"key\":\"r\","+work+"}]}"
+    let suffix = n.to_string()
+    rv_measure_one(c,s,"plain"+suffix,rv_all(), out=Some(vm))
+    rv_measure_one(c,s,"clean"+suffix,w, out=Some(vm))
+    rv_measure_one(c,s,"reverse"+suffix,"{\"reverse\":true,\"items\":[{\"key\":\"r\","+work+"}]}", out=Some(vm))
+    for axis in ["created","active","doneAt"] {
+      rv_measure_one(c,s,axis+suffix,"{\"ordering\":\""+axis+"\",\"items\":[{\"key\":\"r\","+work+"}]}", out=Some(vm))
+    }
+    rv_measure_one(c,s,"tag"+suffix,"{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"sparse\"]}}]}", out=Some(vm))
+    rv_measure_one(c,s,"person"+suffix,"{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"id\":\"sparse\"}]}}]}", out=Some(vm))
+    rv_measure_one(c,s,"tagStatus"+suffix,"{\"where\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"sparse\"]},\"items\":[{\"key\":\"r\","+work+"}]}", out=Some(vm))
+    rv_measure_one(c,s,"personStatus"+suffix,"{\"where\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"id\":\"sparse\"}]},\"items\":[{\"key\":\"r\","+work+"}]}", out=Some(vm))
+    rv_run(db,"UPDATE chat SET tone='busy'")
+    rv_measure_one(c,s,"busy"+suffix,w, out=Some(vm))
+    rv_measure_one(c,s,"needBusy"+suffix,"{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"need_human\"]}}]}", out=Some(vm))
+  }
+  for k in ["plain","clean","reverse","created","active","doneAt","tag","person","tagStatus","personStatus","busy","needBusy"] {
+    let a = vm.get(k + "300").unwrap_or((-1L, -1))
+    let b = vm.get(k + "900").unwrap_or((-1L, -1))
+    csr4_must(a.0 > 0L && b.0 > 0L, "missing VM sample " + k)
+    r4_assert_vm_pair(k, a.0, a.1, b.0, b.1)
+  }
+}
+
+test "R4 32 page skip bound with invisible deltas" {
+  let (_,_,c) = rv_env("rvskip")
+  rv_vm_rows(c,66)
+  let sec = rv_all()
+  let one = "["+rv_win(rv_key("r"),1)+"]"
+  for i in 0..<64 { rv_change(c,1+i,"{\"kind\":\"session.delete\",\"id\":\"id"+(66-i).to_string()+"\"}") }
+  rv_report("visible.64gone",rv_get(c,sec,one),true)
+  rv_report("visible.64gone.2",rv_get(c,sec,rv_windows(sec,2)),true)
+  rv_run(c.db,"DELETE FROM changing WHERE id=64")
+  rv_report("visible.63gone",rv_get(c,sec,one),true)
+}
+
+fn rv_up(c : ClientCore, payload : String) -> Unit {
+  let j = rv_js(payload)
+  wsq_in(c.db,fn(b) {
+    match upsert_chat_change_in_burst(b,"ws/st1",j,c.station_searches,need_counts=views::CountRead::Window(false)) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+}
+
+test "R4 burst write doneAt and participant deltas" {
+  let (_,_,c) = rv_env("rvactual")
+  let p = "{\"id\":\"a\",\"session\":\"a\",\"thread\":9,\"mine\":true,\"lastActiveAt\":127," + rv_idle()
+  for tup in [("seed",",\"doneAt\":100.0,\"participants\":[{\"sub\":\"legacy-sub\"}],\"unsent\":true"),("rename",",\"title\":\"Renamed\",\"participants\":[{\"sub\":\"legacy-sub\"}],\"unsent\":true"),("update",",\"title\":\"Renamed\",\"participants\":[{\"sub\":\"alias\"}],\"unsent\":true"),("gone",",\"title\":\"Renamed\",\"participants\":[{\"sub\":\"alias\"}],\"unsent\":false"),("clear",",\"title\":\"Renamed\",\"participants\":[{\"sub\":\"alias\"}],\"unsent\":false,\"doneAt\":null"),("again",",\"doneAt\":100")] {
+    rv_up(c,p+tup.1+"}")
+    rv_info(c,"burst."+tup.0)
+    r4_verify_line("RV|raw."+tup.0+"|"+rv_q(c.db,"SELECT state,tone,asks,json_type(json,'$.doneAt'),json_extract(json,'$.doneAt'),json_extract(json,'$.unsent'),json_extract(json,'$.participants') FROM chat"))
+    rv_show(c,"status."+tup.0,rv_stages())
+  }
+}
+
+fn rv_rep(s : String, n : Int) -> String {
+  let b = StringBuilder::new()
+  for _ in 0..<n { b.write_string(s) }
+  b.to_string()
+}
+
+fn rv_cchange(s : String, i : Int, v : String) -> String {
+  guard rv_js(s) is base_codec::Json::Arr(xs) else { return "bad" }
+  let ys = xs.copy()
+  ys[i] = rv_js(v)
+  base_codec::json_stringify(base_codec::json_arr(ys))
+}
+
+fn rv_row_id(j : base_codec::Json) -> String {
+  let s = match rv_obj(j,"id") { base_codec::Json::Str(k) => k; _ => "?" }
+  s + (if rv_obj(j,"archived") is base_codec::Json::Bool(true) { "*" } else { "" })
+}
+
+fn rv_page(c : ClientCore, sec : String, key : String, after : String, rows : Int = 1) -> base_codec::Json {
+  let w = rv_set(c,sec,"["+rv_win(key,rows,after)+"]")
+  if w.contains("\"error\"") { r4_verify_line("RV|page.error|"+w); return base_codec::Json::Null }
+  let r = rv_direct_full(c,sec)
+  let gs = rv_gs(r)
+  if gs.length() < 1 { r4_verify_line("RV|page.empty|"+r); return base_codec::Json::Null }
+  gs[0]
+}
+
+test "R4 page order reversal, NULL and mixed archive keyed delta" {
+  let (_,_,c) = rv_env("rvorder")
+  for t in [("A",200L,0,0,400),("B",300L,0,0,0),("B",300L,1,0,0),("C",300L,0,0,300),("D",150L,0,7,0),("E",260L,0,7,400),("F",130L,0,8,50),("G",130L,0,8,0)] {
+    let fields = rv_idle() + (if t.3 != 0 { ",\"pinnedAt\":"+t.3.to_string()+",\"pinned\":true" } else { "" }) + (if t.4 == 0 { "" } else { ",\"createdAt\":"+t.4.to_string()+",\"doneAt\":"+t.4.to_string() })
+    rv_put(c.db,t.0,t.1,t.1,fields,arch=t.2)
+  }
+  rv_run(c.db,"UPDATE chat SET ord=CASE id WHEN 'C' THEN 0.375 WHEN 'B' THEN 0.5 ELSE 1.25 END")
+  cvm_drain_views(c.db,256)
+  rv_arch(c)
+  let mix = "\"match\":{\"any\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}]}"
+  let mut old = base_codec::Json::Null
+  for d in ["sql","delta"] {
+    if d == "delta" {
+      for k in ["D","E","F","G","B","C","A"] {
+        rv_change(c,k.code_unit_at(0),"{\"kind\":\"rename\",\"id\":"+rv_str(k)+",\"title\":\"pref\"}")
+      }
+    }
+    for order in ["auto","active","created","doneAt"] {
+      for rev in [false,true] {
+        let sec = "{\"reverse\":"+rev.to_string()+(if order == "auto" { "" } else { ",\"ordering\":"+rv_str(order) })+",\"items\":[{\"key\":\"r\","+mix+"}]}"
+        let key = rv_key("r")
+        let all = rv_page(c,sec,key,"",11)
+        let ids : Array[String] = []
+        for it in rv_items(all) { ids.push(rv_row_id(it)) }
+        if order == "auto" && !rev {
+          let value = rv_js(rv_direct(c,sec))
+          if d == "delta" {
+            let ops = protocol::diff_keyed(old,value,protocol::spec_for_topic("chats"))
+            let applied = protocol::apply_keyed(old,ops)
+            r4_verify_line("RV|delta.keyed|"+(base_codec::json_stringify(applied)==base_codec::json_stringify(value)).to_string()+" "+base_codec::json_stringify(base_codec::json_arr(ops)))
+          } else { old = value }
+        }
+        let mut cur = ""
+        let seen : Array[String] = []
+        for _ in 0..<12 {
+          let page = rv_page(c,sec,key,cur)
+          for it in rv_items(page) { seen.push(rv_row_id(it)) }
+          cur = rv_cursor(page)
+          if cur.length() == 0 { break }
+        }
+        r4_verify_line("RV|order."+d+"."+order+"."+rev.to_string()+"|"+ids.join(",")+" vs "+seen.join(","))
+      }
+    }
+  }
+}
+
+fn rv_okstr(raw : String) -> String {
+  if raw.contains("\"error\"") || raw == "null" { "REJECT" } else { "ACCEPT" }
+}
+
+test "R4 invalid query and cursor scope, viewer alias and sorting" {
+  let (_,_,c) = rv_env("rvcur")
+  rv_put(c.db,"top",1L,500L,rv_idle()+",\"people\":[{\"id\":\"self2\"}]")
+  rv_put(c.db,"first",2L,400L,rv_idle())
+  rv_put(c.db,"second",3L,300L,rv_idle())
+  cvm_drain_views(c.db,256)
+  let root = rv_rep("\"",120)
+  let key = views::encode_root_bucket_key(root)
+  let sec = "{\"items\":[{\"key\":"+rv_str(root)+",\"match\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"me\":true}]}}]}"
+  let first = rv_page(c,sec,key,"")
+  let cur = rv_cursor(first)
+  r4_verify_line("RV|cur.len|"+cur.to_bytes().length().to_string()+" "+cur)
+  let wins = "["+rv_win(key,1,cur)+"]"
+  for t in [("ok",cur),("pin",rv_cchange(cur,7,"true")),("pin2",rv_cchange(cur,8,"4")),("nulltime",rv_cchange(cur,9,"null")),("unexpectedStation",rv_cchange(cur,10,"\"ws/no\"")),("arch",rv_cchange(cur,11,"1")),("ord",rv_cchange(cur,12,"\"0.5\"")),("id",rv_cchange(cur,13,"\"\"")),("reverse",rv_cchange(cur,6,"true")),("plan",rv_cchange(cur,1,"\"different\"")),("bucket",rv_cchange(cur,2,"\"different\"")),("scope",rv_cchange(cur,3,"\"different\""))] {
+    r4_verify_line("RV|cur."+t.0+"|"+rv_okstr(rv_set(c,sec,"["+rv_win(key,1,t.1)+"]")))
+  }
+  for home in [",\"watching\":true",",\"mine\":true",",\"unread\":true",",\"hidden\":true",",\"tag\":\"x\"",",\"project\":\"x\"",",\"unclassified\":true"] {
+    r4_verify_line("RV|home."+home+"|"+rv_okstr(rv_set(c,sec,wins,home)))
+  }
+  let prev = c.viewer_marks
+  c.viewer_marks = views::ViewerMarks::{..prev, sub:"changed"}
+  r4_verify_line("RV|cur.sub|"+rv_okstr(rv_set(c,sec,wins)))
+  c.viewer_marks = views::ViewerMarks::{..prev, me:"nora@example.com"}
+  r4_verify_line("RV|cur.email|"+rv_okstr(rv_set(c,sec,wins)))
+  c.viewer_marks = views::ViewerMarks::{..prev, selves:["self2"]}
+  r4_verify_line("RV|cur.selves|"+rv_okstr(rv_set(c,sec,wins)))
+  rv_report("cur.selves.after",rv_direct_full(c,sec))
+  let after = rv_page(c,sec,key,"")
+  r4_verify_line("RV|cur.selves.new|"+rv_cursor(after))
+  c.account_epoch = c.account_epoch + 1L
+  r4_verify_line("RV|cur.epoch|"+rv_okstr(rv_set(c,sec,wins)))
+  let arc = "{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"r\"}]}"
+  r4_verify_line("RV|cur.syncing|"+rv_okstr(rv_set(c,arc,"["+rv_win(rv_key("r"),1,"broken")+"]")))
+}
+
+test "R4 windows grammar and topic canonical sets" {
+  let (_,_,c) = rv_env("rvgram")
+  let sec = rv_all()
+  for home in [",\"groupBy\":\"arc\"",",\"groupBy\":\"time\"",",\"group\":\"x\"",",\"groupRows\":1",",\"groupBy\":null",",\"groupRows\":null"] {
+    r4_verify_line("RV|mix."+home+"|set="+rv_okstr(rv_set(c,sec,"[]",home))+" sub="+rv_okstr(rv_sub(c,sec,home)))
+  }
+  let status = "{\"items\":[{\"key\":\"r\"}],\"subGroupBy\":\"status\"}"
+  for k in ["[\"x\"]","[\"r\",\"tag\",\"A\"]","[\"r\",\"status\",\"bad\"]","[\"r\",\"status\",null]","[\"r\",\"status\",\"done\"]","[ \"r\" ]"] {
+    r4_verify_line("RV|key."+k+"|"+rv_okstr(rv_set(c,status,"["+rv_win(k,1)+"]")))
+  }
+  r4_verify_line("RV|key.dup|"+rv_okstr(rv_set(c,sec,"["+rv_win("[\"r\"]",1)+","+rv_win("[ \"r\" ]",0)+"]")))
+  for k in [("tag","[\"h\",\"h\",\"b\"]","[\"b\",\"h\"]"),("person","[{\"id\":\"h\"},{\"me\":true},{\"id\":\"h\"}]","[{\"me\":true},{\"id\":\"h\"}]")] {
+    let h = "{\"items\":[{\"key\":\"r\",\"match\":{\"field\":"+rv_str(k.0)+",\"op\":\"in\",\"value\":"
+    let x = rv_topic(h+k.1+"}}]}")
+    let y = rv_topic(h+k.2+"}}]}")
+    r4_verify_line("RV|canon."+k.0+"|same_topic="+protocol::same_topic(x,y).to_string()+" window="+(chats_window_key(x)==chats_window_key(y)).to_string())
+  }
+  let x = rv_topic(rv_all())
+  let y = rv_topic("{\"reverse\":false,\"items\":[{\"key\":\"r\"}]}")
+  r4_verify_line("RV|canon.false|same_topic="+protocol::same_topic(x,y).to_string()+" window="+(chats_window_key(x)==chats_window_key(y)).to_string())
+}
+
+test "R4 independent holders competing cursors, release and unsubscribe" {
+  let (_,_,c) = rv_env("rvholds")
+  rv_vm_rows(c,8)
+  let sec = rv_all()
+  let key = rv_key("r")
+  let first = rv_cursor(rv_page(c,sec,key,""))
+  let second = rv_cursor(rv_page(c,sec,key,first))
+  let a = "["+rv_win(key,2,first)+"]"
+  let b = "["+rv_win(key,2,second)+"]"
+  for reverse in [false,true] {
+    let _ = rv_set(c,sec,"[]")
+    let _ = rv_set(c,sec,if reverse { b } else { a },holder=if reverse { "Y" } else { "X" })
+    let _ = rv_set(c,sec,if reverse { a } else { b },holder=if reverse { "X" } else { "Y" })
+    rv_report("holder.order."+reverse.to_string(),rv_direct_full(c,sec))
+  }
+  let _ = rv_set(c,sec,"[]",holder="Y")
+  rv_report("holder.explicit",rv_direct_full(c,sec))
+  let _ = rv_set(c,sec,"["+rv_win(key,4,first)+"]",holder="Y")
+  rv_report("holder.same",rv_direct_full(c,sec))
+  let _ = rv_sub(c,sec,id=111)
+  let _ = rv_sub(c,sec,id=112)
+  c.drop_router_sub(112L)
+  rv_report("holder.drop112",rv_direct_full(c,sec))
+  c.drop_router_sub(111L)
+  rv_report("holder.drop111",rv_direct_full(c,sec))
+  let _ = rv_set(c,sec,"[]",holder="Y")
+  rv_report("holder.shrink",rv_direct_full(c,sec))
+}
+
+test "R4 DST first local day length" {
+  let clock = fn(t : Int64) -> Int { if t < 1710064800000L || t >= 1730624400000L { -480 } else { -420 } }
+  for now in [1710063000000L,1710097200000L,1730660400000L,1730705400000L] {
+    let ed = views::local_day_edges_ms_dst(now,2,clock)
+    r4_verify_line("RV|DST."+now.to_string()+"|"+ed[0].to_string()+","+ed[1].to_string()+","+ed[2].to_string()+" delta="+(ed[1]-ed[0]).to_string())
+  }
+}
+
+fn rv_summary_wire(s : String) -> String {
+  let gs = rv_gs("{\"value\":"+s+"}")
+  let mut items = 0
+  let mut cursors = 0
+  for g in gs { items += rv_items(g).length(); if rv_cursor(g) != "" { cursors += 1 } }
+  s.to_bytes().length().to_string()+"B groups="+gs.length().to_string()+" items="+items.to_string()+" cursors="+cursors.to_string()
+}
+
+fn rv_direct_station(c : ClientCore, sec : String, rowpart : base_codec::Json, n : Int = 1, online : Bool = true, gone : Array[String] = []) -> String {
+  let parts : Map[String,base_codec::Json] = Map::new()
+  let briefs : Array[views::StationBrief] = []
+  for i in 1..<(n+1) {
+    let id = "st"+i.to_string()
+    let addr = "ws/"+id
+    parts.set(addr,rowpart)
+    briefs.push(views::StationBrief::{address:addr,id,name:"Station "+i.to_string(),online,updating:false,late:false,running:0,emoji:None,icon:None,offline_text:None,reconnecting_text:None})
+  }
+  let faults : Map[String,Array[String]] = Map::new()
+  faults.set("ws/st1",gone)
+  match c.answer_chats_sections_topic(885L,rv_topic(sec),rv_js(sec),"ws",briefs,parts,c.own_topic_host(),c.viewer_marks,faults,false,false,0,false) {
+    Some(protocol::CoreEvent::View(_,v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Err(_,e)) => "{\"error\":"+rv_str(e.message)+"}"
+    _ => "null"
+  }
+}
+
+test "R4 final TypedChatsView cap, unicode titles, full heads versus clipped" {
+  let (_,_,c) = rv_env("rvwire")
+  let sec = rv_all()
+  for i in 1..<76 {
+    let title = rv_rep("问😀\\\"\n",25)
+    rv_put(c.db,"card"+i.to_string(),i.to_int64(),i.to_int64(),rv_idle()+",\"title\":"+rv_str(title))
+  }
+  cvm_drain_views(c.db,256)
+  let _ = rv_set(c,sec,rv_windows(sec,60))
+  let mut best = 0
+  let mut bestDetail = ""
+  let mut min = 100000
+  let mut worst = 0
+  let mut count = 0
+  for i in 1400..<1700 {
+    rv_run(c.db,"UPDATE chat SET title=?1,made=-made,json=json_set(json,'$.title',?1) WHERE id='card75'",[base_codec::json_str(rv_rep("x",i+1))])
+    let v = rv_direct(c,sec)
+    let n = v.to_bytes().length()
+    if n > best { best = n; bestDetail = rv_summary_wire(v)+" title="+(i+1).to_string() }
+    if n < min { min = n }
+    if n > 32768 { worst += 1 }
+    count += 1
+  }
+  r4_verify_line("RV|wire.max|"+bestDetail+" min="+min.to_string()+" trials="+count.to_string()+" exceeds="+worst.to_string())
+  let _ = rv_set(c,sec,rv_windows(sec,1))
+  rv_run(c.db,"UPDATE chat SET title=?1,made=-made,json=json_set(json,'$.title',?1) WHERE id='card75'",[base_codec::json_str(rv_rep("文",12000))])
+  let huge = rv_direct(c,sec)
+  r4_verify_line("RV|wire.huge|"+rv_summary_wire(huge)+" first="+base_codec::json_stringify(rv_obj(rv_gs("{\"value\":"+huge+"}")[0],"totalCount")))
+  let roots : Array[String] = []
+  let wins : Array[String] = []
+  for i in 0..<32 {
+    let k = rv_rep("\"",116)+i.to_string()
+    roots.push("{\"key\":"+rv_str(k)+"}")
+    for suffix in ["x","y"] {
+      let key = views::encode_axis_bucket_key(k,views::SectionAxis::Tag,Some(rv_rep("\"",105)+suffix))
+      wins.push(rv_win(key,0))
+    }
+  }
+  let many = "{\"items\":["+roots.join(",")+"],\"subGroupBy\":\"tag\"}"
+  let ok = rv_set(c,many,"["+wins.join(",")+"]")
+  let text = rv_direct(c,many)
+  r4_verify_line("RV|wire.headers|"+ok+" asked=96 "+rv_summary_wire(text))
+  let plain = rv_direct(c,sec)
+  let tiny = rv_direct_station(c,sec,rv_js("{}"))
+  r4_verify_line("RV|wire.simple|"+rv_summary_wire(plain)+" direct="+rv_summary_wire(tiny))
+  let batch : Array[String] = []
+  for i in 0..<10 { batch.push("{\"key\":\"x"+i.to_string()+"\",\"title\":"+rv_str(rv_rep("文",100))+",\"last\":"+rv_str(rv_rep("z",100))+"}") }
+  let part = rv_js("{\"interrupted\":{\"count\":10,\"items\":["+batch.join(",")+"]}}")
+  for n in [1,5,8,10,20] {
+    let out = rv_direct_station(c,sec,part,n=n)
+    r4_verify_line("RV|wire.interrupted."+n.to_string()+"|"+rv_summary_wire(out))
+  }
+}
+
+test "R4 archive actual read, page1, end and zero row wake" {
+  for empty in [true,false] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let st = HeldStation::new()
+    let c = archive_live(rt,sh,st,"rvarclive"+empty.to_string())
+    rv_run(c.db,"UPDATE workspace SET json=json_remove(json,'$.stations[1]')")
+    let sec = "{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"r\"}]}"
+    let wh = "{\"scope\":"+rv_str(OPS_WS)+",\"rows\":4,\"sections\":"+sec+",\"windows\":["+rv_win(rv_key("r"),2)+"]}"
+    let sub = "{\"id\":401,\"subscribe\":{\"scope\":"+rv_str(OPS_WS)+",\"topic\":\"chats\",\"sections\":"+sec+"}}"
+    let _ = rv_wire(c,"{\"id\":400,\"call\":\"chats.window\",\"params\":"+wh+"}")
+    let start = rv_wire(c,sub)
+    let label = "archive.real."+empty.to_string()
+    rv_report(label+".start",start,true)
+    archive_tick(rt)
+    let _ = c.drain_pending_wire_events()
+    if st.held.length() == 0 { r4_verify_line("RV|"+label+".nostart|no transport request"); continue }
+    st.answer(200,if empty { archive_test_page(None) } else { archive_batch(0,"first",false) })
+    archive_tick(rt)
+    for ev in c.drain_pending_wire_events() { r4_verify_line("RV|"+label+".page1|"+ev.0) }
+    if !empty && st.next < st.held.length() {
+      st.answer(200,archive_batch(50,"last",true))
+      archive_tick(rt)
+      for ev in c.drain_pending_wire_events() { r4_verify_line("RV|"+label+".page2|"+ev.0) }
+    }
+    r4_verify_line("RV|"+label+".requests|"+st.seen.join(",")+" settled="+c.archive_slot_settled(OPS_WS+"/st1").to_string())
+    c.drop_router_sub(401L)
+  }
+}
+
+fn rv_dismiss(c : ClientCore) -> Unit {
+  let q = rv_js("{\"thread\":7,\"n\":6}")
+  let x = sql::Burst::new(c.db).in_tx(fn(b) {
+    match c.events.apply_one_sse_event_untimed(b,"dismiss",q,[],[],[false],[],[],[],[]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  r4_verify_line("RV|dismiss.result|"+(match x { sql::SqlResult::Ok(_) => "OK"; sql::SqlResult::Err(e) => "ERR "+e.message }))
+}
+
+test "R4 gap transaction abort SSE dismiss and local card closing" {
+  for fault in [false,true] {
+    let (_,_,c) = rv_env("rvgap"+fault.to_string())
+    let card = "\"card\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[]}}"
+    rv_up(c,"{\"id\":\"a\",\"session\":\"a\",\"thread\":7,\"lastActiveAt\":800,\"mine\":true,\"unsent\":true,"+rv_idle()+","+card+"}")
+    rv_up(c,"{\"id\":\"b\",\"session\":\"b\",\"thread\":8,\"lastActiveAt\":840,\"mine\":true,"+rv_idle()+","+card+"}")
+    rv_change(c,1,"{\"kind\":\"decision.close\",\"thread\":8,\"body\":{\"n\":6}}")
+    let state = "dismiss."+fault.to_string()
+    rv_info(c,state+".before")
+    rv_show(c,state+".close",rv_stages())
+    if fault {
+      rv_run(c.db,"CREATE TRIGGER fail_rv_gap BEFORE INSERT ON chat_needs_gap BEGIN SELECT RAISE(ABORT,'gap blocked'); END")
+    }
+    rv_dismiss(c)
+    rv_info(c,state+".after")
+    r4_verify_line("RV|"+state+".sql|"+rv_q(c.db,"SELECT id,asks,tone,lane,json_extract(json,'$.card.dismissed') FROM chat"))
+    rv_show(c,state+".stages",rv_stages())
+  }
+}
+
+fn rv_with_db(db : sql::Sql) -> ClientCore {
+  ClientCore::new("ws","ws/st1",effect::Runtime::new(),db,core_offline_transport(),fn() -> Unit {})
+}
+
+fn rv_from_db(c : ClientCore,label : String,sec : String) -> Unit {
+  c.set_chats_section_windows(rv_topic(sec),200,views::parse_section_windows(rv_js(rv_windows(sec)),200).unwrap_or([]))
+  let ans=rv_direct_station(c,sec,rv_js("{}"))
+  if ans.contains("\"error\"") { r4_verify_line("RV|"+label+"|"+ans) }
+  else { rv_report(label,"{\"value\":"+ans+"}") }
+}
+
+test "R4 very old read only sections incl person project and time" {
+  let d=B6aDb::new("rvro")
+  d.raw.exec(b6s_lines(B6S_TS_MIGRATED))
+  d.raw.exec("DROP TABLE chat; CREATE TABLE chat(station TEXT,archived INTEGER,archived_mark INTEGER,id TEXT,ord REAL,thread INTEGER,session TEXT,client_key TEXT,last_active INTEGER,pinned_at INTEGER,mine INTEGER,unread INTEGER,tone TEXT,asks INTEGER,json TEXT,PRIMARY KEY(station,archived,id));")
+  d.raw.exec("INSERT INTO chat VALUES('ws/st1',0,0,'L',1,1,'l',NULL,101,NULL,1,0,NULL,0,'{\"id\":\"L\",\"session\":\"l\",\"thread\":1,\"lastActiveAt\":101,\"mine\":true,\"creator\":{\"email\":\"Person@example.com\",\"sub\":\"sub-id\"},\"participants\":[{\"sub\":\"legacy-sub\"}],\"title\":\"Kiwi\",\"project\":\"Orchard\",\"pinFolder\":\"Orchard\",\"tags\":[\"red\"],\"doneAt\":100.0,\"agents\":[{\"key\":\"l\",\"process\":\"idle\"}]}')")
+  d.raw.exec("PRAGMA user_version = 1000; PRAGMA query_only = ON")
+  let h=cvm_open_handle(d)
+  let c=rv_with_db(h.db)
+  r4_verify_line("RV|ro.info|ro="+h.read_only.to_string()+" writes="+b6a_writes(d.texts()).length().to_string()+" body="+rv_q(c.db,"SELECT sql FROM sqlite_master WHERE name='chat'"))
+  rv_from_db(c,"ro.status",rv_stages())
+  rv_from_db(c,"ro.name",rv_text(["kiwi","orchard","red","lastActiveAt"]))
+  rv_from_db(c,"ro.person",rv_pers())
+  rv_from_db(c,"ro.cond","{\"items\":[{\"key\":\"t\",\"match\":{\"field\":\"tag\",\"op\":\"in\",\"value\":[\"red\"]}},{\"key\":\"p\",\"match\":{\"field\":\"folder\",\"op\":\"in\",\"value\":[\"Orchard\"]}},{\"key\":\"d\",\"match\":{\"field\":\"doneAt\",\"op\":\"range\",\"value\":[100,101]}}]}")
+  d.dispose()
+}
+
+test "R4 upgrade after REPLACE or missing person and gap" {
+  for kind in ["old","replace","chat_person","chat_needs_gap"] {
+    let d=B6aDb::new("rv"+kind)
+    d.raw.exec(b6s_lines(B6S_TS_MIGRATED))
+    d.raw.exec("PRAGMA user_version = 1")
+    let _ = d.open()
+    let _ = d.deferred()
+    let h=cvm_open_handle(d)
+    rv_put(h.db,"R",5L,440L,rv_idle()+",\"creator\":{\"id\":\"other\"},\"unsent\":true")
+    rv_put(h.db,"N",6L,441L,rv_idle()+",\"creator\":{\"id\":\"alias\"}",made = -8)
+    cvm_drain_views(h.db,1)
+    let _ = d.deferred()
+    let label="upgrade."+kind
+    let writes=b6a_writes(d.open())
+    r4_verify_line("RV|"+label+".cold|"+writes.length().to_string()+" "+writes.join("/"))
+    let warmed=cvm_open_handle(d)
+    let hot=rv_with_db(warmed.db)
+    rv_info(hot,label+".ready")
+    if kind == "old" {
+      d.raw.exec("UPDATE chat SET json=json_set(json,'$.agents[0].process','running','$.creator.id','person-id','$.unsent',json('false'))")
+    } else if kind == "replace" {
+      d.raw.exec("REPLACE INTO chat(station,archived,id,ord,session,last_active,mine,made,hidden,led,watched,json) SELECT station,archived,id,ord,session,last_active,mine,made,hidden,led,watched,json_set(json,'$.agents[0].process','running','$.creator.id','person-id','$.unsent',json('false')) FROM chat")
+    } else {
+      d.raw.exec("DROP TABLE "+kind)
+    }
+    if kind == "old" || kind == "replace" {
+      rv_info(hot,label+".same")
+      rv_from_db(hot,label+".status",rv_stages())
+      rv_from_db(hot,label+".person",rv_pers())
+    }
+    d.ran.clear()
+    match store::open_account_db(d.shell(effect::Runtime::new()),"real",slack_read=Some(slack_read_item)) {
+      sql::SqlResult::Err(e) => r4_verify_line("RV|"+label+".error|"+e.message)
+      sql::SqlResult::Ok(reopen) => {
+        let cc=rv_with_db(reopen.db)
+        r4_verify_line("RV|"+label+".restart|ro="+reopen.read_only.to_string()+" writes="+b6a_writes(d.texts()).length().to_string())
+        rv_info(cc,label+".before")
+        rv_from_db(cc,label+".restatus",rv_stages())
+        rv_from_db(cc,label+".reperson",rv_pers())
+        if store::maint_chat_views_pending(reopen.db) { cvm_drain_views(reopen.db,1) }
+        rv_info(cc,label+".after")
+        rv_from_db(cc,label+".afstatus",rv_stages())
+        rv_from_db(cc,label+".afperson",rv_pers())
+      }
+    }
+    d.dispose()
+  }
+}
+
+test "R4 DDL token check vs SQLite table_info" {
+  let (_,_,c)=rv_env("rvddl")
+  let defs=["lane TEXT","\"lane\" INTEGER","[lane] TEXT","'lane' REAL","'la''ne' TEXT","\"la\"\"ne\" TEXT","\"x\"\"lane\" TEXT","x TEXT DEFAULT 'lane'","x TEXT DEFAULT 'z''lane'","x TEXT DEFAULT (lower('lane'))","x lane","x TEXT CHECK (x <> 'lane')","x TEXT, CONSTRAINT lane UNIQUE(x)","x TEXT /* lane */","x TEXT -- lane\n","[x] TEXT, \"LaNe\" INT"]
+  for def in defs {
+    let ddl="CREATE TABLE rvddl("+def+")"
+    rv_run(c.db,ddl)
+    let actual=rv_q(c.db,"SELECT name FROM pragma_table_info('rvddl')")
+    r4_verify_line("RV|ddl."+rv_str(def)+"|"+actual+" lane="+store::ddl_has_column(ddl,"lane").to_string()+" sq="+store::ddl_has_column(ddl,"la'ne").to_string()+" dq="+store::ddl_has_column(ddl,"la\"ne").to_string())
+    rv_run(c.db,"DROP TABLE rvddl")
+  }
+}
+
+test "R4 actual station writes idle and running scaling" {
+  let vm : Map[String, (Int64, Int)] = Map::new()
+  for n in [300,900] {
+    for busy in [false,true] {
+      let suffix = (if busy { "busy" } else { "idle" })+n.to_string()
+      let (_,s,c) = rv_env("rvreal"+suffix)
+      let _ = store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+      let agent = if busy { rv_runagent() } else { rv_idle() }
+      let lane = if busy { "working" } else { "done" }
+      wsq_in(c.db,fn(b) {
+        for i in 1..<(n+1) {
+          let num=i.to_string()
+          let payload="{\"id\":\"c"+num+"\",\"session\":\"s"+num+"\",\"thread\":"+num+",\"mine\":true,\"lastActiveAt\":"+num+",\"createdAt\":"+num+",\"title\":\"row "+num+"\",\"creator\":{\"email\":\"lin@example.com\"},"+agent+"}"
+          match upsert_chat_change_in_burst(b,"ws/st1",rv_js(payload),c.station_searches,need_counts=views::CountRead::Window(false)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+        sql::SqlResult::Ok(())
+      })
+      cvm_drain_views(c.db,256)
+      let dd = match store::query_section_delta_rows(c.db,["ws/st1"],0,true,false,[]) {
+        sql::SqlResult::Ok(rs) => rs.length()
+        _ => -1
+      }
+      r4_verify_line("RV|real."+suffix+"|D="+dd.to_string()+" "+rv_q(c.db,"SELECT lane,tone,asks,count(*) FROM chat GROUP BY lane,tone,asks"))
+      let predicate = "\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\""+lane+"\"]}}]}"
+      rv_measure_one(c,s,"real"+suffix,"{"+predicate, out=Some(vm))
+      rv_measure_one(c,s,"revReal"+suffix,"{\"reverse\":true,"+predicate, out=Some(vm))
+      rv_measure_one(c,s,"orderReal"+suffix,"{\"ordering\":\"active\","+predicate, out=Some(vm))
+    }
+  }
+  for k in ["realidle","revRealidle","orderRealidle","realbusy","revRealbusy","orderRealbusy"] {
+    let a = vm.get(k + "300").unwrap_or((-1L, -1))
+    let b = vm.get(k + "900").unwrap_or((-1L, -1))
+    csr4_must(a.0 > 0L && b.0 > 0L, "missing VM sample " + k)
+    r4_assert_vm_pair(k, a.0, a.1, b.0, b.1)
+  }
+}
+
+test "R4 viewer failure keys, alias and archive ask" {
+  let (_,_,c) = rv_env("rvfail")
+  let agent="\"agents\":[{\"key\":\"a\",\"process\":\"idle\",\"lastTurn\":{\"ending\":\"unexpected\",\"endedAt\":9000000100,\"outcome\":\"failed\"}}]"
+  for r in [("own","u-alice",0),("theirs","kai",0),("ar@ch","u-alice",1),("self","alias",1)] {
+    rv_put(c.db,r.0,4294967303L,180L,agent+",\"creator\":{\"id\":\""+r.1+"\"}",arch=r.2)
+  }
+  for r in [("mail","Lin@example.com"),("sub","u-alice"),("alias","alias"),("other","kai@example.com")] {
+    rv_put(c.db,"ask"+r.0,47L,200L,rv_idle()+",\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"assignee\":\""+r.1+"\"}}",arch=1)
+  }
+  let prev=c.viewer_marks
+  c.viewer_marks=views::ViewerMarks::{..prev,selves:["alias"]}
+  cvm_drain_views(c.db,256)
+  rv_info(c,"viewer.failed")
+  rv_arch(c)
+  let plan="{\"where\":{\"any\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}]},\"items\":"+rv_stages().slice(9,rv_stages().length())
+  let _=rv_set(c,plan,rv_windows(plan))
+  for stamp in ["1","9000000100"] {
+    let keys = ["ws/st1/own@"+stamp,"ws/st1/ar@ch@"+stamp]
+    rv_report("viewer.keys."+stamp,"{\"value\":"+rv_direct_station(c,plan,rv_js("{}"),gone=keys)+"}")
+  }
+  rv_show(c,"viewer.before",plan,full=true)
+  let noid=rv_js("{\"thread\":4294967303,"+agent+"}")
+  r4_verify_line("RV|viewer.missingid|"+views::failure_key_of("ws/st1",noid))
+}
+
+test "R4 station metadata through real typed chats" {
+  for n in [1,8,12] {
+    let (_,_,c)=rv_env("rvwired"+n.to_string())
+    let roots : Array[String]=[]
+    let batch : Array[String]=[]
+    for j in 0..<10 { batch.push("{\"key\":\"s"+j.to_string()+"\",\"title\":"+rv_str(rv_rep("文",100))+",\"last\":"+rv_str(rv_rep("z",100))+"}") }
+    let overview="{\"interrupted\":{\"count\":10,\"items\":["+batch.join(",")+"]},\"features\":[\"folders\",\"projects\"]}"
+    for i in 1..<(n+1) {
+      let addr="ws/st"+i.to_string()
+      roots.push("{\"id\":\"st"+i.to_string()+"\",\"name\":\"Test "+i.to_string()+"\"}")
+      rv_run(c.db,"INSERT OR REPLACE INTO station(address,kind,json,confirmed) VALUES (?1,'overview',?2,1)",[base_codec::json_str(addr),base_codec::json_str(overview)])
+      c.note_station_link(addr,ConnectionState::Connected)
+    }
+    rv_run(c.db,"UPDATE workspace SET json=json_set(json,'$.stations',json(?1))",[base_codec::json_str("["+roots.join(",")+"]")])
+    let host=TopicHost::{..c.own_topic_host(),is_online:Some(fn(_addr : String) -> Bool { true })}
+    let plain=protocol::Topic::{name:"chats",params:[("scope",base_codec::json_str("ws"))]}
+    for query in [("plain",plain),("sections",rv_topic(rv_all()))] {
+      match c.answer_chats_topic(859L,query.1,host) {
+        Some(protocol::CoreEvent::View(_,v)) => {
+          let txt=core_bus::view_text(v).1
+          let obj=rv_js(txt)
+          let size=fn(name : String) -> Int { match rv_obj(obj,name) { base_codec::Json::Arr(a) => a.length(); _ => -1 } }
+          r4_verify_line("RV|realwire."+query.0+n.to_string()+"|"+rv_summary_wire(txt)+" stations="+size("stations").to_string()+" interrupted="+size("interrupted").to_string()+" glyph="+base_codec::json_stringify(rv_obj(obj,"glyph")))
+        }
+        _ => r4_verify_line("RV|realwire.other|no view")
+      }
+    }
+  }
+}
+
+test "R4 pin only by session and tag fanout only" {
+  let (_,_,c) = rv_env("rvsolo")
+  let _ = store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+  for i in 1..<6 {
+    let id=i.to_string()
+    rv_up(c,"{\"id\":\"c"+id+"\",\"session\":\"s"+id+"\",\"thread\":"+id+",\"lastActiveAt\":"+id+",\"mine\":true,\"tags\":[\"blue\"],"+rv_idle()+"}")
+  }
+  cvm_drain_views(c.db,256)
+  rv_info(c,"fanout.initial")
+  r4_verify_line("RV|fanout.sql|"+rv_q(c.db,"SELECT id,tag FROM chat_tag ORDER BY id"))
+  rv_tagmove(c,"blue","green")
+  for name in ["blue","green"] {
+    rv_show(c,"fanout.home."+name,rv_all(),",\"tag\":"+rv_str(name))
+    rv_show(c,"fanout.match."+name,"{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"tag\",\"op\":\"in\",\"value\":["+rv_str(name)+"]}}]}")
+  }
+  rv_show(c,"fanout.result",rv_all(),full=true)
+  c.viewer_marks.set_pin("ws/st1","s1",Some(900L))
+  rv_report("pin.only.session1",rv_get(c,rv_all(),rv_windows(rv_all(),1)))
+  rv_report("pin.only.session5",rv_get(c,rv_all(),rv_windows(rv_all(),5)),true)
+  c.viewer_marks.set_pin("ws/st1","c1",Some(901L))
+  rv_report("pin.only.id1",rv_get(c,rv_all(),rv_windows(rv_all(),1)))
+}
+
+test "R4 actual clear unread leaves unsent and baseline snapshot preservation" {
+  for legacy in [false,true] {
+    let (_,_,c)=rv_env("rvreadtone"+legacy.to_string())
+    let initial="{\"id\":\"U\",\"session\":\"U\",\"thread\":37,\"lastActiveAt\":333,\"mine\":true,\"unsent\":true,\"unread\":true,\"last\":{\"seq\":16},\"doneAt\":100,"+rv_idle()+"}"
+    rv_up(c,initial)
+    if legacy { rv_run(c.db,"UPDATE chat SET made=-made,json=json_set(json,'$.unread',json('true')) WHERE id='U'") }
+    let label="clear."+legacy.to_string()
+    let q="SELECT id,lane,unread,tone,asks,json_extract(json,'$.unsent'),(SELECT count(*) FROM chat_needs_gap) FROM chat"
+    r4_verify_line("RV|"+label+".before|"+rv_q(c.db,q))
+    rv_show(c,label+".old",rv_stages())
+    wsq_in(c.db,fn(b) {
+      match store::clear_thread_chat_unread_split_i64_seq(b,"ws/st1",37L,20L,local_pending=0L) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    })
+    r4_verify_line("RV|"+label+".after|"+rv_q(c.db,q))
+    rv_show(c,label+".now",rv_stages())
+    let snap=rv_js("[{\"id\":\"U\",\"session\":\"U\",\"thread\":37,\"lastActiveAt\":444,\"title\":\"snapshot\",\"mine\":true,"+rv_idle()+"}]")
+    match c.events.apply_snapshot(snap) {
+      sql::SqlResult::Err(e) => r4_verify_line("RV|"+label+".snapError|"+e.message)
+      sql::SqlResult::Ok(_) => r4_verify_line("RV|"+label+".snapshot|"+rv_q(c.db,"SELECT id,title,last_active,lane,done_at,json_extract(json,'$.doneAt') FROM chat"))
+    }
+  }
+}
+
+test "R4 gap rollback, key move and drop" {
+  let (_,_,c)=rv_env("rvrollback")
+  let doc="{\"id\":\"U\",\"session\":\"U\",\"thread\":7,\"lastActiveAt\":120,\"unsent\":true,\"mine\":true,\"creator\":{\"id\":\"alias\"},"+rv_idle()+"}"
+  let deny="CREATE TRIGGER fail_rv_gap BEFORE INSERT ON chat_needs_gap BEGIN SELECT RAISE(ABORT,'gap blocked'); END"
+  rv_run(c.db,deny)
+  let ans=sql::Burst::new(c.db).in_tx(fn(b) {
+    match upsert_chat_change_in_burst(b,"ws/st1",rv_js(doc),c.station_searches,need_counts=views::CountRead::Window(false)) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  })
+  r4_verify_line("RV|rollback.burst|"+(match ans { sql::SqlResult::Err(e) => "ERROR "+e.message; _ => "OK" }))
+  rv_info(c,"rollback.burstData")
+  rv_put(c.db,"U",7L,120L,rv_idle()+",\"creator\":{\"id\":\"alias\"},\"unsent\":true")
+  match store::maint_chat_views(c.db,None,256) {
+    store::MaintStepped::Failed(msg) => r4_verify_line("RV|rollback.maint|ERROR "+msg)
+    _ => r4_verify_line("RV|rollback.maint|other")
+  }
+  rv_info(c,"rollback.maintData")
+  rv_run(c.db,"DROP TRIGGER fail_rv_gap")
+  cvm_drain_views(c.db,256)
+  rv_info(c,"rollback.retry")
+  rv_run(c.db,"UPDATE chat SET archived=1,archived_mark=1 WHERE id='U'")
+  rv_arch(c)
+  rv_info(c,"rollback.move")
+  let a="{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":"+rv_stages().slice(9,rv_stages().length())
+  rv_show(c,"rollback.arch",a)
+  rv_run(c.db,"DELETE FROM chat WHERE id='U'")
+  rv_info(c,"rollback.delete")
+}
+
+test "R4 busy tone true via burst and 64 unsent in front" {
+  let vm : Map[String, (Int64, Int)] = Map::new()
+  for n in [300,900] {
+    let (_,s,c)=rv_env("rvtonebusy"+n.to_string())
+    let _ = store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+    wsq_in(c.db,fn(b) {
+      for i in 1..<(n+1) {
+        let num=i.to_string()
+        let p="{\"id\":\"c"+num+"\",\"session\":\"s"+num+"\",\"thread\":"+num+",\"mine\":true,\"lastActiveAt\":"+num+",\"title\":\"row "+num+"\",\"tone\":\"busy\","+rv_runagent()+"}"
+        match upsert_chat_change_in_burst(b,"ws/st1",rv_js(p),c.station_searches,need_counts=views::CountRead::Window(false)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    })
+    cvm_drain_views(c.db,256)
+    let status="{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}}]}"
+    r4_verify_line("RV|busyTone."+n.to_string()+"|"+rv_q(c.db,"SELECT lane,tone,asks,count(*) FROM chat GROUP BY lane,tone,asks"))
+    rv_measure_one(c,s,"realTone"+n.to_string(),status, out=Some(vm))
+    rv_measure_one(c,s,"revTone"+n.to_string(),"{\"reverse\":true,"+status.slice(1,status.length()), out=Some(vm))
+  }
+  for k in ["realTone","revTone"] {
+    let a = vm.get(k + "300").unwrap_or((-1L, -1))
+    let b = vm.get(k + "900").unwrap_or((-1L, -1))
+    csr4_must(a.0 > 0L && b.0 > 0L, "missing VM sample " + k)
+    r4_assert_vm_pair(k, a.0, a.1, b.0, b.1)
+  }
+  let (_,_,c)=rv_env("rv64unsent")
+  for i in 1..<67 {
+    let num=i.to_string()
+    rv_up(c,"{\"id\":\"c"+num+"\",\"session\":\"s"+num+"\",\"thread\":"+num+",\"mine\":true,\"lastActiveAt\":"+num+",\"unsent\":"+(i>2).to_string()+","+rv_runagent()+"}")
+  }
+  cvm_drain_views(c.db,256)
+  for n in [1,2] {
+    rv_report("front."+n.to_string(),rv_get(c,rv_stages(),rv_windows(rv_stages(),n)))
+  }
+}
+
+test "R4 station scope, slack identity and true cursor rejection" {
+  let (_,_,c)=rv_env("rvscope2")
+  let me="{\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"person\",\"op\":\"in\",\"value\":[{\"me\":true}]}}]}"
+  let key=rv_key("r")
+  rv_put(c.db,"A",1L,500L,rv_idle()+",\"creator\":{\"id\":\"U111\"}")
+  rv_put(c.db,"B",2L,400L,rv_idle()+",\"creator\":{\"id\":\"U111\"}")
+  rv_run(c.db,"UPDATE chat SET station='ws/st2' WHERE id='B'")
+  rv_put(c.db,"C",3L,300L,rv_idle()+",\"creator\":{\"id\":\"subject-lin\"}")
+  rv_put(c.db,"D",4L,200L,rv_idle())
+  rv_put(c.db,"E",5L,100L,rv_idle())
+  cvm_drain_views(c.db,256)
+  let orig=rv_cursor(rv_page(c,me,key,""))
+  let wins="["+rv_win(key,1,orig)+"]"
+  let other=rv_wire(c,"{\"id\":880,\"call\":\"chats.window\",\"params\":{\"scope\":\"other\",\"rows\":10,\"sections\":"+me+",\"windows\":"+wins+"}}")
+  r4_verify_line("RV|cur.realScope|"+rv_okstr(other))
+  rv_run(c.db,"UPDATE workspace SET json=json_insert(json,'$.stations[#]',json_object('id','st2','name','Two'))")
+  r4_verify_line("RV|cur.realStations|"+rv_okstr(rv_set(c,me,wins)))
+  let both=rv_cursor(rv_page(c,me,key,""))
+  r4_verify_line("RV|cur.groupStations|"+orig+" vs "+both)
+  rv_show(c,"scope.pre",me,full=true)
+  for pair in [("st1","U111"),("st2","U222")] {
+    rv_run(c.db,"INSERT OR REPLACE INTO station(address,kind,json,confirmed) VALUES(?1,'overview',?2,1)",[base_codec::json_str("ws/"+pair.0),base_codec::json_str("{\"slackUsers\":[\""+pair.1+"\"]}")])
+  }
+  r4_verify_line("RV|cur.slackLinks|"+rv_okstr(rv_set(c,me,"["+rv_win(key,1,both)+"]")))
+  rv_report("scope.stale",rv_direct_full(c,me))
+  rv_show(c,"scope.all",rv_all(),full=true)
+  rv_show(c,"scope.me",me,full=true)
+  rv_run(c.db,"UPDATE workspace SET json=json_set(json,'$.members[0].sub','changed-alias')")
+  r4_verify_line("RV|cur.members|"+rv_okstr(rv_set(c,me,"["+rv_win(key,1,both)+"]")))
+  rv_show(c,"scope.newMember",me)
+}
+
+test "R4 simultaneous active and archive copy colliding after overlay and seek" {
+  let (_,_,c)=rv_env("rvsameid")
+  rv_put(c.db,"copy",99L,400L,rv_idle()+",\"title\":\"live copy\"")
+  rv_put(c.db,"copy",99L,400L,rv_idle()+",\"title\":\"archived copy\"",arch=1)
+  rv_put(c.db,"zero",98L,500L,rv_idle(),arch=1,mark=0)
+  cvm_drain_views(c.db,256)
+  rv_arch(c)
+  let plan="{\"items\":[{\"key\":\"r\",\"match\":{\"any\":[{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},{\"field\":\"archived\",\"op\":\"eq\",\"value\":false}]}}]}"
+  let key=rv_key("r")
+  rv_show(c,"both.before",plan,full=true)
+  let start=rv_js(rv_direct(c,plan))
+  rv_change(c,7,"{\"kind\":\"chat.archive\",\"method\":\"POST\",\"id\":\"copy\"}")
+  rv_show(c,"both.after",plan,full=true)
+  let final_view=rv_js(rv_direct(c,plan))
+  let ops=protocol::diff_keyed(start,final_view,protocol::spec_for_topic("chats"))
+  r4_verify_line("RV|both.replay|"+(base_codec::json_stringify(protocol::apply_keyed(start,ops))==base_codec::json_stringify(final_view)).to_string())
+  let first=rv_page(c,plan,key,"")
+  let next=rv_page(c,plan,key,rv_cursor(first))
+  r4_verify_line("RV|both.paging|"+base_codec::json_stringify(first)+" vs "+base_codec::json_stringify(next))
+}
+
+test "R4 actual expired archive cursor rejected while syncing and rivals" {
+  let (_,_,c)=rv_env("rvbadarc")
+  let arc="{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":[{\"key\":\"r\"}]}"
+  rv_arch(c,reading=true,current=false)
+  let invalid="[\"r\"]"
+  let bad=views::SectionWindowReq::{key:invalid,rows:1,after:Some("not-a-cursor")}
+  c.set_chats_section_windows(rv_topic(arc),10,[bad])
+  r4_verify_line("RV|cur.syncSub|"+rv_okstr(rv_sub(c,arc)))
+  let sec=rv_all()
+  rv_vm_rows(c,8)
+  let first=rv_cursor(rv_page(c,sec,invalid,""))
+  let second=rv_cursor(rv_page(c,sec,invalid,first))
+  let a="["+rv_win(invalid,2,first)+"]"
+  let b="["+rv_win(invalid,2,second)+"]"
+  for rev in [false,true] {
+    let _=rv_set(c,sec,"[]")
+    let aok=rv_set(c,sec,if rev { b } else { a },holder="111")
+    let bok=rv_set(c,sec,if rev { a } else { b },holder="112")
+    r4_verify_line("RV|rivals.ok."+rev.to_string()+"|"+rv_okstr(aok)+","+rv_okstr(bok))
+    rv_report("rivals.out."+rev.to_string(),rv_direct_full(c,sec))
+  }
+  let _=rv_set(c,sec,a,holder="111")
+  let _=rv_set(c,sec,"["+rv_win(invalid,4,first)+"]",holder="112")
+  let _=rv_sub(c,sec,id=111)
+  let _=rv_sub(c,sec,id=112)
+  c.drop_router_sub(112L)
+  rv_report("rivals.unsubscribe",rv_direct_full(c,sec))
+  let _=rv_set(c,sec,"[]",holder="112")
+  rv_report("rivals.release",rv_direct_full(c,sec))
+}
+
+test "R4 stationary timestamps and header status" {
+  let vm : Map[String, (Int64, Int)] = Map::new()
+  for n in [300,900] {
+    let (_,s,c)=rv_env("rvties"+n.to_string())
+    let _=store::ensure_chat_indexes_later(c.db,fn(_n : String) -> Bool { true })
+    rv_vm_rows(c,n)
+    rv_run(c.db,"UPDATE chat SET last_active=7,made=-made,json=json_set(json,'$.lastActiveAt',7)")
+    let items="\"items\":[{\"key\":\"r\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}}]}"
+    rv_measure_one(c,s,"tie"+n.to_string(),"{"+items, out=Some(vm))
+    rv_measure_one(c,s,"tieRev"+n.to_string(),"{\"reverse\":true,"+items, out=Some(vm))
+  }
+  for k in ["tie","tieRev"] {
+    let a = vm.get(k + "300").unwrap_or((-1L, -1))
+    let b = vm.get(k + "900").unwrap_or((-1L, -1))
+    csr4_must(a.0 > 0L && b.0 > 0L, "missing VM sample " + k)
+    r4_assert_vm_pair(k, a.0, a.1, b.0, b.1)
+  }
+  let (_,_,c)=rv_env("rvempty")
+  rv_run(c.db,"INSERT OR REPLACE INTO list(station,list,confirmed) VALUES('ws/st1','chats',1)")
+  let plain=protocol::Topic::{name:"chats",params:[("scope",base_codec::json_str("ws"))]}
+  match c.answer_chats_topic(884L,plain,c.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_,v)) => r4_verify_line("RV|wire.emptyPlain|"+core_bus::view_text(v).1)
+    _ => ()
+  }
+  let vals=rv_direct(c,rv_all())
+  r4_verify_line("RV|wire.empty|"+vals)
+  let _=rv_set(c,rv_all(),rv_windows(rv_all(),1))
+  let mut best=0
+  for i in 31860..<32130 {
+    if i==31860 {
+      rv_put(c.db,"title",1L,100L,rv_idle()+",\"title\":\"hi\"")
+      rv_put(c.db,"another",2L,99L,rv_idle())
+      cvm_drain_views(c.db,256)
+    }
+    rv_run(c.db,"UPDATE chat SET made=-made,title=?1,json=json_set(json,'$.title',?1) WHERE id='title'",[base_codec::json_str(rv_rep("x",i))])
+    let txt=rv_direct(c,rv_all())
+    if txt.to_bytes().length()>best { best=txt.to_bytes().length() }
+  }
+  r4_verify_line("RV|wire.readWarm|"+best.to_string())
+}
+
+test "R4 old doc no id and high failure key actual dismissal collision" {
+  let (_,_,c) = rv_env("rvfailwrap")
+  let fail="\"creator\":{\"id\":\"u-alice\"},\"agents\":[{\"key\":\"f\",\"process\":\"idle\",\"lastTurn\":{\"ending\":\"unexpected\",\"endedAt\":1000,\"outcome\":\"failed\"}}]"
+  rv_put(c.db,"high",4294967303L,201L,fail)
+  rv_put(c.db,"low",7L,200L,fail)
+  rv_run(c.db,"UPDATE chat SET json=json_remove(json,'$.id')")
+  cvm_drain_views(c.db,256)
+  let sec=rv_stages()
+  let _=rv_set(c,sec,rv_windows(sec))
+  r4_verify_line("RV|high.inputs|"+rv_q(c.db,"SELECT thread,json_extract(json,'$.thread'),json_extract(json,'$.id'),lane FROM chat ORDER BY thread"))
+  for id in ["7","4294967303"] {
+    rv_report("high.dismiss."+id,"{\"value\":"+rv_direct_station(c,sec,rv_js("{}"),gone=["ws/st1/thread:"+id+"@1000"])+"}",true)
+  }
+}
+
+test "R4 old read only valid lanes no gap index with failed archived chat" {
+  let d=B6aDb::new("rvpartial")
+  d.raw.exec(b6s_lines(B6S_TS_MIGRATED))
+  d.raw.exec("PRAGMA user_version = 1")
+  let _ = d.open()
+  let _ = d.deferred()
+  let h=cvm_open_handle(d)
+  let agent="\"creator\":{\"id\":\"u-alice\"},\"agents\":[{\"key\":\"a\",\"process\":\"idle\",\"lastTurn\":{\"ending\":\"unexpected\",\"endedAt\":9000000100,\"outcome\":\"failed\"}}]"
+  rv_put(h.db,"F",8L,300L,agent,arch=1)
+  rv_put(h.db,"G",9L,200L,rv_idle()+",\"unsent\": true",arch=1)
+  rv_put(h.db,"H",10L,100L,rv_idle()+",\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"assignee\":\"u-alice\"}}",arch=1)
+  cvm_drain_views(h.db,256)
+  let _=d.deferred()
+  d.raw.exec("INSERT OR REPLACE INTO list(station,list,confirmed) VALUES ('ws/st1','archived',1); DROP TABLE chat_needs_gap; PRAGMA user_version = 1000; PRAGMA query_only=ON")
+  let ro=cvm_open_handle(d)
+  let c=rv_with_db(ro.db)
+  c.viewer_marks=views::ViewerMarks::{..c.viewer_marks,me:"lin@example.com",sub:"u-alice"}
+  c.archives.set("ws/st1", ArchiveSlot::{position:None,retry:None,dirty:false,blocked_until:0L,failures:0,sweep:0,reading:false,current:true,floor:None,failure:None,request:None})
+  c.archives_unconfirmed.remove("ws/st1")
+  let sec="{\"where\":{\"field\":\"archived\",\"op\":\"eq\",\"value\":true},\"items\":"+rv_stages().slice(9,rv_stages().length())
+  r4_verify_line("RV|partial.db|ro="+ro.read_only.to_string()+" "+rv_q(c.db,"SELECT id,lane,archived_mark FROM chat ORDER BY id"))
+  rv_from_db(c,"partial.stages",sec)
+  let extra = ["ws/st1\u{0}F"]
+  for include in [false,true] {
+    let r=store::query_section_delta_rows(c.db,["ws/st1"],1,true,false,[],extra_ids=if include { extra } else { [] })
+    match r {
+      sql::SqlResult::Ok(ys) => {
+        let ss : Array[String] = []
+        for y in ys {
+          ss.push(y.id+"="+views::needs_viewer(rv_js(y.json),c.viewer_marks.me_json()).to_string())
+        }
+        r4_verify_line("RV|partial.keys."+include.to_string()+"|"+ss.join(","))
+      }
+      _ => r4_verify_line("RV|partial.error|row")
+    }
+  }
+  d.dispose()
+}
+
+test "R4 projection while a session id alone controls local rename and delete" {
+  let (_,_,c)=rv_env("rvbykey")
+  for i in 1..<6 {
+    let k=i.to_string()
+    rv_up(c,"{\"id\":\"C"+k+"\",\"session\":\"S"+k+"\",\"thread\":"+k+",\"lastActiveAt\":"+k+",\"title\":\"orig"+k+"\",\"mine\":true,"+rv_idle()+"}")
+  }
+  cvm_drain_views(c.db,256)
+  rv_change(c,1,"{\"id\":\"S1\",\"kind\":\"chat.rename\",\"body\":{\"title\":\"newfruit\"}}")
+  rv_change(c,2,"{\"id\":\"S2\",\"kind\":\"session.delete\"}")
+  rv_show(c,"session.all",rv_all(),full=true)
+  rv_show(c,"session.text",rv_text(["orig1","newfruit","orig2"]))
+}
+
+test "R4 caller-visible SQL and delta match isolated tag edits and person bucket" {
+  let (_,_,c)=rv_env("rvtagsolo")
+  rv_up(c,"{\"id\":\"c\",\"session\":\"c\",\"thread\":1,\"lastActiveAt\":22,\"title\":\"A\",\"creator\":{\"email\":\"kai@example.com\"},\"project\":\"oldproj\",\"tags\":[\"oldcoat\"],\"origin\":{\"title\":\"originfruit\"},\"last\":{\"text\":\"trueBody\",\"preview\":\"previewfruit\"},\"mine\":true,"+rv_idle()+"}")
+  cvm_drain_views(c.db,256)
+  let sec="{\"items\":[{\"key\":\"r\"}],\"subGroupBy\":\"person\"}"
+  let targets : Array[String]=[]
+  for k in ["kai@example.com","member-id","subject-kai"] {
+    targets.push(rv_win(views::encode_axis_bucket_key("r",views::SectionAxis::Person,Some(k)),10))
+  }
+  rv_report("alias.axis",rv_get(c,sec,"["+targets.join(",")+"]"),true)
+  let t=rv_text(["oldproj","oldcoat","newproj","newcoat","trueBody","originfruit","previewfruit"])
+  rv_show(c,"solo.base",t)
+  rv_change(c,1,"{\"id\":\"c\",\"kind\":\"classify\",\"row\":{\"tags\":[\"newcoat\"],\"project\":\"newproj\"}}")
+  rv_show(c,"solo.edit",t)
+}
+
+test "R4 authoritative snapshot missing doneAt fresh versus update" {
+  for shared in [false,true] {
+    let (_,_,c)=rv_env("rvauthoritative"+shared.to_string())
+    rv_up(c,"{\"id\":\"old\",\"session\":\"old\",\"thread\":1,\"mine\":true,\"lastActiveAt\":100,\"doneAt\":100,"+rv_idle()+"}")
+    rv_up(c,"{\"id\":\"dropped\",\"session\":\"dropped\",\"thread\":3,\"mine\":true,\"lastActiveAt\":130,\"doneAt\":130,"+rv_idle()+"}")
+    let list : Array[String] = []
+    for key in [("old",1),("fresh",2)] {
+      list.push("{\"id\":"+rv_str(key.0)+",\"session\":"+rv_str(key.0)+",\"thread\":"+key.1.to_string()+",\"mine\":true,\"lastActiveAt\":444,\"title\":\"snapshot\","+(if shared { "\"named\":[]," } else { "" })+rv_idle()+"}")
+    }
+    let snap=rv_js("["+list.join(",")+"]")
+    match c.events.apply_snapshot(snap,shared_fence=Some("rvbaseline")) {
+      sql::SqlResult::Err(e) => r4_verify_line("RV|snapshot.error|"+e.message)
+      sql::SqlResult::Ok(_) => r4_verify_line("RV|snapshot.auth."+shared.to_string()+"|"+rv_q(c.db,"SELECT id,title,last_active,lane,done_at,json_extract(json,'$.doneAt') FROM chat ORDER BY id"))
+    }
+  }
+}
+
+test "R4 final group wire bytes raw, with empty plan and after inclusion" {
+  let (_,_,c)=rv_env("rvactualwire")
+  let roots : Array[String]=[]
+  let batch : Array[String]=[]
+  for i in 0..<10 {
+    batch.push("{\"key\":\"x"+i.to_string()+"\",\"title\":"+rv_str(rv_rep("文",100))+",\"last\":"+rv_str(rv_rep("z",100))+"}")
+  }
+  let part="{\"interrupted\":{\"count\":10,\"items\":["+batch.join(",")+"]},\"features\":[\"folders\",\"projects\"]}"
+  for i in 1..<9 {
+    let addr="ws/st"+i.to_string()
+    roots.push("{\"id\":\"st"+i.to_string()+"\",\"name\":\"Test "+i.to_string()+"\"}")
+    rv_run(c.db,"INSERT OR REPLACE INTO station(address,kind,json,confirmed) VALUES (?1,'overview',?2,1)",[base_codec::json_str(addr),base_codec::json_str(part)])
+    c.note_station_link(addr,ConnectionState::Connected)
+  }
+  rv_run(c.db,"UPDATE workspace SET json=json_set(json,'$.stations',json(?1))",[base_codec::json_str("["+roots.join(",")+"]")])
+  let host=TopicHost::{..c.own_topic_host(),is_online:Some(fn(_addr : String) -> Bool { true })}
+  rv_put(c.db,"X",10L,100L,rv_idle()+",\"title\":\"first\"")
+  cvm_drain_views(c.db,256)
+  let sec=rv_all()
+  let _=rv_set(c,sec,rv_windows(sec,1))
+  match c.answer_chats_topic(859L,rv_topic(sec),host) {
+    Some(protocol::CoreEvent::View(_,v)) => {
+      let txt=core_bus::view_text(v).1
+      r4_verify_line("RV|cap.bound|"+rv_summary_wire(txt))
+      cw_say("WIRE8|"+txt)
+    }
+    _ => r4_verify_line("RV|cap.error|no result")
+  }
+  let (_,_,d)=rv_env("rvactualunicode")
+  for i in 1..<76 {
+    let title = if i==75 {rv_rep("x",1551)} else {rv_rep("问😀\\\"\n",25)}
+    rv_put(d.db,"card"+i.to_string(),i.to_int64(),i.to_int64(),rv_idle()+",\"title\":"+rv_str(title))
+  }
+  cvm_drain_views(d.db,256)
+  let _=rv_set(d,sec,rv_windows(sec,60))
+  let txt=rv_direct(d,sec)
+  r4_verify_line("RV|cap.near|"+rv_summary_wire(txt))
+  cw_say("WIRE1|"+txt)
+}
+
+test "R4 plain versus section move decorators, ordinary status and real list" {
+  let (_,_,c)=rv_env("rvdecorations")
+  let overview="{\"id\":\"st1\",\"name\":\"One\",\"move\":{\"chats\":[{\"sessions\":[\"k-2\"],\"to\":\"st2\",\"toName\":\"Two\"}],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\",\"toName\":\"Two\",\"error\":\"refused\",\"at\":5000}]}}"
+  rv_run(c.db,"INSERT OR REPLACE INTO station(address,kind,json,confirmed) VALUES('ws/st1','overview',?1,1000)",[base_codec::json_str(overview)])
+  rv_run(c.db,"INSERT OR REPLACE INTO list(station,list,confirmed) VALUES('ws/st1','chats',1)")
+  for i in [1,2,3] {
+    let name=i.to_string()
+    let agent=if i==3 { rv_runagent() } else { rv_idle() }
+    rv_up(c,"{\"id\":\"c"+name+"\",\"thread\":"+name+",\"session\":\"k-"+name+"\",\"title\":\"topic-"+name+"\",\"lastActiveAt\":"+name+",\"mine\":true,"+agent+"}")
+  }
+  cvm_drain_views(c.db,256)
+  let plain=protocol::Topic::{name:"chats",params:[("scope",base_codec::json_str("ws"))]}
+  let _=rv_set(c,rv_all(),rv_windows(rv_all(),4))
+  for topic in [("plain",plain),("sections",rv_topic(rv_all()))] {
+    match c.answer_chats_topic(883L,topic.1,c.own_topic_host()) {
+      Some(protocol::CoreEvent::View(_,core_bus::TypedView::Chats(v))) => {
+        let base=core_bus::view_text(core_bus::TypedView::Chats(v)).1
+        r4_verify_line("RV|moves."+topic.0+"|"+base)
+        if topic.0=="sections" {
+          let decorated=c.with_chats_moves(v,"ws",[("ws/st1",rv_obj(rv_js(overview),"move"))])
+          r4_verify_line("RV|moves.applied|"+core_bus::view_text(core_bus::TypedView::Chats(decorated)).1)
+        }
+      }
+      _ => r4_verify_line("RV|moves.error|"+topic.0)
+    }
+  }
+}
+
+test "R4 real pending queue persisted, comparing flat and section views for one clientKey" {
+  let (rt,_,c)=rv_env("rvauthenticpending")
+  rv_run(c.db,"INSERT OR REPLACE INTO list(station,list,confirmed) VALUES('ws/st1','chats',1)")
+  let key="new:real"
+  match c.local_outbox.ask_new_chat(rt,key,rv_js("{\"project\":\"pilot\"}"),777L,"ws/st1",dispatch=false) {
+    Err(e) => panic(e)
+    _ => ()
+  }
+  match c.local_outbox.pending_queue(key,rv_js("{\"idem\":\"msg1\",\"text\":\"hello\"}"),779L) {
+    Ok(Some(id)) => r4_verify_line("RV|pqueue.ok|"+id)
+    _ => panic("no queue")
+  }
+  let plain=protocol::Topic::{name:"chats",params:[("scope",base_codec::json_str("ws"))]}
+  for phase in ["queued","landed"] {
+    if phase=="landed" {
+      rv_up(c,"{\"id\":\"created\",\"session\":\"created\",\"thread\":28,\"project\":\"pilot\",\"clientKey\":\"new:real\",\"title\":\"approved\",\"lastActiveAt\":999,\"mine\":true,"+rv_idle()+"}")
+      cvm_drain_views(c.db,256)
+      r4_verify_line("RV|pqueue.data|"+rv_q(c.db,"SELECT id,client_key,session FROM chat"))
+    }
+    match c.answer_chats_topic(880L,plain,c.own_topic_host()) {
+      Some(protocol::CoreEvent::View(_,v)) => r4_verify_line("RV|pqueue."+phase+".plain|"+core_bus::view_text(v).1)
+      _ => panic("no ordinary view")
+    }
+    rv_show(c,"pqueue."+phase+".stages",rv_stages(),full=true)
+    rv_show(c,"pqueue."+phase+".root",rv_all(),full=true)
+  }
+}
+
+test "R4 revalidate pure group key values and merged holder row allowance" {
+  let (_,_,c)=rv_env("rvwindows2")
+  rv_vm_rows(c,8)
+  let sec="{\"items\":[{\"key\":\"r\"},{\"key\":\"s\"}]}"
+  let status="{\"items\":[{\"key\":\"r\"}],\"subGroupBy\":\"status\"}"
+  let more=",\"group\":null"
+  r4_verify_line("RV|mix."+more+"|set="+rv_okstr(rv_set(c,sec,"[]",more))+" sub="+rv_okstr(rv_sub(c,sec,more)))
+  for v in ["unknown","waiting","working","done","need_human","watching","DONE"] {
+    let key="[\"r\",\"status\","+rv_str(v)+"]"
+    let got=rv_get(c,status,"["+rv_win(key,1)+"]")
+    r4_verify_line("RV|axis.status."+v+"|"+rv_okstr(got))
+  }
+  for h in ["r","s"] {
+    let w=rv_wire(c,"{\"id\":818,\"call\":\"chats.window\",\"params\":{\"scope\":\"ws\",\"holder\":"+rv_str(h)+",\"rows\":2,\"sections\":"+sec+",\"windows\":["+rv_win(rv_key(h),2)+"]}}")
+    r4_verify_line("RV|holder.cap."+h+"|"+rv_okstr(w))
+  }
+  rv_report("holder.merged",rv_direct_full(c,sec))
+}

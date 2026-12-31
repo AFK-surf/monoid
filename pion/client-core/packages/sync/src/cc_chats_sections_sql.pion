@@ -1,0 +1,1118 @@
+// SQL compiler & indexed pushdown executor for unified `chats` `sections` queries in `sync`.
+// Keeps `store` free of any reverse dependency on `views`.
+
+import "base_codec"
+import "session_state"
+import "sql"
+import "store"
+import "views"
+
+fn sec_sql_ph(params : Array[sql::SqlParam], p : sql::SqlParam) -> String {
+  params.push(p)
+  "?" + params.length().to_string()
+}
+
+fn sec_sql_in_str(params : Array[sql::SqlParam], col : String, vals : Array[String]) -> String {
+  if vals.length() == 0 {
+    return "0 = 1"
+  }
+  let phs : Array[String] = []
+  for v in vals {
+    phs.push(sec_sql_ph(params, sql::SqlParam::Text(v)))
+  }
+  col + " IN (" + phs.join(",") + ")"
+}
+
+fn sec_escape_like(s : String) -> String {
+  let bytes = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b == 92 || b == 37 || b == 95 {
+      sb.write_byte(92.to_byte())
+    }
+    sb.write_byte(bytes[i])
+  }
+  "%" + sb.to_string() + "%"
+}
+
+fn sec_time_expr(cols : store::ChatColExprs, w : views::SectionWhen) -> String {
+  match w {
+    views::SectionWhen::Created => cols.created_at
+    views::SectionWhen::Active => "c.last_active"
+    views::SectionWhen::DoneAt => cols.done_at
+  }
+}
+
+fn sec_norm_person_sql(s : String) -> String {
+  session_state::ascii_lower_utf8(s.trim())
+}
+
+fn sec_sort_strings(xs : Array[String]) -> Array[String] {
+  let out = xs.copy()
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && cur < out[j - 1] {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = cur
+  }
+  out
+}
+
+fn sec_fnv1a_str(s : String) -> String {
+  let bytes = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  for i in 0..<bytes.length() {
+    h = h ^ (bytes[i].to_int().to_int64() & 255L)
+    h = h * 1099511628211L
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for shift in [60, 56, 52, 48, 44, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4, 0] {
+    let nib = ((h >> shift) & 15L).to_int()
+    sb.write_char(hex.code_unit_at(nib).unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+fn sec_cursor_valid_for_bucket(
+  cur : views::SectionCursor,
+  stations : Array[String],
+  plan : views::SectionsPlan,
+  bk : views::SectionBucketKey,
+) -> Bool {
+  if !stations.contains(cur.station) { return false }
+  let (wl, wa) = views::section_bucket_domains(plan, bk)
+  if cur.archived == 0 && !wl { return false }
+  if cur.archived == 1 && !wa { return false }
+  true
+}
+
+fn sec_add_member_aliases(m : base_codec::Json, add : (String) -> Unit) -> Unit {
+  for f in ["email", "id", "sub"] {
+    match base_codec::json_get(m, f) {
+      Some(base_codec::Json::Str(v)) => add(v)
+      _ => ()
+    }
+  }
+}
+
+/// Build per-station viewer identity aliases (never merges `slackUsers` across different stations).
+fn sec_viewer_keys_for_station(email : String, marks : views::ViewerMarks, station : String) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(s : String) -> Unit {
+    let k = sec_norm_person_sql(s)
+    if k.length() > 0 && !out.contains(k) { out.push(k) }
+  }
+  add(email)
+  add(marks.me)
+  add(marks.sub)
+  for k in marks.selves { add(k) }
+  for su in marks.xshare_slack_users(station) { add(su) }
+  let seeds = out.copy()
+  for seed in seeds {
+    if marks.member_index.of_email_ascii(seed) is Some(m) { sec_add_member_aliases(m, add) }
+    if marks.member_index.of_id_ascii(seed) is Some(m) { sec_add_member_aliases(m, add) }
+  }
+  out
+}
+
+/// Build normalized member directory alias table (`email`/`id`/`sub` -> all aliases for that member).
+fn sec_build_person_aliases(marks : views::ViewerMarks) -> Map[String, Array[String]] {
+  let map : Map[String, Array[String]] = Map::new()
+  for m in marks.members {
+    let group : Array[String] = []
+    let add = fn(s : String) -> Unit {
+      let k = sec_norm_person_sql(s)
+      if k.length() > 0 && !group.contains(k) { group.push(k) }
+    }
+    sec_add_member_aliases(m, add)
+    if group.length() <= 1 { continue }
+    let sorted = sec_sort_strings(group)
+    for k in sorted {
+      match map.get(k) {
+        None => map.set(k, sorted.copy())
+        Some(prev) => {
+          for v in sorted {
+            if !prev.contains(v) { prev.push(v) }
+          }
+        }
+      }
+    }
+  }
+  map
+}
+
+fn sec_expand_row_persons(persons : Array[String], aliases : Map[String, Array[String]]) -> Array[String] {
+  if persons.length() == 0 || aliases.length() == 0 {
+    return persons.copy()
+  }
+  let out : Array[String] = []
+  for p in persons {
+    let np = sec_norm_person_sql(p)
+    if np.length() > 0 && !out.contains(np) { out.push(np) }
+    if aliases.get(np) is Some(xs) {
+      for x in xs {
+        if !out.contains(x) { out.push(x) }
+      }
+    }
+  }
+  out
+}
+
+fn sec_viewer_me_json_for_station(email : String, marks : views::ViewerMarks, aliases : Array[String]) -> base_codec::Json {
+  let mj = marks.me_json()
+  let mut me_id = ""
+  let mut me_em = email.trim()
+  if mj is base_codec::Json::Obj(_) {
+    match base_codec::json_get(mj, "id") {
+      Some(base_codec::Json::Str(s)) => me_id = s
+      _ => ()
+    }
+    match base_codec::json_get(mj, "email") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => me_em = s
+      _ => ()
+    }
+  }
+  let fs : Array[(String, base_codec::Json)] = []
+  if me_id.length() > 0 { fs.push(("id", base_codec::json_str(me_id))) }
+  if me_em.length() > 0 { fs.push(("email", base_codec::json_str(me_em))) }
+  if aliases.length() > 0 {
+    let arr : Array[base_codec::Json] = []
+    for a in aliases { arr.push(base_codec::json_str(a)) }
+    fs.push(("aliases", base_codec::json_arr(arr)))
+  }
+  if fs.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(fs) }
+}
+
+fn sec_cond_uses_person(c : views::SectionCond) -> Bool {
+  match c {
+    views::SectionCond::All(xs) | views::SectionCond::Any(xs) => {
+      for x in xs { if sec_cond_uses_person(x) { return true } }
+      false
+    }
+    views::SectionCond::PersonIn(_) => true
+    _ => false
+  }
+}
+
+fn sec_bucket_uses_person(plan : views::SectionsPlan, bk : views::SectionBucketKey) -> Bool {
+  if match plan.where_cond { Some(wc) => sec_cond_uses_person(wc); None => false } {
+    return true
+  }
+  let root_id = match bk {
+    views::SectionBucketKey::Root(id) => id
+    views::SectionBucketKey::AxisChild(id, _, _) => id
+    views::SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  for it in plan.items {
+    if it.key == root_id {
+      if match it.match_cond { Some(mc) => sec_cond_uses_person(mc); None => false } {
+        return true
+      }
+      break
+    }
+  }
+  bk is views::SectionBucketKey::AxisChild(_, views::SectionAxis::Person, _)
+}
+
+/// Structured SQL check matching `person` keys against `creator`, `people`, and `participants`
+/// WITHOUT ever scanning raw `c.json` (used only when `chat_person` table is absent on legacy RO DBs).
+fn sec_person_json_exists_sql(params : Array[sql::SqlParam], ids : Array[String]) -> String {
+  if ids.length() == 0 {
+    return "0 = 1"
+  }
+  let in_vals = sec_sql_in_str(params, "k", ids)
+  "EXISTS (SELECT 1 FROM (" +
+  "SELECT lower(CASE json_type(c.json, '$.creator') WHEN 'text' THEN json_extract(c.json, '$.creator') END) AS k " +
+  "UNION ALL SELECT lower(CASE json_type(c.json, '$.creator.email') WHEN 'text' THEN json_extract(c.json, '$.creator.email') END) " +
+  "UNION ALL SELECT lower(CASE json_type(c.json, '$.creator.id') WHEN 'text' THEN json_extract(c.json, '$.creator.id') END) " +
+  "UNION ALL SELECT lower(CASE json_type(c.json, '$.creator.sub') WHEN 'text' THEN json_extract(c.json, '$.creator.sub') END) " +
+  "UNION ALL SELECT lower(CASE p.type WHEN 'text' THEN p.value ELSE coalesce(json_extract(p.value, '$.email'), '') END) " +
+  "FROM json_each(CASE json_type(c.json, '$.people') WHEN 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') p " +
+  "UNION ALL SELECT lower(json_extract(p.value, '$.id')) " +
+  "FROM json_each(CASE json_type(c.json, '$.people') WHEN 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') p WHERE p.type = 'object' " +
+  "UNION ALL SELECT lower(json_extract(p.value, '$.sub')) " +
+  "FROM json_each(CASE json_type(c.json, '$.people') WHEN 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') p WHERE p.type = 'object' " +
+  "UNION ALL SELECT lower(CASE p.type WHEN 'text' THEN p.value ELSE coalesce(json_extract(p.value, '$.email'), '') END) " +
+  "FROM json_each(CASE json_type(c.json, '$.participants') WHEN 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') p " +
+  "UNION ALL SELECT lower(json_extract(p.value, '$.id')) " +
+  "FROM json_each(CASE json_type(c.json, '$.participants') WHEN 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') p WHERE p.type = 'object' " +
+  "UNION ALL SELECT lower(json_extract(p.value, '$.sub')) " +
+  "FROM json_each(CASE json_type(c.json, '$.participants') WHEN 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') p WHERE p.type = 'object' " +
+  ") pk WHERE pk.k IS NOT NULL AND pk.k <> '' AND " + in_vals + ")"
+}
+
+fn sec_person_json_empty_sql() -> String {
+  "(coalesce(json_type(c.json, '$.creator'), 'null') = 'null'" +
+  " AND (json_type(c.json, '$.people') IS NOT 'array' OR json_array_length(c.json, '$.people') = 0)" +
+  " AND (json_type(c.json, '$.participants') IS NOT 'array' OR json_array_length(c.json, '$.participants') = 0))"
+}
+
+struct SecPersonCtx {
+  ready : Bool
+  include_pending : Bool
+  stations : Array[String]
+  viewer_keys_by_st : Map[String, Array[String]]
+  person_aliases : Map[String, Array[String]]
+}
+
+fn sec_expand_person_id(ctx : SecPersonCtx, raw : String) -> Array[String] {
+  let n = sec_norm_person_sql(raw)
+  if n.length() == 0 { return [] }
+  match ctx.person_aliases.get(n) {
+    Some(xs) if xs.length() > 0 => xs.copy()
+    _ => [n]
+  }
+}
+
+fn sec_person_ids_exists_sql(db : sql::Sql, ctx : SecPersonCtx, ids : Array[String], params : Array[sql::SqlParam]) -> String {
+  if ids.length() == 0 { return "0 = 1" }
+  if ctx.ready && db.verified_tables.contains("chat_person") {
+    let in_expr = sec_sql_in_str(params, "cp.person", ids)
+    "EXISTS (SELECT 1 FROM chat_person cp WHERE cp.station = c.station AND cp.archived = c.archived AND cp.id = c.id AND " + in_expr + ")"
+  } else {
+    sec_person_json_exists_sql(params, ids)
+  }
+}
+
+fn sec_person_empty_sql(db : sql::Sql, ctx : SecPersonCtx) -> String {
+  if ctx.ready && db.verified_tables.contains("chat_person") {
+    "NOT EXISTS (SELECT 1 FROM chat_person cpe WHERE cpe.station = c.station AND cpe.archived = c.archived AND cpe.id = c.id)"
+  } else {
+    sec_person_json_empty_sql()
+  }
+}
+
+/// Compile a `views::SectionCond` into a SQLite boolean expression over `chat c`.
+/// In base SQL (`base_lane`), `need_human` compiles to `0 = 1` (supplied strictly by dynamic `D`).
+/// Never pushes unused SQL parameters when replacing a predicate with `0 = 1`.
+fn sec_cond_to_sql(
+  db : sql::Sql,
+  cols : store::ChatColExprs,
+  cond : views::SectionCond,
+  pctx : SecPersonCtx,
+  params : Array[sql::SqlParam],
+) -> String {
+  match cond {
+    views::SectionCond::All(xs) => {
+      let parts : Array[String] = []
+      for x in xs {
+        parts.push(sec_cond_to_sql(db, cols, x, pctx, params))
+      }
+      if parts.length() == 0 { "1 = 1" } else { "(" + parts.join(" AND ") + ")" }
+    }
+    views::SectionCond::Any(xs) => {
+      let parts : Array[String] = []
+      for x in xs {
+        parts.push(sec_cond_to_sql(db, cols, x, pctx, params))
+      }
+      if parts.length() == 0 { "0 = 1" } else { "(" + parts.join(" OR ") + ")" }
+    }
+    views::SectionCond::StatusIn(xs) => {
+      if !cols.has_lane_col {
+        return "0 = 1"
+      }
+      let base_lanes : Array[String] = []
+      for s in xs {
+        if s != "need_human" {
+          base_lanes.push(s)
+        }
+      }
+      if base_lanes.length() == 0 {
+        "0 = 1"
+      } else {
+        "(" + cols.lane + " IS NOT NULL AND " + sec_sql_in_str(params, cols.lane, base_lanes) + ")"
+      }
+    }
+    views::SectionCond::StationIn(xs) => sec_sql_in_str(params, "c.station", xs)
+    views::SectionCond::TagIn(xs) => {
+      if db.verified_tables.contains("chat_tag") {
+        let in_expr = sec_sql_in_str(params, "ct.tag", xs)
+        "EXISTS (SELECT 1 FROM chat_tag ct WHERE ct.station = c.station AND ct.archived = c.archived AND ct.id = c.id AND " + in_expr + ")"
+      } else {
+        let in_expr = sec_sql_in_str(params, "jt.value", xs)
+        "EXISTS (SELECT 1 FROM json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') jt WHERE jt.type = 'text' AND " + in_expr + ")"
+      }
+    }
+    views::SectionCond::TagEmpty => {
+      if db.verified_tables.contains("chat_tag") {
+        "NOT EXISTS (SELECT 1 FROM chat_tag ct WHERE ct.station = c.station AND ct.archived = c.archived AND ct.id = c.id)"
+      } else {
+        "(" + cols.tags_json + " IS NULL OR " + cols.tags_json + " = '[]')"
+      }
+    }
+    views::SectionCond::FolderIn(xs) => sec_sql_in_str(params, cols.pin_folder, xs)
+    views::SectionCond::FolderEmpty => "(" + cols.pin_folder + " IS NULL OR " + cols.pin_folder + " = '')"
+    views::SectionCond::DoneAtEmpty => {
+      if !cols.has_lane_col {
+        "0 = 1"
+      } else {
+        "(" + cols.lane + " = 'done' AND " + cols.done_at + " IS NULL)"
+      }
+    }
+    views::SectionCond::UnreadEq(b) => if b { "(coalesce(c.unread, 0) = 1)" } else { "(coalesce(c.unread, 0) <> 1)" }
+    views::SectionCond::MineEq(b) => if b { "(c.mine = 1)" } else { "(c.mine <> 1)" }
+    views::SectionCond::ArchivedEq(b) => if b { "(c.archived = 1)" } else { "(c.archived = 0)" }
+    views::SectionCond::TimeRange(w, from_ms, until_ms) => {
+      if w == views::SectionWhen::DoneAt && !cols.has_lane_col {
+        return "0 = 1"
+      }
+      let te = sec_time_expr(cols, w)
+      let p_from = sec_sql_ph(params, sql::SqlParam::Int64(from_ms))
+      let p_until = sec_sql_ph(params, sql::SqlParam::Int64(until_ms))
+      let lane_guard = if w == views::SectionWhen::DoneAt { cols.lane + " = 'done' AND " } else { "" }
+      "(" + lane_guard + te + " >= " + p_from + " AND " + te + " < " + p_until + ")"
+    }
+    views::SectionCond::TextContains(needle) => {
+      // Structured searchable fields ONLY (never full raw `c.json`).
+      let pat = sec_escape_like(needle)
+      let p_title = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      let p_proj = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      let p_last = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      let p_prev = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      let p_orig = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      let p_tag = sec_sql_ph(params, sql::SqlParam::Text(pat))
+      "(lower(coalesce(" + cols.title + ", '')) LIKE " + p_title + " ESCAPE '\\'" +
+      " OR lower(coalesce(" + cols.project + ", '')) LIKE " + p_proj + " ESCAPE '\\'" +
+      " OR lower(coalesce(json_extract(c.json, '$.last.text'), '')) LIKE " + p_last + " ESCAPE '\\'" +
+      " OR lower(coalesce(json_extract(c.json, '$.last.preview'), '')) LIKE " + p_prev + " ESCAPE '\\'" +
+      " OR lower(coalesce(json_extract(c.json, '$.origin.title'), '')) LIKE " + p_orig + " ESCAPE '\\'" +
+      " OR EXISTS (SELECT 1 FROM json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') jt" +
+      " WHERE jt.type = 'text' AND lower(jt.value) LIKE " + p_tag + " ESCAPE '\\'))"
+    }
+    views::SectionCond::PersonIn(sels) => {
+      // Exclude un-backfilled `lane IS NULL` rows whenever `chat_person` is active so `D` supplies fresh extraction.
+      let lane_guard = if pctx.ready && pctx.include_pending && cols.has_lane_col { cols.lane + " IS NOT NULL AND " } else { "" }
+      let mut want_me = false
+      let ids : Array[String] = []
+      for sel in sels {
+        match sel {
+          views::SectionPersonSel::Me => want_me = true
+          views::SectionPersonSel::Id(raw) => {
+            for exp in sec_expand_person_id(pctx, raw) {
+              if exp.length() > 0 && !ids.contains(exp) { ids.push(exp) }
+            }
+          }
+        }
+      }
+      let parts : Array[String] = []
+      if want_me {
+        // Contract §1.2: rows with NO members match `me` regardless of `mine`;
+        // rows WITH members match `me` iff a member matches the viewer FOR THAT ROW'S STATION.
+        parts.push(sec_person_empty_sql(db, pctx))
+        if pctx.stations.length() <= 1 {
+          let st = if pctx.stations.length() == 1 { pctx.stations[0] } else { "" }
+          let vks = pctx.viewer_keys_by_st.get(st).unwrap_or([])
+          let merged = ids.copy()
+          for vk in vks { if vk.length() > 0 && !merged.contains(vk) { merged.push(vk) } }
+          if merged.length() > 0 { parts.push(sec_person_ids_exists_sql(db, pctx, merged, params)) }
+        } else {
+          if ids.length() > 0 { parts.push(sec_person_ids_exists_sql(db, pctx, ids, params)) }
+          for st in pctx.stations {
+            let vks = pctx.viewer_keys_by_st.get(st).unwrap_or([])
+            if vks.length() > 0 {
+              let pst = sec_sql_ph(params, sql::SqlParam::Text(st))
+              parts.push("(c.station = " + pst + " AND " + sec_person_ids_exists_sql(db, pctx, vks, params) + ")")
+            }
+          }
+        }
+      } else if ids.length() > 0 {
+        parts.push(sec_person_ids_exists_sql(db, pctx, ids, params))
+      }
+      if parts.length() == 0 { "0 = 1" } else { "(" + lane_guard + "(" + parts.join(" OR ") + "))" }
+    }
+  }
+}
+
+fn sec_bucket_sql_pred(
+  db : sql::Sql,
+  cols : store::ChatColExprs,
+  plan : views::SectionsPlan,
+  bk : views::SectionBucketKey,
+  pctx : SecPersonCtx,
+  params : Array[sql::SqlParam],
+) -> String {
+  // Check status-column availability BEFORE pushing any SQL parameters so we never shift placeholders.
+  if views::section_bucket_uses_status(plan, bk) && !cols.has_lane_col {
+    return "0 = 1"
+  }
+  let root_id = match bk {
+    views::SectionBucketKey::Root(id) => id
+    views::SectionBucketKey::AxisChild(id, _, _) => id
+    views::SectionBucketKey::DateChild(id, _, _, _) => id
+  }
+  let mut root_item : Option[views::SectionItemDef] = None
+  for it in plan.items {
+    if it.key == root_id { root_item = Some(it); break }
+  }
+  let item = match root_item { Some(it) => it; None => return "0 = 1" }
+  let parts : Array[String] = []
+  if item.match_cond is Some(mc) {
+    parts.push(sec_cond_to_sql(db, cols, mc, pctx, params))
+  }
+  match bk {
+    views::SectionBucketKey::Root(_) => ()
+    views::SectionBucketKey::AxisChild(_, axis, val_opt) => match axis {
+      views::SectionAxis::Status => match val_opt {
+        Some("need_human") => parts.push("0 = 1")
+        Some(v) => {
+          let p = sec_sql_ph(params, sql::SqlParam::Text(v))
+          parts.push("(" + cols.lane + " IS NOT NULL AND " + cols.lane + " = " + p + ")")
+        }
+        None => parts.push("0 = 1")
+      }
+      views::SectionAxis::Station => match val_opt {
+        Some(v) => parts.push("c.station = " + sec_sql_ph(params, sql::SqlParam::Text(v)))
+        None => parts.push("0 = 1")
+      }
+      views::SectionAxis::Person => match val_opt {
+        Some(v) => {
+          let ids = sec_expand_person_id(pctx, v)
+          if ids.length() == 0 {
+            parts.push("0 = 1")
+          } else {
+            let lane_guard = if pctx.ready && pctx.include_pending && cols.has_lane_col { cols.lane + " IS NOT NULL AND " } else { "" }
+            parts.push("(" + lane_guard + sec_person_ids_exists_sql(db, pctx, ids, params) + ")")
+          }
+        }
+        None => parts.push("0 = 1")
+      }
+      views::SectionAxis::Tag => match val_opt {
+        None => {
+          if db.verified_tables.contains("chat_tag") {
+            parts.push("NOT EXISTS (SELECT 1 FROM chat_tag ct WHERE ct.station = c.station AND ct.archived = c.archived AND ct.id = c.id)")
+          } else {
+            parts.push("(" + cols.tags_json + " IS NULL OR " + cols.tags_json + " = '[]')")
+          }
+        }
+        Some(v) => {
+          if db.verified_tables.contains("chat_tag") {
+            let p = sec_sql_ph(params, sql::SqlParam::Text(v))
+            parts.push("EXISTS (SELECT 1 FROM chat_tag ct WHERE ct.station = c.station AND ct.archived = c.archived AND ct.id = c.id AND ct.tag = " + p + ")")
+          } else {
+            let p = sec_sql_ph(params, sql::SqlParam::Text(v))
+            parts.push("EXISTS (SELECT 1 FROM json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') jt WHERE jt.type = 'text' AND jt.value = " + p + ")")
+          }
+        }
+      }
+      views::SectionAxis::Folder => match val_opt {
+        None => parts.push("(" + cols.pin_folder + " IS NULL OR " + cols.pin_folder + " = '')")
+        Some(v) => parts.push(cols.pin_folder + " = " + sec_sql_ph(params, sql::SqlParam::Text(v)))
+      }
+    }
+    views::SectionBucketKey::DateChild(_, field, from_ms, until_ms) => {
+      let te = sec_time_expr(cols, field)
+      let pf = sec_sql_ph(params, sql::SqlParam::Int64(from_ms))
+      let pu = sec_sql_ph(params, sql::SqlParam::Int64(until_ms))
+      let lane_guard = if field == views::SectionWhen::DoneAt { cols.lane + " = 'done' AND " } else { "" }
+      parts.push("(" + lane_guard + te + " >= " + pf + " AND " + te + " < " + pu + ")")
+    }
+  }
+  // Ensure any bucket touching status excludes `lane IS NULL` from base SQL so pending rows are counted once in `D`.
+  if views::section_bucket_uses_status(plan, bk) {
+    parts.push(cols.lane + " IS NOT NULL")
+  }
+  if parts.length() == 0 { "1 = 1" } else { "(" + parts.join(" AND ") + ")" }
+}
+
+struct SectionGlobalFilters {
+  stations : Array[String]
+  hidden_mode : Int
+  mine_only : Bool
+  watching_only : Bool
+  unread_only : Bool
+  filter_project : Option[String]
+  filter_unclassified : Bool
+  filter_tag : Option[String]
+}
+
+fn sec_global_where_sql(
+  db : sql::Sql,
+  cols : store::ChatColExprs,
+  gf : SectionGlobalFilters,
+  archived : Int,
+  params : Array[sql::SqlParam],
+  order_walk~ : Bool = false,
+) -> String {
+  let arch_sql = if archived == 0 { "c.archived = 0" } else { "c.archived = 1 AND coalesce(c.archived_mark, 0) != 0" }
+  // Unary `+` prevents SQLite 3.46.1 from adding `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`
+  // when `c.station` sits between `last_active DESC` and `ord ASC` in `chat_lane` / `chat_recent`.
+  let st_col = if order_walk { "+c.station" } else { "c.station" }
+  let parts : Array[String] = [
+    sec_sql_in_str(params, st_col, gf.stations),
+    arch_sql,
+    cols.led + " = 0",
+  ]
+  if gf.hidden_mode == 0 {
+    parts.push(cols.hidden + " = 0")
+  } else if gf.hidden_mode == 1 {
+    parts.push(cols.hidden + " = 1")
+  }
+  if gf.mine_only { parts.push("c.mine = 1") }
+  if gf.watching_only { parts.push(cols.watched + " = 1") }
+  if gf.unread_only { parts.push("coalesce(c.unread, 0) = 1") }
+  if gf.filter_unclassified {
+    parts.push("(" + cols.project + " IS NULL OR " + cols.project + " = '')")
+  } else if gf.filter_project is Some(fp) {
+    parts.push(cols.project + " = " + sec_sql_ph(params, sql::SqlParam::Text(fp)))
+  }
+  if gf.filter_tag is Some(ft) {
+    if db.verified_tables.contains("chat_tag") {
+      let p = sec_sql_ph(params, sql::SqlParam::Text(ft))
+      parts.push("EXISTS (SELECT 1 FROM chat_tag ct WHERE ct.station = c.station AND ct.archived = c.archived AND ct.id = c.id AND ct.tag = " + p + ")")
+    } else {
+      let p = sec_sql_ph(params, sql::SqlParam::Text(ft))
+      parts.push("EXISTS (SELECT 1 FROM json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') jt WHERE jt.type = 'text' AND jt.value = " + p + ")")
+    }
+  }
+  parts.join(" AND ")
+}
+
+fn sec_extract_tag_driver_cond(c : views::SectionCond) -> Option[Array[String]] {
+  match c {
+    views::SectionCond::TagIn(xs) if xs.length() > 0 => Some(xs.copy())
+    views::SectionCond::All(xs) => {
+      for x in xs {
+        if sec_extract_tag_driver_cond(x) is Some(ts) { return Some(ts) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn sec_extract_person_driver_cond(c : views::SectionCond, pctx : SecPersonCtx) -> Option[Array[String]] {
+  match c {
+    views::SectionCond::PersonIn(sels) => {
+      let ids : Array[String] = []
+      for sel in sels {
+        match sel {
+          views::SectionPersonSel::Me => return None
+          views::SectionPersonSel::Id(raw) => {
+            for exp in sec_expand_person_id(pctx, raw) {
+              if exp.length() > 0 && !ids.contains(exp) { ids.push(exp) }
+            }
+          }
+        }
+      }
+      if ids.length() > 0 { Some(ids) } else { None }
+    }
+    views::SectionCond::All(xs) => {
+      for x in xs {
+        if sec_extract_person_driver_cond(x, pctx) is Some(ps) { return Some(ps) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn sec_driver_tags_for(plan : views::SectionsPlan, gf : SectionGlobalFilters, bk : Option[views::SectionBucketKey]) -> Option[Array[String]] {
+  if gf.filter_tag is Some(ft) { return Some([ft]) }
+  if bk is Some(views::SectionBucketKey::AxisChild(_, views::SectionAxis::Tag, Some(t))) {
+    return Some([t])
+  }
+  if plan.where_cond is Some(wc) {
+    if sec_extract_tag_driver_cond(wc) is Some(ts) { return Some(ts) }
+  }
+  if bk is Some(b) {
+    let root_id = match b {
+      views::SectionBucketKey::Root(id) => id
+      views::SectionBucketKey::AxisChild(id, _, _) => id
+      views::SectionBucketKey::DateChild(id, _, _, _) => id
+    }
+    for it in plan.items {
+      if it.key == root_id {
+        if it.match_cond is Some(mc) {
+          if sec_extract_tag_driver_cond(mc) is Some(ts) { return Some(ts) }
+        }
+        break
+      }
+    }
+  }
+  None
+}
+
+fn sec_driver_persons_for(plan : views::SectionsPlan, pctx : SecPersonCtx, bk : Option[views::SectionBucketKey]) -> Option[Array[String]] {
+  if !pctx.ready { return None }
+  if bk is Some(views::SectionBucketKey::AxisChild(_, views::SectionAxis::Person, Some(p))) {
+    let ids = sec_expand_person_id(pctx, p)
+    if ids.length() > 0 { return Some(ids) }
+  }
+  if plan.where_cond is Some(wc) {
+    if sec_extract_person_driver_cond(wc, pctx) is Some(ps) { return Some(ps) }
+  }
+  if bk is Some(b) {
+    let root_id = match b {
+      views::SectionBucketKey::Root(id) => id
+      views::SectionBucketKey::AxisChild(id, _, _) => id
+      views::SectionBucketKey::DateChild(id, _, _, _) => id
+    }
+    for it in plan.items {
+      if it.key == root_id {
+        if it.match_cond is Some(mc) {
+          if sec_extract_person_driver_cond(mc, pctx) is Some(ps) { return Some(ps) }
+        }
+        break
+      }
+    }
+  }
+  None
+}
+
+fn sec_can_use_chat_counts(
+  db : sql::Sql,
+  plan : views::SectionsPlan,
+  gf : SectionGlobalFilters,
+  bk : views::SectionBucketKey,
+) -> Option[Option[String]] {
+  if !store::chat_counts_views_ready(db) { return None }
+  if plan.where_cond.is_some() { return None }
+  if gf.hidden_mode != 0 || gf.mine_only || gf.watching_only || gf.unread_only || gf.filter_unclassified || gf.filter_project.is_some() || gf.filter_tag.is_some() {
+    return None
+  }
+  let (wl, wa) = views::section_bucket_domains(plan, bk)
+  if !wl || wa { return None }
+  match bk {
+    views::SectionBucketKey::Root(id) => {
+      for it in plan.items {
+        if it.key == id {
+          return match it.match_cond {
+            None => Some(None)
+            Some(views::SectionCond::StatusIn(xs)) if xs.length() == 1 && xs[0] != "need_human" => Some(Some(xs[0]))
+            _ => None
+          }
+        }
+      }
+      None
+    }
+    views::SectionBucketKey::AxisChild(id, views::SectionAxis::Status, Some(v)) if v != "need_human" => {
+      for it in plan.items {
+        if it.key == id && it.match_cond.is_none() { return Some(Some(v)) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// Compute exact base counts `B` across the FULL table (zero 4,000 cap) for every requested bucket.
+/// Uses `chat_counts` fast path when eligible, short-circuits pure `need_human` to `0`, drives sparse
+/// `tag`/`person` queries from reverse indexes, otherwise batches up to 32 buckets per SQL aggregate scan.
+fn sec_compute_base_counts(
+  db : sql::Sql,
+  plan : views::SectionsPlan,
+  gf : SectionGlobalFilters,
+  buckets : Array[Option[views::SectionBucketKey]],
+  pctx : SecPersonCtx,
+) -> sql::SqlResult[Array[Int64]] {
+  let out : Array[Int64] = []
+  for _ in 0..<buckets.length() { out.push(0L) }
+  if gf.stations.length() == 0 || buckets.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let mut cc_loaded = false
+  let mut cc_ok = false
+  let mut cc_watch = 0L
+  let mut cc_wait = 0L
+  let mut cc_work = 0L
+  let mut cc_total = 0L
+  let live_need : Array[(Int, views::SectionBucketKey)] = []
+  let arch_need : Array[(Int, views::SectionBucketKey)] = []
+  for i in 0..<buckets.length() {
+    let bk = match buckets[i] { Some(b) => b; None => continue }
+    if views::section_bucket_pure_need_human(plan, bk) {
+      // Base SQL for pure `need_human` is always empty; dynamic `D` supplies 100% of matching rows.
+      continue
+    }
+    match sec_can_use_chat_counts(db, plan, gf, bk) {
+      Some(lane_opt) if !pctx.include_pending => {
+        if !cc_loaded {
+          cc_loaded = true
+          cc_ok = true
+          for st in gf.stations {
+            match store::query_station_lane_counts(db, st, 0) {
+              sql::SqlResult::Ok(Some((wa, wt, wk, tot))) => {
+                cc_watch += wa
+                cc_wait += wt
+                cc_work += wk
+                cc_total += tot
+              }
+              sql::SqlResult::Ok(None) => { cc_ok = false; break }
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            }
+          }
+        }
+        if cc_ok {
+          out[i] = match lane_opt {
+            None => cc_total
+            Some("watching") => cc_watch
+            Some("waiting") => cc_wait
+            Some("working") => cc_work
+            Some("done") => cc_total - cc_watch - cc_wait - cc_work
+            _ => 0L
+          }
+          continue
+        }
+      }
+      _ => ()
+    }
+    let (wl, wa) = views::section_bucket_domains(plan, bk)
+    if wl { live_need.push((i, bk)) }
+    if wa { arch_need.push((i, bk)) }
+  }
+  let cols = store::chat_col_exprs(db, "c.")
+  for domain_pair in [(0, live_need), (1, arch_need)] {
+    let (arch, todo) = domain_pair
+    if todo.length() == 0 { continue }
+    // Fast reverse-index driver path for single sparse `tag` or `person` bucket queries.
+    let single_bk = if todo.length() == 1 { Some(todo[0].1) } else { None }
+    let tag_drv = if db.verified_tables.contains("chat_tag") { sec_driver_tags_for(plan, gf, single_bk) } else { None }
+    let person_drv = if tag_drv.is_none() && db.verified_tables.contains("chat_person") { sec_driver_persons_for(plan, pctx, single_bk) } else { None }
+    if (tag_drv.is_some() || person_drv.is_some()) && todo.length() <= 32 {
+      let params : Array[sql::SqlParam] = []
+      let from_sql = match (tag_drv, person_drv) {
+        (Some(ts), _) => {
+          let arch_lit = if arch == 0 { "0" } else { "1" }
+          let in_t = sec_sql_in_str(params, "dt.tag", ts)
+          let in_s = sec_sql_in_str(params, "dt.station", gf.stations)
+          "(SELECT DISTINCT dt.station, dt.archived, dt.id FROM chat_tag dt WHERE dt.archived = " + arch_lit + " AND dt.led = 0 AND " + in_t + " AND " + in_s + ") drv" +
+          " CROSS JOIN chat c ON c.station = drv.station AND c.archived = drv.archived AND c.id = drv.id"
+        }
+        (None, Some(ps)) => {
+          let p_arch = sec_sql_ph(params, sql::SqlParam::Int(arch))
+          let in_p = sec_sql_in_str(params, "dp.person", ps)
+          let in_s = sec_sql_in_str(params, "dp.station", gf.stations)
+          "(SELECT DISTINCT dp.station, dp.archived, dp.id FROM chat_person dp WHERE " + in_p + " AND dp.archived = " + p_arch + " AND " + in_s + ") drv" +
+          " CROSS JOIN chat c ON c.station = drv.station AND c.archived = drv.archived AND c.id = drv.id"
+        }
+        _ => "chat c"
+      }
+      let gw = sec_global_where_sql(db, cols, gf, arch, params)
+      let pw = match plan.where_cond {
+        Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+        None => ""
+      }
+      let sums : Array[String] = []
+      for j in 0..<todo.length() {
+        let bp = sec_bucket_sql_pred(db, cols, plan, todo[j].1, pctx, params)
+        sums.push("coalesce(SUM(CASE WHEN " + bp + " THEN 1 ELSE 0 END), 0)")
+      }
+      let sql_q = "SELECT " + sums.join(", ") + " FROM " + from_sql + " WHERE " + gw + pw
+      match store::query_section_counts_row_sql(db, sql_q, params, todo.length()) {
+        sql::SqlResult::Ok(vals) => {
+          for k in 0..<vals.length() {
+            out[todo[k].0] += vals[k]
+          }
+          continue
+        }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    let mut start = 0
+    while start < todo.length() {
+      let end = if start + 32 < todo.length() { start + 32 } else { todo.length() }
+      let params : Array[sql::SqlParam] = []
+      let gw = sec_global_where_sql(db, cols, gf, arch, params)
+      let pw = match plan.where_cond {
+        Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+        None => ""
+      }
+      let sums : Array[String] = []
+      for j in start..<end {
+        let bp = sec_bucket_sql_pred(db, cols, plan, todo[j].1, pctx, params)
+        sums.push("coalesce(SUM(CASE WHEN " + bp + " THEN 1 ELSE 0 END), 0)")
+      }
+      let sql_q = "SELECT " + sums.join(", ") + " FROM chat c WHERE " + gw + pw
+      match store::query_section_counts_row_sql(db, sql_q, params, end - start) {
+        sql::SqlResult::Ok(vals) => {
+          for k in 0..<vals.length() {
+            let idx = todo[start + k].0
+            out[idx] += vals[k]
+          }
+        }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      start = end
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn sec_order_by_sql(cols : store::ChatColExprs, plan : views::SectionsPlan) -> String {
+  if !plan.explicit_order {
+    // In SQLite, NULL is strictly smallest: `pinned_at DESC` puts NULLs last and `pinned_at ASC` puts NULLs first,
+    // matching `chat_lane` without a temp B-tree sorter (`c.archived` is constant per domain fetch).
+    if plan.reverse {
+      "c.pinned_at ASC, c.last_active ASC, c.station DESC, c.ord DESC, c.id DESC"
+    } else {
+      "c.pinned_at DESC, c.last_active DESC, c.station ASC, c.ord ASC, c.id ASC"
+    }
+  } else {
+    let te = sec_time_expr(cols, plan.ordering)
+    if plan.reverse {
+      "(" + te + " IS NULL) ASC, " + te + " ASC, c.station DESC, c.ord DESC, c.id DESC"
+    } else {
+      "(" + te + " IS NULL) ASC, " + te + " DESC, c.station ASC, c.ord ASC, c.id ASC"
+    }
+  }
+}
+
+/// Build SQL keyset seek predicate strictly after `cur`, matching `views::section_row_cmp` 1:1
+/// (including `archived` tie-break and NULLS LAST for explicit date ordering even under `reverse=true`).
+fn sec_seek_after_sql(
+  cols : store::ChatColExprs,
+  plan : views::SectionsPlan,
+  cur : views::SectionCursor,
+  params : Array[sql::SqlParam],
+) -> String {
+  let tie_cmp = if plan.reverse { "<" } else { ">" }
+  let tie_st = sec_sql_ph(params, sql::SqlParam::Text(cur.station))
+  let tie_ar = sec_sql_ph(params, sql::SqlParam::Int(cur.archived))
+  let tie_ord = sec_sql_ph(params, sql::SqlParam::Double(cur.ord))
+  let tie_id = sec_sql_ph(params, sql::SqlParam::Text(cur.id))
+  let tie_after = "(c.station " + tie_cmp + " " + tie_st +
+  " OR (c.station = " + tie_st + " AND c.archived " + tie_cmp + " " + tie_ar + ")" +
+  " OR (c.station = " + tie_st + " AND c.archived = " + tie_ar + " AND c.ord " + tie_cmp + " " + tie_ord + ")" +
+  " OR (c.station = " + tie_st + " AND c.archived = " + tie_ar + " AND c.ord = " + tie_ord + " AND c.id " + tie_cmp + " " + tie_id + "))"
+  if !plan.explicit_order {
+    let la_cmp = if plan.reverse { ">" } else { "<" }
+    let pa_cmp = if plan.reverse { ">" } else { "<" }
+    let cur_la = sec_sql_ph(params, sql::SqlParam::Int64(cur.sort_time.unwrap_or(0L)))
+    let after_la = "(c.last_active " + la_cmp + " " + cur_la + " OR (c.last_active = " + cur_la + " AND " + tie_after + "))"
+    if !cur.pinned {
+      if plan.reverse {
+        // Unpinned comes FIRST when reversed; rows after are unpinned with greater last_active OR pinned.
+        "((c.pinned_at IS NULL AND " + after_la + ") OR c.pinned_at IS NOT NULL)"
+      } else {
+        "(c.pinned_at IS NULL AND " + after_la + ")"
+      }
+    } else {
+      let cur_pa = sec_sql_ph(params, sql::SqlParam::Int64(cur.pinned_at.unwrap_or(0L)))
+      let same_pa = "(c.pinned_at = " + cur_pa + " AND " + after_la + ")"
+      let more_pa = "(c.pinned_at IS NOT NULL AND (c.pinned_at " + pa_cmp + " " + cur_pa + " OR " + same_pa + "))"
+      if plan.reverse {
+        more_pa
+      } else {
+        "(" + more_pa + " OR c.pinned_at IS NULL)"
+      }
+    }
+  } else {
+    let te = sec_time_expr(cols, plan.ordering)
+    match cur.sort_time {
+      None => "(" + te + " IS NULL AND " + tie_after + ")"
+      Some(tv) => {
+        let t_cmp = if plan.reverse { ">" } else { "<" }
+        let p_tv = sec_sql_ph(params, sql::SqlParam::Int64(tv))
+        "((" + te + " IS NOT NULL AND (" + te + " " + t_cmp + " " + p_tv + " OR (" + te + " = " + p_tv + " AND " + tie_after + "))) OR " + te + " IS NULL)"
+      }
+    }
+  }
+}
+
+fn sec_db_row_cmp(a : store::SectionDbRow, b : store::SectionDbRow, plan : views::SectionsPlan) -> Int {
+  let dir = if plan.reverse { -1 } else { 1 }
+  if !plan.explicit_order {
+    let ap = a.pinned_at.is_some()
+    let bp = b.pinned_at.is_some()
+    if ap != bp { return (if ap { -1 } else { 1 }) * dir }
+    match (a.pinned_at, b.pinned_at) {
+      (Some(x), Some(y)) if x != y => return (if x > y { -1 } else { 1 }) * dir
+      _ => ()
+    }
+  }
+  if a.last_active != b.last_active { return (if a.last_active > b.last_active { -1 } else { 1 }) * dir }
+  if a.station != b.station { return (if a.station < b.station { -1 } else { 1 }) * dir }
+  if a.archived != b.archived { return (if a.archived < b.archived { -1 } else { 1 }) * dir }
+  if a.ord != b.ord { return (if a.ord < b.ord { -1 } else { 1 }) * dir }
+  if a.id != b.id { return (if a.id < b.id { -1 } else { 1 }) * dir }
+  0
+}
+
+/// Execute a bounded, indexed SQL window fetch for one domain (`archived = 0` or `1`).
+fn sec_fetch_domain_window_rows(
+  db : sql::Sql,
+  plan : views::SectionsPlan,
+  gf : SectionGlobalFilters,
+  bk : views::SectionBucketKey,
+  archived : Int,
+  pctx : SecPersonCtx,
+  cursor_opt : Option[views::SectionCursor],
+  limit : Int,
+) -> sql::SqlResult[Array[store::SectionDbRow]] {
+  if limit <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let cols = store::chat_col_exprs(db, "c.")
+  let single_lane = views::section_bucket_single_base_lane(plan, bk)
+  let tag_drv = if db.verified_tables.contains("chat_tag") { sec_driver_tags_for(plan, gf, Some(bk)) } else { None }
+  let person_drv = if tag_drv.is_none() && db.verified_tables.contains("chat_person") { sec_driver_persons_for(plan, pctx, Some(bk)) } else { None }
+  let use_lane_idx = archived == 0 && gf.hidden_mode == 0 && cols.has_lane_col && !db.indexes_later.contains("chat_lane") && single_lane.is_some()
+  // Reverse-index driver for sparse `tag` and `person` filters avoids walking the entire `chat_recent`/`chat_lane` range.
+  if tag_drv is Some(ts) || person_drv is Some(ps) {
+    let params : Array[sql::SqlParam] = []
+    let from_sql = match (tag_drv, person_drv) {
+      (Some(tags), _) => {
+        let arch_lit = if archived == 0 { "0" } else { "1" }
+        let in_t = sec_sql_in_str(params, "dt.tag", tags)
+        let in_s = sec_sql_in_str(params, "dt.station", gf.stations)
+        let lane_pred = match single_lane {
+          Some(l) if cols.has_lane_col => " AND dt.lane = " + sec_sql_ph(params, sql::SqlParam::Text(l))
+          _ => ""
+        }
+        let hid_pred = if gf.hidden_mode == 0 { " AND dt.hidden = 0" } else { "" }
+        let idx = if archived == 0 && gf.hidden_mode == 0 && cols.has_lane_col && single_lane.is_some() && !db.indexes_later.contains("chat_tag_lane") {
+          " INDEXED BY chat_tag_lane"
+        } else { "" }
+        "(SELECT DISTINCT dt.station, dt.archived, dt.id FROM chat_tag dt" + idx + " WHERE dt.archived = " + arch_lit + " AND dt.led = 0" + hid_pred + lane_pred + " AND " + in_t + " AND " + in_s + ") drv" +
+        " CROSS JOIN chat c ON c.station = drv.station AND c.archived = drv.archived AND c.id = drv.id"
+      }
+      (None, Some(persons)) => {
+        let p_arch = sec_sql_ph(params, sql::SqlParam::Int(archived))
+        let in_p = sec_sql_in_str(params, "dp.person", persons)
+        let in_s = sec_sql_in_str(params, "dp.station", gf.stations)
+        "(SELECT DISTINCT dp.station, dp.archived, dp.id FROM chat_person dp WHERE " + in_p + " AND dp.archived = " + p_arch + " AND " + in_s + ") drv" +
+        " CROSS JOIN chat c ON c.station = drv.station AND c.archived = drv.archived AND c.id = drv.id"
+      }
+      _ => "chat c"
+    }
+    let gw = sec_global_where_sql(db, cols, gf, archived, params)
+    let pw = match plan.where_cond {
+      Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+      None => ""
+    }
+    let bw = " AND " + sec_bucket_sql_pred(db, cols, plan, bk, pctx, params)
+    let sw = match cursor_opt {
+      Some(cur) => " AND " + sec_seek_after_sql(cols, plan, cur, params)
+      None => ""
+    }
+    let lim_p = sec_sql_ph(params, sql::SqlParam::Int(limit))
+    let q = "SELECT " + store::section_row_select_list(db, "c.") + " FROM " + from_sql +
+    " WHERE " + gw + pw + bw + sw +
+    " ORDER BY " + sec_order_by_sql(cols, plan) + " LIMIT " + lim_p
+    return store::query_section_rows_sql(db, q, params)
+  }
+  // Explicit `Active` ordering on live non-hidden queries: merge the index-ordered `pinned_at IS NULL` stream
+  // with the tiny `pinned_at IS NOT NULL` stream so SQLite never sorts unpinned rows in a temp B-tree.
+  if plan.explicit_order && plan.ordering == views::SectionWhen::Active && archived == 0 && gf.hidden_mode == 0 {
+    let idx_hint = if use_lane_idx { " INDEXED BY chat_lane" } else { "" }
+    let ob_unpin = if plan.reverse {
+      "c.pinned_at ASC, c.last_active ASC, c.station DESC, c.ord DESC, c.id DESC"
+    } else {
+      "c.pinned_at DESC, c.last_active DESC, c.station ASC, c.ord ASC, c.id ASC"
+    }
+    let ob_pin = if plan.reverse {
+      "c.last_active ASC, c.station DESC, c.ord DESC, c.id DESC"
+    } else {
+      "c.last_active DESC, c.station ASC, c.ord ASC, c.id ASC"
+    }
+    let merged : Array[store::SectionDbRow] = []
+    for pass in [(true, ob_unpin), (false, ob_pin)] {
+      let (unpinned, ob) = pass
+      let params : Array[sql::SqlParam] = []
+      let gw = sec_global_where_sql(db, cols, gf, archived, params, order_walk=true)
+      let pw = match plan.where_cond {
+        Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+        None => ""
+      }
+      let bw = " AND " + sec_bucket_sql_pred(db, cols, plan, bk, pctx, params)
+      let sw = match cursor_opt {
+        Some(cur) => " AND " + sec_seek_after_sql(cols, plan, cur, params)
+        None => ""
+      }
+      let pin_guard = if unpinned { " AND c.pinned_at IS NULL" } else { " AND c.pinned_at IS NOT NULL" }
+      let lim_p = sec_sql_ph(params, sql::SqlParam::Int(limit))
+      let q = "SELECT " + store::section_row_select_list(db, "c.") + " FROM chat c" + idx_hint +
+      " WHERE " + gw + pw + bw + pin_guard + sw +
+      " ORDER BY " + ob + " LIMIT " + lim_p
+      match store::query_section_rows_sql(db, q, params) {
+        sql::SqlResult::Ok(rs) => { for r in rs { merged.push(r) } }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    for i in 1..<merged.length() {
+      let cur = merged[i]
+      let mut j = i
+      while j > 0 && sec_db_row_cmp(cur, merged[j - 1], plan) < 0 {
+        merged[j] = merged[j - 1]
+        j -= 1
+      }
+      merged[j] = cur
+    }
+    if merged.length() > limit {
+      let out : Array[store::SectionDbRow] = []
+      for i in 0..<limit { out.push(merged[i]) }
+      return sql::SqlResult::Ok(out)
+    }
+    return sql::SqlResult::Ok(merged)
+  }
+  // Explicit `Created` / `DoneAt` ordering on live non-hidden single-lane queries: walk the matching
+  // `(archived, lane, <time> DESC, station, ord, id)` partial index (non-NULL rows first, then NULLs).
+  let time_idx_pair = if plan.explicit_order && use_lane_idx {
+    match plan.ordering {
+      views::SectionWhen::Created if !db.indexes_later.contains("chat_lane_created") && db.verified_tables.contains("chat_lane_created") => Some(("chat_lane_created", "c.created_at"))
+      views::SectionWhen::DoneAt if !db.indexes_later.contains("chat_done_at") && db.verified_tables.contains("chat_done_at") => Some(("chat_done_at", "c.done_at"))
+      _ => None
+    }
+  } else { None }
+  if time_idx_pair is Some((idx_name, col_expr)) {
+    let ob_t = if plan.reverse {
+      col_expr + " ASC, c.station DESC, c.ord DESC, c.id DESC"
+    } else {
+      col_expr + " DESC, c.station ASC, c.ord ASC, c.id ASC"
+    }
+    let out : Array[store::SectionDbRow] = []
+    for want_nonnull in [true, false] {
+      let need = limit - out.length()
+      if need <= 0 { break }
+      if want_nonnull && cursor_opt is Some(cur) && cur.sort_time.is_none() { continue }
+      let params : Array[sql::SqlParam] = []
+      let gw = sec_global_where_sql(db, cols, gf, archived, params, order_walk=true)
+      let pw = match plan.where_cond {
+        Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+        None => ""
+      }
+      let bw = " AND " + sec_bucket_sql_pred(db, cols, plan, bk, pctx, params)
+      let sw = match cursor_opt {
+        Some(cur) => " AND " + sec_seek_after_sql(cols, plan, cur, params)
+        None => ""
+      }
+      let nn = if want_nonnull { " AND " + col_expr + " IS NOT NULL" } else { " AND " + col_expr + " IS NULL" }
+      let lim_p = sec_sql_ph(params, sql::SqlParam::Int(need))
+      let q = "SELECT " + store::section_row_select_list(db, "c.") + " FROM chat c INDEXED BY " + idx_name +
+      " WHERE " + gw + pw + bw + nn + sw + " ORDER BY " + ob_t + " LIMIT " + lim_p
+      match store::query_section_rows_sql(db, q, params) {
+        sql::SqlResult::Ok(rs) => { for r in rs { out.push(r) } }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    return sql::SqlResult::Ok(out)
+  }
+  let params : Array[sql::SqlParam] = []
+  let gw = sec_global_where_sql(db, cols, gf, archived, params, order_walk=!plan.explicit_order)
+  let pw = match plan.where_cond {
+    Some(wc) => " AND " + sec_cond_to_sql(db, cols, wc, pctx, params)
+    None => ""
+  }
+  let bw = " AND " + sec_bucket_sql_pred(db, cols, plan, bk, pctx, params)
+  let sw = match cursor_opt {
+    Some(cur) => " AND " + sec_seek_after_sql(cols, plan, cur, params)
+    None => ""
+  }
+  let idx_hint = if use_lane_idx && !plan.explicit_order {
+    " INDEXED BY chat_lane"
+  } else {
+    ""
+  }
+  let lim_p = sec_sql_ph(params, sql::SqlParam::Int(limit))
+  let query = "SELECT " + store::section_row_select_list(db, "c.") +
+  " FROM chat c" + idx_hint +
+  " WHERE " + gw + pw + bw + sw +
+  " ORDER BY " + sec_order_by_sql(cols, plan) +
+  " LIMIT " + lim_p
+  store::query_section_rows_sql(db, query, params)
+}

@@ -530,6 +530,7 @@ fn upsert_chat_change_in_burst(
   diffs : Option[HotChatRows] = None,
   source : ChatWriteSource = ChatWriteSource::Unsaid,
   ord_batch : Option[Array[(String, Double)]] = None,
+  clear_omitted_done_at : Bool = false,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -560,7 +561,7 @@ fn upsert_chat_change_in_burst(
   }
   let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
-  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source, ord_batch=if texts.is_none() { ord_batch } else { None }) {
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source, ord_batch=if texts.is_none() { ord_batch } else { None }, clear_omitted_done_at=clear_omitted_done_at) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -584,18 +585,18 @@ fn finish_chat_change(
   diffs : Option[HotChatRows],
   source : ChatWriteSource,
   ord_batch : Option[Array[(String, Double)]] = None,
+  clear_omitted_done_at : Bool = false,
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
   match inherited {
     Some(r) => {
-      // (its JSON parsed only where it gives something: a mark the payload leaves out, or its pin where the JSON is
-      // JSON; the same parse is what it was, below)
       let need_hidden = base_codec::json_get(merged, "hidden").is_none()
       let need_muted = base_codec::json_get(merged, "muted").is_none()
       let need_kept = base_codec::json_get(merged, "kept").is_none()
+      let need_done = !clear_omitted_done_at && base_codec::json_get(merged, "doneAt").is_none()
       let need_pin = r.pinned_at.is_some() && base_codec::json_get(merged, "pinned").is_none() && base_codec::json_get(merged, "pinnedAt").is_none()
-      if need_hidden || need_muted || need_kept || need_pin {
+      if need_hidden || need_muted || need_kept || need_done || need_pin {
         match r.prev_fields() {
           Some(prev_j) => {
             if need_hidden {
@@ -606,6 +607,9 @@ fn finish_chat_change(
             }
             if need_kept {
               match base_codec::json_get(prev_j, "kept") { Some(v) => { merged = j_set_field(merged, "kept", v) }; None => () }
+            }
+            if need_done {
+              match base_codec::json_get(prev_j, "doneAt") { Some(v) => { merged = j_set_field(merged, "doneAt", v) }; None => () }
             }
             if need_pin {
               match r.pinned_at { Some(p) => { merged = j_set_field(merged, "pinned", base_codec::json_int64(p)) }; None => () }
@@ -818,7 +822,7 @@ fn finish_chat_change(
     last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting,
   ) {
     Some((stmt, params)) => (b.run_typed(stmt, params=params), true, stmt == sql_chat_update_json)
-    None => (b.run_typed(sql_chat_upsert(), params=[
+    None => (b.run_typed(sql_chat_upsert_with_lane(), params=[
       sql::SqlParam::Text(station),
       sql::SqlParam::Text(cid),
       sql::SqlParam::Int(archived),
@@ -838,6 +842,7 @@ fn finish_chat_change(
       opt_str_p(state),
       sql::SqlParam::Int(if watched { 1 } else { 0 }),
       sql::SqlParam::Int(if waiting { 1 } else { 0 }),
+      sql::SqlParam::Text(session_state::base_lane_of_row(merged)),
     ]), false, false)
   }
   match write_res {
@@ -847,6 +852,10 @@ fn finish_chat_change(
       let mut kept_key_after : Option[String] = Some("")
       let mut kept_has_state_after = false
       if writes > 0 {
+        let prev_j = match existing { Some(r) => r.prev_fields(); None => None }
+        if store::sync_chat_persons_after_write_in_burst(b, station, archived, cid, prev_j, merged, targeted, is_insert=existing.is_none()) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        let (pt, pa) = match existing { Some(r) => (r.tone, r.asks); None => (None, 0) }
+        if store::sync_chat_needs_gap_after_write_in_burst(b, station, archived, cid, prev_j, merged, tone, asks, pt, pa) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.length() + cid.length() + raw.length()).to_int64(), source); None => () } }
         match settle_kept_chat_row(b, docs, existing, targeted, station, archived, cid, merged, clean, pinned_at, last_active, unread, running, tone, asks) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

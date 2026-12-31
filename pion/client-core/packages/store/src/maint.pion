@@ -782,7 +782,10 @@ fn rebuild_chat_counts(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn maint_chat_counts(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
   let result = maint_stepped_of(maint_within(db, b, rebuild_chat_counts), fn(_ : Unit) -> Bool { false })
   match result {
-    MaintStepped::More(false) => db.verified_tables.set("chat_counts", true)
+    MaintStepped::More(false) => {
+      db.verified_tables.set("chat_counts", true)
+      db.verified_tables.set(CHAT_COUNTS_VIEWS_READY, true)
+    }
     _ => ()
   }
   result

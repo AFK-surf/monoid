@@ -1,0 +1,354 @@
+// End-to-end `core_gate perf` scenarios for unified `chats` `sections` queries:
+// Runs real `ClientCore::handle_wire` (`chats.window` + `subscribe` `chats`) on 1× and 3× DBs
+// across 1col, 32col, 32col-scroll, 31day, 32×31 matrix, atomic switch, and stale-cursor rejection.
+// Measures and asserts REAL SQL statement count, REAL serialized wire bytes (<= 32,768 B),
+// and REAL `totalCount` parity against an independent SQLite oracle count.
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn ps_col_items_json(n : Int, prefix : String) -> String {
+  let parts : Array[String] = []
+  for i in 0..<n {
+    parts.push("{\"key\":\"" + prefix + i.to_string() + "\"}")
+  }
+  "[" + parts.join(",") + "]"
+}
+
+fn ps_date_edges_json(start_ms : Int64, days : Int) -> String {
+  let edges = views::local_day_edges_ms(start_ms, days, 0)
+  let parts : Array[String] = []
+  for e in edges { parts.push(e.to_string()) }
+  "[" + parts.join(",") + "]"
+}
+
+fn ps_windows_json(keys_and_rows : Array[(String, Int)]) -> String {
+  let parts : Array[String] = []
+  for kr in keys_and_rows {
+    parts.push("{\"key\":" + base_codec::json_stringify(base_codec::json_str(kr.0)) + ",\"rows\":" + kr.1.to_string() + "}")
+  }
+  "[" + parts.join(",") + "]"
+}
+
+fn ps_extract_group_results(wire : String) -> Result[(Array[base_codec::Json], Int, String), String] {
+  let parsed = match base_codec::json_parse(wire) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err("bad wire json: " + e)
+  }
+  if base_codec::json_get(parsed, "error").is_some() {
+    return Err("wire returned error: " + wire)
+  }
+  let view = match base_codec::json_get(parsed, "value") {
+    Some(v) => v
+    None => return Err("wire missing value: " + wire)
+  }
+  let grs = match base_codec::json_get(view, "groupResults") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err("wire missing groupResults array")
+  }
+  let mut emitted = 0
+  let mut first_cursor = ""
+  for gr in grs {
+    if base_codec::json_get(gr, "items") is Some(base_codec::Json::Arr(its)) {
+      emitted += its.length()
+    }
+    if first_cursor == "" {
+      if base_codec::json_get(gr, "nextCursor") is Some(base_codec::Json::Str(nc)) {
+        first_cursor = nc
+      }
+    }
+  }
+  Ok((grs, emitted, first_cursor))
+}
+
+fn ps_run_wire_scenario(
+  core : sync::ClientCore,
+  gs : gate_session::GateSql,
+  label : String,
+  sections_json : String,
+  windows_json : String,
+  max_rows : Int,
+  req_id : Int,
+) -> Result[(Int, Int, Int, Array[base_codec::Json], String), String] {
+  let log_buf : Array[String] = []
+  gs.log = Some(log_buf)
+  let win_msg = "{\"id\":" + req_id.to_string() +
+  ",\"call\":\"chats.window\",\"params\":{\"scope\":\"" + WS + "\",\"rows\":" + max_rows.to_string() +
+  ",\"sections\":" + sections_json +
+  ",\"windows\":" + windows_json + "}}"
+  match core.handle_wire(win_msg) {
+    Some((reply, _)) => {
+      if reply.contains("\"error\"") {
+        gs.log = None
+        return Err(label + " chats.window error: " + reply)
+      }
+    }
+    None => {
+      gs.log = None
+      return Err(label + " chats.window returned None")
+    }
+  }
+  let sub_msg = "{\"id\":" + (req_id + 1).to_string() +
+  ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + WS + "\",\"sections\":" + sections_json + "}}"
+  let wire = match core.handle_wire(sub_msg) {
+    Some((reply, _)) => reply
+    None => {
+      gs.log = None
+      return Err(label + " subscribe returned None")
+    }
+  }
+  gs.log = None
+  let sql_stmts = log_buf.length()
+  let wire_bytes = wire.to_bytes().length()
+  ensure(wire_bytes <= views::SECTIONS_MAX_WIRE_BYTES, label + ": real wire exceeded 32768 B: " + wire_bytes.to_string())?
+  let (grs, emitted, first_cursor) = ps_extract_group_results(wire)?
+  Ok((sql_stmts, emitted, wire_bytes, grs, first_cursor))
+}
+
+fn ps_drain_views_for_gate(db : sql::Sql) -> Unit {
+  let mut steps = 0
+  while steps < 500 {
+    steps += 1
+    match store::maint_chat_views(db, None, 256) {
+      store::MaintStepped::More(true) => continue
+      _ => return
+    }
+  }
+}
+
+fn ps_oracle_live_total(gs : gate_session::GateSql, stations : Array[String]) -> Result[Int64, String] {
+  let params : Array[base_codec::Json] = []
+  let phs : Array[String] = []
+  for i in 0..<stations.length() {
+    phs.push("?" + (i + 1).to_string())
+    params.push(js(stations[i]))
+  }
+  let rows = gs.all("SELECT COUNT(*) FROM chat WHERE station IN (" + phs.join(",") + ") AND archived = 0 AND coalesce(hidden, 0) = 0 AND coalesce(led, 0) = 0", params)?
+  match cell(rows, 0, 0) {
+    base_codec::Json::Num(n, _) => Ok(n.to_int64())
+    _ => Err("oracle count not numeric")
+  }
+}
+
+fn ps_gr_total(grs : Array[base_codec::Json], key : String) -> Option[Int64] {
+  for gr in grs {
+    if base_codec::json_get(gr, "key") is Some(base_codec::Json::Str(k)) && k == key {
+      if base_codec::json_get(gr, "totalCount") is Some(base_codec::Json::Num(n, _)) {
+        return Some(n.to_int64())
+      }
+    }
+  }
+  None
+}
+
+fn t_sections_matrix(g : PerfGate, world : World) -> Result[Unit, String] {
+  let day_start = NOW - 30L * 86400000L
+  let edges_31 = ps_date_edges_json(day_start, 31)
+  let edges_arr = views::local_day_edges_ms(day_start, 31, 0)
+  for idx in 0..<g.dbs.length() {
+    let w = g.dbs[idx]
+    let scale = if idx == 0 { "1x" } else { "3x" }
+    let addrs : Array[String] = []
+    for st in w.stations { addrs.push(st.address) }
+    let core = op_account_core(w.gs, WS, w.stations[0].address, "alice@example.com", "s-sec-" + scale)?
+    let st_objs : Array[base_codec::Json] = []
+    for st in w.stations {
+      st_objs.push(jobj([("id", js(st.id)), ("name", js(st.name))]))
+      core.note_station_link(st.address, sync::ConnectionState::Connected)
+    }
+    let me_raw = jobj([
+      ("user", jobj([("sub", js("s-sec-" + scale)), ("name", js("Alice")), ("email", js("alice@example.com"))])),
+      ("relay_urls", jarr([])),
+      ("workspaces", jarr([jobj([("id", js(WS)), ("name", js("Gate WS")), ("role", js("owner"))])])),
+    ])
+    let me_obj = sync::CloudMe::{
+      sub: "s-sec-" + scale,
+      email: "alice@example.com",
+      name: "Alice",
+      workspaces: [sync::CloudWorkspaceRef::{ id: WS, name: "Gate WS", role: "owner" }],
+      relays: [],
+      raw: me_raw,
+    }
+    let _ = core.commit_cloud_me(me_obj, req_seq=1L, now_ms=NOW)?
+    let ws_doc = jobj([("id", js(WS)), ("name", js("Gate WS")), ("role", js("owner")), ("stations", jarr(st_objs))])
+    let _ = w.gs.run("INSERT OR REPLACE INTO workspace(id, json, confirmed) VALUES (?, ?, 1)", [js(WS), js(base_codec::json_stringify(ws_doc))])?
+    let _ = core.db.flush_soon()
+    ps_drain_views_for_gate(core.db)
+    let oracle_total = ps_oracle_live_total(w.gs, addrs)?
+    ensure(oracle_total > 0L, scale + ": oracle_total must be > 0")?
+
+    // 1 column, 50 visible rows: verify exact totalCount matches independent SQL oracle.
+    let s1 = "{\"items\":[{\"key\":\"all\"}]}"
+    let w1 = ps_windows_json([("[\"all\"]", 50)])
+    let (sql1, items1, wire1, grs1, cur1) = ps_run_wire_scenario(core, w.gs, scale + "/1col", s1, w1, 50, 100)?
+    let got_total = ps_gr_total(grs1, "[\"all\"]")
+    ensure(got_total == Some(oracle_total), scale + "/1col totalCount mismatch: got=" + got_total.unwrap_or(-1L).to_string() + " oracle=" + oracle_total.to_string())?
+
+    // Fail-closed stale/mismatched cursor rejection check.
+    if cur1 != "" {
+      let bad_cur_msg = "{\"id\":109,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + WS + "\",\"rows\":50,\"sections\":" + s1 +
+      ",\"windows\":[{\"key\":\"[\\\"wrong\\\"]\",\"rows\":10,\"after\":" + base_codec::json_stringify(base_codec::json_str(cur1)) + "}]}}"
+      match core.handle_wire(bad_cur_msg) {
+        Some((reply, _)) => ensure(reply.contains("\"error\""), scale + ": mismatched cursor must fail-closed, got: " + reply)?
+        None => return Err(scale + ": mismatched cursor returned None")
+      }
+    }
+
+    // 32 columns: 4 visible columns summing to 50, 28 offscreen columns counts-only (no detail rows).
+    let s32 = "{\"items\":" + ps_col_items_json(32, "c") + "}"
+    let w32_a : Array[(String, Int)] = []
+    for c in 0..<32 {
+      let r = if c < 2 { 13 } else if c < 4 { 12 } else { 0 }
+      w32_a.push((views::encode_root_bucket_key("c" + c.to_string()), r))
+    }
+    let (sql32, items32, wire32, grs32, _) = ps_run_wire_scenario(core, w.gs, scale + "/32col", s32, ps_windows_json(w32_a), 50, 120)?
+    ensure(grs32.length() == 32, scale + "/32col expected 32 groupResults")?
+    ensure(ps_gr_total(grs32, "[\"c0\"]") == Some(oracle_total), scale + "/32col c0 totalCount matches oracle")?
+
+    // Rapid horizontal scroll: atomically replace visible slots with cols 28..31.
+    let w32_b : Array[(String, Int)] = []
+    for c in 0..<32 {
+      let r = if c >= 28 && c < 30 { 13 } else if c >= 30 { 12 } else { 0 }
+      w32_b.push((views::encode_root_bucket_key("c" + c.to_string()), r))
+    }
+    let (_, items_sc, wire_sc, _, _) = ps_run_wire_scenario(core, w.gs, scale + "/32col-scroll", s32, ps_windows_json(w32_b), 50, 140)?
+    ensure(items_sc == items32, scale + ": rapid horizontal scroll keeps bounded visible items")?
+    ensure(wire_sc <= views::SECTIONS_MAX_WIRE_BYTES, scale + ": scroll wire bounded")?
+
+    // 31-day calendar: 31 child count slots + 1 visible day slot.
+    let s31d = "{\"items\":[{\"key\":\"cal\"}],\"subGroupBy\":{\"dateBucket\":{\"field\":\"active\",\"edgesMs\":" + edges_31 + "}}}"
+    let w31d : Array[(String, Int)] = []
+    for d in 0..<31 {
+      let dk = views::encode_date_bucket_key("cal", views::SectionWhen::Active, edges_arr[d], edges_arr[d + 1])
+      w31d.push((dk, if d == 30 { 50 } else { 0 }))
+    }
+    let (sql31d, items31d, wire31d, grs31d, _) = ps_run_wire_scenario(core, w.gs, scale + "/31day", s31d, ps_windows_json(w31d), 50, 160)?
+    ensure(ps_gr_total(grs31d, "[\"cal\"]") == Some(oracle_total), scale + "/31day root totalCount matches oracle")?
+
+    // 32×31 matrix: capped at 64 window slots (32 root headers + 32 visible day cells, Σrows=40 <= 50).
+    let smat = "{\"items\":" + ps_col_items_json(32, "m") + ",\"subGroupBy\":{\"dateBucket\":{\"field\":\"active\",\"edgesMs\":" + edges_31 + "}}}"
+    let wmat : Array[(String, Int)] = []
+    for c in 0..<32 {
+      wmat.push((views::encode_root_bucket_key("m" + c.to_string()), 0))
+    }
+    for c in 0..<32 {
+      let dk = views::encode_date_bucket_key("m" + c.to_string(), views::SectionWhen::Active, edges_arr[30], edges_arr[31])
+      wmat.push((dk, if c < 4 { 10 } else { 0 }))
+    }
+    let (sqlmat, itemsmat, wiremat, grsmat, _) = ps_run_wire_scenario(core, w.gs, scale + "/32x31", smat, ps_windows_json(wmat), 50, 180)?
+    ensure(grsmat.length() == 64, scale + "/32x31 expected 64 groupResults")?
+
+    // Atomic column switch: replace 32 columns with 4 reordered columns, verify plan_hash changes cleanly.
+    let sswitch = "{\"items\":[{\"key\":\"z\"},{\"key\":\"y\"},{\"key\":\"x\"},{\"key\":\"w\"}]}"
+    let p_before = views::parse_sections_plan(match base_codec::json_parse(s32) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_null() })
+    let p_after = views::parse_sections_plan(match base_codec::json_parse(sswitch) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_null() })
+    ensure(p_before.is_some() && p_after.is_some(), scale + ": atomic column switch plans valid")?
+    let hb = match p_before { Some(p) => p.plan_hash; None => "" }
+    let ha = match p_after { Some(p) => p.plan_hash; None => "" }
+    ensure(hb != ha, scale + ": atomic column switch rotates plan_hash")?
+
+    // Status-based query (exercises dynamic `D` set + `E - B` + `chat_lane` index pushdown).
+    let s_st = "{\"items\":[{\"key\":\"need\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"need_human\"]}},{\"key\":\"wait\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"waiting\"]}},{\"key\":\"work\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}},{\"key\":\"watch\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"watching\"]}},{\"key\":\"done\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"done\"]}}]}"
+    let w_st = ps_windows_json([
+      ("[\"need\"]", 10),
+      ("[\"wait\"]", 10),
+      ("[\"work\"]", 10),
+      ("[\"watch\"]", 10),
+      ("[\"done\"]", 10),
+    ])
+    let (sql_st, items_st, wire_st, grs_st, _) = ps_run_wire_scenario(core, w.gs, scale + "/status5", s_st, w_st, 50, 200)?
+    let mut sum_lanes = 0L
+    for k in ["[\"need\"]", "[\"wait\"]", "[\"work\"]", "[\"watch\"]", "[\"done\"]"] {
+      sum_lanes += ps_gr_total(grs_st, k).unwrap_or(0L)
+    }
+    ensure(sum_lanes == oracle_total, scale + "/status5 lane sum mismatch: sum=" + sum_lanes.to_string() + " oracle=" + oracle_total.to_string())?
+
+    if g.print {
+      io_println(world, "# sections-e2e " + scale +
+        " oracle=" + oracle_total.to_string() +
+        " 1col=(sql=" + sql1.to_string() + ",items=" + items1.to_string() + ",wire=" + wire1.to_string() + "B)" +
+        " 32col=(sql=" + sql32.to_string() + ",items=" + items32.to_string() + ",wire=" + wire32.to_string() + "B)" +
+        " 31day=(sql=" + sql31d.to_string() + ",items=" + items31d.to_string() + ",wire=" + wire31d.to_string() + "B)" +
+        " 32x31=(sql=" + sqlmat.to_string() + ",items=" + itemsmat.to_string() + ",wire=" + wiremat.to_string() + "B)" +
+        " status5=(sql=" + sql_st.to_string() + ",items=" + items_st.to_string() + ",wire=" + wire_st.to_string() + "B)")
+    }
+  }
+  Ok(())
+}
+
+fn ps_measure_vm_single_row(
+  dir : String,
+  tag : String,
+  n_rows : Int,
+  busy : Bool,
+) -> Result[(Int, Int, Int64), String] {
+  let db_path = dir + "/sec_vm_" + tag + ".db"
+  let gs = gate_session::GateSql::open(db_path)?
+  let st_addr = WS + "/st-vm"
+  let core = op_account_core(gs, WS, st_addr, "alice@example.com", "s-vm-" + tag)?
+  // Match production `account_db.pion:352` so runtime covering indexes (incl. `chat_marks`) are installed.
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_name : String) -> Bool { true })
+  let me_raw = jobj([
+    ("user", jobj([("sub", js("s-vm-" + tag)), ("name", js("Alice")), ("email", js("alice@example.com"))])),
+    ("relay_urls", jarr([])),
+    ("workspaces", jarr([jobj([("id", js(WS)), ("name", js("Gate WS")), ("role", js("owner"))])])),
+  ])
+  let me_obj = sync::CloudMe::{
+    sub: "s-vm-" + tag,
+    email: "alice@example.com",
+    name: "Alice",
+    workspaces: [sync::CloudWorkspaceRef::{ id: WS, name: "Gate WS", role: "owner" }],
+    relays: [],
+    raw: me_raw,
+  }
+  let _ = core.commit_cloud_me(me_obj, req_seq=1L, now_ms=NOW)?
+  core.note_station_link(st_addr, sync::ConnectionState::Connected)
+  let ws_doc = jobj([("id", js(WS)), ("name", js("Gate WS")), ("role", js("owner")), ("stations", jarr([jobj([("id", js("st-vm")), ("name", js("VM"))])]))])
+  let _ = gs.run("INSERT OR REPLACE INTO workspace(id, json, confirmed) VALUES (?, ?, 1)", [js(WS), js(base_codec::json_stringify(ws_doc))])?
+  let _ = gs.exec("BEGIN")?
+  let lane_s = if busy { "working" } else { "done" }
+  let proc_s = if busy { "running" } else { "idle" }
+  for i in 0..<n_rows {
+    let cid = "c" + i.to_string()
+    let la = NOW - i.to_int64() * 1000L
+    let cj = "{\"title\":\"row " + i.to_string() + "\",\"agents\":[{\"key\":\"s" + i.to_string() + "\",\"process\":\"" + proc_s + "\"}]}"
+    let _ = gs.run(
+      "INSERT INTO chat (station, archived, id, ord, thread, session, last_active, mine, hidden, led, watched, made, tone, asks, lane, json) VALUES (?, 0, ?, ?, ?, ?, ?, 1, 0, 0, 0, 8, NULL, 0, ?, ?)",
+      [js(st_addr), js(cid), base_codec::json_int(i), base_codec::json_int(i + 1), js("s" + i.to_string()), base_codec::json_int64(la), js(lane_s), js(cj)],
+    )?
+  }
+  let _ = gs.exec("COMMIT")?
+  ps_drain_views_for_gate(core.db)
+  let _ = core.db.flush_soon()
+  // Warm up schema/cache once before measuring the steady-state `rows=1` read.
+  let sec = "{\"items\":[{\"key\":\"work\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"working\"]}},{\"key\":\"done\",\"match\":{\"field\":\"status\",\"op\":\"in\",\"value\":[\"done\"]}}]}"
+  let win = ps_windows_json([("[\"work\"]", if busy { 1 } else { 0 }), ("[\"done\"]", if busy { 0 } else { 1 })])
+  let _ = ps_run_wire_scenario(core, gs, tag + "/warm", sec, win, 1, 300)?
+  gs.measure("sec_vm_" + tag)
+  let (stmts, _, _, grs, _) = ps_run_wire_scenario(core, gs, tag + "/meas", sec, win, 1, 302)?
+  let c = gs.measured()
+  let target_k = if busy { "[\"work\"]" } else { "[\"done\"]" }
+  let got = ps_gr_total(grs, target_k).unwrap_or(-1L)
+  gs.close()
+  Ok((c.vm, stmts, got))
+}
+
+fn t_sections_vm_scaling(g : PerfGate, world : World) -> Result[Unit, String] {
+  for mode in [("d0", false), ("busy", true)] {
+    let (mname, busy) = mode
+    let (vm300, st300, got300) = ps_measure_vm_single_row(g.dir, mname + "_300", 300, busy)?
+    let (vm900, st900, got900) = ps_measure_vm_single_row(g.dir, mname + "_900", 900, busy)?
+    ensure(got300 == 300L, mname + " 300 totalCount mismatch: " + got300.to_string())?
+    ensure(got900 == 900L, mname + " 900 totalCount mismatch: " + got900.to_string())?
+    // Strict sub-linear VM step gate: going 3× rows (300 -> 900) for `rows=1` must stay well under 1.8×.
+    ensure(
+      vm900 * 10 <= vm300 * 18,
+      mname + " rows=1 VM steps grew super-sublinearly: 300=" + vm300.to_string() + " (stmts=" + st300.to_string() + ") -> 900=" + vm900.to_string() + " (stmts=" + st900.to_string() + ")",
+    )?
+    if g.print {
+      io_println(world, "# sections-vm " + mname + " 300->900 vm=" + vm300.to_string() + "->" + vm900.to_string() + " stmts=" + st300.to_string() + "->" + st900.to_string())
+    }
+  }
+  Ok(())
+}

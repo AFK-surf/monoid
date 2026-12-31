@@ -1,0 +1,466 @@
+// Indexed SQL reads for unified `chats` `sections` plans:
+// - Uses `chat_lane` / `chat_tag_lane` / `chat_person` / `chat_counts` lane columns only when ready
+// - Never emits `INDEXED BY` for indexes deferred in `db.indexes_later`
+// - Never hardcodes `0`/`NULL` for missing legacy RO columns (falls back to JSON extraction)
+// - Provides bounded SQL executors + small dynamic delta set `D` for exact `E - B` counts
+
+import "base_codec"
+import "sql"
+
+pub struct SectionDbRow {
+  pub station : String
+  pub archived : Int
+  pub id : String
+  pub ord : Double
+  pub thread : Option[Int64]
+  pub session : Option[String]
+  pub client_key : Option[String]
+  pub pinned_at : Option[Int64]
+  pub created_at : Option[Int64]
+  pub last_active : Int64
+  pub done_at : Option[Int64]
+  pub mine : Bool
+  pub hidden : Bool
+  pub led : Bool
+  pub watched : Bool
+  pub unread : Option[Int64]
+  pub tone : Option[String]
+  pub asks : Int
+  pub lane : Option[String]
+  pub pin_folder : Option[String]
+  pub json : String
+  pub tags : Array[String]
+  pub persons : Array[String]
+}
+
+/// Column SQL expressions for `chat` (aliased by `alias`, e.g. `"c."` or `""`).
+/// Falls back to `json_type`/`json_extract` ONLY when a column is absent on a legacy read-only DB.
+pub struct ChatColExprs {
+  pub hidden : String
+  pub led : String
+  pub watched : String
+  pub title : String
+  pub project : String
+  pub tags_json : String
+  pub created_at : String
+  pub pin_folder : String
+  pub done_at : String
+  pub lane : String
+  pub has_lane_col : Bool
+  pub has_done_col : Bool
+}
+
+pub fn chat_has_col(db : sql::Sql, col : String) -> Bool {
+  !db.verified_tables.contains("chat_no_col:" + col)
+}
+
+pub fn chat_col_exprs(db : sql::Sql, alias : String) -> ChatColExprs {
+  let j = alias + "json"
+  let has_hidden = chat_has_col(db, "hidden")
+  let has_led = chat_has_col(db, "led")
+  let has_watched = chat_has_col(db, "watched")
+  let has_tags = chat_has_col(db, "tags_json")
+  let has_created = chat_has_col(db, "created_at")
+  let has_folder = chat_has_col(db, "pin_folder")
+  let has_done = chat_has_col(db, "done_at")
+  let has_lane = chat_has_col(db, "lane")
+  let has_title = chat_has_col(db, "title")
+  let has_project = chat_has_col(db, "project")
+  ChatColExprs::{
+    hidden: if has_hidden { "coalesce(" + alias + "hidden, 0)" } else { "(json_type(" + j + ", '$.hidden') IS 'true')" },
+    led: if has_led { "coalesce(" + alias + "led, 0)" } else { "(json_type(" + j + ", '$.opener.led') IS 'true')" },
+    watched: if has_watched { "coalesce(" + alias + "watched, 0)" } else { "0" },
+    title: if has_title { alias + "title" } else { "(CASE json_type(" + j + ", '$.title') WHEN 'text' THEN json_extract(" + j + ", '$.title') END)" },
+    project: if has_project { alias + "project" } else { "(CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END)" },
+    tags_json: if has_tags { alias + "tags_json" } else { "(CASE json_type(" + j + ", '$.tags') WHEN 'array' THEN json_extract(" + j + ", '$.tags') END)" },
+    created_at: if has_created { alias + "created_at" } else { "(CASE WHEN json_type(" + j + ", '$.createdAt') IN ('integer', 'real') THEN json_extract(" + j + ", '$.createdAt') END)" },
+    pin_folder: if has_folder { alias + "pin_folder" } else { "(CASE json_type(" + j + ", '$.pinFolder') WHEN 'text' THEN json_extract(" + j + ", '$.pinFolder') END)" },
+    done_at: if has_done { alias + "done_at" } else { chat_done_at_sql(j) },
+    lane: if has_lane { alias + "lane" } else { "NULL" },
+    has_lane_col: has_lane,
+    has_done_col: has_done,
+  }
+}
+
+fn sec_in_placeholders(n : Int, start : Int = 1) -> String {
+  let parts : Array[String] = []
+  for i in 0..<n { parts.push("?" + (start + i).to_string()) }
+  parts.join(",")
+}
+
+fn sec_parse_tags_raw(tags_raw : String) -> Array[String] {
+  if tags_raw.length() == 0 {
+    return []
+  }
+  match base_codec::json_parse(tags_raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs {
+        if x is base_codec::Json::Str(s) && s.length() > 0 { out.push(s) }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn sec_decode_db_row(r : sql::SqlRow) -> SectionDbRow {
+  SectionDbRow::{
+    station: r.col_text(0),
+    archived: r.col_int(1),
+    id: r.col_text(2),
+    ord: r.col_double(3),
+    thread: r.col_opt_int64(4),
+    session: r.col_opt_text(5),
+    client_key: r.col_opt_text(6),
+    pinned_at: r.col_opt_int64(7),
+    last_active: r.col_int64(8),
+    mine: r.col_int(9) == 1,
+    hidden: r.col_int(10) == 1,
+    led: r.col_int(11) == 1,
+    watched: r.col_int(12) == 1,
+    unread: r.col_opt_int64(13),
+    tone: r.col_opt_text(14),
+    asks: r.col_int(15),
+    json: r.col_text(16),
+    lane: r.col_opt_text(17),
+    done_at: r.col_opt_int64(18),
+    created_at: r.col_opt_int64(19),
+    pin_folder: r.col_opt_text(20),
+    tags: sec_parse_tags_raw(r.col_opt_text(21).unwrap_or("")),
+    persons: [],
+  }
+}
+
+/// Column projection matching `sec_decode_db_row`.
+pub fn section_row_select_list(db : sql::Sql, alias : String) -> String {
+  let e = chat_col_exprs(db, alias)
+  alias + "station, " + alias + "archived, " + alias + "id, " + alias + "ord, " +
+  alias + "thread, " + alias + "session, " + alias + "client_key, " +
+  alias + "pinned_at, " + alias + "last_active, " + alias + "mine, " +
+  e.hidden + ", " + e.led + ", " + e.watched + ", " +
+  alias + "unread, " + alias + "tone, coalesce(" + alias + "asks, 0), " +
+  alias + "json, " + e.lane + ", " + e.done_at + ", " +
+  e.created_at + ", " + e.pin_folder + ", " + e.tags_json
+}
+
+/// Fast `chat_counts` lane aggregates for one station (`(watched, lane_waiting, lane_working, total)`).
+/// Only usable when `chat_counts_views_ready(db)` is true.
+pub fn query_station_lane_counts(
+  db : sql::Sql,
+  station : String,
+  archived : Int,
+) -> sql::SqlResult[Option[(Int64, Int64, Int64, Int64)]] {
+  if !chat_counts_views_ready(db) || archived != 0 {
+    return sql::SqlResult::Ok(None)
+  }
+  match rows_typed(
+    db,
+    "SELECT coalesce(SUM(CASE WHEN watched = 1 THEN n ELSE 0 END), 0), coalesce(SUM(lane_waiting), 0), coalesce(SUM(lane_working), 0), coalesce(SUM(n), 0) FROM chat_counts WHERE station = ?1 AND hidden = 0",
+    [sql::SqlParam::Text(station)],
+    fn(r : sql::SqlRow) -> (Int64, Int64, Int64, Int64) {
+      (r.col_int64(0), r.col_int64(1), r.col_int64(2), r.col_int64(3))
+    },
+  ) {
+    sql::SqlResult::Ok(rs) if rs.length() > 0 => sql::SqlResult::Ok(Some(rs[0]))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((0L, 0L, 0L, 0L)))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Execute a batched aggregate `SELECT coalesce(SUM(CASE ...), 0), ...` returning `ncols` counts.
+pub fn query_section_counts_row_sql(
+  db : sql::Sql,
+  query : String,
+  params : Array[sql::SqlParam],
+  ncols : Int,
+) -> sql::SqlResult[Array[Int64]] {
+  if ncols <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  match rows_typed(
+    db,
+    db.as_built(query),
+    params,
+    fn(r : sql::SqlRow) -> Array[Int64] {
+      let out : Array[Int64] = []
+      for i in 0..<ncols { out.push(r.col_int64(i)) }
+      out
+    },
+  ) {
+    sql::SqlResult::Ok(rs) if rs.length() > 0 => sql::SqlResult::Ok(rs[0])
+    sql::SqlResult::Ok(_) => {
+      let zeros : Array[Int64] = []
+      for _ in 0..<ncols { zeros.push(0L) }
+      sql::SqlResult::Ok(zeros)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Execute a pushed-down `SELECT <section_row_select_list> FROM chat ... ORDER BY ... LIMIT ?` query.
+pub fn query_section_rows_sql(
+  db : sql::Sql,
+  query : String,
+  params : Array[sql::SqlParam],
+) -> sql::SqlResult[Array[SectionDbRow]] {
+  rows_typed(db, db.as_built(query), params, sec_decode_db_row)
+}
+
+/// Batch load `chat_person` canonical raw keys ONLY for the given rows (never whole station).
+pub fn load_persons_for_rows(
+  db : sql::Sql,
+  rows : Array[SectionDbRow],
+) -> sql::SqlResult[Map[String, Array[String]]] {
+  let out : Map[String, Array[String]] = Map::new()
+  if !db.verified_tables.contains("chat_person") || rows.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  // Query in small chunks to stay well below SQLite variable limits.
+  let mut i = 0
+  while i < rows.length() {
+    let end = if i + 64 < rows.length() { i + 64 } else { rows.length() }
+    let conds : Array[String] = []
+    let params : Array[sql::SqlParam] = []
+    for j in i..<end {
+      let r = rows[j]
+      let p1 = "?" + (params.length() + 1).to_string()
+      let p2 = "?" + (params.length() + 2).to_string()
+      let p3 = "?" + (params.length() + 3).to_string()
+      params.push(sql::SqlParam::Text(r.station))
+      params.push(sql::SqlParam::Int(r.archived))
+      params.push(sql::SqlParam::Text(r.id))
+      conds.push("(station = " + p1 + " AND archived = " + p2 + " AND id = " + p3 + ")")
+    }
+    let query = "SELECT station, archived, id, person FROM chat_person WHERE " + conds.join(" OR ")
+    match rows_typed(
+      db,
+      query,
+      params,
+      fn(r : sql::SqlRow) -> (String, String) {
+        (r.col_text(0) + "\u{0}" + r.col_int(1).to_string() + "\u{0}" + r.col_text(2), r.col_text(3))
+      },
+    ) {
+      sql::SqlResult::Ok(pairs) => {
+        for pair in pairs {
+          let (rk, person) = pair
+          let xs = match out.get(rk) {
+            Some(a) => a
+            None => { let a : Array[String] = []; out.set(rk, a); a }
+          }
+          xs.push(person)
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    i = end
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Fetch the small dynamic difference set `D` for a domain (`archived = 0` or `1`):
+/// - `chat_marks` partial-index rows (`tone IN ('alert','wait') OR asks = 1`) on live domain
+/// - sparse complement rows from `chat_needs_gap` (only when `views_columns_ready`) or structured JSON fallback
+/// - `lane IS NULL` pending rows (`chat_views_pending` partial index when available)
+/// - rows matching viewer-specific `fails_gone` / unsent `viewer_threads` / `extra_ids` / `extra_sessions`
+/// Deduplicated by `(station, archived, id)`.
+fn section_led_expr(db : sql::Sql, alias : String) -> String {
+  if chat_has_col(db, "led") {
+    "coalesce(" + alias + "led, 0)"
+  } else {
+    "(json_type(" + alias + "json, '$.opener.led') IS 'true')"
+  }
+}
+
+pub fn query_section_delta_rows(
+  db : sql::Sql,
+  stations : Array[String],
+  archived : Int,
+  include_marks : Bool,
+  include_pending : Bool,
+  viewer_threads : Array[Int64],
+  extra_ids~ : Array[String] = [],
+  extra_sessions~ : Array[String] = [],
+) -> sql::SqlResult[Array[SectionDbRow]] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let cols = chat_col_exprs(db, "c.")
+  let sel = section_row_select_list(db, "c.")
+  let led_c = section_led_expr(db, "c.")
+  let arch_ok = if archived == 1 { " AND coalesce(c.archived_mark, 0) != 0" } else { "" }
+  let out : Array[SectionDbRow] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_rows = fn(rs : Array[SectionDbRow]) -> Unit {
+    for r in rs {
+      let rk = r.station + "\u{0}" + r.archived.to_string() + "\u{0}" + r.id
+      if !seen.contains(rk) {
+        seen.set(rk, true)
+        out.push(r)
+      }
+    }
+  }
+  let st_ph = sec_in_placeholders(stations.length())
+  let base_params : Array[sql::SqlParam] = []
+  for st in stations { base_params.push(sql::SqlParam::Text(st)) }
+
+  if include_marks && archived == 0 {
+    let idx = if db.verified_tables.contains("chat_marks_need") && !db.indexes_later.contains("chat_marks_need") {
+      " INDEXED BY chat_marks_need"
+    } else if db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks") {
+      " INDEXED BY chat_marks"
+    } else {
+      ""
+    }
+    let q_marks = "SELECT " + sel + " FROM chat c" + idx +
+    " WHERE c.station IN (" + st_ph + ") AND c.archived = 0 AND " + led_c + " = 0" +
+    (if idx == " INDEXED BY chat_marks_need" { " AND (c.tone IN ('alert', 'wait') OR c.asks = 1)" } else { " AND (c.tone IS NOT NULL OR c.asks = 1) AND (c.tone IN ('alert', 'wait') OR c.asks = 1)" })
+    match query_section_rows_sql(db, q_marks, base_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+
+  let gap_ready = db.verified_tables.contains("chat_needs_gap") && views_columns_ready(db)
+  if include_marks && gap_ready {
+    let g_params = base_params.copy()
+    let arch_p = "?" + (g_params.length() + 1).to_string()
+    g_params.push(sql::SqlParam::Int(archived))
+    let q_gap = "SELECT " + sel + " FROM chat_needs_gap g" +
+    " CROSS JOIN chat c ON c.station = g.station AND c.archived = g.archived AND c.id = g.id" +
+    " WHERE g.archived = " + arch_p + " AND g.station IN (" + st_ph + ")" +
+    " AND " + led_c + " = 0" + arch_ok
+    match query_section_rows_sql(db, q_gap, g_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  } else if include_marks && !gap_ready {
+    // Legacy RO DB or incomplete backfill without trusted `chat_needs_gap`: inspect structured JSON fields
+    // matching `row_needs_gap_of_json` / `session_state::session_status` (including `agents[].lastTurn`).
+    let g_params = base_params.copy()
+    let arch_p = "?" + (g_params.length() + 1).to_string()
+    g_params.push(sql::SqlParam::Int(archived))
+    let mark_guard = if archived == 0 { " AND coalesce(c.tone, '') NOT IN ('alert', 'wait') AND coalesce(c.asks, 0) = 0" } else { "" }
+    let q_gap = "SELECT " + sel + " FROM chat c" +
+    " WHERE c.station IN (" + st_ph + ") AND c.archived = " + arch_p +
+    " AND " + led_c + " = 0" + arch_ok + mark_guard +
+    " AND (json_type(c.json, '$.card') = 'object' OR json_type(c.json, '$.decision') = 'object' OR json_type(c.json, '$.need') = 'object'" +
+    " OR json_type(c.json, '$.unsent') = 'true' OR json_extract(c.json, '$.state') = 'failed'" +
+    " OR EXISTS (SELECT 1 FROM json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') a" +
+    " WHERE json_extract(a.value, '$.status') = 'failed'" +
+    " OR (json_type(a.value, '$.startFailed') = 'true' AND coalesce(json_extract(a.value, '$.pending'), 0) > 0)" +
+    " OR (json_extract(a.value, '$.lastTurn.outcome') = 'failed'" +
+    " AND coalesce(json_extract(a.value, '$.lastTurn.detail'), '') <> 'other: session_cap'" +
+    " AND coalesce(json_extract(a.value, '$.lastTurn.ending'), json_extract(a.value, '$.lastTurn.declared'), '') <> 'waiting')))"
+    match query_section_rows_sql(db, q_gap, g_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+
+  if extra_ids.length() > 0 {
+    let mut i = 0
+    while i < extra_ids.length() {
+      let end = if i + 64 < extra_ids.length() { i + 64 } else { extra_ids.length() }
+      let e_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let pairs : Array[String] = []
+      for j in i..<end {
+        let sep = extra_ids[j].index_of("\u{0}")
+        if sep <= 0 { continue }
+        let st = extra_ids[j].slice(0, sep)
+        let cid = extra_ids[j].slice(sep + 1, extra_ids[j].length())
+        let ps = "?" + (e_params.length() + 1).to_string()
+        let pi = "?" + (e_params.length() + 2).to_string()
+        e_params.push(sql::SqlParam::Text(st))
+        e_params.push(sql::SqlParam::Text(cid))
+        pairs.push("(c.station = " + ps + " AND c.id = " + pi + ")")
+      }
+      if pairs.length() > 0 {
+        let q_ex = "SELECT " + sel + " FROM chat c WHERE c.archived = ?1 AND " +
+        led_c + " = 0" + arch_ok + " AND (" + pairs.join(" OR ") + ")"
+        match query_section_rows_sql(db, q_ex, e_params) {
+          sql::SqlResult::Ok(rs) => add_rows(rs)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      i = end
+    }
+  }
+
+  if extra_sessions.length() > 0 {
+    let mut i = 0
+    while i < extra_sessions.length() {
+      let end = if i + 64 < extra_sessions.length() { i + 64 } else { extra_sessions.length() }
+      let e_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let pairs : Array[String] = []
+      for j in i..<end {
+        let sep = extra_sessions[j].index_of("\u{0}")
+        if sep <= 0 { continue }
+        let st = extra_sessions[j].slice(0, sep)
+        let sk = extra_sessions[j].slice(sep + 1, extra_sessions[j].length())
+        let ps = "?" + (e_params.length() + 1).to_string()
+        let pk = "?" + (e_params.length() + 2).to_string()
+        e_params.push(sql::SqlParam::Text(st))
+        e_params.push(sql::SqlParam::Text(sk))
+        pairs.push("(c.station = " + ps + " AND c.session = " + pk + ")")
+      }
+      if pairs.length() > 0 {
+        let q_ex = "SELECT " + sel + " FROM chat c WHERE c.archived = ?1 AND " +
+        led_c + " = 0" + arch_ok + " AND (" + pairs.join(" OR ") + ")"
+        match query_section_rows_sql(db, q_ex, e_params) {
+          sql::SqlResult::Ok(rs) => add_rows(rs)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      i = end
+    }
+  }
+
+  if include_pending && cols.has_lane_col {
+    let idx = if !db.indexes_later.contains("chat_views_pending") {
+      " INDEXED BY chat_views_pending"
+    } else {
+      ""
+    }
+    let p_params = base_params.copy()
+    let arch_p = "?" + (p_params.length() + 1).to_string()
+    p_params.push(sql::SqlParam::Int(archived))
+    let q_pend = "SELECT " + sel + " FROM chat c" + idx +
+    " WHERE c.lane IS NULL AND c.station IN (" + st_ph + ") AND c.archived = " + arch_p +
+    " AND " + led_c + " = 0" + arch_ok
+    match query_section_rows_sql(db, q_pend, p_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  } else if include_pending && !cols.has_lane_col {
+    // Legacy read-only DB without `chat.lane`: rows have unknown `lane`, so fetch domain rows once
+    // for accurate in-memory `base_lane` + `needs_viewer` evaluation.
+    let p_params = base_params.copy()
+    let arch_p = "?" + (p_params.length() + 1).to_string()
+    p_params.push(sql::SqlParam::Int(archived))
+    let q_all = "SELECT " + sel + " FROM chat c" +
+    " WHERE c.station IN (" + st_ph + ") AND c.archived = " + arch_p +
+    " AND " + led_c + " = 0" + arch_ok
+    match query_section_rows_sql(db, q_all, p_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+
+  if viewer_threads.length() > 0 {
+    let t_params = base_params.copy()
+    let arch_p = "?" + (t_params.length() + 1).to_string()
+    t_params.push(sql::SqlParam::Int(archived))
+    let th_ph = sec_in_placeholders(viewer_threads.length(), start=t_params.length() + 1)
+    for th in viewer_threads { t_params.push(sql::SqlParam::Int64(th)) }
+    let q_th = "SELECT " + sel + " FROM chat c" +
+    " WHERE c.station IN (" + st_ph + ") AND c.archived = " + arch_p +
+    " AND " + led_c + " = 0" + arch_ok + " AND c.thread IN (" + th_ph + ")"
+    match query_section_rows_sql(db, q_th, t_params) {
+      sql::SqlResult::Ok(rs) => add_rows(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+
+  sql::SqlResult::Ok(out)
+}

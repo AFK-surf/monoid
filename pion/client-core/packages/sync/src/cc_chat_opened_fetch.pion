@@ -309,10 +309,12 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      let next_json = base_codec::json_stringify(row_with_opened_fields(row, None, None))
+      let updated_row = row_with_opened_fields(row, None, None)
+      let next_json = base_codec::json_stringify(updated_row)
+      let next_lane = session_state::base_lane_of_row(updated_row)
       // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
-      match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
-        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
+      match b.run_typed("UPDATE chat SET json = ?1, lane = ?4, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
+        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id), sql::SqlParam::Text(next_lane),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
@@ -338,10 +340,12 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      let next_json = base_codec::json_stringify(row_with_opened_fields(row, Some(opened_summary(xs)), Some(actual)))
+      let updated_row = row_with_opened_fields(row, Some(opened_summary(xs)), Some(actual))
+      let next_json = base_codec::json_stringify(updated_row)
+      let next_lane = session_state::base_lane_of_row(updated_row)
       // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
-      match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
-        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
+      match b.run_typed("UPDATE chat SET json = ?1, lane = ?4, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
+        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id), sql::SqlParam::Text(next_lane),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {

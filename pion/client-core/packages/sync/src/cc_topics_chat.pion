@@ -217,6 +217,15 @@ pub fn ClientCore::answer_chats_topic(
   match work { Some(w) => w.rows_from_here(); None => () }
   let paging = self.chats_paging_of(ws_scope, filter, topic, mine_only)
   let fails_gone = self.current_fails_gone_by_station(ws_scope)
+  match topic.param("sections") {
+    Some(raw_sections) => {
+      return self.answer_chats_sections_topic(
+        id, topic, raw_sections, ws_scope, briefs, parts, host, marks, fails_gone,
+        mine_only, watching_only, hidden_mode, unread_only, moves=moves,
+      )
+    }
+    None => ()
+  }
   let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, fails_gone, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work }
   self.chat_list_laps(work)
   let made = self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, paging, window~)

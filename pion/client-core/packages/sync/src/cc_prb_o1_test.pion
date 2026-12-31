@@ -63,7 +63,7 @@ test "prb R1: legacy chat_tag is altered in place without dropping rows and matc
     sql::SqlResult::Ok(rows) => rows.length()
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  prb_must(cols == 20, "all 20 columns present after ALTER")
+  prb_must(cols == 21, "all 21 columns present after ALTER")
   sh.dispose()
 }
 

@@ -236,7 +236,7 @@ test "targeted chat UPDATE: exact changes match full sql_chat_upsert 100% across
   let _ = ctu_upsert(c_fast, st, p3)
   let _ = ctu_force_full_upsert(c_full, st, p3)
   let stmts3 = ctu_ran_slice(s_fast, from3)
-  ctu_must(ctu_has_stmt(stmts3, sql_chat_targeted_update(["state", "running"])), "template 3 (json+status) must fire")
+  ctu_must(ctu_has_stmt(stmts3, sql_chat_targeted_update(["state", "running", "lane"])), "template 3 (json+status) must fire")
   ctu_must(!ctu_has_insert_chat(stmts3), "template 3 must not INSERT INTO chat")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "template 3 parity")
 
@@ -247,7 +247,7 @@ test "targeted chat UPDATE: exact changes match full sql_chat_upsert 100% across
   let _ = ctu_upsert(c_fast, st, p4)
   let _ = ctu_force_full_upsert(c_full, st, p4)
   let stmts4 = ctu_ran_slice(s_fast, from4)
-  ctu_must(ctu_has_stmt(stmts4, sql_chat_targeted_update(["last_active", "state", "running"])), "template 4 (json+active+status) must fire")
+  ctu_must(ctu_has_stmt(stmts4, sql_chat_targeted_update(["last_active", "state", "running", "lane"])), "template 4 (json+active+status) must fire")
   ctu_must(!ctu_has_insert_chat(stmts4), "template 4 must not INSERT INTO chat")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "template 4 parity")
 
@@ -433,8 +433,8 @@ test "targeted chat UPDATE: shared messages, exact status changes, title and wat
   }
   check(ctu_base_payload(title="Changed", agents=[idle]), ["title"])
   ctu_must(pcb_ok(fast.db.all("SELECT * FROM chat_opened_named")).length() == 0, "title invalidates opened row")
-  check(ctu_base_payload(title="Changed", agents=[watch]), ["watched"])
-  check(base, ["title", "watched"])
+  check(ctu_base_payload(title="Changed", agents=[watch]), ["watched", "lane"])
+  check(base, ["title", "watched", "lane"])
   check(j_set_field(base, "tone", base_codec::json_str("alert")), ["tone"])
   for core in [fast, full] {
     cue_raw(core, "INSERT OR REPLACE INTO chat_marks_row (station,id,last_active,unread,json) SELECT station,id,last_active,unread,json FROM chat WHERE id='c-1'")
@@ -444,12 +444,12 @@ test "targeted chat UPDATE: shared messages, exact status changes, title and wat
   check(j_set_field(base, "asks", base_codec::json_bool(true)), ["asks"])
   check(j_set_field(base, "asks", base_codec::json_bool(false)), ["asks"])
   let active = j_set_field(ctu_base_payload(agents=[run]), "running", base_codec::json_bool(true))
-  check(active, ["state", "running"])
-  check(j_set_field(ctu_base_payload(agents=[wait]), "running", base_codec::json_bool(true)), ["waiting"])
-  check(active, ["waiting"])
-  check(j_set_field(ctu_base_payload(agents=[idle], unread=Some(true)), "running", base_codec::json_bool(false)), ["state", "running", "tone", "unread"])
+  check(active, ["state", "running", "lane"])
+  check(j_set_field(ctu_base_payload(agents=[wait]), "running", base_codec::json_bool(true)), ["waiting", "lane"])
+  check(active, ["waiting", "lane"])
+  check(j_set_field(ctu_base_payload(agents=[idle], unread=Some(true)), "running", base_codec::json_bool(false)), ["state", "running", "tone", "unread", "lane"])
   check(base, ["tone", "unread"])
-  check(j_set_field(ctu_base_payload(agents=[run], ord=2.5, last_active=2000L), "running", base_codec::json_bool(true)), ["ord", "last_active", "state", "running"])
+  check(j_set_field(ctu_base_payload(agents=[run], ord=2.5, last_active=2000L), "running", base_codec::json_bool(true)), ["ord", "last_active", "state", "running", "lane"])
   a.dispose()
   b.dispose()
 }
