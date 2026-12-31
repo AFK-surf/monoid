@@ -299,6 +299,8 @@ test "read_index_history_sidecar_v5: seal_file_changed drift with WAL, true scan
 test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file auto-publishes, invalid seal.tmp kept, foreign/duplicate seal and orphan seal guarded" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
+  // The first step must scan only.jsonl before we take the snapshot.
+  builders_search::clear_history_sidecar_urgent_queue()
   let base_wall = host_shim::wall_ms() + 3600000L
   let mut cur_wall = base_wall
   let wall_fn = Some(fn() -> Int64 { cur_wall })
