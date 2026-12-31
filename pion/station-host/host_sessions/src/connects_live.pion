@@ -1425,44 +1425,14 @@ fn weixin_post_job_message(
       specs.push(host_connects::WeixinSendFileSpec::{ name: orig_name, path: copy_path })
     }
   }
-  if host_connects::weixin_plugin_enabled() {
-    match builtin_wx_post(connect_id, to_user_id, body, None, specs) {
-      Some(Ok((mid, sizes))) => {
-        let sent_atts : Array[base_codec::Json] = []
-        for idx in 0..<specs.length() {
-          if idx < copied_paths.length() {
-            let sz = if idx < sizes.length() { sizes[idx] } else { 0L }
-            sent_atts.push(base_codec::json_obj([
-              ("name", base_codec::json_str(specs[idx].name)),
-              ("path", base_codec::json_str(copied_paths[idx])),
-              ("contentType", base_codec::json_str(host_connects::wx_content_type_for_name(specs[idx].name))),
-              ("size", base_codec::json_int64(sz)),
-            ]))
-          }
-        }
-        let att_json : Option[String] = if sent_atts.length() > 0 {
-          Some(base_codec::json_stringify(base_codec::json_arr(sent_atts)))
-        } else {
-          None
-        }
-        return host_connects::WeixinSendOutcome::{
-          ok: true,
-          last_id: mid,
-          delivered_text: body.trim() != "" || specs.length() == 0,
-          all_text_delivered: true,
-          delivered_text_body: body,
-          delivered_attachments_json: att_json,
-          delivered_paths: copied_paths.copy(),
-          failed_file: "",
-          error: "",
-        }
+  if host_connects::weixin_plugin_enabled() && builtin_wx_run(connect_id).is_some() {
+    let outcome = weixin_plugin_post_outcome(connect_id, to_user_id, body, specs, copied_paths)
+    for p in copied_paths {
+      if !wx_path_in(p, outcome.delivered_paths) {
+        let _ = station_sys::unlink(p)
       }
-      Some(Err(e)) => {
-        for p in copied_paths { let _ = station_sys::unlink(p) }
-        return wx_session_failed_outcome(e)
-      }
-      None => ()
     }
+    return outcome
   }
   let outcome = host_connects::weixin_post_outcome_for_thread(
     data,

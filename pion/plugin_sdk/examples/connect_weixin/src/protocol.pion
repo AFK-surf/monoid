@@ -11,7 +11,10 @@ pub let WX_CHANNEL_VERSION : String = "3.0.0/stillfail"
 pub let WX_BOT_AGENT : String = "still.fail"
 pub let WX_CDN_SCHEME : String = "weixin-cdn://"
 pub let WX_CHUNK_LIMIT : Int = 3800
+pub let WX_MAX_POLL_TIMEOUT_MS : Int64 = 85000L
+pub let WX_SESSION_PAUSE_MS : Int64 = 60000L
 pub let WX_SESSION_EXPIRED : Int64 = -14L
+pub let WX_MAX_FILENAME_BYTES : Int = 256
 pub let WX_MAX_SEEN : Int = 1000
 pub let WX_MAX_CTX : Int = 500
 pub let WX_ITEM_TEXT : Int64 = 1L
@@ -365,6 +368,152 @@ pub fn wx_from_bound_user(msg : proto::Json, bot_id : String, allowed_user_id : 
   to_user == "" || bot_id == "" || to_user == bot_id
 }
 
+fn wx_b64url_char(v : Int) -> Int {
+  if v < 26 {
+    v + 65
+  } else if v < 52 {
+    v + 71
+  } else if v < 62 {
+    v - 4
+  } else if v == 62 {
+    45
+  } else {
+    95
+  }
+}
+
+fn wx_b64_any_val(c : Int) -> Int {
+  if c >= 65 && c <= 90 {
+    c - 65
+  } else if c >= 97 && c <= 122 {
+    c - 71
+  } else if c >= 48 && c <= 57 {
+    c + 4
+  } else if c == 43 || c == 45 {
+    62
+  } else if c == 47 || c == 95 {
+    63
+  } else {
+    -1
+  }
+}
+
+/// Unpadded base64url encoder matching `station_connects::encode_weixin_cdn_descriptor`.
+pub fn wx_b64url_encode(bytes : String) -> String {
+  let sb = StringBuilder::new()
+  let n = bytes.length()
+  let mut i = 0
+  while i + 2 < n {
+    let x = ((bytes.code_unit_at(i) & 0xFF) << 16) | ((bytes.code_unit_at(i + 1) & 0xFF) << 8) | (bytes.code_unit_at(i + 2) & 0xFF)
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 6) & 63) as Byte)
+    sb.write_byte(wx_b64url_char(x & 63) as Byte)
+    i = i + 3
+  }
+  let left = n - i
+  if left == 1 {
+    let x = (bytes.code_unit_at(i) & 0xFF) << 16
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+  } else if left == 2 {
+    let x = ((bytes.code_unit_at(i) & 0xFF) << 16) | ((bytes.code_unit_at(i + 1) & 0xFF) << 8)
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 6) & 63) as Byte)
+  }
+  sb.to_string()
+}
+
+/// Accepts both unpadded/padded base64url and standard RFC 4648 base64.
+pub fn wx_b64_decode_any(raw : String) -> Option[String] {
+  let mut n = raw.length()
+  while n > 0 && (raw.code_unit_at(n - 1) & 0xFF) == 61 {
+    n = n - 1
+  }
+  let rem = n % 4
+  if rem == 1 {
+    return None
+  }
+  for i in 0..<n {
+    if wx_b64_any_val(raw.code_unit_at(i) & 0xFF) < 0 {
+      return None
+    }
+  }
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i + 3 < n {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    let c = wx_b64_any_val(raw.code_unit_at(i + 2) & 0xFF)
+    let d = wx_b64_any_val(raw.code_unit_at(i + 3) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+    sb.write_byte((((b & 15) << 4) | (c >> 2)) as Byte)
+    sb.write_byte((((c & 3) << 6) | d) as Byte)
+    i = i + 4
+  }
+  if rem == 2 {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+  } else if rem == 3 {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    let c = wx_b64_any_val(raw.code_unit_at(i + 2) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+    sb.write_byte((((b & 15) << 4) | (c >> 2)) as Byte)
+  }
+  Some(sb.to_string())
+}
+
+/// Sanitizes an inbound attachment filename (strips `/`, `\`, control chars) and
+/// truncates on UTF-8 character boundaries to <= 256 bytes while preserving extension.
+pub fn wx_sanitize_filename(raw : String, fallback : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let b = raw.code_unit_at(i) & 0xFF
+    if b == 47 || b == 92 || b < 32 || b == 127 {
+      sb.write_byte(95 as Byte)
+    } else {
+      sb.write_byte(b as Byte)
+    }
+  }
+  let cleaned = wx_trim(sb.to_string())
+  if cleaned == "" || cleaned == "." || cleaned == ".." {
+    return fallback
+  }
+  if cleaned.length() <= WX_MAX_FILENAME_BYTES {
+    return cleaned
+  }
+  let mut dot = -1
+  let min_dot = if cleaned.length() > 64 { cleaned.length() - 64 } else { 1 }
+  let mut k = cleaned.length() - 1
+  while k >= min_dot {
+    if (cleaned.code_unit_at(k) & 0xFF) == 46 {
+      dot = k
+      break
+    }
+    k = k - 1
+  }
+  let ext = if dot > 0 && dot < cleaned.length() - 1 { cleaned.slice(dot, cleaned.length()) } else { "" }
+  let max_stem = WX_MAX_FILENAME_BYTES - ext.length()
+  if max_stem <= 0 {
+    let mut end = WX_MAX_FILENAME_BYTES
+    while end > 0 && (cleaned.code_unit_at(end) & 0xC0) == 0x80 {
+      end = end - 1
+    }
+    let cut = cleaned.slice(0, end)
+    return if cut == "" || cut == "." || cut == ".." { fallback } else { cut }
+  }
+  let mut stem_end = max_stem
+  while stem_end > 0 && (cleaned.code_unit_at(stem_end) & 0xC0) == 0x80 {
+    stem_end = stem_end - 1
+  }
+  let stem = wx_trim(cleaned.slice(0, stem_end))
+  let out = stem + ext
+  if out == "" || out == "." || out == ".." { fallback } else { out }
+}
+
 pub fn wx_build_cdn_url(full_url : String, eqp : String, aes_b64 : String, aes_hex : String) -> String {
   let parts : Array[(String, proto::Json)] = []
   let fu = wx_trim(full_url)
@@ -378,12 +527,12 @@ pub fn wx_build_cdn_url(full_url : String, eqp : String, aes_b64 : String, aes_h
     parts.push(("encryptQueryParam", proto::js(ep)))
   }
   if ab != "" {
-    parts.push(("aesKeyB64", proto::js(ab)))
+    parts.push(("aesKeyBase64", proto::js(ab)))
   }
   if ah != "" {
     parts.push(("aesKeyHex", proto::js(ah)))
   }
-  WX_CDN_SCHEME + proto::b64_encode(proto::json_text(proto::obj(parts)))
+  WX_CDN_SCHEME + wx_b64url_encode(proto::json_text(proto::obj(parts)))
 }
 
 pub fn wx_validate_cdn_descriptor(desc : String) -> Result[String, String] {
@@ -392,7 +541,7 @@ pub fn wx_validate_cdn_descriptor(desc : String) -> Result[String, String] {
     return wx_validate_cdn_url(d)
   }
   let raw_b64 = d.slice(WX_CDN_SCHEME.length(), d.length())
-  let decoded = match proto::b64_decode(raw_b64) {
+  let decoded = match wx_b64_decode_any(raw_b64) {
     Some(s) => s
     None => return Err("invalid weixin-cdn descriptor base64")
   }
@@ -420,9 +569,10 @@ pub struct WxParsedMsg {
 }
 
 fn wx_media_att(id : String, name : String, size : Int64, desc : String) -> proto::Json {
+  let safe_name = wx_sanitize_filename(name, "file.bin")
   proto::obj([
     ("id", proto::js(id)),
-    ("name", proto::js(name)),
+    ("name", proto::js(safe_name)),
     ("size", proto::ji(if size > 0L { size } else { 0L })),
     ("ref", proto::js(desc)),
   ])
@@ -607,7 +757,7 @@ pub fn wx_validate_200(op : String, status : Int, body : String) -> WxApiResp {
 }
 
 pub enum WxPollAction {
-  StopExpired(String)
+  PauseExpired(String, Int64)
   Backoff(Int64)
 }
 
@@ -624,7 +774,7 @@ pub fn wx_poll_backoff_ms(attempt : Int) -> Int64 {
 
 pub fn wx_poll_error_action(err : String, attempt : Int) -> WxPollAction {
   if err.contains("code -14") {
-    WxPollAction::StopExpired(err)
+    WxPollAction::PauseExpired(err, WX_SESSION_PAUSE_MS)
   } else {
     WxPollAction::Backoff(wx_poll_backoff_ms(attempt))
   }
@@ -688,41 +838,68 @@ pub fn wx_filter_markdown(text : String) -> String {
   wx_trim(out.join("\n"))
 }
 
+/// Splits plain-text-filtered WeChat text into chunks within `WX_CHUNK_LIMIT` (3800 Unicode code points),
+/// preferring paragraph (`\n\n`), then line (`\n`), then hard code-point boundary.
+/// Matches `station_connects::weixin_split_text` (`split_for_slack`).
 pub fn wx_split_text(text : String) -> Array[String] {
   let filtered = wx_filter_markdown(text)
-  if filtered.length() <= WX_CHUNK_LIMIT {
+  let n = filtered.length()
+  let starts : Array[Int] = []
+  let mut idx = 0
+  while idx < n {
+    let b = filtered.code_unit_at(idx) & 0xFF
+    if (b & 0xC0) != 0x80 {
+      starts.push(idx)
+    }
+    idx = idx + 1
+  }
+  let total = starts.length()
+  if total <= WX_CHUNK_LIMIT {
     return [filtered]
   }
   let out : Array[String] = []
-  let mut i = 0
-  let n = filtered.length()
-  while i < n {
-    let mut end = if i + WX_CHUNK_LIMIT < n { i + WX_CHUNK_LIMIT } else { n }
-    if end < n {
-      let mut split = -1
-      let mut k = end
-      while k > i {
-        if (filtered.code_unit_at(k) & 0xFF) == 10 {
-          split = k
+  let mut pos = 0
+  while total - pos > WX_CHUNK_LIMIT {
+    let win_end = if pos + WX_CHUNK_LIMIT < total { pos + WX_CHUNK_LIMIT + 1 } else { total }
+    let mut cut = 0
+    let mut i = win_end - 2
+    while i >= pos {
+      let b0 = filtered.code_unit_at(starts[i]) & 0xFF
+      let b1 = filtered.code_unit_at(starts[i + 1]) & 0xFF
+      if b0 == 10 && b1 == 10 {
+        cut = i - pos
+        break
+      }
+      i = i - 1
+    }
+    if cut < WX_CHUNK_LIMIT / 2 {
+      cut = 0
+      let mut j = win_end - 1
+      while j >= pos {
+        if (filtered.code_unit_at(starts[j]) & 0xFF) == 10 {
+          cut = j - pos
           break
         }
-        k = k - 1
-      }
-      if split > i {
-        end = split
-      } else {
-        while end > i && (filtered.code_unit_at(end) & 0xC0) == 0x80 {
-          end = end - 1
-        }
+        j = j - 1
       }
     }
-    let chunk = wx_trim(filtered.slice(i, end))
-    if chunk != "" {
-      out.push(chunk)
+    if cut < WX_CHUNK_LIMIT / 2 {
+      cut = WX_CHUNK_LIMIT
     }
-    i = if end < n && (filtered.code_unit_at(end) & 0xFF) == 10 { end + 1 } else { end }
+    let slice_start = starts[pos]
+    let slice_end = if pos + cut < total { starts[pos + cut] } else { n }
+    out.push(filtered.slice(slice_start, slice_end))
+    let mut next = pos + cut
+    while next < total && (filtered.code_unit_at(starts[next]) & 0xFF) == 10 {
+      next = next + 1
+    }
+    pos = next
   }
-  if out.length() == 0 { [filtered] } else { out }
+  if pos < total || out.length() == 0 {
+    let slice_start = if pos < total { starts[pos] } else { n }
+    out.push(filtered.slice(slice_start, n))
+  }
+  out
 }
 
 pub fn wx_format_card(message : String, card : proto::Json, multi_hint : String = "", rec_tag : String = "recommended", login_app : String = "Complete sign-in in the still.fail app.") -> String {

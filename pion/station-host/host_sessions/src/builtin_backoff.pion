@@ -1,5 +1,5 @@
 // Small pure stepped-backoff helper for built-in connect plugin restarts.
-// Never spawns threads or sleeps; callers compare `now_ms >= next_restart_at`.
+// Never spawns threads or sleeps; callers wait on the returned delay with a cancellable token.
 
 pub let BUILTIN_BACKOFF_STEPS_MS : ImmArray[Int64] = [1000L, 2000L, 5000L, 15000L, 30000L, 60000L]
 
@@ -13,9 +13,4 @@ pub fn builtin_stepped_backoff_ms(attempts : Int) -> Int64 {
   } else {
     BUILTIN_BACKOFF_STEPS_MS[attempts - 1]
   }
-}
-
-/// Returns the next timestamp at which a failed built-in connect may restart.
-pub fn builtin_next_restart_at(now_ms : Int64, attempts : Int) -> Int64 {
-  now_ms + builtin_stepped_backoff_ms(attempts)
 }

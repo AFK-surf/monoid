@@ -419,7 +419,7 @@ pub struct ConnectFx {
   perform : (proto::Effect) -> proto::AsyncResult
   conns : () -> Array[Int64]
   kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
-  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64) -> Option[proto::AsyncResult]]
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]]
 }
 
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
@@ -649,7 +649,7 @@ fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) 
           Some(fx) =>
           match fx.media_hook {
             Some(mh) =>
-            match mh(id, creq, self.max_media_bytes) {
+            match mh(id, creq, self.max_media_bytes, self.deadline, self.env.stop) {
               Some(res) => return res
               None => ()
             }

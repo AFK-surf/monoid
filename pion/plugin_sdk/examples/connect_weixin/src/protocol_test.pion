@@ -97,7 +97,58 @@ test "wx_validate_200_and_session_expired" {
   ck(wx_validate_200("getupdates", 200, "{\"ret\":-14}") is WxApiResp::SessionExpired(_), "ret -14 stops")
   ck(wx_validate_200("getupdates", 200, "{\"errcode\":-14}") is WxApiResp::SessionExpired(_), "errcode -14 stops")
   ck(wx_validate_200("sendmessage", 200, "{\"ret\":0}") is WxApiResp::Ok(_), "ok json")
-  ck(wx_poll_error_action("weixin getupdates failed (HTTP 200, code -14)", 1) is WxPollAction::StopExpired(_), "poll action -14")
+  ck(wx_poll_error_action("weixin getupdates failed (HTTP 200, code -14)", 1) is WxPollAction::PauseExpired(_, 60000L), "poll action -14 pauses 60s")
+}
+
+test "wx_cdn_compat_filename_and_split_parity" {
+  // Exact native descriptor format: unpadded base64url + aesKeyBase64.
+  let eqp = StringBuilder::new()
+  for _ in 0..<728 { eqp.write_string("x") }
+  let fu = "https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=" + eqp.to_string()
+  let desc = wx_build_cdn_url(fu, eqp.to_string(), "MDEyMzQ1Njc4OWFiY2RlZg==", "")
+  ck(desc.starts_with(WX_CDN_SCHEME), "cdn descriptor scheme")
+  let b64_part = desc.slice(WX_CDN_SCHEME.length(), desc.length())
+  ck(!b64_part.contains("=") && !b64_part.contains("+") && !b64_part.contains("/"), "unpadded base64url encoded")
+  let decoded = match wx_b64_decode_any(b64_part) {
+    Some(s) => s
+    None => { ck(false, "decode unpadded base64url"); return }
+  }
+  ck(decoded.contains("\"aesKeyBase64\""), "uses aesKeyBase64 field")
+  ck(!decoded.contains("\"aesKeyB64\""), "must not use legacy aesKeyB64 field")
+  ck(wx_validate_cdn_descriptor(desc) is Ok(_), "real-length descriptor accepted")
+  // Also accepts standard padded base64.
+  let std_desc = WX_CDN_SCHEME + proto::b64_encode(decoded)
+  ck(wx_validate_cdn_descriptor(std_desc) is Ok(_), "padded standard base64 descriptor accepted")
+
+  // Filename sanitizer & UTF-8 char-safe truncation preserving extension.
+  ck(wx_sanitize_filename("../../a/b\\c\nd.txt", "fb.bin") == ".._.._a_b_c_d.txt", "strips slashes and ctrl chars")
+  ck(wx_sanitize_filename("..", "fb.bin") == "fb.bin", "dotdot replaced by fallback")
+  let long_cjk = StringBuilder::new()
+  for _ in 0..<100 { long_cjk.write_string("中") }
+  let trunc = wx_sanitize_filename(long_cjk.to_string() + ".pdf", "fb.bin")
+  ck(trunc.length() <= 256, "truncated <= 256 bytes")
+  ck(trunc.ends_with(".pdf"), "extension preserved")
+  let mut bad_utf8 = false
+  for i in 0..<trunc.length() {
+    let b = trunc.code_unit_at(i) & 0xFF
+    if (b & 0xE0) == 0xE0 {
+      if i + 2 >= trunc.length() { bad_utf8 = true }
+    }
+  }
+  ck(!bad_utf8, "UTF-8 boundary preserved")
+
+  // Code-point split (3800 chars, not bytes) preferring paragraph boundary.
+  let cjk_3800 = StringBuilder::new()
+  for _ in 0..<3800 { cjk_3800.write_string("字") }
+  let cjk_chunks = wx_split_text(cjk_3800.to_string())
+  ck(cjk_chunks.length() == 1, "3800 CJK chars (11400 bytes) stays 1 chunk")
+
+  let p1 = StringBuilder::new()
+  for _ in 0..<2500 { p1.write_string("a") }
+  let p2 = StringBuilder::new()
+  for _ in 0..<2000 { p2.write_string("b") }
+  let para_chunks = wx_split_text(p1.to_string() + "\n\n" + p2.to_string())
+  ck(para_chunks.length() == 2 && para_chunks[0].length() == 2500 && para_chunks[1].length() == 2000, "splits cleanly on paragraph boundary")
 }
 
 test "wx_markdown_card_and_state_roundtrip" {

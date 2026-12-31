@@ -455,19 +455,6 @@ fn telegram_run_ended_by(call : ConnectsCall) -> (String, Bool) {
   ("", false)
 }
 
-fn weixin_resave_id(call : ConnectsCall) -> String {
-  if call.method != "PUT" { return "" }
-  let parts : Array[String] = []
-  for p in call.path.split("/") { if p != "" { parts.push(p) } }
-  if parts.length() == 2 && parts[0] == "connects" {
-    match base_codec::json_parse(call.body) {
-      Ok(b) => match base_codec::json_get(b, "weixin") { Some(Obj(_)) => return seg(parts[1]); _ => () }
-      Err(_) => ()
-    }
-  }
-  ""
-}
-
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
 fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : host_connects::ConnectsCtlQueue, publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
@@ -793,11 +780,9 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
   rr_pool.start(w,s,self.stop)
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_polls", fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(wx_stop) { sleep_watch_ms(w,wx_stop,60000) }
-    wx_regs.cancel_all_polls()
-    rr_pool.close()
+    wx_regs.cancel_all_polls(); rr_pool.close()
   }) })
 }
-
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {

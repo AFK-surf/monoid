@@ -13,6 +13,7 @@ import "plugin_sdk" as sdk
 let KEY_STATE : String = "wx:state"
 let WX_POLL_TIMEOUT_MS : Int64 = 35000L
 let WX_POLL_HTTP_SLACK_MS : Int64 = 5000L
+let WX_EMIT_BATCH_SIZE : Int = 8
 
 struct PostState {
   mut to_user : String
@@ -40,23 +41,37 @@ let POST : PostState = PostState::{
 
 struct PollState {
   mut state : WxState
+  mut state_loaded : Bool
+  mut state_err_attempts : Int
+  mut pending_save : Bool
+  mut pending_save_mode : String
   mut attempts : Int
   mut connected : Bool
   mut timeout_ms : Int64
   mut seq : Int64
-  mut pending_events : Array[(String, String)]
+  mut pending_events : Array[(String, String, String)]
   mut event_idx : Int
+  mut inflight_ids : Array[(Int, Int64, Bool)]
+  mut retry_text_only : Array[Int]
+  mut emit_connected_pending : Bool
   mut next_cursor : String
 }
 
 let POLL : PollState = PollState::{
   state: WxState::{ cursor: "", seen_ids: [], context_tokens: [], threads: [] },
+  state_loaded: false,
+  state_err_attempts: 0,
+  pending_save: false,
+  pending_save_mode: "",
   attempts: 0,
   connected: false,
   timeout_ms: WX_POLL_TIMEOUT_MS,
   seq: 0L,
   pending_events: [],
   event_idx: 0,
+  inflight_ids: [],
+  retry_text_only: [],
+  emit_connected_pending: false,
   next_cursor: "",
 }
 
@@ -134,6 +149,23 @@ fn timer(ctx : sdk::Ctx, _tid : Int64) -> proto::InvokeResult {
   let base_url = match cfg_base_url(ctx) {
     Ok(u) => u
     Err(e) => return sdk::fail("bad_config", e)
+  }
+  if !POLL.state_loaded {
+    let fx = sdk::effects()
+    let _ = fx.kv_get(KEY_STATE)
+    return fx.then("start_state")
+  }
+  if POLL.pending_save {
+    let fx = sdk::effects()
+    let _ = fx.kv_put(KEY_STATE, wx_encode_state(POLL.state))
+    let next_state = if POLL.pending_save_mode == "batch" {
+      "poll_batch_saved"
+    } else if POLL.pending_save_mode == "partial" {
+      "poll_partial_saved"
+    } else {
+      "poll_saved"
+    }
+    return fx.then(next_state)
   }
   let fx = sdk::effects()
   enqueue_poll(ctx, fx, base_url)
@@ -295,26 +327,84 @@ fn media_download(_ctx : sdk::Ctx, file : proto::Json, max_bytes : Int64) -> pro
   fx.then("media_stage")
 }
 
-fn resume_poll_emit(ctx : sdk::Ctx) -> proto::InvokeResult {
-  if POLL.event_idx < POLL.pending_events.length() {
-    let (_, ev_text) = POLL.pending_events[POLL.event_idx]
-    let ev = match proto::parse_json_limited(ev_text, proto::JSON_MAX_NODES) {
-      Ok(v) => v
-      Err(_) => return sdk::fail("bad_state", "bad queued event")
+fn mark_event_seen(meta_raw : String) -> Unit {
+  match proto::parse_json_limited(meta_raw, 32) {
+    Ok(m) => {
+      let ts = proto::jstr_or(m, "ts", "")
+      let user = proto::jstr_or(m, "user", "")
+      let ct = proto::jstr_or(m, "ctx", "")
+      POLL.state = wx_with_seen(POLL.state, ts)
+      if ct != "" {
+        POLL.state = wx_with_context(POLL.state, user, ct)
+      }
     }
-    let fx = sdk::effects()
-    let _ = fx.connect_event(ev)
-    return fx.then("poll_emit")
+    Err(_) => ()
   }
-  POLL.pending_events = []
-  POLL.event_idx = 0
-  if POLL.next_cursor != "" && POLL.next_cursor != POLL.state.cursor {
-    POLL.state = WxState::{ ..POLL.state, cursor: POLL.next_cursor }
-  }
-  POLL.next_cursor = ""
+}
+
+fn save_state_next(mode : String, next_state : String) -> proto::InvokeResult {
+  POLL.pending_save = true
+  POLL.pending_save_mode = mode
   let fx = sdk::effects()
   let _ = fx.kv_put(KEY_STATE, wx_encode_state(POLL.state))
-  fx.then("poll_saved")
+  fx.then(next_state)
+}
+
+fn emit_next_batch(base_url : String) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  let inflight : Array[(Int, Int64, Bool)] = []
+  let mut emitted = 0
+  while emitted < WX_EMIT_BATCH_SIZE && POLL.retry_text_only.length() > 0 {
+    let idx = POLL.retry_text_only[0]
+    let rest : Array[Int] = []
+    for k in 1..<POLL.retry_text_only.length() {
+      rest.push(POLL.retry_text_only[k])
+    }
+    POLL.retry_text_only = rest
+    let (_, _, text_only_raw) = POLL.pending_events[idx]
+    if text_only_raw != "" {
+      match proto::parse_json_limited(text_only_raw, proto::JSON_MAX_NODES) {
+        Ok(v) => {
+          let eid = fx.connect_event(v)
+          inflight.push((idx, eid, true))
+          emitted = emitted + 1
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  while emitted < WX_EMIT_BATCH_SIZE && POLL.event_idx < POLL.pending_events.length() {
+    let idx = POLL.event_idx
+    POLL.event_idx = POLL.event_idx + 1
+    let (meta_raw, ev_text, _) = POLL.pending_events[idx]
+    match proto::parse_json_limited(ev_text, proto::JSON_MAX_NODES) {
+      Ok(v) => {
+        let eid = fx.connect_event(v)
+        inflight.push((idx, eid, false))
+        emitted = emitted + 1
+      }
+      Err(_) => {
+        sdk::host_log(sdk::LOG_WARN, "weixin connect dropped malformed queued event")
+        mark_event_seen(meta_raw)
+      }
+    }
+  }
+  if inflight.length() == 0 {
+    POLL.pending_events = []
+    POLL.event_idx = 0
+    POLL.inflight_ids = []
+    if POLL.next_cursor != "" && POLL.next_cursor != POLL.state.cursor {
+      POLL.state = WxState::{ ..POLL.state, cursor: POLL.next_cursor }
+    }
+    POLL.next_cursor = ""
+    return save_state_next("final", "poll_saved")
+  }
+  POLL.inflight_ids = inflight
+  if POLL.emit_connected_pending {
+    POLL.emit_connected_pending = false
+    emit_status(fx, "connected", base_url)
+  }
+  fx.then("poll_emit")
 }
 
 fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
@@ -325,6 +415,7 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
   match sdk::failure(results, 1L) {
     Some((_code, msg)) => {
       POLL.attempts = POLL.attempts + 1
+      POLL.connected = false
       let fx = sdk::effects()
       emit_status(fx, "degraded", msg)
       let _ = fx.timer(wx_poll_backoff_ms(POLL.attempts))
@@ -336,6 +427,7 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
     Some(p) => p
     None => {
       POLL.attempts = POLL.attempts + 1
+      POLL.connected = false
       let fx = sdk::effects()
       let _ = fx.timer(wx_poll_backoff_ms(POLL.attempts))
       return fx.finish()
@@ -354,16 +446,18 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
     WxApiResp::SessionExpired(msg) => {
       POLL.connected = false
       let fx = sdk::effects()
-      emit_status(fx, "stopped_auth", msg)
+      emit_status(fx, "degraded", "weixin session expired (code -14); retrying in 60s: " + msg)
+      let _ = fx.timer(WX_SESSION_PAUSE_MS)
       return fx.finish()
     }
     WxApiResp::Err(msg) => {
       POLL.attempts = POLL.attempts + 1
       let fx = sdk::effects()
       match wx_poll_error_action(msg, POLL.attempts) {
-        WxPollAction::StopExpired(e) => {
+        WxPollAction::PauseExpired(e, pause_ms) => {
           POLL.connected = false
-          emit_status(fx, "stopped_auth", e)
+          emit_status(fx, "degraded", "weixin session expired (code -14); retrying in 60s: " + e)
+          let _ = fx.timer(pause_ms)
           return fx.finish()
         }
         WxPollAction::Backoff(ms) => {
@@ -380,12 +474,12 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
   POLL.attempts = 0
   let lt = proto::jint_or(j, "longpolling_timeout_ms", WX_POLL_TIMEOUT_MS)
   if lt > 0L {
-    POLL.timeout_ms = lt
+    POLL.timeout_ms = if lt > WX_MAX_POLL_TIMEOUT_MS { WX_MAX_POLL_TIMEOUT_MS } else { lt }
   }
   let next_cursor = proto::jstr_or(j, "get_updates_buf", "")
   let bot_id = cfg_bot_id(ctx)
   let allowed = cfg_allowed_user(ctx)
-  let pending : Array[(String, String)] = []
+  let pending : Array[(String, String, String)] = []
   let batch_seen : Array[String] = []
   let mut ctx_changed = false
   for msg in proto::jarr(j, "msgs") {
@@ -405,7 +499,7 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
         }
         batch_seen.push(p.ts)
         let thread_id = wx_thread_of(POLL.state, p.user, p.user)
-        let ev_fs : Array[(String, proto::Json)] = [
+        let base_fs : Array[(String, proto::Json)] = [
           ("type", proto::js("message")),
           ("channel", proto::js(wx_channel_id(p.user))),
           ("threadId", proto::js(thread_id)),
@@ -413,15 +507,19 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
           ("messageId", proto::js(p.ts)),
           ("text", proto::js(p.text)),
         ]
+        let ev_fs = base_fs.copy()
+        let mut text_only_raw = ""
         if p.attachments.length() > 0 {
           ev_fs.push(("attachments", proto::Json::Arr(p.attachments)))
+          if wx_trim(p.text) != "" {
+            text_only_raw = proto::json_text(proto::obj(base_fs))
+          }
         }
         let meta = proto::json_text(proto::obj([("ts", proto::js(p.ts)), ("user", proto::js(p.user)), ("ctx", proto::js(p.context_token))]))
-        pending.push((meta, proto::json_text(proto::obj(ev_fs))))
+        pending.push((meta, proto::json_text(proto::obj(ev_fs)), text_only_raw))
       }
     }
   }
-  let fx = sdk::effects()
   let emit_connected = !POLL.connected
   if emit_connected {
     POLL.connected = true
@@ -429,30 +527,26 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
   if pending.length() > 0 {
     POLL.pending_events = pending
     POLL.event_idx = 0
+    POLL.inflight_ids = []
+    POLL.retry_text_only = []
     POLL.next_cursor = next_cursor
-    let (_, first_ev) = pending[0]
-    match proto::parse_json_limited(first_ev, proto::JSON_MAX_NODES) {
-      Ok(v) => {
-        // Issue the message event first (id=1L) so resume("poll_emit") inspects its delivery ack.
-        let _ = fx.connect_event(v)
-        if emit_connected {
-          emit_status(fx, "connected", base_url)
-        }
-        return fx.then("poll_emit")
-      }
-      Err(_) => return sdk::fail("bad_state", "bad event json")
-    }
+    POLL.emit_connected_pending = emit_connected
+    return emit_next_batch(base_url)
   }
   if (next_cursor != "" && next_cursor != POLL.state.cursor) || ctx_changed {
     if next_cursor != "" {
       POLL.state = WxState::{ ..POLL.state, cursor: next_cursor }
     }
+    POLL.pending_save = true
+    POLL.pending_save_mode = "final"
+    let fx = sdk::effects()
     let _ = fx.kv_put(KEY_STATE, wx_encode_state(POLL.state))
     if emit_connected {
       emit_status(fx, "connected", base_url)
     }
     return fx.then("poll_saved")
   }
+  let fx = sdk::effects()
   // Issue getupdates first (id=1L) so handle_poll_resp always inspects the HTTP response.
   enqueue_poll(ctx, fx, base_url)
   if emit_connected {
@@ -463,9 +557,38 @@ fn handle_poll_resp(ctx : sdk::Ctx, results : Array[proto::AsyncResult]) -> prot
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
   if state == "start_state" {
+    match sdk::failure(results, 1L) {
+      Some((_code, msg)) => {
+        POLL.state_loaded = false
+        POLL.connected = false
+        POLL.state_err_attempts = POLL.state_err_attempts + 1
+        let fx = sdk::effects()
+        emit_status(fx, "degraded", "weixin state unreadable; refusing empty-cursor poll: " + msg)
+        let _ = fx.timer(wx_poll_backoff_ms(POLL.state_err_attempts))
+        return fx.finish()
+      }
+      None => ()
+    }
     match sdk::kv_result(results, 1L) {
-      Some(Some(raw)) => POLL.state = wx_decode_state(raw)
-      _ => ()
+      Some(Some(raw)) => {
+        POLL.state = wx_decode_state(raw)
+        POLL.state_loaded = true
+        POLL.state_err_attempts = 0
+      }
+      Some(None) => {
+        POLL.state = wx_empty_state()
+        POLL.state_loaded = true
+        POLL.state_err_attempts = 0
+      }
+      None => {
+        POLL.state_loaded = false
+        POLL.connected = false
+        POLL.state_err_attempts = POLL.state_err_attempts + 1
+        let fx = sdk::effects()
+        emit_status(fx, "degraded", "weixin state unavailable; refusing empty-cursor poll")
+        let _ = fx.timer(wx_poll_backoff_ms(POLL.state_err_attempts))
+        return fx.finish()
+      }
     }
     let base_url = match cfg_base_url(ctx) {
       Ok(u) => u
@@ -479,35 +602,105 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     return handle_poll_resp(ctx, results)
   }
   if state == "poll_emit" {
-    match sdk::failure(results, 1L) {
-      Some((code, msg)) => {
-        if code == "delivery_failed" {
-          let fx = sdk::effects()
-          let _ = fx.timer(wx_poll_backoff_ms(1))
-          return fx.finish()
-        }
-        ignore(msg)
-      }
-      None => {
-        let (meta_raw, _) = POLL.pending_events[POLL.event_idx]
-        match proto::parse_json_limited(meta_raw, 32) {
-          Ok(m) => {
-            let ts = proto::jstr_or(m, "ts", "")
-            let user = proto::jstr_or(m, "user", "")
-            let ct = proto::jstr_or(m, "ctx", "")
-            POLL.state = wx_with_seen(POLL.state, ts)
-            if ct != "" {
-              POLL.state = wx_with_context(POLL.state, user, ct)
-            }
+    let mut had_delivery_fail = false
+    for entry in POLL.inflight_ids {
+      let (idx, eid, is_fallback) = entry
+      let (meta_raw, _, text_only_raw) = POLL.pending_events[idx]
+      match sdk::failure(results, eid) {
+        Some((code, msg)) => {
+          if code == "delivery_failed" {
+            had_delivery_fail = true
+          } else if !is_fallback && text_only_raw != "" {
+            sdk::host_log(sdk::LOG_WARN, "weixin attachment event rejected (" + msg + "); degrading to text-only")
+            POLL.retry_text_only.push(idx)
+          } else {
+            sdk::host_log(sdk::LOG_WARN, "weixin event rejected (" + code + ": " + msg + ")")
+            mark_event_seen(meta_raw)
           }
-          Err(_) => ()
         }
+        None => mark_event_seen(meta_raw)
       }
     }
-    POLL.event_idx = POLL.event_idx + 1
-    return resume_poll_emit(ctx)
+    POLL.inflight_ids = []
+    if had_delivery_fail {
+      POLL.pending_events = []
+      POLL.event_idx = 0
+      POLL.retry_text_only = []
+      POLL.next_cursor = ""
+      return save_state_next("partial", "poll_partial_saved")
+    }
+    if POLL.event_idx < POLL.pending_events.length() || POLL.retry_text_only.length() > 0 {
+      return save_state_next("batch", "poll_batch_saved")
+    }
+    POLL.pending_events = []
+    POLL.event_idx = 0
+    if POLL.next_cursor != "" && POLL.next_cursor != POLL.state.cursor {
+      POLL.state = WxState::{ ..POLL.state, cursor: POLL.next_cursor }
+    }
+    POLL.next_cursor = ""
+    return save_state_next("final", "poll_saved")
+  }
+  if state == "poll_batch_saved" {
+    match sdk::failure(results, 1L) {
+      Some((_code, msg)) => {
+        POLL.pending_save = true
+        POLL.pending_save_mode = "batch"
+        POLL.state_err_attempts = POLL.state_err_attempts + 1
+        POLL.connected = false
+        let fx = sdk::effects()
+        emit_status(fx, "degraded", "weixin state save failed: " + msg)
+        let _ = fx.timer(wx_poll_backoff_ms(POLL.state_err_attempts))
+        return fx.finish()
+      }
+      None => ()
+    }
+    POLL.pending_save = false
+    POLL.pending_save_mode = ""
+    POLL.state_err_attempts = 0
+    let base_url = match cfg_base_url(ctx) {
+      Ok(u) => u
+      Err(e) => return sdk::fail("bad_config", e)
+    }
+    return emit_next_batch(base_url)
+  }
+  if state == "poll_partial_saved" {
+    match sdk::failure(results, 1L) {
+      Some((_code, msg)) => {
+        POLL.pending_save = true
+        POLL.pending_save_mode = "partial"
+        POLL.state_err_attempts = POLL.state_err_attempts + 1
+        POLL.connected = false
+        let fx = sdk::effects()
+        emit_status(fx, "degraded", "weixin state save failed: " + msg)
+        let _ = fx.timer(wx_poll_backoff_ms(POLL.state_err_attempts))
+        return fx.finish()
+      }
+      None => ()
+    }
+    POLL.pending_save = false
+    POLL.pending_save_mode = ""
+    POLL.state_err_attempts = 0
+    let fx = sdk::effects()
+    let _ = fx.timer(wx_poll_backoff_ms(1))
+    return fx.finish()
   }
   if state == "poll_saved" {
+    match sdk::failure(results, 1L) {
+      Some((_code, msg)) => {
+        POLL.pending_save = true
+        POLL.pending_save_mode = "final"
+        POLL.state_err_attempts = POLL.state_err_attempts + 1
+        POLL.connected = false
+        let fx = sdk::effects()
+        emit_status(fx, "degraded", "weixin state save failed: " + msg)
+        let _ = fx.timer(wx_poll_backoff_ms(POLL.state_err_attempts))
+        return fx.finish()
+      }
+      None => ()
+    }
+    POLL.pending_save = false
+    POLL.pending_save_mode = ""
+    POLL.state_err_attempts = 0
     let base_url = match cfg_base_url(ctx) {
       Ok(u) => u
       Err(e) => return sdk::fail("bad_config", e)
@@ -519,8 +712,8 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
   if state == "post_state" {
     match sdk::kv_result(results, 1L) {
       Some(Some(raw)) => {
-        POLL.state = wx_decode_state(raw)
-        POST.ctx_token = wx_context_of(POLL.state, POST.to_user)
+        let loaded = wx_decode_state(raw)
+        POST.ctx_token = wx_context_of(loaded, POST.to_user)
       }
       _ => ()
     }
