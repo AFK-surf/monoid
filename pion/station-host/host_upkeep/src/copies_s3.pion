@@ -518,7 +518,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
       None => match w { Some(ww) => s3_step("request", fn() { s3_send_settled(ww, stop, store(), method, url, headers, body) }); None => Err("no world for s3_send") }
     }
   }
-  let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
+  let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() }, store=store)
   let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
   let send_batch = s3_reach_send_batch(w, stop, send)
   let client = station_replica::S3Client::new(
@@ -527,7 +527,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     send_fn,
     pace=Some(pace_cfg),
     conditions_checked=conditions_checked,
-    retry_sleep=(if send is None { match w { Some(ww) => Some(fn(ms : Int) -> Bool { s3_pace_sleep(ww, stop, ms.to_double()) }); None => None } } else { None }),
+    retry_sleep=(if send is None { match w { Some(ww) => Some(fn(ms : Int) -> Bool { s3_pace_sleep(ww, s3_effective_stop(stop, store()), ms.to_double()) }); None => None } } else { None }),
     can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }),
     send_batch=send_batch,
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -538,7 +538,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     }),
   )
   S3Reach::{ client: client, sink: fn() {
-    station_replica::sink_for_target(target, client, now_ms, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }), pace=Some(pace_cfg), send_batch=send_batch)
+    station_replica::sink_for_target(target, client, now_ms, send_fn, abort_send=Some(fn() { host_runtime::cancelled(s3_effective_stop(stop, store())) }), pace=Some(pace_cfg), send_batch=send_batch)
   } }
 }
 

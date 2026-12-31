@@ -348,7 +348,7 @@ fn worker_archive(
       let mbps = backup_config(w, data).upload_mbps
       refresh_upload_mbps(w, data)
       // (the rate read as each slice goes: a client kept across sweeps never holds the rate it was made with)
-      Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
+      Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }, store=fn() { if holder.length() > 0 { holder[0].store_stop } else { None } }))
     },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
       unsafe { upkeep_config_lock() }

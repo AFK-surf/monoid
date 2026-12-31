@@ -78,6 +78,7 @@ fn leave_loose_station(w : World, ex : LooseExit, still : Array[String], elapsed
     leave_run_ids(ex.dir, ex.pid, ex.control_fd, ex.ports_id, ex.mcp_id, ex.status_id, mcp_unix_id=ex.mcp_unix_id, account_lease_unix_id=ex.account_lease_unix_id)
   }
   for fd in [ex.mcp_fd, ex.api_fd, ex.signals_fd, take_watch_fd(ex.watch)] { if fd >= 0 { tcp_close(w, fd) } }
+  host_upkeep::flush_unsaved_catalog_pins_at(ex.data + "/stillfail.db")
   end_run(w, ex.data, ex.ver, ex.served, ex.exit_code)
 }
 
