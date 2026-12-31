@@ -16,7 +16,7 @@ pub struct TypedPluginSlotView {
 pub struct TypedPluginStt {
   pub mode : String
   pub formats : Rows[String]
-  pub max_duration_sec : Int
+  pub max_duration_sec : Int64
 }
 
 #derive(Eq, Json)
@@ -70,9 +70,9 @@ pub struct TypedPluginsView {
   pub can_write : Bool
   pub can_sign : Bool
   pub head_ok : Bool
-  pub total : Int
-  pub page : Int
-  pub page_size : Int
+  pub total : Int64
+  pub page : Int64
+  pub page_size : Int64
   pub plugins : Rows[TypedPluginRow]
 }
 
@@ -103,6 +103,41 @@ pub struct TypedPluginView {
   pub installed_by : String
   pub installed_epoch : Int64
   pub permissions : Rows[TypedPluginPermission]
-  pub permissions_total : Int
+  pub permissions_total : Int64
   pub quarantine : Option[TypedPluginQuarantine]
+}
+
+fn cb_is_i54(n : Int64) -> Bool {
+  n >= HJ_I54_MIN && n <= HJ_I54_MAX
+}
+
+fn cb_opt_i54(n : Option[Int64]) -> Bool {
+  if n is Some(x) { cb_is_i54(x) } else { true }
+}
+
+/// Check `u32` and `I54` field ranges declared by `shared/shapes/plugins.ts` for `PluginsView`.
+pub fn typed_plugins_valid(v : TypedPluginsView) -> Bool {
+  if !cb_is_i54(v.epoch) || !vg_is_u32(v.total) || !vg_is_u32(v.page) || !vg_is_u32(v.page_size) {
+    return false
+  }
+  for row in v.plugins.items {
+    if row.stt is Some(stt) && !vg_is_u32(stt.max_duration_sec) {
+      return false
+    }
+  }
+  true
+}
+
+/// Check `u32` and `I54` field ranges declared by `shared/shapes/plugins.ts` for `PluginView`.
+pub fn typed_plugin_valid(v : TypedPluginView) -> Bool {
+  if !cb_is_i54(v.epoch) || !cb_is_i54(v.wasm_size) || !cb_is_i54(v.installed_epoch) || !vg_is_u32(v.permissions_total) {
+    return false
+  }
+  if v.stt is Some(stt) && !vg_is_u32(stt.max_duration_sec) {
+    return false
+  }
+  if v.quarantine is Some(q) && (!vg_is_u32(q.trap_count) || !cb_is_i54(q.at_ms)) {
+    return false
+  }
+  true
 }

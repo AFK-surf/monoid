@@ -798,7 +798,7 @@ fn plugin_view_stops_in_list(list_val : Option[codec::Json], plugin_id : String,
       return plugin_entry_stops(row.enabled, row.state, row.views, row.main_pages, row.chat_list_views, view_id)
     }
   }
-  if pv.total <= pv.plugins.items.length() { "removed" } else { "" }
+  if pv.total <= pv.plugins.items.length().to_int64() { "removed" } else { "" }
 }
 
 ///|

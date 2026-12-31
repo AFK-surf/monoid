@@ -245,20 +245,30 @@ let PART_JOIN : String = " FROM station s LEFT JOIN station_part p ON p.address=
 let BRIEF_READY : String = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
 let MISSING_STATIONS : String = " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
 
-fn brief_part_join(db : sql::Sql, ws : String, cols : String) -> String {
-  let idx = if db.indexes_later.contains(STATION_PART_BRIEF_NAME) { "" } else { " INDEXED BY " + STATION_PART_BRIEF_NAME }
+fn brief_part_join(ws : String, cols : String, covered : Bool) -> String {
+  let idx = if covered { " INDEXED BY " + STATION_PART_BRIEF_NAME } else { "" }
   (if ws == "" { " FROM station s" } else { station_ws_from_sql(ws, 1, cols) }) +
   " LEFT JOIN station_part p" + idx + " ON p.address=s.address AND " + BRIEF_READY + (if ws == "" { " WHERE s.kind='overview'" } else { "" })
 }
 
 // Keep station.json out of the first statement so SQLite can read just the index.
 // Build the full expression only when a projection is missing. Publish neither pass on error.
-fn read_station_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam], ready : Int, fill : () -> String, take : (sql::SqlRow) -> Unit) -> Bool {
-  let missing : Array[base_codec::Json] = []
-  if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+fn read_station_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam], ready : Int, fill : () -> String, take : (sql::SqlRow) -> Unit, fallback : Option[() -> String] = None) -> Bool {
+  let mut missing : Array[base_codec::Json] = []
+  let take_row = fn(r : sql::SqlRow) -> Bool {
     if r.col_int(ready) == 0 { missing.push(base_codec::json_str(r.col_text(0))) } else { take(r) }
     true
-  }) is sql::SqlResult::Err(_) { return false }
+  }
+  match db.query_each(stmt, params, take_row) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => match fallback {
+      Some(alt) if e.message.contains("no such index: " + STATION_PART_BRIEF_NAME) => {
+        missing = []
+        if db.query_each(alt(), params, take_row) is sql::SqlResult::Err(_) { return false }
+      }
+      _ => return false
+    }
+  }
   if missing.length() == 0 { return true }
   let keys = base_codec::json_stringify(base_codec::json_arr(missing))
   db.query_each(fill(), [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool { take(r); true }) is sql::SqlResult::Ok(_)
@@ -336,12 +346,18 @@ pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
       _ => ()
     }
     let entries : Array[(String, (Option[Int64], String))] = []
-    let stmt = "SELECT s.address,CASE WHEN " + BRIEF_READY + " THEN " + BRIEF_ENFORCING + " ELSE 0 END," + BRIEF_READY + brief_part_join(db, ws, "s.address")
-    if read_station_parts(db, stmt, station_ws_params(ws), 2, fn() -> String {
+    let head = "SELECT s.address,CASE WHEN " + BRIEF_READY + " THEN " + BRIEF_ENFORCING + " ELSE 0 END," + BRIEF_READY
+    let covered = !db.indexes_later.contains(STATION_PART_BRIEF_NAME)
+    let fallback : Option[() -> String] = if covered {
+      Some(fn() -> String { head + brief_part_join(ws, "s.address", false) })
+    } else {
+      None
+    }
+    if read_station_parts(db, head + brief_part_join(ws, "s.address", covered), station_ws_params(ws), 2, fn() -> String {
       "SELECT s.address,1" + MISSING_STATIONS + " WHERE json_valid(s.json) AND " + ENFORCING_COLUMN
     }, fn(r : sql::SqlRow) -> Unit {
       if r.col_int(1) != 0 { entries.push((r.col_text(0), (None, ""))) }
-    }) {
+    }, fallback=fallback) {
       let after_gen = station_page_cache_gen(db)
       let map = page_cache_put_ws(db, "station_enforcing", ws, gen, after_gen, entries)
       return map.contains(row_key)
@@ -646,29 +662,39 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let rs = if extras {
     // A brief without its revision falls back to the overview.
     let when_ready = "CASE WHEN " + BRIEF_READY + " THEN "
-    let stmt = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
-    when_ready + "json_type(p.brief,'$.schedulingEnforced') END," +
-    BRIEF_READY + brief_part_join(db, workspace, "s.address, s.confirmed") + " ORDER BY s.address"
+    let head = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
+    when_ready + "json_type(p.brief,'$.schedulingEnforced') END," + BRIEF_READY
+    let covered = !db.indexes_later.contains(STATION_PART_BRIEF_NAME)
+    let fallback : Option[() -> String] = if covered {
+      Some(fn() -> String { head + brief_part_join(workspace, "s.address, s.confirmed", false) + " ORDER BY s.address" })
+    } else {
+      None
+    }
     let parts : Array[(String, Option[Int64], String, Bool)] = []
-    if !read_station_parts(db, stmt, station_ws_params(workspace), 4, fn() -> String {
+    if !read_station_parts(db, head + brief_part_join(workspace, "s.address, s.confirmed", covered) + " ORDER BY s.address", station_ws_params(workspace), 4, fn() -> String {
       "SELECT s.address,s.confirmed,json_object(" + cols + "),json_type(s.json,'$.schedulingEnforced')" +
       MISSING_STATIONS + " WHERE json_valid(s.json)"
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))
-    }) { return fallback_station_overviews(db, workspace) }
+    }, fallback=fallback) { return fallback_station_overviews(db, workspace) }
     sql::SqlResult::Ok(parts)
   } else if slim_marks {
     // Project only `id` and `name` from `p.brief` without `json_remove`, `schedulingEnforced`, or `station_enforcing`.
-    let stmt = "SELECT s.address,s.confirmed," +
-    "CASE WHEN " + BRIEF_READY + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," +
-    BRIEF_READY + brief_part_join(db, workspace, "s.address, s.confirmed") + " ORDER BY s.address"
+    let head = "SELECT s.address,s.confirmed," +
+    "CASE WHEN " + BRIEF_READY + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," + BRIEF_READY
+    let covered = !db.indexes_later.contains(STATION_PART_BRIEF_NAME)
+    let fallback : Option[() -> String] = if covered {
+      Some(fn() -> String { head + brief_part_join(workspace, "s.address, s.confirmed", false) + " ORDER BY s.address" })
+    } else {
+      None
+    }
     let parts : Array[(String, Option[Int64], String, Bool)] = []
-    if !read_station_parts(db, stmt, station_ws_params(workspace), 3, fn() -> String {
+    if !read_station_parts(db, head + brief_part_join(workspace, "s.address, s.confirmed", covered) + " ORDER BY s.address", station_ws_params(workspace), 3, fn() -> String {
       "SELECT s.address,s.confirmed,json_object(" + cols + ")" +
       MISSING_STATIONS + " WHERE json_valid(s.json)"
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))
-    }) { return fallback_station_overviews(db, workspace) }
+    }, fallback=fallback) { return fallback_station_overviews(db, workspace) }
     sql::SqlResult::Ok(parts)
   } else if use_clean {
     match read_page_clean_rows(db, page, workspace, cols, cache) {

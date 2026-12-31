@@ -373,8 +373,8 @@ fn pv_stt_of(m : Option[bc::Json], granted : Array[bc::Json]) -> Option[cb::Type
     _ => return None
   }
   let max_duration_sec = match pv_get(p, "maxDurationSec") {
-    None => 300
-    Some(bc::Json::Num(n, _)) => if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n { n.to_int() } else { return None }
+    None => 300L
+    Some(bc::Json::Num(n, _)) => if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n { n.to_int64() } else { return None }
     _ => return None
   }
   Some(cb::TypedPluginStt::{ mode, formats: cb::Rows::of(formats), max_duration_sec })
@@ -448,9 +448,9 @@ pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewe
     can_write: viewer.can_write,
     can_sign: viewer.can_sign,
     head_ok: read.head_ok,
-    total: entries.length(),
-    page,
-    page_size: PLUGINS_PAGE_SIZE,
+    total: entries.length().to_int64(),
+    page: page.to_int64(),
+    page_size: PLUGINS_PAGE_SIZE.to_int64(),
     plugins: cb::Rows::of(rows),
   }
 }
@@ -494,7 +494,7 @@ pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer
     installed_by: e.installed_by,
     installed_epoch: e.installed_epoch,
     permissions,
-    permissions_total,
+    permissions_total: permissions_total.to_int64(),
     quarantine,
   })
 }

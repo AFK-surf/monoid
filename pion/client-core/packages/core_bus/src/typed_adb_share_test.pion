@@ -18,3 +18,41 @@ test "adbShare typed view: roundtrip, schema defaults, and missing required reje
     panic("missing required grant fields accepted")
   }
 }
+
+test "adbShare typed view rejects out-of-range u32 and I54 fields and accepts edges" {
+  let base = "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"toConfirm\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":0}}]}"
+  guard view_read("adbShare", base) is Some(TypedView::AdbShare(_)) else { panic("base adbShare rejected") }
+
+  // Valid edge values: u32 max (4294967295) and I54 min/max (-/+ 9007199254740991).
+  let edge = "{\"sharing\":true,\"phase\":\"offered\",\"until\":9007199254740991,\"tunnels\":4294967295,\"connectPort\":4294967295,\"pairPort\":0,\"refusedPort\":4294967295,\"toConfirm\":4294967295,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"r\",\"status\":\"granted\",\"exp\":-9007199254740991,\"at\":9007199254740991,\"lastUsedAt\":0}],\"lends\":[{\"station\":\"ws1/st1\",\"phase\":\"offered\",\"tunnels\":4294967295,\"refusedPort\":4294967295}],\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"approvers\":[{\"id\":\"d1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":9007199254740991},{\"id\":\"d2\",\"showing\":true,\"kind\":\"mac\",\"nameText\":\"Mac\",\"lastSeen\":-9007199254740991}],\"pair\":{\"state\":\"code\",\"devices\":4294967295,\"left\":4294967295,\"until\":-9007199254740991,\"approvers\":[{\"id\":\"d3\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Phone\",\"lastSeen\":-9007199254740991},{\"id\":\"d4\",\"showing\":true,\"kind\":\"mac\",\"nameText\":\"Laptop\",\"lastSeen\":9007199254740991}]}}]}"
+  guard view_read("adbShare", edge) is Some(TypedView::AdbShare(_)) else { panic("edge adbShare rejected") }
+
+  // Negative u32, > u32, and > I54 / < -I54 values must be rejected.
+  let bads = [
+    ("neg tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":-1}"),
+    ("over u32 tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":4294967296}"),
+    ("neg connectPort", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"connectPort\":-1}"),
+    ("over u32 pairPort", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"pairPort\":4294967296}"),
+    ("neg refusedPort", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"refusedPort\":-1}"),
+    ("over u32 toConfirm", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"toConfirm\":4294967296}"),
+    ("over I54 until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"until\":9007199254740992}"),
+    ("under -I54 until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"until\":-9007199254740992}"),
+    ("neg lend tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"lends\":[{\"station\":\"ws1/st1\",\"phase\":\"off\",\"tunnels\":-1}]}"),
+    ("over u32 lend refusedPort", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"lends\":[{\"station\":\"ws1/st1\",\"phase\":\"off\",\"tunnels\":0,\"refusedPort\":4294967296}]}"),
+    ("over I54 grant exp", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"r\",\"status\":\"granted\",\"exp\":9007199254740992,\"at\":0}]}"),
+    ("under -I54 grant at", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"r\",\"status\":\"granted\",\"at\":-9007199254740992}]}"),
+    ("over I54 grant lastUsedAt", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"r\",\"status\":\"granted\",\"at\":0,\"lastUsedAt\":9007199254740992}]}"),
+    ("neg pair devices", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":-1}}]}"),
+    ("over u32 pair left", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":0,\"left\":4294967296}}]}"),
+    ("over I54 pair until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":0,\"until\":9007199254740992}}]}"),
+    ("over I54 personal approver lastSeen", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"approvers\":[{\"id\":\"d1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":9007199254740992}]}]}"),
+    ("under -I54 personal approver lastSeen", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"approvers\":[{\"id\":\"d1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":-9007199254740992}]}]}"),
+    ("over I54 pair approver lastSeen", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":0,\"approvers\":[{\"id\":\"d1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":9007199254740992}]}}]}"),
+    ("under -I54 pair approver lastSeen", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"s\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"pair\":{\"state\":\"code\",\"devices\":0,\"approvers\":[{\"id\":\"d1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":-9007199254740992}]}}]}"),
+  ]
+  for pair in bads {
+    if view_read("adbShare", pair.1).is_some() {
+      panic("adbShare accepted out-of-range case: " + pair.0)
+    }
+  }
+}

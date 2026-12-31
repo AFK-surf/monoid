@@ -282,7 +282,15 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "chatSubchats" => read_as(text, fn(v : TypedChatSubchatsView) -> TypedView { TypedView::ChatSubchats(v) }, unread)
     "terminalCard" => read_as(text, fn(v : TypedTerminalCardView) -> TypedView { TypedView::TerminalCard(v) }, unread)
     "adbCard" => read_as(text, fn(v : TypedAdbCardView) -> TypedView { TypedView::AdbCard(v) }, unread)
-    "adbShare" => read_as_norm(text, fn(v : TypedAdbShareView) -> TypedView { TypedView::AdbShare(v) }, unread)
+    "adbShare" => match read_as_norm(text, fn(v : TypedAdbShareView) -> TypedView { TypedView::AdbShare(v) }, unread) {
+      Some(TypedView::AdbShare(v)) => if typed_adb_share_valid(v) {
+        Some(TypedView::AdbShare(v))
+      } else {
+        unread("adbShare: invalid numeric field")
+        None
+      }
+      _ => None
+    }
     "status" => read_as(text, fn(v : TypedStatusView) -> TypedView { TypedView::Status(v) }, unread)
     "imageNear" => match read_as_norm(text, fn(v : TypedImageNearView) -> TypedView { TypedView::ImageNear(v) }, unread) {
       Some(TypedView::ImageNear(v)) => if typed_image_near_valid(v) {
@@ -412,8 +420,24 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
       Some(TypedView::Lock(v)) => if typed_lock_valid(v) { Some(TypedView::Lock(v)) } else { unread("lock: invalid"); None }
       _ => None
     }
-    "plugins" => read_as_norm(text, fn(v : TypedPluginsView) -> TypedView { TypedView::Plugins(v) }, unread)
-    "plugin" => read_as_norm(text, fn(v : TypedPluginView) -> TypedView { TypedView::Plugin(v) }, unread)
+    "plugins" => match read_as_norm(text, fn(v : TypedPluginsView) -> TypedView { TypedView::Plugins(v) }, unread) {
+      Some(TypedView::Plugins(v)) => if typed_plugins_valid(v) {
+        Some(TypedView::Plugins(v))
+      } else {
+        unread("plugins: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "plugin" => match read_as_norm(text, fn(v : TypedPluginView) -> TypedView { TypedView::Plugin(v) }, unread) {
+      Some(TypedView::Plugin(v)) => if typed_plugin_valid(v) {
+        Some(TypedView::Plugin(v))
+      } else {
+        unread("plugin: invalid numeric field")
+        None
+      }
+      _ => None
+    }
     _ => None
   }
 }

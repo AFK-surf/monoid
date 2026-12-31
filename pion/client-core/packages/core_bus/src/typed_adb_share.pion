@@ -95,3 +95,41 @@ pub struct TypedAdbShareView {
   #json(default = 0L)
   pub to_confirm : Int64
 }
+
+/// Check `u32` and `I54` field ranges declared by `shared/shapes/devices.ts` for `AdbShareView`.
+pub fn typed_adb_share_valid(v : TypedAdbShareView) -> Bool {
+  if !cb_opt_i54(v.until) || !vg_is_u32(v.tunnels) || !tv_opt_u32(v.connect_port) ||
+  !tv_opt_u32(v.pair_port) || !tv_opt_u32(v.refused_port) || !vg_is_u32(v.to_confirm) {
+    return false
+  }
+  for lend in v.lends.items {
+    if !vg_is_u32(lend.tunnels) || !tv_opt_u32(lend.refused_port) {
+      return false
+    }
+  }
+  for grant in v.grants.items {
+    if !cb_opt_i54(grant.exp) || !cb_is_i54(grant.at) || !cb_opt_i54(grant.last_used_at) {
+      return false
+    }
+  }
+  for p in v.personal.items {
+    for a in p.approvers.items {
+      if !cb_opt_i54(a.last_seen) {
+        return false
+      }
+    }
+    if p.pair is Some(pair) {
+      if !vg_is_u32(pair.devices) || !tv_opt_u32(pair.left) || !cb_opt_i54(pair.until) {
+        return false
+      }
+      if pair.approvers is Some(aps) {
+        for a in aps.items {
+          if !cb_opt_i54(a.last_seen) {
+            return false
+          }
+        }
+      }
+    }
+  }
+  true
+}
