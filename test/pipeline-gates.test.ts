@@ -4032,7 +4032,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
       `${jobName} must allow pion-ui-cold-cas success or skipped`,
     );
     assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, `${jobName} must skip CAS cache restore when prewarmed`);
-    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas/, `${jobName} must download pion-ui-cold-cas artifact`);
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*(?:\*download-cold-cas-run|&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas")/, `${jobName} must download pion-ui-cold-cas artifact`);
     assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
   }
 
@@ -4046,7 +4046,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(uiCheck, /id:\s*cas-cache\n\s+if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, "pion-ui-check must skip CAS cache restore when prewarmed");
   assert.match(
     uiCheck,
-    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
+    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas"[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
     "pion-ui-check must download and unpack pion-ui-cold-cas before marking pion-ui-cas-start",
   );
   assert.match(
@@ -4285,7 +4285,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(coreTest, /id:\s*git-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
   assert.match(
     coreTest,
-    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
+    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-client-core-cold-cas "\$RUNNER_TEMP\/cold-core-cas"/,
   );
   assert.match(
     coreTest,
@@ -4361,7 +4361,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(host, new RegExp(`id:\\s*cas-cache\\n\\s*if:\\s*needs\\.${coldJob}\\.result != 'success'`), hostJob);
     assert.match(
       host,
-      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*uses:\\s*actions\\/download-artifact@v8[\\s\\S]*name:\\s*pion-app-host-win-${arch}-cold-cas`),
+      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*GH_TOKEN:\\s*\\$\\{\\{\\s*github\\.token\\s*\\}\\}[\\s\\S]*\\. \\.github/ensure-win-unzip\\.sh[\\s\\S]*bash scripts/download-artifact\\.sh "\\$GITHUB_RUN_ID" pion-app-host-win-${arch}-cold-cas "\\$RUNNER_TEMP/cold-win-cas"`),
       hostJob,
     );
     assert.match(host, new RegExp(`Unpack prewarmed cold Windows ${arch === "x64" ? "x64" : "ARM64"} CAS[\\s\\S]*cas`), hostJob);

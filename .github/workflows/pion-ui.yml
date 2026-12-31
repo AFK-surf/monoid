@@ -1398,10 +1398,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: &download-cold-cas-run bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-ui-cold-cas "$RUNNER_TEMP/cold-cas"
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -2531,10 +2530,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -3258,10 +3256,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -3500,10 +3497,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4096,10 +4092,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4379,10 +4374,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4639,10 +4633,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5134,10 +5127,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5239,6 +5231,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -5368,10 +5363,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5863,6 +5857,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) && (needs.pion-app-host-windows-cold-cas.result == 'success' || needs.pion-app-host-windows-cold-cas.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     defaults:
@@ -6101,10 +6098,11 @@ jobs:
 
       - name: Download prewarmed cold Windows x64 CAS
         if: needs.pion-app-host-windows-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-app-host-win-x64-cold-cas
-          path: ${{ runner.temp }}/cold-win-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .github/ensure-win-unzip.sh
+          bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-app-host-win-x64-cold-cas "$RUNNER_TEMP/cold-win-cas"
 
       - name: Unpack prewarmed cold Windows x64 CAS
         if: needs.pion-app-host-windows-cold-cas.result == 'success'
@@ -6418,6 +6416,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) && (needs.pion-app-host-windows-arm64-cold-cas.result == 'success' || needs.pion-app-host-windows-arm64-cold-cas.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     defaults:
@@ -6549,10 +6550,11 @@ jobs:
 
       - name: Download prewarmed cold Windows ARM64 CAS
         if: needs.pion-app-host-windows-arm64-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-app-host-win-arm64-cold-cas
-          path: ${{ runner.temp }}/cold-win-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .github/ensure-win-unzip.sh
+          bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-app-host-win-arm64-cold-cas "$RUNNER_TEMP/cold-win-cas"
 
       - name: Unpack prewarmed cold Windows ARM64 CAS
         if: needs.pion-app-host-windows-arm64-cold-cas.result == 'success'
@@ -7568,10 +7570,9 @@ jobs:
 
       - name: Download prewarmed cold client-core CAS
         if: needs.pion-client-core-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-client-core-cold-cas
-          path: ${{ runner.temp }}/cold-core-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-client-core-cold-cas "$RUNNER_TEMP/cold-core-cas"
 
       - name: Unpack prewarmed cold client-core CAS
         if: needs.pion-client-core-cold-cas.result == 'success'
