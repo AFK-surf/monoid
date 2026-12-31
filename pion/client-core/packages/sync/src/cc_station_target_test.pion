@@ -598,15 +598,7 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
     present::cj_get(gm_live, "targetAt").is_none(),
     "single-core merged gone has exact 5 fields: " + base_codec::json_stringify(gm_live),
   )
-  // Answer st_b's GET /presets/kept (either auto-triggered by carry_all_presets or explicit)
-  let mut b_has_get = false
-  for item in st_b.asked {
-    if item.0 == "GET" && item.1 == "/presets/kept" { b_has_get = true }
-  }
-  if !b_has_get {
-    core_g.carry_presets(ch_st("st2"))
-    let _ = rt_g.run_ready()
-  }
+  // Tighten P2: st_b is reachable so carry_all_presets AUTOMATICALLY fetches st_b, sends 5-field gone, and clears st2 from owed on PUT 200
   st_b.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st2\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}]}")
   let _ = rt_g.run_ready()
   let mut put_gone = ""
@@ -615,6 +607,10 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
     if m == "PUT" && p == "/presets/kept" { put_gone = b.to_string() }
   }
   ch_must(put_gone.contains("\"gone\":true") && !put_gone.contains("stationLabels") && !put_gone.contains("targetLegacy") && !put_gone.contains("targetGone"), "single-core carry_presets sends 5-field gone to legacy station B: " + put_gone)
+  st_b.answer("PUT", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}]}")
+  let _ = rt_g.run_ready()
+  let g_state_done = core_g.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  ch_must(!present::ch_has(present::ch_strings(present::cj_arr(g_state_done, "owed")), "st2"), "st2 cleared from owed after PUT 200: " + base_codec::json_stringify(g_state_done))
 
   // 4) P1 #4: legacy SQLite place_ask lacking `target` field (picked:null, autoMode:true) ignores later ws:last GPU labels
   let rt_p = effect::Runtime::new()
@@ -694,7 +690,7 @@ test "station target round10: local presetRecords upgrade marker, other_presets 
   }
   ch_must(put_new.contains("\"name\":\"Cleared\"") && !put_new.contains("stationLabels"), "PUT /presets/kept sends explicit clear without GPU: " + put_new)
 
-  // 1c) P1 #1: legacy ws:<ws>:preset without v field marks targetLegacy and upgrades to v:2 on /presets/others refresh
+  // 1c) P1 #1/#2: legacy ws:<ws>:preset without recordTargets marks targetLegacy and sets recordTargets:true (never writing v:2)
   let rt_op = effect::Runtime::new()
   let st_op = ChStation::new()
   let core_op = ch_core(rt_op, st_op)
@@ -707,10 +703,11 @@ test "station target round10: local presetRecords upgrade marker, other_presets 
   let _ = rt_op.run_ready()
   let kept_after = core_op.choose_record("ws:" + CH_WS + ":preset").unwrap_or(base_codec::Json::Null)
   ch_must(
-    present::cj_num(kept_after, "v") == Some(2.0) &&
+    present::cj_true(kept_after, "recordTargets") &&
+    present::cj_get(kept_after, "v").is_none() &&
     base_codec::json_stringify(present::cj_at(present::cj_at(kept_after, "record"), "stationLabels")) == "{\"gpu\":\"true\"}" &&
     present::cj_text(present::cj_at(kept_after, "record"), "name") == Some("Shared-Old"),
-    "other_presets upgrades legacy selected preset to v:2 preserving GPU: " + base_codec::json_stringify(kept_after),
+    "other_presets sets recordTargets:true without v:2 and preserves GPU: " + base_codec::json_stringify(kept_after),
   )
 
   // 2) P1 #2: 4-tuple NewTarget (nt_rev, nt_gone, nt_at, nt_canon) 6-permutation merge through record_of
@@ -771,4 +768,104 @@ test "station target round10: local presetRecords upgrade marker, other_presets 
   let failed_msg = match core_r2.local_outbox.pending_of("new:leg-empty") { Some(x) => x.failed.unwrap_or(""); None => "" }
   ch_must(failed_msg == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "cold-restart AutoWhitelist refuses with auto_empty: " + failed_msg)
   ch_must(st_r2.count("POST", "/sessions") == 0, "cold-restart AutoWhitelist sends 0 POST /sessions")
+}
+
+test "station target round11: legacy met->owed reread, recordTargets keeps v unset, and frozen auto_mode blocks off empty pool" {
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+
+  // 1) P1 #1: legacy presetRecords with met:[st1], owed:[] and empty live rev2 -> stars write preserves owed -> first station_choices_opened rereads and restores GPU -> second open skips GET /presets/kept
+  let rt1 = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core1 = ch_core(rt1, st1)
+  let _ = core1.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let old_pr = "{\"records\":{\"pm\":{\"id\":\"pm\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Empty\",\"instructions\":\"\",\"dirs\":[]}},\"met\":[\"st1\"],\"owed\":[],\"metStars\":[\"st1\"],\"metPresetProjects\":[\"st1\"]}"
+  let _ = store::put_workspace_pref(core1.db, CH_WS, "presetRecords", old_pr)
+  // Reading alone does not persist to SQLite
+  let _ = core1.preset_state(CH_WS)
+  let raw_before = match store::get_workspace_pref(core1.db, CH_WS, "presetRecords") { sql::SqlResult::Ok(Some(s)) => s; _ => "" }
+  ch_must(!raw_before.contains("presetStationTargets"), "reading preset_state alone does not write SQLite")
+  // Stars write first persists normalized owed + presetStationTargets:true while keeping metStars and metPresetProjects
+  core1.stars_mark(CH_WS, "st1", "owedStars", true)
+  let raw_after = match store::get_workspace_pref(core1.db, CH_WS, "presetRecords") { sql::SqlResult::Ok(Some(s)) => s; _ => "" }
+  ch_must(raw_after.contains("\"presetStationTargets\":true") && raw_after.contains("\"owed\":[\"st1\"]") && raw_after.contains("\"metStars\":[\"st1\"]") && raw_after.contains("\"metPresetProjects\":[\"st1\"]"), "stars write preserves owed and met lists: " + raw_after)
+  core1.station_choices_opened(ch_st("st1"))
+  let _ = rt1.run_ready()
+  ch_must(st1.count("GET", "/presets/kept") == 1, "first open rereads /presets/kept for legacy met station")
+  st1.answer("GET", "/presets/kept", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"pm\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}]}")
+  let _ = rt1.run_ready()
+  let st_after = core1.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  let pm_after = present::cj_at(present::cj_at(st_after, "records"), "pm")
+  ch_must(base_codec::json_stringify(present::cj_at(pm_after, "stationLabels")) == "{\"gpu\":\"true\"}" && !present::ch_has(present::ch_strings(present::cj_arr(st_after, "owed")), "st1"), "reread restored GPU and cleared owed: " + base_codec::json_stringify(st_after))
+  core1.station_choices_opened(ch_st("st1"))
+  let _ = rt1.run_ready()
+  ch_must(st1.count("GET", "/presets/kept") == 1, "second open does not repeat GET /presets/kept")
+
+  // 2) P1 #2: passive /presets/others refresh on legacy autoStation preset keeps ws:last=st1 until explicit re-pick
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = ch_core(rt2, st2)
+  let _ = core2.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_off = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  let ov_on = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  ch_overview(core2, "st1", ov_off)
+  ch_overview(core2, "st2", ov_on)
+  core2.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
+  let auto_rec = "{\"id\":\"pa\",\"owner\":\"u-bob\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"ann@example.com\",\"home\":\"st1\",\"name\":\"AutoShared\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}"
+  core2.choose_put("ws:" + CH_WS + ":preset", Some(search_decode("{\"id\":\"pa\",\"record\":" + auto_rec + "}")))
+  core2.read_other_presets_station(CH_WS, ch_st("st1"))
+  let _ = rt2.run_ready()
+  st2.answer("GET", "/presets/others", 200, "{\"presetStationTargets\":true,\"records\":[" + auto_rec + "]}")
+  let _ = rt2.run_ready()
+  let kept_auto = core2.choose_record("ws:" + CH_WS + ":preset").unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_true(kept_auto, "recordTargets") && present::cj_get(kept_auto, "v").is_none(), "passive refresh sets recordTargets without v: " + base_codec::json_stringify(kept_auto))
+  let t_passive = core2.choose_effective_target(CH_WS, core2.choose_picked_one(CH_WS))
+  ch_must(t_passive is present::StationTarget::Single("st1"), "passive refresh keeps legacy single station st1")
+  let _ = ch_ok(core2, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let t_repick = core2.choose_effective_target(CH_WS, core2.choose_picked_one(CH_WS))
+  ch_must(t_repick is present::StationTarget::AutoWhitelist, "explicit re-pick activates AutoWhitelist")
+
+  // 3a) P1 #3: Unrestricted default auto pool -> place asked -> all disable autoChats -> off reply -> auto_empty & 0 POST /sessions
+  let rt3 = effect::Runtime::new()
+  let st3 = ChStation::new()
+  let core3 = ch_core(rt3, st3)
+  let _ = core3.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  ch_overview(core3, "st1", ov_on)
+  ch_overview(core3, "st2", ov_on)
+  ch_must(ch_call(core3, 1, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:r11-off\"}").is_none(), "place asked")
+  let _ = rt3.run_ready()
+  ch_overview(core3, "st1", ov_off)
+  ch_overview(core3, "st2", ov_off)
+  st3.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\"}")
+  let _ = rt3.run_ready()
+  let r3_placed = ch_later(core3, 1)
+  ch_must(present::cj_get(r3_placed, "error").is_none(), "newChat.place off returns placement: " + base_codec::json_stringify(r3_placed))
+  let (code3, msg3) = ch_refused(core3, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:r11-off\"}")
+  ch_must(code3 == "invalid_params" && msg3 == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "off reply blocks default auto empty pool with auto_empty: " + code3 + " " + msg3)
+  ch_must(st3.count("POST", "/sessions") == 0, "off reply sends 0 POST /sessions")
+
+  // 3b) P1 #3: new-format SQLite row (target:{mode:unrestricted}, autoMode:true) across cold restart with all autoChats off + off reply -> auto_empty & 0 POST /sessions
+  let rt_c1 = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt_c1)
+  let db1 = match sql::Sql::open(sim_db.sh, "acct-r11-unr") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open db1") }
+  let st_c1 = ChStation::new()
+  let core_c1 = ch_core_db(rt_c1, st_c1, db1)
+  let _ = core_c1.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let unr_row = "{\"station\":\"" + ch_st("st1") + "\",\"title\":\"hi\",\"createdAt\":100,\"ask\":null,\"place\":{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"shown\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"key\":\"new:r11-unr\",\"picked\":null,\"preview\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"},\"target\":{\"mode\":\"unrestricted\"},\"autoMode\":true},\"made\":null,\"listed\":false,\"making\":true,\"queue\":[]}"
+  let _ = core_c1.db.run(sql_pending_put(), params=[base_codec::json_str("new:r11-unr"), base_codec::json_str(ch_st("st1")), base_codec::json_str(unr_row)])
+  let rt_c2 = effect::Runtime::new()
+  let db2 = match sql::Sql::open(sim_db.sh, "acct-r11-unr") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open db2") }
+  let st_c2 = ChStation::new()
+  let core_c2 = ch_core_db(rt_c2, st_c2, db2)
+  ch_overview(core_c2, "st1", ov_off)
+  ch_overview(core_c2, "st2", ov_off)
+  core_c2.local_outbox.load_pending_and_changing()
+  let op_u = match core_c2.local_outbox.pending_of("new:r11-unr") { Some(x) => x; None => panic("unr row not reloaded") }
+  core_c2.local_outbox.online = true
+  core_c2.local_outbox.dispatch_pending_chat(rt_c2, op_u)
+  let _ = rt_c2.run_ready()
+  st_c2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\"}")
+  let _ = rt_c2.run_ready()
+  let fail_u = match core_c2.local_outbox.pending_of("new:r11-unr") { Some(x) => x.failed.unwrap_or(""); None => "" }
+  ch_must(fail_u == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "cold-restart unrestricted+autoMode refuses with auto_empty: " + fail_u)
+  ch_must(st_c2.count("POST", "/sessions") == 0, "cold-restart unrestricted+autoMode sends 0 POST /sessions")
 }

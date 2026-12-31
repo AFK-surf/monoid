@@ -323,6 +323,11 @@ fn normalized_presets(held : base_codec::Json) -> base_codec::Json {
         }
         if changed {
           out = present::cj_with(out, "records", base_codec::json_obj(marked))
+          let met_ids = present::ch_strings(present::cj_arr(out, "met"))
+          match preset_marks(out, "owed", met_ids, true) {
+            Some(next) => out = next
+            None => ()
+          }
         }
       }
       _ => ()

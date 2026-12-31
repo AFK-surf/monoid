@@ -546,7 +546,11 @@ fn ClientCore::choose_assert_create_station(
     _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
   }
   let (pool, is_pool) = self.choose_target_pool(scope_ws, target, online)
-  if !is_pool {
+  let must_match_pool = match placed {
+    Some(p) if p.has_snapshot => p.auto_mode
+    _ => is_pool
+  }
+  if !must_match_pool {
     return Ok(())
   }
   let sid = present::choose_station_id(station)

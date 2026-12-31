@@ -74,16 +74,15 @@ fn ClientCore::read_other_presets_station(self : ClientCore, ws : String, st : S
     read.records = records
     let key = "ws:" + ws + ":preset"
     if let Some(kept) = self.choose_record(key) {
-      let is_legacy_kept = present::cj_get(kept, "v").is_none()
+      let is_legacy_record = !present::cj_true(kept, "recordTargets")
       let was_raw = present::cj_at(kept, "record")
-      let was = if is_legacy_kept { views::preset_mark_target_legacy(was_raw) } else { was_raw }
+      let was = if is_legacy_record { views::preset_mark_target_legacy(was_raw) } else { was_raw }
       if let Some(id) = present::cj_text(was_raw, "id") {
         for r in records {
           if present::cj_text(r, "id") == Some(id) {
             let merged = views::merge_preset_record_json(was, r, incoming_legacy=false)
-            if is_legacy_kept || views::preset_records_canonical(merged) != views::preset_records_canonical(was_raw) {
-              let mut next_kept = present::cj_with(kept, "record", merged)
-              if is_legacy_kept { next_kept = present::cj_with(next_kept, "v", base_codec::json_int(2)) }
+            if is_legacy_record || views::preset_records_canonical(merged) != views::preset_records_canonical(was_raw) {
+              let next_kept = present::cj_with(present::cj_with(kept, "record", merged), "recordTargets", base_codec::json_bool(true))
               self.choose_put(key, Some(next_kept))
             }
             break
