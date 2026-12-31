@@ -58,6 +58,9 @@ struct InboxNotices {
   // What the store has yet to take of them, and when it is tried again (`save_kept`).
   mut unsaved : Array[(String, InboxNotice)]
   mut dropped : Array[Int64]
+  // (the runs that those let go of tell of, each with its session and the turn that has it, and since when: a run that the
+  // store has of no turn is told again as the station starts, job_schedules_state.pion)
+  mut unbound : Array[(String, String, String, Int64)]
   save_again : TryAgain
   mut meta_index_ready : Bool
   mut defer_optional_ddl : Bool
@@ -73,7 +76,7 @@ struct InboxNotices {
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),had:[],unsaved_had:None,failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new(),sleep_plane:None}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),had:[],unsaved_had:None,failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],unbound:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new(),sleep_plane:None}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -82,14 +85,12 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 }
 
 // `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
-// at `at`. `again`: it may have been read. `over`: those it is told in the place of.
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false, again~ : Bool = false, over~ : Array[InboxNotice] = []) -> Result[Bool,sql_db::SqlError] {
+// at `at`. `again`: it may have been read.
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false, again~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
   let live = notices_live(db,key)?
   let had = self.ahead
   self.ahead = None
   if !live || self.waits_already(key,owes) { if had is Some((_,_,k)) { self.drop_kept(k); self.save_kept() }; return Ok(live) }
-  // (kept where one of those is: the store lets go of that and takes this in one write)
-  let kept = self.let_go(key,over) || kept
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
   let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
@@ -109,15 +110,12 @@ fn InboxNotices::waits_already(self : InboxNotices, key : String, owes : Option[
   false
 }
 
-/// Kept for the process after this one, its session looked at there. `over`: those it is told in the place of.
-fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64, over~ : Array[InboxNotice] = []) -> Unit {
-  let row = if self.let_go(key, over) { self.keeps(key, text, None) } else { None }
+/// Kept for the process after this one, its session looked at there.
+fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
-  let note = InboxNotice::{ id: self.serial, at: self.told_since(key, at), text, run: "", owes: None, kept: row }
-  batch.push(note)
+  batch.push(InboxNotice::{ id: self.serial, at: self.told_since(key, at), text, run: "", owes: None, kept: None })
   self.pending.set(key, batch)
-  self.owe_save(key, note)
 }
 
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {

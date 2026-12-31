@@ -156,8 +156,9 @@ test "notices steered: a number of its process before says nothing of another tu
   db.close()
 }
 
-test "notices steered: one read while the store takes nothing was read all the same, and is written with the run that it tells of once the store takes it" {
-  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] {
+test "notices steered: one read while the store takes nothing was read all the same, and its run is that turn's once the store takes it, over by then or not" {
+  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] { for over in ["", "refused still", "taken again"] {
+    let what = refused + ", its turn over: " + over + ": "
     let db = notices_store()
     debug_assert(ensure_left_job_tables(db).is_ok(), "tables")
     insert_turn(db, "t1", 950L)
@@ -167,18 +168,40 @@ test "notices steered: one read while the store takes nothing was read all the s
       debug_assert(db.run("UPDATE station_notices SET run=?1 WHERE id=?2", [base_codec::json_str(run), sql_db::int64_to_json(id)]) is Ok(1), "its run")
     }
     debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r-1','j','schedule',900,'running')").is_ok(), "a run")
-    let bound = fn() -> Int { match db.first("SELECT (SELECT COUNT(*) FROM job_runs WHERE turn_id='t1')+(SELECT COUNT(*) FROM remote_schedule_runs WHERE turn_id='t1' AND run_id='r-2')+(SELECT COUNT(*) FROM station_notices WHERE written=0) AS c", []) { Ok(Some(r)) => int_column(r, "c").to_int(); _ => -1 } }
+    let bound = fn() -> String { chr_text(db, "SELECT (SELECT COUNT(*) FROM job_runs WHERE turn_id='t1')||' '||(SELECT COUNT(*) FROM remote_schedule_runs WHERE turn_id='t1' AND run_id='r-2')||' '||(SELECT COUNT(*) FROM station_notices WHERE written=0)||' of '||(SELECT COUNT(*) FROM station_notices) AS v", []) }
     let n = nk_open(db)
     debug_assert(db.exec("CREATE TRIGGER no_way BEFORE " + refused + " BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), refused)
     // (what comes with it goes on: all that is refused here is written later)
     debug_assert(owed_read_named(db, n, "live", "t1", "7", 1300L, numbered=true).is_ok(), refused)
-    for g in n.given.get("live").unwrap_or([]) { debug_assert(g.kept is Some(k) && !k.written, refused + ": " + g.text) }
-    debug_assert(bound() == 0, refused + ": part of it is written")
+    for g in n.given.get("live").unwrap_or([]) { debug_assert(g.kept is Some(k) && !k.written, what + g.text) }
+    debug_assert(bound() == "0 0 0 of 2", what + "part of it is written: " + bound())
+    if over == "refused still" { n.kept_turn_over(db, "live", "t1") }
     debug_assert(db.exec("DROP TRIGGER no_way").is_ok(), refused)
-    n.save_kept()
-    debug_assert(bound() == 4, refused + ": " + bound().to_string() + " of 4")
+    if over == "taken again" { n.kept_turn_over(db, "live", "t1") } else { n.save_kept() }
+    debug_assert(bound() == if over == "" { "1 1 2 of 2" } else { "1 1 0 of 0" }, what + bound())
+    debug_assert(n.save_delay(0L) == -1L && !n.kept_look(db) && nk_waiting(n) == "", what + "nothing more is owed or told")
     db.close()
-  }
+  } }
+}
+
+test "notices steered: one that the store never took, read and let go of, leaves it owed whose turn the run is that it told of" {
+  let db = notices_store()
+  let n = nk_open(db)
+  debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r1','j','schedule',900,'running')").is_ok(), "run")
+  let bound = fn() -> Bool { db.first("SELECT 1 FROM job_runs WHERE id='r1' AND turn_id='t1'", []) is Ok(Some(_)) }
+  let refused = [("no_note", "INSERT ON station_notices"), ("no_run", "UPDATE ON job_runs")]
+  for r in refused { debug_assert(db.exec("CREATE TEMP TRIGGER " + r.0 + " BEFORE " + r.1 + " BEGIN SELECT RAISE(ABORT,'full'); END").is_ok(), r.1) }
+  n.waking = "r1"
+  nk_written(db, n)
+  n.waking = ""
+  // (its agent went, and what that kept says that it read it)
+  nk_over(db, n, "t1", UnreadGone(nk_found("u1", true)))
+  debug_assert(nk_waiting(n) == "" && n.given.length() == 0 && nk_rows(db) == 0 && !bound(), "let go of, and nothing of it is kept: " + nk_waiting(n))
+  debug_assert(n.save_delay(0L) >= 0L, "tried again")
+  for r in refused { debug_assert(db.exec("DROP TRIGGER " + r.0).is_ok(), r.1) }
+  n.save_kept(due=true)
+  debug_assert(bound() && nk_rows(db) == 0 && n.save_delay(0L) == -1L, "that turn's, and nothing more is owed")
+  db.close()
 }
 
 test "notices steered: one refused, or that never went out, was not written into the turn" (w : World) {

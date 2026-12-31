@@ -233,9 +233,9 @@ test "plugin chats: a sentence the running turn was given already does not stand
   dh_check(says() && !says(), "not given yet: once")
   let first = s.owner.notices.pending[key][0].id
   run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: first, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, text: "", id: "" })
-  dh_check(says() && !says() && s.waits(key) == [PC_WAKE, PC_WAKE], "given: what came since wakes it again, once")
+  dh_check(says() && !says() && s.waits(key) == [PC_WAKE], "given: what came since wakes it again, once")
   s.owner.notices.ack(key, first)
-  dh_check(!says() && s.waits(key) == [PC_WAKE], "the second waits on as the first is read")
+  dh_check(!says() && s.waits(key) == [PC_WAKE], "it waits on as it is read there")
   run.input.release(w)
   s.over(w)
 }
@@ -257,20 +257,13 @@ test "plugin chats: a sentence that a turn from the process before was given is 
     let _ = notices.kept_look(s.db)
     let word = PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE)
     if stops { plugin_chat_said_stopping(s.db, s.owner, word, LK_NOW) } else {
-      cl_away(s.db, "sessions")
-      dh_check(!plugin_chat_said(s.db, s.owner, word, LK_NOW) && notices.given[key].length() == 2, at + ": not told now, the first stays")
-      cl_read(s.db, "sessions")
       dh_check(plugin_chat_said(s.db, s.owner, word, LK_NOW) && !plugin_chat_said(s.db, s.owner, word, LK_NOW), at + ": it is new to its agent, once")
     }
     dh_check(s.waits(key) == [PC_WAKE], at + ": waits: " + s.waits(key).join(", "))
     dh_check(notices.given[key].length() == 1 && notices.given[key][0].text == "a job ended", at + ": what came with the first is its turn's still")
-    // (it is kept, for the first was: the store lets go of that as it takes this, in the last write of one that stops)
-    let left = fn() -> String { ot_said(s.db, "SELECT text||CASE WHEN turn IS NULL THEN ', waits' ELSE '' END AS said FROM station_notices ORDER BY id") }
-    if stops {
-      dh_check(left() == PC_WAKE + ",a job ended", at + ": killed before that, the next has the first: " + left())
-      notices.save_kept()
-    }
-    dh_check(left() == "a job ended," + PC_WAKE + ", waits", at + ": in the store: " + left())
+    // (kept as the first was: the store lets go of that as it takes this)
+    let left = ot_said(s.db, "SELECT text||CASE WHEN turn IS NULL THEN ', waits' ELSE '' END AS said FROM station_notices ORDER BY id")
+    dh_check(left == "a job ended," + PC_WAKE + ", waits", at + ": in the store: " + left)
     run.input.release(w)
     s.over(w)
   } }

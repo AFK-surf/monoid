@@ -1,6 +1,6 @@
-// A room, or a plugin, that rings again (`wake_with`, plugin_chats.pion) while Vibe has its last ring in a turn that the station's
-// process before handed on (vibe_handover.pion), or left behind: `p` is told of that once, whatever comes of the one before. The
-// helpers are vibe_handover_test.pion's and vibe_handover_refused_test.pion's.
+// A room, or a plugin, that rings again (`wake_with`, plugin_chats.pion) while Vibe has its last ring, in a turn of this process
+// or of one before that handed it on (vibe_handover.pion) or was killed: `p` is told of that once, whatever comes of the one
+// before. The helpers are vibe_handover_test.pion's and vibe_handover_refused_test.pion's.
 
 import "host_shim"
 import "sqlite_ffi"
@@ -13,13 +13,14 @@ fn VhTurn::gives(self : VhTurn, name : String) -> Unit {
 }
 
 // `steps` as `VhTurn::does` has them, "ring": the room of "one" rings ("ring late": as the station stops), "ring too": it does while
-// one waits, and "left": it is left.
+// one waits, "left": it is left, and "sent": what waits goes to the turn, as the write "two".
 fn VhTurn::rung(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
     match step {
       "ring" | "ring too" => sched_must(wake_with(self.a.db, self.a.owner, "p", "room one", self.now()) == (step == "ring"), steps + ": " + step)
       "ring late" => wake_stopping(self.a.owner, "p", "room one", self.now())
       "left" => { let _ = unwake(self.a.owner, "p", fn(text) { text.starts_with("room ") }) }
+      "sent" => self.gives("two")
       _ => self.does(step)
     }
   }
@@ -45,6 +46,48 @@ fn vh_rings(w : World, rows : Array[(String, Array[(String, String)])], alone~ :
     } }
   }
   sched_must(wrong.length() == 0, wrong.length().to_string() + " told otherwise:\n" + wrong.join("\n"))
+}
+
+test "vibe handover: a room that rings again before its station hands the turn on is told of once, whatever comes of the last ring" (w : World) {
+  vh_rings(w, [
+    ("ring", [("", "note letter job wake words room")]),
+    ("ring, one read", [("", "room")]),
+    ("one read, ring", [("", "room")]),
+    ("ring, one refused", [("", "note letter job wake words room")]),
+    ("ring, handed", [("", "note letter job wake words room")]),
+    ("ring, handed, one read", [("", "room")]),
+    ("ring, one read, handed", [("", "room")]),
+    ("one read, ring, handed", [("", "room")]),
+    ("ring, handed, one refused", [("", "note letter job wake words room")]),
+    ("ring, handed, ring too", [("", "note letter job wake words room")]),
+    ("ring, handed, ring too, handed, one read", [("", "room")]),
+    ("ring, handed, killed, one read", [("", "room?")]),
+    ("ring, killed", [("", "note letter job? wake? words?")]),
+    ("ring late, handed", [("", "note letter job wake words room")]),
+    ("ring late, handed, one read", [("", "room")]),
+    ("one read, ring late, handed", [("", "room")]),
+    ("ring, handed, stop", [("", "held: job? wake? words? room")]),
+    ("ring, handed, fail", [("", "note letter job? wake? words? room")]),
+    ("ring, left, handed", [("", "note letter job wake words")]),
+    ("ring, handed, left", [("", "note letter job wake words")]),
+    ("left, ring, handed", [("", "note letter job wake words room")]),
+    ("refuse, ring, handed, take", [("drops, notices, all", "note letter job wake words room")]),
+    ("ring, refuse, handed, one read, handed, take", [("notices", "room"), ("all", "note letter words? room")]),
+    // (given to the turn as well, it goes by the last write that had it alone)
+    ("ring, sent, two taken, handed", [("", "note letter job wake words room")]),
+    ("ring, sent, two taken, handed, one read", [("", "room")]),
+    ("ring, sent, two taken, handed, two read", [("", "note letter job wake words")]),
+    ("ring, sent, handed, two taken, two read, one read", [("", "")]),
+    ("ring, sent, two taken, ring, handed, two read", [("", "note letter job wake words room")]),
+    ("ring, handed, sent, two taken, one read, handed, two read", [("", "")]),
+    ("ring, handed, sent, two taken, ring, one read, handed, two read", [("", "room")]),
+    // (nor do both come back where a limit ends the turn with nothing done, or it fails)
+    ("ring, limit", [("", "held: note letter job? wake? words? room")]),
+    ("one read, ring, limit", [("", "held: note letter job wake words room")]),
+    ("ring, sent, two taken, one read, two read, ring, limit", [("", "held: note letter job wake words room")]),
+    ("ring, stop", [("", "held: job? wake? words? room")]),
+    ("ring, fail", [("", "note letter job? wake? words? room")]),
+  ])
 }
 
 test "vibe handover: a room that rings again while Vibe has its last ring from the process before is told of once" (w : World) {
@@ -97,6 +140,15 @@ test "vibe handover: a room that rings again while Vibe has its last ring from t
 
 test "vibe handover: so is one whose last ring was all that Vibe was written" (w : World) {
   vh_rings(w, [
+    ("ring, handed", [("", "room")]),
+    ("ring late, handed", [("", "room")]),
+    ("ring, handed, one read", [("", "room")]),
+    ("one read, ring, handed", [("", "room")]),
+    ("ring, sent, two taken, handed, one read", [("", "room")]),
+    ("ring, sent, two taken, handed, two read", [("", "")]),
+    // (come since that turn began, it begins the next by itself)
+    ("ring, limit", [("", "room")]),
+    ("one read, ring, limit", [("", "room")]),
     ("handed, ring", [("", "room")]),
     ("handed, ring, one read", [("", "room")]),
     ("handed, one read, ring", [("", "room")]),

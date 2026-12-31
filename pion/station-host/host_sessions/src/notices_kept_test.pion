@@ -97,6 +97,31 @@ test "notices_kept: an agent that went is told again what its file never had, th
   db.close()
 }
 
+test "notices_kept: what wakes an agent again while a turn has it is told as new: as of then, doubted no more, and three times at most from there on" {
+  let db = notices_store()
+  nk_push(db, nk_open(db), "the room rang")
+  // (its station was killed then: its agent may have read it)
+  let n = nk_open(db)
+  let goes = fn(turn : String, rings : Bool) -> Unit {
+    insert_turn(db, turn, 1100L)
+    take_notices(db, n, turn, 1200L)
+    if n.given["live"][0].kept is Some(k) { k.name = "u1" }
+    if rings { debug_assert(wake_with(db, nk_owner(n), "live", "the room rang", 2000L), "it is new to its agent") }
+    n.kept_turn_over(db, "live", turn, gone=true, found=nk_found("u1", false))
+    let _ = n.kept_look(db)
+  }
+  goes("t0", false)
+  debug_assert(nk_waiting(n) == NK_AGAIN + "the room rang", "as it was: " + nk_waiting(n))
+  goes("t1", true)
+  debug_assert(n.pending["live"][0].at == 2000L, "told as of then")
+  for turn in ["t2", "t3", "t4"] {
+    debug_assert(nk_waiting(n) == "the room rang", "before " + turn + ": " + nk_waiting(n))
+    goes(turn, false)
+  }
+  debug_assert(nk_waiting(n) == "" && nk_rows(db) == 0, "then no more")
+  db.close()
+}
+
 test "notices_kept: what a hand-over names as unread is told as new, whichever station carried it" {
   let db = notices_store()
   let n = nk_open(db)
@@ -141,12 +166,12 @@ test "notices_kept: a job's end and its words are one write: both or neither" {
   db.close()
 }
 
-test "notices_kept: what wakes an agent as the station stops is handed on once, and kept only in the place of one that was" {
+test "notices_kept: what wakes an agent as the station stops is handed on once, and kept only where the one that waits was" {
   for was in [false, true] {
     let db = notices_store()
     let n = nk_open(db)
     if was { nk_push(db, n, "the room rang") }
-    n.keep("live", "the room rang", 2000L, over=n.unread_here("live"))
+    wake_stopping(nk_owner(n), "live", "the room rang", 2000L)
     n.save_kept()
     debug_assert(nk_waiting(n) == "the room rang" && nk_rows(db) == (if was { 1 } else { 0 }), was.to_string() + ": " + nk_rows(db).to_string() + " kept: " + nk_waiting(n))
     db.close()

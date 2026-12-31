@@ -6,10 +6,12 @@ import "base_codec"
 import "host_shim"
 import "station_sys"
 
-// The actor's round (actor.pion), all that the store is owed due.
+// The actor's round (actor.pion), all that the store is owed due, and the end of a turn that waited for that.
 fn VhTurn::rounds(self : VhTurn) -> Unit {
-  settle_owed_ends(None, self.a.engine, self.a.db, self.a.owner, 20000L, all=true)
-  owed_look(self.a.remote, self.a.db, self.a.owner)
+  let (engine, db, o) = (self.a.engine, self.a.db, self.a.owner)
+  settle_owed_ends(None, engine, db, o, 20000L, all=true)
+  owed_look(self.a.remote, db, o)
+  for x in kept_ends_due(o, 20000L) { let _ = actor_handle_ended_with(None, None, engine, db, o, x.0, x.1, x.2, self.a.data, self.now(), 20000L, fail_kind=x.3) }
   self.settles()
 }
 
@@ -36,7 +38,7 @@ fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
 
 // The turn over, what `p` is told again of all that "one" held, each by its first word ("job"; "job?": as one that it may
 // have read; "two job": of another write), in the turn that begins by itself; "held: ": none does, and that goes with what a
-// person says next.
+// person says next. "of no turn": a job's run that it read of, which the station would tell again as it starts.
 fn VhTurn::tells(self : VhTurn) -> String {
   if !self.ended { self.finishes() }
   self.rounds()
@@ -52,9 +54,11 @@ fn VhTurn::tells(self : VhTurn) -> String {
     } }
     told.push(said.join(" "))
   }
+  let loose : Array[String] = []
+  for r in ma_rows(self.a.db, "SELECT id FROM job_runs WHERE turn_id IS NULL") { let run = text_column(r, "id"); if self.read.contains(run.slice(4, run.length())) { loose.push("; " + run + " is of no turn") } }
   self.a.close()
   let later = [told[1], told[2]].join("")
-  if later == "" { told[0] } else if told[0] == "" && told[2] == "" { "held: " + told[1] } else { told.join(", then ") }
+  (if later == "" { told[0] } else if told[0] == "" && told[2] == "" { "held: " + told[1] } else { told.join(", then ") }) + loose.join("")
 }
 
 // `rows`: the steps, and what `tells` says after them, whichever of those named the store refuses ("": it takes all). What
@@ -114,6 +118,8 @@ test "vibe handover: what it read while the store took no note of that is told a
     ("one, one taken, handed, two, two taken, refuse, one read, two read, killed, take", [("owed", "words? two words?"), ("marks, notices", ""), ("all", "words? two job? two wake? two words?")]),
     // (its station has the turn all along: of what is in memory alone nothing says that it was read)
     ("one, one taken, refuse, one read, over, take", [("owed, all", "note letter words? room"), ("marks, notices", "note letter room")]),
+    // (nor is any told again that it never took, read and let go of in memory alone)
+    ("refuse, one, one taken, one read, over, take", [("notices", "")]),
     ("one, one taken, refuse, one read, fail, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room")]),
     ("one, one taken, refuse, one read, stop, take", [("owed, marks, notices", "held: job? wake? words? room")]),
   ])

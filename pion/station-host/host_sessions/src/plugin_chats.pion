@@ -229,29 +229,24 @@ fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginCh
 fn wake_with(db : sql_db::Db, owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Bool {
   match rung_again(owner, session, text, now_ms) {
     Some(anew) => anew
-    None => match owner.notices.push(db, session, text, now_ms, kept=false, over=rung_over(owner, session, text)) { Ok(pushed) => pushed; Err(_) => false }
+    None => match owner.notices.push(db, session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
   }
 }
 
 /// `wake_with` as the station stops: `text` is handed on with the other notices.
 fn wake_stopping(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Unit {
-  if rung_again(owner, session, text, now_ms).is_none() { owner.notices.keep(session, text, now_ms, over=rung_over(owner, session, text)) }
+  if rung_again(owner, session, text, now_ms).is_none() { owner.notices.keep(session, text, now_ms) }
 }
 
-// One that waits already is that one: whether it is told anew by this (notices_rest.pion), None where none waits. One a running
-// turn was written is none: its agent may have read what it was woken for already, and would never hear of what came since.
+// What rings again is the notice of the last time still, so its agent is told once whatever becomes of that one. Whether that is told anew
+// by this (None: there is none). One that waits already is told anew only where it rested (notices_rest.pion). One that a turn has always is,
+// and waits again: its agent may have read what it was woken for already, and would never hear of what came since.
 fn rung_again(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Option[Bool] {
-  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) {
-    if note.text == text { return Some(owner.notices.told_again(session, note, now_ms)) }
-  }
+  let (notices, run) = (owner.notices, owner.active.get(session))
+  for n in fresh_notices(run, notices.pending.get(session).unwrap_or([])) { if n.text == text { return Some(notices.told_again(session, n, now_ms)) } }
+  let had = notices.unread_here(session, read=true)
+  // (one that is kept nowhere is of the turn that read it alone, which may give it back: failed_input_requeue.pion)
+  if run is Some(r) && owner.failover.turn_deliveries.get(session) is Some(l) && l.turn == r.turn { for b in l.batches { for n in b.notices { had.push(n) } } }
+  for n in had { if n.text == text { notices.waits_anew(session, n, now_ms); return Some(true) } }
   None
-}
-
-// Those of the same words that a turn from the process before was written, read or not: `text` comes after them, and told in
-// their place it is told once whatever becomes of that turn.
-fn rung_over(owner : TurnOwner, session : String, text : String) -> Array[InboxNotice] {
-  let turn = match owner.active.get(session) { Some(run) if ledger_adopted(owner, session, run.turn) => run.turn; _ => "" }
-  let over : Array[InboxNotice] = []
-  for n in owner.notices.unread_here(session, waits=turn != "", turn~) { if n.text == text { over.push(n) } }
-  over
 }
