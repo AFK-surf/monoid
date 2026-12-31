@@ -314,7 +314,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let del_plan = if del_plugin_ws != "" && del_plugin_id != "" { Some(begin_plugin_delete_cleanup(w, self.data, del_plugin_ws, del_plugin_id, cid)) } else { None }
     match remove_connect(w,self.data,asker_words,cid) {
       Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
-      Ok(_) => { match del_plan { Some(plan) => { plugin_inbound_spool_remove(self.data, plan.ws, cid); finish_plugin_delete_cleanup(w, s, plan) }; None => () }
+      Ok(_) => { match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)

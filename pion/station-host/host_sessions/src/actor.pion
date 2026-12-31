@@ -2206,10 +2206,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     res
                   }
                   DeleteConnect(cid) => {
-                    match admin_delete_connect_begin(w, db, data, cid, connects, owner, profiles.pending_overviews) {
+                    match admin_delete_connect_begin(w, s, db, data, cid, connects, owner, profiles.pending_overviews) {
                       Err(err_reply) => err_reply
                       Ok(grp_ended) => {
-                        let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)])
                         let gb = owner.group_bridge.clone()
                         let cb = owner.comma_bridge.clone()
                         let cr = connects_reload
@@ -2230,6 +2229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                             true
                           }
                           if !grp_ok || !sync_ok {
+                            host_plugins::connects_changed()
                             let _ = done.send(reply(504, "{\"error\":\"timed out waiting for connect worker to stop\"}"))
                             return
                           }

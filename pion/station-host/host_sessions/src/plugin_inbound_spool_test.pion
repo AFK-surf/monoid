@@ -13,6 +13,7 @@ import "fs"
 import "host_connects"
 import "host_plugins"
 import "host_runtime"
+import "host_upkeep"
 import "plugin_proto" as proto
 import "station_jobs"
 import "station_sys"
@@ -222,7 +223,7 @@ test "P2-2b A3: backpressure caps (64/lane, 512/connect) and idempotent dedup" (
     idx = idx + 1
   }
   match sp.enqueue(p2b_mk_ev(ws, cid, "ch-new", "ch-new", "overflow-total", "z")) {
-    Err((code, _)) => c5_ck(code == "rate_limited", "expected rate_limited on total cap, got " + code)
+    Err((code, _)) => c5_ck(code == "delivery_failed", "expected delivery_failed on total cap, got " + code)
     Ok(_) => panic("513th message must fail")
   }
   sp.stop()
@@ -317,8 +318,22 @@ test "P2-2b P1-2: corrupt spool fails closed untouched and failed dequeue write 
           sp_ro.start(w, sc)
           let ev1 = match inbound.recv_timeout(2000L) { Ok(Some(e)) => e; _ => panic("ro-1 first delivery") }
           match ev1.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack") }
-          // Give worker a moment to hit failed write_file_atomic and retain both entries.
-          let _ = stop.wait_ms(15L)
+          // Deterministically wait until the worker hit failed write_file_atomic and bumped lane attempts.
+          let mut att_tries = 0
+          let mut attempts = 0
+          while attempts == 0 && att_tries < 400 {
+            attempts = sp_ro.state.with_lock(fn(st) {
+              match st.lanes.get(spool_lane_key("ch-ro", "ch-ro")) {
+                Some(lane) => lane.attempts
+                None => 0
+              }
+            })
+            if attempts == 0 {
+              let _ = stop.wait_ms(5L)
+              att_tries = att_tries + 1
+            }
+          }
+          c5_ck(attempts >= 1, "failed dequeue write must record retry attempt")
           c5_ck(p2b_pending_count(sp_ro) == 2, "failed dequeue write must retain both entries in memory")
           match station_sys::read_file_strict(ro_path) {
             Ok(b) => c5_ck(b.to_string().contains("ro-1") && b.to_string().contains("ro-2"), "failed dequeue write must leave both entries on disk")
@@ -412,11 +427,13 @@ test "P2-2b card routing: Telegram card.answered spools async while Discord uses
     payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("u1")), ("externalUid", proto::js("u1")), ("cardId", proto::js("c-100")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
     ts: "p-100",
   }
-  let t0 = clock_monotonic_us()
-  c5_ck(plugin_v2_deliver_event(tg_card, false, "", "tg-1", 1700004000000L, 0, inbound, stop, stop, connect_kind="telegram", spool=Some(sp_tg)) is Ok(()), "tg card spools immediately")
-  let tg_enq_us = clock_monotonic_us() - t0
-  c5_ck(tg_enq_us < 50000L, "tg card spool return must be non-blocking, took " + tg_enq_us.to_string() + "us")
+  // No receiver is reading `inbound`, yet Telegram card.answered returns Ok(()) once persisted to disk.
+  c5_ck(plugin_v2_deliver_event(tg_card, false, "", "tg-1", 1700004000000L, 0, inbound, stop, stop, connect_kind="telegram", spool=Some(sp_tg)) is Ok(()), "tg card spools immediately without consumer")
   c5_ck(p2b_pending_count(sp_tg) == 1, "tg card persisted in spool")
+  match station_sys::read_file_strict(plugin_inbound_spool_path(data, ws, "tg-1")) {
+    Ok(b) => c5_ck(b.to_string().contains("c-100"), "tg card persisted on disk")
+    Err(_) => panic("tg card spool file missing")
+  }
   sp_tg.stop()
 
   // Discord card.answered runs synchronously and returns exact delivery_dropped without spooling.
@@ -502,32 +519,42 @@ test "P2-2b XR11: 12 slow-station messages do not stall healthy user and report 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "P2-2b XR13: silent station crash/restart resumes 0 loss 0 dup and reports enqueue vs E2E latency" (w : World) {
+test "P2-2b XR13: silent station crash/restart mid-delivery resumes 0 loss 0 dup" (w : World) {
   station_sys::set_world(w)
   let data = c5_mkdata("p2b-xr13")
   let ws = "ws_p2b_xr13"
   let cid = "bot-xr13"
   let stop1 = host_runtime::CancelToken::new()
   let in1 : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
-  let sp1 = p2b_open_ok(data, ws, cid, in1, stop1, ack_wait_ms=200L, retry_ms=[20L])
+  let sp1 = p2b_open_ok(data, ws, cid, in1, stop1, ack_wait_ms=10000L, retry_ms=[20L])
   let t_enq0 = clock_monotonic_us()
-  c5_ck(sp1.enqueue(p2b_mk_ev(ws, cid, "silent-user", "silent-user", "x-1", "persist me")) is Ok(_), "enq silent")
+  c5_ck(sp1.enqueue(p2b_mk_ev(ws, cid, "silent-user", "silent-user", "x-1", "first")) is Ok(_), "enq x-1")
   let enq_us = clock_monotonic_us() - t_enq0
-  // Simulate silent stall -> stop before any ack.
-  sp1.stop()
+  c5_ck(sp1.enqueue(p2b_mk_ev(ws, cid, "silent-user", "silent-user", "x-2", "second")) is Ok(_), "enq x-2")
+  // Start spool dispatcher, receive x-1 mid-delivery without acking (simulating silent station / crash), then stop.
+  scope(w, fn(sc1 : Scope) -> Unit {
+    sp1.start(w, sc1)
+    let inflight = match in1.recv_timeout(2000L) { Ok(Some(e)) => e; _ => panic("x-1 did not start delivery") }
+    c5_ck(inflight.message_ts == "x-1", "first in-flight event must be x-1")
+    sp1.stop()
+    host_runtime::cancel(stop1)
+  })
+  c5_ck(p2b_pending_count(sp1) == 2, "unacked x-1 and queued x-2 must remain pending after crash")
 
-  // Restart and verify replay delivers x-1 exactly once with healthy lane unaffected.
+  // Restart and verify replay delivers both x-1 and x-2 in strict FIFO order with 0 loss and 0 dup.
   let stop2 = host_runtime::CancelToken::new()
   let in2 : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
   let sp2 = p2b_open_ok(data, ws, cid, in2, stop2, ack_wait_ms=2000L, retry_ms=[20L])
-  c5_ck(p2b_pending_count(sp2) == 1, "x-1 survived crash")
+  c5_ck(p2b_pending_count(sp2) == 2, "both x-1 and x-2 survived crash")
   let delivered : Array[String] = []
   let t_e2e0 = clock_monotonic_us()
-  scope(w, fn(sc : Scope) -> Unit {
-    sp2.start(w, sc)
-    let ev = match in2.recv_timeout(2000L) { Ok(Some(e)) => e; _ => panic("x-1 not replayed") }
-    delivered.push(ev.message_ts)
-    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack") }
+  scope(w, fn(sc2 : Scope) -> Unit {
+    sp2.start(w, sc2)
+    for _i in 0..<2 {
+      let ev = match in2.recv_timeout(2000L) { Ok(Some(e)) => e; _ => panic("missing replayed event") }
+      delivered.push(ev.message_ts)
+      match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack") }
+    }
     let mut tries = 0
     while p2b_pending_count(sp2) > 0 && tries < 200 {
       let _ = stop2.wait_ms(10L)
@@ -538,8 +565,87 @@ test "P2-2b XR13: silent station crash/restart resumes 0 loss 0 dup and reports 
   })
   let e2e_us = clock_monotonic_us() - t_e2e0
   io_eprintln(w, "XR13_BENCH enqueue_us=" + enq_us.to_string() + " replay_e2e_us=" + e2e_us.to_string())
-  c5_ck(delivered.length() == 1 && delivered[0] == "x-1", "0 loss 0 dup replay")
+  c5_ck(delivered.join(",") == "x-1,x-2", "0 loss 0 dup FIFO replay, got " + delivered.join(","))
   c5_ck(p2b_pending_count(sp2) == 0, "drained after replay")
   c5_ck(e2e_us < 1000000L, "replay E2E must be < 1s, got " + e2e_us.to_string() + "us")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "P2-2b R3 P1: pause_connects_with_plugins and connect_move_paused refuse explicit plugin move on non-empty spool" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("p2b-r3-mv")
+  let ws = "ws_mv"
+  let cid = "exp-mv"
+  let pid = "acme.mover"
+  let cfg_str = "{\"connects\":[{\"id\":\"" + cid + "\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"" + ws + "\",\"plugin\":{\"pluginId\":\"" + pid + "\",\"config\":{}}}]}"
+  c5_ck(station_sys::write_file_atomic(data + "/config.json", cfg_str.to_bytes(), 384), "write config.json")
+  let stop = host_runtime::CancelToken::new()
+  let sp_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let sp = p2b_open_ok(data, ws, cid, sp_in, stop)
+  c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, "ch-mv", "ch-mv", "mv-1", "do not lose me")) is Ok(_), "enqueue pending")
+  sp.stop()
+  let sp_path = plugin_inbound_spool_path(data, ws, cid)
+
+  let asked_move : Mutex[Array[Bool]] = Mutex::new([])
+  let move_res = host_upkeep::connect_move_paused(
+    w, data, "st-a", ws, cid, "st-b", Map::new(),
+    fn() {
+      let ok_box : Mutex[Array[Bool]] = Mutex::new([])
+      scope(w, fn(sc : Scope) -> Unit {
+        let pausing : Map[String, Channel[Bool]] = Map::new()
+        let reload = host_connects::ConnectsCtlQueue::new()
+        let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+        let reply : Channel[Bool] = Channel::new(1)
+        let op_id = plugin_pause_op_id("r3-mv")
+        pause_connects_with_plugins(w, sc, data, ws, pausing, reload, inbound, op_id, [cid].to_imm(), reply)
+        // Simulate ConnectsCtl::Pause finishing ok so only plugin_move_drain decides.
+        finish_pause_marker(pausing, op_id, true)
+        let marker = match inbound.recv_timeout(3000L) { Ok(Some(e)) => e; _ => panic("missing drain marker") }
+        c5_ck(marker.kind == "undrained", "non-empty spool must emit undrained, got " + marker.kind)
+        finish_pause_marker(pausing, op_id, marker.kind == "drained")
+        let ok = match reply.recv_timeout(1000L) { Ok(Some(b)) => b; _ => panic("missing pause reply") }
+        let _ = plugin_move_pause_release_op(op_id)
+        ok_box.with_lock(fn(xs) { xs.push(ok) })
+      })
+      let ok = ok_box.with_lock(fn(xs) { xs.length() > 0 && xs[0] })
+      if ok { Ok(()) } else { Err("inbound spool not drained") }
+    },
+    fn() { () },
+    fn(_req) {
+      asked_move.with_lock(fn(xs) { xs.push(true) })
+      Ok(base_codec::json_obj([("holds", base_codec::json_bool(true)), ("verified", base_codec::json_bool(true))]))
+    },
+    fn(_p, _m) { () },
+    ["st-b"],
+  )
+  c5_ck(move_res is Err(_), "move must be refused when explicit plugin spool is non-empty")
+  c5_ck(asked_move.with_lock(fn(xs) { xs.length() }) == 0, "no move request sent to peer when pause refused")
+  c5_ck(local_connect_entry(data, cid).is_some(), "config.json entry retained after refused move")
+  c5_ck(station_sys::read_file_strict(sp_path) is Ok(_), "spool file retained after refused move")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "P2-2b R3 P2-1: claim yield keeps spool while real delete removes spool" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("p2b-r3-yield")
+  let ws = "ws_y"
+  let cid = "bot-y"
+  let pid = "acme.yielder"
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let sp = p2b_open_ok(data, ws, cid, inbound, stop)
+  c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, "ch-y", "ch-y", "y-1", "keep on yield")) is Ok(_), "enqueue y-1")
+  sp.stop()
+  let sp_path = plugin_inbound_spool_path(data, ws, cid)
+
+  // Yield (`remove_spool=false`) must NOT delete spool file.
+  let yield_plan = begin_plugin_delete_cleanup(w, data, ws, pid, cid, remove_spool=false)
+  c5_ck(complete_plugin_delete_cleanup(w, yield_plan), "yield cleanup completed")
+  c5_ck(station_sys::read_file_strict(sp_path) is Ok(_), "yield must keep spool file on disk")
+
+  // Real delete (`remove_spool=true`) removes spool file once drained.
+  let del_plan = begin_plugin_delete_cleanup(w, data, ws, pid, cid, remove_spool=true)
+  c5_ck(complete_plugin_delete_cleanup(w, del_plan), "delete cleanup completed")
+  c5_ck(station_sys::read_file_strict(sp_path) is Err(NotFound), "real delete must remove spool file")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

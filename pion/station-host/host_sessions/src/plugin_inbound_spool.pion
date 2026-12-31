@@ -32,7 +32,6 @@ import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
-import "host_shim"
 import "host_upkeep"
 import "station_sys"
 
@@ -424,7 +423,8 @@ pub fn PluginInboundSpool::enqueue(self : PluginInboundSpool, ev : host_connects
       return Err(("rate_limited", "conversation inbound spool full"))
     }
     if st.entries.length() >= PLUGIN_SPOOL_TOTAL_CAP {
-      return Err(("rate_limited", "connect inbound spool full"))
+      // Total spool saturation affects healthy conversations too: fail delivery so plugins hold their cursor.
+      return Err(("delivery_failed", "connect inbound spool full"))
     }
     // Store-first: write disk atomically before mutating in-memory queues.
     let tmp_entry = SpoolEntry::{ seq: st.next_seq, lane_key: lk, dedup_key: dk, kind: ev.kind, message_ts: ev.message_ts, text: ev.text, ev_json: encoded }
@@ -529,7 +529,7 @@ fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane :
               if e.seq != entry.seq { keep.push(e) }
             }
             if !spool_write_entries(self.data, self.path, keep) {
-              let _ = host_shim::write_stderr_line("plugin-inbox: cannot persist dequeue for " + self.path + "; retaining entry")
+              host_runtime::log_out("plugin-inbox: cannot persist dequeue for " + self.path + "; retaining entry\n")
               lane.attempts = lane.attempts + 1
               lane.next_try_at = spool_clock_ms() + self.backoff_delay(lane.attempts)
               lane.running = false
