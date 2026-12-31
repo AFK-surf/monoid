@@ -269,7 +269,8 @@ export class DirectoryDb {
     return relays;
   }
 
-  /** The relays as this cloud has them: its own, and its list in the order its relays were put on it. */
+  /** The relays as this cloud has them: its own, and its list in the order its relays were put on it.
+   * `quarantined_at` is retained for compatibility with in-place upgrades and enterprise rows; the public Worker runs no load-report auto-quarantine loop. */
   relays(mesh: MeshRelay[] = this.meshRelays()): Relays {
     const listed = this.rows("SELECT url, name, target, quarantined_at FROM relays ORDER BY added_at, rowid").map((r) => ({
       url: r.url as string,

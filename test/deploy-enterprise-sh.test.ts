@@ -914,3 +914,35 @@ test("all API deployments forward the same settings", () => {
     }
   }
 });
+
+test("modified workflows have no duplicate keys inside any step env block", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud", "contributions-cloud"]) {
+    const lines = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").split(/\r?\n/);
+    let envIndent: number | null = null;
+    let seen = new Map<string, number>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (envIndent !== null) {
+        if (indent <= envIndent) {
+          envIndent = null;
+          seen = new Map();
+        } else {
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(trimmed);
+          if (m) {
+            const key = m[1]!;
+            assert.equal(seen.has(key), false, `${name}.yml:${i + 1} duplicates env key ${key} (first defined at line ${seen.get(key)})`);
+            seen.set(key, i + 1);
+          }
+          continue;
+        }
+      }
+      if (/^env:\s*(#.*)?$/.test(trimmed)) {
+        envIndent = indent;
+        seen = new Map();
+      }
+    }
+  }
+});

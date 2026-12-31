@@ -23,7 +23,7 @@ import { DirectoryRelays } from "./directory/relays";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { MOVE_SKIPPED, MOVE_TABLES, fail, sockets, type AddedMail, type Delivery, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
+import { MOVE_COLUMNS, MOVE_DROPPED_COLUMNS, MOVE_SKIPPED, MOVE_TABLES, fail, sockets, type AddedMail, type Delivery, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -691,21 +691,20 @@ export class CoreDirectory extends DurableObject<Env> {
 
   moveExport(): Record<string, Row[]> {
     this.#locks.flushDevices(true);
-    const present = this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'").map((r) => r.name as string);
-    return Object.fromEntries(present.filter((t) => MOVE_TABLES.has(t) && !MOVE_SKIPPED.has(t)).map((t) => {
-      const rows = this.#db.rows(`SELECT * FROM "${t}"`);
-      if (t === "workspaces") for (const row of rows) {
-        delete row.lock_strict;
-        delete row.latest_seen;
-      }
-      if (t === "users") for (const row of rows) delete row.email_lower;
-      return [t, rows];
-    }));
+    const present = new Set(this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'").map((r) => r.name as string));
+    const out: Record<string, Row[]> = {};
+    for (const table of Object.keys(MOVE_COLUMNS)) {
+      if (!present.has(table) || MOVE_SKIPPED.has(table)) continue;
+      const cols = MOVE_COLUMNS[table]!.map((c) => `"${c}"`).join(", ");
+      out[table] = this.#db.rows(`SELECT ${cols} FROM "${table}"`);
+    }
+    return out;
   }
 
   async moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     const here = new Set(this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name as string));
-    // Pre-validate every table and column before any DELETE/INSERT so retired non-empty data fails closed.
+    // Pre-validate every table, column, and row projection before any DELETE/INSERT so retired non-empty data
+    // and empty row projections fail closed without touching existing target rows.
     const prepared: Array<{ table: string; rows: Array<{ names: string[]; values: SqlStorageValue[] }> }> = [];
     const counts: Record<string, number> = {};
     for (const [table, rows] of Object.entries(tables)) {
@@ -719,16 +718,17 @@ export class CoreDirectory extends DurableObject<Env> {
         counts[table] = 0;
         continue;
       }
-      const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
+      const allowed = new Set(MOVE_COLUMNS[table]!);
+      const dropped = MOVE_DROPPED_COLUMNS[table];
       const cleanRows: Array<{ names: string[]; values: SqlStorageValue[] }> = [];
       for (const row of rows) {
         const names: string[] = [];
         const values: SqlStorageValue[] = [];
         for (const [name, value] of Object.entries(row)) {
-          if (columns.has(name)) {
+          if (allowed.has(name)) {
             names.push(name);
             values.push(value as SqlStorageValue);
-          } else if ((table === "workspaces" && (name === "lock_strict" || name === "latest_seen")) || (table === "users" && name === "email_lower")) {
+          } else if (dropped?.has(name)) {
             continue;
           } else if (value === null || value === undefined) {
             continue;
@@ -736,19 +736,27 @@ export class CoreDirectory extends DurableObject<Env> {
             throw new Error(`move: refusing non-null unknown column ${table}.${name}`);
           }
         }
-        if (names.length > 0) cleanRows.push({ names, values });
+        if (names.length === 0) throw new Error(`move: refusing empty row projection for ${table}`);
+        cleanRows.push({ names, values });
       }
       prepared.push({ table, rows: cleanRows });
     }
     this.#db.ctx.storage.transactionSync(() => {
-      for (const { table, rows } of prepared) {
+      // Clear every target table before inserting any rows so ON DELETE triggers
+      // (e.g. station_caps_delete, activity_push_left) cannot wipe freshly inserted child rows.
+      for (const { table } of prepared) {
         this.#db.run(`DELETE FROM "${table}"`);
-        let written = 0;
+      }
+      for (const { table, rows } of prepared) {
         for (const { names, values } of rows) {
           this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...values);
-          written++;
         }
-        counts[table] = written;
+      }
+      for (const { table, rows } of prepared) {
+        const actual = this.#db.one(`SELECT COUNT(*) AS n FROM "${table}"`)?.n;
+        const count = typeof actual === "number" ? actual : 0;
+        if (count !== rows.length) throw new Error(`move: count mismatch for ${table} (expected ${rows.length}, got ${count})`);
+        counts[table] = count;
       }
     });
     this.#locks.resetDevicesSeen();

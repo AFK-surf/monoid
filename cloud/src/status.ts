@@ -660,13 +660,17 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
   const asked = await api;
   const listed = got.relays ?? null;
   const status = env.SERVICE_STATUS.getByName("primary");
-  const relays = listed === null ? [] : relayUrls(listed).flatMap((url, i): Check[] => {
+  const relayChecks = listed === null ? [] : relayUrls(listed).flatMap((url, i): Check[] => {
     if (i === 0 && !env.RELAY_URL && full.length > 0) return [{ id: `relay:${url}`, found: "degraded" }];
     return [];
   });
-  const checks = await Promise.all([...pages, asked, ...releases, ...relays]);
-  if (listed !== null && (relays.length > 0 || (await status.relays()).length > 0)) {
-    await status.keepRelays(relays.length > 0 ? relayUrls(listed).map((url) => ({ url, name: relayName(listed, url) })) : []);
+  const checkedRelays = relayChecks.map((c) => {
+    const url = c.id.slice("relay:".length);
+    return { url, name: relayName(listed!, url) };
+  });
+  const checks = await Promise.all([...pages, asked, ...releases, ...relayChecks]);
+  if (listed !== null && (checkedRelays.length > 0 || (await status.relays()).length > 0)) {
+    await status.keepRelays(checkedRelays);
   }
   await status.record(checks);
 }

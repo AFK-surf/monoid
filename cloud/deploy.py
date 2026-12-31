@@ -34,21 +34,12 @@ else ~/stillfail-deploy:
   keys      <deploy>/keys.json, created on first run: session signing key, admin token and
             the Ed25519 key that signs station grants. Keep it; losing it logs everyone out and makes
             stations distrust new grants until they re-enroll.
-  telemetry <deploy>/gcp-telemetry.json: the Google Cloud service account (its JSON key, with
-            roles/telemetry.writer) that writes traces to Cloud Trace and logs to Cloud Logging in its project.
-            Without it the cloud takes no traces.
   review    <deploy>/review-accounts.json, [{"email", "password", "name"}]: the accounts that sign in with a
             password (cloud/src/password.ts), App Store review's. Without it nobody signs in that way.
   apple     <deploy>/apple.json, {"services_id", "team_id", "key_id", "private_key"}: Sign in with Apple
             (cloud/src/apple.ts). The Services ID's return URL is <origin>/v1/auth/apple/callback; private_key
             is the PEM of the team's Sign in with Apple key (.p8). Without it, no Apple sign-in.
   afk       <deploy>/afk-oidc.json, {"issuer", "client_id", "client_secret", optional "name"} for AFK sign-in.
-  l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
-            (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up.
-  feedback  <deploy>/feedback-token: the token that reads the console's bug reports and marks their status, and
-            nothing else (POST /v1/admin/feedback/list and /v1/admin/feedback/<id>/status, the team's feedback
-            monitor's). Without it nobody reads or marks them so.
-  admin     STILLFAIL_ADMIN_EMAIL, or <deploy>/admin-email: the operator console's Google account.
   relay     STILLFAIL_RELAY_ACCESS, or <deploy>/relay-access: whether the relay asks for relay tokens (observe, enforce).
 Cloudflare: an interactive `wrangler login` (or CLOUDFLARE_API_TOKEN). Docker (OrbStack) builds the relay image.
 """
@@ -175,8 +166,7 @@ CLOUDS = {
         # MONOID_OPERATOR, the same words)
         "operator": {"zh": "在美国特拉华州注册成立的公司 AFK AI, Inc.", "en": "AFK AI, Inc., a Delaware corporation"},
         "dropped": ["3720.org"],
-        # The API's own: Cloudflare Access in front of the console (src/admin.ts), its application "monoid admin" on
-        # admin.monoid.build letting in the AFK-surf GitHub organization's members.
+        # Enterprise API routes/vars (production API and console are deployed from AFK-surf/monoid-enterprise).
         # Its bucket holds its own apps' builds alone: the station's releases, the same code's, read from still.fail's
         # (src/install.ts sharedRelease).
         "api_routes": [{"pattern": "org.monoid.build/v1/*", "zone_name": "monoid.build"}],

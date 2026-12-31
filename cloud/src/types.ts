@@ -134,11 +134,6 @@ export type AccountEvent =
   | { type: "login_sessions" }
   | { type: "release" }
   | { type: "relays" }
-  /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read
-   * again. Told only to the accounts that opened the console in the last week (directory.ts `noteOperator`). */
-  | { type: "admin"; lists: AdminList[] }
-  /** The team or someone of the chat replied on a bug report from a chat of the workspace: its replies read again (GET /v1/workspaces/<id>/feedback). */
-  | { type: "feedback"; workspace: string }
   /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
   | { type: "org"; id: string; lists: OrgList[] }
   /** An org owner or admin let themselves into one of the account's workspaces (for a while, saying why, or by a team of theirs: directory/orgs.ts `addAccess`). */
@@ -146,59 +141,6 @@ export type AccountEvent =
 
 /** What an org's console lists (AccountEvent `org`). */
 export type OrgList = "overview" | "teams" | "members" | "grants" | "roles" | "bindings" | "workspaces" | "access" | "pools" | "stations" | "audit";
-
-/** The operator's console's lists (AccountEvent `admin`). */
-export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics" | "orgs";
-
-/** How Monoid Hub rollout is controlled from the admin console. */
-export type AdminHubMode = "off" | "allowlist" | "all";
-
-/** Public ML-DSA-87 verification key exposed at `/.well-known/monoid-hub-keys` for Monoid Hub nodes. */
-export interface HubPublicKeyEntry {
-  kid: string;
-  alg: "ML-DSA-87";
-  use: "sig";
-  public_key: string;
-}
-
-/** Monoid Hub configuration managed in the admin console (`GET /v1/admin/hub`). Never exposes the signing seed. */
-export interface AdminHubConfig {
-  url: string;
-  mode: AdminHubMode;
-  key_id: string;
-  public_key: string;
-  cloud_url: string;
-  prev_key_id: string | null;
-  prev_expires_at: number | null;
-  enabled_workspaces: number;
-  updated_at: number;
-  updated_by: string;
-}
-
-/** Orthogonal least-privilege scopes for Admin API keys (`sfa_`). */
-export type AdminKeyScope =
-  | "read"
-  | "feedback"
-  | "users"
-  | "users:block"
-  | "workspaces:provision"
-  | "workspaces:admin"
-  | "infra"
-  | "*";
-
-/** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */
-export interface AdminKeyView {
-  id: string;
-  name: string;
-  prefix: string;
-  scopes: AdminKeyScope[];
-  created_by: string;
-  created_by_email: string;
-  created_at: number;
-  expires_at: number | null;
-  last_used_at: number | null;
-  revoked_at: number | null;
-}
 
 /**
  * A workspace's provisioning key (GET /v1/workspaces/{ws}/provision-keys): what a console holds to enroll the stations
@@ -357,55 +299,6 @@ export type AdminLocksInventory = {
   /** Up to 200 moved workspaces, most recently active first (latest_seen DESC, moved_at DESC, id ASC). */
   moved_workspaces: AdminMovedWorkspace[];
 };
-/** What a bug report is about (feedback.ts). */
-export type FeedbackArea = "station" | "web" | "android" | "desktop" | "slack" | "cloud" | "unknown";
-export type FeedbackStatus = "new" | "triaged" | "fixed" | "wontfix";
-/** A bug report about still.fail itself, as the console lists it (/v1/admin/feedback). Times in seconds. */
-export interface AdminFeedback {
-  id: string;
-  /** Counts up from 1: what the reporter was told (FB-<number>). */
-  number: number;
-  /** The host it came on: app.still.fail (stable) or the test channel's. */
-  channel: "stable" | "beta";
-  /** The station that sent it (its agent, for the person it works for), with its name and workspace, or null. */
-  station: { id: string; name: string } | null;
-  workspace: { id: string; name: string } | null;
-  /** The signed-in account that sent it, or null. */
-  account: { sub: string; email: string; name: string } | null;
-  title: string;
-  /** What happened, what was expected, how to get there: Markdown, as the agent wrote it and the person agreed to. */
-  body: string;
-  area: FeedbackArea;
-  /** Who it is from, as the agent knew them (a name and where they said it). */
-  reporter: string;
-  /** What the station added: its version, runtime, the session and thread, trace ids. */
-  context: Record<string, unknown> | null;
-  logs: string | null;
-  /** Whether it came with logs: the console's list says this and leaves `logs` out (a report's own page reads them). */
-  has_logs?: boolean;
-  status: FeedbackStatus;
-  /** The version its fix came in (the changelog's `Fixes: FB-<n>`), and when its station told the reporter; null before. Missing from a cloud from before. */
-  fixed_in?: number | null;
-  told_at?: number | null;
-  created_at: number;
-  /** Moves with a status, a fix or a reply either way: what the feedback monitor watches. */
-  updated_at: number;
-  /** The replies on it, oldest first: the team's and the reporter's (feedback.ts). Missing from a cloud from before. */
-  replies?: FeedbackReply[];
-}
-
-/** A reply on a bug report: the team's (the console's admin, or the feedback monitor), or its reporter's agent's. */
-export interface FeedbackReply {
-  id: string;
-  from: "team" | "reporter";
-  /** The admin's email or `feedback-monitor`; of the reporter's side, `session:<key>` (its agent, feedback_reply) or `account:<sub>` (a person, in the app). */
-  by: string;
-  text: string;
-  created_at: number;
-  /** A team's reply: whether a device of the chat's workspace has it yet (it is shown there, never given to an agent). null: the reporter's. */
-  delivery: "pending" | "delivered" | null;
-  delivered_at: number | null;
-}
 
 /**
  * A bug report sent from a chat of a workspace that the team replied on, as its members' apps show it in that chat

@@ -4,6 +4,7 @@
 // precedence over them), and the relay is a Worker of its own (relay-worker.ts), so deploying this one drops no relay
 // connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
 // *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
+import { DurableObject } from "cloudflare:workers";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import rulesWasm from "../../pion/rules/js/rules.wasm";
 import { initWasm } from "../../shared/rules-runtime.ts";
@@ -49,6 +50,10 @@ export { LoginAttempt, LoginLimiter } from "./login";
 export { Pairing } from "./pairing";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
+// Zero-binding, zero-logic compatibility shells kept solely so in-place upgrades of older public Workers
+// do not fail with Cloudflare error 10064. Not bound in wrangler.jsonc, not created on fresh installs, and no deleted_classes.
+export class TelemetryLimiter extends DurableObject<Env> {}
+export class RelayLoad extends DurableObject<Env> {}
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
 import { CLASSIC_SWITCH_IDS } from "./types";

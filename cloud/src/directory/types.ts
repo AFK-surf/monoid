@@ -40,8 +40,6 @@ export type Plan = keyof typeof PLANS;
 export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
 /** What a workspace may hold: its own limits (`custom`), or its creator's. */
 export type WorkspaceCaps = { plan: Plan | "custom"; members: number; stations: number; rigs: number };
-/** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
-export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
 /** The events socket's subprotocols (api.ts socketToken). */
 export const EVENTS_PROTOCOLS = ["stillfail-events"] as const;
@@ -132,16 +130,46 @@ for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWo
   "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey"]) FAMILIES[name] = "workspaces";
 /** The tables that are this object's own, not moved into another cloud. */
 export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "push_id_seq"]);
+/** Explicit ordered public open-source Directory columns exported and imported by `move.ts`.
+ * Excludes derived columns (`users.email_lower`, `workspaces.latest_seen`) recomputed after import. */
+export const MOVE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  users: ["sub", "email", "name", "picture", "created_at", "last_seen", "admitted", "beta", "deleting_at", "deleting_token", "deleting_lease_at", "instance_id", "blocked", "own_picture", "classic", "classic_rev"],
+  workspaces: ["id", "name", "created_by", "created_at", "relays", "ways_off", "ways_at", "ways_station", "sign_in_joins", "emoji", "icon", "max_members", "max_stations", "ui_config"],
+  members: ["workspace", "sub", "role", "added_at"],
+  invitations: ["id", "workspace", "token_hash", "role", "email", "created_by", "expires_at"],
+  stations: ["id", "last_seen", "version"],
+  station_caps: ["station", "caps", "updated_at"],
+  station_members: ["workspace", "station", "name", "emoji", "icon", "enrolled_at", "enrolled_by", "rig", "alone"],
+  stations_taken_out: ["workspace", "station"],
+  enrollments: ["token_hash", "workspace", "name", "created_by", "expires_at", "rig", "alone"],
+  revocations: ["workspace", "kind", "id", "at"],
+  added: ["workspace", "email", "role", "added_by", "added_at"],
+  added_mails: ["workspace", "email", "at"],
+  added_mail_retries: ["workspace", "email"],
+  pending: ["email", "beta", "may_create", "added_by", "added_at"],
+  invite_codes: ["code", "note", "created_by", "created_at", "expires_at", "revoked_at", "used_by", "used_at", "workspace", "beta"],
+  push: ["id", "sub", "sid", "kind", "endpoint", "p256dh", "auth", "token", "created", "lang", "shows", "sandbox", "app", "product"],
+  activity_push: ["sub", "sid", "workspace", "expires", "token", "snapshot"],
+  migrations: ["name", "at"],
+  lock_entries: ["workspace", "seq", "hash", "entry"],
+  devices: ["workspace", "sub", "device", "base", "kind", "label", "first_seen", "last_seen"],
+  lock_turned_off: ["workspace", "genesis", "seq", "entry"],
+  lock_moved_returns: ["workspace", "old_genesis", "new_genesis", "body", "log", "at"],
+  lock_requests: ["workspace", "base", "sub", "request", "created_at"],
+  federated_identities: ["issuer", "external_sub", "user_sub", "email", "created_at", "updated_at"],
+  apple_identities: ["apple_sub", "user_sub", "email", "refresh_token", "created_at", "updated_at"],
+  provision_keys: ["id", "workspace", "name", "prefix", "key_hash", "created_by", "created_at", "expires_at", "last_used_at", "revoked_at"],
+  relays: ["url", "name", "target", "secret_hash", "added_at", "added_by", "quarantined_at", "move_to"],
+  relay_tokens: ["token_hash", "name", "url", "target", "made_by", "expires_at"],
+  mesh_relays: ["node", "name", "generation", "revision", "address", "revoked", "added_at", "added_by"],
+};
 /** Explicit allowlist of public open-source Directory tables exported and imported by `move.ts`. */
-export const MOVE_TABLES = new Set([
-  "users", "workspaces", "members", "invitations",
-  "stations", "station_caps", "station_members", "stations_taken_out", "enrollments",
-  "revocations", "added", "added_mails", "added_mail_retries",
-  "pending", "invite_codes", "push", "activity_push", "migrations",
-  "lock_entries", "devices", "lock_turned_off", "lock_moved_returns", "lock_requests",
-  "federated_identities", "apple_identities", "provision_keys",
-  "relays", "relay_tokens", "mesh_relays",
-]);
+export const MOVE_TABLES = new Set(Object.keys(MOVE_COLUMNS));
+/** Historical columns explicitly known to be safely droppable on import. */
+export const MOVE_DROPPED_COLUMNS: Readonly<Record<string, ReadonlySet<string>>> = {
+  users: new Set(["first_station_at", "email_lower"]),
+  workspaces: new Set(["lock_strict", "latest_seen"]),
+};
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
 FAMILIES.relaysNow = "broadcast";
@@ -192,13 +220,6 @@ export function cleanIcon(value: unknown, origins: string[]): string | null {
  * guests': the clients fetch a person's by its address); else null. */
 export function cleanPicture(value: unknown, origins: string[]): string | null {
   return typeof value === "string" && origins.some((origin) => isIconUrl(origin, value)) ? value : null;
-}
-
-/** Validates an org workspace's `transport_mode` input: `"hub_only"` persists `"hub_only"`; `"hybrid"` or `null` clears back to default `null`; anything else fails 400 `invalid_transport_mode`. */
-export function parseTransportMode(value: unknown): "hub_only" | null {
-  if (value === null || value === "hybrid") return null;
-  if (value === "hub_only") return "hub_only";
-  return fail(400, "invalid_transport_mode");
 }
 
 /** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
@@ -409,41 +430,6 @@ function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, org: boolean): vo
   if (value !== true && value !== false && value !== null) fail(400, "invalid_request");
   if (value === null || value === org) delete next.chats_mine_only;
   else next.chats_mine_only = value as boolean;
-}
-
-/** The org console's change to an org's workspace's policy merged into what it has: null takes it back to the org's
- * defaults; else `{ chats_mine_only?: boolean | null, features?: { [key]: rule | null } }`, each rule as `ruleOf`
- * keeps it, null or the feature's default (`defaultFeatureRule`) kept as nothing.
- * Returns the policy (null for none) and the departments and accounts the change brings into an audience that did not
- * name them before, for the caller to check: what was named before is never asked again, so one gone since (a guest
- * let go, a department deleted) never holds up a change to anything else. */
-export function validateOrgUiPatch(input: unknown, current: WorkspaceUiPolicy | null): { next: WorkspaceUiPolicy | null; teams: string[]; users: string[] } {
-  if (input === null) return { next: null, teams: [], users: [] };
-  if (!isPlain(input)) fail(400, "invalid_request");
-  const patch = input as Record<string, unknown>;
-  if (Object.keys(patch).length === 0 || Object.keys(patch).some((k) => k !== "chats_mine_only" && k !== "features")) fail(400, "invalid_request");
-  const next: WorkspaceUiPolicy = { ...(current ?? {}), ...(current?.features ? { features: { ...current.features } } : {}) };
-  const teams = new Set<string>();
-  const users = new Set<string>();
-  if ("chats_mine_only" in patch) mineOnlyInto(next, patch.chats_mine_only, true);
-  if ("features" in patch) {
-    if (!isPlain(patch.features) || Object.keys(patch.features).length === 0) fail(400, "invalid_request");
-    const features = { ...(next.features ?? {}) };
-    for (const [key, value] of Object.entries(patch.features as Record<string, unknown>)) {
-      if (!(CLIENT_FEATURE_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
-      const rule = ruleOf(value, true);
-      const was = current?.features?.[key as ClientFeatureKey];
-      if (rule && typeof rule === "object") {
-        for (const t of rule.teams ?? []) if (typeof was !== "object" || !was.teams?.includes(t)) teams.add(t);
-        for (const u of rule.users ?? []) if (typeof was !== "object" || !was.users?.includes(u)) users.add(u);
-      }
-      if (rule && rule !== defaultFeatureRule(key as ClientFeatureKey, true)) features[key as ClientFeatureKey] = rule;
-      else delete features[key as ClientFeatureKey];
-    }
-    if (Object.keys(features).length > 0) next.features = features;
-    else delete next.features;
-  }
-  return { next: Object.keys(next).length > 0 ? next : null, teams: [...teams], users: [...users] };
 }
 
 /** A workspace's policy as an org's keeps it once taken into one: what now matches the org's defaults (its members to

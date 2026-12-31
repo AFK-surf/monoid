@@ -64,6 +64,7 @@ jobs:
       parts: ${{ steps.plan.outputs.parts }}
       api: ${{ steps.plan.outputs.api }}
       bundle: ${{ steps.plan.outputs.bundle }}
+      bundle_deploy: ${{ steps.plan.outputs.bundle_deploy }}
       static: ${{ steps.plan.outputs.static }}
       web_beta: ${{ steps.plan.outputs.web_beta }}
       web_split_changed: ${{ steps.plan.outputs.web_split_changed }}
@@ -2834,11 +2835,14 @@ jobs:
           fi
           public_parts="${public_parts# }"
           if [ -z "$public_parts" ]; then
-            if [ '${{ needs.plan.outputs.api }}' = true ] || printf ' %s ' '${{ needs.plan.outputs.parts }}' | grep -q ' admin '; then
+            if [ '${{ needs.plan.outputs.bundle_deploy }}' = true ]; then
+              public_parts="preview status"
+            elif [ '${{ needs.plan.outputs.api }}' = true ] || printf ' %s ' '${{ needs.plan.outputs.parts }}' | grep -q ' admin '; then
               echo "only enterprise api/admin selected (deployed via deploy-enterprise)"
               exit 0
+            else
+              public_parts="preview status"
             fi
-            public_parts="preview status"
           fi
           sh .github/deploy.sh --dry-run $public_parts
 
@@ -5902,7 +5906,6 @@ jobs:
           L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
-          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}

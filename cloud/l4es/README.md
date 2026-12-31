@@ -7,8 +7,8 @@ them as **custom images** (L4ES DESIGN §27) of the L4ES workspace the services 
 still.fail's. The station's image is built the same way (`station/l4es/`), and the shared steps are in
 `scripts/l4es-image.sh`.
 
-- `mk-relay.sh`: Debian 13 with certbot, the pinned iroh-relay that `.github/workflows/relay.yml` publishes, the load
-  reporter `cloud/relay-load.sh`, and the `stillfail-relay*` units and start script here.
+- `mk-relay.sh`: Debian 13 with certbot, the pinned iroh-relay that `.github/workflows/relay.yml` publishes, and the
+  `stillfail-relay*` units and start script here. (Load reporting lives in `AFK-surf/monoid-enterprise`.)
 - `mk-entry.sh`: Debian 13 with HAProxy (`stillfail-entry.cfg`, restarted by `stillfail-entry-restart.conf`).
 - `test_relay.py`: the start script's rendering and endpoint resolution, its rate bounds, the load wrapper's secret
   handling and the builder's units (`python3 cloud/l4es/test_relay.py`, run by `scripts/check.sh` when these change).
@@ -26,8 +26,8 @@ cloud/l4es/mk-relay.sh /tmp/relay-image      # or: cloud/l4es/mk-entry.sh /tmp/e
 
 This writes `monoid-relay-<sha256>.erofs.zst` and `monoid-relay.json`: `{file, sha256, verity: {root_hash, salt,
 data_blocks}}`. To keep the packages of an earlier relay image, pass its EROFS as the second argument (decompressed,
-its verity tree cut off at `data_blocks × 4096` bytes). Only the units, start script, reporter and relay binary are
-installed again.
+its verity tree cut off at `data_blocks × 4096` bytes). Only the units, start script and relay binary are installed
+again (any legacy load-reporter units and binaries from the earlier image are removed).
 
 Put it in the releases bucket under its content address, where L4ES's nodes fetch it from
 `https://app.still.fail/releases/l4es/…` (a `CLOUDFLARE_API_TOKEN` with R2 write access to the bucket, and the AWS CLI):
@@ -86,7 +86,7 @@ service's `endpoints` before you publish its address.
      ingress IP before migrating to it.
 6. Stop the service and wait for the node to confirm before you change its image or boot configuration. Keep its data
    disk, which holds the ACME account and TLS keys.
-7. Start it. Check the endpoint, certificate, relay process and load samples before you move to the next relay.
+7. Start it. Check the endpoint, certificate and relay process before you move to the next relay.
 8. From an external network, verify TLS and the `/relay` WebSocket upgrade, and connect with a client.
 9. Check the token counters before you set `RELAY_ACCESS=enforce`.
 
@@ -113,5 +113,4 @@ cloud.
 | --- | --- |
 | The image download fails (HTTP 404, digest mismatch) | Check the workspace's image record (`ssh _.WS@host image`). Put the same file again under its address, or build, put and register a new one and point the service at it. Keep the data disk. |
 | The sandbox runs but the relay is unreachable | Check the node's public port mappings, the TLS certificate and the guest's relay process, from outside the node. |
-| Clients connect but the cloud shows no load samples | Check the relay's enrollment and the reporter's target cloud. Keep enrollment and reporting credentials out of logs. |
 | A stop after an L4ES database restore stays in `stopping` | That is L4ES's to reconcile (its GKE recovery procedure); wait for the node's stop acknowledgment before changing the service. |

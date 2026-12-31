@@ -112,7 +112,6 @@ function frameWorkspaceId(raw: string): string | null {
         return ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry) && typeof ev.entry.id === "string"
           ? ev.entry.id
           : null;
-      case "feedback":
       case "org_intervention":
         return typeof ev.workspace === "string" ? ev.workspace : null;
       case "personal_lock":
@@ -121,7 +120,6 @@ function frameWorkspaceId(raw: string): string | null {
       case "login_sessions":
       case "release":
       case "relays":
-      case "admin":
       case "org":
         return null;
       default: {

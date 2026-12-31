@@ -211,6 +211,8 @@ decide() {
   # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
   bundle=false
   if [ "$api" = true ] || has '^(docs/releases/|web/|client/|libs/mesh-transport/|vendor/(iroh-mainline-address-lookup|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/|website/|\.github/deploy\.sh$)'; then bundle=true; fi
+  bundle_deploy=false
+  if has '^(\.github/deploy\.sh|cloud/deploy\.py)$'; then bundle_deploy=true; fi
   relay=false
   if has '^(cloud/(relay/(relay|relay-worker|limits|relay-metrics)\.ts|src/(limits|auth|guests|compat)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
   station=false
@@ -458,6 +460,7 @@ print() {
     echo "web_beta=${web_beta:-false}"
     echo "api=$api"
     echo "bundle=$bundle"
+    echo "bundle_deploy=${bundle_deploy:-false}"
     echo "relay=$relay"
     echo "station=$station"
     echo "tui=$tui"
