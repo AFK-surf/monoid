@@ -166,6 +166,87 @@ fn live_refresh_native_head_cache(
   for k in drop { let _ = cache.remove(k) }
 }
 
+fn live_evict_opened_pack(cat : Catalog, locator : String) -> Unit {
+  let _ = cat.opened.remove(locator)
+  let _ = cat.opened_used.remove(locator)
+  if cat.opened_replay_slot == locator { cat.opened_replay_slot = "" }
+}
+
+fn live_load_cached_old_leaf(
+  cat : Catalog,
+  init_pages : Map[String, String],
+  bucket : String,
+) -> Option[Map[String, String]] {
+  match init_pages.get(bucket) {
+    Some(old_pid) if old_pid != "" => match cat.load("P1", old_pid, allow_remote=false) {
+      Ok(rows) => Some(rows)
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+fn live_reverify_moved_bundles(
+  cat : Catalog,
+  reverify_by_loc : Map[String, Array[String]],
+  verified_packs : Option[LiveVerifiedPacks],
+  now_mono_ms : () -> Int64,
+  stop : () -> Bool,
+  inv : LiveInventory,
+  reverified_small_out : Option[Map[String, String]],
+  is_stale_snapshot : () -> Bool = fn() { false },
+) -> Result[Bool, String] {
+  for new_loc in reverify_by_loc.keys() {
+    if stop() { return Err(S3_STOPPED) }
+    let hashes = reverify_by_loc[new_loc]
+    // Always bypass vp.covers and cat.opened so moved locators do 1 remote Range GET
+    // (existence + exact length + ETag + AEAD directory integrity) and fail closed on loss/corruption.
+    live_evict_opened_pack(cat, new_loc)
+    let pack = match cat.open_pack(new_loc) {
+      Ok(p) => p
+      Err(e) if stop() || e == S3_STOPPED => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Err(S3_STOPPED)
+      }
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && is_stale_snapshot() => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Err(e)
+      }
+      Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Ok(false)
+      }
+      Err(e) => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Err(e)
+      }
+    }
+    let entries : Map[String, Bool] = Map::new()
+    for e in pack.dir.entries { entries.set(catalog_logical(e.hash, e.stored), true) }
+    for h in hashes {
+      if !entries.contains("b:s:" + h) {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Ok(false)
+      }
+    }
+    let mono = now_mono_ms()
+    let wall = cat.client.catalog_time()
+    if let Some(vp) = verified_packs {
+      let _ = vp.record(new_loc, entries, mono, now_wall_ms=wall)
+    }
+    for h in hashes {
+      inv.present.set(h, true)
+      if let Some(out) = reverified_small_out { out.set(h, new_loc) }
+    }
+  }
+  Ok(true)
+}
+
 fn live_rebase_prewrite_loop(
   level : S3Level,
   head : station_replica::Head,
@@ -360,6 +441,7 @@ fn live_rebase_prewrite_loop(
       now_mono_ms=now_mono_ms,
       reverified_small_out=Some(reverified_small),
       stop=stop,
+      is_stale_snapshot=fn() { catalog_mod_seq(target, ws, origin) != fresh.mod_seq },
     )
     fresh.cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
     fresh.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
