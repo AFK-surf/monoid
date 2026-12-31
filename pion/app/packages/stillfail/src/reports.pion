@@ -82,9 +82,10 @@ fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> Str
 }
 
 ///|
-/// Sends a window with any stall, 3+ hangs, 3+ dropped or 5+ over-8 ms GPU frames, 3+ frames late to the screen, 5+
-/// over-8 ms frames after a finger's move, or (where the host says what the screen did: Android) 3+ frames shown late
-/// or never and 5+ frames whose true GPU work took over 8 ms; mirrored by both cores' `ui.hang_summary` gates.
+/// Sends a window with any stall, 3+ hangs, 1+ >=200 ms non-frame wake, 3+ dropped or 5+ over-8 ms GPU frames, 3+
+/// frames late to the screen, 5+ over-8 ms frames after a finger's move, or (where the host says what the screen did:
+/// Android) 3+ frames shown late or never and 5+ frames whose true GPU work took over 8 ms; mirrored by both cores'
+/// `ui.hang_summary` gates.
 fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
   let hangs = s.stalls + s.late + s.blocking
   if s.stalls > 0 || hangs >= 3 || s.nonframe_over_200() > 0 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5 {

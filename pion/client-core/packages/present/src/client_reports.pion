@@ -97,7 +97,7 @@ pub fn client_metric_attrs(attrs : base_codec::Json) -> base_codec::Json {
         } else {
           match f.1 {
             base_codec::Json::Bool(b) => Some(base_codec::json_bool(b))
-            base_codec::Json::Num(n, r) => Some(base_codec::Json::Num(n, r))
+            base_codec::Json::Num(n, r) if n.is_finite() => Some(base_codec::Json::Num(n, r))
             base_codec::Json::Str(s) => {
               let limit = if f.0 == "nf_parts" || f.0 == "ts_site" { 128 } else { 64 }
               Some(base_codec::json_str(code_points_at_most(s, limit)))

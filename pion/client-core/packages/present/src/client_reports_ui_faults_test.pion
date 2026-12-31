@@ -243,3 +243,41 @@ test "nf_parts and ts_site allow up to 128 code points while other strings cap a
   let want_cut = "{\"nf_parts\":\"" + first_128 + "\",\"ts_site\":\"" + first_128 + "\",\"nf_kind\":\"" + first_64 + "\",\"worst_note\":\"" + first_64 + "\"}"
   uft_must(cut == want_cut, "cap mismatch: " + cut)
 }
+
+///|
+test "client metrics drop NaN and Infinity numbers and cut multi-byte UTF-8 at exact code point limits" {
+  let bad = base_codec::json_obj([
+    ("nf_ms", base_codec::json_num(0.0 / 0.0)),
+    ("nf_cpu_ms", base_codec::json_num(1.0 / 0.0)),
+    ("nf_wait_ms", base_codec::json_num(-1.0 / 0.0)),
+    ("ts_ms", base_codec::json_num(0.0 / 0.0)),
+    ("gpu_max_ms", base_codec::json_num(1.0 / 0.0)),
+    ("worst_gpu_sync_ms", base_codec::json_num(-1.0 / 0.0)),
+    ("nf_over_200", base_codec::json_int(2)),
+    ("nf_note_ms", base_codec::json_num(205.5)),
+    ("gpu_main_ms", base_codec::json_num(0.0)),
+    ("gpu_other_ms", base_codec::json_num(-0.0)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(bad))
+  uft_must(got == "{\"nf_over_200\":2,\"nf_note_ms\":205.5,\"gpu_main_ms\":0,\"gpu_other_ms\":-0}" || got == "{\"nf_over_200\":2,\"nf_note_ms\":205.5,\"gpu_main_ms\":0,\"gpu_other_ms\":0}", "non-finite numbers must be dropped and finite zeros kept: " + got)
+
+  // Mix ASCII, 2-byte (`é`), 3-byte (`中`), and 4-byte (`🚀`) code points: 33 * 4 = 132 code points (> 128).
+  let unit = "aé中🚀"
+  let sb = StringBuilder::new()
+  let mut want_128 = ""
+  let mut want_64 = ""
+  for i in 0..<33 {
+    sb.write_string(unit)
+    if i == 15 { want_64 = sb.to_string() }
+    if i == 31 { want_128 = sb.to_string() }
+  }
+  let raw = sb.to_string()
+  let out = client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(raw)),
+    ("ts_site", base_codec::json_str(raw)),
+    ("nf_kind", base_codec::json_str(raw)),
+  ]))
+  let out_str = base_codec::json_stringify(out)
+  let want_str = "{\"nf_parts\":\"" + want_128 + "\",\"ts_site\":\"" + want_128 + "\",\"nf_kind\":\"" + want_64 + "\"}"
+  uft_must(out_str == want_str, "UTF-8 truncation mismatch: " + out_str)
+}

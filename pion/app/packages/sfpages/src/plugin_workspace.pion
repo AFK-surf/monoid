@@ -309,7 +309,7 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
   let told = fn() { p.station() != "" && (p.first)() is Some(_) }
   let can_sign = fn() { match (p.first)() { Some(v) => v.can_sign; None => false } }
   let epoch = fn() { match (p.first)() { Some(v) => v.epoch; None => 0L } }
-  let total = fn() { match (p.first)() { Some(v) => v.total; None => 0 } }
+  let total = fn() { match (p.first)() { Some(v) => v.total; None => 0L } }
   match key {
     "ws-group" =>
     sf::section_node(b, fn() { sf::t("web-pages.plugins.section.workspace") }, note=fn() {
@@ -383,9 +383,9 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
             }, loc="src/sfpages/plugin_workspace.pion@stillfail")
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
           // (a page more of them, while the station has more than are shown)
-          g.show(fn() { total() > p.rows().length() }, fn(m) {
+          g.show(fn() { total() > p.rows().length().to_int64() }, fn(m) {
             sf::link_row_node(m, fn() {
-              sf::t("web-pages.plugins.ws.more", args=[("n", (total() - p.rows().length()).to_string())])
+              sf::t("web-pages.plugins.ws.more", args=[("n", (total() - p.rows().length().to_int64()).to_string())])
             }, fn() {
               let st = signals::untracked(p.station)
               let (of, n) = p.pages.untracked()
@@ -575,8 +575,8 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
       "grants" => {
         let grants = fn() { match pv() { Some(p) => p.permissions.items.to_array(); None => [] } }
         sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.grants") }, note=fn() {
-          let n = match pv() { Some(p) => p.permissions_total; None => 0 }
-          if n > grants().length() {
+          let n = match pv() { Some(p) => p.permissions_total; None => 0L }
+          if n > grants().length().to_int64() {
             sf::t("web-pages.plugins.ws.grants.cut", args=[("shown", grants().length().to_string()), ("n", n.to_string())])
           } else {
             ""

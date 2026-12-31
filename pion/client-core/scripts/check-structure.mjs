@@ -3109,18 +3109,44 @@ function checkRatchet(label, n, most, why) {
 function jsonRoundtripLines(text) {
   const lines = codeOnly(text).split("\n");
   const hits = [];
+  let fnDepth = 0;
+  let inFn = false;
+  let pendingFn = false;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
-    if (/^\s*(?:pub\s+)?fn\s+/.test(line)) {
+    const isFnDecl = /^\s*(?:pub\s+)?fn\s+/.test(line);
+    const prevDepth = fnDepth;
+    const prevInFn = inFn;
+    if (isFnDecl && !inFn) pendingFn = true;
+    for (const ch of line) {
+      if (ch === "{") {
+        if (fnDepth === 0 && pendingFn) {
+          inFn = true;
+          pendingFn = false;
+        }
+        fnDepth++;
+      } else if (ch === "}") {
+        if (fnDepth > 0) fnDepth--;
+        if (fnDepth === 0) inFn = false;
+      }
+    }
+    if (isFnDecl) {
       const brace = line.indexOf("{");
       if (brace < 0) continue;
       line = line.slice(brace + 1);
     }
     if (!R28_SER.test(line)) continue;
+    if (R28_PARSE.test(line)) {
+      hits.push(i + 1);
+      continue;
+    }
+    const exitedFn = (prevInFn || isFnDecl) && fnDepth === 0 && (prevDepth > 0 || isFnDecl);
+    if (exitedFn) continue;
     let j = i + 1;
     while (j < lines.length && lines[j].trim() === "") j++;
     const next = j < lines.length ? lines[j] : "";
-    if (R28_PARSE.test(line) || R28_PARSE.test(next)) hits.push(i + 1);
+    if (/^\s*\}/.test(next) || /^\s*(?:pub\s+)?fn\s+/.test(next)) continue;
+    if (R28_PARSE.test(next)) hits.push(i + 1);
   }
   return hits;
 }
@@ -5602,7 +5628,16 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonRoundtripLines("let raw = j.stringify()\nlet res = json::from_str(raw)").join() === "1", "rule 28: cross-line stringify->from_str caught");
     assert(jsonRoundtripLines("  // let res = json::from_str(j.stringify())").length === 0, "rule 28: comment ignored");
     assert(jsonRoundtripLines('let u = "https://x.stringify()\nlet p = "json::from_str(u)"').length === 0, "rule 28: string literal ignored");
+    assert(jsonRoundtripLines('let a = "base_codec::json_stringify(x)"\nlet b = "base_codec::json_parse(a)"').length === 0, "rule 28: json_stringify/json_parse inside string literals ignored");
+    assert(jsonRoundtripLines('let s = "base_codec::json_parse(base_codec::json_stringify(x))"').length === 0, "rule 28: single-line string literal ignored");
     assert(jsonRoundtripLines('let raw = j.stringify()\n// note between lines\nlet res = json::from_str(raw)').join() === "1", "rule 28: comment line between serialize and parse still caught");
+    assert(jsonRoundtripLines("fn a(x : Int) -> String {\n  x.stringify()\n}\n\nfn b(raw : String) {\n  let _ = json::from_str(raw)\n}").length === 0, "rule 28: cross-function separated by closing brace not paired");
+    assert(jsonRoundtripLines("fn a(x : Int) -> String { x.stringify() }\n\nfn b(raw : String) { let _ = json::from_str(raw) }").length === 0, "rule 28: single-line functions not paired");
+    assert(jsonRoundtripLines("fn a(x : Int) -> String { x.stringify() }\n\nlet _ = json::from_str(raw)").length === 0, "rule 28: single-line fn does not pair with following line");
+    assert(jsonRoundtripLines("let raw = j.stringify()\n\npub fn b(raw : String) { let _ = json::from_str(raw) }").length === 0, "rule 28: trailing serialize does not pair into next fn");
+    assert(jsonRoundtripLines("let raw = if ok { a.stringify() } else { b.stringify() }\nlet res = json::from_str(raw)").join() === "1", "rule 28: balanced braces still catch next-line parse");
+    assert(jsonRoundtripLines("fn f() {\n  let raw = if ok { a } else {\n    b.stringify() }\n  let res = json::from_str(raw)\n}").join() === "3", "rule 28: multi-line branch closing brace inside fn still catches next-line parse");
+    assert(jsonRoundtripLines("let raw = if ok { a } else {\n  b.stringify() }\nlet res = json::from_str(raw)").join() === "2", "rule 28: multi-line branch closing brace at snippet top-level still catches next-line parse");
     assert(checkJsonRoundtrips(["packages/views/src/sfreplay_views.pion"], () => "let s = x.stringify()\nlet _ = json::from_str(s)", [], () => "", {}).length === 1, "rule 28: sfreplay_views.pion is not skipped");
     assert(jsonRoundtripLines("fn foo_to_json(x : Int) -> String {\n  parse_json_or_str(\"\")").length === 0, "rule 28: fn declaration ignored");
     assert(jsonRoundtripLines("pub fn foo_from_json(x : codec::Json) -> Option[Int] { core_bus::software_version_read(x.stringify()) }").join() === "1", "rule 28: single-line fn body caught");
