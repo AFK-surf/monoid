@@ -450,14 +450,33 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
   let orig = match t.first("SELECT attachments FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_j])? { Some(r) => r; None => return Ok(false) }
   let att_raw = match as_edited(orig, last_edit(t, tid_j, n_j)?, "attachments") { Str(s) => s; _ => "" }
   let atts = match base_codec::json_parse(att_raw) { Ok(Arr(xs)) => xs; _ => return Ok(false) }
+  let surface = match t.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [tid_j])? { Some(r) => text_column(r, "surface"); None => "" }
+  let loc_pfx = remote_connect_plugin_loc_prefix(surface, res_fid, raw_url)
   let path_base = fn(p : String) -> String {
     let ps = p.split("/"); let tail = if ps.length() > 0 { ps[ps.length() - 1] } else { p }
     let bs = tail.split("\\"); if bs.length() > 0 { bs[bs.length() - 1] } else { tail }
   }
-  let base_matches = fn(base : String, want : String) -> Bool { want != "" && (base == want || base.ends_with("-" + want)) }
+  let base_matches = fn(base : String, want : String) -> Bool { want != "" && (base == want || (loc_pfx != "" && base == loc_pfx + want)) }
+  let att_id_url_ok = fn(a : base_codec::Json) -> Bool {
+    let (aid, aurl) = (field(a, "id").trim(), field(a, "url").trim())
+    if aid != "" && !(if res_fid != "" { aid == res_fid } else { raw_url != "" && aid == "url:" + raw_url }) { return false }
+    if aurl != "" && !(raw_url != "" && aurl == raw_url) { return false }
+    true
+  }
   let att_matches = fn(a : base_codec::Json) -> Bool {
     let (a_sz, a_nm) = (handoff_json_i64(a, "size", 0L), handoff_connect_norm_deferred_name(field(a, "name")))
     if unres_size > 0L { a_sz == unres_size && (u_nm == "" || a_nm == "" || a_nm == u_nm) } else { u_nm != "" && a_nm == u_nm }
+  }
+  let other_uploads : Map[String, Bool] = Map::new()
+  let mut has_up = false
+  for cr in t.all("PRAGMA table_info(deferred_files)", [])? { if text_column(cr, "name") == "upload_name" { has_up = true; break } }
+  if has_up {
+    for orow in t.all("SELECT file_id, url, upload_name FROM deferred_files WHERE thread=?1 AND n=?2 AND upload_name<>'' AND (url<>?3 OR (?4<>'' AND file_id<>?4))", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid)])? {
+      let (ofid, ourl, ou) = (text_column(orow, "file_id"), text_column(orow, "url"), text_column(orow, "upload_name"))
+      let opfx = remote_connect_plugin_loc_prefix(surface, ofid, ourl)
+      if ou != res_upload_name { other_uploads.set(ou, true) }
+      if opfx != "" && (opfx + ou) != (loc_pfx + res_upload_name) { other_uploads.set(opfx + ou, true) }
+    }
   }
   let (safe_nm, synth_nm) = if res_upload_name != "" { ("", "") } else {
     (if res_fid != "" { host_connects::group_safe_upload_name(res_fid, res_name) } else { "" },
@@ -467,8 +486,13 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
   let mut ok = false
   let mut conflict = false
   for a in atts {
+    if !att_id_url_ok(a) { continue }
     let base = path_base(field(a, "path"))
-    let hit = if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }
+    let (aid, aurl) = (field(a, "id").trim(), field(a, "url").trim())
+    let exact_id_url = (res_fid != "" && aid == res_fid) || (raw_url != "" && aurl == raw_url)
+    let hit = if base != "" {
+      !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) })
+    } else { exact_id_url }
     if hit {
       any = true; let a_sz = handoff_json_i64(a, "size", 0L)
       if unres_size > 0L && a_sz > 0L && a_sz != unres_size { conflict = true }
@@ -476,7 +500,7 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     }
   }
   if res_upload_name != "" || any { return Ok(any && ok && !conflict) }
-  if atts.length() == 1 && field(atts[0], "path") == "" {
+  if atts.length() == 1 && field(atts[0], "path") == "" && att_id_url_ok(atts[0]) {
     if t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND resolved_at IS NOT NULL AND url<>?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(raw_url)])?.is_none() { return Ok(att_matches(atts[0])) }
   }
   Ok(false)

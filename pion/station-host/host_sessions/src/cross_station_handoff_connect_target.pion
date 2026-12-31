@@ -82,10 +82,17 @@ fn handoff_connect_unstage_in_tx(
     if tid <= 0L { continue }
     let tid_j = sql_db::int64_to_json(tid)
     let left_at = handoff_json_opt_val(rb, "leftAt")
-    if left_at is Null {
-      handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
-    } else {
-      handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+    match prop(rb, "hadRow") {
+      Bool(true) => handoff_cleared(t.run(
+        "UPDATE thread_sessions SET connect=COALESCE(?1, connect), joined_at=COALESCE(?2, joined_at), left_at=?3 WHERE thread=?4 AND session=?5",
+        [handoff_json_opt_val(rb, "prevConnect"), handoff_json_opt_val(rb, "joinedAt"), left_at, tid_j, k],
+      ))?
+      Bool(false) => handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      _ => if left_at is Null {
+        handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      } else {
+        handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+      }
     }
     if handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]))?.is_some() {
       if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
@@ -138,10 +145,17 @@ fn handoff_connect_drop_in_tx(
     if tid <= 0L { continue }
     let tid_j = sql_db::int64_to_json(tid)
     let left_at = handoff_json_opt_val(rb, "leftAt")
-    if left_at is Null {
-      handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
-    } else {
-      handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+    match prop(rb, "hadRow") {
+      Bool(true) => handoff_cleared(t.run(
+        "UPDATE thread_sessions SET connect=COALESCE(?1, connect), joined_at=COALESCE(?2, joined_at), left_at=?3 WHERE thread=?4 AND session=?5",
+        [handoff_json_opt_val(rb, "prevConnect"), handoff_json_opt_val(rb, "joinedAt"), left_at, tid_j, k],
+      ))?
+      Bool(false) => handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      _ => if left_at is Null {
+        handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      } else {
+        handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+      }
     }
     if handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]))?.is_some() {
       if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
@@ -326,9 +340,9 @@ fn handoff_connect_prepare_threads_in_tx(
   let sk_j = base_codec::json_str(session_key)
   let record_rebound = fn(tid : Int64, src_th : base_codec::Json, is_native : Bool) -> Result[Unit, String] {
     let tid_j = sql_db::int64_to_json(tid)
-    let left_at = match t.first("SELECT left_at FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [tid_j, sk_j]) {
-      Ok(Some(r)) => sql_db::row_val(r, "left_at")
-      Ok(None) => base_codec::json_null()
+    let (had_row, prev_connect, joined_at, left_at) = match t.first("SELECT connect, joined_at, left_at FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [tid_j, sk_j]) {
+      Ok(Some(r)) => (true, sql_db::row_val(r, "connect"), sql_db::row_val(r, "joined_at"), sql_db::row_val(r, "left_at"))
+      Ok(None) => (false, base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
       Err(e) => return Err(e.message)
     }
     let has_other_at_prepare = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, sk_j]) {
@@ -358,11 +372,21 @@ fn handoff_connect_prepare_threads_in_tx(
       ("created_by", handoff_json_opt_val(src_th, "created_by")),
       ("created_at", sql_db::int64_to_json(handoff_json_i64(src_th, "created_at", 0L))),
     ])
-    rebound.push(base_codec::json_obj([
-      ("thread", tid_j), ("leftAt", left_at), ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
-      ("isNative", base_codec::json_bool(is_native)),
-      ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
-    ]))
+    rebound.push(base_codec::json_obj(if had_row {
+      [
+        ("thread", tid_j), ("hadRow", base_codec::json_bool(true)), ("prevConnect", prev_connect), ("joinedAt", joined_at),
+        ("leftAt", left_at), ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
+        ("isNative", base_codec::json_bool(is_native)),
+        ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
+      ]
+    } else {
+      [
+        ("thread", tid_j), ("hadRow", base_codec::json_bool(false)), ("leftAt", base_codec::json_null()),
+        ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
+        ("isNative", base_codec::json_bool(is_native)),
+        ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
+      ]
+    }))
     Ok(())
   }
   for th in threads {
@@ -412,7 +436,7 @@ fn handoff_connect_prepare_threads_in_tx(
       handoff_connect_sync_ext_thread_meta_in_tx(t, tid, th, true, was_handed, has_other=has_other_on_tid, defer_title=false)?
     }
     match t.run(
-      "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL) ON CONFLICT(thread, session) DO UPDATE SET connect=excluded.connect, joined_at=excluded.joined_at, left_at=NULL",
       [sql_db::int64_to_json(tid), sk_j, base_codec::json_str(local_connect), sql_db::int64_to_json(now_ms)],
     ) {
       Ok(_) => {
@@ -501,7 +525,7 @@ fn handoff_connect_prepare_threads_in_tx(
       handoff_connect_sync_native_thread_meta_in_tx(t, tid, th, created_at)?
     }
     match t.run(
-      "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL) ON CONFLICT(thread, session) DO UPDATE SET connect=excluded.connect, joined_at=excluded.joined_at, left_at=NULL",
       [sql_db::int64_to_json(tid), sk_j, base_codec::json_str("chat"), sql_db::int64_to_json(now_ms)],
     ) {
       Ok(_) => {

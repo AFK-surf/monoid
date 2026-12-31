@@ -71,6 +71,21 @@ fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) ->
   for ch in waiters { let _ = ch.send(res) }
 }
 
+fn remote_connect_plugin_loc_prefix(surface : String, fid : String, url : String) -> String {
+  if !surface.starts_with("plugin:") { return "" }
+  let (lh, mr) = parse_plugin_media_locator(fid, url)
+  let loc_key = if lh != "" && mr != "" {
+    "h:" + lh + "|r:" + mr
+  } else if mr != "" && (url.starts_with("plugin-media:") || url.starts_with("plugin-handle:")) {
+    "r:" + mr
+  } else if lh != "" {
+    "h:" + lh
+  } else {
+    ""
+  }
+  if loc_key != "" { crypto::sha256_hex(loc_key.to_bytes()).slice(0, 8) + "-" } else { "" }
+}
+
 fn remote_connect_synth_cache_key(tid : Int64, sel_n : Int64, fid : String, url : String, raw_nm : String, sz : Int64) -> String {
   if fid != "" && !fid.starts_with("url:") { return fid }
   if handoff_connect_deferred_is_generic(raw_nm, sz) {
@@ -125,13 +140,8 @@ fn remote_or_local_download_inbound_files(
         let url = text_column(dr, "url")
         let up = text_column(dr, "upload_name")
         let cache_fid = remote_connect_synth_cache_key(tid, sel_n, fid, url, raw_nm, sz)
-        let (lh, mr) = if surface.starts_with("plugin:") { parse_plugin_media_locator(fid, url) } else { ("", "") }
-        let loc_key = if surface.starts_with("plugin:") && (lh != "" || (mr != "" && (url.starts_with("plugin-media:") || url.starts_with("plugin-handle:")))) {
-          if lh != "" && mr != "" { "h:" + lh + "|r:" + mr } else if mr != "" { "r:" + mr } else { "h:" + lh }
-        } else {
-          ""
-        }
-        specs.push((fid, nm, url, up, sel_n, raw_nm, sz, cache_fid, loc_key))
+        let loc_pfx = remote_connect_plugin_loc_prefix(surface, fid, url)
+        specs.push((fid, nm, url, up, sel_n, raw_nm, sz, cache_fid, loc_pfx))
       }
       _ => {
         wdb.close()
@@ -159,7 +169,7 @@ fn remote_or_local_download_inbound_files(
     eff_ws + "\u{0}" + surface
   }
   for spec in specs {
-    let (fid, fname, url, raw_up, sel_n, sel_name, sel_size, cache_fid, loc_key) = spec
+    let (fid, fname, url, raw_up, sel_n, sel_name, sel_size, cache_fid, loc_pfx) = spec
     let mut up_conflict = false
     if raw_up != "" {
       match wdb.all("SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND upload_name=?2 AND (n<>?3 OR file_id<>?4)", [sql_db::int64_to_json(tid), base_codec::json_str(raw_up), sql_db::int64_to_json(sel_n), base_codec::json_str(fid)]) {
@@ -171,12 +181,12 @@ fn remote_or_local_download_inbound_files(
         Err(_) => ()
       }
       if !up_conflict && sel_size > 0L {
-        let up_p = uploads_dir + "/" + (if loc_key != "" { crypto::sha256_hex(loc_key.to_bytes()).slice(0, 8) + "-" + raw_up } else { raw_up })
+        let up_p = uploads_dir + "/" + loc_pfx + raw_up
         if let Some(st) = (station_jobs::sys_fs().stat)(up_p) && st.kind == "file" && st.size != sel_size { up_conflict = true }
       }
     }
     let base_upload = if raw_up != "" && !up_conflict { raw_up } else { host_connects::group_safe_upload_name(cache_fid, fname) }
-    let upload_name = if loc_key != "" { crypto::sha256_hex(loc_key.to_bytes()).slice(0, 8) + "-" + base_upload } else { base_upload }
+    let upload_name = loc_pfx + base_upload
     let dl_scope = if surface.starts_with("plugin:") {
       let (lh, mr) = parse_plugin_media_locator(fid, url)
       if lh != "" && mr != "" {

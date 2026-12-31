@@ -442,7 +442,7 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
-  let restoring_text = eff_win_n != max_ed_n && merged_text != max_text
+  let restoring_text = eff_win_n != max_ed_n && mt1 != max_text && !ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, mt1, merged_q_s, max_text, cur_q_s))?
   if restoring_text {
     let orig_ts = match orig { Some(r) => text_column(r, "ts"); None => "" }
     if orig_ts != "" && eff_at > 0L {

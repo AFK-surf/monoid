@@ -109,7 +109,7 @@ fn handoff_connect_note_ed(
 
 fn handoff_connect_replace_causal_edit_ver_in_tx(
   t : sql_db::Db, tid : Int64, ts : String, session_key : String, text : String, author : String, at : Int64,
-  anc_text : String, anc_at : Int64,
+  anc_text : String, anc_at : Int64, anc_q : String, latest_q : String,
 ) -> Result[Bool, sql_db::SqlError] {
   if tid <= 0L || ts == "" || at <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let vkey = handoff_connect_edit_ver_key(tid, ts)
@@ -119,7 +119,7 @@ fn handoff_connect_replace_causal_edit_ver_in_tx(
       let prev_la = handoff_json_i64(h.record, "localAt", 0L)
       let prev_has_text = prop(h.record, "hasText") is Bool(true)
       let prev_text = field(h.record, "text")
-      let text_ok = !prev_has_text || prev_text == anc_text || handoff_connect_strip_quote_prefix(prev_text) == handoff_connect_strip_quote_prefix(anc_text)
+      let text_ok = !prev_has_text || handoff_connect_missing_quote_equiv_in_tx(t, tid, prev_text, latest_q, anc_text, if anc_q != "" { anc_q } else { latest_q })?
       if prev_ver > anc_at || prev_la > anc_at || !text_ok { return Ok(false) }
       let fields : Array[(String, base_codec::Json)] = [
         ("tid", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str(ts)),
@@ -151,7 +151,7 @@ fn handoff_connect_maybe_replace_causal_ver_in_tx(
   let cat_key = tid_s + ":_ed_cat:" + k_s
   let ed_cdst = entry_n_map.get(cdst_key).unwrap_or(0L)
   if ed_cdst <= 0L || ed_cdst != prev_ed_dst { return Ok(()) }
-  let anc_row = match ix(t.first("SELECT text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(ed_cdst)]))? {
+  let anc_row = match ix(t.first("SELECT text, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(ed_cdst)]))? {
     Some(r) => r
     None => return Ok(())
   }
@@ -159,10 +159,18 @@ fn handoff_connect_maybe_replace_causal_ver_in_tx(
   let row_anc_at = int_column(anc_row, "at")
   let anc_at = if cat_v > row_anc_at { cat_v } else { row_anc_at }
   let anc_text = text_column(anc_row, "text")
+  let anc_q = text_column(anc_row, "quotes")
+  let latest_q = match ix(t.first("SELECT quotes FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit' AND quotes IS NOT NULL AND quotes<>'' ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+    Some(qr) => text_column(qr, "quotes")
+    None => match ix(t.first("SELECT quotes FROM entries WHERE thread=?1 AND n=?2 AND quotes IS NOT NULL AND quotes<>'' LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+      Some(qr) => text_column(qr, "quotes")
+      None => ""
+    }
+  }
   if let Some(orow) = ix(t.first("SELECT ts, author FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
     let eff_auth = { let a = field(row, "author"); if a != "" { a } else { text_column(orow, "author") } }
     let ins_at = handoff_json_i64(row, "at", 0L)
-    if ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, ins_at, anc_text, anc_at))? {
+    if ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, ins_at, anc_text, anc_at, anc_q, latest_q))? {
       entry_n_map.set(cdst_key, inserted_n)
       entry_n_map.set(cat_key, if anc_at > ins_at { anc_at } else { ins_at })
     }
