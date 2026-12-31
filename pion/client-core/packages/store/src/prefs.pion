@@ -12,7 +12,7 @@ let JOBS_SEEN_KEPT : Int = 200
 let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
-fn is_allowed_pref_field(f : String) -> Bool {
+pub fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
   f == "listDisplay" || f == "folderSort" || f == "folderStatusOrder" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "chatViewOptions" || f == "appearance" ||

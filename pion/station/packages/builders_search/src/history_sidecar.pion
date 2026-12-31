@@ -1414,9 +1414,19 @@ struct HistorySidecarCore {
   mut wal_ckpt_next_bytes : Int64
   mut wal_ckpt_skip_commits : Int
   mut peak_wal_bytes : Int64
+  mut initial_wal_bytes : Int64
+  mut initial_wal_captured : Bool
+  mut has_written : Bool
   parser_tag : String
   format_version : String
   immutable_cold : Bool
+}
+
+fn HistorySidecarCore::capture_initial_wal_val(self : HistorySidecarCore, sz : Int64) -> Unit {
+  if !self.initial_wal_captured && sz >= 0L {
+    self.initial_wal_captured = true
+    self.initial_wal_bytes = sz
+  }
 }
 
 fn HistorySidecarCore::record_wal_val(self : HistorySidecarCore, sz : Int64) -> Unit {
@@ -1696,10 +1706,17 @@ fn HistorySidecarCore::write_tx_err[T, E](
   )
   match res {
     Ok(v) => {
-      self.record_wal_bytes()
+      if self.db.total_changes() > tc_before {
+        self.has_written = true
+        self.record_wal_bytes()
+      }
       after_commit(v)
     }
     Err(_) => {
+      if self.db.total_changes() > tc_before {
+        self.has_written = true
+        self.record_wal_bytes()
+      }
       if self.verified_dv >= 0L && self.verified_tc == tc_before && self.db.autocommit() {
         self.verified_tc = self.db.total_changes()
       }
@@ -1731,7 +1748,9 @@ fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -
     self.db.release_memory()
     return
   }
-  self.record_wal_bytes()
+  if !self.initial_wal_captured && is_real_file_path(self.db_path) {
+    self.capture_initial_wal_val(history_sidecar_wal_bytes(self.db_path))
+  }
   let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
   let mut stopped = false
   history_with_commit_gate(fid, fn() -> Unit {
@@ -3867,6 +3886,7 @@ pub fn HistorySidecarWriter::open(
         }
         let _ = unsafe { db.stop_on(word) }
       }
+      let init_wal = if is_real_file_path(path) { history_sidecar_wal_bytes(path) } else { 0L }
       Ok(HistorySidecarWriter::{
         core: HistorySidecarCore::{
           db,
@@ -3884,6 +3904,9 @@ pub fn HistorySidecarWriter::open(
           wal_ckpt_next_bytes: 0L,
           wal_ckpt_skip_commits: 0,
           peak_wal_bytes: 0L,
+          initial_wal_bytes: if init_wal > 0L { init_wal } else { 0L },
+          initial_wal_captured: is_real_file_path(path) && init_wal >= 0L,
+          has_written: false,
           parser_tag: HISTORY_PARSER_TAG,
           format_version,
           immutable_cold: false,
@@ -3940,10 +3963,15 @@ pub fn HistorySidecarWriter::set_synchronous_normal(self : HistorySidecarWriter)
 
 pub fn HistorySidecarWriter::reset_peak_wal_bytes(self : HistorySidecarWriter) -> Unit {
   self.core.peak_wal_bytes = 0L
+  self.core.has_written = false
 }
 
 pub fn HistorySidecarWriter::peak_wal_bytes(self : HistorySidecarWriter) -> Int64 {
   self.core.peak_wal_bytes
+}
+
+pub fn HistorySidecarWriter::initial_wal_bytes(self : HistorySidecarWriter) -> Int64 {
+  self.core.initial_wal_bytes
 }
 
 pub fn HistorySidecarWriter::is_sync_off(self : HistorySidecarWriter) -> Bool {
@@ -4109,7 +4137,10 @@ fn HistorySidecarCore::enforce_wal_hard_cap(self : HistorySidecarCore) -> Result
     return Err("cancelled")
   }
   let pre_wal = history_wal_size_status(self.db_path)?
-  self.record_wal_val(pre_wal)
+  self.capture_initial_wal_val(pre_wal)
+  if self.has_written {
+    self.record_wal_val(pre_wal)
+  }
   if pre_wal < HISTORY_WAL_PASSIVE_CKPT_BYTES {
     return Ok(())
   }
@@ -4124,7 +4155,9 @@ fn HistorySidecarCore::enforce_wal_hard_cap(self : HistorySidecarCore) -> Result
     return Err("cancelled")
   }
   let post_wal = history_wal_size_status(self.db_path)?
-  self.record_wal_val(post_wal)
+  if self.has_written || post_wal > pre_wal {
+    self.record_wal_val(post_wal)
+  }
   if post_wal >= HISTORY_WAL_HARD_CAP_PRECHECK_BYTES {
     return Err("seal_checkpoint_busy")
   }
@@ -4136,7 +4169,9 @@ fn HistorySidecarWriter::enforce_wal_hard_cap_before_batch(self : HistorySidecar
 }
 
 fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, sealed_any : Bool) -> Result[Unit, String] {
-  self.core.record_wal_bytes()
+  if self.core.has_written {
+    self.core.record_wal_bytes()
+  }
   if sealed_any && self.sync_off {
     if self.core.db.stop_said() {
       self.core.db.release_memory()
@@ -4562,6 +4597,9 @@ pub fn HistorySidecarReader::open(
     wal_ckpt_next_bytes: 0L,
     wal_ckpt_skip_commits: 0,
     peak_wal_bytes: 0L,
+    initial_wal_bytes: 0L,
+    initial_wal_captured: false,
+    has_written: false,
     parser_tag: HISTORY_PARSER_TAG,
     format_version,
     immutable_cold,
@@ -10002,6 +10040,14 @@ fn HistorySidecarWriter::index_plain_file(
                   _ => ()
                 }
               }
+            } else if sl > 1 && !packer.open && ((last_bid - 1L) & HISTORY_CHUNK_MASK) == 0L {
+              // Sentinel `last_bid - 1` was closed immediately before a self-closing > 256 KiB line.
+              match prev_sentinel_snap {
+                Some((s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs)) if s_bn == base_nb => {
+                  chunk_snaps.set(last_bid - 1L, (s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs))
+                }
+                _ => ()
+              }
             }
           }
         }
@@ -10696,6 +10742,14 @@ fn HistorySidecarWriter::index_zst_file(
                   }
                   _ => ()
                 }
+              }
+            } else if sl > 1 && !packer.open && ((last_bid - 1L) & HISTORY_CHUNK_MASK) == 0L {
+              // Sentinel `last_bid - 1` was closed immediately before a self-closing > 256 KiB line.
+              match prev_sentinel_snap {
+                Some((s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs)) if s_bn == base_nb => {
+                  chunk_snaps.set(last_bid - 1L, (s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs))
+                }
+                _ => ()
               }
             }
           }
@@ -13359,7 +13413,7 @@ pub fn HistorySidecarWriter::write_tombstone(
     self.core.check_usable()?;
     self.core.enforce_wal_hard_cap()?;
     let tx_res = self.core.write_tx_err(
-      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -13398,7 +13452,9 @@ pub fn HistorySidecarWriter::write_tombstone(
         let mut f_xor = cur_meta.files_xor
         let mut b_cnt = cur_meta.blocks_count
         let mut b_xor = cur_meta.blocks_xor
+        let removed_fids : Array[Int64] = []
         for r in existing {
+          removed_fids.push(r.fid)
           let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, r, f_cnt, f_xor, b_cnt, b_xor)?;
           f_cnt = nf
           f_xor = nfx
@@ -13447,20 +13503,23 @@ pub fn HistorySidecarWriter::write_tombstone(
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
             enter_commit()
-            Ok((tomb_fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
+            Ok((tomb_fid, removed_fids, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       history_tx_abort_sql,
-      fn(v : (Int64, Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
-        let (_, gen, dv, tc, crc, pmeta) = v
+      fn(v : (Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+        let (_, _, gen, dv, tc, crc, pmeta) = v
         self.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
         self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
       },
     )
     match tx_res {
-      Ok((fid, _, _, _, _, _)) => {
+      Ok((fid, removed_fids, _, _, _, _, _)) => {
+        for rfid in removed_fids {
+          let _ = self.in_session_staged_fids.remove(rfid)
+        }
         self.core.maybe_ckpt_if_wal_large()
         return Ok(fid)
       }

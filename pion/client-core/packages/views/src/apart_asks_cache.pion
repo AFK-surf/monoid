@@ -5,28 +5,24 @@ import "store"
 let APART_ASKS_CAP : Int = 512
 
 struct ApartAsksCache {
-  flags : Map[String, (Bool, Option[String])]
+  flags : store::DbKeyedCache[(Bool, Option[String])]
   mut db : Option[sql::Sql]
-  mut gen : Int64
-  mut losses : Int64
 }
 
 fn ApartAsksCache::new() -> ApartAsksCache {
-  ApartAsksCache::{ flags: Map::new(), db: None, gen: -1L, losses: -1L }
+  ApartAsksCache::{ flags: store::DbKeyedCache::new(["chat"], max_entries=APART_ASKS_CAP, require_trusted=false), db: None }
 }
 
 fn ApartAsksCache::clear(self : ApartAsksCache) -> Unit {
   self.flags.clear()
   self.db = None
-  self.gen = -1L
-  self.losses = -1L
 }
 
-fn ApartAsksCache::matches(self : ApartAsksCache, db : sql::Sql, gen : Int64, losses : Int64) -> Bool {
-  match self.db {
-    Some(prev) => physical_equal(prev, db) && self.gen == gen && self.losses == losses
-    None => false
-  }
+fn ApartAsksCache::settle(self : ApartAsksCache, db : sql::Sql) -> Bool {
+  if !(self.db is Some(prev) && physical_equal(prev, db)) { self.clear() }
+  let ok = self.flags.settle(db)
+  if !ok || self.flags.length() == 0 { self.db = None }
+  ok
 }
 
 fn ListReads::same_db(self : ListReads, db : sql::Sql) -> Bool {
@@ -45,8 +41,8 @@ fn fetch_apart_asks(
   known_losses : Int64,
   rows : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)],
 ) -> sql::SqlResult[(Array[(Bool, Option[String])], Bool)] {
-  let can_cache = trusted && gen >= 0L && known_losses == db.soon_rollback_count()
-  if !can_cache || !cache.matches(db, gen, known_losses) { cache.clear() }
+  let can_cache = trusted && gen >= 0L && known_losses == db.soon_rollback_count() && cache.settle(db)
+  if !can_cache { cache.clear() }
   let flags : Array[(Bool, Option[String])] = []
   let staged : Array[(String, (Bool, Option[String]))] = []
   let mut all_ok = true
@@ -81,33 +77,22 @@ fn fetch_apart_asks(
       if !ok { all_ok = false }
       for j in 0..<batch.length() {
         flags[pos + j] = fetched[j]
-        if ok && can_cache && staged.length() < APART_ASKS_CAP {
-          staged.push((batch_keys[j], fetched[j]))
-        }
+        if ok && can_cache && staged.length() < APART_ASKS_CAP { staged.push((batch_keys[j], fetched[j])) }
       }
     }
     pos = end
   }
-  let keep = all_ok && can_cache && !memo.gave_way() && known_losses == db.soon_rollback_count()
-  if keep && staged.length() > 0 {
+  if all_ok && can_cache && !memo.gave_way() && cache.flags.is_current(db) && staged.length() > 0 {
     if memo.stops() { return memo.stopped() }
-    let mut wrote = 0
     for i in 0..<staged.length() {
       if i > 0 && (i & 63) == 0 && memo.stops() {
-        if wrote > 0 { cache.clear() }
+        cache.clear()
         return memo.stopped()
       }
       let (k, v) = staged[i]
-      if cache.flags.contains(k) || cache.flags.length() < APART_ASKS_CAP {
-        cache.flags.set(k, v)
-        wrote += 1
-      } else {
-        break
-      }
+      cache.flags.put(k, v)
     }
     cache.db = Some(db)
-    cache.gen = gen
-    cache.losses = known_losses
   }
   sql::SqlResult::Ok((flags, all_ok))
 }

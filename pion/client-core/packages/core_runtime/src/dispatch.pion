@@ -579,6 +579,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         } else if policy.yield_first && tname == "prefs" && call_ok && !reread_tried && app_waits() && frame_refreshes_may(sess) {
           drop_queued_whole_refresh(sess, tname)
           refresh_later(sess, tname)
+        } else if tname == "prefs" {
+          let prefs_from = unsafe { pion_core_mono_us() }
+          emit_topic_refresh(sess, tname, changed_keys=ck)
+          sess.telemetry.steps.note_part("prefs", "push_prefs", prefs_from, unsafe { pion_core_mono_us() })
+          if ck.is_none() { drop_queued_whole_refresh(sess, tname) }
         } else {
           emit_topic_refresh(sess, tname, changed_keys=ck)
           if ck.is_none() { drop_queued_whole_refresh(sess, tname) }

@@ -1,0 +1,637 @@
+// PR C regression tests:
+// - P1-1a: Separate `initWal`, `writePeakWal`, and `compactPeakWal` telemetry across legacy WAL
+//   reopen (pinned and unpinned) and cold-segment compaction.
+// - P1-1b: Single-tx delete and abandoned-staged prune of > 512-block files keep WAL <= 32 MiB
+//   while preserving `verify_integrity`.
+// - P1-2: `write_tombstone` clears deleted fids from `in_session_staged_fids` so
+//   `has_in_session_staged()` becomes false and `write_seal()` succeeds cleanly.
+// - P1 (R3): Compaction-only worker round logs `outcome=compacted` and `compactPeakWal` in `(0, 32 MiB]`.
+// - R8 low-P2: Boundary block immediately followed by a self-closing > 256 KiB line preserves its
+//   `chunk_snaps` resume snapshot across Phase 3 cancellation (both plain and seekable `.zst`).
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn prc_read_seal_state(ro : sql_db::Db) -> (Int64, Int64) {
+  let mut sc = -1L
+  let mut smc = -1L
+  let _ = ro.each_row_args(
+    "SELECT key, value FROM meta WHERE key IN ('sealing_chunk', 'sealed_max_chunk')",
+    [],
+    fn(c : sql_db::RowCursor) -> Unit {
+      let k = c.str(0)
+      let v = c.str(1)
+      match base_codec::parse_int64_str(v) {
+        Some(n) => {
+          if k == "sealing_chunk" { sc = n }
+          if k == "sealed_max_chunk" { smc = n }
+        }
+        None => ()
+      }
+    },
+  )
+  (sc, smc)
+}
+
+fn prc_wal_bytes(w : World, db_path : String) -> Int64 {
+  match fs::lstat(w, db_path + "-wal") {
+    Ok(m) if m.kind == fs::FileKind::File => m.size
+    _ => 0L
+  }
+}
+
+fn prc_count_blocks_for_path(ro : sql_db::Db, path : String) -> Int64 {
+  let mut cnt = 0L
+  let _ = ro.each_row_args(
+    "SELECT count(*) FROM blocks b JOIN files f ON b.fid = f.fid WHERE f.path = ?1",
+    [sql_db::SqlArg::Str(path)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      cnt = c.strict_i64(0).unwrap_or(0L)
+    },
+  )
+  cnt
+}
+
+fn prc_extract_log_i64(line : String, key : String) -> Option[Int64] {
+  let needle = key + "="
+  let nl = needle.length()
+  let ll = line.length()
+  let mut i = 0
+  while i + nl <= ll {
+    if line.slice(i, i + nl) == needle {
+      let start = i + nl
+      let mut end = start
+      while end < ll {
+        let ch = line.slice(end, end + 1)
+        if ch >= "0" && ch <= "9" {
+          end = end + 1
+        } else {
+          break
+        }
+      }
+      if end > start {
+        return base_codec::parse_int64_str(line.slice(start, end))
+      }
+      return None
+    }
+    i = i + 1
+  }
+  None
+}
+
+fn prc_count_hits(
+  rd : builders_search::HistorySegmentReader,
+  w : World,
+  files : Array[(String, String)],
+  tok : String,
+  wall : Int64,
+  zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+) -> Int {
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("unexpected_fb")
+  }
+  match rd.collect_session_with_fallback(
+    w,
+    files,
+    [tok],
+    20,
+    no_fb,
+    zstd_unpack=zstd_unpack,
+    allow_full_verify=true,
+    wall_ms=wall,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => hs.length()
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("PRC query fallback for " + tok + ": " + e)
+  }
+}
+
+test "history_sidecar_v3_prc: P1-1a telemetry separates initWal, writePeakWal, and compactPeakWal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-p11a-wal-tel")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_seed = dir + "/seed.jsonl"
+  let fp_tiny = dir + "/tiny.jsonl"
+  rhs_write(fp_seed, rhs_make_line("2026-10-18T08:00:00Z", "prcseedtoken"))
+  rhs_write(fp_tiny, rhs_make_line("2026-10-18T08:00:01Z", "prctinytoken"))
+
+  // 1) Build a real >= 20 MiB legacy WAL while a reader holds a snapshot, then close_no_ckpt().
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr0: " + e)
+  }
+  let _ = wr0.set_synchronous_normal()
+  debug_assert(wr0.index_file(fp_seed, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx seed")
+  let hp = wr0.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach pin: " + e.message)
+  }
+  let _ = pin.exec("BEGIN")
+  let _ = pin.exec("SELECT count(*) FROM meta")
+
+  let mut built_wal = 0L
+  for i in 0..<40 {
+    let cur_w = host_shim::wall_ms() + 60000L
+    let fp_d = dir + "/d_" + i.to_string() + ".jsonl"
+    prb_write_dense(w, fp_d, 200 + i, 24)
+    let _ = wr0.index_file(fp_d, "claude", now_ms=cur_w, world=Some(w), wall_ms=cur_w)
+    built_wal = prc_wal_bytes(w, hp)
+    if built_wal >= 20L * 1024L * 1024L {
+      break
+    }
+  }
+  wr0.close_no_ckpt()
+  debug_assert(built_wal >= 20L * 1024L * 1024L, "expected legacy WAL >= 20 MiB, got " + built_wal.to_string())
+
+  // 1a) Pinned legacy WAL >= 20 MiB: returns Err(seal_checkpoint_busy), initWal >= 20 MiB, writePeakWal == 0.
+  let wr1 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr1: " + e)
+  }
+  let r1 = wr1.index_file(fp_tiny, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
+  let (wp1, iw1, cp1) = wr1.take_wal_telemetry()
+  wr1.close_no_ckpt()
+  debug_assert(match r1 { Err("seal_checkpoint_busy") => true; _ => false }, "pinned legacy WAL >= 20 MiB must return seal_checkpoint_busy")
+  debug_assert(iw1 >= 20L * 1024L * 1024L, "pinned initWal expected >= 20 MiB, got " + iw1.to_string())
+  debug_assert(wp1 == 0L, "pinned writePeakWal expected 0 (not polluted by legacy WAL), got " + wp1.to_string())
+  debug_assert(cp1 == 0L, "pinned compactPeakWal expected 0, got " + cp1.to_string())
+
+  // 1b) Unpinned legacy WAL >= 20 MiB: open wr2 while pin still holds the snapshot so SQLite does
+  // not auto-truncate the WAL on last-connection close, then release pin before indexing tiny file.
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr2: " + e)
+  }
+  let _ = wr2.set_synchronous_normal()
+  let _ = pin.exec("ROLLBACK")
+  let _ = pin.close()
+  let cur_w2 = host_shim::wall_ms() + 60000L
+  debug_assert(wr2.index_file(fp_tiny, "claude", now_ms=cur_w2, world=Some(w), wall_ms=cur_w2).is_ok(), "unpinned idx tiny")
+  let (wp2, iw2, cp2) = wr2.take_wal_telemetry()
+  wr2.close()
+  debug_assert(iw2 >= 20L * 1024L * 1024L, "unpinned initWal expected >= 20 MiB, got " + iw2.to_string())
+  debug_assert(wp2 > 0L && wp2 < 4L * 1024L * 1024L, "unpinned writePeakWal expected (0, 4 MiB), got " + wp2.to_string())
+  debug_assert(cp2 == 0L, "unpinned compactPeakWal expected 0, got " + cp2.to_string())
+  io_println(w, "PRC_TELEMETRY_LEGACY initWal=" + iw2.to_string() + " writePeakWal=" + wp2.to_string() + " pinnedInitWal=" + iw1.to_string() + " pinnedWritePeakWal=" + wp1.to_string())
+
+  // 1c) Compaction writes through dst_wr and surfaces compactPeakWal independently of writePeakWal.
+  let dir_c = rhs_tmp("prc-p11a-compact")
+  let _ = fs::create_dir_all(w, dir_c + "/search-index")
+  let (mp_c, mdb_c) = rhs_open_db(dir_c)
+  let wr_c = match builders_search::HistorySegmentWriter::open(dir_c, mp_c, max_chunks=16L, max_bytes=16L * 1024L * 1024L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr_c: " + e)
+  }
+  let cpaths : Array[String] = []
+  for i in 0..<3 {
+    let cw = host_shim::wall_ms() + 60000L
+    let fp = dir_c + "/c_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prccompact" + i.to_string()))
+    cpaths.push(fp)
+    debug_assert(wr_c.index_file(fp, "claude", now_ms=cw, world=Some(w), wall_ms=cw).is_ok(), "idx c " + i.to_string())
+    debug_assert(match wr_c.roll_hot_to_cold(wall_ms=cw) { Ok(true) => true; _ => false }, "roll c " + i.to_string())
+  }
+  let _ = wr_c.take_wal_telemetry()
+  let comp_w = host_shim::wall_ms() + 60000L
+  debug_assert(match wr_c.compact_cold_range(0, 1, wall_ms=comp_w) { Ok(true) => true; _ => false }, "compact [0..=1]")
+  let (wp3, _, cp3) = wr_c.take_wal_telemetry()
+  debug_assert(cp3 > 0L && cp3 <= 32L * 1024L * 1024L, "compactPeakWal expected (0, 32 MiB], got " + cp3.to_string())
+  debug_assert(wp3 == 0L, "writePeakWal expected 0 during cold-only compaction, got " + wp3.to_string())
+  io_println(w, "PRC_TELEMETRY_COMPACT writePeakWal=" + wp3.to_string() + " compactPeakWal=" + cp3.to_string())
+  wr_c.close()
+  let _ = mdb_c.close()
+  rhs_cleanup(dir_c)
+
+  let _ = main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_prc: P1-1b delete and prune of >512-block file cap WAL <= 32 MiB" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-p11b-delprune")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+  let cap_bytes = 32L * 1024L * 1024L
+
+  let fp_del = dir + "/del600.jsonl"
+  prb_write_dense(w, fp_del, 31, 600)
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_del, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx del600")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let del_blks_before = prc_count_blocks_for_path(ro, fp_del)
+  debug_assert(del_blks_before > 512L, "expected del600 > 512 blocks, got " + del_blks_before.to_string())
+
+  let _ = wr.take_wal_telemetry()
+  let del_w = host_shim::wall_ms() + 60000L
+  debug_assert(match wr.delete_file(fp_del, now_ms=del_w, wall_ms=del_w) { Ok(true) => true; _ => false }, "delete_file del600")
+  let (wp_del, _, _) = wr.take_wal_telemetry()
+  debug_assert(wp_del > 0L && wp_del <= cap_bytes, "delete writePeakWal expected (0, 32 MiB], got " + wp_del.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "verify_integrity after delete_file del600")
+  let _ = ro.close()
+  wr.close()
+  let _ = main_db.close()
+  rhs_cleanup(dir)
+
+  // Stage a 600-block file in a fresh segment (bid starts at 0) and cancel in Phase 3
+  // (chunk 0 + sb_trig committed, status = 1, > 512 blocks).
+  let dir_p = rhs_tmp("prc-p11b-prune")
+  let _ = fs::create_dir_all(w, dir_p + "/search-index")
+  let (mp_p, mdb_p) = rhs_open_db(dir_p)
+  let wr_p = match builders_search::HistorySegmentWriter::open(dir_p, mp_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr_p: " + e)
+  }
+  let _ = wr_p.set_synchronous_normal()
+  let fp_stage_seed = dir_p + "/stage_seed.jsonl"
+  rhs_write(fp_stage_seed, rhs_make_line("2026-10-18T08:00:00Z", "prcstageseed"))
+  debug_assert(wr_p.index_file(fp_stage_seed, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx stage seed")
+  let hp_p = wr_p.hot_db_path()
+  debug_assert(hp_p.length() > 0, "expected non-empty hot_db_path for prune test")
+  let ro_p = match sql_db::Db::attach_isolated(hp_p, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro_p: " + e.message)
+  }
+  let fp_stage = dir_p + "/stage1060.jsonl"
+  prb_write_dense(w, fp_stage, 32, 1060)
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prc_read_seal_state(ro_p)
+    sc >= 1L && sc == smc
+  })
+  let st_w = host_shim::wall_ms() + 60000L
+  let sr = wr_p.index_file(fp_stage, "claude", now_ms=st_w, world=Some(w), wall_ms=st_w, is_tx_cancelled=p3_cancel)
+  debug_assert(match sr { Err("cancelled") => true; _ => false }, "expected Phase 3 cancel for stage1060")
+  let stage_blks = prc_count_blocks_for_path(ro_p, fp_stage)
+  let _ = ro_p.close()
+  debug_assert(stage_blks > 512L, "expected staged file > 512 blocks before prune, got " + stage_blks.to_string())
+
+  let _ = wr_p.take_wal_telemetry()
+  let pruned = match wr_p.prune_abandoned_staged() {
+    Ok(n) => n; Err(e) => panic("prune_abandoned_staged: " + e)
+  }
+  let (wp_prune, _, _) = wr_p.take_wal_telemetry()
+  debug_assert(pruned >= 1, "expected prune removed >= 1 staged file, got " + pruned.to_string())
+  debug_assert(wp_prune > 0L && wp_prune <= cap_bytes, "prune writePeakWal expected (0, 32 MiB], got " + wp_prune.to_string())
+  debug_assert(wr_p.verify_integrity() is Ok(true), "verify_integrity after prune_abandoned_staged")
+  io_println(w, "PRC_DELETE_PRUNE delBlks=" + del_blks_before.to_string() + " delWal=" + wp_del.to_string() + " stageBlks=" + stage_blks.to_string() + " pruneWal=" + wp_prune.to_string())
+
+  wr_p.close()
+  let _ = mdb_p.close()
+  host_native::release_shell()
+  rhs_cleanup(dir_p)
+}
+
+test "history_sidecar_v3_prc: P1-2 write_tombstone clears in_session_staged_fids and allows seal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-p12-tombstone-staged")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let db_path = dir + "/hist_v3.db"
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_seed = dir + "/seed.jsonl"
+  let fp_a = dir + "/a_staged.jsonl"
+  rhs_write(fp_seed, rhs_make_line("2026-10-18T08:00:00Z", "prctombseed"))
+  prb_write_dense(w, fp_a, 41, 1060)
+
+  let wr = match builders_search::HistorySidecarWriter::open(
+    db_path,
+    main_p,
+    format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3,
+  ) {
+    Ok(x) => x
+    Err(e) => panic("open v3 wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_seed, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx seed")
+  let ro = match sql_db::Db::attach_isolated(db_path, 500) {
+    Ok(d) => d
+    Err(e) => panic("attach ro: " + e.message)
+  }
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prc_read_seal_state(ro)
+    sc >= 1L && sc == smc
+  })
+  let ra = wr.index_file(fp_a, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p3_cancel)
+  debug_assert(match ra { Err("cancelled") => true; _ => false }, "expected fp_a Phase 3 cancel")
+  debug_assert(wr.has_in_session_staged(), "expected fp_a tracked in in_session_staged_fids")
+
+  let mut staged_before = 0L
+  let _ = ro.each_row_args(
+    "SELECT count(*) FROM files WHERE path = ?1 AND status = 1",
+    [sql_db::SqlArg::Str(fp_a)],
+    fn(c : sql_db::RowCursor) -> Unit { staged_before = c.strict_i64(0).unwrap_or(0L) },
+  )
+  debug_assert(staged_before == 1L, "expected 1 staged row for fp_a before tombstone, got " + staged_before.to_string())
+
+  let w2 = host_shim::wall_ms() + 60000L
+  let tomb_fid = match wr.write_tombstone(fp_a, now_ms=w2) {
+    Ok(fid) => fid
+    Err(e) => panic("write_tombstone failed: " + e)
+  }
+  debug_assert(tomb_fid > 0L, "expected positive tombstone fid")
+  debug_assert(!wr.has_in_session_staged(), "write_tombstone must clear deleted staged fids from in_session_staged_fids")
+
+  let mut tomb_rows = 0L
+  let mut staged_after = -1L
+  let _ = ro.each_row_args(
+    "SELECT count(*) FROM files WHERE path = ?1 AND status = 2",
+    [sql_db::SqlArg::Str(fp_a)],
+    fn(c : sql_db::RowCursor) -> Unit { tomb_rows = c.strict_i64(0).unwrap_or(0L) },
+  )
+  let _ = ro.each_row_args(
+    "SELECT count(*) FROM files WHERE path = ?1 AND status = 1",
+    [sql_db::SqlArg::Str(fp_a)],
+    fn(c : sql_db::RowCursor) -> Unit { staged_after = c.strict_i64(0).unwrap_or(-1L) },
+  )
+  let blks_after = prc_count_blocks_for_path(ro, fp_a)
+  let _ = ro.close()
+  debug_assert(tomb_rows == 1L, "expected 1 tombstone row (status=2) for fp_a, got " + tomb_rows.to_string())
+  debug_assert(staged_after == 0L, "expected 0 staged rows for fp_a after tombstone, got " + staged_after.to_string())
+  debug_assert(blks_after == 0L, "expected 0 blocks for fp_a after tombstone, got " + blks_after.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "verify_integrity after write_tombstone")
+  debug_assert(wr.write_seal(wall_ms=w2) is Ok(_), "write_seal must succeed after tombstoning staged file")
+  io_println(w, "PRC_TOMBSTONE_STAGED tomb_fid=" + tomb_fid.to_string() + " blks_after=" + blks_after.to_string())
+
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_prc: R8 low-P2 boundary block followed by >256KiB line keeps resume snapshot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-r8-oversized")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old511.jsonl"
+  prb_write_dense(w, fp_old, 97, 511)
+  // Short line opens sentinel bid 512 (`packer.open == true`), followed by a single > 256 KiB line
+  // that closes bid 512 and self-closes bid 513 (`sl` jumps by 2, `!packer.open`), then 16 tail blocks.
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<27650 { pad_sb.write_string("0123456789") }
+  let pad_276k = pad_sb.to_string()
+  let sb = StringBuilder::new()
+  sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "prcr8head"))
+  sb.write_string(rhs_make_line("2026-10-18T08:00:01Z", "prcr8over " + pad_276k))
+  for b in 0..<16 {
+    for e in 0..<32 {
+      let tag = if b == 15 && e == 31 { "prcr8tail" } else { "prcr8t" + b.to_string() + "e" + e.to_string() }
+      sb.write_string(rhs_make_line("2026-10-18T08:00:02Z", tag))
+    }
+  }
+  let big_content = sb.to_string()
+  let big_size = big_content.length().to_int64()
+  let fp_big = dir + "/big_over256k.jsonl"
+  rhs_write(fp_big, big_content)
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old511")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prc_read_seal_state(ro)
+    sc == 0L && smc == 0L
+  })
+  let r1 = wr.index_file(fp_big, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p3_cancel)
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "PRC R8 expected Phase 3 Err(cancelled)")
+  let mut st_status = -1L
+  let mut st_idx_sz = -1L
+  let _ = ro.each_row_args(
+    "SELECT status, indexed_size FROM files WHERE path = ?1",
+    [sql_db::SqlArg::Str(fp_big)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      st_status = c.strict_i64(0).unwrap_or(-1L)
+      st_idx_sz = c.strict_i64(1).unwrap_or(-1L)
+    },
+  )
+  debug_assert(st_status == 1L && st_idx_sz > 0L && st_idx_sz < big_size, "PRC R8 expected staged row with 0 < indexed_size < size, got status=" + st_status.to_string() + " idx_sz=" + st_idx_sz.to_string() + " size=" + big_size.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "PRC R8 verify_integrity after cancel")
+
+  let w2 = host_shim::wall_ms() + 60000L
+  match wr.index_file(fp_big, "claude", now_ms=w2, world=Some(w), wall_ms=w2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, added, _)) => {
+      debug_assert(added > 0 && added < 20, "PRC R8 expected resume to add only tail blocks, got " + added.to_string())
+      io_println(w, "PRC_R8_OVERSIZED resume_added=" + added.to_string())
+    }
+    Ok(_) => panic("PRC R8 expected IndexedFull on resume")
+    Err(e) => panic("PRC R8 resume failed: " + e)
+  }
+  let mut unidx_cnt = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx_cnt = c.strict_i64(0).unwrap_or(-1L)
+  })
+  let _ = ro.close()
+  debug_assert(unidx_cnt == 0L, "PRC R8 expected 0 unindexed blocks after resume, got " + unidx_cnt.to_string())
+  debug_assert(!wr.has_in_session_staged(), "PRC R8 expected no lingering staged fid")
+  debug_assert(wr.verify_integrity() is Ok(true), "PRC R8 verify_integrity after resume")
+
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w2) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp_big, "claude")]
+  for tok in ["prbsh97b0", "prcr8head", "prcr8over", "prcr8tail"] {
+    debug_assert(prc_count_hits(rd, w, pair_files, tok, w2) == 1, "PRC R8 exact hit missing for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_prc: R8 low-P2 zst boundary block followed by >256KiB line keeps resume snapshot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-r8-zst-oversized")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old511.jsonl"
+  prb_write_dense(w, fp_old, 98, 511)
+  // Short line opens sentinel bid 512 (`packer.open == true`), followed by a single > 256 KiB line
+  // that closes bid 512 and self-closes bid 513 (`sl` jumps by 2, `!packer.open`), then 16 tail blocks.
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<27650 { pad_sb.write_string("0123456789") }
+  let pad_276k = pad_sb.to_string()
+  let sb = StringBuilder::new()
+  sb.write_string(pr13b_codex_line("2026-10-18T08:00:00Z", "prcr8zhead"))
+  sb.write_string(pr13b_codex_line("2026-10-18T08:00:01Z", "prcr8zover " + pad_276k))
+  for b in 0..<16 {
+    for e in 0..<32 {
+      let tag = if b == 15 && e == 31 { "prcr8ztail" } else { "prcr8zt" + b.to_string() + "e" + e.to_string() }
+      sb.write_string(pr13b_codex_line("2026-10-18T08:00:02Z", tag))
+    }
+  }
+  let big_content = sb.to_string()
+  let big_size = big_content.length().to_int64()
+  let fp_big = dir + "/big_over256k_z.jsonl"
+  rhs_write(fp_big, big_content)
+  let (zst_frames, _, _) = pr13b_pack_seekable_zst(client, fp_big, fp_big + ".zst", 65536, true)
+  debug_assert(zst_frames >= 2, "expected multi-frame seekable zst, got " + zst_frames.to_string())
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old511")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prc_read_seal_state(ro)
+    sc == 0L && smc == 0L
+  })
+  let r1 = wr.index_file(
+    fp_big,
+    "codex",
+    zstd_unpack=Some(pr10b_unpack),
+    now_ms=wall,
+    world=Some(w),
+    wall_ms=wall,
+    is_tx_cancelled=p3_cancel,
+  )
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "PRC R8 zst expected Phase 3 Err(cancelled)")
+  let mut st_status = -1L
+  let mut st_idx_sz = -1L
+  let mut st_prefix_off = -1L
+  let mut st_is_zst = -1L
+  let _ = ro.each_row_args(
+    "SELECT status, indexed_size, prefix_crc, is_zst FROM files WHERE path = ?1",
+    [sql_db::SqlArg::Str(fp_big)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      st_status = c.strict_i64(0).unwrap_or(-1L)
+      st_idx_sz = c.strict_i64(1).unwrap_or(-1L)
+      st_prefix_off = c.strict_i64(2).unwrap_or(-1L)
+      st_is_zst = c.strict_i64(3).unwrap_or(-1L)
+    },
+  )
+  debug_assert(st_is_zst == 1L, "PRC R8 zst expected is_zst == 1, got " + st_is_zst.to_string())
+  debug_assert(st_status == 1L && st_idx_sz == big_size && st_prefix_off > 0L && st_prefix_off < big_size, "PRC R8 zst expected staged row with 0 < prefix_crc < size, got status=" + st_status.to_string() + " idx_sz=" + st_idx_sz.to_string() + " prefix_crc=" + st_prefix_off.to_string() + " size=" + big_size.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "PRC R8 zst verify_integrity after cancel")
+
+  let w2 = host_shim::wall_ms() + 60000L
+  match wr.index_file(fp_big, "codex", zstd_unpack=Some(pr10b_unpack), now_ms=w2, world=Some(w), wall_ms=w2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, added, _)) => {
+      // Strictly 17: 1 oversized line block (bid 513) + 16 tail blocks; missing sentinel snap would add 18.
+      debug_assert(added == 17, "PRC R8 zst expected strictly 17 resumed blocks (1 oversized + 16 tail), got " + added.to_string())
+      io_println(w, "PRC_R8_ZST_OVERSIZED resume_added=" + added.to_string())
+    }
+    Ok(_) => panic("PRC R8 zst expected IndexedFull on resume")
+    Err(e) => panic("PRC R8 zst resume failed: " + e)
+  }
+  let mut unidx_cnt = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx_cnt = c.strict_i64(0).unwrap_or(-1L)
+  })
+  let _ = ro.close()
+  debug_assert(unidx_cnt == 0L, "PRC R8 zst expected 0 unindexed blocks after resume, got " + unidx_cnt.to_string())
+  debug_assert(!wr.has_in_session_staged(), "PRC R8 zst expected no lingering staged fid")
+  debug_assert(wr.verify_integrity() is Ok(true), "PRC R8 zst verify_integrity after resume")
+
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w2) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp_big, "codex")]
+  for tok in ["prbsh98b0", "prcr8zhead", "prcr8zover", "prcr8ztail"] {
+    debug_assert(prc_count_hits(rd, w, pair_files, tok, w2, zstd_unpack=Some(pr10b_unpack)) == 1, "PRC R8 zst exact hit missing for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_prc: R3 P1 compaction-only round logs outcome=compacted and compactPeakWal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prc-r3-compacted-log")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr0: " + e)
+  }
+  for i in 0..<34 {
+    let fp = dir + "/cl_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prccomplog_" + i.to_string()))
+    let cw = host_shim::wall_ms() + 60000L
+    debug_assert(wr0.index_file(fp, "claude", now_ms=cw, world=Some(w), trust_append_only=true, wall_ms=cw).is_ok(), "idx cl")
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=cw) == Ok(true), "roll cl")
+  }
+  debug_assert(wr0.cold_count() == 34, "expected 34 cold segs")
+  wr0.close()
+
+  let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.scan_done = true
+  st.startup_seal_checked = true
+  st.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
+  st.pending_compact = true
+  let clk = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clk[0] }
+  let wall_fn = fn() -> Int64 { host_shim::wall_ms() + 60000L }
+  let logs : Array[String] = []
+  let log_fn = Some(fn(l : String) -> Unit { logs.push(l) })
+
+  let mut converged = false
+  for _ in 0..<12 {
+    match b.step_history_sidecar(Some(main_db), st, now_ms=now_fn, wall_override=Some(wall_fn), w_opt=Some(w), log_fn=log_fn) {
+      Ok(true) => { converged = true; break }
+      Ok(false) => ()
+      Err(_) => panic("unexpected StepError during compaction-only log test")
+    }
+  }
+  debug_assert(converged && !st.pending_compact, "expected compaction-only round to converge")
+  let mut saw_compacted = false
+  let mut max_compact_wal = 0L
+  for l in logs {
+    debug_assert(!l.contains("outcome=idle"), "compaction-only round must not log outcome=idle: " + l)
+    if l.contains("outcome=compacted") {
+      match prc_extract_log_i64(l, "compactPeakWal") {
+        Some(cw) => {
+          debug_assert(cw > 0L && cw <= 32L * 1024L * 1024L, "compactPeakWal out of bounds: " + l)
+          if cw > max_compact_wal { max_compact_wal = cw }
+          saw_compacted = true
+        }
+        None => panic("outcome=compacted log missing compactPeakWal: " + l)
+      }
+    }
+  }
+  debug_assert(saw_compacted && max_compact_wal > 0L, "expected outcome=compacted log with compactPeakWal > 0, got " + logs.length().to_string() + " logs")
+  io_println(w, "PRC_COMPACT_ONLY_LOG compactPeakWal=" + max_compact_wal.to_string())
+
+  let _ = main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

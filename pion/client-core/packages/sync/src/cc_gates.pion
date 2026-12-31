@@ -85,7 +85,7 @@ fn ClientCore::station_confirm_released(self : ClientCore, st : String) -> Unit 
     }
     _ => ()
   }
-  self.history_stream_opened(st)
+  self.history_stream_opened(st, cause="confirm_released")
   self.recheck_active_opened(st)
   self.local_outbox.flush_place_pending_for_workspace(self.rt, choose_scope_of(st))
 }
