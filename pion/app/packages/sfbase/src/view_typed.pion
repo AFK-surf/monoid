@@ -556,6 +556,16 @@ pub fn agent_card_of(v : Option[codec::Json]) -> core_bus::TypedAgentCardView {
   match agent_card_view_of(v) { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
 }
 
+/// A workspace's rigs (`rigs`, sensitive) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn rigs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedRigsView] {
+  match view_said("rigs", v) { Some(core_bus::TypedView::Rigs(x)) => Some(x); _ => Option::None }
+}
+
+/// A workspace's devices (`devices`, sensitive) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn devices_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDevicesView] {
+  match view_said("devices", v) { Some(core_bus::TypedView::Devices(x)) => Some(x); _ => Option::None }
+}
+
 /// Every workspace's marks (`workspaceMarks`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn marks_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceMarksView] {
   match view_said("workspaceMarks", v) { Some(core_bus::TypedView::WorkspaceMarks(x)) => Some(x); _ => Option::None }
