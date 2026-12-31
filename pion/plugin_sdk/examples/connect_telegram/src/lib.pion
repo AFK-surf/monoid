@@ -486,6 +486,7 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
   let channel = proto::jstr_or(c, "thread", "")
   let thread_id = proto::jstr_or(c, "threadId", "")
   let message_id_str = proto::jstr_or(c, "messageId", "")
+  let action = proto::jstr_or(c, "action", "answered")
   let choice = proto::jstr_or(c, "choice", "")
   let reason = proto::jstr_or(c, "reason", "")
   let (chat_id, _) = match resolve_target(channel, thread_id) {
@@ -496,18 +497,20 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
     Some(n) => n
     None => return sdk::done(proto::Json::Null)
   }
-  let suffix = if choice.length() > 0 { "✓ " + choice } else if reason.length() > 0 { reason } else { "Closed" }
   let fx = sdk::effects()
   let _ = tg_post(fx, "editMessageReplyMarkup", proto::obj([
     ("chat_id", proto::js(chat_id)),
     ("message_id", proto::ji(message_id)),
     ("reply_markup", proto::obj([("inline_keyboard", proto::Json::Arr([]))])),
   ]))
-  let _ = tg_post(fx, "sendMessage", proto::obj([
-    ("chat_id", proto::js(chat_id)),
-    ("reply_to_message_id", proto::ji(message_id)),
-    ("text", proto::js(suffix)),
-  ]))
+  if action != "ended" {
+    let suffix = if choice.length() > 0 { "✓ " + choice } else if reason.length() > 0 { reason } else { "Closed" }
+    let _ = tg_post(fx, "sendMessage", proto::obj([
+      ("chat_id", proto::js(chat_id)),
+      ("reply_to_message_id", proto::ji(message_id)),
+      ("text", proto::js(suffix)),
+    ]))
+  }
   fx.then("http_ok")
 }
 
@@ -764,7 +767,14 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               let _ = fx.connect_event(proto::obj(fs))
               let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
             }
-            _ => ()
+            TgParsed::Pair(_, user, chat_num) =>
+            if chat_num != 0L {
+              let _ = tg_post(fx, "sendMessage", proto::obj([
+                ("chat_id", proto::js(chat_num.to_string())),
+                ("text", proto::js("Pairing codes are not supported here. Your Telegram user ID is " + user.id + ". Ask an admin to add it to allowedUserIds or claim it in workspace settings.")),
+              ]))
+            }
+            TgParsed::Ignore => ()
           }
         }
         if next_offset != ST.offset {

@@ -18,7 +18,7 @@ let MANIFEST : String =
 #|      "identityMode": "claimed",
 #|      "label": "Discord",
 #|      "transports": ["ws"],
-#|      "capabilities": ["threads", "reply_to", "cards.options", "edit", "delete", "typing", "verify"]
+#|      "capabilities": ["threads", "reply_to", "cards.options", "cards.close", "edit", "delete", "typing", "verify"]
 #|    }
 #|  },
 #|  "capabilities": {
@@ -224,6 +224,33 @@ test "connect_discord v2: VERIFY, POST messageId, EDIT, DELETE, and TYPING" {
   hh.route("GET", "https://discord.com/api/v10/users/@me", 401, "{\"message\":\"401: Unauthorized\"}")
   let vf = hh.call(proto::OP_CONNECT_VERIFY, proto::obj([("locale", proto::js("en"))]))
   ck(vf.is_done() && proto::jbool(vf.data(), "ok") == Some(false) && proto::jstr_or(vf.data(), "code", "") == "auth_failed", "verify 401 handled")
+  // CARD close (`action: "ended"`) removes interactive components via PATCH; missing messageId is a no-op.
+  hh.route("PATCH", "https://discord.com/api/v10/channels/9876543210/messages/103", 200, "{\"id\":\"103\"}")
+  let ce = hh.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("1234567890")),
+      ("threadId", proto::js("9876543210")),
+      ("messageId", proto::js("103")),
+      ("action", proto::js("ended")),
+      ("reason", proto::js("superseded")),
+      ("card", proto::obj([("type", proto::js("options"))])),
+      ("choice", proto::js("")),
+    ])),
+  ]))
+  ck(ce.is_done(), "card ended ok")
+  let close_req = hh.sent[hh.sent.length() - 1]
+  ck(close_req.method == "PATCH" && close_req.url == "https://discord.com/api/v10/channels/9876543210/messages/103" && close_req.body.contains("\"components\":[]"), "card ended patched empty components")
+  let sent_before_noop = hh.sent.length()
+  ck(hh.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("1234567890")),
+      ("action", proto::js("ended")),
+      ("reason", proto::js("expired")),
+      ("card", proto::obj([("type", proto::js("options"))])),
+      ("choice", proto::js("")),
+    ])),
+  ])).is_done(), "card ended without messageId ok")
+  ck(hh.sent.length() == sent_before_noop, "card ended without messageId sends no HTTP request")
   ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
 }
 

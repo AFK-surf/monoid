@@ -6,14 +6,14 @@
   "summary": "Bridges chats to Telegram bots over Bot API HTTP long polling.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "connect": "v1alpha2" },
-  "wasm": { "file": "plugin.wasm", "sha256": "fe616926aa6d14e78bf3fe86b9ad621728d3d514b1bcdcd7515f07b7052d4105", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "7943881d7768b46db00a991037a8067fe86a4f50757602d3bdb168ce5da94f46", "profile": "core1+bulk+signext" },
   "contributes": {
     "connect": {
       "kind": "telegram",
       "identityMode": "claimed",
       "label": "Telegram",
       "transports": ["http_poll"],
-      "capabilities": ["threads", "reply_to", "cards.options", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
+      "capabilities": ["threads", "reply_to", "cards.options", "cards.close", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
     }
   },
   "capabilities": {

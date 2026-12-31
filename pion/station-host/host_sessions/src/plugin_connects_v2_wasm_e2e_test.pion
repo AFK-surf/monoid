@@ -1,0 +1,522 @@
+// Full `host_sessions` end-to-end tests driving the REAL compiled `connect_discord.wasm` and
+// `connect_telegram.wasm` modules (`host_plugins/testdata/`, SHA-256 verified against their manifests)
+// through `host_plugins::ConnectDriver::run`, `PLUGIN_CONNECTS`, and real `host_sessions` entrypoints:
+// `plugin_event_to_inbound`, `plugin_claimed_event`, `handle_connect_inbound_in_db`, `plugin_connect_post_v2`,
+// `plugin_connect_edit`, `plugin_card_pressed`, `plugin_card_ended`, `tell_plugin_cards`, and
+// `plugin_identity_asked`.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let PCV2W_DISCORD_ID : String = "monoid.connect.discord"
+let PCV2W_DISCORD_TOK : String = "disc-e2e-9Kp4-supersecret"
+let PCV2W_TG_ID : String = "monoid.connect.telegram"
+let PCV2W_TG_TOK : String = "654321:TG-e2e-supersecret-7Mq2"
+
+fn pcv2w_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pcv2w_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  pcv2w_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  pcv2w_ck(station_store::ensure_plugin_identity_schema(db).is_ok(), "claims schema")
+  db
+}
+
+fn pcv2w_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-pcv2w-" + tag + "-" + clock_monotonic_us().to_string()
+  pcv2w_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  pcv2w_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed config")
+  dir
+}
+
+fn pcv2w_text(db : sql_db::Db, q : String) -> String {
+  match db.first(q, []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => ""
+  }
+}
+
+fn pcv2w_count(db : sql_db::Db, q : String) -> Int64 {
+  match db.first(q, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+fn pcv2w_secret(want_key : String, secret_val : String) -> (String, String, String) -> Result[host_plugins::Secret, proto::PolicyError] {
+  fn(_p, key, _host) {
+    if key == want_key {
+      Ok(host_plugins::Secret::{ value: secret_val, active: fn() { true } })
+    } else {
+      Err(proto::policy_err("secret_missing", key))
+    }
+  }
+}
+
+fn pcv2w_wire(sent : Mutex[Array[String]]) -> host_plugins::Wire {
+  host_plugins::Wire::{
+    open: fn(m, url, secret_ref, given, _d) {
+      let _ = host_plugins::ws_target(
+        m,
+        url,
+        secret_ref,
+        fn(_u) { "" },
+        fn(_h, _ms) { Ok(["162.159.135.232"]) },
+        fn(_k, _h) { Ok(host_plugins::Secret::{ value: PCV2W_DISCORD_TOK, active: fn() { true } }) },
+        given,
+      )?
+      Ok(1L)
+    },
+    send: fn(_c, text, _binary) {
+      sent.with_lock(fn(xs) { xs.push(text) })
+      Ok(())
+    },
+    close: fn(_c) { () },
+  }
+}
+
+fn pcv2w_ev_from_wire(item : (String, String, String, String, String, String, String)) -> host_plugins::ConnectEvent {
+  let (event_type, author, payload_text, instance_id, ws, plugin, ts) = item
+  let payload = match proto::parse_json(payload_text) { Ok(j) => j; Err(e) => panic("event json: " + e) }
+  host_plugins::ConnectEvent::{ plugin, instance_id, ws, event_type, author, payload, ts }
+}
+
+fn pcv2w_insert_card(db : sql_db::Db, tid : Int64, skey : String, ts : String, card_json : String, at : Int64) -> Int64 {
+  let msg = station_store::NewMessage::{
+    thread: tid, ts: Some(ts), author_kind: "agent", author: skey, agent_identity: None,
+    text: Some("Pick one"), attachments: None, quotes: None, declared: None, client: None,
+    card: Some(card_json), options: None, proposal: None, at,
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) {
+    Ok((n, _)) => n
+    Err(e) => panic("insert card failed: " + e.message)
+  }
+}
+
+fn pcv2w_http_resp(status : Int, body : String, ct : String = "application/json") -> host_plugins::HttpAnswer {
+  let bytes = body.to_bytes()
+  let headers = [
+    proto::Header::{ name: "content-type", value: ct },
+    proto::Header::{ name: "content-length", value: bytes.length().to_string() },
+  ]
+  let mut sent = false
+  host_plugins::HttpAnswer::{
+    head: fn(_ms : Int) { Ok(host_plugins::HttpHead::{ status, headers: headers.copy() }) },
+    read: fn(_ms : Int) {
+      if sent || bytes.length() == 0 {
+        return Ok(None)
+      }
+      sent = true
+      Ok(Some(bytes))
+    },
+    read_poll: fn(_ms : Int) {
+      if sent || bytes.length() == 0 {
+        return Ok(None)
+      }
+      sent = true
+      Ok(Some(bytes))
+    },
+    close: fn() { () },
+  }
+}
+
+fn pcv2w_recv_event(ev_ch : Channel[(String, String, String, String, String, String, String)], want_type : String) -> host_plugins::ConnectEvent {
+  let mut tries = 0
+  while tries < 32 {
+    tries = tries + 1
+    match ev_ch.recv_timeout(5000L) {
+      Ok(Some(item)) => {
+        let ev = pcv2w_ev_from_wire(item)
+        if ev.event_type == want_type {
+          return ev
+        }
+      }
+      _ => panic("timed out waiting for plugin event `" + want_type + "`")
+    }
+  }
+  panic("did not receive plugin event `" + want_type + "` within 32 events")
+}
+
+fn pcv2w_recv_connected(ev_ch : Channel[(String, String, String, String, String, String, String)]) -> Unit {
+  let mut tries = 0
+  while tries < 32 {
+    tries = tries + 1
+    match ev_ch.recv_timeout(5000L) {
+      Ok(Some(item)) => {
+        let ev = pcv2w_ev_from_wire(item)
+        if ev.event_type == "status" && proto::jstr_or(ev.payload, "state", "") == "connected" {
+          return ()
+        }
+      }
+      _ => panic("timed out waiting for status=connected")
+    }
+  }
+  panic("did not receive status=connected within 32 events")
+}
+
+fn pcv2w_expect_stored(res : Result[Bool, String], label : String) -> Unit {
+  match res {
+    Ok(true) => ()
+    Ok(false) => panic(label + ": returned Ok(false)")
+    Err(e) => panic(label + ": returned Err(" + e + ")")
+  }
+}
+
+fn pcv2w_viewer(ws : String, email : String, role : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "", no_download: false,
+    sub: "sub_e2e", email, name: "", role, workspace: ws, device: "d_e2e",
+    home: true, lock_base: None, lock_proof: None,
+  }
+}
+
+test "connect v2 compiled wasm (discord): inbound thread, outbound messageId, edit, card answer, and cards.close" (w : World) {
+  station_sys::set_world(w)
+  let wasm = pcx_file(["host_plugins/testdata/connect_discord.wasm"])
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = pcx_file(["../plugin_sdk/examples/connect_discord/manifest.json"]).to_string()
+  let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("discord manifest invalid") }
+  pcv2w_ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm sha256 mismatch")
+  pcv2w_ck(proto::connect_v2(m), "discord manifest must be v1alpha2")
+  let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
+  pcv2w_ck(caps.contains("cards.close"), "discord manifest must declare cards.close")
+
+  let ws = "ws_disc_e2e"
+  let inst = "discord-e2e"
+  let now = 1700001000000L
+  let data = pcv2w_mkdata("discord")
+  let db = pcv2w_db()
+  let media_dir = plugin_media_dir(data, ws, inst)
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let ev_ch : Channel[(String, String, String, String, String, String, String)] = Channel::new(32)
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let http_reqs : Mutex[Array[(String, String, String, String)]] = Mutex::new([])
+  let run_key = plugin_connect_key(ws, PCV2W_DISCORD_ID, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{ serial, ws, plugin_id: PCV2W_DISCORD_ID, instance_id: inst, media_dir, inbox, stop, hard, ended: Channel::new(1) }
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  plugin_connect_meta_set(serial, true, caps)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+
+  let wasm_imm = wasm.to_imm()
+  let data_s = data
+  let sha_s = sha
+  let m_text_imm = m_text
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text_imm) { Ok(v) => v; Err(_) => panic("manifest") }
+      let sec = pcv2w_secret("bot_token", PCV2W_DISCORD_TOK)
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+        send: fn(ask, _ms) {
+          let body_s = match ask.body { Some(b) => b.to_string(), None => "" }
+          let mut auth = ""
+          for h in ask.headers {
+            if proto::ascii_lower(h.name) == "authorization" { auth = h.value }
+          }
+          http_reqs.with_lock(fn(xs) { xs.push((ask.method, ask.url, auth, body_s)) })
+          if ask.method == "POST" && ask.url.ends_with("/channels/222333444/messages") {
+            Ok(pcv2w_http_resp(200, "{\"id\":\"999888777\",\"channel_id\":\"222333444\"}"))
+          } else if ask.method == "PATCH" && ask.url.contains("/channels/222333444/messages/") {
+            Ok(pcv2w_http_resp(200, "{\"id\":\"999888777\",\"channel_id\":\"222333444\"}"))
+          } else if ask.method == "POST" && ask.url.contains("/interactions/") && ask.url.ends_with("/callback") {
+            Ok(pcv2w_http_resp(204, ""))
+          } else {
+            Ok(pcv2w_http_resp(404, "{}"))
+          }
+        },
+      }
+      let env = host_plugins::CallEnv::{ secret: sec, net, stop, now_ms: now, clock: fn() { now } }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data_s, host_plugins::SyncBox::new()),
+        ws,
+        PCV2W_DISCORD_ID,
+        m_t,
+        sha_s,
+        wasm_imm.to_bytes(),
+        pcv2w_wire(ws_sent),
+        env,
+        fn(_msg) { () },
+        instance_id=inst,
+        on_event=Some(fn(ev) {
+          pcv2w_ck(!proto::json_echoes_secret([PCV2W_DISCORD_TOK], ev.payload), "discord secret leaked in event")
+          let _ = ev_ch.send((ev.event_type, ev.author, proto::json_text(ev.payload), ev.instance_id, ev.ws, ev.plugin, ev.ts))
+        }),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    // 1. Gateway handshake + READY
+    inbox.frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}")
+    inbox.frame(1L, "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-e2e\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}")
+    pcv2w_recv_connected(ev_ch)
+
+    // 2. Inbound MESSAGE_CREATE -> host_sessions thread + external session
+    inbox.frame(1L, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":8,\"d\":{\"id\":\"555666777\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333444555\",\"bot\":false},\"content\":\"deploy status?\"}}")
+    let msg_ev = pcv2w_recv_event(ev_ch, "message")
+    let iev = match plugin_event_to_inbound(msg_ev, media_dir=media_dir, now_ms=now) { Some(e) => e; None => panic("discord inbound") }
+    pcv2w_expect_stored(handle_connect_inbound_in_db(db, data, Some(ws), now, iev), "discord inbound stored")
+    let skey = pcv2w_text(db, "SELECT key AS v FROM sessions LIMIT 1")
+    pcv2w_ck(is_external_plugin_session(db, skey), "discord session is external")
+    pcv2w_ck(pcv2w_text(db, "SELECT created_by AS v FROM sessions LIMIT 1") == "plugin:" + PCV2W_DISCORD_ID + ":333444555", "discord author preserved")
+    pcv2w_ck(pcv2w_text(db, "SELECT text AS v FROM entries LIMIT 1") == "deploy status?", "discord message text stored")
+    let tid = match db.first("SELECT id FROM threads LIMIT 1", []) { Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => panic("tid") }; _ => panic("no thread") }
+
+    // 3. Outbound reply with options card via plugin_connect_post_v2 -> messageId persisted
+    let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"},{\"label\":\"Cancel\"}]}"
+    let post_res = plugin_connect_post_v2(ws, inst, "222333444", "", "", "Ship it?", Some(card_json), [], surface="plugin:" + PCV2W_DISCORD_ID)
+    let posted_id = match post_res { Ok((mid, _)) => mid; Err(e) => panic("discord post_v2 failed: " + e) }
+    pcv2w_ck(posted_id == "999888777", "discord post_v2 returned messageId: " + posted_id)
+    let _ = pcv2w_insert_card(db, tid, skey, posted_id, card_json, now + 10L)
+
+    // 4. Outbound edit via plugin_connect_edit
+    pcv2w_ck(plugin_connect_edit(ws, inst, "222333444", posted_id, "Ship it now?", surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "discord edit ok")
+
+    // 5. Inbound INTERACTION_CREATE -> card.answered -> plugin_card_pressed settles closed_cards
+    inbox.frame(1L, "{\"op\":0,\"t\":\"INTERACTION_CREATE\",\"s\":9,\"d\":{\"id\":\"777888999\",\"token\":\"tok_e2e.xyz\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"999888777\"},\"member\":{\"user\":{\"id\":\"333444555\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}")
+    let card_ev = pcv2w_recv_event(ev_ch, "card.answered")
+    let card_in = match plugin_event_to_inbound(card_ev, media_dir=media_dir, now_ms=now + 20L) { Some(e) => e; None => panic("discord card inbound") }
+    pcv2w_ck(plugin_card_pressed(db, now + 20L, card_in, home_ws=ws), "discord card.answered settled card")
+    pcv2w_ck(pcv2w_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "discord closed_cards recorded")
+    tell_plugin_cards(data, "st_e2e", fn(_to, _rq) { () })
+
+    // 6. cards.close: plugin_card_ended -> tell_plugin_cards -> OP_CONNECT_CARD(action=ended) -> PATCH components:[]
+    let open_n = pcv2w_insert_card(db, tid, skey, "999888778", card_json, now + 30L)
+    plugin_card_ended(db, ws, tid, open_n, "superseded")
+    tell_plugin_cards(data, "st_e2e", fn(_to, _rq) { () })
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    pcv2w_ck(drained.recv() == Some(PCV2W_DISCORD_ID), "discord driver drained")
+  })
+
+  plugin_connect_ended(run_key, run)
+  let reqs = http_reqs.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let mut saw_post = false
+  let mut saw_edit = false
+  let mut saw_close = false
+  let mut saw_ack = false
+  for r in reqs {
+    let (method, url, auth, body) = r
+    if method == "POST" && url.ends_with("/channels/222333444/messages") && auth == "Bot " + PCV2W_DISCORD_TOK { saw_post = true }
+    if method == "PATCH" && url.ends_with("/channels/222333444/messages/999888777") && body.contains("Ship it now?") { saw_edit = true }
+    if method == "PATCH" && url.ends_with("/channels/222333444/messages/999888778") && body.contains("\"components\":[]") { saw_close = true }
+    if method == "POST" && url.contains("/interactions/777888999/") && url.ends_with("/callback") { saw_ack = true }
+  }
+  pcv2w_ck(saw_post && saw_edit && saw_close && saw_ack, "discord HTTP post/edit/close/ack verified")
+  pcv2w_ck(station_sys::read_dir(data + "/workspaces/" + ws + "/plugin-kv").unwrap_or([]).length() == 0, "discord wrote zero KV files")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.close, unbound /start guidance, and claimed identity promotion" (w : World) {
+  station_sys::set_world(w)
+  let wasm = pcx_file(["host_plugins/testdata/connect_telegram.wasm"])
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = pcx_file(["../plugin_sdk/examples/connect_telegram/manifest.json"]).to_string()
+  let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("telegram manifest invalid") }
+  pcv2w_ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm sha256 mismatch")
+  pcv2w_ck(proto::connect_v2(m), "telegram manifest must be v1alpha2")
+  let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
+  pcv2w_ck(caps.contains("cards.close"), "telegram manifest must declare cards.close")
+
+  let ws = "ws_tg_e2e"
+  let inst = "tg-e2e"
+  let now = 1700002000000L
+  let data = pcv2w_mkdata("telegram")
+  let db = pcv2w_db()
+  let media_dir = plugin_media_dir(data, ws, inst)
+  let _ = station_store::open_plugin_identities(ws, [PCV2W_TG_ID], ["alice@example.com"])
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(8)
+  let ev_ch : Channel[(String, String, String, String, String, String, String)] = Channel::new(32)
+  let http_reqs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let run_key = plugin_connect_key(ws, PCV2W_TG_ID, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{ serial, ws, plugin_id: PCV2W_TG_ID, instance_id: inst, media_dir, inbox, stop, hard, ended: Channel::new(1) }
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  plugin_connect_meta_set(serial, true, caps)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+
+  let wasm_imm = wasm.to_imm()
+  let data_s = data
+  let sha_s = sha
+  let m_text_imm = m_text
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text_imm) { Ok(v) => v; Err(_) => panic("manifest") }
+      let sec = pcv2w_secret("bot_token", PCV2W_TG_TOK)
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          let body_s = match ask.body { Some(b) => b.to_string(), None => "" }
+          http_reqs.with_lock(fn(xs) { xs.push((ask.url, body_s)) })
+          if ask.url.ends_with("/getMe") {
+            Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"))
+          } else if ask.url.ends_with("/sendMessage") {
+            Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":{\"message_id\":770}}"))
+          } else if ask.url.ends_with("/answerCallbackQuery") {
+            Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else if ask.url.ends_with("/editMessageReplyMarkup") {
+            Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else {
+            Ok(pcv2w_http_resp(404, "{\"ok\":false}"))
+          }
+        },
+      }
+      let env = host_plugins::CallEnv::{ secret: sec, net, stop, now_ms: now, clock: fn() { now } }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data_s, host_plugins::SyncBox::new()),
+        ws,
+        PCV2W_TG_ID,
+        m_t,
+        sha_s,
+        wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        env,
+        fn(_msg) { () },
+        instance_id=inst,
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")]))]),
+        on_event=Some(fn(ev) {
+          pcv2w_ck(!proto::json_echoes_secret([PCV2W_TG_TOK], ev.payload), "telegram secret leaked in event")
+          let _ = ev_ch.send((ev.event_type, ev.author, proto::json_text(ev.payload), ev.instance_id, ev.ws, ev.plugin, ev.ts))
+        }),
+        media=Some(host_plugins::disk_media_hooks(data_s)),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    // 1. First long-poll delivers: message+photo (9001), unbound /start K7Q2M9XA (999), and callback_query (9001)
+    let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing initial getUpdates poll") }
+    let updates0 = "{\"ok\":true,\"result\":[" +
+    "{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"check @monoid_tg_bot\",\"entities\":[{\"type\":\"mention\",\"offset\":6,\"length\":14}],\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}}," +
+    "{\"update_id\":101,\"message\":{\"message_id\":11,\"date\":1,\"chat\":{\"id\":999,\"type\":\"private\"},\"from\":{\"id\":999,\"is_bot\":false,\"first_name\":\"Eve\"},\"text\":\"/start K7Q2M9XA\"}}" +
+    "]}"
+    host_plugins::finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(job0.requests[0].id, 200, [], updates0)], [].to_imm())
+
+    // Wait for next poll so batch 0 is completely processed (including /start guidance sendMessage).
+    let job1 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing second getUpdates poll") }
+
+    // Drain batch 0 events: must contain exactly 1 message event (from 9001), ZERO from Eve (999).
+    let msg_ev = pcv2w_recv_event(ev_ch, "message")
+    let iev = match plugin_event_to_inbound(msg_ev, media_dir=media_dir, now_ms=now) { Some(e) => e; None => panic("tg inbound") }
+    pcv2w_ck(iev.author == "plugin:" + PCV2W_TG_ID + ":9001", "tg inbound author exact")
+    pcv2w_ck(iev.files_json.contains("tg-file:F1"), "tg photo ref preserved: " + iev.files_json)
+    pcv2w_expect_stored(handle_connect_inbound_in_db(db, data, Some(ws), now, iev), "tg inbound stored (is_mention=" + iev.is_mention.to_string() + ", channel=" + iev.channel + ", thread=" + iev.thread_ts + ", ts=" + iev.message_ts + ", text=" + iev.text + ")")
+    let ext_key = pcv2w_text(db, "SELECT key AS v FROM sessions LIMIT 1")
+    pcv2w_ck(is_external_plugin_session(db, ext_key), "tg session starts external")
+    let tid = match db.first("SELECT id FROM threads LIMIT 1", []) { Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => panic("tid") }; _ => panic("no thread") }
+
+    // 2. Outbound reply with options card via plugin_connect_post_v2
+    let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"},{\"label\":\"Cancel\"}]}"
+    let post_res = plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", "Confirm deploy?", Some(card_json), [], surface="plugin:" + PCV2W_TG_ID)
+    let posted_id = match post_res { Ok((mid, _)) => mid; Err(e) => panic("tg post_v2 failed: " + e) }
+    pcv2w_ck(posted_id == "770", "tg post_v2 returned messageId 770: " + posted_id)
+    let _ = pcv2w_insert_card(db, tid, ext_key, posted_id, card_json, now + 10L)
+
+    // 3. Deliver callback_query answering card 770 + check closed_cards settled
+    let updates1 = "{\"ok\":true,\"result\":[" +
+    "{\"update_id\":102,\"callback_query\":{\"id\":\"cb-770\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":770,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"Confirm deploy?\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Approve\",\"callback_data\":\"sf:0\"}],[{\"text\":\"Cancel\",\"callback_data\":\"sf:1\"}]]}}}}" +
+    "]}"
+    host_plugins::finish_async_http_job(job1, [proto::AsyncResult::HttpResponse(job1.requests[0].id, 200, [], updates1)], [].to_imm())
+    let job2 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing third getUpdates poll") }
+    let cb_ev = pcv2w_recv_event(ev_ch, "card.answered")
+    let cb_in = match plugin_event_to_inbound(cb_ev, media_dir=media_dir, now_ms=now + 20L) { Some(e) => e; None => panic("tg callback inbound") }
+    pcv2w_ck(plugin_card_pressed(db, now + 20L, cb_in, home_ws=ws), "tg card.answered settled card")
+    pcv2w_ck(pcv2w_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "tg closed_cards recorded")
+    // Drain the queued `action: "answered"` notification for card 770 before testing `cards.close` on card 771.
+    tell_plugin_cards(data, "st_e2e", fn(_to, _rq) { () })
+
+    // 4. cards.close: plugin_card_ended -> tell_plugin_cards -> editMessageReplyMarkup(inline_keyboard: []) with zero extra sendMessage
+    let sends_before_close = http_reqs.with_lock(fn(xs) {
+      let mut c = 0
+      for x in xs { if x.0.ends_with("/sendMessage") { c = c + 1 } }
+      c
+    })
+    let open_n = pcv2w_insert_card(db, tid, ext_key, "771", card_json, now + 30L)
+    plugin_card_ended(db, ws, tid, open_n, "superseded")
+    tell_plugin_cards(data, "st_e2e", fn(_to, _rq) { () })
+    let sends_after_close = http_reqs.with_lock(fn(xs) {
+      let mut c = 0
+      for x in xs { if x.0.ends_with("/sendMessage") { c = c + 1 } }
+      c
+    })
+    pcv2w_ck(sends_after_close == sends_before_close, "tg cards.close must not send extra sendMessage")
+
+    // 5. Real identity-door claim promotes user 9001's next message to alice@example.com in her own thread
+    let alice = pcv2w_viewer(ws, "alice@example.com", "member")
+    match plugin_identity_asked(db, alice, "POST", "/plugins/identity-claims", "{\"plugin\":\"" + PCV2W_TG_ID + "\",\"uid\":\"9001\"}", now + 40L) {
+      Some((r, gone)) => pcv2w_ck(r.status == 200 && !gone, "alice claimed tg uid 9001: status=" + r.status.to_string() + " body=" + r.body)
+      None => panic("identity route missing")
+    }
+    let updates2 = "{\"ok\":true,\"result\":[" +
+    "{\"update_id\":103,\"message\":{\"message_id\":12,\"date\":2,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"as alice @monoid_tg_bot\",\"entities\":[{\"type\":\"mention\",\"offset\":9,\"length\":14}]}}" +
+    "]}"
+    host_plugins::finish_async_http_job(job2, [proto::AsyncResult::HttpResponse(job2.requests[0].id, 200, [], updates2)], [].to_imm())
+    let claimed_ev = pcv2w_recv_event(ev_ch, "message")
+    let claimed_in = match plugin_event_to_inbound(claimed_ev, media_dir=media_dir, now_ms=now + 50L) { Some(e) => e; None => panic("claimed inbound") }
+    let promoted = plugin_claimed_event(db, claimed_in, ws)
+    pcv2w_ck(promoted.author == "alice@example.com", "claimed author promoted: " + promoted.author)
+    pcv2w_expect_stored(handle_connect_inbound_in_db(db, data, Some(ws), now + 50L, claimed_in), "claimed inbound stored")
+    let claimed_key = pcv2w_text(db, "SELECT d.session AS v FROM entries e JOIN deliveries d ON d.thread=e.thread AND d.n=e.n WHERE e.text='as alice' LIMIT 1")
+    pcv2w_ck(claimed_key != "" && claimed_key != ext_key, "claimed message routed to separate member session")
+    pcv2w_ck(!is_external_plugin_session(db, claimed_key), "claimed session is no longer external")
+
+    // Ensure Eve (999) never produced any inbound message event in ev_ch.
+    let mut left_msgs = 0
+    while true {
+      match ev_ch.recv_timeout(10L) {
+        Ok(Some(item)) => {
+          let ev = pcv2w_ev_from_wire(item)
+          if ev.event_type == "message" { left_msgs = left_msgs + 1 }
+        }
+        _ => break
+      }
+    }
+    pcv2w_ck(left_msgs == 0, "unbound /start CODE emitted zero stray message events")
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    pcv2w_ck(drained.recv() == Some(PCV2W_TG_ID), "telegram driver drained")
+  })
+
+  plugin_connect_ended(run_key, run)
+  let reqs = http_reqs.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let mut saw_pair_reply = false
+  let mut saw_card_post = false
+  let mut saw_cb_ack = false
+  let mut saw_card_close = false
+  for r in reqs {
+    let (url, body) = r
+    if url.ends_with("/sendMessage") && body.contains("\"chat_id\":\"999\"") && body.contains("allowedUserIds") { saw_pair_reply = true }
+    if url.ends_with("/sendMessage") && body.contains("inline_keyboard") && body.contains("Confirm deploy?") { saw_card_post = true }
+    if url.ends_with("/answerCallbackQuery") && body.contains("cb-770") { saw_cb_ack = true }
+    if url.ends_with("/editMessageReplyMarkup") && body.contains("\"message_id\":771") && body.contains("\"inline_keyboard\":[]") { saw_card_close = true }
+  }
+  pcv2w_ck(saw_pair_reply && saw_card_post && saw_cb_ack && saw_card_close, "telegram HTTP pair/card/ack/close verified")
+  let _ = station_store::open_plugin_identities(ws, [], [])
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

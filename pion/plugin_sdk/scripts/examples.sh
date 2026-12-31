@@ -26,6 +26,42 @@ examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_dem
 # built, stamped, size-checked, and asserted to fail verify with `unsupported_point`.
 unshipped_examples=""
 
+# Keep connect_telegram's vectors_test.pion strictly aligned with station/test/fixtures/telegram-vectors.json.
+tg_fixture="$here/../../station/test/fixtures/telegram-vectors.json"
+tg_vectors="$here/examples/connect_telegram/src/vectors_test.pion"
+if [ -f "$tg_fixture" ]; then
+  python3 - "$tg_fixture" "$tg_vectors" <<'PY'
+import json, re, sys
+src = json.load(open(sys.argv[1]))
+vt = open(sys.argv[2]).read()
+expected_keys = {k for k in src if k != "note"}
+audited_keys = set(re.findall(r"^// AUDIT:\s*([A-Za-z0-9_]+)\s*->", vt, re.M))
+if audited_keys != expected_keys:
+    missing = sorted(expected_keys - audited_keys)
+    extra = sorted(audited_keys - expected_keys)
+    sys.exit(f"FAIL: telegram-vectors.json audit mismatch (missing={missing}, extra={extra})")
+for name in ("markdown", "chunks", "fallbacks", "pollActions", "tokenRefusals", "retryAfterHeaders", "addresses", "cards"):
+    m = re.search(r"fn tg_vec_" + name + r"\(\) -> proto::Json \{\s*vec_parse\((\"(?:\\.|[^\"])*\")\)\s*\}", vt)
+    if not m:
+        sys.exit(f"FAIL: missing tg_vec_{name}() in vectors_test.pion")
+    if json.loads(json.loads(m.group(1))) != src[name]:
+        sys.exit(f"FAIL: drift detected in tg_vec_{name}() vs telegram-vectors.json")
+m_bot = re.search(r"fn tg_vec_parse_bot\(\) -> proto::Json \{ vec_parse\((\"(?:\\.|[^\"])*\")\) \}", vt)
+m_usr = re.search(r"fn tg_vec_parse_users\(\) -> proto::Json \{ vec_parse\((\"(?:\\.|[^\"])*\")\) \}", vt)
+if not m_bot or json.loads(json.loads(m_bot.group(1))) != src["parse"]["bot"]:
+    sys.exit("FAIL: drift detected in tg_vec_parse_bot()")
+if not m_usr or json.loads(json.loads(m_usr.group(1))) != src["parse"]["users"]:
+    sys.exit("FAIL: drift detected in tg_vec_parse_users()")
+chunks = re.findall(r"for x in proto::json_items\(vec_parse\((\"(?:\\.|[^\"])*\")\)\)", vt)
+cases = []
+for c in chunks:
+    cases.extend(json.loads(json.loads(c)))
+if cases != src["parse"]["cases"]:
+    sys.exit(f"FAIL: drift detected in tg_vec_parse_cases() ({len(cases)} vs {len(src['parse']['cases'])})")
+print(f"OK  telegram-vectors drift check ({len(audited_keys)}/20 groups audited, 9 embedded groups verbatim)")
+PY
+fi
+
 mkdir -p "$out"
 # (assigned before it is exported: a failure inside `export` would pass, and the modules go unoptimised)
 PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"

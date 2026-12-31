@@ -482,6 +482,23 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
   let thread_id = proto::jstr_or(c, "threadId", "")
   let base_channel = proto::jstr_or(c, "thread", "")
   let channel = if thread_id.length() > 0 { thread_id } else { base_channel }
+  let action = proto::jstr_or(c, "action", "answered")
+  let message_id = proto::jstr_or(c, "messageId", "")
+  if action == "ended" {
+    if !is_snowflake(channel) || !is_snowflake(message_id) {
+      return sdk::done(proto::Json::Null)
+    }
+    let url = REST_BASE + "/channels/" + channel + "/messages/" + message_id
+    let fx = sdk::effects()
+    let _ = fx.http(
+      "PATCH",
+      url,
+      [proto::Header::{ name: "Content-Type", value: "application/json" }],
+      proto::json_text(proto::obj([("components", proto::Json::Arr([]))])),
+      "bot_token",
+    )
+    return fx.then("http_ok")
+  }
   let choice = proto::jstr_or(c, "choice", "")
   if !is_snowflake(channel) || choice.length() == 0 {
     return sdk::done(proto::Json::Null)

@@ -18,7 +18,7 @@ let MANIFEST : String =
 #|      "identityMode": "claimed",
 #|      "label": "Telegram",
 #|      "transports": ["http_poll"],
-#|      "capabilities": ["threads", "reply_to", "cards.options", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
+#|      "capabilities": ["threads", "reply_to", "cards.options", "cards.close", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
 #|    }
 #|  },
 #|  "capabilities": {
@@ -207,6 +207,59 @@ test "connect_telegram vectors: parse (all 81 cases)" {
     let got = canon_json(tg_parsed_json(tg_parse_update(upd, bot_id, username, users)))
     ck(got == want, "parse[" + name + "]: got=" + got + "\nwant=" + want)
   }
+}
+
+test "connect_telegram vectors: addresses (8) and cards (options/text/none/multiple)" {
+  for item in proto::json_items(tg_vec_addresses()) {
+    let addr = proto::jstr_or(item, "address", "")
+    let slash = addr.index_of("/")
+    let (ch, th) = if slash >= 0 {
+      (addr.slice(0, slash), addr.slice(slash + 1, addr.length()))
+    } else {
+      (addr, "")
+    }
+    let got = match tg_address_of(ch, th) {
+      Some((cid, topic)) => {
+        let th_out = match topic { Some(t) => "tg_" + cid + ".t" + t; None => "tg_" + cid }
+        proto::Json::Arr([proto::js("tg_" + cid), proto::js(th_out)])
+      }
+      None => proto::Json::Null
+    }
+    let want = proto::jget(item, "parsed").unwrap_or(proto::Json::Null)
+    ck(canon_json(got) == canon_json(want), "address[" + addr + "]: got=" + canon_json(got) + " want=" + canon_json(want))
+  }
+  let mut checked = 0
+  let mut skipped_login = 0
+  for item in proto::json_items(tg_vec_cards()) {
+    let name = proto::jstr_or(item, "name", "")
+    let message = proto::jstr_or(item, "message", "")
+    let lang = proto::jstr_or(item, "lang", "en")
+    let card_opt = match proto::jget(item, "card") {
+      Some(proto::Json::Null) | None => None
+      Some(c) => Some(c)
+    }
+    match card_opt {
+      Some(c) if proto::jstr_or(c, "type", "") == "login" => {
+        skipped_login = skipped_login + 1
+        continue
+      }
+      _ => ()
+    }
+    let confirm = if lang == "zh" { "提交" } else { "Submit" }
+    let res = tg_format_card(
+      message,
+      card_opt,
+      reply_hint="Reply to this message to answer",
+      multi_hint="Multiple choices allowed — reply to this message with the numbers or option labels",
+      confirm=confirm,
+    )
+    let kb = match res.keyboard { Some(k) => k; None => proto::Json::Null }
+    let got = canon_json(proto::obj([("text", proto::js(res.text)), ("keyboard", kb)]))
+    let want = canon_json(proto::jget(item, "out").unwrap_or(proto::Json::Null))
+    ck(got == want, "card[" + name + "]: got=" + got + "\nwant=" + want)
+    checked = checked + 1
+  }
+  ck(checked == 7 && skipped_login == 3, "cards coverage: checked=" + checked.to_string() + " skipped_login=" + skipped_login.to_string())
 }
 
 test "connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and structured events" {
@@ -424,6 +477,51 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   ]))
   ck(lp.is_done() && hh_long.sent.length() == 2, "long text + attachment sent in 2 calls")
   ck(hh_long.sent[0].url == tg_url("sendMessage") && hh_long.sent[1].url == tg_url("sendPhoto"), "full text precedes photo")
-  ck(hh.assert_no_secret_leak().is_ok() && hh_retry.assert_no_secret_leak().is_ok() && hh_ma.assert_no_secret_leak().is_ok() && hh_long.assert_no_secret_leak().is_ok(), "zero secret leaks")
-  ck(hh.violations.length() == 0 && hh_retry.violations.length() == 0 && hh_ma.violations.length() == 0 && hh_long.violations.length() == 0, "zero violations")
+
+  // 5) cards.close (`action: "ended"`) clears inline_keyboard without sending a follow-up message.
+  let hh_close = new_harness()
+  hh_close.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  let cr = hh_close.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("messageId", proto::js("905")),
+      ("action", proto::js("ended")),
+      ("reason", proto::js("superseded")),
+      ("card", proto::obj([("type", proto::js("options"))])),
+      ("choice", proto::js("")),
+    ])),
+  ]))
+  ck(cr.is_done() && hh_close.sent.length() == 1, "card close sends only editMessageReplyMarkup")
+  ck(hh_close.sent[0].url == tg_url("editMessageReplyMarkup") && hh_close.sent[0].body.contains("\"inline_keyboard\":[]"), "card close clears inline_keyboard")
+
+  // 6) Unbound user sending /start CODE or /start gets user-ID guidance, emits NO connect_event (no allowlist bypass);
+  //    bound user sending /start CODE is ignored without replying or emitting a message.
+  let hh_pair = new_harness()
+  hh_pair.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_pair.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_pair.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":950}}")
+  hh_pair.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":5,\"from\":{\"id\":999,\"is_bot\":false,\"first_name\":\"Eve\"},\"chat\":{\"id\":999,\"type\":\"private\"},\"text\":\"/start K7Q2M9XA\"}},{\"update_id\":101,\"message\":{\"message_id\":6,\"from\":{\"id\":998,\"is_bot\":false,\"first_name\":\"Dan\"},\"chat\":{\"id\":998,\"type\":\"private\"},\"text\":\"/start\"}},{\"update_id\":102,\"message\":{\"message_id\":7,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Owner\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"/start K7Q2M9XA\"}}]}")
+  hh_pair.route_asked("POST", tg_url("getUpdates"), "\"offset\":103", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_pair.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "pair poll handled")
+  let mut pair_msg_events = 0
+  for ev in hh_pair.connect_events {
+    if proto::jstr_or(ev, "type", "") != "status" { pair_msg_events = pair_msg_events + 1 }
+  }
+  ck(pair_msg_events == 0, "pairing inputs emit zero inbound message events")
+  let mut pair_replies = 0
+  let mut bound_replies = 0
+  for s in hh_pair.sent {
+    if s.url == tg_url("sendMessage") {
+      if (s.body.contains("999") || s.body.contains("998")) && s.body.contains("allowedUserIds") {
+        pair_replies = pair_replies + 1
+      }
+      if s.body.contains("\"chat_id\":\"42\"") {
+        bound_replies = bound_replies + 1
+      }
+    }
+  }
+  ck(pair_replies == 2 && bound_replies == 0, "unbound /start CODE and /start got user-ID reply, bound ignored: " + pair_replies.to_string() + "/" + bound_replies.to_string())
+
+  ck(hh.assert_no_secret_leak().is_ok() && hh_retry.assert_no_secret_leak().is_ok() && hh_ma.assert_no_secret_leak().is_ok() && hh_long.assert_no_secret_leak().is_ok() && hh_close.assert_no_secret_leak().is_ok() && hh_pair.assert_no_secret_leak().is_ok(), "zero secret leaks")
+  ck(hh.violations.length() == 0 && hh_retry.violations.length() == 0 && hh_ma.violations.length() == 0 && hh_long.violations.length() == 0 && hh_close.violations.length() == 0 && hh_pair.violations.length() == 0, "zero violations")
 }
