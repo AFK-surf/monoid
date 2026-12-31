@@ -74,7 +74,7 @@ app_dlls() {
   echo stillfail_shell.dll
   echo ghostty-vt.dll
 }
-# bundled pinned Skydive helper (v0.2.4, win32-x64 only) placed anonymously beside the app exe
+# bundled pinned Skydive helper (v0.2.5, win32-x64 only) placed anonymously beside the app exe
 skydive_fetch_into() {
   local dest=$1
   [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ] || return 0

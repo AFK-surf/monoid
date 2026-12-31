@@ -402,7 +402,7 @@ else
     (cd "$SF_SRC" && node scripts/app-station.ts "$APPDIR/Contents/Resources/station" darwin-arm64 "$channel") || exit 1
   fi
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
-  # Bundle pinned Skydive helper (v0.2.4) anonymously into Contents/Helpers unless opted out.
+  # Bundle pinned Skydive helper (v0.2.5) anonymously into Contents/Helpers unless opted out.
   if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
     skydive_stage=$(mktemp -d "$OUT/.skydive.XXXXXX")
     if ! bash "$D/fetch-skydive.sh" darwin-arm64 "$skydive_stage"; then
