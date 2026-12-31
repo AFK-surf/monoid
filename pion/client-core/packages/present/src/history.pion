@@ -143,13 +143,17 @@ fn agents_of_entry(
       return next_label
     }
     let text = hw_s(e, "text")
-    match g_hi_aid.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(aid) => out.set(aid, label); None => () }
-      None => ()
+    if hf_may_have_agent_id(text) {
+      match g_hi_aid.captures(text) {
+        Some(c) => match hi_cap(c, 1) { Some(aid) => out.set(aid, label); None => () }
+        None => ()
+      }
     }
-    match g_hi_chat_key.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(k) => out.set(k, label); None => () }
-      None => ()
+    if text.contains("/chats/c-") {
+      match g_hi_chat_key.captures(text) {
+        Some(c) => match hi_cap(c, 1) { Some(k) => out.set(k, label); None => () }
+        None => ()
+      }
     }
   } else if kind == "user" && hw_s(e, "text").contains("<task-notification>") {
     for m in g_hi_notification.captures_iter(hw_s(e, "text")) {
@@ -278,12 +282,9 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
   let lang = cx.lang
   match memo {
     Some(m) => {
-      let sig = history_signature(cx)
-      let sig_same = base_codec::json_eq(sig, m.signature)
-      if sig_same {
-        hf_prefetch_memo_deps(m, md_preload, prefetch_chat_titles)
-      }
-      match m.take_page(held, from, cx, log, sig, sig_same) { Some(page) => return page; None => () }
+      let sig_same = match m.signature { Some(s) => s.matches(cx); None => false }
+      if sig_same { hf_prefetch_memo_deps(m, md_preload, prefetch_chat_titles) }
+      match m.take_page(held, from, cx, log, sig_same) { Some(page) => return page; None => () }
     }
     None => ()
   }
