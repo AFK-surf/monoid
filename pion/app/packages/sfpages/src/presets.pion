@@ -2942,14 +2942,19 @@ fn preset_station_open(src : sfbase::Source, address : String, stations : Preset
       }
     }
   }
+  let sheet_multi_end = fn(h : view::View) {
+    if !sf::in_dialog_node(h) {
+      sp_multi_text_btn_node(h, fn() { multi_on.get() }, on_toggle_multi)
+    }
+  }
   if signals::untracked(stations_fn).length() >= station_table_from {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
       station_many_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, on_toggle_multi=on_toggle_multi)
-    }, from=.Unanchored, w=740.0, wide=true, hugs_centred=true, foot=footer, foot_visible=show_done)
+    }, from=.Unanchored, w=740.0, wide=true, hugs_centred=true, head_end=sheet_multi_end, foot=footer, foot_visible=show_done)
   } else {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
       station_few_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, on_toggle_multi=on_toggle_multi)
-    }, from=from, w=420.0, foot=footer, foot_visible=show_done)
+    }, from=from, w=420.0, heads_itself=true, head_end=sheet_multi_end, foot=footer, foot_visible=show_done)
   }
 }
 

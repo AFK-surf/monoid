@@ -640,6 +640,11 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       }
     }
   }
+  let sheet_multi_end = fn(h : view::View) {
+    if !sf::in_dialog_node(h) {
+      sp_multi_text_btn_node(h, fn() { multi_on.get() }, on_toggle_multi)
+    }
+  }
   if init_stations.length() < station_table_from {
     let side : view::Side = match from {
       sf::Anchor::Node(b) => choice_side(.Node(b))
@@ -647,7 +652,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     }
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
       station_few_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, sides=8.0, on_reset=on_reset_preset(close), show_reset=narrowed) })
-    }, from=from, side=side, w=420.0, foot=footer, foot_visible=show_done)
+    }, from=from, side=side, w=420.0, heads_itself=true, head_end=sheet_multi_end, foot=footer, foot_visible=show_done)
   } else {
     let keys = (match from {
       sf::Anchor::Node(b) => b.focus_shown()
@@ -656,7 +661,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     ui::screen_reader_on()
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
       station_many_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, on_reset=on_reset_preset(close), show_reset=narrowed) })
-    }, from=.Unanchored, opener?=if keys { Some(from) } else { Option::None }, w=740.0, wide=true, hugs_centred=true, foot=footer, foot_visible=show_done)
+    }, from=.Unanchored, opener?=if keys { Some(from) } else { Option::None }, w=740.0, wide=true, hugs_centred=true, head_end=sheet_multi_end, foot=footer, foot_visible=show_done)
   }
 }
 
@@ -1024,12 +1029,24 @@ fn station_few_picker_node(
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let is_all = fn() { mode_sig.get() == "all" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
+  let in_pop = sf::in_small_panel_node(n)
+  let sel_labels = fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }
+  let has_tags = fn() { !sp_collect_tags_with_selected(stations_fn(), sel_labels()).is_empty() }
   match banner { Some(b) => b(n); None => () }
   if !restricted {
-    sp_all_row_node(n, all_count, is_all, fn() { !stations_fn().is_empty() || !sp_collect_tags_with_selected(stations_fn(), labels_sig.get()).is_empty() }, on_all)
-    sp_tag_selector_node(n, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag, sides=8.0)
+    if in_pop {
+      sp_tag_selector_node(n, stations_fn, sel_labels, on_toggle_tag, sides=8.0, all_count=all_count, is_all=is_all, on_all=on_all, divider=true, trailing=fn(end_host) {
+        sp_multi_text_btn_node(end_host, fn() { multi_on.get() }, toggle_multi)
+      })
+      n.show(at_once=true, has_tags, fn(sh) {
+        sp_section_head_node(sh, fn() { multi_on.get() }, toggle_multi, sides=8.0)
+      }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    } else {
+      sp_tag_selector_node(n, stations_fn, sel_labels, on_toggle_tag, sides=8.0, all_count=all_count, is_all=is_all, on_all=on_all, divider=true)
+    }
+  } else if in_pop {
+    sp_section_head_node(n, fn() { multi_on.get() }, toggle_multi, sides=8.0)
   }
-  sp_multi_toggle_row_node(n, fn() { multi_on.get() }, toggle_multi, sides=8.0)
   let rows_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let rows_most = station_rows_held(n, rows_ref, fn() { stations_fn().length() }, asked=fn() { "" }, when=fn(_) { true })
   let scroll = view::Scroll::new()
@@ -1214,26 +1231,22 @@ fn station_many_picker_node(
       }
     },
   }
+  let sel_labels = fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }
   if sf::in_dialog_node(n) {
     match banner { Some(b) => b(n); None => () }
     sp_wide_table_node(n, list, role, pill=fn(top) {
-      if !restricted {
-        sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.allStationsCount", args=[("n", all_count().to_string())]) }, "agent", is_all, on_all)
-      }
-      sp_neutral_pill_node(top, fn() { sf::t("web-main.newChat.multiSelect") }, "", fn() { multi_on.get() }, toggle_multi, show_check=false)
+      sp_multi_text_btn_node(top, fn() { multi_on.get() }, toggle_multi)
     }, tags=fn(b) {
       if !restricted {
-        sp_tag_selector_node(b, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
+        sp_tag_selector_node(b, stations_fn, sel_labels, on_toggle_tag, all_count=all_count, is_all=is_all, on_all=on_all)
       }
     })
   } else {
     sp_narrow_drawer_node(n, list, role, head=Some(fn(a) {
       match banner { Some(b) => b(a); None => () }
       if !restricted {
-        sp_all_row_node(a, all_count, is_all, fn() { list.visible_indices.get().length() > 0 }, on_all)
-        sp_tag_selector_node(a, stations_fn, fn() { if mode_sig.get() == "labels" { labels_sig.get() } else { [] } }, on_toggle_tag)
+        sp_tag_selector_node(a, stations_fn, sel_labels, on_toggle_tag, all_count=all_count, is_all=is_all, on_all=on_all, divider=true)
       }
-      sp_multi_toggle_row_node(a, fn() { multi_on.get() }, toggle_multi)
     }))
   }
 }

@@ -387,106 +387,124 @@ fn sp_collect_tags_with_selected(stations : Array[codec::Json], selected : Array
   out
 }
 
-/// Neutral gray background fill for selected rows/pills/chips (never harsh blue).
+/// Neutral gray background fill for selected rows/checkboxes (never harsh blue).
 /// Uses a gentle tint in light mode so amber meter text keeps >=4.5:1 WCAG contrast on selected rows.
 fn sp_neutral_on_bg() -> Int64 {
   let t = sf::theme()
   if t.dark { t.p.chip } else { sf::mix_seen(t.p.selected, 0.72, t.p.bg) }
 }
 
-/// Neutral pill button used in the wide table top bar (`全部 (N)`, `多选`).
-fn sp_neutral_pill_node(top : view::View, label : () -> String, icon : String, on : () -> Bool, press : () -> Unit, reach? : Double, show_check? : Bool) -> Unit {
-  let height = reach.unwrap_or(sf::menu_row_min)
-  let show_check = show_check.unwrap_or(true)
-  let on_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  sf::action_box_node(top, label, fn(_) { press() }, check=fn() { if on() { view::Check::On } else { .Off } }, fn(btn) {
-    btn.reacts(on, at_start=false, fn(v) {
-      on_w.go_ms(btn, if v { 1.0 } else { 0.0 }, sf::dur_ms)
-    })
-    let lit = fn() { !on() && (sf::hovered_in_node(btn) || btn.focus_shown()) }
-    btn.row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .height(.Is(Some(height)), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .gap(.Is(5.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .radius(.By(fn() { sf::word_key_corner(height) }), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .edge(.By(fn() {
-      let p = sf::theme().p
-      (sf::comma_control_edge_w, sf::mix_seen(p.line_strong, on_w.shown(btn), p.line))
-    }), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .ground(.By(fn() {
-      let t = sf::theme()
-      let off = if lit() { t.p.hover } else { 0L }
-      sf::mix_seen(sp_neutral_on_bg(), on_w.shown(btn), off)
-    }), loc="src/sfpages/station_picker_node.pion@stillfail")
-    |> ignore
-    sf::rippled_node(btn, press, sf::word_key_corner(height), label, loc="src/sfpages/station_picker_node.pion@stillfail")
-    if icon != "" {
-      sf::icon_node(btn, icon, 13.0, .By(fn() {
+/// Borderless quiet text toggle button for `多选` (subtle neutral backing when active).
+fn sp_multi_text_btn_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit) -> Unit {
+  let on_w = motion::NodeWay::new(if signals::untracked(multi_on) { 1.0 } else { 0.0 })
+  let label = fn() { sf::t("web-main.newChat.multiSelect") }
+  sf::action_box_node(parent, label, fn(_) { toggle() }, check=fn() { if multi_on() { view::Check::On } else { .Off } }, fn(hit) {
+    hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
+    .min_height(.By(fn() { Some(if remote_key_finger() { 36.0 } else { 26.0 }) })) |> ignore
+    hit.reacts(multi_on, at_start=false, fn(v) { on_w.go_ms(hit, if v { 1.0 } else { 0.0 }, sf::dur_ms) })
+    hit.box(fn(pill) {
+      let lit = fn() { !multi_on() && (sf::hovered_in_node(hit) || hit.focus_shown()) }
+      pill.row(.Is(true)).height(.Is(Some(26.0))).lines_up(.Is(Some(.Middle)))
+      .padding(.Is((8.0, 0.0, 8.0, 0.0)))
+      .radius(.By(fn() { sf::word_key_corner(26.0) }))
+      .ground(.By(fn() {
+        let t = sf::theme()
+        let off = if lit() { t.p.hover } else { 0L }
+        sf::mix_seen(sp_neutral_on_bg(), on_w.shown(hit), off)
+      })) |> ignore
+      sf::words_node(pill, label, fn() { if multi_on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      .ink(.By(fn() {
         let p = sf::theme().p
-        sf::mix(p.text, on_w.shown(btn), p.muted)
-      }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-    }
-    sf::words_node(btn, label, fn() { if on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    .ink(.By(fn() {
-      let p = sf::theme().p
-      sf::mix(p.text, on_w.shown(btn), if lit() { p.text } else { p.muted })
-    })) |> ignore
-    if show_check {
-      btn.show(at_once=true, on, fn(c) {
-        c.row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-        sf::icon_node(c, "check", 12.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    }
-  }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  |> ignore
+        sf::mix(p.text, on_w.shown(hit), if lit() { p.text } else { p.muted })
+      })) |> ignore
+    }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
 }
 
-/// Restrained horizontal tag strip (hidden when workspace has zero labels and none selected).
-/// `工作区白名单` always sorts first.
+/// Compact section header row (`Station` left, quiet `多选` toggle right) with zero extra vertical clutter.
+fn sp_section_head_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit, sides? : Double) -> Unit {
+  let pad_x = match sides { Some(s) => s, None => 0.0 }
+  parent.box(fn(bar) {
+    bar.row(.Is(true)).lines_up(.Is(Some(.Middle))).justify(.Between)
+    .padding(.Is((pad_x, 2.0, pad_x, 2.0)))
+    |> ignore
+    sf::words_node(bar, fn() { "Station" }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    .shrink(.Is(0.0))
+    .ink(.By(fn() { sf::theme().p.subtle }))
+    |> ignore
+    sp_multi_text_btn_node(bar, multi_on, toggle)
+  }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+}
+
+/// Unified wrapping chip group (`全部 N` first when provided, followed by workspace tags with no icons).
+/// Never clips tags horizontally; wraps cleanly at 320px/390px/420px/740px.
 fn sp_tag_selector_node(
   parent : view::View,
   stations : () -> Array[codec::Json],
   selected : () -> Array[(String, String)],
   on_toggle : ((String, String)) -> Unit,
   sides? : Double,
+  all_count? : () -> Int,
+  is_all? : () -> Bool,
+  on_all? : () -> Unit,
+  trailing? : (view::View) -> Unit,
+  divider? : Bool,
 ) -> Unit {
   let tags_c = signals::computed_by(fn(_) { sp_collect_tags_with_selected(stations(), selected()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let matched_c = signals::computed(fn(_) { sp_labels_match_count(stations(), selected()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  parent.show(at_once=true, fn() { !tags_c.get().is_empty() }, fn(wrap) {
+  let has_all = all_count is Some(_) && on_all is Some(_)
+  let show_divider = divider.unwrap_or(false)
+  let show_wrap = fn() { has_all || !tags_c.get().is_empty() }
+  parent.show(at_once=true, show_wrap, fn(wrap) {
     let pad_x = match sides { Some(s) => s, None => 0.0 }
     wrap.box(fn(box) {
-      box.gap(.Is(6.0)).padding(.Is((pad_x, 6.0, pad_x, 6.0))) |> ignore
+      box.gap(.Is(6.0)).padding(.Is((pad_x, 4.0, pad_x, if show_divider { 2.0 } else { 6.0 }))) |> ignore
       box.show(at_once=true, fn() { selected().length() >= 2 }, fn(hdr) {
-        hdr.row(.Is(true)).gap(.Is(5.0)).lines_up(.Is(Some(.Middle))) |> ignore
-        sf::icon_node(hdr, "tag", 12.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+        hdr.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
         sf::words_node(hdr, fn() { sf::t("web-main.newChat.byTagMatched", args=[("n", matched_c.get().to_string())]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_picker_node.pion@stillfail")
-      let scroll = view::Scroll::across()
-      box.box(fn(strip) {
-        strip.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
-          row.row(.Is(true)).gap(.Is(6.0)) |> ignore
-          row.each(fn() { tags_c.get() }, fn(item) { item.0.0 + "\u{0}" + item.0.1 }, fn(chip_host, item) {
-            let kv = signals::untracked(fn() { item.get().0 })
-            let count_s = fn() { item.get().1.to_string() }
-            let chosen = fn() { sp_labels_has(selected(), kv) }
-            sp_tag_chip_node(chip_host, sp_label_text(kv), count_s, chosen, fn() { on_toggle(kv) })
-          })
-        }) |> ignore
-        sf::scroll_fades_across(strip, scroll, start_in=fn() { 0.0 }, end_in=fn() { 0.0 })
+      let single_all_row = fn() { has_all && trailing is Some(_) && tags_c.get().is_empty() }
+      box.box(fn(row) {
+        row.row(.Is(true)).wraps(.By(fn() { if single_all_row() { Option::None } else { Some(6.0) } })).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))) |> ignore
+        match (all_count, is_all, on_all) {
+          (Some(ac), Some(ia), Some(oa)) => sp_tag_chip_node(row, fn() { sf::t("web-main.newChat.allStationsShort") }, fn() { ac().to_string() }, ia, oa)
+          (Some(ac), None, Some(oa)) => sp_tag_chip_node(row, fn() { sf::t("web-main.newChat.allStationsShort") }, fn() { ac().to_string() }, fn() { false }, oa)
+          _ => ()
+        }
+        row.each(fn() { tags_c.get() }, fn(item) { item.0.0 + "\u{0}" + item.0.1 }, fn(chip_host, item) {
+          let kv = signals::untracked(fn() { item.get().0 })
+          let count_s = fn() { item.get().1.to_string() }
+          let chosen = fn() { sp_labels_has(selected(), kv) }
+          sp_tag_chip_node(chip_host, fn() { sp_label_text(kv) }, count_s, chosen, fn() { on_toggle(kv) })
+        })
+        match trailing {
+          Some(end_fn) => {
+            row.show(at_once=true, single_all_row, fn(end_host) {
+              end_host.grow(.Is(1.0)).row(.Is(true)).justify(.End).lines_up(.Is(Some(.Middle))) |> ignore
+              end_fn(end_host)
+            }, loc="src/sfpages/station_picker_node.pion@stillfail")
+          }
+          None => ()
+        }
       }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+    if show_divider {
+      wrap.box(fn(d) {
+        sf::style_node(d, fn() { sp_divider_wrap() }, loc="src/sfpages/station_picker_node.pion@stillfail")
+        d.padding(.Is((pad_x, 4.0, pad_x, 4.0))) |> ignore
+        d.box(fn(line) { sf::style_node(line, fn() { sf::rule_line }, loc="src/sfpages/station_picker_node.pion@stillfail") }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
 }
 
-/// Tag chip with neutral gray selected fill, ≥44pt mobile touch target, and smooth transition.
-fn sp_tag_chip_node(row : view::View, label : String, count : () -> String, chosen : () -> Bool, press : () -> Unit) -> Unit {
+/// Compact icon-free chip: soft neutral light fill when unselected, calm solid dark-neutral accent when selected.
+fn sp_tag_chip_node(row : view::View, label : () -> String, count : () -> String, chosen : () -> Bool, press : () -> Unit) -> Unit {
   let chosen_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
-  let said = fn() { label + " " + count() }
+  let said = fn() { label() + " " + count() }
   sf::action_box_node(row, said, fn(_) { press() }, selected=chosen, fn(hit) {
     hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
-    .min_height(.By(fn() { Some(if remote_key_finger() { sf::theme().items.least } else { 36.0 }) })) |> ignore
+    .min_height(.By(fn() { Some(if remote_key_finger() { 32.0 } else { 26.0 }) })) |> ignore
     hit.reacts(chosen, at_start=false, fn(on) {
       chosen_w.go_ms(hit, if on { 1.0 } else { 0.0 }, sf::dur_ms)
     })
@@ -494,119 +512,22 @@ fn sp_tag_chip_node(row : view::View, label : String, count : () -> String, chos
       let lit = fn() { sf::lit_in_node(hit) || hit.focus_shown() }
       let ink = fn() {
         let p = sf::theme().p
-        sf::mix(p.text, chosen_w.shown(hit), if lit() { p.text } else { p.muted })
+        sf::mix(p.bg, chosen_w.shown(hit), if lit() { p.text } else { p.text })
       }
-      pill.row(.Is(true)).height(.Is(Some(30.0))).lines_up(.Is(Some(.Middle)))
-      .padding(.Is((9.0, 0.0, 10.0, 0.0)))
-      .gap(.Is(5.0)).radius(.By(fn() { sf::word_key_corner(30.0) }))
-      .edge(.By(fn() {
-        let p = sf::theme().p
-        (sf::comma_control_edge_w, sf::mix_seen(p.line_strong, chosen_w.shown(hit), p.line))
-      }))
+      pill.row(.Is(true)).height(.Is(Some(26.0))).lines_up(.Is(Some(.Middle)))
+      .padding(.Is((9.0, 0.0, 9.0, 0.0)))
+      .gap(.Is(4.0)).radius(.By(fn() { sf::word_key_corner(26.0) }))
       .ground(.By(fn() {
         let t = sf::theme()
-        let off = if lit() { t.p.hover } else { 0L }
-        sf::mix_seen(sp_neutral_on_bg(), chosen_w.shown(hit), off)
+        let base_off = if t.dark { sf::mix_seen(t.p.text, 0.09, t.p.bg) } else { sf::mix_seen(t.p.text, 0.055, t.p.bg) }
+        let off = if lit() { sf::mix_seen(t.p.text, 0.11, t.p.bg) } else { base_off }
+        sf::mix_seen(t.p.text, chosen_w.shown(hit), off)
       })) |> ignore
-      sf::icon_node(pill, "tag", 12.0, .By(ink), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-      sf::words_node(pill, fn() { label }, fn() { if chosen() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail").words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
+      sf::words_node(pill, label, fn() { if chosen() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail").words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
       sf::words_node(pill, count, fn() { folder_count_quiet }, loc="src/sfpages/station_picker_node.pion@stillfail").words_optical_ink(.Is(true)).ink(.By(fn() {
         let p = sf::theme().p
-        sf::mix(p.muted, chosen_w.shown(hit), p.subtle)
+        sf::mix(sf::mix(p.bg, 0.72, p.text), chosen_w.shown(hit), p.subtle)
       })) |> ignore
-    }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-  }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-}
-
-/// Unified "All stations" top row for compact popover and narrow drawer (ignores empty `acceptAutoChats`).
-fn sp_all_row_node(parent : view::View, count : () -> Int, is_all : () -> Bool, has_below : () -> Bool, press : () -> Unit) -> Unit {
-  sf::action_box_node(parent, fn() { sf::t("web-main.newChat.allStations") }, fn(_) { press() }, check=fn() { if is_all() { view::Check::On } else { .Off } }, fn(row) {
-    sf::style_node(row, fn() { sp_compact_row().then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    row.ground(.By(fn() {
-      if is_all() {
-        sp_neutral_on_bg()
-      } else if sf::hovered_in_node(row) || row.focus_shown() {
-        sf::theme().p.hover
-      } else {
-        0L
-      }
-    }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-    sf::rippled_node(row, press, sf::menu_item_corner(), fn() { sf::t("web-main.newChat.allStations") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    row.box(fn(m) {
-      m
-      .width(.Is(Some(sp_mark_slot_w)), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .height(.By(fn() { Some(sf::theme().t.ui_line) }), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")
-      |> ignore
-      sf::icon_node(m, "agent", sp_mark_size, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    |> ignore
-    row.box(fn(col) {
-      sf::style_node(col, fn() { sp_compact_col() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
-      col.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-      col.box(fn(head) {
-        sf::style_node(head, fn() { sp_compact_head() }, loc="src/sfpages/station_picker_node.pion@stillfail")
-        sf::words_node(head, fn() { sf::t("web-main.newChat.allStations") }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-        |> ignore
-        head.show(at_once=true, is_all, fn(c) {
-          sf::icon_node(c, "check", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-        }, loc="src/sfpages/station_picker_node.pion@stillfail")
-      }, loc="src/sfpages/station_picker_node.pion@stillfail")
-      |> ignore
-      sf::words_node(col, fn() { sf::t("web-main.newChat.allStationsHint", args=[("n", count().to_string())]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  |> ignore
-  parent.show(at_once=true, has_below, fn(d) {
-    sf::style_node(d, fn() { sp_divider_wrap() }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    d.box(fn(line) { sf::style_node(line, fn() { sf::rule_line }, loc="src/sfpages/station_picker_node.pion@stillfail") }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-  }, loc="src/sfpages/station_picker_node.pion@stillfail")
-}
-
-/// Restrained compact header bar in narrow/mobile pickers housing the `多选` toggle on the right.
-fn sp_multi_toggle_row_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit, sides? : Double) -> Unit {
-  let pad_x = match sides { Some(s) => s, None => 0.0 }
-  parent.box(fn(bar) {
-    bar.row(.Is(true)).lines_up(.Is(Some(.Middle))).justify(.End)
-    .padding(.Is((pad_x, 0.0, pad_x, 2.0)))
-    |> ignore
-    let on_w = motion::NodeWay::new(if signals::untracked(multi_on) { 1.0 } else { 0.0 })
-    let label = fn() { sf::t("web-main.newChat.multiSelect") }
-    sf::action_box_node(bar, label, fn(_) { toggle() }, check=fn() { if multi_on() { view::Check::On } else { .Off } }, fn(hit) {
-      hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
-      .min_height(.By(fn() { Some(if remote_key_finger() { sf::theme().items.least } else { 36.0 }) })) |> ignore
-      hit.reacts(multi_on, at_start=false, fn(v) { on_w.go_ms(hit, if v { 1.0 } else { 0.0 }, sf::dur_ms) })
-      hit.box(fn(pill) {
-        let lit = fn() { !multi_on() && (sf::hovered_in_node(hit) || hit.focus_shown()) }
-        pill.row(.Is(true)).height(.Is(Some(28.0))).lines_up(.Is(Some(.Middle)))
-        .padding(.Is((10.0, 0.0, 10.0, 0.0)))
-        .radius(.By(fn() { sf::word_key_corner(28.0) }))
-        .edge(.By(fn() {
-          let p = sf::theme().p
-          (sf::comma_control_edge_w, sf::mix_seen(p.line_strong, on_w.shown(hit), p.line))
-        }))
-        .ground(.By(fn() {
-          let t = sf::theme()
-          let off = if lit() { t.p.hover } else { 0L }
-          sf::mix_seen(sp_neutral_on_bg(), on_w.shown(hit), off)
-        })) |> ignore
-        sf::words_node(pill, label, fn() { if multi_on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail")
-        .ink(.By(fn() {
-          let p = sf::theme().p
-          sf::mix(p.text, on_w.shown(hit), if lit() { p.text } else { p.muted })
-        })) |> ignore
-      }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
 }
