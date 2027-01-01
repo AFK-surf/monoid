@@ -494,6 +494,11 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
     }
     changed = 1
+  } else if stmt == "DELETE FROM meta WHERE key = ?" {
+    if param_str(p, 0) == CHAT_MADE_KEY {
+      self.chat_made = ""
+    }
+    changed = 1
   } else if stmt == sql_chat_columns_derive() {
     changed = self.chats.length()
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'" || stmt == "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'said_station_at'" {

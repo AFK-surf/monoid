@@ -960,6 +960,15 @@ test "opened_rowid_upgrade R5: coexisting live and _was tables drop rewritten tr
       store::MaintStepped::More(m) => if !m { break }
     }
   }
+  oru_must(!oru_has_obj(db1, "table", "chat_opened_named_was") && !oru_has_obj(db1, "table", "chat_opened_edge_was"), "both _was tables dropped after drain")
+  oru_ok(db1.exec(
+    "INSERT INTO chat (station, archived, id, ord, thread, session, title, archived_mark, mine, made, json) " +
+    "VALUES ('ws/s1', 0, 'c-post', 3, 3, 'sess-post', 't-post', 0, 0, 1, '{}')",
+  ), "INSERT INTO chat succeeds on same handle after drain")
+  oru_ok(db1.exec(
+    "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) " +
+    "VALUES ('ws/s1', 'req-post', 1, 0, 'c-post', 't-post', 3, 0, 0, '{}')",
+  ), "INSERT INTO chat_opened_named succeeds on same handle after drain")
   db1.close()
 
   let db2 = oru_ok(store::open_account_db(s.sh, name), "reopen after drain").db

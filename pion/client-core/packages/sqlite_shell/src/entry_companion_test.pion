@@ -366,3 +366,36 @@ test "trigger compat rejects future .heic trigger drift and resets backfill curs
   rebuilt.close()
   s.dispose()
 }
+
+test "entry_media_open propagates SQLITE_CORRUPT and rolls back trigger upgrade" {
+  let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "ec-media-corrupt"
+  let db = ec_open(s, name)
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "DROP TRIGGER entry_media_set")
+  ec_exec(db, pre_set)
+  db.close()
+
+  let fsh = oru_fault_shell(s, "CREATE TRIGGER entry_media_set", "SQLITE_CORRUPT: database disk image is malformed", false)
+  match store::open_account_db(fsh, name) {
+    sql::SqlResult::Ok(_) => panic("expected SQLITE_CORRUPT from entry_media_open to return Err")
+    sql::SqlResult::Err(e) => {
+      let msg = e.to_string()
+      ec_must(msg.contains("malformed") || msg.contains("CORRUPT") || msg.contains("corrupt"), "expected corrupt err: " + msg)
+    }
+  }
+
+  let raw = match sql::Sql::open(s.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("raw open after rollback: " + e.message)
+  }
+  let trig_rows = match raw.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'entry_media_set'") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("read trigger sql: " + e.message)
+  }
+  ec_must(trig_rows.length() == 1 && sql::col_text(trig_rows[0], 0) == pre_set, "rollback preserved original entry_media_set trigger")
+  ec_must(ec_count(raw, "SELECT count(*) FROM entry_media") == 1, "rollback preserved entry_media row")
+  raw.close()
+  s.dispose()
+}
