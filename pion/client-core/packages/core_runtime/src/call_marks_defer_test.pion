@@ -879,6 +879,11 @@ test "overlay chatWatch: online chat.archive and decision.answer close fg skip b
   pf_send("{\"id\":97,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
   let hits_f = overlay_count_bound_sql(ran_f, from_f)
   let total_f = ran_f.length() - from_f
-  must_hold(hits_f == 2 && total_f == 13, "full dispatch online chat.archive fg must keep preexisting 2 overlay_chat lookups (13 total), got " + hits_f.to_string() + " of " + total_f.to_string())
+  let mut chg_f = 0
+  for i in from_f..<ran_f.length() {
+    if ran_f[i].contains("FROM changing") { chg_f += 1 }
+  }
+  must_hold(chg_f == 0, "full dispatch online chat.archive fg must run 0 FROM changing re-reads, got " + chg_f.to_string())
+  must_hold(hits_f == 2 && total_f == 12, "full dispatch online chat.archive fg must keep preexisting 2 overlay_chat lookups (12 total), got " + hits_f.to_string() + " of " + total_f.to_string())
   overlay_stop(sf)
 }

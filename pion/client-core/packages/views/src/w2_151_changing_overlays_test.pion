@@ -151,7 +151,7 @@ test "w2_151 real SQLite: bijection, hits, cross-API sharing, mutation isolation
   w2151v_must(w2151v_count_changing_queries(sh, at_ro) == 2, "read-only bypasses cache")
   db.set_read_only(false)
 
-  // Bounds: 64 rows cached, 65 rows fail-open, >65536 encoded bytes fail-open.
+  // Bounds: 64 rows in small cache, 65 rows and 65540 B row cached in large tier, >512 rows fail-open.
   for i in 0..<64 {
     w2151v_put(db, "ws/cap64", i, "{}")
   }
@@ -166,7 +166,7 @@ test "w2_151 real SQLite: bijection, hits, cross-API sharing, mutation isolation
   let at_65 = sh.ran.length()
   let r65a = cab_ok(store::changing_for_chat_row(db, "ws/cap65"))
   let r65b = cab_ok(store::changing_for_chat_row(db, "ws/cap65"))
-  w2151v_must(r65a.length() == 65 && r65b.length() == 65 && w2151v_count_changing_queries(sh, at_65) == 2, "65 rows fail-open uncached")
+  w2151v_must(r65a.length() == 65 && r65b.length() == 65 && w2151v_count_changing_queries(sh, at_65) == 1, "65 rows cached in large tier")
 
   let huge_json = w2151v_repeat("x", 65540)
   w2151v_put(db, "ws/huge", 1, huge_json)
@@ -174,7 +174,15 @@ test "w2_151 real SQLite: bijection, hits, cross-API sharing, mutation isolation
   let ha = cab_ok(store::changing_for_chat_row(db, "ws/huge"))
   let hb = cab_ok(store::changing_for_chat_row(db, "ws/huge"))
   w2151v_must(ha.length() == 1 && hb.length() == 1 && ha[0].json == huge_json && hb[0].json == huge_json, "huge row intact")
-  w2151v_must(w2151v_count_changing_queries(sh, at_huge) == 2, "huge row fail-open uncached")
+  w2151v_must(w2151v_count_changing_queries(sh, at_huge) == 1, "65540 B row cached in large tier")
+
+  for i in 0..<513 {
+    w2151v_put(db, "ws/cap513", i, "{}")
+  }
+  let at_513 = sh.ran.length()
+  let r513a = cab_ok(store::changing_for_chat_row(db, "ws/cap513"))
+  let r513b = cab_ok(store::changing_for_chat_row(db, "ws/cap513"))
+  w2151v_must(r513a.length() == 513 && r513b.length() == 513 && w2151v_count_changing_queries(sh, at_513) == 2, "513 rows fail-open uncached")
 
   // Real-SQLite 1,000-read A/B count on non-empty station `ws/special`.
   db.invalidate_caches()

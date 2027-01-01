@@ -47,6 +47,7 @@ struct OverlaySlot {
   mut changing : Array[store::ChangingRow]
   mut changing_parsed_gen : Int64
   mut changing_parsed : Array[(store::ChangingRow, base_codec::Json)]
+  changing_parsed_by_key : Map[String, (String, Option[base_codec::Json])]
 }
 
 fn OverlaySlot::new() -> OverlaySlot {
@@ -55,7 +56,7 @@ fn OverlaySlot::new() -> OverlaySlot {
     apart_guard: store::DbGuard::new(OVERLAY_APART), apart_narrowed: false, apart: [],
     pending_guard: store::DbGuard::new(OVERLAY_PENDING), pending: [],
     changing_guard: store::DbGuard::new(OVERLAY_CHANGING), changing: [],
-    changing_parsed_gen: -1L, changing_parsed: [],
+    changing_parsed_gen: -1L, changing_parsed: [], changing_parsed_by_key: Map::new(),
   }
 }
 
@@ -303,10 +304,40 @@ fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : A
       let valid = memo.same_db(db) && slot.changing_guard.is_current(db)
       if !valid || slot.changing_parsed_gen < 0L || slot.changing_parsed_gen != cur_gen {
         let parsed : Array[(store::ChangingRow, base_codec::Json)] = []
+        let cache = slot.changing_parsed_by_key
+        let keep_cache = slot.changing.length() > 0 && slot.changing.length() <= 256
+        let live_keys : Map[String, Bool] = Map::new()
         for row in slot.changing {
+          let rk = row.station + "\u{1}" + row.id.to_string()
+          if keep_cache {
+            live_keys.set(rk, true)
+            match cache.get(rk) {
+              Some((saved_raw, saved_opt)) if saved_raw == row.json => {
+                match saved_opt {
+                  Some(j) => parsed.push((row, j))
+                  None => ()
+                }
+                continue
+              }
+              _ => ()
+            }
+          }
           let j = parse_json_or_null(row.json)
-          if j_bool(j, "restoreGuard") { continue }
-          parsed.push((row, j))
+          let keep_opt = if j_bool(j, "restoreGuard") { None } else { Some(j) }
+          if keep_cache { cache.set(rk, (row.json, keep_opt)) }
+          match keep_opt {
+            Some(v) => parsed.push((row, v))
+            None => ()
+          }
+        }
+        if !keep_cache {
+          cache.clear()
+        } else if cache.length() > live_keys.length() {
+          let stale : Array[String] = []
+          for k in cache.keys() {
+            if !live_keys.contains(k) { stale.push(k) }
+          }
+          for k in stale { cache.remove(k) }
         }
         if valid {
           slot.changing_parsed = parsed
