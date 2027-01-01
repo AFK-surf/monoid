@@ -302,7 +302,7 @@ test "standalone sleep: every busy signal individually blocks at idle_ms thresho
   })
   ss_assert_busy_blocks_at_threshold(w, "pool_waiting_close", fn(p) {
     let pc = ss_dummy_pool_conn(0)
-    pc.waiting_close.push(WaitingClose::{ exchange: ss_dummy_exchange(1L), err: "closed", deadline: 99999L, pre_write: true })
+    pc.waiting_close.push(WaitingClose::{ exchange: ss_dummy_exchange(1L), err: "closed", deadline: 99999L, pre_write: true, closed_err: false })
     p.net.pool.conns.set("k1", pc)
   }, fn(p) {
     let _ = p.net.pool.conns.remove("k1")

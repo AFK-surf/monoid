@@ -830,6 +830,12 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       }
       continue
     }
+    if q.pooled && q.connection >= 0L {
+      match self.pool_find_conn(q.connection) {
+        Some(pc) if pc.front_closed_queued && !pc.closed_heard => continue
+        _ => ()
+      }
+    }
     self.remove_active(q)
     if q.stage is WriteBody && q.stream >= 0L {
       let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_FAILED))
