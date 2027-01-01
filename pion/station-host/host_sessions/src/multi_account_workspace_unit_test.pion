@@ -126,7 +126,7 @@ test "workspace_profile_refusal_code precedence, repick noProfileLent, and post_
     Ok(_) => panic("repick on W2 with only lent-for-W1 profile must fail")
   }
 
-  // 5) post_run_switch_notice: same-runtime -> runAccountChanged; cross-runtime -> runChanged with change JSON.
+  // 5) post_run_switch_notice: same-runtime -> nothing; cross-runtime -> runChanged with change JSON.
   debug_assert(
     db.exec(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,runtime_session_id,workspace,token,created_at,last_active_at,ws) VALUES('s-sw','ember','s-sw','claude','cc','rs-1','/w','t',1,1,'W1');" +
@@ -142,11 +142,10 @@ test "workspace_profile_refusal_code precedence, repick noProfileLent, and post_
   let run = RunShown::{ ..RunShown::empty(), runtime: "claude", profile: "cc", account: Some("first") }
   post_run_changed_notice(None, db, dir, "s-sw", run, RunShown::{ ..run, profile: "cc2", account: Some("second") }, 300L)
   let rows = match db.all("SELECT text, notice, change FROM entries WHERE thread=1 ORDER BY n ASC", []) { Ok(r) => r; Err(e) => panic(e.message) }
-  debug_assert(rows.length() == 3, "3 switch notices recorded")
-  debug_assert(text_column(rows[2], "notice").contains("station.notice.accountChosen"), "a chosen account is accountChosen")
-  debug_assert(text_column(rows[0], "notice").contains("station.notice.runAccountChanged"), "same-rt is runAccountChanged")
-  debug_assert(text_column(rows[1], "notice").contains("station.notice.runChanged"), "cross-rt is runChanged")
-  let ch = text_column(rows[1], "change")
+  debug_assert(rows.length() == 2, "same-rt is not said")
+  debug_assert(text_column(rows[0], "notice").contains("station.notice.runChanged"), "cross-rt is runChanged")
+  debug_assert(text_column(rows[1], "notice").contains("station.notice.accountChosen"), "a chosen account is accountChosen")
+  let ch = text_column(rows[0], "change")
   debug_assert(ch.contains("\"runtime\":\"claude\"") && ch.contains("\"runtime\":\"codex\""), "cross-rt change payload carries was/now: " + ch)
 
   store.close()

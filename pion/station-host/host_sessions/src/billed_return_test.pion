@@ -66,7 +66,7 @@ test "a chat another runtime's key took on goes back to a subscription with some
   jno_rm_dir(dir)
 }
 
-test "a chat on a key goes back to its own runtime's subscription only with something left, and is told" (w : World) {
+test "a chat on a key goes back to its own runtime's subscription only with something left, its chat told nothing" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("billed-return-same")
   let st = jno_open_mem()
@@ -81,8 +81,7 @@ test "a chat on a key goes back to its own runtime's subscription only with some
   }
   debug_assert(before(98) == "or", "98% used: it stays")
   debug_assert(before(10) == "cc", "back")
-  let said = brt_said(db)
-  debug_assert(said.length() == 1 && said[0].contains("station.notice.runAccountChanged"), "told: " + said.join("|"))
+  debug_assert(brt_said(db).length() == 0, "its chat is told nothing")
   st.close()
   jno_rm_dir(dir)
 }
@@ -106,28 +105,6 @@ test "a chat on a key stays on it while too many run on its subscription, unless
   jno_must_run(db, "UPDATE sessions SET profile='or' WHERE key='s1'", [])
   for i in 0..<9 { let _ = owner.active.remove("h" + i.to_string()) }
   debug_assert(back([]) == Some("cc"), "back once there is room")
-  st.close()
-  jno_rm_dir(dir)
-}
-
-test "another account before a chat's first process opens is not said; one in a conversation, or a person chose, is" (w : World) {
-  station_sys::set_world(w)
-  let dir = scratch("first-pick-quiet")
-  let st = jno_open_mem()
-  let db = st.db
-  brt_seed(db, "s1", "claude", "cc", "")
-  let say = fn(asked : Bool) -> Int { post_account_switch_notice(None, db, dir, "s1", "first", "second", 100L, asked~); brt_said(db).length() }
-  debug_assert(say(false) == 0, "no process of it opened yet")
-  // (a process started ahead of the first message is no conversation either)
-  jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs' WHERE key='s1'", [])
-  debug_assert(say(false) == 0, "one started ahead")
-  debug_assert(say(true) == 1, "a person's choice is said")
-  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1','s1','message',1)", [])
-  debug_assert(say(false) == 2, "in a conversation it is said")
-  // Its process gone and its runtime session left, kept as one it ran in.
-  jno_must_run(db, "UPDATE sessions SET runtime_session_id=NULL WHERE key='s1'", [])
-  jno_must_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs','cc',1,'claude')", [])
-  debug_assert(say(false) == 3, "one that ran before")
   st.close()
   jno_rm_dir(dir)
 }

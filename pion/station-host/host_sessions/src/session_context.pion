@@ -742,13 +742,15 @@ fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
   let left = text_column(row, "runtime_session_id")
   if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
   let asked = match asks_to_leave(db, owner, key, left) { Ok(b) => b; Err(e) => return Err("whether it asked for a new conversation not read: " + e.message) }
-  if !asked && !owner.afresh_pending.contains(key) { return Ok(false) }
+  let by_person = owner.afresh_pending.contains(key)
+  if !asked && !by_person { return Ok(false) }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w,owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
-  let notice = if asked { "station.notice.afreshCompactions" } else { afresh_notice(false) }
-  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
+  let notice = afresh_notice(false)
+  // (one that its turn alone asked for is told nobody: the work goes on)
+  match clear_now_at(db,owner,key,left,true,if by_person { words.tr(notice,[]) } else { "" },"",now_ms,notice=notice) {
     Ok(_) => {
       row.set("runtime_session_id", base_codec::json_null())
       row.set("compactions", base_codec::json_null())
@@ -806,28 +808,17 @@ fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Dou
   }
 }
 
-fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
-  maybe_clear_cold_context_with(Some(w),db,owner,row,key,now)
-}
-
-// `w_opt`: none in a test block, its notices said in English. A config.json that cannot be read or parsed clears
-// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults. An outside
-// person's chat stays in its own: its agent has no tool to read it back with.
-fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
+// Told nobody: the work goes on. A config.json that cannot be read or parsed clears nothing this turn: read as none, a
+// station that turned going afresh off would go afresh by the defaults. An outside person's chat stays in its own: its
+// agent has no tool to read it back with.
+fn maybe_clear_cold_context(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
   let left = text_column(row,"runtime_session_id")
   if left == "" || is_external_plugin_session(db,key) { return Ok(false) }
   let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
-  let words = fn() -> host_upkeep::Words {
-    match w_opt {
-      Some(w) => host_upkeep::config_lang(w,owner.data)
-      None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-    }
-  }
   let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
   if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
-    let said = words().tr("station.notice.afreshCompactions",[])
     let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-      recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
+      recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64())
     })?
     if cleared {
       context_cleared(owner,key,true)
@@ -840,24 +831,23 @@ fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner :
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
-  let said = words().tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models,said)
+    recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models)
   })?
   if cleared { context_cleared(owner,key,true) }
   Ok(cleared)
 }
 
-fn recheck_compactions_context_in_tx(db : sql_db::Db, key : String, left : String, limit : Int, now : Int64, said : String) -> Result[Bool,sql_db::SqlError] {
+fn recheck_compactions_context_in_tx(db : sql_db::Db, key : String, left : String, limit : Int, now : Int64) -> Result[Bool,sql_db::SqlError] {
   match db.first("SELECT runtime_session_id,running,compactions FROM sessions WHERE key=?1",[base_codec::json_str(key)])? {
     Some(r) if text_column(r,"runtime_session_id") == left && count_number(r,"running") == 0.0 && count_number(r,"compactions") >= limit.to_double() =>
-    clear_context_in_tx(db,key,left,"station.notice.afreshCompactions",said,now)
+    clear_context_in_tx(db,key,left,"","",now)
     _ => Ok(false)
   }
 }
 
 // The counter commits from a different connection. Verify the same conversation and its latest call under the write lock.
-fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now : Int64, settings : base_codec::Json, models : Option[Option[base_codec::Json]], said : String) -> Result[Bool,sql_db::SqlError] {
+fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now : Int64, settings : base_codec::Json, models : Option[Option[base_codec::Json]]) -> Result[Bool,sql_db::SqlError] {
   let row = match db.first("SELECT runtime_session_id,runtime,afresh,running FROM sessions WHERE key=?1",[base_codec::json_str(key)])? {
     Some(r) if text_column(r,"runtime_session_id") == left && count_number(r,"running") == 0.0 => r
     _ => return Ok(false)
@@ -872,13 +862,13 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   match expired_above(ctx,text_column(row,"runtime"),above,now.to_double(),prop(settings,"agyColdAfterHour") is Bool(true)) {
     Some(v) if v == 0.0 || ctx.reread_cost.unwrap_or(-1.0) >= v =>
-    clear_context_in_tx(db,key,left,"station.notice.afreshCold",said,now)
+    clear_context_in_tx(db,key,left,"","",now)
     _ => Ok(false)
   }
 }
 
 // `read_back`: its next conversation reads its work back, kept in `session_read_back` over a restart or a handover
-// (store.ts `setRuntimeSessionId`); a clear lets it go.
+// (store.ts `setRuntimeSessionId`); a clear lets it go. `said`: what its chat is told of it, "" where it is told nothing.
 fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : String, said : String, at : Int64, read_back~ : Bool = true) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(left)
@@ -890,7 +880,7 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
   // (its account not said, as Node's actor says none (sessions_actors `ranIn` with null): the runtime session keeps the
   // account it ran on, which the session may have left since without running on the new one yet)
   let _ = station_store::ran_in(db,key,left,None,at)?
-  let _ = post_session_notice_in_tx(db,said,key,notice,false,at)?
+  if said != "" { let _ = post_session_notice_in_tx(db,said,key,notice,false,at)? }
   Ok(true)
 }
 

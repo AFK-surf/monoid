@@ -726,7 +726,6 @@ fn maybe_failover_before_turn_with_config(
     match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
       Some(back_id) => {
         owner.claim_profile(key, back_id)
-        post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), rt, back_id, profile_label_in_cfg(cfg, back_id), now_ms)
         return (rt, back_id)
       }
       None => ()
@@ -820,7 +819,7 @@ fn select_cross_runtime_profile(
   None
 }
 
-fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String, String)] {
+fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[String] {
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
   let runtime = text_column(row, "runtime")
@@ -848,21 +847,9 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
-    Ok(p) => p.id
-    Err(_) => return None
-  }
-  Some((profile_label_in_cfg(cfg, failed_profile), profile_label_in_cfg(cfg, next), next))
-}
-
-fn switch_unsupported_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String)] {
-  let (from_label, next_label, next) = match switch_unsupported_target(w, db, owner, key, failed_profile, tried, now_ms) {
-    Some(v) => v
-    None => return None
-  }
-  match commit_account_switch_tx(db, owner, key, failed_profile, next, now_ms) {
-    Some(_) => Some((from_label, next_label))
-    None => None
+  match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+    Ok(p) => Some(p.id)
+    Err(_) => None
   }
 }
 
@@ -896,13 +883,12 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((from_label, _next_label, next)) => {
+    Some(next) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      let launch = failover_launch(updated, run, run.tried, on_start)
-      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported_from: Some(from_label) }, now_ms)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, run.tried, on_start), now_ms)
     }
   }
 }
@@ -1007,11 +993,10 @@ fn spend_profile_commit(
         Some((updated, afresh_note)) => {
           let to_label = profile_label_in_cfg(cfg, next.id)
           if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, runtime, next, now_ms) }
-          post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
           let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
-          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms + 1L, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
+          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
           return (Switched(from_label, to_label, runtime, next.id), Some((updated, afresh_note)))
         }
         None => return (Exhausted, None)

@@ -511,7 +511,7 @@ test "an outside person's chat stays in its conversation, compacted often or its
       let _ = ucp_record(db, CO_KEY, 1.0, "m", [(ucp_call("agy:old", 1000.0, "m", Some(100000.0)), ucp_for())], runtime="agy")
     }
     // (more than an hour after its last call)
-    cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, CO_KEY), CO_KEY, 4000000.0) is Ok(anew) && anew == !outside, at)
+    cac_check(maybe_clear_cold_context(db, owner, cac_row(db, CO_KEY), CO_KEY, 4000000.0) is Ok(anew) && anew == !outside, at)
     cac_check(af_row(db, CO_KEY).0 == (if outside { "rs-1" } else { "" }), at + ", its conversation: " + af_row(db, CO_KEY).0)
     engine.close()
   } }

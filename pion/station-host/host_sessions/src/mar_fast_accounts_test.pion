@@ -373,11 +373,11 @@ test "mar fast: waiting timer, refill wake, local exhaustion and tools_unreachab
       let exhausted = handoff_is_locally_exhausted(Some(w), db, owner, cfg, Some("w1"), now, srow, "chat", "mar", "c1", false)
       let change = tools_unreachable_switch(Some(w), db, owner, "chat", "c1", "mar", now)
       let is_fast = opt.0 == "fast" || (opt.0 == "" && opt.1 == "1")
-      let tag = more + " speed=" + opt.0 + " fast=" + opt.1 + " wait=" + wait.to_string() + " wake=" + wake.is_some().to_string() + " ex=" + exhausted.to_string() + " chg=" + change.is_some().to_string() + " row=" + mfc_said(db)
+      let tag = more + " speed=" + opt.0 + " fast=" + opt.1 + " wait=" + wait.to_string() + " wake=" + wake.is_some().to_string() + " ex=" + exhausted.to_string() + " chg=" + change.to_string() + " row=" + mfc_said(db)
       if is_fast {
-        sched_must(wait == 3600L && wake.is_none() && exhausted && change.is_none() && mfc_said(db).starts_with("mar c1 "), tag)
+        sched_must(wait == 3600L && wake.is_none() && exhausted && !change && mfc_said(db).starts_with("mar c1 "), tag)
       } else {
-        sched_must(wait == 60L && wake.is_some() && !exhausted && change.is_some() == (more == "cc"), tag)
+        sched_must(wait == 60L && wake.is_some() && !exhausted && change == (more == "cc"), tag)
       }
       db.close()
     }

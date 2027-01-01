@@ -141,7 +141,7 @@ fn suite_context_compact(w : World) -> Unit {
 
     // Cold-context clearing (`maybe_clear_cold_context` in `session_context.pion`):
     // Open a clean session with `afresh=1`, complete turn 1 with `claude-cold-1`, seed expired usage row (5m cache TTL),
-    // advance virtual clock 6 minutes -> next message clears `runtime_session_id` and posts `station.notice.afreshCold`!
+    // advance virtual clock 6 minutes -> next message clears `runtime_session_id`, its chat told nothing.
     let (k_cold, tid_cold) = rig.open_chat(runtime="claude", title="ctx-cold")
     rig_assert(rig.send_message(tid_cold, "warm turn").status == 200, "send warm turn")
     let tw = rig.wait_turn()
@@ -203,12 +203,9 @@ fn suite_context_compact(w : World) -> Unit {
     t_cold.complete()
     rig.wait_idle(k_cold)
     let db_n = rig.db()
-    let has_cold_notice = match db_n.first("SELECT 1 FROM entries WHERE thread=?1 AND notice LIKE '%station.notice.afreshCold%' LIMIT 1", [base_codec::json_str(tid_cold)]) {
-      Ok(Some(_)) => true
-      _ => false
-    }
+    let quiet = db_n.first("SELECT 1 FROM entries WHERE thread=?1 AND notice LIKE '%station.notice.afresh%' LIMIT 1", [base_codec::json_str(tid_cold)]) is Ok(None)
     db_n.close()
-    rig_assert(has_cold_notice, "cold context clear persisted station.notice.afreshCold")
+    rig_assert(quiet, "its chat is told nothing of a cold context")
     rig.close()
   })
 }
