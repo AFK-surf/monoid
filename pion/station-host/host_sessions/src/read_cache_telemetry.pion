@@ -227,6 +227,37 @@ fn sample_read_cache_snapshot() -> ReadCacheSnapshot {
   }
 }
 
+struct FgReadWindow {
+  mut n : Int
+  mut total_us : Int64
+  mut max_us : Int64
+  mut b0 : Int
+  mut b1 : Int
+  mut b2 : Int
+  mut b3 : Int
+  mut b4 : Int
+  mut b5 : Int
+}
+let FG_READ_WINDOW : Mutex[FgReadWindow] = Mutex::new(FgReadWindow::{ n: 0, total_us: 0L, max_us: 0L, b0: 0, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0 })
+
+fn record_fg_read_us(us : Int64) -> Unit {
+  let d = if us > 0L { us } else { 0L }
+  FG_READ_WINDOW.with_lock(fn(w : FgReadWindow) -> Unit {
+    w.n += 1
+    w.total_us += d
+    if d > w.max_us { w.max_us = d }
+    if d <= 5000L { w.b0 += 1 } else if d <= 15000L { w.b1 += 1 } else if d <= 50000L { w.b2 += 1 } else if d <= 150000L { w.b3 += 1 } else if d <= 500000L { w.b4 += 1 } else { w.b5 += 1 }
+  })
+}
+
+fn take_fg_read_window() -> FgReadWindow {
+  FG_READ_WINDOW.with_lock(fn(w : FgReadWindow) -> FgReadWindow {
+    let snap = FgReadWindow::{ n: w.n, total_us: w.total_us, max_us: w.max_us, b0: w.b0, b1: w.b1, b2: w.b2, b3: w.b3, b4: w.b4, b5: w.b5 }
+    w.n = 0; w.total_us = 0L; w.max_us = 0L; w.b0 = 0; w.b1 = 0; w.b2 = 0; w.b3 = 0; w.b4 = 0; w.b5 = 0
+    snap
+  })
+}
+
 /// Captures the current monotonic read-cache counters under the telemetry lock, advances the
 /// process-wide baseline, and returns non-negative window delta fields (empty when all deltas are zero).
 pub fn take_read_cache_telemetry_fields() -> Array[(String, base_codec::Json)] {
@@ -237,5 +268,10 @@ pub fn take_read_cache_telemetry_fields() -> Array[(String, base_codec::Json)] {
     prev = st.last
     st.last = cur
   })
-  read_cache_telemetry_fields_between(prev, cur)
+  let out = read_cache_telemetry_fields_between(prev, cur)
+  let fg = take_fg_read_window()
+  if fg.n > 0 {
+    out.push(("fgRead", base_codec::json_obj([("n", base_codec::json_int(fg.n)), ("totalMs", base_codec::json_int64(fg.total_us / 1000L)), ("maxMs", base_codec::json_int64(fg.max_us / 1000L)), ("b", base_codec::json_arr([base_codec::json_int(fg.b0), base_codec::json_int(fg.b1), base_codec::json_int(fg.b2), base_codec::json_int(fg.b3), base_codec::json_int(fg.b4), base_codec::json_int(fg.b5)]))])))
+  }
+  out
 }
