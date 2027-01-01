@@ -1236,6 +1236,13 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   match store.cloud_raw_text() { Some(s) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); None => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
+  p.hub.inbox_db_ms=0L
+  let t_hub_change_0=clock_ms()
+  p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
+  let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
+  let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
+  p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
+  p.rescue_trust_changed(0L)
   let t_pre_gate=clock_ms()
   let mut eff_startup : Option[StartupTimings] = startup
   let mut t_post_gate=t_pre_gate
@@ -1244,6 +1251,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       match gate.recv() {
         Some(Some(st)) => { eff_startup = Some(st); t_post_gate = clock_ms() }
         _ => {
+          p.hub.inbox_store.close()
           p.begin_stop_disk_writer(drop_presence=true)
           p.wait_disk_writer_stopped()
           match on_ready { Some(ch) => ch.close(); None => () }
@@ -1255,13 +1263,6 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   }
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
-  p.hub.inbox_db_ms=0L
-  let t_hub_change_0=clock_ms()
-  p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
-  let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
-  let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
-  p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
-  p.rescue_trust_changed(0L)
   p.front_start()
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
