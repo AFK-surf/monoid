@@ -1,0 +1,66 @@
+import "base_codec"
+
+fn fpt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("fireworks_plan_text_test: " + msg) }
+}
+
+fn fpt_eq(got : String, want : String, msg : String) -> Unit {
+  if got != want { panic("fireworks_plan_text_test: " + msg + " got=" + got + " want=" + want) }
+}
+
+fn fpt_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "profile_plan_text shows Fireworks Nexus tier without codex rewriting" {
+  // Normal tiers with absent, ok, and unknown check state
+  for tc in [
+    ("Pro", "Pro"),
+    ("Max", "Max"),
+    ("Ultra", "Ultra"),
+    ("Team", "Team"),
+    ("Enterprise", "Enterprise"),
+  ] {
+    let p = fpt_parse(
+      "{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\"},\"quota\":{\"state\":\"ok\",\"plan\":\"" + tc.0 + "\"}}",
+    )
+    fpt_eq(profile_plan_text(p, "en"), tc.1, "tier " + tc.0)
+  }
+
+  // Must pass None (not runtime) to plan_name so codex does not rewrite Pro -> Pro 200
+  let codex_pro = fpt_parse(
+    "{\"runtime\":\"codex\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"plan\":\"Pro\"}}",
+  )
+  fpt_eq(profile_plan_text(codex_pro, "en"), "Pro", "codex fireworks Pro stays Pro")
+
+  let check_unknown = fpt_parse(
+    "{\"runtime\":\"codex\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\"},\"check\":{\"state\":\"unknown\"},\"quota\":{\"state\":\"ok\",\"plan\":\"Max\"}}",
+  )
+  fpt_eq(profile_plan_text(check_unknown, "en"), "Max", "check unknown still shows quota plan")
+
+  // check error hides plan
+  let check_err = fpt_parse(
+    "{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\"},\"check\":{\"state\":\"error\"},\"quota\":{\"state\":\"ok\",\"plan\":\"Pro\"}}",
+  )
+  fpt_eq(profile_plan_text(check_err, "en"), "", "check error hides plan")
+
+  // PAYG unsupported, blocked, unavailable all return empty string
+  for st in ["unsupported", "blocked", "unavailable"] {
+    let p = fpt_parse(
+      "{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\"},\"quota\":{\"state\":\"" + st + "\",\"plan\":\"Pro\"}}",
+    )
+    fpt_eq(profile_plan_text(p, "en"), "", "fireworks state " + st)
+  }
+
+  // Other api-providers stay empty
+  for prov in ["openrouter", "featherless", "deepseek"] {
+    let p = fpt_parse(
+      "{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"" + prov + "\"},\"quota\":{\"state\":\"ok\",\"plan\":\"Pro\"}}",
+    )
+    fpt_eq(profile_plan_text(p, "en"), "", "non-fireworks provider " + prov)
+  }
+  fpt_must(true, "all assertions passed")
+}
