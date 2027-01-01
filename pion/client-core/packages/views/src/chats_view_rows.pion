@@ -315,6 +315,23 @@ fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Me
   }
 }
 
+/// Whether a `need_human` chat row waits on the viewer `me`: uses `asks_viewer` when an asked card, decision,
+/// or need is present, otherwise falls back to `decider_of(null, creator)` so plain-text help requests match
+/// `chat_decider_test.pion` (never participation `mine`).
+pub fn chat_needs_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
+  if asked_of_row(row) is Some(_) {
+    return asks_viewer(row, me, members)
+  }
+  if is_led_subchat(row) {
+    return false
+  }
+  let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())
+  match decider_of(base_codec::json_null(), creator) {
+    Some(who) => !is_another_decider(who, request=false, named=false, me, members)
+    None => true
+  }
+}
+
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {
   match o {
     Some(x) => x == s

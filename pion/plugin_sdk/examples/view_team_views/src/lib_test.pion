@@ -409,10 +409,10 @@ test "view_team_views: policy.mineOnly locks filter read-only and blocks unlocki
   ck(t_lk.contains("filter_mine_locked") && t_lk.contains("仅看我的 (锁定)"), "locked button inside filter popover")
   ck(t_lk.contains("ws1/st1/c1") && !t_lk.contains("ws1/st2/c2"), "only viewer's chats shown under policy.mineOnly")
 
-  let st_locked = proto::obj([("mineOnly", proto::Json::Bool(true)), ("mineLocked", proto::Json::Bool(true))])
+  let st_locked = proto::obj([("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("filter_mine")), ("state", st_locked)])), ("nowMs", proto::ji(1000L))])).is_done(), "filter_mine refused")
   let p_last = proto::json_text(hh.ui_patches[hh.ui_patches.length() - 1])
-  ck(p_last.contains("\"mineOnly\":true") && p_last.contains("\"mineLocked\":true"), "stays locked: " + p_last)
+  ck(!p_last.contains("\"mineOnly\":true") && p_last.contains("\"mineLocked\":true"), "stays locked without overwriting mineOnly: " + p_last)
 }
 
 test "view_team_views: >16 groups cap cleanly and preserve input order" {
@@ -936,7 +936,8 @@ test "view_team_views: R1 stats before paging, cursor preservation, seen vocab, 
     ("chats", proto::Json::Arr(c40p6)),
   ])))
   let mp_cols = proto::jarr(find_child_by_type(t_mp, "lanes"), "columns")
-  ck(proto::jstr_or(mp_cols[5], "badge", "") == "25/40" || proto::jstr_or(mp_cols[5], "badge", "") == "32/40" || proto::jstr_or(mp_cols[5], "badge", "").contains("/40"), "person overflow badge shows shown/total: " + proto::json_text(mp_cols[5]))
+  let mp_badge = proto::jstr_or(mp_cols[5], "badge", "")
+  ck((mp_badge == "已显 25/40" || mp_badge == "已显 32/40" || mp_badge.starts_with("已显 ")) && mp_badge.contains("/40") && !mp_badge.contains("·"), "person overflow badge disambiguates shown/total: " + proto::json_text(mp_cols[5]))
 
   // P1 #5: gantt sends timeOverlap:true, groups under matched fPeople (Kai, not Lin), hides showSummary in Display popover
   let hh_g = h()
@@ -1146,7 +1147,7 @@ test "view_team_views: manager upgrades (active/waiting/all, oldest smart defaul
   let hh = h()
   ck(hh.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([])), ("locale", proto::js("zh"))])).is_done(), "init")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("type", proto::js("change")), ("key", proto::js("focus")), ("value", proto::js("waiting")), ("state", proto::obj([("focus", proto::js("active"))]))]))])).is_done(), "to waiting")
-  ck(proto::json_text(hh.ui_queries[hh.ui_queries.length() - 1]).contains("\"sort\":\"created_asc\""), "waiting defaults to created_asc")
+  ck(proto::json_text(hh.ui_queries[hh.ui_queries.length() - 1]).contains("\"sort\":\"active_asc\""), "waiting defaults to active_asc")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("type", proto::js("change")), ("key", proto::js("focus")), ("value", proto::js("all")), ("state", proto::obj([("focus", proto::js("waiting")), ("sortBy", proto::js("oldest")), ("sortSet", proto::Json::Bool(false))]))]))])).is_done(), "unlocked waiting to all")
   ck(proto::json_text(hh.ui_patches[hh.ui_patches.length() - 1]).contains("\"sortBy\":\"active\""), "leaving unlocked waiting resets sort to active")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("type", proto::js("change")), ("key", proto::js("focus")), ("value", proto::js("waiting")), ("state", proto::obj([("focus", proto::js("active")), ("sortBy", proto::js("created")), ("sortSet", proto::Json::Bool(true))]))]))])).is_done(), "to waiting with manual sort")
@@ -1158,4 +1159,87 @@ test "view_team_views: manager upgrades (active/waiting/all, oldest smart defaul
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("clear_filters")), ("state", proto::obj([("focus", proto::js("all")), ("sortBy", proto::js("created")), ("sortSet", proto::Json::Bool(true))]))]))])).is_done(), "clear_filters")
   let p_clr = proto::json_text(hh.ui_patches[hh.ui_patches.length() - 1])
   ck(p_clr.contains("\"sortBy\":\"active\"") && p_clr.contains("\"sortSet\":false"), "clear_filters resets sortBy and sortSet")
+}
+
+test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge disambiguation, watching bucket, mineLocked)" {
+  let people = proto::Json::Arr([
+    proto::obj([("id", proto::js("u1")), ("name", proto::js("Lin"))]),
+    proto::obj([("id", proto::js("u2")), ("name", proto::js("Wu"))]),
+  ])
+  let tags = proto::Json::Arr([proto::js("t0"), proto::js("t1"), proto::js("t2"), proto::js("t3"), proto::js("t4"), proto::js("t5")])
+  // P1-1: dm=false overrides mine=true (Lin created, card assigned to Wu)
+  let c_dm_f = proto::obj([("k", proto::js("lin_card_wu")), ("st", proto::js("need_human")), ("p", proto::Json::Arr([proto::ji(0L)])), ("t", proto::Json::Arr([proto::ji(0L)])), ("at", proto::ji(BASE_WEEK + 200L)), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(false))])
+  let c_dm_t = proto::obj([("k", proto::js("wu_card_lin")), ("st", proto::js("need_human")), ("p", proto::Json::Arr([proto::ji(1L)])), ("t", proto::Json::Arr([proto::ji(0L)])), ("at", proto::ji(BASE_WEEK + 100L)), ("m", proto::Json::Bool(false)), ("dm", proto::Json::Bool(true))])
+  let t_dm = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("mine"))])),
+    ("people", people), ("tags", tags), ("chats", proto::Json::Arr([c_dm_f, c_dm_t])),
+  ])))
+  ck(t_dm.contains("wu_card_lin") && !t_dm.contains("lin_card_wu") && t_dm.contains("等我 1") && t_dm.contains("等他人 1"), "dm overrides mine: " + t_dm)
+
+  // P1-3: wsub_* pushes decider + resets cursor/sliceOffset; summary counts win across pages; missing/over-cap omits numbers
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([])), ("locale", proto::js("zh"))])).is_done(), "init wsub")
+  let st_p2 = proto::obj([("focus", proto::js("waiting")), ("cursor", proto::js("c1:abc:1:40")), ("sliceOffset", proto::ji(40L)), ("waitSub", proto::js(""))])
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("wsub_mine")), ("state", st_p2)])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "wsub_mine")
+  let p_wm = proto::json_text(hh.ui_patches[hh.ui_patches.length() - 1])
+  let q_wm = proto::json_text(hh.ui_queries[hh.ui_queries.length() - 1])
+  ck(p_wm.contains("\"cursor\":\"\"") && p_wm.contains("\"sliceOffset\":0") && q_wm.contains("\"decider\":\"me\"") && q_wm.contains("\"needsHuman\":true"), "wsub_mine resets paging and pushes decider=me: " + p_wm + " / " + q_wm)
+  let t_sum = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting"))])),
+    ("summary", proto::obj([("needsHuman", proto::ji(101L)), ("needsMe", proto::ji(1L)), ("needsOthers", proto::ji(100L)), ("parallelTags", proto::Json::Arr([]))])),
+    ("page", proto::obj([("total", proto::ji(101L)), ("truncated", proto::Json::Bool(true))])),
+    ("chats", proto::Json::Arr([c_dm_f])),
+  ])))
+  ck(t_sum.contains("全部待处理 101") && t_sum.contains("等我 1") && t_sum.contains("等他人 100"), "summary counts shown across page: " + t_sum)
+  let t_unk = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting"))])),
+    ("summary", proto::obj([("needsHuman", proto::ji(600L)), ("parallelTags", proto::Json::Arr([]))])),
+    ("page", proto::obj([("total", proto::ji(600L)), ("truncated", proto::Json::Bool(true))])),
+    ("chats", proto::Json::Arr([c_dm_f])),
+  ])))
+  ck(t_unk.contains("全部待处理 600") && t_unk.contains("\"label\":\"等我\"") && t_unk.contains("\"label\":\"等他人\""), "over-cap omits sub counts instead of faking 0: " + t_unk)
+
+  // P1-4: 40 done chats across 6 tags/people all show "0/40 (显32)" (never "32/40")
+  let ti6 : Array[proto::Json] = [proto::ji(0L), proto::ji(1L), proto::ji(2L), proto::ji(3L), proto::ji(4L), proto::ji(5L)]
+  let d40 : Array[proto::Json] = []
+  for i in 0..<40 {
+    d40.push(proto::obj([("k", proto::js("d" + i.to_string())), ("st", proto::js("done")), ("t", proto::Json::Arr(ti6))]))
+  }
+  let t_d40 = parse_tree(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("all")), ("groupBy", proto::js("tag"))])),
+    ("tags", tags), ("chats", proto::Json::Arr(d40)),
+  ])))
+  for col in proto::jarr(find_child_by_type(t_d40, "lanes"), "columns") {
+    let b = proto::jstr_or(col, "badge", "")
+    ck((b == "0/40" || (b.starts_with("0/40 (显") && b.ends_with(")"))) && !b.contains("·"), "40 done badge must not read K/40: " + b)
+  }
+
+  // P2-1: watching groups into done, never waiting; fStates=["done"] pushes ["done","watching"]
+  let c_wait = proto::obj([("k", proto::js("k_wait")), ("st", proto::js("waiting"))])
+  let c_watch = proto::obj([("k", proto::js("k_watch")), ("st", proto::js("watching"))])
+  let t_ww = parse_tree(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("all")), ("groupBy", proto::js("state"))])),
+    ("chats", proto::Json::Arr([c_wait, c_watch])),
+  ])))
+  let ww_cols = proto::jarr(find_child_by_type(t_ww, "lanes"), "columns")
+  ck(ww_cols.length() == 2 && proto::jstr_or(ww_cols[0], "id", "") == "state:waiting" && proto::jint(ww_cols[0], "count") == Some(1L) && proto::jstr_or(ww_cols[1], "id", "") == "state:done" && proto::jint(ww_cols[1], "count") == Some(1L), "waiting=1 done(watching)=1: " + proto::json_text(proto::Json::Arr(ww_cols)))
+  let t_wf = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("all")), ("fStates", proto::Json::Arr([proto::js("waiting")]))])),
+    ("chats", proto::Json::Arr([c_wait, c_watch])),
+  ])))
+  ck(t_wf.contains("k_wait") && !t_wf.contains("k_watch"), "waiting filter excludes watching: " + t_wf)
+  let q_done = proto::json_text(build_query(proto::obj([("focus", proto::js("all")), ("fStates", proto::Json::Arr([proto::js("done")]))]), "", BASE_WEEK))
+  ck(q_done.contains("\"states\":[\"done\",\"watching\"]"), "fStates=done expands to done+watching: " + q_done)
+
+  // P2-2: mineLocked does not overwrite user mineOnly; lock clears waitSub; unlock restores mineOnly=false
+  let hh_lk = h()
+  let st_u = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(false))])
+  ck(hh_lk.call(proto::OP_UI_DATA, proto::obj([("state", st_u), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t]))])).is_done(), "lock on")
+  let p_on = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
+  ck(p_on.contains("\"mineLocked\":true") && p_on.contains("\"waitSub\":\"\"") && !p_on.contains("\"mineOnly\":true"), "lock clears waitSub without setting mineOnly: " + p_on)
+  let st_lk = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
+  ck(hh_lk.call(proto::OP_UI_DATA, proto::obj([("state", st_lk), ("policy", proto::obj([("mineOnly", proto::Json::Bool(false))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t]))])).is_done(), "lock off")
+  let p_off = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
+  let t_off = proto::json_text(hh_lk.ui_trees[hh_lk.ui_trees.length() - 1])
+  ck(p_off.contains("\"mineLocked\":false") && !p_off.contains("\"mineOnly\":true") && t_off.contains("lin_card_wu") && t_off.contains("wu_card_lin"), "unlock restores full list: " + p_off + " / " + t_off)
 }

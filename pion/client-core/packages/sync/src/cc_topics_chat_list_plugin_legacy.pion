@@ -239,6 +239,8 @@ fn clp_legacy_summary(
   }
   sql::SqlResult::Ok(core_bus::TypedClpSummary::{
     needsHuman: needs_human,
+    needsMe: None,
+    needsOthers: None,
     parallelTags: core_bus::Rows::of(pt_rows),
     partial: if is_partial { Some(true) } else { None },
     tags: None,
@@ -413,7 +415,9 @@ fn clp_legacy_candidates(
 }
 
 fn clp_chat_order_sql(sort : String, archived : Int, ca_expr : String, la_expr : String) -> String {
-  if sort == "created_asc" {
+  if sort == "active_asc" {
+    " ORDER BY " + la_expr + " ASC, " + ca_expr + " ASC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else if sort == "created_asc" {
     " ORDER BY " + ca_expr + " ASC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
   } else if sort == "created_desc" {
     " ORDER BY " + ca_expr + " DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"

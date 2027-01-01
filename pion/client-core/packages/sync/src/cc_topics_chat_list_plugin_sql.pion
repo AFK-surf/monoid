@@ -1018,7 +1018,7 @@ fn clp_meta_query_parts_pos(
       need_in_dup_st = true
     }
   } else {
-    let use_active_idx = prefer_active_idx && !hs.active && q.sort != "created_asc" && q.sort != "created_desc" && q.sort != "unread_first"
+    let use_active_idx = prefer_active_idx && !hs.active && q.sort != "created_asc" && q.sort != "created_desc" && q.sort != "active_asc" && q.sort != "unread_first"
     let use_created_idx = !use_active_idx && !hs.active && (q.sort == "created_desc" || q.sort == "created_asc")
     let idx_hint = if use_active_idx {
       " INDEXED BY chat_clp_meta_active"
@@ -1239,7 +1239,9 @@ fn clp_count_meta(
 }
 
 fn clp_meta_order_sql(sort : String, is_archived : Bool) -> String {
-  if sort == "created_asc" {
+  if sort == "active_asc" {
+    " ORDER BY m.last_active ASC, m.created_at ASC, m.station ASC, m.ord ASC, m.id ASC"
+  } else if sort == "created_asc" {
     " ORDER BY m.created_at ASC, m.station ASC, m.ord ASC, m.id ASC"
   } else if sort == "created_desc" {
     " ORDER BY m.created_at DESC, m.station ASC, m.ord ASC, m.id ASC"
@@ -1364,7 +1366,7 @@ fn clp_read_keys_meta(
 
 fn clp_empty_summary() -> core_bus::TypedClpSummary {
   core_bus::TypedClpSummary::{
-    needsHuman: 0,
+    needsHuman: 0, needsMe: None, needsOthers: None,
     parallelTags: core_bus::Rows::of([]),
     partial: None,
     tags: None,
@@ -1478,7 +1480,7 @@ fn clp_read_summary_meta(
     pt_rows.pop() |> ignore
   }
   sql::SqlResult::Ok(core_bus::TypedClpSummary::{
-    needsHuman: needs_human,
+    needsHuman: needs_human, needsMe: None, needsOthers: None,
     parallelTags: core_bus::Rows::of(pt_rows),
     partial: if is_partial { Some(true) } else { None },
     tags: None,

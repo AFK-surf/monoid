@@ -36,6 +36,7 @@ pub struct TypedClpChat {
   pub parent : Option[String]
   pub u : Bool
   pub m : Bool
+  pub dm : Option[Bool]
   pub pin : Bool
   pub f : Option[String]
   pub title : Option[String]
@@ -59,6 +60,8 @@ pub struct TypedClpParallelTag {
 #derive(Eq, Json)
 pub struct TypedClpSummary {
   pub needsHuman : Int
+  pub needsMe : Option[Int]
+  pub needsOthers : Option[Int]
   pub parallelTags : Rows[TypedClpParallelTag]
   pub partial : Option[Bool]
   pub tags : Option[Rows[String]]

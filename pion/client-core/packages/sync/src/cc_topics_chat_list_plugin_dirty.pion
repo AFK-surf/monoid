@@ -570,7 +570,12 @@ fn clp_cmp_key_tie(a : ClpKeyRow, b : ClpKeyRow) -> Int {
 
 /// Exact in-memory comparator matching SQLite `ORDER BY` for `clp_read_keys_meta` / `clp_dirty_keys_page`.
 fn clp_key_cmp(a : ClpKeyRow, b : ClpKeyRow, sort : String, is_archived : Bool) -> Int {
-  if sort == "created_asc" {
+  if sort == "active_asc" {
+    let c = clp_cmp_i64_asc(a.last_active, b.last_active)
+    if c != 0 { return c }
+    let cc = clp_cmp_i64_asc(a.created_at, b.created_at)
+    if cc != 0 { cc } else { clp_cmp_key_tie(a, b) }
+  } else if sort == "created_asc" {
     let c = clp_cmp_i64_asc(a.created_at, b.created_at)
     if c != 0 { c } else { clp_cmp_key_tie(a, b) }
   } else if sort == "created_desc" {

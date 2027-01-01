@@ -159,6 +159,15 @@ fn pv_sanitize_clp_summary(v : proto::Json) -> Result[proto::Json, String] {
             has_need = true
             clean.push(f)
           }
+          "needsMe" | "needsOthers" => {
+            match f.1 {
+              proto::Json::Null => ()
+              _ => {
+                match pv_is_int_json(f.1) { Some(n) if n >= 0L => (); _ => return Err("summary." + f.0 + " must be non-negative int") }
+                clean.push(f)
+              }
+            }
+          }
           "parallelTags" =>
           match f.1 {
             proto::Json::Arr(xs) => {
@@ -411,6 +420,13 @@ fn pv_sanitize_clp_chats(v : proto::Json, stations_len : Int, people_len : Int, 
                 }
                 "u" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].u must be bool") }; saw_u = true; clean.push(f) }
                 "m" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].m must be bool") }; saw_m = true; clean.push(f) }
+                "dm" => {
+                  match f.1 {
+                    proto::Json::Bool(_) => clean.push(f)
+                    proto::Json::Null => ()
+                    _ => return Err("chats[].dm must be bool")
+                  }
+                }
                 "pin" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].pin must be bool") }; saw_pin = true; clean.push(f) }
                 _ => ()
               }

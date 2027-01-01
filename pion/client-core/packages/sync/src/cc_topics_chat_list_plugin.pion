@@ -1341,6 +1341,7 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
       parent,
       u: host_row.unread,
       m: row.mine == 1,
+      dm: None,
       pin: allow_pins && !cand.eff_pin_is_null,
       f: folder,
       title,

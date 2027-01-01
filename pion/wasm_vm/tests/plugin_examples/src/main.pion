@@ -1026,7 +1026,7 @@ fn Run::view_team_views(self : Run) -> Unit {
   let r_wait = g1.invoke(proto::OP_UI_DATA, "{\"rev\":8," + d16 + ",\"state\":{\"mode\":\"board\",\"focus\":\"waiting\",\"sortBy\":\"oldest\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
   self.ck(r_wait.contains("wsub_all") && r_wait.contains("wsub_mine") && r_wait.contains("wsub_others"), name + ": waiting triage sub-filters")
   let r_ev_w = g1.invoke(proto::OP_UI_EVENT, "{\"event\":{\"type\":\"change\",\"key\":\"focus\",\"value\":\"waiting\",\"state\":{\"mode\":\"board\",\"qMode\":\"board\"}},\"nowMs\":" + base_ms.to_string() + "}")
-  self.ck(r_ev_w.contains("\"sortBy\":\"oldest\"") && r_ev_w.contains("\"sort\":\"created_asc\"") && r_ev_w.contains("\"needsHuman\":true"), name + ": waiting auto-sorts oldest/created_asc")
+  self.ck(r_ev_w.contains("\"sortBy\":\"oldest\"") && r_ev_w.contains("\"sort\":\"active_asc\"") && r_ev_w.contains("\"needsHuman\":true"), name + ": waiting auto-sorts oldest/active_asc")
   let r_site = g1.invoke(proto::OP_UI_DATA, "{\"rev\":4," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"site\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
   self.ck(r_site.contains("\"id\":\"site:st_0\""), name + ": site board")
   let r_gan = g1.invoke(proto::OP_UI_DATA, "{\"rev\":5," + d16 + ",\"state\":{\"mode\":\"gantt\",\"groupBy\":\"tag\",\"locale\":\"zh\"},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}")
