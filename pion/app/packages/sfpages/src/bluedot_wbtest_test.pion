@@ -150,6 +150,28 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
 }
 
 ///|
+test "忽略待处理 of a row's menu, done, says so with 撤销 on it, which asks it again; a station that cannot has nothing said" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false, call: fn(name, params, done) { calls.push((name, params, done)) } }
+  let waits = bluedot_row(",\"unread\":false,\"tone\":\"wait\",\"askSeq\":40")
+  let press = fn() { bluedot_press(chat_menu_items(src, waits, share_from=fn() { sf::at_point(0.0, 0.0) }), sf::t("web-main.chat.dismissAsk")) }
+  press()
+  (calls[0].2)(Ok(bluedot_json("{}")))
+  if sfbase::app.toast.get().words != "" { panic("a station that cannot ask again: " + sfbase::app.toast.get().words) }
+  press()
+  (calls[1].2)(Ok(bluedot_json("{\"undo\":true}")))
+  let said = sfbase::app.toast.get()
+  if !(said.words == sf::t("web-main.decisions.dismissed") && said.action == sf::t("android-chat.archived.undo")) { panic("said as it is done: " + said.words + " / " + said.action) }
+  (said.run)()
+  if !(calls.length() == 3 && calls[2].0 == "decision.dismiss" && calls[2].1.stringify() == "{\"station\":\"ws1/st1\",\"thread\":7,\"seq\":40,\"undo\":true}") {
+    panic("撤销 asks it again: " + collections::arr_map(calls, fn(c) { c.0 + c.1.stringify() }).join(", "))
+  }
+}
+
+///|
 /// A post of an agent's with a `card` (its JSON), `asked` or not, settled by `decision` (its JSON, "" none).
 fn bluedot_post(card : String, asked : Bool, decision? : String) -> sfbase::Message {
   let decision = match decision { Some(d) => d, None => "" }

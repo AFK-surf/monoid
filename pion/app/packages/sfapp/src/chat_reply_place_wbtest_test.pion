@@ -503,6 +503,7 @@ test "chat as nodes: the bell goes up over the way to the newest as that comes, 
       // (held by an answer's top, then the viewer's own words sent: at its foot, what waits to be decided far up out
       // of sight, the bell shown alone)
       let (t, clock, _) = rp_answer(screen, sffixture::long_reply + "\n\n" + rp_paras(30), "work")
+      sffixture::fix_asks_viewer()
       rp_send(t, "收到，我先看")
       sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
       t.draw()

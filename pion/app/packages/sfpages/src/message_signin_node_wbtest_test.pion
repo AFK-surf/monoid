@@ -33,6 +33,7 @@ fn signin_post_with(more? : collections::OrderedMap[String, codec::Json], theirs
       Some(codec::Json::Object(card)) => {
         if theirs {
           card.set("assignee", codec::Json::String("chen@example.com"))
+          card.set("assigneeOther", codec::Json::True)
           card.set("assigneeText", codec::Json::String("等 陈 完成"))
         }
         match collections::ordered_map_get_mapkey(card, "signinAsk") {
@@ -226,7 +227,7 @@ test "a sign-in on its card, made once as nodes: on screen, signin.self; 1Passwo
     Ok(())
   }, "signin.self"), ("1Password, the second login", none, op, fn(t) -> Result[Unit, MbtFailure] {
     signin_press(t, "用 1Password 登录")
-    signin_press(t, "GitHub 工作 · lin-work")
+    signin_press(t, "GitHub 工作，lin-work")
 
     Ok(())
   }, "signin.fill"), ("not to keep, 1Password's only login", none, .OnePassword(signin_one_login, false, false), fn(t) -> Result[Unit, MbtFailure] {
@@ -340,8 +341,8 @@ test "a sign-in asked of 1Password, made once as nodes: what it is at said as th
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   if !(card_has(t, "选一个 github.com 的登录")) { panic("assertion failed at message_signin_node_wbtest.mbt:368: expected true") }
-  if !(card_has(t, "GitHub · lin")) { panic("assertion failed at message_signin_node_wbtest.mbt:369: expected true") }
-  if !(card_has(t, "GitHub 工作 · lin-work")) { panic("assertion failed at message_signin_node_wbtest.mbt:370: expected true") }
+  if !(card_has(t, "GitHub，lin")) { panic("assertion failed at message_signin_node_wbtest.mbt:369: expected true") }
+  if !(card_has(t, "GitHub 工作，lin-work")) { panic("assertion failed at message_signin_node_wbtest.mbt:370: expected true") }
   (match card_audit(t, "picking", 0) { Ok(x) => x, Err(e) => panic((e).to_string()) })
   // asked again, slow, and let go of for the screen: its note gone, nothing it says after taken
   let t = card_new(760.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(.OnePassword(signin_two_logins, true, false)))
@@ -394,10 +395,10 @@ test "many 1Password logins including a long OAuth username: stacked top to bott
     let t = signin_held(c, w)
     if !(t.fixed_outgrown() == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:421: outgrown at \{dmath::format_double_shortest(w)}") }
     (match card_audit(t, "five logins at \{dmath::format_double_shortest(w)}", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
-    let y1 = collections::opt_unwrap(t.find_last("GitHub · lin@example.com")).1
-    let y2 = collections::opt_unwrap(t.find_last("GitHub · lin.personal@example.com")).1
-    let y3 = collections::opt_unwrap(t.find_last("GitHub · team1@example.com")).1
-    let y4 = collections::opt_unwrap(t.find_last("GitHub · team2@example.com")).1
+    let y1 = collections::opt_unwrap(t.find_last("GitHub，lin@example.com")).1
+    let y2 = collections::opt_unwrap(t.find_last("GitHub，lin.personal@example.com")).1
+    let y3 = collections::opt_unwrap(t.find_last("GitHub，team1@example.com")).1
+    let y4 = collections::opt_unwrap(t.find_last("GitHub，team2@example.com")).1
     let y5 = collections::opt_unwrap(t.find_last("GitHub OAuth")).1
     let y_self = collections::opt_unwrap(t.find_last("在画面中登录")).1
     let y_keep = collections::opt_unwrap(t.find_last("登录后存入密钥库")).1
@@ -435,16 +436,16 @@ test "a sign-in's card made once as nodes moves on without a jump: 1Password's l
   if !(half is Some(a) && a > 0.0 && a < 1.0) { panic("assertion failed at message_signin_node_wbtest.mbt:462: its button half way out: \{match (half) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}") }
   t.run_for(ui::move_most_ms)
   if !(signin_seen(t, "用 1Password 登录") is Option::None) { panic("assertion failed at message_signin_node_wbtest.mbt:464: its button not gone") }
-  if !(signin_seen(t, "GitHub · lin") == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:465") }
-  if !(signin_seen(t, "GitHub 工作 · lin-work") == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:466") }
+  if !(signin_seen(t, "GitHub，lin") == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:465") }
+  if !(signin_seen(t, "GitHub 工作，lin-work") == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:466") }
   // ended: the card fading where it stood, the line in its place once it is gone
   m.set(signin_post_with(more=({ let pairs : Array[(String, codec::Json)] = [("status", codec::Json::String("done")), ("keep", codec::Json::False)]; collections::ordered_map_from_array(pairs) })))
   ui::came_from_outside()
   t.run_for(sf::leave_ms / 2.0)
-  let half = signin_seen(t, "GitHub · lin")
+  let half = signin_seen(t, "GitHub，lin")
   if !(half is Some(a) && a > 0.0 && a < 1.0) { panic("assertion failed at message_signin_node_wbtest.mbt:472: the card half way out: \{match (half) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}") }
   t.run_for(ui::move_most_ms)
-  if !(signin_seen(t, "GitHub · lin") is Option::None) { panic("assertion failed at message_signin_node_wbtest.mbt:474: the card not gone") }
+  if !(signin_seen(t, "GitHub，lin") is Option::None) { panic("assertion failed at message_signin_node_wbtest.mbt:474: the card not gone") }
   if !(collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("已登录 github.com") })) { panic("assertion failed at message_signin_node_wbtest.mbt:475: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   (match card_audit(t, "ended", 0) { Ok(x) => x, Err(e) => panic((e).to_string()) })
 }
@@ -560,7 +561,7 @@ test "a sign-in's code on its way, or its cancel: no code typed meanwhile, its f
   t.run_for(ui::move_most_ms)
   signin_press(t, "用 1Password 登录")
   signin_press_cancel(t)
-  t.get(.Button, label="GitHub · lin", disabled=true) |> ignore
+  t.get(.Button, label="GitHub，lin", disabled=true) |> ignore
 }
 
 ///|
@@ -639,7 +640,7 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     // (the logins to pick, saying where the one picked goes: picking one is the person's deliberate step)
     if !(card_has(t, "选择用哪个 Bitwarden 账号登录 https://github.com，选定后会填入 Willow 上的浏览器")) { panic("assertion failed at message_signin_node_wbtest.mbt:629: at \{dmath::format_double_shortest(w)}") }
     (match card_audit(t, "Bitwarden's logins at \{dmath::format_double_shortest(w)}", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
-    signin_press(t, "GitHub 工作 · lin-work")
+    signin_press(t, "GitHub 工作，lin-work")
     let asked = collections::arr_filter(calls, fn(c) { c.0 == "password.signinFill" })
     if !(asked.length() == 2) { panic("assert_eq failed at message_signin_node_wbtest.mbt:633: at \{dmath::format_double_shortest(w)}") }
     if !(settings::text(Some(asked[0].1), "site") == "https://github.com") { panic("assert_eq failed at message_signin_node_wbtest.mbt:634") }
@@ -708,7 +709,7 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
   let asked_host = collections::arr_filter(host_calls, fn(c) { c.0 == "password.signinFill" })
   if !(asked_host.length() == 1) { panic("assert_eq failed at message_signin_node_wbtest.mbt:727") }
   if !(settings::text(Some(asked_host[0].1), "site") == "https://www.github.com:8443") { panic("assert_eq failed at message_signin_node_wbtest.mbt:728") }
-  signin_press(hc, "GitHub · lin")
+  signin_press(hc, "GitHub，lin")
   host_msg.set(signin_post_with(more=({ let pairs : Array[(String, codec::Json)] = [("origin", codec::Json::String("https://www.github.com:8443")), ("farview", codec::Json::False), ("status", codec::Json::String("code"))]; collections::ordered_map_from_array(pairs) })))
   hc.run_for(ui::move_most_ms)
   if !(card_has(hc, "https://www.github.com:8443 要求输入验证码")) { panic("assertion failed at message_signin_node_wbtest.mbt:732: expected true") }

@@ -1056,6 +1056,9 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     }
     None => None
   }
+  // (what it asks is the viewer's to decide, or another's: let go of by the viewer alone, whatever an app from before let go of)
+  let me = marks_viewer(self.viewer_email, self.reads.viewer_id)
+  let asks_me = row_now is Some(row) && asks_viewer(row, me, self.reads.members)
   let row_system = match row_now {
     Some(row) => match card_of_row(row) {
       Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
@@ -1068,7 +1071,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     Some(row) => match card_of_row(row) {
       Some(d) => {
         let seq = j_opt_int(d, "seq").unwrap_or(0)
-        if sent_answer(seq) { Some(None) } else { Some(Some((seq, is_dismissed_card(d)))) }
+        if sent_answer(seq) { Some(None) } else { Some(Some((seq, asks_me && is_dismissed_card(d)))) }
       }
       None => Some(None)
     }
@@ -1145,11 +1148,14 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     None => None
   }
   let asks = match row_now {
-    Some(row) if !self.eff_archived_bool => row_asks(row, chat_viewer(self.viewer_email), answered, self.lang)
+    Some(row) if !self.eff_archived_bool => row_asks(row, me, self.reads.members, answered, self.lang)
     _ => []
   }
-  let need = chat_need_state(row_now.unwrap_or(self.chat_doc), self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, self.lang, self.eff_archived_bool, outbox_raw~)
-  let ask_clear = finish_chat_asks(need, asks, shown_messages, outbox_out.length() > 0, self.newer)
+  let need = chat_need_state(row_now.unwrap_or(self.chat_doc), me, self.reads.members, self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, answered, self.lang, self.eff_archived_bool, outbox_raw~)
+  let ask_back = if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
+    match decision { Some(d) => if asks_me { Some(d.seq) } else { None }; None => need.asked }
+  } else { None }
+  let ask_clear = finish_chat_asks(need, asks, ask_back, shown_messages, outbox_out.length() > 0, self.newer, self.lang)
   let classified = match self.chat_doc { base_codec::Json::Obj(_) => self.chat_doc; _ => self.thread_json }
   let (project, project_locked, tags) = classified_typed(classified, self.classify_overlay, self.tag_changes, self.station)
   let mut first_seq = 0L
@@ -1232,9 +1238,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     state_rest: need.state_rest,
     ask_clear,
     state_ask: need.state_ask,
-    ask_back: if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
-      match decision { Some(d) => Some(d.seq); None => need.asked }
-    } else { None },
+    ask_back,
     archivable,
     project,
     project_locked,

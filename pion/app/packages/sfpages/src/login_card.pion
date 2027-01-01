@@ -118,6 +118,22 @@ fn login_carded(l : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// How login `l` is shown, `all` its station's as the core says them (logins_of): 0, one the core does not know; 1, ended,
+/// one quiet line; as a card, 2 under way and finished here, 3 under way and not here, 4 ended and started again here.
+fn login_stands(l : Option[codec::Json], all : Option[codec::Json], read_only : Bool) -> Int {
+  let here = !read_only && settings::flag(all, "canLogin")
+  if l is Option::None {
+    0
+  } else if settings::flag(l, "active") {
+    if here { 2 } else { 3 }
+  } else if here && settings::flag(l, "canAgain") {
+    4
+  } else {
+    1
+  }
+}
+
+///|
 /// A login under way runs out of time (`expiresAt`, the station's 15 minutes): how long is left as of `now`, said on
 /// its card while the person has a step to do (red its last 3 minutes); None where it is not known, or none is left.
 fn login_left(l : Option[codec::Json], now : Double) -> Option[sfbase::LoginSaid] {
@@ -564,15 +580,7 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
   // signed in while its card is in view, felt as something done; failed, as something refused (feel.mbt)
   sfbase::felt_change_node(p, fn() { settings::text(l(), "state") == "done" }, .Confirm)
   sfbase::felt_change_node(p, fn() { settings::text(l(), "state") == "failed" }, .Reject)
-  // (0: none; 1: ended; 2: under way, finished here; 3: under way, not here; 4: ended, started again here)
-  let stands = fn() {
-    { let subject = (l()); match subject {
-      Option::None => 0
-      Option::Some(_) if ({ let v = subject; !settings::flag(v, "active") }) => { let v = subject; if !read_only && settings::flag(v, "canAgain") && settings::flag(all(), "canLogin") { 4 } else { 1 } }
-      _ => if !read_only && settings::flag(all(), "canLogin") { 2 } else { 3 }
-    } }
-  }
-  p.pick(stands, fn(x, k) {
+  p.pick(fn() { login_stands(l(), all(), read_only) }, fn(x, k) {
     let in_sheet = place == "sheet"
     let glass = place == "chat"
     let title = fn() { settings::text(l(), "title") }

@@ -103,6 +103,15 @@ fn ref_pending(row : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+fn ref_let_go(row : base_codec::Json) -> Bool {
+  match op_of_row(row) {
+    Some(c) => return op_dismissed(c)
+    None => ()
+  }
+  let need = hw_at(row, "need")
+  op_has_seq(need) && op_obj(hw_at(need, "message")) && op_dismissed(need)
+}
+
 fn ref_tone(row : base_codec::Json) -> Option[String] {
   ref_row_tone(row, hw_str(row, "state"), hw_is(row, "unread", true))
 }
@@ -111,7 +120,7 @@ fn ref_row_tone(row : base_codec::Json, state : Option[String], unread : Bool) -
   if state == Some("failed") {
     return Some("alert")
   }
-  if ref_pending(row).is_some() || (state == Some("block") && !op_let_go(row)) {
+  if ref_pending(row).is_some() || (state == Some("block") && !ref_let_go(row)) {
     return Some("wait")
   }
   if state == Some("run") {
@@ -123,7 +132,7 @@ fn ref_row_tone(row : base_codec::Json, state : Option[String], unread : Bool) -
 fn ref_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
   let card = op_of_row(row)
   let mut out = op_without(op_without(row, "card"), "decision")
-  if hw_str(out, "state") == Some("block") && op_let_go(row) {
+  if hw_str(out, "state") == Some("block") && ref_let_go(row) {
     out = op_without(out, "state")
   }
   match card {
@@ -205,7 +214,7 @@ fn ref_row_state_line(
   }
   if !at_work {
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
-    if !op_let_go(row) {
+    if !ref_let_go(row) {
       for i in 0..<agents.length() {
         if session_state::shown_status(agents[i]) == "block" {
           let need = op_turn_said(agents[i].as_json(), "need").is_some()
@@ -301,30 +310,6 @@ fn ref_end_state(view : base_codec::Json, row : base_codec::Json, lang : String,
     if !heard { return view }
   }
 
-  if op_let_go(row) && views::card_of_row(row).is_none() {
-    for a in agents {
-      if any_working {
-        let key = a.key()
-        let mut working = false
-        for sa in shown_agents {
-          if sa.key() != key { continue }
-          working = sa.at_work()
-          break
-        }
-        if working { continue }
-      }
-      if session_state::shown_status(a) == "block" {
-        match op_turn_said(a.as_json(), "need") {
-          Some(text) => return op_with(
-            op_with(op_with(view, "stateText", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", text)]))),
-              "stateLead", base_codec::json_str("dismissed")),
-            "stateRest", base_codec::json_str(text),
-          )
-          None => ()
-        }
-      }
-    }
-  }
   if any_working { return view }
   // (its agents stated as a row's line reads them, handed beside it: `row.agents` is not read again)
   let seen = op_with(row, "unread", base_codec::json_bool(false))

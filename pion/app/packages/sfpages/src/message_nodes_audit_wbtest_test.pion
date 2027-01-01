@@ -36,7 +36,7 @@ test "a vault item's request asking for a file to be picked is drawn in its post
   t.picks([("deploy.pem", "abc".to_bytes())])
   t.click(.Button, label="选择文件")
   t.run_for(ui::move_most_ms)
-  if !(t.find("deploy.pem · 3 B") is Some(_)) { panic("assertion failed at message_nodes_audit_wbtest.mbt:44: what was picked") }
+  if !(t.find("deploy.pem，3 B") is Some(_)) { panic("assertion failed at message_nodes_audit_wbtest.mbt:44: what was picked") }
   if t.get(.Button, label="存入").disabled { panic("assertion failed at message_nodes_audit_wbtest.mbt:45: picked: 存入") }
   t.click(.Button, label="存入")
   t.run_for(ui::move_most_ms)

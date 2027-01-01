@@ -26,6 +26,7 @@ pub struct ChatReads {
   pub agy_wanted : (String, Option[String]) -> Unit
   pub sent_message : (base_codec::Json, String) -> Option[(String, base_codec::Json, Bool)]
   pub person_by : (base_codec::Json) -> Option[base_codec::Json]
+  pub members : () -> Members
   pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere]
   pub is_viewer : (String) -> Bool
   pub viewer_id : String
@@ -59,6 +60,7 @@ pub fn ChatReads::none() -> ChatReads {
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
     sent_message: fn(_, _) { None },
     person_by: fn(_) { None },
+    members: fn() -> Members { Members::none() },
     elsewhere: no_elsewhere,
     is_viewer: fn(_ : String) -> Bool { false },
     viewer_id: "",

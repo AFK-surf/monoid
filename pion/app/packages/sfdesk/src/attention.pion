@@ -682,13 +682,7 @@ fn attention_dismiss(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Optio
     Some(attention_let_go(key, fn(undo, ok, failed) { sfbase::dismiss_failure(src, ws, failure, ok=ok, failed=failed, undo=undo) }))
   } else if i.kind == "wait" && thread > 0L && i.seq is Some(seq) {
     Some(attention_let_go(key, answer_says=true, fn(undo, ok, failed) {
-      let body = [
-        ("station", settings::str(i.station)),
-        ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))),
-        ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
-      ]
-      if undo { body.push(("undo", codec::Json::True)) }
-      sfbase::act(src, sf::t(if undo { "android-chat.archived.undo" } else { "web-main.decisions.dismissWhat" }), "", "decision.dismiss", settings::obj(body), ok=ok, failed=failed)
+      sfbase::dismiss_ask(src, i.station, thread, seq, ok=ok, failed=failed, undo=undo)
     }))
   } else {
     Option::None
@@ -705,7 +699,7 @@ fn attention_let_go(key : String, call : (Bool, (codec::Json) -> Unit, () -> Uni
     call(false, fn(answer) {
       attention_hide_ok(key)
       if !answer_says || settings::flag(Some(answer), "undo") {
-        sfbase::toast_later(sf::t("web-main.decisions.dismissed"), action=sf::t("android-chat.archived.undo"), run=fn() {
+        sfbase::dismissed_said(fn() {
           attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
           call(true, fn(_) { }, fn() { })
         })

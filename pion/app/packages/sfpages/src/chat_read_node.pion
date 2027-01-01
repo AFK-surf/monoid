@@ -759,8 +759,7 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
         // the chat read again for it)
         a.last
       } else {
-        let q = chat_said_latest_notice(src, r, fn() { v })
-        if q >= 0.0 { q } else { a.last }
+        match chat_said_newest(src, r, fn() { v }) { Some(m) if m.notice_last_seq >= 0.0 => m.notice_last_seq; _ => a.last }
       },
     })
     Option::None => ()

@@ -1403,14 +1403,12 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
   }
   let p_cards = self.with_password_cards(self.with_vault_cards(present::chat_drawn(self.draw_files_and_links_prepend(p_view, st, p.draw, host.lang)), st), st)
   let p_final_msgs = p_cards.messages.items.to_array()
-  // Label card `assignee_text` on prepended messages using the same decider set as `chat_shown_out`.
+  // (who decides each card of the messages prepended, as `chat_shown_out` has it)
   let members = self.live_members_index(choose_scope_of(st))
-  let creator_j = match frame.view.thread { Some(tv) => match tv.creator { Some(cr) => present::typed_to_json(cr); None => base_codec::Json::Null }; None => base_codec::Json::Null }
-  let deciders = present::PagePeople::{ viewer: present::typed_to_json(frame.view.me), slack_users: [], members, bots: [], creator: creator_j }
+  let deciders = self.chat_deciders(frame.view, host.viewer_email, members)
   for i in 0..<p_final_msgs.length() {
     if let Some(card_in) = p_final_msgs[i].card {
-      let txt = present::label_assignee_text(card_in.assignee, deciders, host.lang)
-      if txt.length() > 0 { p_final_msgs[i] = core_bus::TypedChatMessage::{ ..p_final_msgs[i], card: Some(core_bus::TypedMessageCard::{ ..card_in, assignee_text: Some(txt) }) } }
+      p_final_msgs[i] = core_bus::TypedChatMessage::{ ..p_final_msgs[i], card: Some(present::card_with_decider(card_in, deciders, host.lang)) }
     }
   }
   let tail_trimmed = new_last < prev_old_last

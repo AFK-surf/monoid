@@ -122,28 +122,8 @@ fn op_dismissed(card : base_codec::Json) -> Bool {
   hw_flag(card, "dismissed")
 }
 
-/// `asked`: its card, else what its agent needs a person with (`need` with a `seq` and a `message`).
-fn op_asked(row : base_codec::Json) -> Option[base_codec::Json] {
-  match op_of_row(row) {
-    Some(c) => return Some(c)
-    None => ()
-  }
-  let need = hw_at(row, "need")
-  if !op_has_seq(need) || !op_obj(hw_at(need, "message")) {
-    return None
-  }
-  Some(need)
-}
-
-/// `letGo`: what the chat asks was let go by the viewer.
-fn op_let_go(row : base_codec::Json) -> Bool {
-  match op_asked(row) {
-    Some(d) => op_dismissed(d)
-    None => false
-  }
-}
-
-/// `pending(row)` and `letGo(row)` together, its card read once: the card waiting, and whether what it asks was let go.
+/// `pending(row)` and `letGo(row)` together, its card read once: the card waiting, and whether what it asks (its card, else
+/// what its agent needs a person with: `need` with a `seq` and a `message`) was let go by the viewer.
 fn op_asks(row : base_codec::Json) -> (Option[base_codec::Json], Bool) {
   match op_of_row(row) {
     Some(c) => if op_dismissed(c) { (None, true) } else { (Some(c), false) }
@@ -497,32 +477,6 @@ pub fn chat_end_state(view : core_bus::TypedChatView, row : base_codec::Json, la
     if !heard { return view }
   }
 
-  // (what a card asks, let go of, is said in its place under its post, not here too)
-  if op_let_go(row) && views::card_of_row(row).is_none() {
-    for a in agents {
-      if any_working {
-        let key = a.key()
-        let mut working = false
-        for sa in shown_agents {
-          if sa.key() != key { continue }
-          working = sa.at_work()
-          break
-        }
-        if working { continue }
-      }
-      if session_state::shown_status(a) == "block" {
-        match op_turn_said(a.as_json(), "need") {
-          Some(text) => return core_bus::TypedChatView::{
-            ..view,
-            state_text: Some(i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", text)])),
-            state_lead: Some("dismissed"),
-            state_rest: Some(text),
-          }
-          None => ()
-        }
-      }
-    }
-  }
   if any_working { return view }
   // (its agents stated as a row's line reads them, handed beside it: `row.agents` is not read again)
   let seen = op_with(row, "unread", base_codec::json_bool(false))

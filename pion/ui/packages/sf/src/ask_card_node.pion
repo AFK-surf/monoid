@@ -83,9 +83,15 @@ pub fn raised_card_decorate(node : view::View, radius? : Double, ground? : () ->
 }
 
 ///|
+/// Lent by what shows a card that asks: what the card says and offers last, made in it under the rest, given how far in
+/// from its edges the card lays out what it holds.
+pub let ask_foot_lent : view::Lent[(view::View, Double) -> Unit] = view::Lent::new()
+
+///|
 /// A single-layer iOS 27 Liquid Glass approval card shell in `parent`: optical liquid glass
 /// (`glass_menu()`) with outside elevation shadow (`glass_control_shadow()`), clipped to `card_corner`,
-/// and a crisp 0.5pt hairline fallback under `INVAR_GLASS=solid`. `body` lays out its own inner zones.
+/// and a crisp 0.5pt hairline fallback under `INVAR_GLASS=solid`. `body` lays out its own inner zones,
+/// what is lent to it (`ask_foot_lent`) under them.
 
 pub fn ask_glass_card_node(parent : view::View, body : (view::View) -> Unit, radius? : Double, inset? : Double, loc~ : String = "") -> view::View {
   let r = match radius { Some(v) => v, None => look_corner(card_corner) }
@@ -94,6 +100,7 @@ pub fn ask_glass_card_node(parent : view::View, body : (view::View) -> Unit, rad
     ask_glass_surface_decorate(k, radius=r) |> ignore
     corner_card_node(k, fn() { r }, inset=fn() { pad })
     body(k)
+    if k.lent(ask_foot_lent) is Some(foot) { foot(k, 0.0) }
   }, loc="src/controls/ask_card_node.pion@ui")
 }
 

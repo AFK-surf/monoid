@@ -442,6 +442,7 @@ pub fn project_card(
       ..tv_empty_card(ctype),
       assignee: j_opt_str(card, "assignee"),
       assignee_text: j_opt_str(card, "assigneeText"),
+      assignee_other: if j_bool(card, "assigneeOther") { Some(true) } else { None },
       vault: vault_request,
       vault_ask,
     },

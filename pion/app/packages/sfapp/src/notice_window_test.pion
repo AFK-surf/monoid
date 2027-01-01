@@ -1885,6 +1885,7 @@ test "desktop notice window made short: a decision that just fits opens with its
 test "desktop notice window: a notice of a long report that asks opens at what it asks, not at the report's top" {
   new_run()
   let base = notice_window_on(sffixture::fixture("home"))
+  sffixture::fix_asks_viewer()
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     guard name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" && got.value is Some(.Object(m)) &&

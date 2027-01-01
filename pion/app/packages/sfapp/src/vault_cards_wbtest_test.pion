@@ -101,6 +101,7 @@ fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : Strin
   let card : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r1")), ("vaultAsk", codec::Json::Object(ask))])
   if assignee != "" {
     card.set("assignee", codec::Json::String(assignee))
+    card.set("assigneeOther", codec::Json::True)
     card.set("assigneeText", codec::Json::String("待 林晓 决策"))
   }
   let m = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("3")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("Claude")), ("text", codec::Json::String("要用 GitHub token")), ("card", codec::Json::Object(card))])))
@@ -570,7 +571,7 @@ test "a file the person picks: 选择文件 over 存入, which waits for one; pi
   t.draw()
   t.draw()
   t.run_for(motion::presence_in_ms)
-  if !(t.find("sa.json · 3 B") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:324: expected true") }
+  if !(t.find("sa.json，3 B") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:324: expected true") }
   t.tap(x, y)
   t.draw()
   if !(calls == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\",\"typed\":{\"secret\":\"e30K\",\"filename\":\"sa.json\"}}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:327") }

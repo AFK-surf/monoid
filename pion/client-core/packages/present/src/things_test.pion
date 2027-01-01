@@ -53,7 +53,7 @@ test "placed_names_with_card includes card.context and question contexts without
     core_bus::TypedChatAttachment::{ name: "other.png", path: "files/other.png", size: 100L, width: None, height: None, thumbhash: None, duration: None, frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None, old_station: None, held: None, pv: None },
   ]
   let typed_card = core_bus::TypedMessageCard::{
-    assignee: None, assignee_text: None, card_type: "questions", options: None, multiple: None,
+    assignee: None, assignee_text: None, assignee_other: None, card_type: "questions", options: None, multiple: None,
     questions: Some(core_bus::Rows::of([
       core_bus::TypedDecisionQuestion::{
         question: "Ship?", multiple: None, context: Some("Result ![改后](after.png)"), context_md: None, quote: None, optional: None, allow_text: None, placeholder: None,
