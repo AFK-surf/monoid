@@ -20,12 +20,9 @@ struct CrashResumes {
   opening : Map[String, Int64]
   // The turn a crash cut off, until it goes on: where it is put off it waits for its turn among these again.
   cut_off : Map[String, String]
-  // Those that had failed as a stop of the station ended them (stop_lookback.pion), and whether their chats need no word that
-  // they go on.
-  back : Map[String, (String, Bool)]
 }
 
-fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), cut_off: Map::new(), back: Map::new() } }
+fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), cut_off: Map::new() } }
 
 // On where nothing is set: an update's restart goes on with them all the same.
 fn resumes_after_crash(cfg : base_codec::Json) -> Bool { !(prop(cfg, "resumeAfterCrash") is Bool(false)) }
@@ -151,16 +148,18 @@ fn crash_resumes_tick(s : Scope, owner : TurnOwner, go : (Scope, String, String,
 
 let CRASH_RESUMED : String = "station.notice.resumedRestart"
 
-// A turn cut off goes on: what comes right by itself is told nobody. But who was told that it failed is told that it goes on
-// after all, who opened the chat and the chat alike, unless what the chat was told says so by now.
+// A turn cut off goes on: what comes right by itself is told nobody. But who was told that it failed (`stopped_back`,
+// stop_lookback.pion) is told that it goes on after all, who opened the chat and the chat alike, unless what the chat was
+// told says so by now.
 fn crash_resumed_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   let c = owner.failover.crash_resumes
   if c.cut_off.get(key) == Some(turn) { let _ = c.cut_off.remove(key) }
-  let restated = match c.back.get(key) { Some((t, r)) if t == turn => r; _ => return }
-  let _ = c.back.remove(key)
+  if !(db.has_schema("table", "stopped_back") is Ok(true)) { return }
+  let k = base_codec::json_str(key)
+  let back = match db.first("SELECT restated FROM stopped_back WHERE session=?1 AND turn=?2", [k, base_codec::json_str(turn)]) { Ok(Some(r)) => r; _ => return }
   match owner.opener { Some(tell) => tell(turn, key, OPENER_GOES_ON, ""); None => () }
-  let _ = db.run("DELETE FROM stopped_back WHERE session=?1", [base_codec::json_str(key)])
-  if restated { return }
+  let _ = db.run("DELETE FROM stopped_back WHERE session=?1", [k])
+  if int_column(back, "restated") != 0L { return }
   let code = CRASH_RESUMED
   let said = failover_words_for(w_opt, owner.data).tr(code, [])
   let _ = turn_notice_at(db, key, turn, said, at, bind_retry=false, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(code))))
