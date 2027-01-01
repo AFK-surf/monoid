@@ -281,7 +281,7 @@ test "search sidecar e2e: zero hot-path overhead on INSERT and attachment UPDATE
     "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries' AND name LIKE 'search_sidecar_epoch%'",
     [],
   ) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  debug_assert(ep_trigs.length() == 2, "expected exactly 2 epoch triggers on entries, got " + ep_trigs.length().to_string())
+  debug_assert(ep_trigs.length() == 3, "expected exactly 3 epoch triggers on entries, got " + ep_trigs.length().to_string())
   for r in ep_trigs {
     let tsql = match r.get("sql") { Some(Str(s)) => s; _ => "" }
     debug_assert(!tsql.contains("INSERT"), "epoch trigger must never fire on INSERT: " + tsql)
