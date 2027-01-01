@@ -65,6 +65,20 @@ test "personal folders: migrated metadata, order, collapsed keys and preset id" 
   gp_must(core.pp_held(OPS_WS) is Some(records) && records.length() == 1 && j_str(records[0].1,"project") == name && j_str(records[0].1,"folder") == fid,"preset")
 }
 
+test "personal folders: upgrade skips projects without chats and preserves metadata for discovered lookup" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  let name = "Blue"
+  let fid = legacy_folder_id(name)
+  let _ = store::put_workspace_pref(core.db,OPS_WS,"choice:projectsInfo","{\"Blue\":{\"note\":\"Do it\",\"refs\":[\"a\"],\"icon\":\"glyph:folder\"},\"Empty\":{\"note\":\"Skip\"},\"Gone\":{\"note\":\"Old\",\"deleted\":true}}")
+  guard core.folder_upgrade(OPS_WS,core.folder_doc(OPS_WS)) is Some(doc) else { panic("upgrade") }
+  let folders = shared_field(doc,"folders")
+  gp_must(!j_has(folders,fid) && !j_has(folders,legacy_folder_id("Empty")) && !j_has(folders,legacy_folder_id("Gone")),"no empty folders created")
+  let found = legacy_folder(name,core.legacy_project_info(OPS_WS,name),10L)
+  gp_must(j_str(found,"prompt") == "Do it" && j_str(found,"icon") == "glyph:folder" && present::cj_arr(found,"refs").length() == 1,"discovered metadata")
+  let gone = legacy_folder("Gone",core.legacy_project_info(OPS_WS,"Gone"),10L)
+  gp_must(j_str(gone,"prompt") == "","deleted metadata ignored")
+}
+
 test "personal folders: stale marks, replay and dangling ids" {
   let marks = whole_marks(gp_parse("{\"pins\":{\"top\":7},\"pinFolders\":{\"in\":{\"folder\":\"a\",\"at\":9}}}"))
   gp_must(marks.contains("pin:top") && !marks.contains("pin:in") && marks.contains("pinFolder:in"),"exclusive")
