@@ -63,26 +63,6 @@ struct TobReport {
   fault : signals::Signal[TobFault]
 }
 
-fn TobReport::new() -> TobReport {
-  TobReport::{
-    made: signals::signal(true),
-    there: signals::signal(""),
-    had: signals::signal(("", "")),
-    name_field: ui::Field::new(),
-    named: signals::ref_new(false),
-    suggested: signals::signal(""),
-    invited: signals::signal([]),
-    chosen: signals::ref_new(false),
-    members: signals::signal([]),
-    reading: signals::signal(false),
-    asked: signals::ref_new(0),
-    known: signals::ref_new(true),
-    me: signals::signal(Option::None),
-    before: signals::ref_new(Option::None),
-    fault: signals::signal(TobFault::Unfaulted),
-  }
-}
-
 /// What was asked of the Hub and is not answered yet let go of, and what was about to be asked.
 fn TobReport::let_go(self : TobReport) -> Unit {
   self.asked.v += 1

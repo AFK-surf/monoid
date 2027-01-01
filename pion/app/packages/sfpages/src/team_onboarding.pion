@@ -113,47 +113,153 @@ struct TeamOnboardingWs {
 // monoid-process-global: per-workspace onboarding state shared across windows so a workspace never asks Slack twice
 let team_onboarding_by_ws : collections::OrderedMap[String, TeamOnboardingWs] = collections::ordered_map_new()
 
-fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
-  match team_onboarding_by_ws.get(ws_id) {
-    Some(st) => st
-    Option::None => {
-      let st = TeamOnboardingWs::{
-        emptied: signals::signal(0),
-        name_field: ui::Field::new(),
-        name_given: signals::ref_new(""),
-        req_seq: signals::ref_new(0),
-        skipped: signals::signal(false),
-        connect_started: signals::signal(false),
-        asked_states: signals::signal([]),
-        own_connect: signals::signal(""),
-        own_made: signals::signal(false),
-        renamed: signals::signal(""),
-        righted: signals::signal(0L),
-        told: signals::signal(""),
-        oauth_busy: signals::signal(false),
-        oauth_opened: signals::signal(false),
-        oauth_not_configured: signals::signal(false),
-        oauth_error: signals::signal(""),
-        oauth_page: signals::ref_new(Option::None),
-        channels_connect_id: signals::signal(""),
-        channels_loading: signals::signal(false),
-        channels_error: signals::signal(""),
-        channels: signals::signal([]),
-        channels_left: signals::signal([]),
-        channels_more: signals::signal(false),
-        channels_truncated: signals::signal(false),
-        find_field: ui::Field::new(),
-        selected_ids: signals::signal([]),
-        limit_hit: signals::signal(false),
-        report: TobReport::new(),
-        patrol: signals::signal(true),
-        joining: signals::signal(false),
-        join_error: signals::signal(""),
-        last: signals::ref_new(0),
+// monoid-process-global: installed on first TeamOnboardingWs allocation so startup and account resets stay cold
+let team_onboarding_reset_hook : signals::Ref[Option[(Bool) -> Unit]] = signals::ref_new(Option::None)
+
+enum TobColdMode {
+  TobColdEnsureState
+  TobColdResume(sfbase::Source, view::View, () -> Bool)
+  TobColdPage(sfbase::Source, view::View, Option[settings::Core], sfbase::Workspace, () -> Double)
+}
+
+fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboardingWs] {
+  let st_opt : Option[TeamOnboardingWs] = if ws_id == "" {
+    Option::None
+  } else {
+    match team_onboarding_by_ws.get(ws_id) {
+      Some(st) => Some(st)
+      Option::None => {
+        let st = TeamOnboardingWs::{
+          emptied: signals::signal(0),
+          name_field: ui::Field::new(),
+          name_given: signals::ref_new(""),
+          req_seq: signals::ref_new(0),
+          skipped: signals::signal(false),
+          connect_started: signals::signal(false),
+          asked_states: signals::signal([]),
+          own_connect: signals::signal(""),
+          own_made: signals::signal(false),
+          renamed: signals::signal(""),
+          righted: signals::signal(0L),
+          told: signals::signal(""),
+          oauth_busy: signals::signal(false),
+          oauth_opened: signals::signal(false),
+          oauth_not_configured: signals::signal(false),
+          oauth_error: signals::signal(""),
+          oauth_page: signals::ref_new(Option::None),
+          channels_connect_id: signals::signal(""),
+          channels_loading: signals::signal(false),
+          channels_error: signals::signal(""),
+          channels: signals::signal([]),
+          channels_left: signals::signal([]),
+          channels_more: signals::signal(false),
+          channels_truncated: signals::signal(false),
+          find_field: ui::Field::new(),
+          selected_ids: signals::signal([]),
+          limit_hit: signals::signal(false),
+          report: TobReport::{
+            made: signals::signal(true),
+            there: signals::signal(""),
+            had: signals::signal(("", "")),
+            name_field: ui::Field::new(),
+            named: signals::ref_new(false),
+            suggested: signals::signal(""),
+            invited: signals::signal([]),
+            chosen: signals::ref_new(false),
+            members: signals::signal([]),
+            reading: signals::signal(false),
+            asked: signals::ref_new(0),
+            known: signals::ref_new(true),
+            me: signals::signal(Option::None),
+            before: signals::ref_new(Option::None),
+            fault: signals::signal(TobFault::Unfaulted),
+          },
+          patrol: signals::signal(true),
+          joining: signals::signal(false),
+          join_error: signals::signal(""),
+          last: signals::ref_new(0),
+        }
+        team_onboarding_by_ws.set(ws_id, st)
+        team_onboarding_reset_hook.v = Some(team_onboarding_reset_active)
+        Some(st)
       }
-      team_onboarding_by_ws.set(ws_id, st)
-      st
     }
+  }
+  match mode {
+    TobColdMode::TobColdEnsureState => st_opt
+    TobColdMode::TobColdResume(src, v, host) => {
+      let none = ("", "", TobOwed::Nothing)
+      v.reacts(fn() {
+        if src.read_only || !host() { return none }
+        guard sfbase::workspace_in_view(src).0 is Some(w) && !sfbase::local_space_is(w.id) else { return none }
+        let core = sfbase::settings_core(src, w)
+        guard team_onboarding_kept(core, w.id) is Some(kept) && kept.starts_with("asked") else { return none }
+        let st = team_onboarding_state(w.id)
+        let told = st.told.get()
+        // (told of, and nothing of it is left to do here: the connects are followed no longer)
+        if st.skipped.get() || (told != "" && kept == "asked:" + told) || sfbase::app.nav.top() == sfbase::onboarding_page { return none }
+        if team_onboarding_connects(core, settings::here_of(core, w.id, w.name)).manages != Some(true) { return none }
+        let (id, owed) = team_onboarding_owed(core, st, w)
+        if id == "" { none } else { (w.id, id, if owed == TobOwed::Channels { TobOwed::Nothing } else { owed }) }
+      }, fn(now) {
+        let (ws, id, owed) = now
+        if id == "" { return }
+        guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return }
+        let st = team_onboarding_state(ws)
+        team_onboarding_takes(sfbase::settings_core(src, w), st, w, id, owed)
+        if st.told.untracked() == id { return }
+        st.told.set(id)
+        if !st.connect_started.untracked() && sfbase::history_unmoved() && !sf::presenting() {
+          sfbase::app.nav.push(sfbase::onboarding_page)
+        } else {
+          sfbase::toast_later(sf::t("web-main.onboarding.ready"), action=sf::t("web-main.onboarding.pickChannels"), run=fn() { sfbase::open_onboarding(src, ws) })
+        }
+      })
+      Option::None
+    }
+    TobColdMode::TobColdPage(src, page, core_opt, w, top) => {
+      let st = match st_opt {
+        Some(s) => s
+        Option::None => panic("team_onboarding_cold: missing workspace state")
+      }
+      let core = match core_opt {
+        Some(c) => c
+        Option::None => sfbase::settings_core(src, w)
+      }
+      page.owns(fn() { tob_left(st) }) |> ignore
+      page.pick(fn() { st.emptied.get() }, at_once=true, fn(v, _) {
+        v.over(.Is(true)) |> ignore
+        // (opened again: the one it was of is done with where that was set to work elsewhere, in another tab of this browser; one
+        // skipped is gone on with)
+        let own = st.own_connect.untracked()
+        if own != "" && signals::untracked(fn() { team_onboarding_kept(core, w.id) }) == Some("done:" + own) { tob_done(st) }
+        st.skipped.set(false)
+        if signals::untracked(fn() { st.name_field.text() }) == "" {
+          let name = signals::untracked(team_onboarding_default_name)
+          st.name_field.set(name)
+          st.name_given.v = name
+        }
+        let now = fn() { team_onboarding_step(src, core, w, st) }
+        let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)) }
+        on.follows(v, now)
+        v.takes_back(fn() { on.close() }) |> ignore
+        v.pick(fn() { v.window_w() < tob_wide_from }, at_once=true, fn(inner, near) {
+          inner.over(.Is(true)) |> ignore
+          sf::look_lent(inner, if near { sf::Look::Narrow } else { sf::Look::Wide })
+          let f = TobFrame::{ near, w: fn() { inner.window_w() }, h: fn() { inner.window_h() }, top, up: signals::ref_new(false) }
+          if near { on.narrow_node(inner, f) } else { on.wide_node(inner, f) }
+          f.up.v = true
+        }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      Option::None
+    }
+  }
+}
+
+fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
+  match team_onboarding_cold(ws_id, TobColdMode::TobColdEnsureState) {
+    Some(st) => st
+    Option::None => panic("team_onboarding_state: missing workspace state")
   }
 }
 
@@ -216,11 +322,7 @@ fn tob_done(st : TeamOnboardingWs) -> Unit {
   })
 }
 
-///|
-/// All of every workspace's let go of, as the account it was of signs out (its channels' names and Slack's page with it): an
-/// answer still on its way finds nothing to go on with. The core says so as it begins, too, whoever is signed in, and a page
-/// may be up by then: that begins anew, and what was told of is not told of again.
-pub fn team_onboarding_reset() -> Unit {
+fn team_onboarding_reset_active(forget : Bool) -> Unit {
   for st in collections::ordered_map_values_iter(team_onboarding_by_ws).collect() {
     signals::batch(fn() {
       tob_done(st)
@@ -228,12 +330,29 @@ pub fn team_onboarding_reset() -> Unit {
       st.emptied.set(st.emptied.untracked() + 1)
     })
   }
+  if forget {
+    team_onboarding_by_ws.clear()
+    team_onboarding_reset_hook.v = Option::None
+  }
+}
+
+///|
+/// All of every workspace's let go of, as the account it was of signs out (its channels' names and Slack's page with it): an
+/// answer still on its way finds nothing to go on with. The core says so as it begins, too, whoever is signed in, and a page
+/// may be up by then: that begins anew, and what was told of is not told of again.
+pub fn team_onboarding_reset() -> Unit {
+  match team_onboarding_reset_hook.v {
+    Some(f) => f(false)
+    Option::None => ()
+  }
 }
 
 /// As if none was ever begun: the app's reset, a film's next take.
 fn team_onboarding_forget() -> Unit {
-  team_onboarding_reset()
-  team_onboarding_by_ws.clear()
+  match team_onboarding_reset_hook.v {
+    Some(f) => f(true)
+    Option::None => ()
+  }
 }
 
 ///|
@@ -1110,31 +1229,17 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
 /// with the way back to it; once each. In node `v`, which stands while the app does; `host`: whether it is this window's to
 /// do.
 pub fn team_onboarding_resume_node(v : view::View, src : sfbase::Source, host : () -> Bool) -> Unit {
-  let none = ("", "", TobOwed::Nothing)
+  let mounted = signals::ref_new(false)
   v.reacts(fn() {
-    if src.read_only || !host() { return none }
-    guard sfbase::workspace_in_view(src).0 is Some(w) && !sfbase::local_space_is(w.id) else { return none }
-    let core = sfbase::settings_core(src, w)
-    guard team_onboarding_kept(core, w.id) is Some(kept) && kept.starts_with("asked") else { return none }
-    let st = team_onboarding_state(w.id)
-    let told = st.told.get()
-    // (told of, and nothing of it is left to do here: the connects are followed no longer)
-    if st.skipped.get() || (told != "" && kept == "asked:" + told) || sfbase::app.nav.top() == sfbase::onboarding_page { return none }
-    if team_onboarding_connects(core, settings::here_of(core, w.id, w.name)).manages != Some(true) { return none }
-    let (id, owed) = team_onboarding_owed(core, st, w)
-    if id == "" { none } else { (w.id, id, if owed == TobOwed::Channels { TobOwed::Nothing } else { owed }) }
-  }, fn(now) {
-    let (ws, id, owed) = now
-    if id == "" { return }
-    guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return }
-    let st = team_onboarding_state(ws)
-    team_onboarding_takes(sfbase::settings_core(src, w), st, w, id, owed)
-    if st.told.untracked() == id { return }
-    st.told.set(id)
-    if !st.connect_started.untracked() && sfbase::history_unmoved() && !sf::presenting() {
-      sfbase::app.nav.push(sfbase::onboarding_page)
-    } else {
-      sfbase::toast_later(sf::t("web-main.onboarding.ready"), action=sf::t("web-main.onboarding.pickChannels"), run=fn() { sfbase::open_onboarding(src, ws) })
+    if mounted.v || src.read_only || !host() { return false }
+    guard sfbase::workspace_in_view(src).0 is Some(w) && !sfbase::local_space_is(w.id) else { return false }
+    match src.topic("prefs", collections::ordered_map_new()).get().value {
+      Some(prefs) => settings::text(settings::field(Some(prefs), "teamOnboarding"), w.id).starts_with("asked")
+      Option::None => false
     }
+  }, fn(asked) {
+    if !asked || mounted.v { return }
+    mounted.v = true
+    team_onboarding_cold("", TobColdMode::TobColdResume(src, v, host)) |> ignore
   })
 }

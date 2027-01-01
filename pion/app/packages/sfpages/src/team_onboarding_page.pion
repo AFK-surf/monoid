@@ -139,41 +139,11 @@ fn tob_spring(p : view::View) -> Unit {
 /// The onboarding of workspace `w` over all of `page`, which stands inside the system's bars; `top`: how high what the
 /// window has over its top is, where it is not one of them.
 pub fn team_onboarding_page_node(page : view::View, src : sfbase::Source, w : sfbase::Workspace, top? : () -> Double) -> Unit {
-  team_onboarding_with_node(page, src, sfbase::settings_core(src, w), w, top.unwrap_or(fn() { 0.0 }))
+  team_onboarding_cold(w.id, TobColdMode::TobColdPage(src, page, Option::None, w, top.unwrap_or(fn() { 0.0 }))) |> ignore
 }
 
 fn team_onboarding_with_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, top : () -> Double) -> Unit {
-  let st = team_onboarding_state(w.id)
-  page.owns(fn() { tob_left(st) }) |> ignore
-  page.pick(fn() { st.emptied.get() }, at_once=true, fn(v, _) {
-    v.over(.Is(true)) |> ignore
-    tob_page_node(v, src, core, w, st, top)
-  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-}
-
-/// All of the page, from where `st` stands as it comes up.
-fn tob_page_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs, top : () -> Double) -> Unit {
-  // (opened again: the one it was of is done with where that was set to work elsewhere, in another tab of this browser; one
-  // skipped is gone on with)
-  let own = st.own_connect.untracked()
-  if own != "" && signals::untracked(fn() { team_onboarding_kept(core, w.id) }) == Some("done:" + own) { tob_done(st) }
-  st.skipped.set(false)
-  if signals::untracked(fn() { st.name_field.text() }) == "" {
-    let name = signals::untracked(team_onboarding_default_name)
-    st.name_field.set(name)
-    st.name_given.v = name
-  }
-  let now = fn() { team_onboarding_step(src, core, w, st) }
-  let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)) }
-  on.follows(page, now)
-  page.takes_back(fn() { on.close() }) |> ignore
-  page.pick(fn() { page.window_w() < tob_wide_from }, at_once=true, fn(v, near) {
-    v.over(.Is(true)) |> ignore
-    sf::look_lent(v, if near { sf::Look::Narrow } else { sf::Look::Wide })
-    let f = TobFrame::{ near, w: fn() { v.window_w() }, h: fn() { v.window_h() }, top, up: signals::ref_new(false) }
-    if near { on.narrow_node(v, f) } else { on.wide_node(v, f) }
-    f.up.v = true
-  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  team_onboarding_cold(w.id, TobColdMode::TobColdPage(src, page, Some(core), w, top)) |> ignore
 }
 
 /// The column at the left, the cards on a ground of their own beside it.
