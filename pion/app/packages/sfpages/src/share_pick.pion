@@ -267,99 +267,94 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
     // 2. Single line of light note for the selected mode, aligned to the cards' 24pt text baseline.
-    col.show(fn() { mode_note() != "" }, at_once=true, fn(note_wrap) {
-      sf::style_node(note_wrap, fn() { ui::css("w=Full").then(sf::panel_card_out_node(note_wrap)) }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { mode_note() != "" }, look=fn(b) { sf::panel_card_out_node(b) }, fn(note_wrap) {
+      sf::style_node(note_wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
       note_wrap.padding(.Is((pad_x, 8.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
       sf::words_node(note_wrap, mode_note, fn() { sf::desk_hint_words }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
     }, loc="src/sfpages/share_pick.pion@stillfail")
     // When 按标签分享 is disabled because the host station is too old, explain why directly under the mode note.
-    col.show(fn() { !pick.sel_ok && pick.mode.get() != Selector && pick.mode.get() != Unset }, at_once=true, fn(old_wrap) {
-      sf::style_node(old_wrap, fn() { ui::css("w=Full").then(sf::panel_card_out_node(old_wrap)) }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { !pick.sel_ok && pick.mode.get() != Selector && pick.mode.get() != Unset }, look=fn(b) { sf::panel_card_out_node(b) }, fn(old_wrap) {
+      sf::style_node(old_wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
       old_wrap.padding(.Is((pad_x, 4.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
       sf::words_node(old_wrap, sel_old, fn() { sf::desk_hint_words }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
     }, loc="src/sfpages/share_pick.pion@stillfail")
-    // 3. Single content area for the selected mode.
-    col.pick(fn() { pick.mode.get() }, at_once=true, fn(body, mode) {
+    // 3. Single content area for the selected mode, revealed smoothly so sheet/dialog height never jumps in one frame.
+    sf::reveal_part_node(col, fn() { pick.mode.get() == All && !all_blocked().is_empty() }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
       sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
-      match mode {
-        ShareMode::All => {
-          body.show(fn() { !all_blocked().is_empty() }, at_once=true, fn(wrap) {
-            sf::style_node(wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
-            wrap.margin(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-            sf::dialog_group_node(wrap, fn(rows) {
-              share_station_rows_list(rows, all_blocked, pick, core, ws, protected_ids)
-            }, loc="src/sfpages/share_pick.pion@stillfail")
-          }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      sf::dialog_group_node(body, fn(rows) {
+        share_station_rows_list(rows, all_blocked, pick, core, ws, protected_ids)
+      }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Selector }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      body.box(fn(card) {
+        sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/share_pick.pion@stillfail")
+        card.padding(.Is((pad_x, 16.0, pad_x, 16.0)), loc="src/sfpages/share_pick.pion@stillfail").radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfpages/share_pick.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+        if pick.sel_ok {
+          share_selector_node(card, pick.sel, pick.stations, pick.own)
+        } else {
+          share_selector_said_node(card, pick.sel, pick.stations, pick.own)
         }
-        ShareMode::Selector => {
-          body.margin(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-          body.gap(.Is(12.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-          body.box(fn(card) {
-            sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()).then(sf::panel_card_out_node(card)) }, loc="src/sfpages/share_pick.pion@stillfail")
-            card.padding(.Is((pad_x, 16.0, pad_x, 16.0)), loc="src/sfpages/share_pick.pion@stillfail").radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfpages/share_pick.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-            if pick.sel_ok {
-              share_selector_node(card, pick.sel, pick.stations, pick.own)
-            } else {
-              share_selector_said_node(card, pick.sel, pick.stations, pick.own)
-            }
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+      |> ignore
+      sf::fold_part_node(body, fn() { !host_blocked().is_empty() }, fn(wrap) {
+        sf::style_node(wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+        wrap.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+        sf::dialog_group_node(wrap, fn(rows) {
+          share_station_rows_list(rows, host_blocked, pick, core, ws, protected_ids)
+        }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Picked }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      match own_note {
+        Some(f) => {
+          body.box(fn(nb) {
+            sf::style_node(nb, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+            nb.padding(.Is((pad_x, 0.0, pad_x, 8.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+            sf::page_note_node(nb, f, loc="src/sfpages/share_pick.pion@stillfail")
           }, loc="src/sfpages/share_pick.pion@stillfail")
           |> ignore
-          body.show(fn() { !host_blocked().is_empty() }, at_once=true, fn(wrap) {
-            sf::style_node(wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
-            sf::dialog_group_node(wrap, fn(rows) {
-              share_station_rows_list(rows, host_blocked, pick, core, ws, protected_ids)
-            }, loc="src/sfpages/share_pick.pion@stillfail")
-          }, loc="src/sfpages/share_pick.pion@stillfail")
         }
-        ShareMode::Picked => {
-          body.margin(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-          match own_note {
-            Some(f) => {
-              body.box(fn(nb) {
-                sf::style_node(nb, fn() { ui::css("w=Full").then(sf::panel_card_out_node(nb)) }, loc="src/sfpages/share_pick.pion@stillfail")
-                nb.padding(.Is((pad_x, 0.0, pad_x, 8.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-                sf::page_note_node(nb, f, loc="src/sfpages/share_pick.pion@stillfail")
-              }, loc="src/sfpages/share_pick.pion@stillfail")
-              |> ignore
-            }
-            Option::None => ()
-          }
+        Option::None => ()
+      }
+      sf::dialog_group_node(body, fn(rows) {
+        share_station_rows(rows, pick, core, ws, protected_ids)
+      }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Adjust && has_adjust }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      match adjust {
+        Some((a, stations)) => {
+          sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+          body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+          body.gap(.Is(12.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+          body.box(fn(line) {
+            sf::style_node(line, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+            line.padding(.Is((pad_x, 0.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+            sf::seg_node(line, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { if a.add.get() { 0 } else { 1 } }, fn(i) {
+              a.add.set(i == 0)
+              a.ids.clear()
+            }, each_own=true, said=signals::untracked(fn() { sf::t("web-pages.profiles.bulk.adjust") }), loc="src/sfpages/share_pick.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/share_pick.pion@stillfail")
+          |> ignore
           sf::dialog_group_node(body, fn(rows) {
-            share_station_rows(rows, pick, core, ws, protected_ids)
-          }, loc="src/sfpages/share_pick.pion@stillfail")
-        }
-        ShareMode::Adjust => {
-          match adjust {
-            Some((a, stations)) => {
-              body.margin(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-              body.gap(.Is(12.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-              body.box(fn(line) {
-                sf::style_node(line, fn() { ui::css("w=Full").then(sf::panel_card_out_node(line)) }, loc="src/sfpages/share_pick.pion@stillfail")
-                line.padding(.Is((pad_x, 0.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-                sf::seg_node(line, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { if a.add.get() { 0 } else { 1 } }, fn(i) {
-                  a.add.set(i == 0)
-                  a.ids.clear()
-                }, each_own=true, said=signals::untracked(fn() { sf::t("web-pages.profiles.bulk.adjust") }), loc="src/sfpages/share_pick.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/share_pick.pion@stillfail")
-              |> ignore
-              sf::dialog_group_node(body, fn(rows) {
-                for station in stations {
-                  let id = station.id
-                  sf::switch_row_node(rows, fn() { station.name }, fn() { a.ids.get(id).unwrap_or(false) }, fn(on) {
-                    if on {
-                      a.ids.set(id, true)
-                    } else {
-                      a.ids.remove(id)
-                    }
-                  }, loc="src/sfpages/share_pick.pion@stillfail")
+            for station in stations {
+              let id = station.id
+              sf::switch_row_node(rows, fn() { station.name }, fn() { a.ids.get(id).unwrap_or(false) }, fn(on) {
+                if on {
+                  a.ids.set(id, true)
+                } else {
+                  a.ids.remove(id)
                 }
               }, loc="src/sfpages/share_pick.pion@stillfail")
             }
-            Option::None => ()
-          }
+          }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
         }
-        ShareMode::Unset => ()
+        Option::None => ()
       }
     }, loc="src/sfpages/share_pick.pion@stillfail")
   }, loc="src/sfpages/share_pick.pion@stillfail")
