@@ -1,0 +1,70 @@
+import "base_codec"
+import "host_shim"
+import "station_replica"
+import "station_sys"
+
+fn msd_write_log(dir : String, key : String, stamp : String, bytes : Double) -> Unit {
+  debug_assert(station_sys::mkdir_p(dir + "/move"), "mkdir move dir")
+  let entry = base_codec::json_obj([
+    ("bytes", base_codec::json_num(bytes)),
+    ("transcriptBytes", base_codec::json_num(bytes)),
+    ("complete", base_codec::json_bool(true)),
+    ("stamp", base_codec::json_str(stamp)),
+    ("room", base_codec::json_str(dir + "/room")),
+    ("transcripts", base_codec::json_arr([])),
+  ])
+  let log = station_replica::KeptLog::new()
+  let _ = log.set(key, base_codec::json_stringify(entry))
+  debug_assert(station_sys::write_file_atomic(sizes_log_path(dir), log.compact_jsonl().to_bytes()), "write sizes.log")
+}
+
+test "move-sizes deferred: open_deferred skips disk read at construction and matches open after load" (w : World) {
+  host_shim::set_world(w)
+  let dir = msw_tmp_dir("deferred-lazy")
+  let key = "chat:c-deferred-1"
+  let deferred = MoveSizes::open_deferred(dir)
+  let eager = MoveSizes::open(dir)
+  // Write sizes.log after both constructors ran: only open_deferred should see it on first access.
+  msd_write_log(dir, key, "100//", 2048.0)
+  debug_assert(eager.bytes_of(key) == 0.0, "eager open read before file existed")
+  debug_assert(deferred.loaded.load() == 0, "open_deferred must not load at construction")
+  debug_assert(deferred.bytes_of(key) == 2048.0, "open_deferred loads on first read")
+  debug_assert(deferred.loaded.load() == 1, "loaded flag set after first read")
+
+  let warmed = MoveSizes::open_deferred(dir)
+  warmed.warm()
+  let ref_open = MoveSizes::open(dir)
+  debug_assert(warmed.bytes_of(key) == ref_open.bytes_of(key), "warmed matches open bytes_of")
+  let ws = warmed.sum([key])
+  let rs = ref_open.sum([key])
+  debug_assert(ws.bytes == rs.bytes && ws.known == rs.known && ws.measuring == rs.measuring, "warmed matches open sum")
+  debug_assert(warmed.places_of(key).length() == ref_open.places_of(key).length(), "warmed matches open places_of")
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "cleanup")
+}
+
+test "move-sizes deferred: early seen and read_pass before warm never lose existing sizes.log entries" (w : World) {
+  host_shim::set_world(w)
+  let dir = msw_tmp_dir("deferred-write")
+  let db = msw_open_db(dir)
+  let k_old = "chat:c-old"
+  let k_new = "chat:c-new"
+  let room_new = dir + "/sessions/chat/chat-c-new/workspace"
+  debug_assert(station_sys::mkdir_p(room_new), "mkdir room_new")
+  msw_write_bytes(room_new + "/a.bin", 64, 66)
+  msw_insert_session(db, k_new, room_new, 200L)
+  msd_write_log(dir, k_old, "100//", 4096.0)
+
+  let s = MoveSizes::open_deferred(dir)
+  // Trigger seen + read_pass before warm(): must load k_old first and preserve it in sizes.log.
+  s.seen(k_old, [(k_old, "100//")])
+  s.seen(k_new, [(k_new, "200//")])
+  s.read_pass(dir + "/stillfail.db")
+  debug_assert(s.bytes_of(k_old) == 4096.0, "existing entry preserved in memory")
+  debug_assert(s.bytes_of(k_new) == 64.0, "new entry measured")
+
+  let reloaded = MoveSizes::open(dir)
+  debug_assert(reloaded.bytes_of(k_old) == 4096.0, "existing entry preserved on disk")
+  debug_assert(reloaded.bytes_of(k_new) == 64.0, "new entry persisted on disk")
+  db.close()
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "cleanup")
+}
