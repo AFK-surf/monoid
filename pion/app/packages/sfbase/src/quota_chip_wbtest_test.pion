@@ -424,6 +424,10 @@ test "an allowance's line: beside the model it is for, the one pool its windows 
   let own = [("5 小时", "5H", "", 62.0), ("每周", "W", "", 18.0)]
   let cases = [
     (gemini, true, ["5h", "W"]), (gemini, false, ["Gemini 5h", "Gemini W"]), (own, true, ["5h", "W"]),
+    // (one model's windows: told to no other model where the core says whose they are, to all of them where only the
+    // label does)
+    ([("5 小时 · Opus", "Opus 5H", "Opus", 85.0), ("每周 · Opus", "Opus W", "Opus", 68.0)], true, ["5h", "W"]),
+    ([("每周 · Opus", "Opus W", "", 68.0)], true, ["Opus W"]),
     // (two pools, or the account's own beside one: whose each is, still said)
     (collections::arr_concat(gemini, others), true, ["Gemini 5h", "Gemini W", "Claude / GPT 5h", "Claude / GPT W"]),
     (collections::arr_concat(own, gemini), true, ["5h", "W", "Gemini 5h", "Gemini W"]),

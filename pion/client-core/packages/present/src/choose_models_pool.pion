@@ -119,7 +119,7 @@ fn station_models_build(
   let on : Map[String, ModelGather[ModelAccount]] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
   let keys_of : Map[String, String] = Map::new()
-  let words : Map[String, Array[String]] = Map::new()
+  let scope_models : Map[String, Map[String, Bool]] = Map::new()
   let profiles : Array[ModelAccount] = []
   let fallback_efforts : Map[String, base_codec::Json] = Map::new()
   for p in available_profiles_of(overview) {
@@ -214,7 +214,7 @@ fn station_models_build(
           _ => ()
         }
         if !(entry.backs.length() > 0 && entry.backs[0].is_none()) {
-          let back = account.allowance(m, keys_of, words, now, lang, false).0
+          let back = account.allowance(m, scope_models, now, lang, false).0
           if back.is_none() {
             if entry.backs.length() == 0 { entry.backs.push(None) } else { entry.backs[0] = None }
           } else {
@@ -322,7 +322,7 @@ fn station_models_build(
           None => ()
         }
         if include_accounts {
-          let line = account.allowance(m, keys_of, words, now, lang, true).1
+          let line = account.allowance(m, scope_models, now, lang, true).1
           match rep {
             Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
             None =>
@@ -508,12 +508,12 @@ pub fn station_option_accounts(
     (matched0, m)
   }
   if matched.is_empty() { return [] }
-  let words : Map[String, Array[String]] = Map::new()
+  let scope_models : Map[String, Map[String, Bool]] = Map::new()
   let sorted_matched = ps_stable_sort(matched, model_account_order)
   let lines : Array[base_codec::Json] = []
   for account in sorted_matched {
     let rep = profile_levels(account.profile, rt, Some(m_eff), account.catalog, index=Some(account.efforts))
-    let line = account.allowance(m_eff, keys_of, words, now, lang, true).1
+    let line = account.allowance(m_eff, scope_models, now, lang, true).1
     match rep {
       Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
       None =>

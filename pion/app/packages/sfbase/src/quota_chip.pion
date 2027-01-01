@@ -224,10 +224,11 @@ fn quota_part_mark(group : String, w : Option[core_bus::TypedPickQuotaWindow]) -
 
 ///|
 /// The one model pool all of `windows` are of, by its group display name (`Gemini`); "" where one is another's, or the
-/// account's own.
+/// account's own. Only a window with a `scope` counts: the core shows it to no model but its own, while one that names a
+/// model in its label alone (`每周 · Opus`) is shown to all.
 fn quota_one_pool(windows : Array[core_bus::TypedPickQuotaWindow]) -> String {
   let pool = collections::opt_map(collections::arr_get(windows, 0), quota_group_name).unwrap_or("")
-  if collections::arr_any(windows, fn(w) { quota_group_name(w) != pool }) { "" } else { pool }
+  if collections::arr_any(windows, fn(w) { w.window_scope.unwrap_or("") == "" || quota_group_name(w) != pool }) { "" } else { pool }
 }
 
 ///|
