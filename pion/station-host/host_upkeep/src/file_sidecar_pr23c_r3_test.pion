@@ -249,7 +249,7 @@ test "file_sidecar PR23C R3 P1-3 uncap invalidates pre-cap and walk-fallback emp
     })
     let capped = fst_wait_until(stop, 120, 40L, fn() {
       let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() && rdy && !ov
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
     })
     debug_assert(capped, "worker entered watch_capped=true")
 
@@ -275,12 +275,12 @@ test "file_sidecar PR23C R3 P1-3 uncap invalidates pre-cap and walk-fallback emp
     let _ = station_sys::unlink(home + "/d_a/a.txt")
     let _ = fs::remove_dir(w, home + "/d_a")
     let _ = fst_wait_until(stop, 80, 25L, fn() {
-      !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && station_sys::lstat_raw_err(home + "/d_a").is_err()
+      !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && station_sys::lstat_raw_err(home + "/d_a").is_err()
     })
     clk.with_lock(fn(c) { c.now_ms = 35000L })
     GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
     let uncapped = fst_wait_until(stop, 120, 40L, fn() {
-      !GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() && match builders_search::query_file_sidecar(gen1, ["p13pretok"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && match builders_search::query_file_sidecar(gen1, ["p13pretok"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
         builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(f_pre)
         _ => false
       }

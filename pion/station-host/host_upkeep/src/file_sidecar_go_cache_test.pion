@@ -237,13 +237,13 @@ test "file_sidecar rebuild clears stale watches and restores reconcile on failur
       let _ = done.send(true)
     })
     let capped = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
     })
     debug_assert(capped, "worker initially capped on 5 dirs with limit 4")
 
     GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
     let restored = fst_wait_until(stop, 120, 40L, fn() {
-      fail_once.with_lock(fn(c) { c.calls >= 1 && !c.fail }) && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() && file_sidecar_active_gen(data) == 1L
+      fail_once.with_lock(fn(c) { c.calls >= 1 && !c.fail }) && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && file_sidecar_active_gen(data) == 1L
     })
     debug_assert(restored, "failed rebuild restored reconcile & watches on gen1")
 
@@ -279,7 +279,7 @@ test "file_sidecar rebuild clears stale watches and restores reconcile on failur
     clk.with_lock(fn(c) { c.now_ms = 10000L })
     GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
     let uncapped = fst_wait_until(stop, 160, 40L, fn() {
-      file_sidecar_active_gen(data) >= 2L && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped()
+      file_sidecar_active_gen(data) >= 2L && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
     })
     debug_assert(uncapped, "rebuild cleared stale watches and cleared watch_capped")
 

@@ -59,7 +59,7 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
       let _ = done.send(true)
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ready, "P0-A worker starts healthy with home + ext_share + GBK dir + colon file")
 
@@ -90,7 +90,7 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
     fst_write_cfg(data, [home])
     let _ = station_sys::write_file_atomic(ext + "/a.txt", "extsharechanged\n".to_bytes())
     let rebuilt = fst_wait_until(stop, 120, 40L, fn() {
-      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(rebuilt, "P0-A #1 unshare rebuilds and clears watch_overflow")
     let db_g2 = builders_search::file_sidecar_active_path(data).unwrap_or("")
@@ -106,19 +106,19 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
     let gen_re = file_sidecar_active_gen(data)
     fst_write_cfg(data, [home, ext])
     let _ = fst_wait_until(stop, 120, 40L, fn() {
-      file_sidecar_active_gen(data) > gen_re && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_re && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     let _ = station_sys::unlink(ext + "/a.txt")
     let _ = fs::remove_dir(w, ext)
     let _ = station_sys::write_file_atomic(home + "/after_del_ext.txt", "afterdelextword\n".to_bytes())
     let saw_ov = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(saw_ov, "P0-A #2 deleting external shared dir first sets watch_overflow=true")
     clk.with_lock(fn(c) { c.now_ms = 45000L })
     let _ = station_sys::write_file_atomic(home + "/kick_del_ext.txt", "kickdelext\n".to_bytes())
     let ok_after_del = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ok_after_del, "P0-A #2 deleting external shared dir recovers watch_overflow=false after 30s")
 
@@ -170,7 +170,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
       let _ = done.send(true)
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ready, "P1-A/P1-C capped worker ready")
 
@@ -280,25 +280,25 @@ test "file_sidecar R4b stuck pending preserves watch_overflow until reconcile_fu
     })
     // Wait for try 1 (initial reconcile) -> watch_overflow=true.
     let t1 = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && st.with_lock(fn(c) { c.calls >= 3 }) })
-    debug_assert(t1 && GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b initial stuck pending sets watch_overflow=true")
+    debug_assert(t1 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b initial stuck pending sets watch_overflow=true")
 
     // Try 2 (at 10s, <30s elapsed) -> still overflow.
     st.with_lock(fn(c) { c.now_ms = 10000L })
     let _ = station_sys::write_file_atomic(home + "/t2.txt", "t2\n".to_bytes())
     let _ = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls >= 4 }) })
     stop.wait_ms(60L)
-    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b try 2 keeps watch_overflow=true before 30s")
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b try 2 keeps watch_overflow=true before 30s")
 
     // Try 3 (at 35s, >=3 tries && >=30s) -> watch_overflow drops to false.
     st.with_lock(fn(c) { c.now_ms = 35000L })
     let _ = station_sys::write_file_atomic(home + "/t3.txt", "t3\n".to_bytes())
-    let cleared_stuck = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let cleared_stuck = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(cleared_stuck, "R4b stuck pending clears watch_overflow after >=3 tries and >=30s")
 
     // Scenario A: trigger refresh error -> reconcile_full=true, watch_overflow=true.
     st.with_lock(fn(c) { c.fail = true })
     let _ = station_sys::write_file_atomic(home + "/e1.txt", "e1\n".to_bytes())
-    let ov_err = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ov_err = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ov_err, "R4b refresh error sets watch_overflow=true")
 
     // Restore DB while keeping clock BEFORE next_reconcile_try_ms, then trigger event-driven refresh (`clear_reconcile=false`).
@@ -308,13 +308,13 @@ test "file_sidecar R4b stuck pending preserves watch_overflow until reconcile_fu
     let ev_ran = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls > calls_before_ev }) })
     debug_assert(ev_ran, "R4b event-driven refresh ran while reconcile_full still pending")
     stop.wait_ms(80L)
-    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b Scenario A: event refresh must NOT clear watch_overflow before reconcile_full finishes")
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b Scenario A: event refresh must NOT clear watch_overflow before reconcile_full finishes")
 
     // Scenario B + R4b-3: t1 (5s) -> t2 (10s) -> t3 event (20s) + t3 recent 30s sweep (40s) -> e1 lock error (80s, next=35s+80s=115s).
     // Without R4b-3, e2 event refresh pushes next to 35s+160s=195s (and e3 further); at 120s full reconcile must run and clear overflow.
     st.with_lock(fn(c) { c.now_ms = 120000L })
     let _ = station_sys::write_file_atomic(home + "/e3.txt", "e3word\n".to_bytes())
-    let cleared_full = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let cleared_full = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(cleared_full, "R4b Scenario B + R4b-3: full reconcile not starved and clears watch_overflow")
 
     host_runtime::cancel(stop)
@@ -487,7 +487,7 @@ test "file_sidecar PR23C Scenario A watch_capped integrity, no negative cache lo
       let _ = done.send(true)
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
     })
     debug_assert(ready, "PR23C capped worker ready with watch_capped=true")
 
@@ -687,7 +687,7 @@ test "file_sidecar Top2 directed unwatched scan, zero-hit bound, nested pruning,
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
       let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() && rdy && !ov
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
     })
     debug_assert(ready, "worker ready with watch_capped=true and unwatched snapshot ready")
     let (snap_arr, snap_ov, _) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
@@ -795,7 +795,7 @@ test "file_sidecar Top2 directed unwatched scan, zero-hit bound, nested pruning,
     GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
     let live_ready_ok = fst_wait_until(stop, 120, 40L, fn() {
       let (arr, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
-      rdy && !ov && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && arr.to_array().contains(live_new_dir)
+      rdy && !ov && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && arr.to_array().contains(live_new_dir)
     })
     debug_assert(live_ready_ok, "pending pass clears overflow while keeping newly noted unwatched subdir")
     let live_after_file = live_new_dir + "/after_dirty.txt"
@@ -941,7 +941,7 @@ test "file_sidecar Top2 R3 mid-pass config rewrite, recent_dirs append, cross-pa
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
       let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() && rdy && !ov
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
     })
     debug_assert(ready, "R3 worker ready with watch_capped=true")
 
@@ -950,7 +950,7 @@ test "file_sidecar Top2 R3 mid-pass config rewrite, recent_dirs append, cross-pa
     GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
     wait_pass(stop, "capped_fallback:")
     let (_, ov_after, rdy_after) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
-    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && rdy_after && !ov_after, "P1-1 mid-pass config.json rewrite keeps watch_overflow=false and snapshot ready")
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && rdy_after && !ov_after, "P1-1 mid-pass config.json rewrite keeps watch_overflow=false and snapshot ready")
     match builders_search::query_file_sidecar(db_p, ["top2r3init"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
       builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(ps.contains(mid_log), "P1-1/P1-2 mid-pass file indexed immediately")
       builders_search::FileSidecarLookup::Fallback(r) => panic("P1-1 query fallback: " + r)
@@ -1053,7 +1053,7 @@ test "file_sidecar Top2 R3 mid-pass config rewrite, recent_dirs append, cross-pa
       let _ = es_done.send(true)
     })
     let es_rdy = fst_wait_until(es_stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() && GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
     })
     debug_assert(es_rdy, "early_stop worker ready with watch_capped=true")
     for i in 0..<100 { let _ = station_sys::unlink(es_bulk + "/f_" + i.to_string() + ".txt") }
