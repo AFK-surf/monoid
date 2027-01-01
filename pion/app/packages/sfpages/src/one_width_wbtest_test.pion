@@ -323,7 +323,7 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
       // (two of its logins to pick from, that called off: they stand there still, not to be picked)
       let t = card(stage(""), .OnePassword(signin_two_logins, false, false), signin_src())
       signin_press(t, "用 1Password 登录")
-      let logins = ["GitHub · lin", "GitHub 工作 · lin-work"]
+      let logins = ["GitHub，lin", "GitHub 工作，lin-work"]
       ow_turns(tag, t, collections::arr_concat([off, "在画面中登录", "登录后存入密钥库"], logins), [fn() { t.click(.Button, label=off) }]) |> ignore
       if collections::arr_any(logins, fn(l) { !t.get(.Button, label=l).disabled }) { panic("\{tag}: a login to be picked, that called off") }
       // (Bitwarden's, one of its logins picked)
@@ -334,7 +334,7 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
       if !t.get(.Button, label="登录后存入密钥库").disabled { panic("\{tag}: to be kept or not still chosen, Bitwarden asked with it") }
       held[0](signin_bitwarden_matched("GitHub", "lin"))
       t.run_for(ui::move_most_ms)
-      signin_press(t, "GitHub · lin")
+      signin_press(t, "GitHub，lin")
       if !t.get(.Button, label="登录后存入密钥库").disabled { panic("\{tag}: to be kept or not still chosen, one of Bitwarden's sent") }
       same("Bitwarden's picked", at, ow_turns(tag, t, labels, [filling, answered]))
       // (none of the site's, one picked by hand and confirmed in the dialog)
@@ -663,7 +663,7 @@ test "a sign-in's card made anew once a code is asked for what was sent (1Passwo
       let answered = fn(now : String) { if now == when { held[0](Ok(settings::obj([]))) } }
       t.run_for(ui::move_most_ms)
       if sent == "继续" { ow_code_sent(t, "111111") } else { signin_press(t, sent) }
-      if sent == "用 Bitwarden 登录" { signin_press(t, "GitHub · lin") }
+      if sent == "用 Bitwarden 登录" { signin_press(t, "GitHub，lin") }
       if told { post.set(stage("filling")) }
       answered("before")
       t.run_for(ui::move_most_ms)
@@ -801,9 +801,9 @@ test "a workspace's vault locked as Bitwarden is asked from a sign-in's card, th
       shown.set(true)
       settles()
     }
-    if t.find("GitHub · lin") is Option::None { panic("locked as it was asked, sent from another device \{elsewhere}: none of its logins") }
+    if t.find("GitHub，lin") is Option::None { panic("locked as it was asked, sent from another device \{elsewhere}: none of its logins") }
     lock()
-    if t.find("GitHub · lin") is Some(_) { panic("locked with its logins there: there still") }
+    if t.find("GitHub，lin") is Some(_) { panic("locked with its logins there: there still") }
   }
 }
 
@@ -826,7 +826,7 @@ test "Bitwarden asked from a sign-in's card for the site's logins, or none being
       t.click(.Button, label=instead)
       held[held.length() - 1](if all { trouble("password_locked") } else { signin_bitwarden_matched("GitHub", "lin") })
       t.run_for(ui::move_most_ms)
-      for words in ["GitHub · lin", "password_locked"] {
+      for words in ["GitHub，lin", "password_locked"] {
         if t.find(words) is Some(_) { panic("\{instead}, all it has asked for \{all}: \{words} on it") }
       }
     }

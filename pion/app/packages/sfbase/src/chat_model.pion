@@ -143,6 +143,8 @@ pub fn files_beside_quotes(quotes : Array[core_bus::TypedQuote], files : Array[A
 pub struct Card {
   pub kind : String
   pub assignee_text : Option[String]
+  /// `assignee_text` names a person other than the viewer: an answer in their place is asked about first.
+  pub assignee_other : Bool
   pub assignee : String
   pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
   pub questions : Option[core_bus::Rows[core_bus::TypedDecisionQuestion]]
@@ -734,8 +736,8 @@ pub struct ChatView {
   pub key : String
   pub chat_id : Option[String]
   pub asks : Array[Double]
-  /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: where the chat opens
-  /// (sfpages' chat_open_place).
+  /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: what the bell goes to, and where
+  /// the chat opens (sfpages' chat_open_place).
   pub mine_asks : Array[Double]
   pub station_update : Option[core_bus::TypedStationUpdateNotice]
   pub me : String

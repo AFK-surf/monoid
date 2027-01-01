@@ -710,7 +710,12 @@ fn MemberReadLane::run(self : MemberReadLane, w : World, conn : ReadConn, job : 
   let is_fg = job.is_fg_read()
   let run_job = fn() -> Unit {
     match job {
-      Read(r) => r.run(w, conn, clock_now_ms(w))
+      Read(r) => {
+        let fast = r.wait.is_fast()
+        let t0 = if fast { clock_monotonic_us() } else { 0L }
+        r.run(w, conn, clock_now_ms(w))
+        if fast { record_fg_read_us(clock_monotonic_us() - t0) }
+      }
       Line(l) => l.run(w, conn, clock_now_ms(w))
       Whole(b) => b.run(w, conn, clock_now_ms(w))
       SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))

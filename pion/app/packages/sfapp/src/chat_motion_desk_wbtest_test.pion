@@ -395,6 +395,8 @@ test "the bell to what waits to be decided shows while any of it is out of sight
   // (a window short enough that the first card (post 8) is over what shows at the chat's end, the second (post 10) in it)
   let h = 440.0
   let (t, _) = dk_open(dk_screens[1], h=h)
+  sffixture::fix_asks_viewer()
+  t.run_for(ui::move_most_ms)
   let in_sight = fn(part : String) {
     match dk_at(t, part) {
       Some((_, y, _)) => y > 0.0 && y < h

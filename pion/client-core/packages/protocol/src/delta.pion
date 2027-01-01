@@ -11,33 +11,8 @@ pub struct KeyedSpec {
   pub fields : Array[(String, KeyedSpec)]
 }
 
-fn spec_items(key_field : String) -> KeyedSpec {
-  KeyedSpec::{ key: [key_field], item: None, fields: [] }
-}
-
-fn spec_fields(fs : Array[(String, KeyedSpec)]) -> KeyedSpec {
-  KeyedSpec::{ key: [], item: None, fields: fs }
-}
-
-fn spec_rows() -> KeyedSpec {
-  KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
-}
-
-let MARKS_ITEM_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }
-
-let MARKS_DISMISS_KEY_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session", "dismissKey"], item: None, fields: [] }
-
-let MARKS_DISMISS_FIELDS : String = fields_text(MARKS_DISMISS_KEY_SPEC.key)
-
-fn marks_spec() -> KeyedSpec {
-  let ws_item = spec_fields([("items", MARKS_ITEM_SPEC), ("snoozedItems", MARKS_ITEM_SPEC)])
-  let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
-  spec_fields([("workspaces", ws_map)])
-}
-
-let MARKS_SPEC : Option[KeyedSpec] = Some(marks_spec())
-
-/// Keyed collection spec by topic name (matches `client/core-ts/src/collections.ts SPECS` 1:1).
+/// Keyed collection spec by topic name (starts from `client/core-ts/src/collections.ts SPECS`,
+/// extended with high-frequency untyped topic specs defined in `delta_specs.pion`).
 pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "chats" {
     let rows = spec_rows()
@@ -111,6 +86,9 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "vaults" {
     return Some(spec_fields([("vaults", spec_items("id")), ("requests", spec_items("id"))]))
   }
+  if topic_name == "lock" {
+    return LOCK_SPEC
+  }
   if topic_name == "plugins" {
     return Some(spec_fields([("plugins", spec_items("id"))]))
   }
@@ -124,10 +102,22 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     return Some(spec_items("station"))
   }
   if topic_name == "newChat" {
-    return Some(spec_fields([("stations", spec_items("station"))]))
+    return NEW_CHAT_SPEC
   }
   if topic_name == "profiles" {
-    return Some(spec_fields([("items", spec_items("key"))]))
+    return PROFILES_SPEC
+  }
+  if topic_name == "resources" {
+    return RESOURCES_SPEC
+  }
+  if topic_name == "stationResources" {
+    return STATION_RESOURCES_SPEC
+  }
+  if topic_name == "pick" {
+    return PICK_SPEC
+  }
+  if topic_name == "screens" {
+    return SCREENS_SPEC
   }
   if topic_name == "chatListPluginData" {
     return Some(spec_fields([

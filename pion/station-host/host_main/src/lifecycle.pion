@@ -208,7 +208,7 @@ fn flush_sql_meter_with(
   let window_sec = sql_meter_window_sec(now_us, state.last_take_us)
   state.last_take_us = now_us
   let snap = take_snapshot(SQL_METER_TOP_MOST)
-  if snap.top_by_steps.length() == 0 {
+  if snap.top_by_steps.length() == 0 && snap.total_calls == 0L {
     return false
   }
   let top : Array[base_codec::Json] = []
@@ -225,6 +225,9 @@ fn flush_sql_meter_with(
     ("topByMs", base_codec::json_arr(top_by_ms)),
     ("windowSec", base_codec::json_int64(window_sec)),
     ("trigger", base_codec::json_str(trigger)),
+    ("totalMs", base_codec::json_int64(snap.total_us / 1000L)),
+    ("totalSteps", base_codec::json_int64(snap.total_steps)),
+    ("totalCalls", base_codec::json_int64(snap.total_calls)),
   ]
   for kv in extra_fields() {
     fields.push(kv)

@@ -257,6 +257,7 @@ test "the bell to what waits to be decided under a long message drawn a block a 
     let (name, w, h, platform) = s
     let long = signals::signal([(8.0, place_within_paras(30, "截图"))])
     let (t, _) = chat_nodes_calling(w, h, platform, [], long=long)
+    sffixture::fix_asks_viewer()
     // (read up past it, so that its ask is out of sight)
     place_within_go(t, 2.0)
     t.click(.Button, label=sf::t("web-main.chat.asks.go"))

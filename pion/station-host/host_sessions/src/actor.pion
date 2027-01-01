@@ -2812,7 +2812,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       let plugin_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L)
       let chats = stop_plugin_chats(plugins)
-      drain_plugin_connects(w, budget_ms=plugin_ms)
+      if plugin_connects_started {
+        drain_plugin_connects(w, budget_ms=plugin_ms)
+      }
       plugin_chats_stopped(w, chats, sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L))
       let runner_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), SETTLE_RUNNERS_MS, 2000L, min_ms=250L)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths),wait_ms=runner_ms,live_now=Some(remoting.events.live_now))

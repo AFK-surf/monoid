@@ -73,7 +73,7 @@ test "chat_ask_shown handles all range boundaries and multi-slice last message" 
         m10.set("md", codec::Json::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")]))
         ms[10] = codec::Json::Object(m10)
         let base_cv = sfbase::chat_view_made(keyed_with(chat_json, ({ let pairs : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(pairs) })))
-        let cv = sfbase::ChatView::{ ..base_cv, asks: [11.0] }
+        let cv = sfbase::ChatView::{ ..base_cv, asks: [11.0], mine_asks: [11.0] }
         let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, cv, sfbase::entries_of(cv), [])
         let slices_11 = collections::opt_unwrap(collections::ordered_map_get_mapkey(made.rows, "m:t11")).slices()
         if !(slices_11 >= 3) { panic("assertion failed at chat_sight_perf_wbtest.mbt:65: expected >=3 slices, got \{slices_11}") }
@@ -398,9 +398,10 @@ test "chat_jump_node bell fades smoothly via @view.transition when away is false
   let ask_seq = base_cv.messages[foot_first_idx - 1].seq
   let ask_key = "m:" + base_cv.messages[foot_first_idx - 1].ts
 
-  let cv = sfbase::ChatView::{ ..base_cv, asks: [ask_seq] }
-  let view = signals::signal(cv)
-  let entries = signals::signal(sfbase::entries_of(cv))
+  let cv = sfbase::ChatView::{ ..base_cv, asks: [ask_seq], mine_asks: [ask_seq] }
+  // (opened at its foot, and asked then: a chat opens at what waits on the viewer)
+  let view = signals::signal(base_cv)
+  let entries = signals::signal(sfbase::entries_of(base_cv))
   let place : view::ListPlace[String] = view::ListPlace::new()
   let src = sffixture::fixture("chat")
 
@@ -433,6 +434,8 @@ test "chat_jump_node bell fades smoothly via @view.transition when away is false
   t.set_rows_on_pixels(true)
   t.draw()
   t.run_for(sight_step_ms)
+  view.set(cv)
+  t.run_for(ui::move_most_ms)
 
   let tree = collections::opt_unwrap(ui::view_tree())
   let bell_label = sf::t("web-main.chat.asks.go")

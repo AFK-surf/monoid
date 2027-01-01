@@ -1,0 +1,126 @@
+// Deterministic unit tests for foreground read latency histogram (`fgRead`).
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn fg_field(fields : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
+  for item in fields {
+    let (k, v) = item
+    if k == key {
+      return Some(v)
+    }
+  }
+  None
+}
+
+fn fg_take_reply_status(inbox : host_mesh::PlaneInbox, token : Int64) -> Int {
+  let mut status = -1
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, st, _, _))) if t == token => status = st
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  status
+}
+
+test "read_cache_telemetry: fgRead boundary buckets, clamping, reset, and omit when empty" {
+  let _ = take_fg_read_window()
+  let _ = take_read_cache_telemetry_fields()
+  debug_assert(fg_field(take_read_cache_telemetry_fields(), "fgRead") is None, "omitted when n == 0")
+
+  for us in [-100L, 0L, 5000L, 5001L, 15000L, 50000L, 150000L, 500000L, 500001L] {
+    record_fg_read_us(us)
+  }
+  let fields = take_read_cache_telemetry_fields()
+  let fg_json = match fg_field(fields, "fgRead") {
+    Some(j) => sql_db::stringify_json(j)
+    None => panic("missing fgRead")
+  }
+  // 0+0+5000+5001+15000+50000+150000+500000+500001 = 1225002 us -> 1225 ms; max 500001 us -> 500 ms.
+  debug_assert(
+    fg_json == "{\"n\":9,\"totalMs\":1225,\"maxMs\":500,\"b\":[3,2,1,1,1,1]}",
+    "fgRead exact json: " + fg_json,
+  )
+  let after = take_fg_read_window()
+  debug_assert(after.n == 0 && after.total_us == 0L && after.max_us == 0L, "window reset after take")
+  debug_assert(after.b0 == 0 && after.b1 == 0 && after.b2 == 0 && after.b3 == 0 && after.b4 == 0 && after.b5 == 0, "buckets reset")
+  debug_assert(fg_field(take_read_cache_telemetry_fields(), "fgRead") is None, "omitted after drain")
+}
+
+test "read_cache_telemetry: MemberReadLane::run records fast Member reads and ignores WaitIdle and Line" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let _ = take_fg_read_window()
+  let dir = station_sys::tmpdir() + "/sf-fg-read-test-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let lane = capture_lane(dir)
+  let conn = ReadConn::of(db)
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let inbox = host_mesh::PlaneInbox::new()
+
+  // WaitIdle Read must not be recorded.
+  let idle_ch : Channel[host_http::Reply] = Channel::new(1)
+  lane.run(w, conn, LaneJob::Read(LaneRead::{
+    what: LaneAsked::Route("/chats", "", None),
+    to: LaneTo::Chan(idle_ch),
+    data: dir,
+    names: names_copy(Map::new()),
+    wait: ReadWait::WaitIdle,
+    cancel: host_runtime::CancelToken::new(),
+  }))
+  debug_assert(take_fg_read_window().n == 0, "WaitIdle Read ignored")
+
+  // Batch Line must not be recorded.
+  let line_ask = host_mesh::MemberAsk::new(v, "GET", "/chats", "{}", "", 1L, inbox)
+  lane.run(w, conn, LaneJob::Line(BatchLine::{
+    ask: line_ask,
+    path_query: "/chats",
+    last: true,
+    cancel: host_runtime::CancelToken::new(),
+    data: dir,
+    names: names_copy(Map::new()),
+    notes: None,
+  }))
+  debug_assert(take_fg_read_window().n == 0, "Line ignored")
+
+  // Real Route + Member WaitShown Read succeeds (HTTP 200) and is recorded once.
+  let shown_ask = host_mesh::MemberAsk::new(v, "GET", "/chats", "{}", "", 2L, inbox)
+  lane.run(w, conn, LaneJob::Read(LaneRead::{
+    what: LaneAsked::Route("/chats", "", None),
+    to: LaneTo::Member(shown_ask, LaneAfter::Answer),
+    data: dir,
+    names: names_copy(Map::new()),
+    wait: ReadWait::WaitShown,
+    cancel: host_runtime::CancelToken::new(),
+  }))
+  let shown_st = fg_take_reply_status(inbox, 2L)
+  debug_assert(shown_st == 200, "WaitShown /chats reply status: " + shown_st.to_string())
+  let shown_rec = take_fg_read_window()
+  debug_assert(shown_rec.n == 1 && shown_rec.max_us >= 0L && shown_rec.total_us >= 0L, "WaitShown Read recorded once")
+
+  // Real Route + Member WaitSync Read succeeds (HTTP 200) and is recorded once.
+  let sync_ask = host_mesh::MemberAsk::new(v, "GET", "/chats", "{}", "", 3L, inbox)
+  lane.run(w, conn, LaneJob::Read(LaneRead::{
+    what: LaneAsked::Route("/chats", "", None),
+    to: LaneTo::Member(sync_ask, LaneAfter::Answer),
+    data: dir,
+    names: names_copy(Map::new()),
+    wait: ReadWait::WaitSync,
+    cancel: host_runtime::CancelToken::new(),
+  }))
+  let sync_st = fg_take_reply_status(inbox, 3L)
+  debug_assert(sync_st == 200, "WaitSync /chats reply status: " + sync_st.to_string())
+  let sync_rec = take_fg_read_window()
+  debug_assert(sync_rec.n == 1 && sync_rec.max_us >= 0L && sync_rec.total_us >= 0L, "WaitSync Read recorded once")
+
+  stop_member_read_lane(dir)
+  db.close()
+}

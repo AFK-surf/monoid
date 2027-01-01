@@ -481,6 +481,39 @@ test "words on their way answer the chat's last card at once where it asks a que
 }
 
 ///|
+test "words on their way answer the chat's last card by its number, shown above a request from before it or not, by key and whole" {
+  let r = ChatRef::{ station: "ws1/st1", session: "typed-order", title: "", station_name: "", chat_id: "" }
+  let rk = r.station + "\u{1}" + r.session
+  let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
+  local_sending.set(rk, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 19.0 }])
+  let post = fn(seq : Int, rest : String) { "{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a1\",\"name\":\"A\"},\"text\":\"t\"" + rest + "}" }
+  let waits = ",\"asked\":true,\"decision\":{\"resolved\":false}"
+  let pick = ",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}"
+  let request = ",\"card\":{\"type\":\"options\",\"vault\":\"v1\"}"
+  // (a request that waits is shown under what its agent said next: a question, here, or plain words)
+  for c in [
+    ([post(11, waits + pick), post(10, waits + request)], "11"),
+    ([post(11, waits + pick), post(10, ",\"decision\":{\"resolved\":true}" + request)], "11"),
+    ([post(10, waits + pick), post(11, "")], "10"),
+    ([post(10, waits + pick), "{\"seq\":12,\"authorKind\":\"person\",\"text\":\"t\"}", post(11, waits + request)], ""),
+    ([post(10, waits + pick), "{\"seq\":12,\"authorKind\":\"person\",\"text\":\"t\"}"], ""),
+  ] {
+    let (posts, want) = c
+    let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+    for p in posts { typed_list.put(p, ct_msg(p)) }
+    let v = chat_view_made(ct_norm_chat(op_json("{\"agents\":[{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"}],\"messages\":[" + posts.join(",") + "]}")))
+    let seq = fn(m : Message) { m.seq.to_int().to_string() }
+    let by_key = match chat_sent_card(r, chat_messages_typed_of(signals::keyed_list(), typed_list)) { Some((_, m)) => seq(m); _ => "" }
+    let (whole, _) = sent_here_view(r, v, chat_entries(v).0)
+    let mut by_view = ""
+    for i, m in whole.messages { if v.messages[i].asked && !m.asked { by_view = by_view + seq(m) } }
+    ct_must(by_key == want && by_view == want, "answered " + by_key + ", whole " + by_view + ", not " + want + ": " + posts.join(" "))
+  }
+  local_sending.remove(rk)
+  sent_here_made.remove(rk)
+}
+
+///|
 test "ChatMessages::get reuses unchanged md block pointers on streaming updates including newblock append" {
   let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
   let ms = chat_messages_typed_of(signals::keyed_list(), typed_list)

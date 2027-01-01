@@ -350,7 +350,7 @@ pub fn answer_sets_going(a : Agent) -> Bool {
 /// that one's answer); `newest`: newest_said of the chat. Where the newest of all is a card, what is sent once it is
 /// there sets its agent at work whether it answers the card or not (a request is answered on its card alone), as the
 /// core has it; a card come since is the agent's next word.
-pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], said : (String) -> Option[ChatSaid], newest : ((ChatSaid) -> Bool) -> Option[ChatSaid]) -> Array[Agent] {
+pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], said : (String) -> Option[ChatSaid], newest : ((ChatSaid) -> Bool) -> Option[(Int, ChatSaid)]) -> Array[Agent] {
   let out : Array[Agent] = []
   let take = fn(by : String) {
     if by == "" || collections::arr_iter(out).any(fn(a) { a.key == by }) {
@@ -368,11 +368,11 @@ pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], said : (Stri
     for q in l.row.quotes {
       let ts = q.ts.unwrap_or("")
       guard q.role.unwrap_or("") == "agent" && ts != "" && said(ts) is Some(m) && m.has_card else { continue }
-      if newest(fn(s) { s.has_card && s.by_agent == m.by_agent }) is Some(s) && s.seq <= m.seq {
+      if newest(fn(s) { s.has_card && s.by_agent == m.by_agent }) is Some((_, s)) && s.seq <= m.seq {
         take(m.by_agent)
       }
     }
-    if newest(fn(_) { true }) is Some(s) && s.has_card && s.seq <= l.newest {
+    if newest(fn(s) { !s.system }) is Some((_, s)) && s.has_card && s.seq <= l.newest {
       take(s.by_agent)
     }
   }
@@ -380,25 +380,34 @@ pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], said : (Stri
 }
 
 ///|
-/// The newest by its number of a chat's `n` messages (`at`: the one shown at a place) that `fits`, system lines aside.
-/// Not always the last shown: a request that waits is shown under the words its agent said after it (the core's
-/// place_approval_cards_after_reply). Only a card is ever shown out of its turn, so it is looked for from the last
-/// shown back to words no newer than it, before which all is older.
-pub fn newest_said(n : Int, at : (Int) -> Option[ChatSaid], fits : (ChatSaid) -> Bool) -> Option[ChatSaid] {
-  let mut newest : Option[ChatSaid] = Option::None
+/// The newest by its number of a chat's `n` messages (`at`: the one shown at a place) that `fits`, with the place it is
+/// shown at. Not always the last shown: a request that waits is shown under the words its agent said after it (the
+/// core's place_approval_cards_after_reply). Only a card is ever shown out of its turn, so it is looked for from the
+/// last shown back to a message without one that is no newer than it, before which all is older.
+pub fn newest_said(n : Int, at : (Int) -> Option[ChatSaid], fits : (ChatSaid) -> Bool) -> Option[(Int, ChatSaid)] {
+  let mut newest : Option[(Int, ChatSaid)] = Option::None
   let mut i = n - 1
   while i >= 0 {
-    if at(i) is Some(s) && !s.system {
-      if !(newest is Some(b) && b.seq >= s.seq) && fits(s) {
-        newest = Some(s)
+    if at(i) is Some(s) {
+      if !(newest is Some((_, b)) && b.seq >= s.seq) && fits(s) {
+        newest = Some((i, s))
       }
-      if !s.has_card && newest is Some(b) && b.seq >= s.seq {
+      if !s.has_card && newest is Some((_, b)) && b.seq >= s.seq {
         return newest
       }
     }
     i = i - 1
   }
   newest
+}
+
+///|
+/// The place the last card of a chat's `n` messages is shown at (newest_said's `at`): none where a person spoke after it.
+fn last_card_at(n : Int, at : (Int) -> Option[ChatSaid]) -> Option[Int] {
+  match newest_said(n, at, fn(s) { s.has_card || s.author_kind == "person" }) {
+    Some((i, s)) if s.has_card => Some(i)
+    _ => Option::None
+  }
 }
 
 ///|
@@ -445,30 +454,16 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
       return (m.view, m.entries)
     }
   }
-  let mut at = -1
-  for i, m in v.messages {
-    if m.card is Some(_) {
-      at = i
-    }
-  }
-  guard at >= 0 else { return (v, list) }
-  let m = v.messages[at]
   // (answered already, or by no words, or a person's words after it in the chat: the core's word stands)
-  guard card_takes_words(m) else { return (v, list) }
+  guard last_card_at(v.messages.length(), fn(i) { Some(chat_said_of_message(v.messages[i])) }) is Some(at) && card_takes_words(v.messages[at]) else { return (v, list) }
+  let m = v.messages[at]
   // (there as they were sent: a card come since, their agent's answer to them, is not what they answer; the frame the
   // core has them, its view read before their row is taken over, would have said that one answered for a frame)
   guard collections::arr_iter(sending).any(fn(l) { m.seq <= l.newest }) else { return (v, list) }
-  for i in (at + 1)..<v.messages.length() {
-    if v.messages[i].author_kind == "person" {
-      return (v, list)
-    }
-  }
-  let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None, chosen_answers: Option::None, chosen_notes: Option::None }) }
-  let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
-  let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None, ask_back: Option::None }
+  messages[at] = chat_card_answered(m)
+  let made = ChatView::{ ..chat_answered(v, m.seq), messages: messages }
   let out = (made, chat_entries(made).0)
   // (of other words sent, or more than its readers are: let go)
   collections::arr_retain(kept, fn(m) { m.sending == sig })
@@ -1556,38 +1551,6 @@ fn acts_in_order(rd : Reading, list : Array[Entry]) -> Array[Entry] {
 }
 
 ///|
-/// What the chat's page builds from where its list is (messages): whether it is laid out, near its top (the page
-/// before asked for) or its end (the page after), at its end, away from it (the way to the newest), and whether the
-/// asks waiting are all in view (the bell over the way to the end, jump_to_ask). A scroll changing none of that builds
-/// nothing again.
-
-#derive(Eq)
-pub struct ListMade {
-  pub laid : Bool
-  pub near_top : Bool
-  pub near_end : Bool
-  pub at_end : Bool
-  pub away : Bool
-  pub asks_seen : Bool
-}
-
-///|
-pub fn list_made(info : Option[ui::ListInfo], n : Int, ask_rows : Array[Int], lr : ui::ListReader) -> ListMade {
-  match info {
-    Some(i) =>
-    ListMade::{
-      laid: i.first >= 0,
-      near_top: i.first >= 0 && chat_short_above(i, lr),
-      near_end: i.last >= n - 4,
-      at_end: i.at_end,
-      away: i.first >= 0 && i.below > 120.0 && !i.gliding,
-      asks_seen: asks_in_view(ask_rows, info),
-    }
-    Option::None => ListMade::{ laid: false, near_top: false, near_end: false, at_end: false, away: false, asks_seen: false }
-  }
-}
-
-///|
 /// Whether a chat's list wants the page before it (`info` as it was last laid out, `lr` the list as it is now): what it
 /// lays out does not fill its window (the screen shows less than it could), or the reader has moved it off its end
 /// (it is not pinned to its newest: info's `at_end`) and less than a screen of it is above what shows. Its page then
@@ -1616,42 +1579,6 @@ pub fn chat_short_above(info : ui::ListInfo, lr : ui::ListReader) -> Bool {
     }
     Option::None => false
   }
-}
-
-///|
-/// The rows of the asks waiting in the chat (its cards to decide; what an agent needs where the chat's end says it,
-/// the core's `stateAsk`; none in a chat archived or not made yet): -1 for one not in the list.
-pub fn ask_rows_of(v : ChatView, list : Array[Entry]) -> Array[Int] {
-  let asks = if v.archived || v.thread is Option::None { [] } else { v.asks }
-  collections::arr_map(asks, fn(seq) {
-    let mut at = -1
-    for i, e in list {
-      match e {
-        Entry::Said(m) if m.seq == seq && v.state_ask != Some(seq) => {
-          at = i
-          break
-        }
-        .State(_, _, _) if v.state_ask == Some(seq) => {
-          at = i
-          break
-        }
-        _ => ()
-      }
-    }
-    at
-  })
-}
-
-///|
-/// Whether there are asks waiting and every one is in view.
-pub fn asks_in_view(ask_rows : Array[Int], info : Option[ui::ListInfo]) -> Bool {
-  ask_rows.length() > 0 &&
-  collections::arr_iter(ask_rows).all(fn(at) {
-    match info {
-      Some(i) => at >= 0 && at >= i.first && at <= i.last
-      Option::None => false
-    }
-  })
 }
 
 ///|

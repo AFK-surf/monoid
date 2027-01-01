@@ -111,18 +111,18 @@ test "the same plugin ask asked again lives on the later card alone (liveAsk)" {
 }
 
 test "what a chat asks is its row's: the viewer decides by email in any case, its agent's need said first (askOf)" {
-  let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"lastTurn\":{\"need\":\"  批准推送  \"}}],\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"Lin@Example.com\",\"options\":[{\"label\":\"好\"}]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
+  let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\",\"startedAt\":2,\"endedAt\":3,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"  批准推送  \"}}],\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"Lin@Example.com\",\"options\":[{\"label\":\"好\"}]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
   let me = cd_json("{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}")
-  let asks = row_asks(row, me, fn(_seq) { false }, "zh")
+  let asks = row_asks(row, me, Members::none, fn(_seq) { false }, "zh")
   cd_must(asks.length() == 1 && asks[0].seq == 7L && asks[0].card && asks[0].mine, "the row's card, the viewer's")
   cd_must(asks[0].text == "批准推送", "its agent's need, trimmed")
-  cd_must(row_asks(row, me, fn(_seq) { true }, "zh").length() == 0, "answered from here, nothing asked")
+  cd_must(row_asks(row, me, Members::none, fn(_seq) { true }, "zh").length() == 0, "answered from here, nothing asked")
   let plain = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"options\":[]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
-  cd_must(row_asks(plain, me, fn(_seq) { false }, "zh")[0].text == "要推送吗？", "else the post's first line, plain")
+  cd_must(row_asks(plain, me, Members::none, fn(_seq) { false }, "zh")[0].text == "要推送吗？", "else the post's first line, plain")
   let shown = row_decision_shown(base_codec::json_get(plain, "card").unwrap_or(base_codec::Json::Null), "zh")
   cd_must(shown.seq == 7L && shown.text == Some(decision_line("**要推送吗？**\n细节", "zh")), "the row's card as shown, its line")
   let let_go = with_let_go(plain, [7L])
-  cd_must(row_asks(let_go, me, fn(_seq) { false }, "zh").length() == 0, "let go from here, nothing asked")
+  cd_must(row_asks(let_go, me, Members::none, fn(_seq) { false }, "zh").length() == 0, "let go from here, nothing asked")
   cd_must(row_decision_shown(base_codec::json_get(let_go, "card").unwrap_or(base_codec::Json::Null), "zh").dismissed == Some(true), "and its card said let go")
 }
 

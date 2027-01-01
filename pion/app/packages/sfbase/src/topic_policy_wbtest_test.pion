@@ -393,3 +393,17 @@ test "chat_remote_open timeout menu keeps live terminals guard and recovers when
   cleanup()
   result
 }
+
+///|
+test "topic_policy_gen marks chatListPluginData known and unconditionally sensitive" {
+  let empty = codec::Json::Object(collections::ordered_map_new())
+  if !(topic_policy_known("chatListPluginData", empty)) { panic("chatListPluginData must be known") }
+  if !(topic_policy_sensitive("chatListPluginData", empty)) { panic("chatListPluginData must be sensitive") }
+  for policy in [true, false] {
+    if topic_policy_lasting_by("chatListPluginData", empty, policy) { panic("chatListPluginData must not be lasting") }
+    if topic_policy_keep_by("chatListPluginData", empty, true, policy) != 0 { panic("chatListPluginData keep must be 0") }
+    if topic_policy_keep_by("chatListPluginData", empty, false, policy) != 0 { panic("chatListPluginData keep must be 0") }
+    if topic_policy_show_kept_by("chatListPluginData", empty, true, policy) { panic("chatListPluginData must not show kept") }
+    if topic_policy_show_kept_by("chatListPluginData", empty, false, policy) { panic("chatListPluginData must not show kept") }
+  }
+}

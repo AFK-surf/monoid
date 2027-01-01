@@ -102,6 +102,20 @@ test "what a chat's agent needs is said under its last message" {
 }
 
 ///|
+/// The row that says what chat view `v` asks of its viewer: its end where it stands on that (the core's `stateAsk`), else
+/// its post.
+fn state_ask_row(v : sfbase::ChatView, list : Array[sfbase::Entry]) -> sfbase::Entry {
+  for e in list {
+    match e {
+      sfbase::Entry::Said(m) if v.mine_asks.contains(m.seq) && v.state_ask != Some(m.seq) => return e
+      .State(_, _, _) if v.state_ask is Some(seq) && v.mine_asks.contains(seq) => return e
+      _ => ()
+    }
+  }
+  panic("no row says what is asked")
+}
+
+///|
 test "a state ask added without changing its words moves the ask to the state and can be dismissed" {
   let active = signals::signal(false)
   let held : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
@@ -124,7 +138,7 @@ test "a state ask added without changing its words moves the ask to the state an
             obj.set("agents", codec::Json::Array([]))
             obj.set("outbox", codec::Json::Array([]))
             obj.set("elsewhere", codec::Json::Array([]))
-            obj.set("asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))]))]))
+            obj.set("asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(12.0, Option::None)), ("mine", codec::Json::True)]))]))
             obj.set("askClear", codec::Json::False)
             let v = codec::Json::Object(obj)
             held.v = Some(v)
@@ -143,8 +157,7 @@ test "a state ask added without changing its words moves the ask to the state an
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let (before_view, before, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let old = collections::opt_unwrap(before_view)
-  let old_ask = sfbase::ask_rows_of(old, before)[0]
-  if !(before[old_ask] is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:137: the ask was at its message") }
+  if !(state_ask_row(old, before) is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:137: the ask was at its message") }
   let words = old.state
   active.set(true)
   t.draw()
@@ -152,8 +165,7 @@ test "a state ask added without changing its words moves the ask to the state an
   let (after_view, after, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let current = collections::opt_unwrap(after_view)
   if !(current.state == words) { panic("assert_eq failed at chat_state_wbtest.mbt:144") }
-  let new_ask = sfbase::ask_rows_of(current, after)[0]
-  if !(after[new_ask] is .State(_, _, _)) { panic("assertion failed at chat_state_wbtest.mbt:146: the ask moved to the state") }
+  if !(state_ask_row(current, after) is .State(_, _, _)) { panic("assertion failed at chat_state_wbtest.mbt:146: the ask moved to the state") }
   if !(t.find(sffixture::need_state.2) is Some(_)) { panic("assertion failed at chat_state_wbtest.mbt:147: expected true") }
   let (x, y) = collections::opt_unwrap(t.find_last("忽略"))
   t.tap(x, y)
@@ -165,6 +177,5 @@ test "a state ask added without changing its words moves the ask to the state an
   let (again_view, again, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let after_dismiss = collections::opt_unwrap(again_view)
   if !(after_dismiss.state == words) { panic("assert_eq failed at chat_state_wbtest.mbt:157") }
-  let again_ask = sfbase::ask_rows_of(after_dismiss, again)[0]
-  if !(again[again_ask] is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:159: the ask returned to its message") }
+  if !(state_ask_row(after_dismiss, again) is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:159: the ask returned to its message") }
 }
