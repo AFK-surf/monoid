@@ -438,10 +438,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           chat_mark_in(m, tone, key=key, echoed~, touch_row=finger, task_icon=true)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
       }
-      h.pick(renaming, fn(n, editing) {
+      // (a Router's title a row of its own parts: made again only as the chat becomes one or stops being one)
+      let router = row_part(fn() { item().router })
+      h.pick(fn() { if renaming() { 1 } else if router() { 2 } else { 0 } }, fn(n, which) {
         row_title_space(n)
-        let on = editing
-        if on {
+        if which == 1 {
           rename_node(n, src, item, at)
           return
         }
@@ -451,7 +452,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         let unread = row_part(fn() { item().unread })
         let settled = row_part(fn() { item().settled })
         let title_style = fn() { row_title_style(unread(), offline() || settled()) }
-        let words = row_title_words(n, said, title_style, compact)
+        let words = if which == 2 { row_router_title(n, tips, said, title_style, compact, finger) } else { row_title_words(n, said, title_style, compact) }
         // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
         // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
         // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
@@ -1069,6 +1070,29 @@ fn row_title_style(unread : Bool, dim : Bool) -> ui::TextStyle {
 fn row_title_words(n : view::View, title : () -> String, style : () -> ui::TextStyle, compact : Bool) -> view::View {
   let words = sf::styled_words(n, title, style)
   if compact { words.words_optical_ink(.Is(true)) |> ignore }
+  words
+}
+
+///|
+/// A Router's title in `n` (a single-session connect's one chat, which every channel's messages come to: ChatItem's
+/// `router`): its title, then the word for what it is after it on its line as a place's tag stands after its name
+/// (sf::nav_title_node's `keep_after`): in the tag's look on the title's baseline, 8 after it, the title cut short first
+/// so the word stays, gone only where the line has not the room for it. A mouse resting on the word is told what a
+/// Router is, its pointer the row's as over the title. The title's words.
+fn row_router_title(n : view::View, tips : sf::TipLayer, title : () -> String, style : () -> ui::TextStyle, compact : Bool, finger : Bool) -> view::View {
+  let loc = "src/sfpages/chat_row_node.pion@stillfail"
+  n.row(.Is(true), loc=loc).lines_up_baseline(.Is(true), loc=loc).fits(.Is(true), loc=loc) |> ignore
+  let words = sf::words_node(n, title, fn() { style().then(row_title_cut) }, loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc)
+  if compact { words.words_optical_ink(.Is(true)) |> ignore }
+  n.box(fn(a) {
+    a.shrink(.Is(0.0), loc=loc).margin(.Is((8.0, 0.0, 0.0, 0.0)), loc=loc).drops(.Is(1), loc=loc) |> ignore
+    sf::row_tag_node(a, fn() { sf::t("web-main.chatMark.router") }, loc=loc)
+    if !finger {
+      sf::tip_node(tips, a, fn() { sf::t("web-main.chatMark.routerTip") }, within=true) |> ignore
+      a.cursor(.By(fn() { Some(a.tree.pressed_shape()) }), loc=loc) |> ignore
+    }
+  }, loc=loc)
+  |> ignore
   words
 }
 

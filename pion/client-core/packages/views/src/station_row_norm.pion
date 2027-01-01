@@ -122,7 +122,13 @@ fn srn_words(
   lang : String,
 ) -> base_codec::Json {
   let titled = match named {
-    base_codec::Json::Obj(_) => srn_set(row, "title", base_codec::json_str(chat_title_of_named_opt(named, lang).unwrap_or("")))
+    base_codec::Json::Obj(_) => {
+      let name = match title_text(row, "routerName") {
+        Some(bot) => title_text(srn_field(named, "thread"), "title").unwrap_or(bot)
+        None => chat_title_of_named_opt(named, lang).unwrap_or("")
+      }
+      srn_set(row, "title", base_codec::json_str(name))
+    }
     _ => row
   }
   match srn_field(titled, "last") {

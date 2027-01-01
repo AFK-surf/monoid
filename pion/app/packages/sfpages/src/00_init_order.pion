@@ -1223,6 +1223,9 @@ fn mark_slot() -> ui::Style {
 // origin: chat_row.mbt:206:1:33:33
 let title_dim : ui::TextStyle = ui::text_style(color=.Muted)
 
+// (a Router's title: cut short on its line before the word after it goes)
+let row_title_cut : ui::TextStyle = ui::text_style(w=.Cut)
+
 // origin: chat_row.mbt:211:1:29:29
 fn state_box() -> ui::Style {
   css_kept("row w=Full align=ACenter")

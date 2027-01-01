@@ -166,6 +166,7 @@ fn legacy_share_in_item_to_typed(x : LegacyShareInItem) -> TypedChatItem {
     origin_text: x.origin_text,
     origin_kind: x.origin_kind,
     origin_thread: x.origin_thread,
+    router: None,
     offline: x.offline,
     updating: x.updating,
     reconnecting: x.reconnecting,

@@ -2668,6 +2668,7 @@ fn sidebar_row_same_motion_shape(a : sfbase::ChatItem, b : sfbase::ChatItem) -> 
   (a.mentioned_seq.unwrap_or(0L) > 0L) == (b.mentioned_seq.unwrap_or(0L) > 0L) &&
   a.connect == b.connect &&
   a.origin_kind == b.origin_kind &&
+  a.router == b.router &&
   (a.muted == Some(true)) == (b.muted == Some(true)) &&
   (a.opener is Some(_)) == (b.opener is Some(_)) &&
   sidebar_station_mark_kind(a.station_emoji, a.station_icon) == sidebar_station_mark_kind(b.station_emoji, b.station_icon) &&

@@ -94,6 +94,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     origin_text: t.origin_text.unwrap_or(""),
     origin_kind: t.origin_kind.unwrap_or(""),
     origin_thread: opt_d(t.origin_thread),
+    router: t.router.unwrap_or(false),
     people_text: t.people_text.unwrap_or(""),
     pending: t.pending.unwrap_or(false),
     untitled: t.untitled.unwrap_or(false),
