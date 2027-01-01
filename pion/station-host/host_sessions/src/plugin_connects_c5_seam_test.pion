@@ -750,3 +750,246 @@ test "C5 P1-7: plan_plugin_connects and plugin_connect_may_run suppress singleto
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
 }
+
+test "plugin_connects R4: discord addressed flows through plugin_event_to_inbound to host requireMention routing" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_r4_route"
+  let inst_id = "disc-r4"
+  let data = c5_mkdata("r4-route")
+  let (dc_wasm, dc_sha, dc_m_text, dc_m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  c5_ck(dc_m.wasm.sha256 == dc_sha, "testdata/connect_discord.wasm sha256 mismatch")
+  c5_install_many(data, ws, [(C5_DISC_ID, dc_m_text, dc_wasm)])
+
+  let wire = host_plugins::Wire::{
+    open: fn(_m, _u, _s, _g, _dl) { Ok(1L) },
+    send: fn(_c, _p, _b) { Ok(()) },
+    close: fn(_c) { () },
+  }
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(_ask, _ms) { Ok(c5_http_resp(200, "{}")) },
+  }
+  let sec = c5_secret("bot_token", C5_DISC_TOK_A)
+  let raw_events : Array[host_plugins::ConnectEvent] = []
+  let env = host_plugins::CallEnv::{ secret: sec, net, stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { 10000L } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), ws, C5_DISC_ID, dc_m, dc_sha, dc_wasm,
+    wire, env, fn(_m) { () },
+    instance_id=inst_id,
+    on_event=Some(fn(ev) { raw_events.push(ev); Ok(()) }),
+  )
+  c5_ck(d.start() is Ok(_), "start")
+  let conn = d.conns()[0]
+  c5_ck(d.frame(conn, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}") is Ok(_), "HELLO")
+  c5_ck(d.frame(conn, "{\"op\":0,\"t\":\"READY\",\"s\":1,\"d\":{\"session_id\":\"sess-r4\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "READY")
+  c5_ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":2,\"d\":{\"id\":\"4001\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"mentions\":[],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"`<@111000111>`\"}}") is Ok(_), "unmentioned 1")
+  c5_ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":3,\"d\":{\"id\":\"4002\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"mentions\":[{\"id\":\"111000111\"}],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"<@111000111> open\"}}") is Ok(_), "mentioned open")
+  c5_ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":4,\"d\":{\"id\":\"4003\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"mentions\":[],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"follow up\"}}") is Ok(_), "follow up unmentioned")
+  c5_ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":5,\"d\":{\"id\":\"4004\",\"channel_id\":\"222333555\",\"guild_id\":\"5550001\",\"mentions\":[],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"single channel hi\"}}") is Ok(_), "single channel unmentioned")
+
+  let inbound_evs : Array[host_connects::ConnectInboundEvent] = []
+  for ev in raw_events {
+    if ev.event_type == "message" {
+      match plugin_event_to_inbound(ev, trusted=false, connect_id=inst_id) {
+        Some(ie) => inbound_evs.push(ie)
+        None => panic("expected inbound event")
+      }
+    }
+  }
+  c5_ck(inbound_evs.length() == 4, "4 inbound events")
+  c5_ck(!inbound_evs[0].is_mention && inbound_evs[1].is_mention && !inbound_evs[2].is_mention && !inbound_evs[3].is_mention, "is_mention flags exact")
+
+  let db = c5_db()
+  let cfg_json = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/p1")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+      ]),
+    ])),
+  ])
+  let desc_multi = base_codec::json_obj([("mode", base_codec::json_str("multi-session")), ("requireMention", base_codec::json_bool(true))])
+  let desc_single = base_codec::json_obj([("mode", base_codec::json_str("single-session")), ("requireMention", base_codec::json_bool(false))])
+  // 1) New channel, unmentioned -> blocked by host (0 sessions).
+  c5_ck(handle_connect_inbound_in_db(db, data, Some(ws), 1700001001000L, inbound_evs[0], hub_description=desc_multi, cfg_json=cfg_json) == Ok(false), "unmentioned new channel ignored")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM sessions") == 0L, "still 0 sessions")
+  // 2) Mention -> opens 1 session.
+  c5_ck(handle_connect_inbound_in_db(db, data, Some(ws), 1700001002000L, inbound_evs[1], hub_description=desc_multi, cfg_json=cfg_json) == Ok(true), "mentioned message opens session")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM sessions") == 1L, "1 session opened")
+  // 3) Follow-up unmentioned in SAME channel -> delivered into existing session.
+  c5_ck(handle_connect_inbound_in_db(db, data, Some(ws), 1700001003000L, inbound_evs[2], hub_description=desc_multi, cfg_json=cfg_json) == Ok(true), "follow-up delivered without mention")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM sessions") == 1L, "still 1 session")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message'") == 2L, "2 messages recorded in session")
+  // 4) single-session + requireMention:false -> unmentioned new channel opens session.
+  c5_ck(handle_connect_inbound_in_db(db, data, Some(ws), 1700001004000L, inbound_evs[3], hub_description=desc_single, cfg_json=cfg_json) == Ok(true), "single-session requireMention=false opens session")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM sessions") == 2L, "2nd session opened")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "plugin_connects R4: plugin config JSON_MAX_NODES fails closed on save/verify/startup and allows disable" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_r4_p1"
+  let data = c5_mkdata("r4-p1")
+  let (dc_wasm, dc_sha, dc_m_text, dc_m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  c5_ck(dc_m.wasm.sha256 == dc_sha, "testdata/connect_discord.wasm sha256 mismatch")
+  c5_install_many(data, ws, [(C5_DISC_ID, dc_m_text, dc_wasm)])
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+
+  let mk_ch_cfg = fn(n : Int) -> base_codec::Json {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<n { arr.push(base_codec::json_str(i.to_string())) }
+    base_codec::json_obj([("channelIds", base_codec::json_arr(arr))])
+  }
+  // `{"channelIds":[...n...]}` has 2 + n nodes; merging `"secretRef"` adds 1 node.
+  let at_limit = mk_ch_cfg(proto::JSON_MAX_NODES - 3)
+  let over_limit = mk_ch_cfg(proto::JSON_MAX_NODES - 2)
+  c5_ck(codec_to_proto_json(over_limit) is Ok(_), "over_limit is within JSON_MAX_NODES before merging secretRef")
+  c5_ck(codec_to_proto_json(merge_plugin_secret_ref_obj(at_limit, "acct-a")) is Ok(_), "at_limit fits exactly at JSON_MAX_NODES after merge")
+  c5_ck(codec_to_proto_json(merge_plugin_secret_ref_obj(over_limit, "acct-a")) is Err(_), "over_limit exceeds JSON_MAX_NODES after merge")
+
+  let mk_put_body = fn(cfg_obj : base_codec::Json, enabled : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("enabled", base_codec::json_bool(enabled)),
+      ("kind", base_codec::json_str("plugin")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("requireMention", base_codec::json_bool(true)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ("plugin", base_codec::json_obj([
+        ("pluginId", base_codec::json_str(C5_DISC_ID)),
+        ("secretRef", base_codec::json_str("acct-a")),
+        ("config", cfg_obj),
+      ])),
+    ])
+  }
+  let asker = asker_as("owner", ws, ws)
+  let cfg_at : Array[(String, base_codec::Json)] = [("connects", base_codec::json_arr([]))]
+  match put_connect_entry(cfg_at, asker, "disc-ok", mk_put_body(at_limit, true)) {
+    Ok(()) => ()
+    Err(r) => panic("save at_limit should succeed, got " + r.status.to_string() + ": " + r.words)
+  }
+  // New connect save over_limit -> 400.
+  let cfg_over : Array[(String, base_codec::Json)] = [("connects", base_codec::json_arr([]))]
+  match put_connect_entry(cfg_over, asker, "disc-bad", mk_put_body(over_limit, true)) {
+    Err(r) => c5_ck(r.status == 400 && r.words.contains("invalid plugin.config"), "save new over_limit refused 400: " + r.words)
+    Ok(()) => panic("save new over_limit must return 400")
+  }
+  // Edit path over_limit with enabled=true -> 400, while enabled=false is allowed.
+  let pre_existing : Array[(String, base_codec::Json)] = [
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("disc-edit")),
+        ("enabled", base_codec::json_bool(true)),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str(ws)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("requireMention", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("plugin", base_codec::json_obj([
+          ("pluginId", base_codec::json_str(C5_DISC_ID)),
+          ("secretRef", base_codec::json_str("acct-a")),
+          ("config", over_limit),
+        ])),
+      ]),
+    ])),
+  ]
+  match put_connect_entry(pre_existing, asker, "disc-edit", base_codec::json_obj([("enabled", base_codec::json_bool(true))])) {
+    Err(r) => c5_ck(r.status == 400 && r.words.contains("invalid plugin.config"), "edit over_limit enabled=true refused 400: " + r.words)
+    Ok(()) => panic("edit over_limit enabled=true must return 400")
+  }
+  match put_connect_entry(pre_existing, asker, "disc-edit", base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Ok(()) => ()
+    Err(r) => panic("disabling over_limit connect must succeed, got " + r.status.to_string() + ": " + r.words)
+  }
+
+  // Verify path refuses over_limit with 400 after merging secretRef.
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(4) { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let door = ConnectsDoor::new(data, stop, box, WaitPool::new(1, 1), None, host_connects::GroupBridge::new())
+  let job = MemberConnects::{ ..door.registrar_job(), plugins: Some(tools) }
+  let verify_over = base_codec::json_obj([
+    ("pluginId", base_codec::json_str(C5_DISC_ID)),
+    ("secretRef", base_codec::json_str("acct-a")),
+    ("config", over_limit),
+  ])
+  match plugin_verify(w, job, asker, verify_over) {
+    Err(r) => c5_ck(r.status == 400 && r.words.contains("invalid config"), "verify over_limit refused 400: " + r.words)
+    Ok(_) => panic("verify over_limit must return 400")
+  }
+  let verify_at = base_codec::json_obj([
+    ("pluginId", base_codec::json_str(C5_DISC_ID)),
+    ("secretRef", base_codec::json_str("acct-a")),
+    ("config", at_limit),
+  ])
+  match resolve_plugin_verify_inputs(data, ws, ws, C5_DISC_ID, verify_at) {
+    Ok((cfg_j, sref, _)) => c5_ck(codec_to_proto_json(merge_plugin_secret_ref_obj(cfg_j, sref)) is Ok(_), "verify at_limit merges within bound")
+    Err(r) => panic("resolve verify at_limit failed: " + r.words)
+  }
+
+  // Startup path: over_limit written directly to disk fails closed, closes inbox immediately, and parks until cancelled.
+  let disk_cfg = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("disc-disk-bad")),
+        ("enabled", base_codec::json_bool(true)),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str(ws)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("requireMention", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("plugin", base_codec::json_obj([
+          ("pluginId", base_codec::json_str(C5_DISC_ID)),
+          ("secretRef", base_codec::json_str("acct-a")),
+          ("config", over_limit),
+        ])),
+      ]),
+    ])),
+  ])
+  c5_ck(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(disk_cfg).to_bytes(), 384), "write disk config")
+  let inst_id = "disc-disk-bad"
+  let run_key = plugin_connect_key(ws, C5_DISC_ID, "r4-bad-sha", instance_id=inst_id)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{
+    serial, ws, plugin_id: C5_DISC_ID, instance_id: inst_id,
+    media_dir: plugin_media_dir(data, ws, inst_id),
+    inbox: host_plugins::ConnectInbox::new(),
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_state_begin(serial)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let wait_ch : Channel[Bool] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      run_plugin_connect(w, tools, run_key, ws, C5_DISC_ID, run, inbound, None, fn() { true }, instance_id=inst_id, data=data, home=ws)
+    })
+    let mut got_err = false
+    for _ in 0..<200 {
+      match plugin_connect_status_get(ws, inst_id) {
+        Some(st) if st.state == "error" && st.detail.starts_with("invalid config:") => {
+          got_err = true
+          break
+        }
+        _ => { let _ = wait_ch.recv_timeout(10L) }
+      }
+    }
+    c5_ck(got_err, "startup recorded error status for over_limit config")
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    run.inbox.post("222333444", "hi", "", reply)
+    match reply.recv_timeout(500L) {
+      Ok(Some(Err(_))) => ()
+      _ => panic("closed inbox must reject outbound post immediately instead of waiting 35s")
+    }
+    c5_ck(run.ended.recv_timeout(50L) is Err(_), "failed generation stays parked until cancelled")
+    c5_ck(inbound.recv_timeout(10L) is Err(_), "zero inbound events delivered")
+    host_runtime::cancel(run.stop)
+    c5_ck(run.ended.recv_timeout(5000L) is Ok(None), "ended channel closed cleanly on cancel")
+  })
+  c5_ck(plugin_connect_status_get(ws, inst_id) is None, "error status cleared after cancelled exit")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

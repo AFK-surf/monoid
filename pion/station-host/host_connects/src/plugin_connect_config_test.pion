@@ -8,22 +8,40 @@ test "plugin connect config: dual instances parsed, credentialed, and overview o
   let dir = station_sys::tmpdir() + "/host-connects-plugin-cfg-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let cfg_str = "{\"connects\":[" +
-  "{\"id\":\"echo-a\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"plugin\":{\"pluginId\":\"acme.echo\",\"botId\":\"b1\",\"botName\":\"Echo A\",\"secretRef\":\"sec-a\",\"config\":{\"token\":\"must-not-leak\"}}}," +
-  "{\"id\":\"echo-b\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"plugin\":{\"pluginId\":\"acme.echo\",\"botId\":\"b2\",\"botName\":\"Echo B\",\"config\":{}}}," +
-  "{\"id\":\"echo-empty\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"plugin\":{}}" +
+  "{\"id\":\"sl-a\",\"enabled\":true,\"kind\":\"slack\",\"workspace\":\"ws_a\",\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"xapp-1234567890\",\"botToken\":\"xoxb-1234567890\"}}," +
+  "{\"id\":\"echo-a\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"bind\":{\"runtime\":\"claude\"},\"plugin\":{\"pluginId\":\"acme.echo\",\"botId\":\"b1\",\"botName\":\"Echo A\",\"secretRef\":\"sec-a\",\"config\":{\"token\":\"must-not-leak\"}}}," +
+  "{\"id\":\"echo-b\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"bind\":{\"runtime\":\"claude\"},\"plugin\":{\"pluginId\":\"acme.echo\",\"botId\":\"b2\",\"botName\":\"Echo B\",\"config\":{}}}," +
+  "{\"id\":\"echo-empty\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"bind\":{\"runtime\":\"claude\"},\"plugin\":{}}" +
   "]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), 384), "write config")
   let parsed = connects_of_config(match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(e) => panic(e) })
-  debug_assert(parsed.length() == 3, "three configs parsed")
-  debug_assert(connect_has_credentials(parsed[0]) && connect_has_credentials(parsed[1]), "plugin configs with pluginId are credentialed")
-  debug_assert(!connect_has_credentials(parsed[2]), "plugin config without pluginId is not credentialed")
-  debug_assert(parsed[0].plugin_id == "acme.echo" && parsed[0].plugin_bot_id == "b1" && parsed[0].plugin_secret_ref == "sec-a", "A fields")
-  debug_assert(parsed[1].plugin_id == "acme.echo" && parsed[1].plugin_bot_id == "b2" && parsed[1].plugin_config_json == "{}", "B fields")
+  debug_assert(parsed.length() == 4, "four configs parsed")
+  debug_assert(connect_has_credentials(parsed[1]) && connect_has_credentials(parsed[2]), "plugin configs with pluginId are credentialed")
+  debug_assert(!connect_has_credentials(parsed[3]), "plugin config without pluginId is not credentialed")
+  debug_assert(parsed[1].plugin_id == "acme.echo" && parsed[1].plugin_bot_id == "b1" && parsed[1].plugin_secret_ref == "sec-a", "A fields")
+  debug_assert(parsed[2].plugin_id == "acme.echo" && parsed[2].plugin_bot_id == "b2" && parsed[2].plugin_config_json == "{}", "B fields")
   let handle = cpf_make_handle(dir, [])
   let ov = build_connects_overview(w, dir, handle, Map::new())
   let ov_str = base_codec::json_stringify(base_codec::json_arr(ov))
   debug_assert(!ov_str.contains("must-not-leak"), "overview must not leak raw plugin config JSON")
   debug_assert(ov_str.contains("\"hasConfig\":true") && ov_str.contains("\"pluginId\":\"acme.echo\""), "overview includes safe plugin summary")
+  let sl_item = cpf_find_by_id(ov, "sl-a")
+  match base_codec::json_get(sl_item, "slack") {
+    Some(Obj(_)) => ()
+    _ => panic("slack row must keep slack object")
+  }
+  for pid in ["echo-a", "echo-b", "echo-empty"] {
+    let item = cpf_find_by_id(ov, pid)
+    debug_assert(base_codec::json_get(item, "plugin") is Some(Obj(_)), pid + ": plugin overview includes plugin object")
+    match base_codec::json_get(item, "slack") {
+      Some(sl) =>
+      match (sl, base_codec::json_get(sl, "appToken"), base_codec::json_get(sl, "botToken")) {
+        (Obj(_), Some(Str("")), Some(Str(""))) => ()
+        _ => panic(pid + ": plugin overview must have exact empty string slack.appToken and slack.botToken")
+      }
+      _ => panic(pid + ": plugin overview must keep empty slack object for Connect shape compatibility")
+    }
+  }
   let _ = station_sys::unlink(dir + "/config.json")
 }
 
@@ -34,7 +52,7 @@ test "plugin connect secrets: parse, patch set/delete, validation, and overview 
   let s_tok = "tok-super-secret-value-XYZ"
   let s_hook = "whsec-another-secret-123"
   let cfg_str = "{\"connects\":[" +
-  "{\"id\":\"bot-sec\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"plugin\":{\"pluginId\":\"acme.echo\",\"config\":{\"mode\":\"poll\"},\"secrets\":{\"webhook_secret\":\"" + s_hook + "\",\"bot_token\":\"" + s_tok + "\"}}}" +
+  "{\"id\":\"bot-sec\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"bind\":{\"runtime\":\"claude\"},\"plugin\":{\"pluginId\":\"acme.echo\",\"config\":{\"mode\":\"poll\"},\"secrets\":{\"webhook_secret\":\"" + s_hook + "\",\"bot_token\":\"" + s_tok + "\"}}}" +
   "]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), 384), "write config")
   let parsed = connects_of_config(match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(e) => panic(e) })
@@ -52,6 +70,14 @@ test "plugin connect secrets: parse, patch set/delete, validation, and overview 
   let ov_str = base_codec::json_stringify(base_codec::json_arr(ov))
   debug_assert(!ov_str.contains(s_tok) && !ov_str.contains(s_hook), "overview must NEVER leak plugin.secrets plaintext")
   debug_assert(ov_str.contains("\"hasSecrets\":true") && ov_str.contains("\"secretKeys\":[\"bot_token\",\"webhook_secret\"]"), "overview exposes sorted secretKeys: " + ov_str)
+  match base_codec::json_get(ov[0], "slack") {
+    Some(sl) =>
+    match (sl, base_codec::json_get(sl, "appToken"), base_codec::json_get(sl, "botToken")) {
+      (Obj(_), Some(Str("")), Some(Str(""))) => ()
+      _ => panic("plugin overview must have exact empty string slack.appToken and slack.botToken")
+    }
+    _ => panic("plugin overview must keep empty slack object")
+  }
 
   // Patch: null and empty string delete keys; valid string sets/updates; invalid key/value rejected.
   let cfg_fields : Array[(String, base_codec::Json)] = match base_codec::json_parse(cfg_str) {

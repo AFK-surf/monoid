@@ -782,3 +782,50 @@ test "connect r3 (discord P1-6/P1-7/P2): GUILD_CREATE 32M, intents, RESUME, >95B
   let s3 = match w3.socks.get(cn_new) { Some(x) => x; None => panic("sock3") }
   ck(s3.got.length() >= 1 && s3.got[0].contains("\"op\":2"), "op 9(false) cleared session and sent op 2 IDENTIFY")
 }
+
+test "connect r3 (discord addressed): emits authoritative addressed flag for host requireMention routing" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_discord")
+  let sha = crypto::sha256_hex(wasm)
+  let m = e2e_manifest("connect_discord")
+  ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm sha256 mismatch")
+
+  let wire = FakeWire::new()
+  let c = TestClock::{ now: 10000L }
+  let sec = e2e_secret("bot_token", E2E_DISCORD_TOK)
+  let events : Array[ConnectEvent] = []
+  let env = CallEnv::{ secret: sec, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { c.now } }
+  let d = ConnectDriver::new(
+    PluginTools::new(temp_data("r3-disc-addr"), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
+    wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), env, fn(_m) { () },
+    on_event=Some(fn(ev) { events.push(ev); Ok(()) }),
+  )
+  ck(d.start() is Ok(_), "start")
+  let conn = d.conns()[0]
+  ck(d.frame(conn, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}") is Ok(_), "HELLO")
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"READY\",\"s\":1,\"d\":{\"session_id\":\"sess-rm\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "READY")
+
+  let seen : Array[(String, Option[Bool])] = []
+  let collect = fn() {
+    seen.clear()
+    for ev in events {
+      if ev.event_type == "message" {
+        seen.push((proto::jstr_or(ev.payload, "messageId", ""), proto::jbool(ev.payload, "addressed")))
+      }
+    }
+  }
+
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":2,\"d\":{\"id\":\"3001\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"mentions\":[],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"`<@111000111>`\"}}") is Ok(_), "inline code")
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":3,\"d\":{\"id\":\"3002\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"mentions\":[{\"id\":\"111000111\"}],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"arr\"}}") is Ok(_), "arr hit")
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":4,\"d\":{\"id\":\"3003\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"hi <@111000111>\"}}") is Ok(_), "at hit")
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":5,\"d\":{\"id\":\"3004\",\"channel_id\":\"222333444\",\"guild_id\":\"5550001\",\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"hi <@!111000111>\"}}") is Ok(_), "bang hit")
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":6,\"d\":{\"id\":\"3005\",\"channel_id\":\"222333444\",\"mentions\":[],\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"dm hi\"}}") is Ok(_), "dm pass")
+
+  collect()
+  ck(seen.length() == 5, "all 5 allowed messages forwarded: " + seen.length().to_string())
+  ck(seen[0].0 == "3001" && seen[0].1 == Some(false), "inline code with empty mentions is addressed=false")
+  ck(seen[1].0 == "3002" && seen[1].1 == Some(true), "mentions array hit is addressed=true")
+  ck(seen[2].0 == "3003" && seen[2].1 == Some(true), "<@bot> fallback is addressed=true")
+  ck(seen[3].0 == "3004" && seen[3].1 == Some(true), "<@!bot> fallback is addressed=true")
+  ck(seen[4].0 == "3005" && seen[4].1 == Some(true), "DM without mention is addressed=true")
+}

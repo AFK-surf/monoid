@@ -1057,7 +1057,8 @@ pub fn build_connects_overview(
       ("enabled", base_codec::json_bool(cfg.enabled)),
       ("kind", base_codec::json_str(cfg.kind)),
       // (as api/overview.ts says it: a connect that names no way is multi-session, whatever its socket runs as here,
-      // and waits for an @ there; every connect has Slack's tokens for the pages, masked, empty for another kind's)
+      // and waits for an @ there; every connect keeps Slack's masked tokens object, empty for other kinds,
+      // because shared/shapes/connect.ts `Connect.slack` still requires the field across client versions)
       ("mode", base_codec::json_str(shown_mode)),
       ("requireMention", base_codec::json_bool(shown_mode == "multi-session" || cfg.require_mention)),
       ("bind", cfg.bind_json),
