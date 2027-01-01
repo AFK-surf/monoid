@@ -246,14 +246,15 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                let mesh_cfg = mesh::MeshConfig {
+                    secret_key,
+                    bind_addr,
+                    disable_relays: test_no_relays,
+                    relay_token: identity::read_relay_token(&data),
+                    dscp,
+                };
                 let (endpoint, relay_state) = match mesh::bind_endpoint(
-                    mesh::MeshConfig {
-                        secret_key,
-                        bind_addr,
-                        disable_relays: test_no_relays,
-                        relay_token: identity::read_relay_token(&data),
-                        dscp,
-                    },
+                    mesh_cfg.clone(),
                     &trust,
                 )
                 .await
@@ -332,6 +333,7 @@ fn main() {
                     direct_addrs_sync,
                     addr_watcher,
                     startup_snapshot_timed_out,
+                    Some(mesh_cfg),
                 )
                 .await
             });

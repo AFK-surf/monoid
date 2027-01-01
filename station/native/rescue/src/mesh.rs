@@ -36,6 +36,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const STREAM_IO_TIMEOUT: Duration = Duration::from_secs(620);
 const TRIM_INTERVAL: Duration = Duration::from_secs(60);
 const RELAY_SYNC_INTERVAL: Duration = Duration::from_secs(15);
+const REBIND_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const REJECT_AUDIT_WINDOW: Duration = Duration::from_secs(60);
 const REJECT_AUDIT_MAX_PEERS: usize = 256;
 /// Refresh interval for `<data>/rescue/direct_addrs.json` (`binding v2` TTL is 24h;
@@ -132,6 +133,7 @@ impl RejectAuditLimiter {
     }
 }
 
+#[derive(Clone)]
 pub struct MeshConfig {
     pub secret_key: SecretKey,
     pub bind_addr: Option<SocketAddr>,
@@ -211,12 +213,15 @@ pub enum ShutdownMode {
     ExecUpgrade,
 }
 
-/// Tracks custom relays currently registered on the live iroh endpoint so `trust.json`
-/// relay updates hot-reload via `insert_relay` / `remove_relay` without rebinding.
+/// Tracks custom relays currently registered on the live iroh endpoint and which relays have
+/// dedicated `home_on_every_relay()` transports allocated at `Endpoint::bind()` time.
 #[derive(Default)]
 pub struct RelayState {
     pub disabled: bool,
     pub active: HashSet<RelayUrl>,
+    /// Relays bound at `Endpoint::bind()` time (each owns a dedicated `home_on_every_relay()`
+    /// transport in iroh). Any newly desired relay outside this set requires rebinding the endpoint.
+    pub bound_homes: HashSet<RelayUrl>,
     /// The relay token the active relays carry: still.fail's relays admit this daemon only with the one its station
     /// handed on to it (`identity::read_relay_token`).
     pub token: Option<String>,
@@ -273,35 +278,50 @@ fn build_relay_mode(trust: &TrustStore, disable_relays: bool, token: Option<Stri
             RelayState {
                 disabled: true,
                 active: HashSet::new(),
+                bound_homes: HashSet::new(),
                 token: None,
             },
         );
     }
-    let (urls, ours_off) = desired_relays(trust);
+    let (urls, _ours_off) = desired_relays(trust);
     if !urls.is_empty() {
         let mode = RelayMode::Custom(RelayMap::from_iter(urls.iter().map(|url| relay_config(url, token.as_deref()))));
         return (
             mode,
             RelayState {
                 disabled: false,
-                active: urls,
+                active: urls.clone(),
+                bound_homes: urls,
                 token,
             },
         );
     }
-    let mode = if ours_off {
-        RelayMode::Disabled
-    } else {
-        RelayMode::Default
-    };
+    // Never bind `RelayMode::Default` when `trust.json` is absent or has no workspace relays:
+    // matching `client/shell/src/iroh_ops.rs`, stay `RelayMode::Disabled` until workspace relays
+    // arrive, then rebind onto all workspace relays so `home_on_every_relay()` gives each one its
+    // own dedicated transport without leaking public n0 relays onto transport 0.
     (
-        mode,
+        RelayMode::Disabled,
         RelayState {
             disabled: false,
             active: HashSet::new(),
+            bound_homes: HashSet::new(),
             token,
         },
     )
+}
+
+/// True when `trust.json` now asks for at least one relay that does not have a dedicated
+/// `home_on_every_relay()` transport on the current `Endpoint` (e.g. initial bootstrap from
+/// `RelayMode::Disabled` with 0 relays to populated workspace relays, or a newly added workspace
+/// relay after boot). Removals, re-additions of already-bound relays, and token rotations stay
+/// in place without rebinding.
+pub fn needs_relay_rebind(state: &RelayState, trust: &TrustStore) -> bool {
+    if state.disabled {
+        return false;
+    }
+    let (desired, _ours_off) = desired_relays(trust);
+    !desired.is_subset(&state.bound_homes)
 }
 
 /// Applies `trust.json` relay additions/removals to the live `Endpoint` without restarting, and a relay token the
@@ -501,21 +521,96 @@ pub(crate) async fn serve(
         direct_addrs_sync,
         addr_watcher,
         false,
+        None,
     )
     .await
 }
 
+struct ServeLoopState {
+    direct_addrs_sync: DirectAddrsSyncState,
+    stability_deadline: Instant,
+    elapsed_60s: bool,
+    saw_connected_relay: bool,
+    marked_stable: bool,
+}
+
+enum ServeOnceOutcome {
+    Shutdown(ShutdownMode),
+    RebindRelays,
+}
+
+#[cfg(test)]
+struct ServeTestHooks {
+    relay_trigger: Arc<tokio::sync::Notify>,
+    on_rebind: watch::Sender<Option<Endpoint>>,
+    on_reconcile: watch::Sender<u64>,
+    reconciles: u64,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_with_watcher(
+    endpoint: Endpoint,
+    relay_state: RelayState,
+    trust: Arc<TrustStore>,
+    audit: Arc<AuditLog>,
+    ops: Arc<OpsContext>,
+    shutdown: watch::Receiver<ShutdownMode>,
+    direct_addrs_sync: DirectAddrsSyncState,
+    addr_watcher: impl Watcher<Value = iroh::EndpointAddr>,
+    initial_refresh_needed: bool,
+    rebind_cfg: Option<MeshConfig>,
+) -> ShutdownMode {
+    serve_with_watcher_inner(
+        endpoint,
+        relay_state,
+        trust,
+        audit,
+        ops,
+        shutdown,
+        direct_addrs_sync,
+        addr_watcher,
+        initial_refresh_needed,
+        rebind_cfg,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+async fn race_or_shutdown<T, Fut: std::future::Future<Output = T>>(
+    fut: Fut,
+    shutdown: &mut watch::Receiver<ShutdownMode>,
+) -> Result<T, ShutdownMode> {
+    tokio::pin!(fut);
+    loop {
+        if *shutdown.borrow() != ShutdownMode::Running {
+            return Err(*shutdown.borrow());
+        }
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() != ShutdownMode::Running {
+                    return Err(*shutdown.borrow());
+                }
+            }
+            out = &mut fut => return Ok(out),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_with_watcher_inner(
     endpoint: Endpoint,
     mut relay_state: RelayState,
     trust: Arc<TrustStore>,
     audit: Arc<AuditLog>,
     ops: Arc<OpsContext>,
     mut shutdown: watch::Receiver<ShutdownMode>,
-    mut direct_addrs_sync: DirectAddrsSyncState,
-    mut addr_watcher: impl Watcher<Value = iroh::EndpointAddr>,
+    direct_addrs_sync: DirectAddrsSyncState,
+    addr_watcher: impl Watcher<Value = iroh::EndpointAddr>,
     initial_refresh_needed: bool,
+    rebind_cfg: Option<MeshConfig>,
+    #[cfg(test)] mut test_hooks: Option<ServeTestHooks>,
 ) -> ShutdownMode {
     if *shutdown.borrow() != ShutdownMode::Running {
         let mode = *shutdown.borrow();
@@ -523,6 +618,110 @@ pub(crate) async fn serve_with_watcher(
         return mode;
     }
 
+    let mut loop_state = ServeLoopState {
+        direct_addrs_sync,
+        stability_deadline: Instant::now() + Duration::from_secs(STABILITY_WINDOW_SECS),
+        elapsed_60s: false,
+        saw_connected_relay: endpoint_relay_healthy(&endpoint, &relay_state, &trust),
+        marked_stable: false,
+    };
+
+    let mut outcome = serve_once(
+        endpoint,
+        &mut relay_state,
+        &trust,
+        &audit,
+        &ops,
+        &mut shutdown,
+        &mut loop_state,
+        addr_watcher,
+        initial_refresh_needed,
+        rebind_cfg.is_some(),
+        #[cfg(test)]
+        test_hooks.as_mut(),
+    )
+    .await;
+
+    while matches!(outcome, ServeOnceOutcome::RebindRelays) {
+        let Some(base_cfg) = rebind_cfg.as_ref() else {
+            return ShutdownMode::Running;
+        };
+        let prev_active = relay_state.active.clone();
+        let mut next_cfg = base_cfg.clone();
+        next_cfg.relay_token = crate::identity::read_relay_token(&ops.data_dir);
+        let bind_res = match race_or_shutdown(bind_endpoint(next_cfg, &trust), &mut shutdown).await {
+            Ok(res) => res,
+            Err(mode) => return mode,
+        };
+        let (new_ep, new_relay_state) = match bind_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("stillfail-rescue: relay rebind failed: {e}");
+                return ShutdownMode::Running;
+            }
+        };
+        if *shutdown.borrow() != ShutdownMode::Running {
+            let mode = *shutdown.borrow();
+            let _ = tokio::time::timeout(REBIND_CLOSE_TIMEOUT, new_ep.close()).await;
+            return mode;
+        }
+        let added = new_relay_state.active.difference(&prev_active).count();
+        let removed = prev_active.difference(&new_relay_state.active).count();
+        eprintln!(
+            "stillfail-rescue: rebound endpoint for relay set change (+{added}/-{removed}, active={})",
+            new_relay_state.active.len()
+        );
+        relay_state = new_relay_state;
+        if !loop_state.saw_connected_relay && endpoint_relay_healthy(&new_ep, &relay_state, &trust) {
+            loop_state.saw_connected_relay = true;
+        }
+        if loop_state.elapsed_60s && loop_state.saw_connected_relay && !loop_state.marked_stable {
+            loop_state.marked_stable = true;
+            mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
+        }
+        #[cfg(test)]
+        if let Some(hooks) = test_hooks.as_mut() {
+            let _ = hooks.on_rebind.send(Some(new_ep.clone()));
+        }
+        let mut next_watcher = new_ep.watch_addr();
+        let _ = next_watcher.get();
+        outcome = serve_once(
+            new_ep,
+            &mut relay_state,
+            &trust,
+            &audit,
+            &ops,
+            &mut shutdown,
+            &mut loop_state,
+            next_watcher,
+            true,
+            true,
+            #[cfg(test)]
+            test_hooks.as_mut(),
+        )
+        .await;
+    }
+
+    match outcome {
+        ServeOnceOutcome::Shutdown(mode) => mode,
+        ServeOnceOutcome::RebindRelays => ShutdownMode::Running,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_once(
+    endpoint: Endpoint,
+    relay_state: &mut RelayState,
+    trust: &Arc<TrustStore>,
+    audit: &Arc<AuditLog>,
+    ops: &Arc<OpsContext>,
+    shutdown: &mut watch::Receiver<ShutdownMode>,
+    loop_state: &mut ServeLoopState,
+    mut addr_watcher: impl Watcher<Value = iroh::EndpointAddr>,
+    initial_refresh_needed: bool,
+    can_rebind: bool,
+    #[cfg(test)] mut test_hooks: Option<&mut ServeTestHooks>,
+) -> ServeOnceOutcome {
     let mut trim_tick = tokio::time::interval(TRIM_INTERVAL);
     trim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     trim_tick.tick().await;
@@ -531,11 +730,11 @@ pub(crate) async fn serve_with_watcher(
     relay_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     relay_tick.tick().await;
 
-    let stability_sleep = tokio::time::sleep(Duration::from_secs(STABILITY_WINDOW_SECS));
+    let stability_remaining = loop_state
+        .stability_deadline
+        .saturating_duration_since(Instant::now());
+    let stability_sleep = tokio::time::sleep(stability_remaining);
     tokio::pin!(stability_sleep);
-    let mut elapsed_60s = false;
-    let mut saw_connected_relay = endpoint_relay_healthy(&endpoint, &relay_state, &trust);
-    let mut marked_stable = false;
 
     let handshake_slots = Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES));
     let active_conn_slots = Arc::new(Semaphore::new(MAX_ACTIVE_CONNS));
@@ -554,12 +753,20 @@ pub(crate) async fn serve_with_watcher(
             None
         };
 
+    #[cfg(test)]
+    let relay_trigger = test_hooks.as_ref().map(|h| h.relay_trigger.clone());
+    #[cfg(not(test))]
+    let relay_trigger: Option<Arc<tokio::sync::Notify>> = None;
+
+    let mut rebind_requested = false;
+
     loop {
-        tokio::select! {
+        let do_reconcile = tokio::select! {
             _ = shutdown.changed() => {
                 if *shutdown.borrow() != ShutdownMode::Running {
                     break;
                 }
+                false
             }
             addr_res = addr_watcher.updated(), if addr_watcher_open => {
                 match addr_res {
@@ -573,6 +780,7 @@ pub(crate) async fn serve_with_watcher(
                         addr_watcher_open = false;
                     }
                 }
+                false
             }
             refresh_res = async {
                 match direct_refresh.as_mut() {
@@ -604,7 +812,7 @@ pub(crate) async fn serve_with_watcher(
                             &snapshot,
                             direct_policy,
                         );
-                        direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                        loop_state.direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
                             crate::identity::write_direct_addrs(
                                 &ops.data_dir,
                                 &ops.rescue_id,
@@ -618,16 +826,18 @@ pub(crate) async fn serve_with_watcher(
                         }
                     }
                 }
+                false
             }
-            _ = &mut stability_sleep, if !elapsed_60s => {
-                elapsed_60s = true;
-                if endpoint_relay_healthy(&endpoint, &relay_state, &trust) {
-                    saw_connected_relay = true;
+            _ = &mut stability_sleep, if !loop_state.elapsed_60s => {
+                loop_state.elapsed_60s = true;
+                if endpoint_relay_healthy(&endpoint, relay_state, trust) {
+                    loop_state.saw_connected_relay = true;
                 }
-                if saw_connected_relay && !marked_stable {
-                    marked_stable = true;
+                if loop_state.saw_connected_relay && !loop_state.marked_stable {
+                    loop_state.marked_stable = true;
                     mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
                 }
+                false
             }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
@@ -635,21 +845,15 @@ pub(crate) async fn serve_with_watcher(
                     direct_refresh =
                         Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
                 }
+                false
             }
-            _ = relay_tick.tick() => {
-                let token = crate::identity::read_relay_token(&ops.data_dir);
-                let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state, token).await;
-                if ins > 0 || rem > 0 {
-                    eprintln!("stillfail-rescue: hot-reloaded relays (+{ins}/-{rem}, active={})", relay_state.active.len());
+            _ = relay_tick.tick() => true,
+            _ = async {
+                match relay_trigger.as_ref() {
+                    Some(n) => n.notified().await,
+                    None => std::future::pending().await,
                 }
-                if !saw_connected_relay && endpoint_relay_healthy(&endpoint, &relay_state, &trust) {
-                    saw_connected_relay = true;
-                }
-                if elapsed_60s && saw_connected_relay && !marked_stable {
-                    marked_stable = true;
-                    mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
-                }
-            }
+            }, if relay_trigger.is_some() => true,
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else {
                     break;
@@ -667,15 +871,67 @@ pub(crate) async fn serve_with_watcher(
                 tokio::spawn(async move {
                     handle_incoming(incoming, hs_permit, conn_slots, trust, audit, limiter, ops).await;
                 });
+                false
+            }
+        };
+
+        if do_reconcile {
+            let token = crate::identity::read_relay_token(&ops.data_dir);
+            if can_rebind && needs_relay_rebind(relay_state, trust) {
+                let idle = active_conn_slots.available_permits() == MAX_ACTIVE_CONNS
+                    && handshake_slots.available_permits() == MAX_INCOMING_HANDSHAKES;
+                if idle {
+                    rebind_requested = true;
+                    #[cfg(test)]
+                    if let Some(hooks) = test_hooks.as_mut() {
+                        hooks.reconciles += 1;
+                        let _ = hooks.on_reconcile.send(hooks.reconciles);
+                    }
+                    break;
+                }
+                // Active rescue connection/handshake in flight: defer rebind until idle on a later tick.
+            } else {
+                let (ins, rem) = sync_endpoint_relays(&endpoint, trust, relay_state, token).await;
+                if ins > 0 || rem > 0 {
+                    eprintln!(
+                        "stillfail-rescue: hot-reloaded relays (+{ins}/-{rem}, active={})",
+                        relay_state.active.len()
+                    );
+                }
+            }
+            if !loop_state.saw_connected_relay && endpoint_relay_healthy(&endpoint, relay_state, trust) {
+                loop_state.saw_connected_relay = true;
+            }
+            if loop_state.elapsed_60s && loop_state.saw_connected_relay && !loop_state.marked_stable {
+                loop_state.marked_stable = true;
+                mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
+            }
+            #[cfg(test)]
+            if let Some(hooks) = test_hooks.as_mut() {
+                hooks.reconciles += 1;
+                let _ = hooks.on_reconcile.send(hooks.reconciles);
             }
         }
     }
+
     if let Some(h) = direct_refresh.take() {
         h.abort();
     }
+    drop(addr_watcher);
+    if rebind_requested && *shutdown.borrow() == ShutdownMode::Running {
+        match race_or_shutdown(
+            tokio::time::timeout(REBIND_CLOSE_TIMEOUT, endpoint.close()),
+            shutdown,
+        )
+        .await
+        {
+            Ok(_) => return ServeOnceOutcome::RebindRelays,
+            Err(mode) => return ServeOnceOutcome::Shutdown(mode),
+        }
+    }
     let mode = *shutdown.borrow();
     endpoint.close().await;
-    mode
+    ServeOnceOutcome::Shutdown(mode)
 }
 
 fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
@@ -767,12 +1023,12 @@ async fn handle_incoming(
             return;
         }
     };
-    drop(hs_permit);
-
     let Ok(_conn_permit) = conn_slots.try_acquire_owned() else {
+        drop(hs_permit);
         conn.close(503u32.into(), b"too many active connections");
         return;
     };
+    drop(hs_permit);
 
     audit.record(AuditEntry {
         ts_ms: 0,
@@ -1568,5 +1824,320 @@ mod tests {
             provider.kx_groups.iter().map(|g| g.name()).collect();
         assert_eq!(names.first().copied(), Some(rustls::NamedGroup::X25519MLKEM768));
         assert_eq!(names.get(1).copied(), Some(rustls::NamedGroup::X25519));
+    }
+
+    #[tokio::test]
+    async fn boot_without_trust_json_uses_disabled_relays_not_public_n0_defaults() {
+        let data = temp_data("no-trust-no-default");
+        let (srv_key, _) = load_or_create_identity(&data).unwrap();
+        let trust = Arc::new(TrustStore::new(&data));
+
+        // No trust.json on disk at boot: must NOT bind RelayMode::Default (public n0 relays).
+        let (ep, relay_state) = bind_endpoint(
+            MeshConfig {
+                secret_key: srv_key.clone(),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                disable_relays: false,
+                relay_token: None,
+                dscp: None,
+            },
+            &trust,
+        )
+        .await
+        .unwrap();
+        assert!(!relay_state.disabled);
+        assert!(relay_state.active.is_empty());
+        assert!(relay_state.bound_homes.is_empty());
+        assert!(
+            ep.home_relay_status().get().is_empty(),
+            "boot without trust.json must not bind public n0 relays"
+        );
+        assert!(
+            !endpoint_relay_healthy(&ep, &relay_state, &trust),
+            "empty relay boot without oursOff=true must not prematurely report relay-healthy"
+        );
+        assert!(!needs_relay_rebind(&relay_state, &trust));
+        ep.close().await;
+
+        // trust.json present with oursOff=false but empty relays: still RelayMode::Disabled.
+        let snap_empty = TrustSnapshot {
+            v: TRUST_VERSION,
+            updated_at: 1,
+            station_id: hex::encode([0x11u8; 32]),
+            workspaces: vec![WorkspaceTrust {
+                id: "ws-empty".into(),
+                rig: false,
+                safe_mode: false,
+                allowed_peers: vec![hex::encode([0x22u8; 32])],
+                relays: vec![],
+                disabled_relays: vec![],
+            }],
+            ours_off: false,
+        };
+        fs::write(
+            data.join("rescue/trust.json"),
+            serde_json::to_string(&snap_empty).unwrap(),
+        )
+        .unwrap();
+        let (ep2, relay_state2) = bind_endpoint(
+            MeshConfig {
+                secret_key: srv_key,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                disable_relays: false,
+                relay_token: None,
+                dscp: None,
+            },
+            &trust,
+        )
+        .await
+        .unwrap();
+        assert!(ep2.home_relay_status().get().is_empty());
+        assert!(!needs_relay_rebind(&relay_state2, &trust));
+        ep2.close().await;
+
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn needs_relay_rebind_distinguishes_new_relays_from_removals_and_readditions() {
+        let data = temp_data("rebind-pred");
+        let self_id = hex::encode([0x11u8; 32]);
+        let peer_id = hex::encode([0x22u8; 32]);
+        let write_relays = |relays: &[&str]| {
+            let snap = TrustSnapshot {
+                v: TRUST_VERSION,
+                updated_at: 1,
+                station_id: self_id.clone(),
+                workspaces: vec![WorkspaceTrust {
+                    id: "ws-p".into(),
+                    rig: false,
+                    safe_mode: false,
+                    allowed_peers: vec![peer_id.clone()],
+                    relays: relays.iter().map(|s| (*s).to_string()).collect(),
+                    disabled_relays: vec![],
+                }],
+                ours_off: false,
+            };
+            fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap).unwrap()).unwrap();
+        };
+
+        let r1: RelayUrl = "https://r1.example.invalid/".parse().unwrap();
+        let r2: RelayUrl = "https://r2.example.invalid/".parse().unwrap();
+        let trust = TrustStore::new(&data);
+
+        // Disabled relay state never rebinds.
+        write_relays(&["https://r1.example.invalid/"]);
+        let disabled = RelayState {
+            disabled: true,
+            ..RelayState::default()
+        };
+        assert!(!needs_relay_rebind(&disabled, &trust));
+
+        // Empty bound_homes -> populated workspace relays requires rebind.
+        let mut state = RelayState::default();
+        assert!(needs_relay_rebind(&state, &trust));
+
+        // Bound with {r1, r2}: subset removal and re-addition of r2 stay in place.
+        state.bound_homes = [r1.clone(), r2.clone()].into_iter().collect();
+        state.active = [r1.clone()].into_iter().collect();
+        write_relays(&["https://r1.example.invalid/"]);
+        assert!(!needs_relay_rebind(&state, &trust));
+        write_relays(&["https://r1.example.invalid/", "https://r2.example.invalid/"]);
+        assert!(!needs_relay_rebind(&state, &trust));
+
+        // Adding brand-new r3 outside bound_homes requires rebind.
+        write_relays(&[
+            "https://r1.example.invalid/",
+            "https://r2.example.invalid/",
+            "https://r3.example.invalid/",
+        ]);
+        assert!(needs_relay_rebind(&state, &trust));
+
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn rebinds_endpoint_when_workspace_relays_arrive_and_defers_while_busy() {
+        let data = temp_data("relay-rebind-live");
+        let (srv_key, srv_rescue_id) = load_or_create_identity(&data).unwrap();
+        let peer_key = SecretKey::from_bytes(&[0x44u8; 32]);
+        let peer_id = hex::encode(peer_key.public().as_bytes());
+        let self_id = hex::encode([0x11u8; 32]);
+
+        let write_trust = |relays: &[&str], updated_at: u64| {
+            let snap = TrustSnapshot {
+                v: TRUST_VERSION,
+                updated_at,
+                station_id: self_id.clone(),
+                workspaces: vec![WorkspaceTrust {
+                    id: "ws-live".into(),
+                    rig: false,
+                    safe_mode: false,
+                    allowed_peers: vec![peer_id.clone()],
+                    relays: relays.iter().map(|s| (*s).to_string()).collect(),
+                    disabled_relays: vec![],
+                }],
+                ours_off: false,
+            };
+            fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap).unwrap()).unwrap();
+        };
+
+        let trust = Arc::new(TrustStore::new(&data));
+        let audit = Arc::new(AuditLog::new(&data));
+        let ops = Arc::new(OpsContext::new(data.clone(), srv_rescue_id.clone(), "0.1.0-test"));
+        let mesh_cfg = MeshConfig {
+            secret_key: srv_key,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            disable_relays: false,
+            relay_token: None,
+            dscp: None,
+        };
+
+        // 1. Boot before trust.json exists: 0 home relay transports (no public n0 relays).
+        let (ep0, relay_state0) = bind_endpoint(mesh_cfg.clone(), &trust).await.unwrap();
+        assert!(ep0.home_relay_status().get().is_empty());
+        let mut w0 = ep0.watch_addr();
+        let _ = w0.get();
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownMode::Running);
+        let relay_trigger = Arc::new(tokio::sync::Notify::new());
+        let (rebind_tx, mut rebind_rx) = watch::channel::<Option<Endpoint>>(None);
+        let (reconcile_tx, mut reconcile_rx) = watch::channel::<u64>(0);
+        let hooks = ServeTestHooks {
+            relay_trigger: relay_trigger.clone(),
+            on_rebind: rebind_tx,
+            on_reconcile: reconcile_tx,
+            reconciles: 0,
+        };
+        let srv_task = tokio::spawn(serve_with_watcher_inner(
+            ep0,
+            relay_state0,
+            trust.clone(),
+            audit.clone(),
+            ops.clone(),
+            shutdown_rx,
+            DirectAddrsSyncState::new(),
+            w0,
+            false,
+            Some(mesh_cfg),
+            Some(hooks),
+        ));
+
+        // 2. trust.json arrives with 3 workspace relays -> rebind allocates 3 dedicated home transports.
+        let r1 = "https://ws-relay-1.example.invalid/";
+        let r2 = "https://ws-relay-2.example.invalid/";
+        let r3 = "https://ws-relay-3.example.invalid/";
+        write_trust(&[r1, r2, r3], 1);
+        relay_trigger.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), rebind_rx.changed())
+            .await
+            .expect("initial relay rebind timed out")
+            .unwrap();
+        let ep1 = rebind_rx.borrow().clone().expect("rebound endpoint missing");
+        let homes1: HashSet<String> = ep1
+            .home_relay_status()
+            .get()
+            .into_iter()
+            .map(|s| s.url().to_string())
+            .collect();
+        assert_eq!(homes1.len(), 3, "every workspace relay must have its own dedicated transport");
+        assert!(homes1.contains(r1) && homes1.contains(r2) && homes1.contains(r3));
+        assert!(
+            homes1.iter().all(|u| !u.contains("iroh.link")),
+            "no public n0 relays may remain: {homes1:?}"
+        );
+
+        // 3. Rebound endpoint serves authorized peer RPCs and defers rebind while a connection is open.
+        let cli = Endpoint::builder(Minimal)
+            .secret_key(peer_key)
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr("127.0.0.1:0".parse::<SocketAddr>().unwrap())
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let ep1_direct = EndpointAddr::from_parts(
+            ep1.id(),
+            ep1.addr().ip_addrs().copied().map(iroh::TransportAddr::Ip),
+        );
+        let conn = cli.connect(ep1_direct, RESCUE_ALPN).await.unwrap();
+        {
+            let (mut s, mut r) = conn.open_bi().await.unwrap();
+            write_request(&mut s, &RequestHead { op: "ping".into(), args: json!({}), body_len: 0 }, &[]).await.unwrap();
+            s.finish().unwrap();
+            let (h, _) = read_response(&mut r).await.unwrap();
+            assert!(h.ok);
+        }
+
+        // Add a 4th workspace relay while `conn` is active: reconcile must defer rebind.
+        let r4 = "https://ws-relay-4.example.invalid/";
+        write_trust(&[r1, r2, r3, r4], 2);
+        let seen_before_busy = *reconcile_rx.borrow();
+        relay_trigger.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while *reconcile_rx.borrow() <= seen_before_busy {
+                reconcile_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("busy reconcile did not run");
+        assert!(
+            !rebind_rx.has_changed().unwrap(),
+            "rebind must be deferred while an active rescue connection is open"
+        );
+        // Active connection must still work uninterrupted.
+        {
+            let (mut s, mut r) = conn.open_bi().await.unwrap();
+            write_request(&mut s, &RequestHead { op: "ping".into(), args: json!({}), body_len: 0 }, &[]).await.unwrap();
+            s.finish().unwrap();
+            let (h, _) = read_response(&mut r).await.unwrap();
+            assert!(h.ok);
+        }
+
+        // 4. Closing the active connection lets the next reconcile rebind onto all 4 relays.
+        conn.close(0u32.into(), b"done");
+        cli.close().await;
+        // Wait for server-side connection task to exit and release active_conn_slots, then rebind.
+        // Because `conn.close` is processed asynchronously by the server task, re-trigger on each
+        // reconcile until `rebind_rx` delivers the 4-relay endpoint (bounded by timeout, no sleep).
+        let ep2 = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let before = *reconcile_rx.borrow();
+                relay_trigger.notify_one();
+                tokio::select! {
+                    res = rebind_rx.changed() => {
+                        res.unwrap();
+                        break rebind_rx.borrow().clone().unwrap();
+                    }
+                    res = reconcile_rx.changed() => {
+                        res.unwrap();
+                        if *reconcile_rx.borrow() > before {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("post-idle relay rebind timed out");
+        let homes2: HashSet<String> = ep2
+            .home_relay_status()
+            .get()
+            .into_iter()
+            .map(|s| s.url().to_string())
+            .collect();
+        assert_eq!(homes2.len(), 4);
+        assert!(homes2.contains(r1) && homes2.contains(r2) && homes2.contains(r3) && homes2.contains(r4));
+
+        // Drop test clones before shutdown so the endpoint closes cleanly.
+        drop(ep1);
+        drop(ep2);
+        let _ = shutdown_tx.send(ShutdownMode::Exit);
+        let mode = tokio::time::timeout(Duration::from_secs(10), srv_task)
+            .await
+            .expect("serve task shutdown timed out")
+            .unwrap();
+        assert_eq!(mode, ShutdownMode::Exit);
+        let _ = fs::remove_dir_all(&data);
     }
 }
