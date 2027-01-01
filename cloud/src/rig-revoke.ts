@@ -13,7 +13,7 @@ import { activePersonKeys, asEntry, entryHash, personChain, personFold, signatur
 import { preservesRevocations } from "../../shared/revocations.ts";
 import { signedBytes, TIMEOUT_MAX, wellFormed, type RevokeBody, type Signed } from "../../shared/rig-form.ts";
 import { nowSeconds } from "./auth";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 import { isRetiredPersonal, MAX_ENTRIES, MAX_ENTRY, type PersonalEntry } from "./personal-lock";
 
 /** Hard cap on unexpired revocations stored per Rig Station DO. Never silently evicts unexpired rows. */
@@ -240,7 +240,7 @@ export type RigRevokePutMessage = {
  * Shared by `Station` DO and `DirectorySockets` (`DIRECTORY_SOCKETS=primary`).
  */
 export async function handleRigRevokePut(opts: {
-  env: Env;
+  env: EnvBase;
   sender: string;
   rawBytesLength: number;
   parsed: RigRevokePutMessage;

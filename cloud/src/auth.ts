@@ -2,7 +2,7 @@ import { createRemoteJWKSet, decodeJwt, EncryptJWT, jwtDecrypt, jwtVerify, SignJ
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 import type { Role } from "./types";
 
 export const ACCESS_TTL_SEC = 5 * 60;
@@ -32,7 +32,7 @@ const discovered = new Map<string, Promise<Provider>>();
 
 /** The provider `env` signs in with: Google's endpoints as they are, another's as its discovery document says (read
  * once an isolate, again after it failed). */
-export function provider(env: Env): Promise<Provider> {
+export function provider(env: EnvBase): Promise<Provider> {
   const issuer = (env.OIDC_ISSUER ?? "").replace(/\/+$/, "");
   if (!issuer || issuer === GOOGLE.issuer) return Promise.resolve(GOOGLE);
   let found = discovered.get(issuer);
@@ -54,7 +54,7 @@ async function discover(issuer: string): Promise<Provider> {
 }
 
 /** Whether signing in through the provider is set up: a client, with its secret (a public client of another provider's, with PKCE alone, needs none). */
-export const providerConfigured = (env: Env): boolean => Boolean(env.GOOGLE_CLIENT_ID && (env.GOOGLE_CLIENT_SECRET || env.OIDC_ISSUER));
+export const providerConfigured = (env: EnvBase): boolean => Boolean(env.GOOGLE_CLIENT_ID && (env.GOOGLE_CLIENT_SECRET || env.OIDC_ISSUER));
 
 /** How this sign-in proved control of the email address. Never part of the stored identity. */
 export type EmailProof = "code" | "google_workspace";
@@ -110,18 +110,31 @@ export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://aut
  */
 const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|\.dev)?:\/\/auth\/callback$/;
 
+/** Paths besides `/auth/callback` a login may return to on the web app's origins (`addWebRedirectPath`). */
+const webRedirectPaths = new Set<string>();
+
+/**
+ * Lets a login also return to `path` on the web app's own origins and its test channel's (not the consoles'), for a
+ * cloud built on this one whose web app finishes a sign-in of its own there. Called once as its Worker starts.
+ */
+export function addWebRedirectPath(path: string): void {
+  if (!/^\/[A-Za-z0-9_\-/]+$/.test(path) || path.includes("//")) throw new Error(`not a redirect path: ${path}`);
+  webRedirectPaths.add(path);
+}
+
 /**
  * Where a login may return: the web app's own callback on one of its origins
- * (the test channel's included), the admin and organization consoles' callbacks, an
+ * (the test channel's included, and any `addWebRedirectPath`), the admin and organization consoles' callbacks, an
  * explicitly configured extra HTTPS OAuth origin (`OAUTH_EXTRA_ORIGINS` at
  * `/oauth/callback`), the native app's callback, or a loopback listener of a
  * command-line client.
  */
-export function validRedirect(env: Env, value: string): boolean {
+export function validRedirect(env: EnvBase, value: string): boolean {
   const beta = betaOrigin(env);
   const org = orgOrigin(env);
   if (
     [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    (webRedirectPaths.size > 0 && [...publicOrigins(env), ...(beta ? [beta] : [])].some((origin) => value.startsWith(`${origin}/`) && webRedirectPaths.has(value.slice(origin.length)))) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)
@@ -140,7 +153,7 @@ export function bearerToken(request: Request): string | null {
 }
 
 /** Whether anyone can sign in: through Google/OIDC, Sign in with Apple, or a code sent to an email (mail.ts). */
-export function authConfigured(env: Env): boolean {
+export function authConfigured(env: EnvBase): boolean {
   return Boolean((afkConfigured(env) || providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
 }
 
@@ -202,7 +215,7 @@ export async function readJsonSized(request: Request, maximum?: number): Promise
   return { data: body, bytes };
 }
 
-export async function signToken(env: Env, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {
+export async function signToken(env: EnvBase, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {
   return new SignJWT({ ...claims, type }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).setIssuedAt(issued).setExpirationTime(expires).sign(encoder.encode(env.AUTH_SIGNING_KEY));
 }
 
@@ -219,12 +232,12 @@ export function isSupportToken(token: string | null): token is string {
   }
 }
 
-export function signSupportToken(env: Env, claims: SupportClaims): Promise<string> {
+export function signSupportToken(env: EnvBase, claims: SupportClaims): Promise<string> {
   return new SignJWT({ ...claims, type: "org_support" }).setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).sign(encoder.encode(env.AUTH_SIGNING_KEY));
 }
 
-export async function verifySupportToken(env: Env, token: string): Promise<SupportClaims | null> {
+export async function verifySupportToken(env: EnvBase, token: string): Promise<SupportClaims | null> {
   if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
   try {
     const { payload: p } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
@@ -242,7 +255,7 @@ export async function verifySupportToken(env: Env, token: string): Promise<Suppo
   }
 }
 
-export async function verifyToken(env: Env, token: string, type: "access" | "refresh"): Promise<Claims | null> {
+export async function verifyToken(env: EnvBase, token: string, type: "access" | "refresh"): Promise<Claims | null> {
   try {
     if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
     const { payload } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
@@ -277,16 +290,16 @@ export async function verifyToken(env: Env, token: string, type: "access" | "ref
 // An interrupted rotation can return exactly the same credentials; refresh
 // secrets are hashed, with only the last rotation's answer retained, encrypted
 // (until the session ends, or rotates again).
-async function encryptionKey(env: Env) {
+async function encryptionKey(env: EnvBase) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`stillfail-refresh-retry\0${env.AUTH_SIGNING_KEY}`)));
 }
-export async function sealValue<T>(env: Env, value: T, expires: number): Promise<string> {
+export async function sealValue<T>(env: EnvBase, value: T, expires: number): Promise<string> {
   return new EncryptJWT({ value })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setExpirationTime(expires)
     .encrypt(await encryptionKey(env));
 }
-export async function unsealValue<T>(env: Env, value: string): Promise<T> {
+export async function unsealValue<T>(env: EnvBase, value: string): Promise<T> {
   const { payload } = await jwtDecrypt(value, await encryptionKey(env), {
     keyManagementAlgorithms: ["dir"],
     contentEncryptionAlgorithms: ["A256GCM"],
@@ -294,10 +307,10 @@ export async function unsealValue<T>(env: Env, value: string): Promise<T> {
   });
   return payload.value as T;
 }
-export async function seal(env: Env, value: Tokens, expires: number): Promise<string> {
+export async function seal(env: EnvBase, value: Tokens, expires: number): Promise<string> {
   return sealValue(env, value, expires);
 }
-export async function unseal(env: Env, value: string): Promise<Tokens> {
+export async function unseal(env: EnvBase, value: string): Promise<Tokens> {
   return unsealValue<Tokens>(env, value);
 }
 
@@ -316,7 +329,7 @@ export function mailDomain(raw: string): string | undefined {
 }
 
 /** `origin`: the one Google called back to, whose callback the login gave Google (PUBLIC_ORIGIN's, or an old one's for a login started before the move). Another provider's account is named apart from Google's (`oi-…`, as an email's is `em-…`), as its `sub` is that provider's alone. */
-export async function googleIdentity(env: Env, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null; proof?: EmailProof }> {
+export async function googleIdentity(env: EnvBase, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null; proof?: EmailProof }> {
   const from = await provider(env);
   const response = await fetch(from.token, {
     method: "POST",

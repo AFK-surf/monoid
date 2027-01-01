@@ -24,6 +24,12 @@ export function stationViewsQuery(workspace: string | readonly string[] | null):
 
 export const rowsRead = { n: 0, queries: 0 };
 
+/**
+ * DirectoryDb's storage and SQL calls alone: what a module needing nothing more of it takes, so that any db giving these
+ * (another Directory's too) passes.
+ */
+export type DirectorySql = Pick<DirectoryDb, "ctx" | "rows" | "one" | "run">;
+
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
   readonly ctx: DurableObjectState;

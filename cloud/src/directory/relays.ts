@@ -4,14 +4,23 @@ import type { MeshRelayEvents } from "../mesh-relay-events";
 import { meshRegistration, meshRelayMessage, type MeshRelay } from "../mesh-relay-registry";
 import { RELAY_MOVE_QUIET_SEC, RELAY_TOKEN_TTL_SEC, moveTargetAllowed, parseStoredMoveTo, relayPut, relayTokenOf, type QuarantineChange, type RelayListed, type RelayQuarantineRow, type RelayTokenInput } from "../relay-registry";
 import { ownRelay, relayUrl, sameUrl, type Listed, type Relays } from "../relays";
+import type { Env } from "../env";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { fail, type Attachment } from "./types";
 
 // ── the cloud's relays (relays.ts, relay-registry.ts) ───────────────────
 
+/** What DirectoryRelays reads of the Directory's db, its Env narrowed to the bindings read here. */
+export type RelaysDb = Pick<DirectoryDb, "ctx" | "meshRelays" | "one" | "relays" | "rows" | "run"> & { env: Pick<Env, "PUBLIC_ORIGIN" | "RELAY_URL"> };
+/**
+ * What it needs of the Directory, and `relaysChanged`: told after the stations and devices are told the relays changed
+ * (#relaysChanged), and after a relay's unused token is revoked, only where one was.
+ */
+export type RelaysHost = Pick<DirectoryHost, "meshRelays" | "sendState" | "tellAll"> & { relaysChanged?(): void };
+
 export class DirectoryRelays {
-  #db: DirectoryDb;
-  #host: DirectoryHost;
+  #db: RelaysDb;
+  #host: RelaysHost;
   #meshEvents: MeshRelayEvents;
   /** In-memory set of currently quarantined relay URLs so normal 1-min `relayHeard` writes nothing to SQLite. */
   #quarantined: Set<string> | null = null;
@@ -20,7 +29,7 @@ export class DirectoryRelays {
   #heardSeq = new Map<string, number>();
   #seq = 0;
 
-  constructor(db: DirectoryDb, host: DirectoryHost, meshEvents: MeshRelayEvents) {
+  constructor(db: RelaysDb, host: RelaysHost, meshEvents: MeshRelayEvents) {
     this.#db = db;
     this.#host = host;
     this.#meshEvents = meshEvents;
@@ -111,7 +120,8 @@ export class DirectoryRelays {
   /** The operator takes back a token made for a relay not used yet (made by mistake), by its `id` (relayList). */
   relayTokenRevoke(id: unknown): { revoked: true } {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(id)) fail(400, "invalid_request");
-    this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id);
+    const gone = this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id).rowsWritten;
+    if (gone > 0) this.#host.relaysChanged?.();
     return { revoked: true };
   }
 
@@ -347,5 +357,6 @@ export class DirectoryRelays {
     }
     for (const station of stations) this.#host.sendState(station);
     this.#host.tellAll({ type: "workspaces" }, null);
+    this.#host.relaysChanged?.();
   }
 }

@@ -5,11 +5,11 @@
 // DELETE /v1/me can revoke the user's Sign in with Apple authorization per App Store Guideline 5.1.1(v).
 import { createRemoteJWKSet, EncryptJWT, importPKCS8, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { clock, nowSeconds } from "./auth";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 
 const encoder = new TextEncoder();
 
-async function appleSealKey(env: Pick<Env, "AUTH_SIGNING_KEY">): Promise<Uint8Array> {
+async function appleSealKey(env: Pick<EnvBase, "AUTH_SIGNING_KEY">): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`stillfail-apple-refresh\0${env.AUTH_SIGNING_KEY}`)));
 }
 
@@ -29,7 +29,7 @@ export type AppleVerified = {
 };
 
 /** Whether Sign in with Apple is configured on this cloud. */
-export function appleConfigured(env: Env): boolean {
+export function appleConfigured(env: EnvBase): boolean {
   return Boolean(env.APPLE_CLIENT_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY);
 }
 
@@ -39,7 +39,7 @@ export function appleAccount(appleSub: string): string {
 }
 
 /** Where the browser goes to sign in with Apple (`response_mode=form_post` is required by Apple whenever `name` or `email` is requested). */
-export function appleAuthorizeUrl(env: Env, state: string, nonce: string, origin = env.PUBLIC_ORIGIN): string {
+export function appleAuthorizeUrl(env: EnvBase, state: string, nonce: string, origin = env.PUBLIC_ORIGIN): string {
   const url = new URL(APPLE_AUTHORIZE_URL);
   for (const [key, value] of Object.entries({
     client_id: env.APPLE_CLIENT_ID!,
@@ -68,7 +68,7 @@ export function appleName(user: unknown): string {
 }
 
 /** Short-lived ES256 client_secret JWT signed with the team's Sign in with Apple `.p8` key. */
-async function appleClientSecret(env: Env): Promise<string> {
+async function appleClientSecret(env: EnvBase): Promise<string> {
   const now = nowSeconds();
   const key = await importPKCS8(env.APPLE_PRIVATE_KEY!, "ES256");
   return new SignJWT({})
@@ -82,7 +82,7 @@ async function appleClientSecret(env: Env): Promise<string> {
 }
 
 /** Exchanges an Apple authorization code and verifies the returned `id_token`. */
-export async function appleIdentity(env: Env, code: string, nonce: string, name: string, origin = env.PUBLIC_ORIGIN): Promise<AppleVerified> {
+export async function appleIdentity(env: EnvBase, code: string, nonce: string, name: string, origin = env.PUBLIC_ORIGIN): Promise<AppleVerified> {
   const clientSecret = await appleClientSecret(env);
   const response = await fetch(APPLE_TOKEN_URL, {
     method: "POST",
@@ -136,7 +136,7 @@ export async function appleIdentity(env: Env, code: string, nonce: string, name:
 }
 
 /** Revokes a stored Apple refresh token (called during `DELETE /v1/me`). */
-export async function revokeAppleToken(env: Env, token: string): Promise<void> {
+export async function revokeAppleToken(env: EnvBase, token: string): Promise<void> {
   if (!appleConfigured(env) || !token) return;
   const clientSecret = await appleClientSecret(env);
   const response = await fetch(APPLE_REVOKE_URL, {
@@ -156,12 +156,12 @@ export async function revokeAppleToken(env: Env, token: string): Promise<void> {
 }
 
 /** Encrypts an Apple refresh token for storage in Directory SQLite. */
-export async function sealAppleToken(env: Env, token: string): Promise<string> {
+export async function sealAppleToken(env: EnvBase, token: string): Promise<string> {
   return new EncryptJWT({ token }).setProtectedHeader({ alg: "dir", enc: "A256GCM" }).encrypt(await appleSealKey(env));
 }
 
 /** Decrypts a stored Apple refresh token; returns null if unreadable. */
-export async function unsealAppleToken(env: Env, sealed: string): Promise<string | null> {
+export async function unsealAppleToken(env: EnvBase, sealed: string): Promise<string | null> {
   try {
     const { payload } = await jwtDecrypt(sealed, await appleSealKey(env), { keyManagementAlgorithms: ["dir"], contentEncryptionAlgorithms: ["A256GCM"] });
     return typeof payload.token === "string" && payload.token ? payload.token : null;

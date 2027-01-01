@@ -11,6 +11,7 @@ interface Spies {
   meshChanged: MeshRelay[][];
   sendState: string[];
   tellAll: unknown[];
+  relaysChanged: number;
   tell: Array<{ subs: string[]; events: unknown[] }>;
 }
 
@@ -61,12 +62,13 @@ function makeHarness(adminSubs: string[] = ["admin-1"]) {
   const env = { PUBLIC_ORIGIN: "https://still.fail" } as unknown as ConstructorParameters<typeof DirectoryDb>[1];
   const db = new DirectoryDb(ctx, env);
 
-  const spies: Spies = { meshChanged: [], sendState: [], tellAll: [], tell: [] };
+  const spies: Spies = { meshChanged: [], sendState: [], tellAll: [], tell: [], relaysChanged: 0 };
   const resetSpies = () => {
     spies.meshChanged.length = 0;
     spies.sendState.length = 0;
     spies.tellAll.length = 0;
     spies.tell.length = 0;
+    spies.relaysChanged = 0;
   };
 
   const meshEvents = {
@@ -87,6 +89,9 @@ function makeHarness(adminSubs: string[] = ["admin-1"]) {
       spies.tell.push({ subs: [...subs], events });
     },
     adminSubs: () => [...adminSubs],
+    relaysChanged: () => {
+      spies.relaysChanged++;
+    },
   } as unknown as DirectoryHost;
 
   const relays = new DirectoryRelays(db, host, meshEvents);
@@ -210,7 +215,7 @@ test("relayCommitMove concurrent already-moved branch clears quarantine and noti
   }
 });
 
-test("relayTokenRevoke notifies admin consoles only without waking stations, users, or mesh watchers", async () => {
+test("relayTokenRevoke tells relaysChanged once, without waking stations, users, or mesh watchers", async () => {
   const { sqlite, db, relays, spies, resetSpies } = makeHarness(["admin-1", "admin-2"]);
   try {
     db.run("INSERT INTO live (kind, key, gen) VALUES ('station', 'station-1', 1)");
@@ -219,6 +224,7 @@ test("relayTokenRevoke notifies admin consoles only without waking stations, use
 
     resetSpies();
     assert.deepEqual(relays.relayTokenRevoke(tokenId), { revoked: true });
+    assert.equal(spies.relaysChanged, 1);
     assert.equal(spies.meshChanged.length, 0);
     assert.equal(spies.sendState.length, 0);
     assert.equal(spies.tellAll.length, 0);
@@ -228,6 +234,14 @@ test("relayTokenRevoke notifies admin consoles only without waking stations, use
     assert.deepEqual(relays.relayTokenRevoke(tokenId), { revoked: true });
     assert.equal(spies.tell.length, 0);
     assert.equal(spies.tellAll.length, 0);
+    assert.equal(spies.relaysChanged, 0);
+    // A relay listed or removed tells it with the stations.
+    const enroll = await relays.relayToken("op@example.com", { name: "Listed", url: "https://203.0.113.31" });
+    await relays.relayEnrolled(enroll.token, "https://203.0.113.31");
+    resetSpies();
+    relays.relayRemove("https://203.0.113.31");
+    assert.equal(spies.relaysChanged, 1);
+    assert.equal(spies.tellAll.length, 1);
   } finally {
     sqlite.close();
   }
