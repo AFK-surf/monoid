@@ -717,9 +717,9 @@ fn Plane::flush_presence_frame_dirty(self : Plane, now : Int64, secs : Int64) ->
       secs
     }
     self.presence_frame_dirty_secs = 0L
-    self.members_changed(use_secs)
+    self.members_changed(use_secs, refresh_rescue=false)
     // Sample fresh monotonic time after cloud.json save_state/lock checks so reconfigure_by does not start expired.
-    self.hub_on_change(clock_monotonic_us() / 1000L, use_secs)
+    self.hub_on_change(clock_monotonic_us() / 1000L, use_secs, recheck_hub=false, refresh_rescue=false)
     self.rosters_changed()
     self.mark_lock_sync_dirty()
     self.sync_locks_look(now, use_secs)
@@ -1356,6 +1356,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }, proc_scope=Some(proc_scope))
     p.in_burst = false
     p.flush_presence_frame_dirty(clock_ms(), clock_now_ms(w) / 1000L)
+    p.flush_hub_sync_dirty()
     let burst_ms=if has_burst { clock_ms()-burst_t0 } else { 0L }
     let total_ms=(pre_wait_t1-round_t0)+burst_ms
     let dispatch_ms = now-round_t0
