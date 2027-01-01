@@ -21,9 +21,94 @@ struct AccountEmails {
   next : Map[String, (Int64, Option[Int64])]
   // Whether what the mesh saw before (`seen-devices.json`, which lets go of a device after a month) was taken.
   mut taken : Bool
+  // Whether `next` has been warmed from existing `account_emails` rows.
+  mut seeded : Bool
 }
 
-fn AccountEmails::new() -> AccountEmails { AccountEmails::{ next: Map::new(), taken: false } }
+struct AccountEmailExisting {
+  first_at : Int64
+  last_at : Int64
+  cred_iat : Int64
+}
+
+fn AccountEmails::new() -> AccountEmails { AccountEmails::{ next: Map::new(), taken: false, seeded: false } }
+
+fn ae_row_i64(row : Map[String, base_codec::Json], col : String) -> Int64 {
+  match sql_db::row_val(row, col) {
+    Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+    _ => 0L
+  }
+}
+
+fn account_owner_key(ws : String, sub : String) -> String {
+  ws + "\u{0}" + sub + "\u{0}"
+}
+
+fn account_email_key(ws : String, sub : String, email : String) -> String {
+  ws + "\u{0}" + sub + "\u{0}" + email
+}
+
+fn AccountEmails::forget_accounts(self : AccountEmails, accounts : Map[String, Bool]) -> Unit {
+  if accounts.length() == 0 { return () }
+  let drop : Array[String] = []
+  for k in self.next.keys() {
+    for prefix in accounts.keys() {
+      if k.starts_with(prefix) {
+        drop.push(k)
+        break
+      }
+    }
+  }
+  for k in drop {
+    self.next.remove(k)
+  }
+}
+
+// Exact no-op check against `keep_account_email`'s ON CONFLICT DO UPDATE when called
+// from `take_seen` with defaults (`iat=0`, `settled=false`, `shown=""`, `live=false`).
+fn seen_row_noop(ex : AccountEmailExisting, at_ms : Int64) -> Bool {
+  let first_same = ex.first_at == 0L || at_ms == 0L || ex.first_at <= at_ms
+  let last_same = ex.last_at != 0L || at_ms <= 0L
+  let iat_same = ex.cred_iat >= 0L
+  first_same && last_same && iat_same
+}
+
+// Loads existing `account_emails` rows with a single read-only query and, when `now > 0`,
+// warms `self.next` only for accounts whose rows are ALL `settled == 1` and seen within `ACCOUNT_EMAIL_AGAIN_MS`.
+fn AccountEmails::seed_from_db(self : AccountEmails, db : sql_db::Db, now : Int64) -> Result[Map[String, AccountEmailExisting], sql_db::SqlError] {
+  let rows = db.all("SELECT ws, sub, email, first_at, last_at, cred_iat, settled FROM account_emails", [])?
+  let existing : Map[String, AccountEmailExisting] = Map::new()
+  let unsettled : Map[String, Bool] = Map::new()
+  let candidates : Array[(String, String, Int64, Int64)] = []
+  for r in rows {
+    let ws = text_column(r, "ws")
+    let sub = text_column(r, "sub")
+    let email = text_column(r, "email")
+    let first_at = ae_row_i64(r, "first_at")
+    let last_at = ae_row_i64(r, "last_at")
+    let cred_iat = ae_row_i64(r, "cred_iat")
+    let settled = ae_row_i64(r, "settled")
+    let owner = account_owner_key(ws, sub)
+    let key = account_email_key(ws, sub, email)
+    existing.set(key, AccountEmailExisting::{ first_at, last_at, cred_iat })
+    if settled != 1L {
+      unsettled.set(owner, true)
+    } else if now > 0L && names_account(ws, sub, email) && last_at > now - ACCOUNT_EMAIL_AGAIN_MS {
+      candidates.push((owner, key, last_at, cred_iat))
+    }
+  }
+  if now > 0L {
+    self.forget_accounts(unsettled)
+    for c in candidates {
+      if !unsettled.contains(c.0) && !self.next.contains(c.1) {
+        let base = if c.2 <= now { c.2 } else { now }
+        self.next.set(c.1, (base + ACCOUNT_EMAIL_AGAIN_MS, Some(c.3)))
+      }
+    }
+    self.seeded = true
+  }
+  Ok(existing)
+}
 
 // (a time of 0 is one not known, as the mesh keeps an email an account had before: it takes the place of none)
 // `iat`: when its credential was issued, unix seconds (0: not said). `settled`: whether the marks kept by it are dealt with.
@@ -44,13 +129,23 @@ fn names_account(ws : String, sub : String, email : String) -> Bool {
 
 // Takes what the mesh saw before, once a process; a file or store that cannot be read or written now is tried again as
 // a member comes with an email not kept yet. A device is seen though its credential is from before a change: an email kept
-// already keeps its last time.
-fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String) -> Unit {
-  if self.taken { return () }
-  let seen = match host_vault::seen_accounts(data) { Ok(s) => s; Err(_) => return () }
+// already keeps its last time. When `now > 0`, also warms `self.next` from `account_emails` with a single read query,
+// and skips opening a write transaction whenever existing rows already cover every row in `seen-devices.json`.
+fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String, now~ : Int64 = 0L) -> Unit {
+  if self.taken {
+    if now > 0L && !self.seeded { let _ = self.seed_from_db(db, now) }
+    return ()
+  }
+  let seen = match host_vault::seen_accounts(data) {
+    Ok(s) => s
+    Err(_) => {
+      if now > 0L && !self.seeded { let _ = self.seed_from_db(db, now) }
+      return ()
+    }
+  }
   // (one account on several devices: seen first and last by any)
   let newest : Map[String, Int64] = Map::new()
-  let of = fn(r : host_vault::SeenAccount) -> String { r.ws + "\u{0}" + r.sub + "\u{0}" + r.email }
+  let of = fn(r : host_vault::SeenAccount) -> String { account_email_key(r.ws, r.sub, r.email) }
   let mut any = false
   for r in seen.rows {
     if names_account(r.ws, r.sub, r.email) {
@@ -59,13 +154,37 @@ fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String
     }
   }
   if !any {
+    if now > 0L && !self.seeded { let _ = self.seed_from_db(db, now) }
     self.taken = true
     return ()
   }
+  let existing = match self.seed_from_db(db, now) { Ok(m) => m; Err(_) => return () }
+  let dirty : Map[String, Bool] = Map::new()
+  let dirty_accounts : Map[String, Bool] = Map::new()
+  for r in seen.rows {
+    if !names_account(r.ws, r.sub, r.email) { continue }
+    let k = of(r)
+    if dirty.contains(k) { continue }
+    let mark_dirty = match existing.get(k) {
+      None => true
+      Some(ex) => !seen_row_noop(ex, r.at * 1000L)
+    }
+    if mark_dirty {
+      dirty.set(k, true)
+      dirty_accounts.set(account_owner_key(r.ws, r.sub), true)
+    }
+  }
+  if dirty.length() == 0 {
+    self.taken = true
+    return ()
+  }
+  self.forget_accounts(dirty_accounts)
   let kept = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for first in [false, true] {
       for r in seen.rows {
-        if names_account(r.ws, r.sub, r.email) && (r.at == newest[of(r)]) != first { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
+        if names_account(r.ws, r.sub, r.email) && dirty.contains(of(r)) && (r.at == newest[of(r)]) != first {
+          keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)?
+        }
       }
     }
     Ok(())
@@ -79,13 +198,22 @@ fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String
 fn AccountEmails::came(self : AccountEmails, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now : Int64, iat~ : Int64 = 0L, home~ : () -> String = fn() { "" }) -> Array[String] {
   let email = jscase::lower(viewer.email.trim())
   if !names_account(viewer.workspace, viewer.sub, email) { return [] }
-  let key = viewer.workspace + "\u{0}" + viewer.sub + "\u{0}" + email
+  let key = account_email_key(viewer.workspace, viewer.sub, email)
   match self.next.get(key) {
     Some((at, None)) if now < at => return []
     Some((at, Some(with))) if now < at && iat <= with => return []
     _ => ()
   }
-  self.take_seen(db, data)
+  if !self.taken {
+    self.take_seen(db, data, now=now)
+  } else if !self.seeded {
+    let _ = self.seed_from_db(db, now)
+  }
+  match self.next.get(key) {
+    Some((at, None)) if now < at => return []
+    Some((at, Some(with))) if now < at && iat <= with => return []
+    _ => ()
+  }
   let home_ws = home()
   let refused = match identity_optout_read(data) { Ok(m) => Some(m); Err(_) => None }
   let told = db.tx(fn(tx : sql_db::Db) -> Result[Array[String], sql_db::SqlError] { settle_account(tx, viewer.workspace, viewer.sub, viewer.email.trim(), email, now, iat, home_ws, refused) })

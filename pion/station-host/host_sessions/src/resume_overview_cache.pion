@@ -1,0 +1,144 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+
+// Short-lived shared overview cache for `GET /events` reconnect storms.
+// Any publish, non-`/events` member route, actor request, state change, pending
+// status write, DB write (commit seq / total_changes), or TTL expiry invalidates
+// the cache immediately so stale overview bytes are never served.
+
+let RESUME_OVERVIEW_TTL_MS : Int64 = 1000L
+
+struct ResumeOverviewEntry {
+  batch : OverviewBatch
+  docs : Map[String, OverviewDoc]
+  created_mono_ms : Int64
+  db_commit_seq : Int
+  db_total_changes : Int64
+}
+
+struct ResumeOverviewCache {
+  mut entry : Option[ResumeOverviewEntry]
+  mut batch_builds : Int
+  mut doc_builds : Int
+  mut doc_hits : Int
+}
+
+fn ResumeOverviewCache::new() -> ResumeOverviewCache {
+  ResumeOverviewCache::{
+    entry: None,
+    batch_builds: 0,
+    doc_builds: 0,
+    doc_hits: 0,
+  }
+}
+
+fn ResumeOverviewCache::invalidate(self : ResumeOverviewCache) -> Unit {
+  self.entry = None
+}
+
+// Covers every `Viewer` field read by `build_overview_json`, `build_overview_fields`,
+// `profiles_view`, `move_overview`, `drive_overview_json`, `visible_profile_logins`,
+// and `overview_doc` (`device` is not read by overview projection, only by replay cursors).
+fn resume_overview_doc_key(viewer : host_mesh::Viewer) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(viewer.workspace),
+    base_codec::json_str(viewer.sub),
+    base_codec::json_str(viewer.email),
+    base_codec::json_str(viewer.name),
+    base_codec::json_str(viewer.role),
+    base_codec::json_bool(viewer.home),
+    base_codec::json_bool(viewer.managed_by_org),
+    base_codec::json_str(viewer.org_mode),
+    base_codec::json_bool(viewer.no_download),
+  ]))
+}
+
+fn ResumeOverviewCache::entry_valid(
+  self : ResumeOverviewCache,
+  db : sql_db::Db,
+  now_mono : Int64,
+  pending_status : Bool,
+) -> Bool {
+  if pending_status { return false }
+  match self.entry {
+    None => false
+    Some(e) => {
+      if now_mono < e.created_mono_ms || now_mono - e.created_mono_ms >= RESUME_OVERVIEW_TTL_MS {
+        return false
+      }
+      if sql_db::file_stamp_commit_seq() != e.db_commit_seq {
+        return false
+      }
+      if db.total_changes() != e.db_total_changes {
+        return false
+      }
+      true
+    }
+  }
+}
+
+// Returns the cached or newly built `OverviewDoc` for `viewer`.
+// When `shows_login` is true (`shows_profile_login`), bypasses `entry.docs` reuse so
+// active login jobs never leak across incompatible viewers or stale states.
+fn ResumeOverviewCache::get_or_build_doc(
+  self : ResumeOverviewCache,
+  db : sql_db::Db,
+  viewer : host_mesh::Viewer,
+  now_mono : Int64,
+  has_pending_status : () -> Bool,
+  shows_login : Bool,
+  prepare_batch : () -> Unit,
+  make_batch : () -> OverviewBatch,
+  build_doc : (OverviewBatch, host_mesh::Viewer) -> Option[OverviewDoc],
+) -> Option[OverviewDoc] {
+  if !self.entry_valid(db, now_mono, has_pending_status()) {
+    self.invalidate()
+  }
+  let mut keep_entry = true
+  let entry = match self.entry {
+    Some(e) => e
+    None => {
+      prepare_batch()
+      if has_pending_status() { keep_entry = false }
+      let db_commit_seq = sql_db::file_stamp_commit_seq()
+      let db_total_changes = db.total_changes()
+      let batch = make_batch()
+      self.batch_builds = self.batch_builds + 1
+      let fresh = ResumeOverviewEntry::{
+        batch,
+        docs: Map::new(),
+        created_mono_ms: now_mono,
+        db_commit_seq,
+        db_total_changes,
+      }
+      if keep_entry { self.entry = Some(fresh) }
+      fresh
+    }
+  }
+  let key = if !shows_login && keep_entry {
+    let k = resume_overview_doc_key(viewer)
+    match entry.docs.get(k) {
+      Some(doc) => {
+        self.doc_hits = self.doc_hits + 1
+        return Some(doc)
+      }
+      None => Some(k)
+    }
+  } else {
+    None
+  }
+  match build_doc(entry.batch, viewer) {
+    Some(doc) => {
+      self.doc_builds = self.doc_builds + 1
+      if let Some(k) = key {
+        entry.docs.set(k, doc)
+      }
+      Some(doc)
+    }
+    None => {
+      self.invalidate()
+      None
+    }
+  }
+}
