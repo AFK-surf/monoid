@@ -1341,7 +1341,7 @@ fn HistorySegmentWriter::effective_max_cold_segs_for(self : HistorySegmentWriter
 
 pub fn HistorySegmentWriter::needs_cold_compact(self : HistorySegmentWriter) -> Bool {
   if self.cold_high_tombstones() { return true }
-  let n_cold = self.cold_entries.length()
+  let n_cold = self.cold_count()
   if n_cold <= HISTORY_V3_COMPACT_MAX_COLD_SEGS { return false }
   let (_, live_bytes) = self.load_cold_sizes()
   n_cold > self.effective_max_cold_segs_for(live_bytes)
