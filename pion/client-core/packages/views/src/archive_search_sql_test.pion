@@ -1,0 +1,300 @@
+// Real-SQLite semantic equivalence and EXPLAIN QUERY PLAN tests for archive_view / archive_window SQL helpers.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn asq_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("archive_search_sql_test: " + msg)
+  }
+}
+
+fn asq_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("archive_search_sql_test " + what + ": " + e.message)
+  }
+}
+
+fn asq_insert(
+  db : sql::Sql,
+  station : String,
+  id : String,
+  tid : Int,
+  at : Int,
+  ord : Double,
+  project : Option[String],
+  title : Option[String],
+  json : String,
+  tags : Array[String] = [],
+  led : Int = 0,
+  mine : Int = 1,
+) -> Unit {
+  let proj_p = match project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
+  let title_p = match title { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+  let _ = asq_ok(
+    db.run(
+      "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES(?,?,1,?,?,?,?,?,?,?,1,?,?)",
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str(id),
+        base_codec::json_num(ord),
+        base_codec::json_int(tid),
+        base_codec::json_str("sess-" + id),
+        base_codec::json_int(mine),
+        base_codec::json_int(led),
+        proj_p,
+        base_codec::json_int(at),
+        title_p,
+        base_codec::json_str(json),
+      ],
+    ),
+    "insert chat " + id,
+  )
+  for tag in tags {
+    let _ = asq_ok(
+      db.run(
+        "INSERT INTO chat_tag(station,id,archived,tag,archived_mark,archived_at,ord,project,led,mine,thread,session) VALUES(?,?,1,?,1,?,?,?,?,?,?,?)",
+        params=[
+          base_codec::json_str(station),
+          base_codec::json_str(id),
+          base_codec::json_str(tag),
+          base_codec::json_int(at),
+          base_codec::json_num(ord),
+          proj_p,
+          base_codec::json_int(led),
+          base_codec::json_int(mine),
+          base_codec::json_int(tid),
+          base_codec::json_str("sess-" + id),
+        ],
+      ),
+      "insert chat_tag " + id + ":" + tag,
+    )
+  }
+}
+
+fn asq_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let rows = asq_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params), "eqp " + q)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn asq_ids(rows : Array[ArchivedRow]) -> String {
+  let out : Array[String] = []
+  for r in rows {
+    out.push(r.id)
+  }
+  out.join(",")
+}
+
+fn asq_find(rows : Array[ArchivedRow], id : String) -> ArchivedRow {
+  for r in rows {
+    if r.id == id {
+      return r
+    }
+  }
+  panic("archive_search_sql_test: missing row " + id)
+}
+
+fn asq_check_types(rows : Array[ArchivedRow], label : String) -> Unit {
+  let r_str = asq_find(rows, "r-str")
+  asq_must(r_str.last == Some("hello world") && r_str.by == Some("alice") && r_str.alone == 1 && r_str.opened == 1, label + " r-str")
+
+  let r_num = asq_find(rows, "r-num")
+  asq_must(r_num.last is None && r_num.by is None && r_num.alone == 0 && r_num.opened == 1, label + " r-num (alone=1 must be 0, opened:[null] must be 1)")
+
+  let r_bool = asq_find(rows, "r-bool")
+  asq_must(r_bool.last is None && r_bool.by is None && r_bool.alone == 0 && r_bool.opened == 0, label + " r-bool (alone=\"true\" must be 0, ~opened:[0] must be 0)")
+
+  let r_null = asq_find(rows, "r-null")
+  asq_must(r_null.last is None && r_null.by is None && r_null.alone == 0 && r_null.opened == 1, label + " r-null (opened:[0] must be 1)")
+
+  let r_arr = asq_find(rows, "r-arr")
+  asq_must(r_arr.last is None && r_arr.by is None && r_arr.alone == 0 && r_arr.opened == 0, label + " r-arr (array last.text/by must be None)")
+
+  let r_obj = asq_find(rows, "r-obj")
+  asq_must(r_obj.last is None && r_obj.by is None && r_obj.alone == 0 && r_obj.opened == 0, label + " r-obj (object last.text/by must be None)")
+
+  let r_miss = asq_find(rows, "r-miss")
+  asq_must(r_miss.last is None && r_miss.by is None && r_miss.alone == 0 && r_miss.opened == 0, label + " r-miss")
+}
+
+fn asq_seed_types(db : sql::Sql) -> Unit {
+  asq_insert(db, "s1", "r-str", 1, 200, 1.0, Some("p1"), Some("String Row"), "{\"last\":{\"text\":\"hello world\"},\"archived\":{\"by\":\"alice\",\"alone\":true},\"~opened\":[2]}", tags=["t1"])
+  asq_insert(db, "s1", "r-num", 2, 190, 2.0, Some("p1"), Some("Num Row"), "{\"last\":{\"text\":12345},\"archived\":{\"by\":99,\"alone\":1},\"opened\":[null]}", tags=["t1"])
+  asq_insert(db, "s1", "r-bool", 3, 180, 3.0, Some("p1"), Some("Bool Row"), "{\"last\":{\"text\":true},\"archived\":{\"by\":false,\"alone\":\"true\"},\"~opened\":[0]}", tags=["t1"])
+  asq_insert(db, "s1", "r-null", 4, 170, 4.0, Some("p1"), Some("Null Row"), "{\"last\":{\"text\":null},\"archived\":{\"by\":null,\"alone\":false},\"opened\":[0]}", tags=["t1"])
+  asq_insert(db, "s1", "r-arr", 5, 160, 5.0, Some("p1"), Some("Arr Row"), "{\"last\":{\"text\":[\"arrneedle\"]},\"archived\":{\"by\":[\"x\"],\"alone\":[true]},\"opened\":[]}", tags=["t1"])
+  asq_insert(db, "s1", "r-obj", 6, 150, 6.0, Some("p1"), Some("Obj Row"), "{\"last\":{\"text\":{\"k\":\"objneedle\"}},\"archived\":{\"by\":{\"k\":\"v\"},\"alone\":{}}}", tags=["t1"])
+  asq_insert(db, "s1", "r-miss", 7, 140, 7.0, Some("p1"), None, "{}", tags=["t1"])
+}
+
+test "archive SQL projection preserves exact JSON type semantics across all query builders" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = asq_ok(store::open_account_db(sh.sh, "arc-types"), "open").db
+  asq_seed_types(db)
+
+  let rows_base = asq_ok(archived_rows(db, sql_archived_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Int(20)]), "sql_archived_ssv")
+  asq_check_types(rows_base, "sql_archived_ssv")
+
+  let rows_search = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "sql_archived_search_ssv")
+  asq_check_types(rows_search, "sql_archived_search_ssv")
+  asq_must(asq_ids(rows_search) == asq_ids(rows_base), "empty search order matches base")
+
+  let rows_proj = asq_ok(archived_rows(db, sql_archived_project_ssv(false, true), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("p1"), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "sql_archived_project_ssv")
+  asq_check_types(rows_proj, "sql_archived_project_ssv")
+
+  let rows_tag = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("t1"), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "sql_archived_tag_ssv")
+  asq_check_types(rows_tag, "sql_archived_tag_ssv")
+
+  let rows_all_raw = asq_ok(store::rows_typed(db, sql_archived_all_ssv(false, "chat_archive_top"), [sql::SqlParam::Text("\u{1}s1\u{1}s2\u{1}"), sql::SqlParam::Int(20)], archived_station_row_of), "sql_archived_all_ssv")
+  let rows_all : Array[ArchivedRow] = []
+  for pair in rows_all_raw {
+    asq_must(pair.0 == "s1", "sql_archived_all_ssv station expected s1, got " + pair.0)
+    rows_all.push(pair.1)
+  }
+  asq_check_types(rows_all, "sql_archived_all_ssv")
+
+  let rows_at = asq_ok(archived_rows(db, sql_archived_at_ssv(false, "chat_station_archive_top"), [sql::SqlParam::Text("s1"), sql::SqlParam::Int64(200L), sql::SqlParam::Int(10)]), "sql_archived_at_ssv")
+  asq_must(rows_at.length() == 1 && rows_at[0].last == Some("hello world") && rows_at[0].by == Some("alice") && rows_at[0].alone == 1 && rows_at[0].opened == 1, "sql_archived_at_ssv")
+
+  let hits : Map[String, String] = Map::new()
+  for id in ["r-str", "r-num", "r-bool", "r-null", "r-arr", "r-obj", "r-miss"] {
+    hits.set("c:" + id, id)
+  }
+  let rows_found = asq_ok(archive_found_rows(db, "s1", [], hits, project=Some("p1"), tag=Some("t1")), "archive_found_rows")
+  asq_check_types(rows_found, "archive_found_rows")
+
+  db.close()
+  sh.dispose()
+}
+
+test "archive SQL search handles folding, NUL, split title/last, non-string last.text, and empty params" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = asq_ok(store::open_account_db(sh.sh, "arc-search"), "open").db
+  asq_seed_types(db)
+
+  // Split match: w1 in title, w2 in last.text; plus İ (U+0130) and K (U+212A) folding; plus embedded NUL.
+  asq_insert(db, "s1", "r-fold-split", 20, 300, 1.0, Some("p1"), Some("\u{0130}stanbul \u{0000}Title"), "{\"last\":{\"text\":\"\u{212A}elvin \\u0000Body\"}}", tags=["t1", "old-t"])
+  asq_insert(db, "s1", "r-fold-only", 21, 290, 1.0, Some("p1"), Some("Other"), "{\"last\":{\"text\":\"\u{0130}nner \u{212A}eyword\"}}", tags=["t1"])
+  asq_insert(db, "s1", "r-miss-3rd", 22, 280, 1.0, Some("p1"), Some("istanbul"), "{\"last\":{\"text\":\"kelvin\"}}", tags=["t1"])
+
+  // Non-string last.text must NOT match serialized JSON substrings.
+  for bad in ["12345", "arrneedle", "objneedle", "true"] {
+    let r = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text(bad), sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "bad " + bad)
+    asq_must(r.length() == 0, "non-string last.text matched " + bad + ": " + asq_ids(r))
+  }
+
+  // Folded split match across title (İ -> i) and last.text (K -> k) plus embedded NUL text.
+  let s_split = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("istanbul"), sql::SqlParam::Text("kelvin"), sql::SqlParam::Text("body"), sql::SqlParam::Int(20)]), "split fold")
+  asq_must(asq_ids(s_split) == "r-fold-split", "split fold expected r-fold-split, got " + asq_ids(s_split))
+
+  // NUL-safe match inside title after char(0).
+  let s_nul = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("title"), sql::SqlParam::Text("body"), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "nul")
+  asq_must(asq_ids(s_nul) == "r-fold-split", "nul expected r-fold-split, got " + asq_ids(s_nul))
+
+  // Turkish dotted I (İ) and Kelvin sign (K) inside last.text only.
+  let s_i = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("inner"), sql::SqlParam::Text("keyword"), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "fold last")
+  asq_must(asq_ids(s_i) == "r-fold-only", "fold last expected r-fold-only, got " + asq_ids(s_i))
+
+  // Third non-matching word filters out r-miss-3rd.
+  let s_3rd = asq_ok(archived_rows(db, sql_archived_search_ssv(false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("istanbul"), sql::SqlParam::Text("kelvin"), sql::SqlParam::Text("absent"), sql::SqlParam::Int(20)]), "3rd miss")
+  asq_must(s_3rd.length() == 0, "3rd miss expected empty, got " + asq_ids(s_3rd))
+
+  // Same folded match on project and tag (single & many) queries.
+  let s_proj = asq_ok(archived_rows(db, sql_archived_project_ssv(false, true), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("p1"), sql::SqlParam::Text("istanbul"), sql::SqlParam::Text("kelvin"), sql::SqlParam::Text("body"), sql::SqlParam::Int(20)]), "project fold")
+  asq_must(asq_ids(s_proj) == "r-fold-split", "project fold got " + asq_ids(s_proj))
+
+  let s_tag = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("t1"), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text("istanbul"), sql::SqlParam::Text("kelvin"), sql::SqlParam::Text("body"), sql::SqlParam::Int(20)]), "tag fold")
+  asq_must(asq_ids(s_tag) == "r-fold-split", "tag fold got " + asq_ids(s_tag))
+
+  let changes = [TagChange::{ station: "s1", from: "old-t", to: Some("t1") }]
+  let tag_arg = archive_tag_arg(changes, "s1", "t1")
+  let s_many = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, true), [sql::SqlParam::Text("s1"), sql::SqlParam::Text(tag_arg), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text("istanbul"), sql::SqlParam::Text("kelvin"), sql::SqlParam::Text("body"), sql::SqlParam::Int(20)]), "tag many")
+  asq_must(asq_ids(s_many) == "r-fold-split", "tag many got " + asq_ids(s_many))
+
+  // Per-slot negative checks for both single-tag and multi-tag (catches ?4->?6 vs ?4->?5) plus partial empty words.
+  for many in [false, true] {
+    let t_val = if many { tag_arg } else { "t1" }
+    let label = if many { "tag many" } else { "tag single" }
+    let misses = [
+      ("absent", "kelvin", "body"),
+      ("istanbul", "absent", "body"),
+      ("istanbul", "kelvin", "absent"),
+      ("", "absent", ""),
+    ]
+    for m in misses {
+      let r = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, many), [sql::SqlParam::Text("s1"), sql::SqlParam::Text(t_val), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text(m.0), sql::SqlParam::Text(m.1), sql::SqlParam::Text(m.2), sql::SqlParam::Int(20)]), label + " miss " + m.0 + "/" + m.1 + "/" + m.2)
+      asq_must(r.length() == 0, label + " miss " + m.0 + "/" + m.1 + "/" + m.2 + " expected empty, got " + asq_ids(r))
+    }
+  }
+
+  // mine=true excludes mine=0 rows in sql_archived_tag_ssv.
+  asq_insert(db, "s1", "r-fold-other", 23, 270, 1.0, Some("p1"), Some("Other"), "{\"last\":{\"text\":\"\u{0130}nner \u{212A}eyword\"}}", tags=["t1"], mine=0)
+  let s_mine = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, false, mine=true), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("t1"), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text("inner"), sql::SqlParam::Text("keyword"), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "tag mine=true")
+  asq_must(asq_ids(s_mine) == "r-fold-only", "tag mine=true expected r-fold-only, got " + asq_ids(s_mine))
+  let s_all_mine = asq_ok(archived_rows(db, sql_archived_tag_ssv(false, true, false, mine=false), [sql::SqlParam::Text("s1"), sql::SqlParam::Text("t1"), sql::SqlParam::Int(1), sql::SqlParam::Text("p1"), sql::SqlParam::Text("inner"), sql::SqlParam::Text("keyword"), sql::SqlParam::Text(""), sql::SqlParam::Int(20)]), "tag mine=false")
+  asq_must(asq_ids(s_all_mine) == "r-fold-only,r-fold-other", "tag mine=false expected r-fold-only,r-fold-other, got " + asq_ids(s_all_mine))
+
+  // archive_found_rows thread_hits lookup via INDEXED BY chat_thread.
+  let thread_hits : Map[String, String] = Map::new()
+  thread_hits.set("t:20", "message")
+  let s_found_t = asq_ok(archive_found_rows(db, "s1", [], thread_hits, project=Some("p1"), tag=Some("t1")), "archive_found_rows thread_hits")
+  asq_must(asq_ids(s_found_t) == "r-fold-split", "archive_found_rows thread_hits expected r-fold-split, got " + asq_ids(s_found_t))
+
+  db.close()
+  sh.dispose()
+}
+
+test "archive SQL EXPLAIN QUERY PLAN keeps required indexes and zero new temp B-trees" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = asq_ok(store::open_account_db(sh.sh, "arc-eqp"), "open").db
+  asq_seed_types(db)
+
+  let js = fn(s : String) -> base_codec::Json { base_codec::json_str(s) }
+  let ji = fn(n : Int) -> base_codec::Json { base_codec::json_int(n) }
+
+  let p_base_top = asq_plan(db, sql_archived_ssv(false), [js("s1"), ji(20)])
+  asq_must(p_base_top.contains("chat_station_archive_top") && !p_base_top.contains("TEMP B-TREE"), "base_top: " + p_base_top)
+
+  let p_base_all = asq_plan(db, sql_archived_ssv(true), [js("s1"), ji(20)])
+  asq_must(p_base_all.contains("chat_station_archive") && !p_base_all.contains("TEMP B-TREE"), "base_all: " + p_base_all)
+
+  let p_search_top = asq_plan(db, sql_archived_search_ssv(false), [js("s1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_search_top.contains("chat_station_archive_top") && !p_search_top.contains("TEMP B-TREE"), "search_top: " + p_search_top)
+
+  let p_search_all = asq_plan(db, sql_archived_search_ssv(true), [js("s1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_search_all.contains("chat_station_archive") && !p_search_all.contains("TEMP B-TREE"), "search_all: " + p_search_all)
+
+  let p_proj_top = asq_plan(db, sql_archived_project_ssv(false, true), [js("s1"), js("p1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_proj_top.contains("chat_station_archive_project_top") && !p_proj_top.contains("TEMP B-TREE"), "proj_top: " + p_proj_top)
+
+  let p_proj_all = asq_plan(db, sql_archived_project_ssv(true, true), [js("s1"), js("p1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_proj_all.contains("chat_station_archive_project") && !p_proj_all.contains("TEMP B-TREE"), "proj_all: " + p_proj_all)
+
+  let p_tag_top = asq_plan(db, sql_archived_tag_ssv(false, true, false), [js("s1"), js("t1"), ji(1), js("p1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_tag_top.contains("chat_tag_archive_top") && p_tag_top.contains("chat_named_id") && !p_tag_top.contains("TEMP B-TREE"), "tag_top: " + p_tag_top)
+
+  let p_tag_all = asq_plan(db, sql_archived_tag_ssv(true, true, false), [js("s1"), js("t1"), ji(1), js("p1"), js("alpha"), js("beta"), js("gamma"), ji(20)])
+  asq_must(p_tag_all.contains("chat_tag_archive") && p_tag_all.contains("chat_named_id") && !p_tag_all.contains("TEMP B-TREE"), "tag_all: " + p_tag_all)
+
+  let p_all = asq_plan(db, sql_archived_all_ssv(false, "chat_archive_top"), [js("\u{1}s1\u{1}s2\u{1}"), ji(20)])
+  asq_must(p_all.contains("chat_archive_top") && !p_all.contains("TEMP B-TREE"), "all_top: " + p_all)
+
+  let p_at = asq_plan(db, sql_archived_at_ssv(false, "chat_station_archive_top"), [js("s1"), ji(200), ji(10)])
+  asq_must(p_at.contains("chat_station_archive_top") && !p_at.contains("TEMP B-TREE"), "at_top: " + p_at)
+
+  // Verify core_gate budgets_archive.pion literal substring invariant stays intact.
+  asq_must(sql_archived_search_ssv(false).contains("instr(lower(replace"), "search contains instr(lower(replace")
+  asq_must(sql_archived_project_ssv(false, true).contains("instr(lower(replace"), "project contains instr(lower(replace")
+  asq_must(sql_archived_tag_ssv(false, true, false).contains("instr(lower(replace"), "tag contains instr(lower(replace")
+
+  db.close()
+  sh.dispose()
+}
