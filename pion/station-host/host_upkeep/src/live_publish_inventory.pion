@@ -593,6 +593,7 @@ fn live_update_step_reuse(
   obj_swept : Bool,
   keep : Bool,
   now_mono_ms : () -> Int64,
+  base_pages : Option[Map[String, String]] = None,
 ) -> Unit {
   let vp = match verified_packs { Some(v) => v; None => return }
   if !keep || obj_swept || cat.replayed || plan.legacy.length() > 0 ||
@@ -605,11 +606,12 @@ fn live_update_step_reuse(
     return
   }
   let absent_keep : Map[String, Bool] = Map::new()
+  let cmp_pages = match base_pages { Some(bp) => bp; None => cat.pages }
   for h in plan.inv_absent {
     if inv_present.contains(h) || plan.inv.broken.contains(h) { continue }
     if !contended && !plan.inv_refreshed {
       absent_keep.set(h, true)
-    } else if live_same_page(cat, "c:" + h, plan.verified_c_pages, h) {
+    } else if live_same_page_in(cat, cmp_pages, "c:" + h, plan.verified_c_pages, h) {
       absent_keep.set(h, true)
     }
   }

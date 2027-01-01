@@ -605,6 +605,7 @@ fn live_try_commit_prepared(
   on_adopt(pp.head_key)
   for h in pc.released_hashes { cat.released.set("c:" + h, true) }
   let chk_arg = if is_stepped { None } else { archive_releases }
+  let pre_commit_pages = if plan.inv_refreshed { Some(cat.pages.copy()) } else { None }
   cat.unpublished = Some([])
   cat.forbid_remote_leaf_reads = allow_contended_retry
   let pub_res = s3_step("head", fn() {
@@ -635,7 +636,7 @@ fn live_try_commit_prepared(
     if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }
     live_post_head_finish(true, verified_packs, pc.adopted_bundles, sweep_skip, plan, inv, cat,
       false, obj_swept, keep_step, tf, stager, proven, on_landed, on_released,
-      notify_landed, carry, carry_mode, now_mono_ms)
+      notify_landed, carry, carry_mode, now_mono_ms, base_pages=pre_commit_pages)
   })
   if let Some(cs) = commit_stats {
     let dt = clock_monotonic_us() / 1000L - t_head1

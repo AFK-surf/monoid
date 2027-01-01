@@ -88,10 +88,11 @@ fn live_post_head_finish(
   on_landed : (Array[String]) -> Unit, on_released : (Array[String]) -> Unit,
   notify_landed : Bool, carry : LiveCarry, carry_mode : Int,
   now_mono_ms : () -> Int64,
+  base_pages : Option[Map[String, String]] = None,
 ) -> Unit {
   if record {
     live_record_committed_packs(verified_packs, adopted_bundles, sweep_skip, now_mono_ms)
-    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms)
+    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms, base_pages=base_pages)
   }
   for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
   if notify_landed { on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written)) }
