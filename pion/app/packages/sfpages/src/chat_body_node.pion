@@ -730,8 +730,10 @@ fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, ro
     let k = key()
     let b = slice()
     if row(k) is Some(r) {
-      let seq = match r.entry { .Said(m) => m.seq, _ => 0.0 }
-      last.v = Some((k, b, seq, chat_body_made_as(r, r.piece(b))))
+      if !(b > 0 && b >= r.slices() && last.v is Some((lk, lb, _, _)) && lk == k && lb == b) {
+        let seq = match r.entry { .Said(m) => m.seq, _ => 0.0 }
+        last.v = Some((k, b, seq, chat_body_made_as(r, r.piece(b))))
+      }
     }
     last.v
   }, fn(b, chosen) {
@@ -2385,14 +2387,21 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
   guard first is Some(first) else { return }
   // (as the list says it now, only as that row changed (chat_body_row_same): what changed in another row reads none of
   // this one again; one let go as its key goes reads what it last was; taken for another key, that key's)
-  let last = signals::ref_new(first)
+  let last = signals::ref_new((signals::untracked(key), signals::untracked(slice), first))
   let now = signals::computed_by(fn(_) {
-    match (rows.row)(key()) {
+    let k = key()
+    let b = slice()
+    match (rows.row)(k) {
       Some(r) => {
-        last.v = r
-        r
+        // Keep the last row for a continuation slice past the new slice count while list_window removes it.
+        if b > 0 && b >= r.slices() && last.v.0 == k && last.v.1 == b {
+          last.v.2
+        } else {
+          last.v = (k, b, r)
+          r
+        }
       }
-      Option::None => last.v
+      Option::None => last.v.2
     }
   }, same=chat_body_row_same, loc="src/sfpages/chat_body_node.pion@stillfail")
   let row = fn() { now.get() }

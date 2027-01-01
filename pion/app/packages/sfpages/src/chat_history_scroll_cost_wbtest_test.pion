@@ -138,3 +138,224 @@ test "a chat of 50 long Markdown messages opened and scrolled into its history a
   if r.open.3 > 175 { panic("bindings run opening: \{r.open.3}, more than 175") }
   if peak > 88 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 88") }
 }
+
+///|
+struct HsScenarioStat {
+  made : Int
+  let_go : Int
+  laid : Int
+  bind : Int
+  struct_n : Int
+  line : String
+}
+
+///|
+fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals::KeyedList[String, codec::Json], signals::Signal[codec::Json]) -> Unit) -> HsScenarioStat {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let init_chat = hs_obj([
+    ("title", hs_s("很长的对话")),
+    ("me", hs_obj([("email", hs_s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs_init)),
+  ])
+  let chat = signals::signal(init_chat)
+  let list = keyed_of(init_chat)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(n, _) {
+    if n == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, topic_keyed: fn(n, _, _, _) { if n == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+  }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let w0 = tree.work()
+  signals::start_batch()
+  mutate(list, chat)
+  signals::end_batch()
+  t.frame()
+  let w1 = tree.work()
+  let made = w1.made - w0.made
+  let let_go = w1.let_go - w0.let_go
+  let laid = w1.laid - w0.laid
+  let bind = w1.bindings_run - w0.bindings_run
+  let struct_n = w1.structure - w0.structure
+  t.run_for(ui::move_most_ms)
+  HsScenarioStat::{
+    made,
+    let_go,
+    laid,
+    bind,
+    struct_n,
+    line: "\{name}: made=\{made} let_go=\{let_go} laid=\{laid} bind=\{bind} struct=\{struct_n}",
+  }
+}
+
+///|
+fn hs_list_msg(seq : Int, items_n : Int, tag : String) -> codec::Json {
+  let items = collections::arr_makei(items_n, fn(j) {
+    codec::Json::Array([hs_s("li"), codec::Json::Array([hs_s("条目 \{j + 1} \{tag}")])])
+  })
+  let list = codec::Json::Array([hs_s("list"), codec::Json::Array(items), hs_obj([("ordered", codec::Json::False)])])
+  hs_obj([
+    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("ts", hs_s("t" + seq.to_string())),
+    ("authorKind", hs_s("agent")),
+    ("author", hs_s("Claude")),
+    ("text", hs_s("列表 \{items_n} \{tag}")),
+    ("md", codec::Json::Array([list])),
+    ("mine", codec::Json::False),
+    ("by", hs_obj([("name", hs_s("Claude"))])),
+  ])
+}
+
+///|
+fn hs_notice_msg(seq : Int, ts : String, text : String) -> codec::Json {
+  hs_obj([
+    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("ts", hs_s(ts)),
+    ("authorKind", hs_s("ember")),
+    ("system", codec::Json::True),
+    ("text", hs_s(text)),
+    ("notice", hs_obj([("failed", codec::Json::False), ("words", hs_s(text))])),
+    ("by", hs_obj([("name", hs_s("still.fail"))])),
+  ])
+}
+
+///|
+test "80-message chat slice transitions avoid rebuilding dying slices and stale notice group heads" {
+  // (b') legitimate tail slice switch (attach trailing file) still updates slice 4 without excess work
+  let b1 = hs_keyed_run("(b') tail slice attach", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
+    let m79 = keyed_with(hs_message(79), collections::ordered_map_from_array([
+      ("attachments", codec::Json::Array([hs_obj([("name", hs_s("a.pdf")), ("path", hs_s("a.pdf"))])])),
+    ]))
+    list.put(keyed_key(m79), m79)
+  })
+  // (b'2) 5 slices -> 3 slices
+  let b2 = hs_keyed_run("(b'2) 5 slices -> 3 slices", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
+    let m79 = hs_obj([
+      ("seq", codec::Json::Number(79.0, Option::None)),
+      ("ts", hs_s("t79")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("一\n\n二\n\n三")),
+      ("md", codec::Json::Array([
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("一")])]),
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("二")])]),
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("三")])]),
+      ])),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+    list.put(keyed_key(m79), m79)
+  })
+  // (d1a) 15-item list edit same len: zero node rebuilds
+  let d1_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  d1_msgs[78] = hs_list_msg(79, 15, "v1")
+  let d1a = hs_keyed_run("(d1a) 15-item list edit same len", d1_msgs, fn(list, _chat) {
+    let m79 = hs_list_msg(79, 15, "v2")
+    list.put(keyed_key(m79), m79)
+  })
+  // (d1b) 15-item list shrink to 6 items
+  let d1b_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  d1b_msgs[78] = hs_list_msg(79, 15, "v1")
+  let d1b = hs_keyed_run("(d1b) 15-item list shrink to 6", d1b_msgs, fn(list, _chat) {
+    let m79 = hs_list_msg(79, 6, "v2")
+    list.put(keyed_key(m79), m79)
+  })
+  // (e) 5 slices -> 1 slice (before fix: made=221 let_go=204 struct=53)
+  let e1 = hs_keyed_run("(e) 5 slices -> 1 slice", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
+    let m79 = hs_obj([
+      ("seq", codec::Json::Number(79.0, Option::None)),
+      ("ts", hs_s("t79")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("只剩一段")),
+      ("md", codec::Json::Array([codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("只剩一段")])])])),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+    list.put(keyed_key(m79), m79)
+  })
+  // (e2) 5 slices live -> 1 slice (before fix: made=201 let_go=185 struct=50)
+  let e2_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  e2_msgs[78] = keyed_with(e2_msgs[78], collections::ordered_map_from_array([("said", codec::Json::True)]))
+  let e2 = hs_keyed_run("(e2) 5 slices live -> 1 slice", e2_msgs, fn(list, _chat) {
+    let m79 = hs_obj([
+      ("seq", codec::Json::Number(79.0, Option::None)),
+      ("ts", hs_s("t79")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("只剩一段")),
+      ("md", codec::Json::Array([codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("只剩一段")])])])),
+      ("said", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+    list.put(keyed_key(m79), m79)
+  })
+  // (e3) 5 slices -> vault card (before fix: made=521 let_go=452 struct=95)
+  let e3 = hs_keyed_run("(e3) 5 slices -> vault card", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
+    let m79 = hs_obj([
+      ("seq", codec::Json::Number(79.0, Option::None)),
+      ("ts", hs_s("t79")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("请批准")),
+      ("card", hs_obj([("type", hs_s("vault")), ("vaultAsk", hs_obj([("name", hs_s("key")), ("reason", hs_s("")), ("mode", hs_s("env")), ("hosts", codec::Json::Array([]))]))])),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+    list.put(keyed_key(m79), m79)
+  })
+  // (c1) NoticeGroup key shift on paging prepend (distinct ts; before fix: m:t77 rebuilt as KNotice)
+  let c1_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  c1_msgs[76] = hs_notice_msg(77, "t77", "已停止当前任务")
+  c1_msgs[77] = hs_notice_msg(78, "t78", "已重试当前任务")
+  c1_msgs[78] = hs_notice_msg(79, "t79", "已完成当前任务")
+  let c1 = hs_keyed_run("(c1) NoticeGroup key shift", c1_msgs, fn(list, _chat) {
+    let n76 = hs_notice_msg(76, "tn76", "已开始当前任务")
+    list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
+  })
+  // (c2) Same-key 5-slice agent message replaced by NoticeGroup head (before fix: made=218 let_go=218 struct=52)
+  let c2_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  c2_msgs[76] = hs_notice_msg(77, "t77", "已停止当前任务")
+  c2_msgs[77] = hs_notice_msg(78, "t78", "已重试当前任务")
+  c2_msgs[78] = hs_notice_msg(79, "t79", "已完成当前任务")
+  let c2 = hs_keyed_run("(c2) 5-slice -> NoticeGroup key shift", c2_msgs, fn(list, _chat) {
+    let n76 = hs_notice_msg(76, "t76", "已开始当前任务")
+    list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
+  })
+  let over : Array[String] = []
+  if b1.made > 60 || b1.struct_n > 12 { over.push(b1.line) }
+  if b2.made > 80 || b2.struct_n > 20 { over.push(b2.line) }
+  if d1a.made != 0 || d1a.let_go != 0 || d1a.struct_n != 0 { over.push(d1a.line) }
+  if d1b.made > 70 || d1b.struct_n > 16 { over.push(d1b.line) }
+  if e1.made > 125 || e1.let_go > 105 || e1.struct_n > 30 { over.push(e1.line) }
+  if e2.made > 105 || e2.let_go > 85 || e2.struct_n > 28 { over.push(e2.line) }
+  if e3.made > 180 || e3.let_go > 105 || e3.struct_n > 38 { over.push(e3.line) }
+  if c1.made > 130 || c1.let_go > 130 || c1.struct_n > 32 { over.push(c1.line) }
+  if c2.made > 130 || c2.let_go > 130 || c2.struct_n > 32 { over.push(c2.line) }
+  if !over.is_empty() {
+    panic("slice transition regression:\n" + over.join("\n") + "\nall:\n" + [b1.line, b2.line, d1a.line, d1b.line, e1.line, e2.line, e3.line, c1.line, c2.line].join("\n"))
+  }
+}

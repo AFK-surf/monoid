@@ -963,7 +963,13 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         }
         _ =>
         match collections::ordered_map_get_mapkey(msg_owner_ref.v, k) {
-          Some(mk) => collections::ordered_map_get_mapkey(parts_of(mk).get().rows, k)
+          Some(mk) =>
+          if collections::ordered_map_contains_mapkey(previous_rows.v, k) {
+            collections::ordered_map_get_mapkey(parts_of(mk).get().rows, k)
+          } else {
+            keys.get() |> ignore
+            Option::None
+          }
           Option::None => {
             let (over, under) = ends.get()
             match collections::ordered_map_get_mapkey(over.rows, k) {
@@ -1250,60 +1256,104 @@ struct ChatAssembly {
 }
 
 ///|
-/// Only an insertion can reuse the seen set. Prove that every retained block
-/// still has its old contents and the replaced span keeps every old row in order.
+/// Reuse the seen set when every retained block keeps its old contents and the
+/// replaced span is plain and ungrouped. Handles zero-alloc no-op/same-key
+/// streaming updates as well as in-place replace, shrink, grow, and reorder
+/// inside the span. Rejects duplicates, collisions outside the replaced span,
+/// and owner changes on surviving keys before mutating `owners` or `seen`.
 fn chat_splice_blocks(last : ChatAssembly, blocks : Array[ChatKeyBlock], left : Int, right : Int, owners : collections::OrderedMap[String, String], order : Array[String], prev : Array[String], seen : collections::OrderedMap[String, Bool], ungrouped : Bool) -> Option[Array[String]] {
   if !last.body_unique { return None }
   let old = last.blocks
-  let stop = blocks.length() - (old.length() - right)
-  if stop <= left { return None }
+  let mut l = left
+  let mut r = right
+  let mut stop = blocks.length() - (old.length() - r)
+  if l == r && blocks.length() == old.length() {
+    let mut lo = 0
+    while lo < old.length() && physical_equal(old[lo], blocks[lo]) { lo += 1 }
+    let mut hi = old.length()
+    while hi > lo && physical_equal(old[hi - 1], blocks[hi - 1]) { hi -= 1 }
+    l = lo
+    r = hi
+    stop = hi
+  }
+  if stop < l { return None }
   for k in last.over { if owners.get(k) is Some(_) { return None } }
   for k in last.under { if owners.get(k) is Some(_) { return None } }
-  for i in 0..<left { if !physical_equal(old[i], blocks[i]) { return None } }
-  for i in right..<old.length() { if !physical_equal(old[i], blocks[stop + i - right]) { return None } }
-  if (left > 0 && old[left - 1].last_foldable) || (right < old.length() && old[right].first_foldable) { return None }
+  if l == r && stop == l { return Some(prev) }
+  for i in 0..<l { if !physical_equal(old[i], blocks[i]) { return None } }
+  for i in r..<old.length() { if !physical_equal(old[i], blocks[stop + i - r]) { return None } }
+  if (l > 0 && old[l - 1].last_foldable) || (r < old.length() && old[r].first_foldable) { return None }
   let mut width = 0
-  for i in left..<right {
+  for i in l..<r {
     if !old[i].plain { return None }
     width += old[i].flat.length()
   }
   let mut at = last.above
   let mut order_at = 0
-  for i in 0..<left { order_at += old[i].rows.length() }
-  if right == old.length() {
+  for i in 0..<l { order_at += old[i].rows.length() }
+  if r == old.length() {
     at = prev.length() - last.below - width
-  } else if left > 0 {
+  } else if l > 0 {
     if !ungrouped { return None }
-    for i in 0..<left {
+    for i in 0..<l {
       if !old[i].plain { return None }
       at += old[i].flat.length()
     }
   }
+  if at < last.above || at + width > prev.length() - last.below { return None }
   let fresh : Array[String] = []
   let fresh_mks : Array[String] = []
-  for i in left..<stop {
+  for i in l..<stop {
     if !blocks[i].plain { return None }
     fresh.extend(blocks[i].flat)
     for _ in 0..<blocks[i].flat.length() {
+      if order_at >= order.length() { return None }
       fresh_mks.push(order[order_at])
       order_at += 1
     }
   }
-  if fresh.length() <= width || at < last.above || at + width > prev.length() - last.below { return None }
-  let added : collections::OrderedMap[String, String] = collections::ordered_map_with_capacity_str(fresh.length() - width)
-  let mut matched = 0
+  // Ultra-hot path: identical keys in identical order with unchanged owners -> zero-alloc reuse of `prev`.
+  if fresh.length() == width {
+    let mut same = true
+    for i in 0..<width {
+      let k = fresh[i]
+      let p = prev[at + i]
+      if (!physical_equal(p, k) && p != k) || collections::ordered_map_get_mapkey(owners, k) != Some(fresh_mks[i]) {
+        same = false
+        break
+      }
+    }
+    if same {
+      return Some(prev)
+    }
+  }
+  let old_set : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(width)
+  for i in 0..<width {
+    let ok = prev[at + i]
+    if !collections::ordered_map_contains_mapkey(owners, ok) || collections::ordered_map_contains_mapkey(old_set, ok) { return None }
+    old_set.set(ok, true)
+  }
+  let fresh_set : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(fresh.length())
+  let added : collections::OrderedMap[String, String] = collections::ordered_map_new()
   for idx, k in fresh {
-    if matched < width && prev[at + matched] == k {
+    if collections::ordered_map_contains_mapkey(fresh_set, k) { return None }
+    fresh_set.set(k, true)
+    if collections::ordered_map_contains_mapkey(old_set, k) {
       if collections::ordered_map_get_mapkey(owners, k) != Some(fresh_mks[idx]) { return None }
-      matched += 1
     } else {
-      if seen.get(k) is Some(_) || added.get(k) is Some(_) { return None }
+      if collections::ordered_map_contains_mapkey(seen, k) { return None }
       added.set(k, fresh_mks[idx])
     }
   }
-  if matched != width { return None }
-  let next : Array[String] = Array::with_capacity(prev.length() + added.length())
-  if at == prev.length() {
+  let removed : Array[String] = []
+  for i in 0..<width {
+    let ok = prev[at + i]
+    if !collections::ordered_map_contains_mapkey(fresh_set, ok) {
+      removed.push(ok)
+    }
+  }
+  let next : Array[String] = Array::with_capacity(prev.length() - width + fresh.length())
+  if at == prev.length() && width == 0 {
     next.extend(prev)
     next.extend(fresh)
   } else if at == 0 && width == 0 {
@@ -1313,6 +1363,10 @@ fn chat_splice_blocks(last : ChatAssembly, blocks : Array[ChatKeyBlock], left : 
     for i in 0..<at { next.push(prev[i]) }
     next.extend(fresh)
     for i in (at + width)..<prev.length() { next.push(prev[i]) }
+  }
+  for ok in removed {
+    seen.remove(ok)
+    owners.remove(ok)
   }
   for k in added.keys() {
     seen.set(k, true)

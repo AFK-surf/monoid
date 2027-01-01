@@ -2864,3 +2864,229 @@ test "chat_body 8x65 disjoint windows and 6x17 rest_unwatched cycles stay consis
     (body.rest_unwatched)()
   }
 }
+
+///|
+fn splice_block(ks : Array[String], plain~ : Bool = true, first_foldable~ : Bool = false, last_foldable~ : Bool = false) -> ChatKeyBlock {
+  let rows = collections::arr_map(ks, fn(k) { ([k], if first_foldable || last_foldable { 1 } else { 0 }) })
+  ChatKeyBlock::{ rows, plain, flat: if plain { ks.copy() } else { [] }, first_foldable, last_foldable }
+}
+
+///|
+fn map_str_eq(a : collections::OrderedMap[String, String], b : collections::OrderedMap[String, String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if collections::ordered_map_get_mapkey(b, k) != collections::ordered_map_get_mapkey(a, k) { return false }
+  }
+  true
+}
+
+///|
+fn map_bool_eq(a : collections::OrderedMap[String, Bool], b : collections::OrderedMap[String, Bool]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if collections::ordered_map_get_mapkey(b, k) != collections::ordered_map_get_mapkey(a, k) { return false }
+  }
+  true
+}
+
+///|
+fn splice_full_ref(blocks : Array[ChatKeyBlock], over : Array[String], under : Array[String], order : Array[String]) -> (Array[String], collections::OrderedMap[String, String], collections::OrderedMap[String, Bool]) {
+  let owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let mut at = 0
+  for blk in blocks {
+    for row in blk.rows {
+      let mk = order[at]
+      at += 1
+      for k in row.0 { owners.set(k, mk) }
+    }
+  }
+  let out : Array[String] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for k in over {
+    if !collections::ordered_map_contains_mapkey(owners, k) && !collections::ordered_map_contains_mapkey(seen, k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  for blk in blocks {
+    for row in blk.rows {
+      for k in row.0 {
+        if !collections::ordered_map_contains_mapkey(seen, k) {
+          seen.set(k, true)
+          out.push(k)
+        }
+      }
+    }
+  }
+  for k in under {
+    if !collections::ordered_map_contains_mapkey(owners, k) && !collections::ordered_map_contains_mapkey(seen, k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  (out, owners, seen)
+}
+
+///|
+test "chat_splice_blocks handles same-key streaming, in-place replace, shrink, pure delete, reorder, and fail-closed rollback" {
+  let over = ["older"]
+  let under = ["out"]
+  let b_pre = splice_block(["m:t1"])
+  let b_mid = splice_block(["m:t2", "m:t3", "m:t4", "m:t5", "m:t6"])
+  let b_post = splice_block(["m:t7"])
+  let base_blocks = [b_pre, b_mid, b_post]
+  let base_order = ["k1", "k2", "k3", "k4", "k5", "k6", "k7"]
+  let (base_prev, base_owners, base_seen) = splice_full_ref(base_blocks, over, under, base_order)
+  let base_last = ChatAssembly::{ blocks: base_blocks, over, under, above: 1, below: 1, body_unique: true }
+
+  // 1. Equal-width identical keys (streaming update): returns exact physical_equal `prev`, zero mutation.
+  let b_mid_copy = splice_block(["m:t2", "m:t3", "m:t4", "m:t5", "m:t6"])
+  let owners1 = base_owners.copy()
+  let seen1 = base_seen.copy()
+  match chat_splice_blocks(base_last, [b_pre, b_mid_copy, b_post], 1, 2, owners1, base_order, base_prev, seen1, true) {
+    Some(next) => {
+      if !physical_equal(next, base_prev) { panic("same-key splice must return physical_equal prev") }
+      if !map_str_eq(owners1, base_owners) || !map_bool_eq(seen1, base_seen) { panic("same-key splice mutated maps") }
+    }
+    None => panic("same-key splice returned None")
+  }
+
+  // 1b. Unchanged order (left == right) with updated middle block: narrows span and reuses prev.
+  let owners1b = base_owners.copy()
+  let seen1b = base_seen.copy()
+  match chat_splice_blocks(base_last, [b_pre, b_mid_copy, b_post], 3, 3, owners1b, base_order, base_prev, seen1b, true) {
+    Some(next) => if !physical_equal(next, base_prev) { panic("left==right same-key splice must reuse prev") }
+    None => panic("left==right same-key splice returned None")
+  }
+
+  // 2. Equal-width key replacement: matches full rebuild exactly.
+  let rep_blocks = [b_pre, splice_block(["m:t2", "m:x3", "m:t4", "m:x5", "m:t6"]), b_post]
+  let rep_order = ["k1", "k2", "kx3", "k4", "kx5", "k6", "k7"]
+  let (ref_ks2, ref_ow2, ref_sn2) = splice_full_ref(rep_blocks, over, under, rep_order)
+  let owners2 = base_owners.copy()
+  let seen2 = base_seen.copy()
+  match chat_splice_blocks(base_last, rep_blocks, 1, 2, owners2, rep_order, base_prev, seen2, true) {
+    Some(next) => {
+      if next != ref_ks2 || !map_str_eq(owners2, ref_ow2) || !map_bool_eq(seen2, ref_sn2) {
+        panic("equal-width replace mismatch against full rebuild")
+      }
+    }
+    None => panic("equal-width replace returned None")
+  }
+
+  // 3. Shrink (5 rows -> 1 row): matches full rebuild exactly.
+  let sh_blocks = [b_pre, splice_block(["m:t4"]), b_post]
+  let sh_order = ["k1", "k4", "k7"]
+  let (ref_ks3, ref_ow3, ref_sn3) = splice_full_ref(sh_blocks, over, under, sh_order)
+  let owners3 = base_owners.copy()
+  let seen3 = base_seen.copy()
+  match chat_splice_blocks(base_last, sh_blocks, 1, 2, owners3, sh_order, base_prev, seen3, true) {
+    Some(next) => {
+      if next != ref_ks3 || !map_str_eq(owners3, ref_ow3) || !map_bool_eq(seen3, ref_sn3) {
+        panic("shrink splice mismatch against full rebuild")
+      }
+    }
+    None => panic("shrink splice returned None")
+  }
+
+  // 4. Pure chunk deletion (stop == left, left < right): matches full rebuild exactly.
+  let del_blocks = [b_pre, b_post]
+  let del_order = ["k1", "k7"]
+  let (ref_ks4, ref_ow4, ref_sn4) = splice_full_ref(del_blocks, over, under, del_order)
+  let owners4 = base_owners.copy()
+  let seen4 = base_seen.copy()
+  match chat_splice_blocks(base_last, del_blocks, 1, 2, owners4, del_order, base_prev, seen4, true) {
+    Some(next) => {
+      if next != ref_ks4 || !map_str_eq(owners4, ref_ow4) || !map_bool_eq(seen4, ref_sn4) {
+        panic("pure delete splice mismatch against full rebuild")
+      }
+    }
+    None => panic("pure delete splice returned None")
+  }
+
+  // 5. Reorder inside span: matches full rebuild, returns new array.
+  let re_blocks = [b_pre, splice_block(["m:t6", "m:t2", "m:t3", "m:t4", "m:t5"]), b_post]
+  let re_order = ["k1", "k6", "k2", "k3", "k4", "k5", "k7"]
+  let (ref_ks5, ref_ow5, ref_sn5) = splice_full_ref(re_blocks, over, under, re_order)
+  let owners5 = base_owners.copy()
+  let seen5 = base_seen.copy()
+  match chat_splice_blocks(base_last, re_blocks, 1, 2, owners5, re_order, base_prev, seen5, true) {
+    Some(next) => {
+      if physical_equal(next, base_prev) || next != ref_ks5 || !map_str_eq(owners5, ref_ow5) || !map_bool_eq(seen5, ref_sn5) {
+        panic("reorder splice mismatch against full rebuild")
+      }
+    }
+    None => panic("reorder splice returned None")
+  }
+
+  // 6. Mixed grow + replace (remove m:t3, add m:y1, m:y2, m:y3): matches full rebuild.
+  let gr_blocks = [b_pre, splice_block(["m:t2", "m:y1", "m:t4", "m:t5", "m:t6", "m:y2", "m:y3"]), b_post]
+  let gr_order = ["k1", "k2", "ky1", "k4", "k5", "k6", "ky2", "ky3", "k7"]
+  let (ref_ks6, ref_ow6, ref_sn6) = splice_full_ref(gr_blocks, over, under, gr_order)
+  let owners6 = base_owners.copy()
+  let seen6 = base_seen.copy()
+  match chat_splice_blocks(base_last, gr_blocks, 1, 2, owners6, gr_order, base_prev, seen6, true) {
+    Some(next) => {
+      if next != ref_ks6 || !map_str_eq(owners6, ref_ow6) || !map_bool_eq(seen6, ref_sn6) {
+        panic("mixed grow+replace splice mismatch against full rebuild")
+      }
+    }
+    None => panic("mixed grow+replace splice returned None")
+  }
+
+  // 7. Fail-closed checks: all must return None and leave `owners` and `seen` untouched.
+  let must_reject = fn(label : String, last : ChatAssembly, blks : Array[ChatKeyBlock], ord : Array[String], ungrouped : Bool) {
+    let ow = base_owners.copy()
+    let sn = base_seen.copy()
+    if chat_splice_blocks(last, blks, 1, 2, ow, ord, base_prev, sn, ungrouped) is Some(_) {
+      panic("expected None for: " + label)
+    }
+    if !map_str_eq(ow, base_owners) || !map_bool_eq(sn, base_seen) {
+      panic("mutated maps on rejected splice: " + label)
+    }
+  }
+  must_reject("dup in fresh", base_last, [b_pre, splice_block(["m:t2", "m:t2"]), b_post], ["k1", "k2", "k2b", "k7"], true)
+  must_reject("collide with over", base_last, [b_pre, splice_block(["m:t2", "older"]), b_post], ["k1", "k2", "kold", "k7"], true)
+  must_reject("collide with under", base_last, [b_pre, splice_block(["m:t2", "out"]), b_post], ["k1", "k2", "kout", "k7"], true)
+  must_reject("collide with outside block", base_last, [b_pre, splice_block(["m:t2", "m:t1"]), b_post], ["k1", "k2", "k1b", "k7"], true)
+  must_reject("surviving owner changed", base_last, [b_pre, splice_block(["m:t2", "m:x"]), b_post], ["k1", "k2-other", "kx", "k7"], true)
+  must_reject("grouped middle splice", base_last, rep_blocks, rep_order, false)
+  must_reject("non-unique last", ChatAssembly::{ ..base_last, body_unique: false }, rep_blocks, rep_order, true)
+  must_reject("foldable left boundary", ChatAssembly::{ ..base_last, blocks: [splice_block(["m:t1"], last_foldable=true), b_mid, b_post] }, [splice_block(["m:t1"], last_foldable=true), splice_block(["m:t4"]), b_post], sh_order, true)
+  must_reject("foldable right boundary", ChatAssembly::{ ..base_last, blocks: [b_pre, b_mid, splice_block(["m:t7"], first_foldable=true)] }, [b_pre, splice_block(["m:t4"]), splice_block(["m:t7"], first_foldable=true)], sh_order, true)
+  must_reject("non-plain fresh block", base_last, [b_pre, splice_block(["m:t2"], plain=false), b_post], ["k1", "k2", "k7"], true)
+}
+
+///|
+test "chat_body_keyed returns None for notices absorbed into a NoticeGroup and recovers when unfolded" {
+  sfbase::reset()
+  reset()
+  let n1 = keyed_notice_msg(1, "已停止")
+  let n2 = keyed_notice_msg(2, "已重试")
+  let n3 = keyed_notice_msg(3, "已完成")
+  let n0 = keyed_notice_msg(0, "已开始")
+  let init = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([n1, n2, n3]))]))
+  let items = keyed_of(init)
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+  let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let w = signals::watch(fn() { })
+  w.read(fn() {
+    if !(body.keys)().contains("m:t1") || (body.row)("m:t1") is None { panic("m:t1 should be group head") }
+    if (body.row)("m:t2") is Some(_) { panic("absorbed notice m:t2 must return None, not KNotice") }
+  })
+  // Prepend n0: group head shifts from m:t1 to m:t0; m:t1 must immediately return None.
+  items.put(keyed_key(n0), n0, before=Some(keyed_key(n1)))
+  w.read(fn() {
+    if !(body.keys)().contains("m:t0") || (body.row)("m:t0") is None { panic("m:t0 should be new group head") }
+    if (body.row)("m:t1") is Some(_) { panic("shifted-out group head m:t1 must return None, not KNotice") }
+  })
+  // Drop n0: m:t1 becomes group head again (liveness).
+  items.drop(keyed_key(n0))
+  w.read(fn() {
+    guard (body.row)("m:t1") is Some(r) && r.entry is .NoticeGroup(_) else { panic("m:t1 did not recover NoticeGroup") }
+  })
+  w.stop()
+  (body.rest_unwatched)()
+  era.dispose()
+}
