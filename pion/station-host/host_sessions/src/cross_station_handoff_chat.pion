@@ -459,13 +459,14 @@ fn try_submit_native_chat_handoff(
     exact_model: reason == "manual" && change.is_some(),
     refused, jobs_block, allow_active_jobs_leave, left_jobs_json, left_job_sources_json,
   }
-  if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
+  let automatic = reason != "manual" && reason != "model_change"
+  if !handoff_submit_start(w_opt, owner, pool, key, Job::HandoffWork(HandoffPoolJob::StartChat(job)), automatic) {
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_probing.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
     clear_handoff_stage(owner, key)
-    return Err("station connect pool is full; retry shortly")
+    return Err(HANDOFF_POOL_FULL_ERR)
   }
   Ok(token)
 }
@@ -786,7 +787,7 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
   let outcome = execute_native_chat_handoff_with(
     effective_job,
     fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None)
+      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None, timeout_ms=handoff_peer_ask_timeout_ms(req))
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     plugins=sched_plugins,
@@ -813,6 +814,7 @@ fn execute_native_chat_handoff_with(
   plugins~ : Option[host_plugins::SchedPlugins] = None,
   on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
+  let ask_fn = handoff_attempt_ask_with_describe_dedup(ask_fn)
   let fail_why = fn(err : String, why : String) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,

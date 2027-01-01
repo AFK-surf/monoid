@@ -1153,6 +1153,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if notices.save_delay(owner.mono_ms()) == 0L { notices.save_kept(due=true) }
         if notices.stops_delay(owner.mono_ms()) == 0L { notices.save_stops(due=true) }
+        let _ = handoff_poll_pool_wake(owner)
         if look_asked() {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

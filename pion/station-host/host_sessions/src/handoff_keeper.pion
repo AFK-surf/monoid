@@ -60,9 +60,19 @@ fn handoff_routes(
   stop : host_runtime::CancelToken,
   plane : host_mesh::PlaneInbox,
   box : host_runtime::Mailbox[Request],
+  describe_cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
 ) -> HandoffRoutes {
   let host = keeper.station
   let mut can_switch = false
+  let ask_describe = handoff_attempt_ask_with_describe_dedup(
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      match plane.ask_cancel_reply(stop, Some(ws), dest, req, None, timeout_ms=CONNECT_DESCRIBE_TIMEOUT_MS).result {
+        Ok(ans) => Ok(ans.json())
+        Err(e) => Err(e)
+      }
+    },
+    cache=describe_cache,
+  )
   let ask = fn(ch : String, tts : String, more : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
     let req = [("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]
     for kv in more { req.push(kv) }
@@ -71,8 +81,8 @@ fn handoff_routes(
       return plane.connector_ask(stop, ws, "connect.route", base_codec::json_obj(req))
     }
     if !can_switch {
-      match plane.ask_cancel_reply(stop, Some(ws), host, build_connect_describe_request(ws), None).result {
-        Ok(ans) if prop(ans.json(), "connectRouteCas") is Bool(true) => can_switch = true
+      match ask_describe(host, build_connect_describe_request(ws)) {
+        Ok(desc) if prop(desc, "connectRouteCas") is Bool(true) => can_switch = true
         Ok(_) => return Err("connect host " + host + " does not support connectRouteCas")
         Err(e) => return Err(e)
       }
