@@ -529,6 +529,11 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     }
   }
   let is_v2 = proto::connect_v2(m)
+  if is_v2 && instance_id == "" {
+    io_eprintln(w, "plugins: the connect of " + id + " requires an explicit connection; skipping singleton")
+    plugin_connect_ended(key, r)
+    return
+  }
   let caps : Array[String] = match m.contributes.connect {
     Some(cc) => cc.capabilities.copy()
     None => []

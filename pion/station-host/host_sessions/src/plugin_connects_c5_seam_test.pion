@@ -1047,3 +1047,63 @@ test "plugin_connects R4: plugin config JSON_MAX_NODES fails closed on save/veri
   c5_ck(plugin_connect_status_get(ws, inst_id) is None, "error status cleared after cancelled exit")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "connect v1.0 TOCTOU singleton guard and stale singleton move spool policy" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_v2_toctou"
+  let data = c5_mkdata("v2-toctou")
+  let (dc_wasm, dc_sha, dc_m_text, dc_m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  c5_ck(dc_m.wasm.sha256 == dc_sha, "testdata/connect_discord.wasm sha256 mismatch")
+  c5_install_many(data, ws, [(C5_DISC_ID, dc_m_text, dc_wasm)])
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+
+  // 1) Even if a singleton run thread starts after a plugin upgraded to v1.0 (instance_id == ""),
+  //    run_plugin_connect exits immediately without publishing meta/status or dialing out.
+  let run_key = plugin_connect_key(ws, C5_DISC_ID, dc_sha)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{
+    serial, ws, plugin_id: C5_DISC_ID, instance_id: "",
+    media_dir: plugin_media_dir_for(data, ws, C5_DISC_ID, ""),
+    inbox: host_plugins::ConnectInbox::new(),
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_state_begin(serial)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  run_plugin_connect(w, tools, run_key, ws, C5_DISC_ID, run, inbound, None, fn() { true }, instance_id="", data=data, home=ws)
+  c5_ck(run.ended.recv_timeout(1000L) is Ok(None), "singleton v1.0 exited immediately")
+  c5_ck(plugin_connect_status_get(ws, C5_DISC_ID, is_singleton=true) is None, "no singleton status published")
+  c5_ck(plugin_connect_run(ws, C5_DISC_ID, instance_id="") is None, "singleton removed from running map")
+  let (meta_v2, meta_caps) = plugin_connect_meta_get(serial)
+  c5_ck(!meta_v2 && meta_caps.length() == 0, "no v2 meta published for rejected singleton")
+  c5_ck(inbound.recv_timeout(10L) is Err(_), "zero inbound events delivered")
+
+  // 2) Stale v1.0 singleton claim move decision:
+  //    - runs_singleton=true -> Ok(true) (proceed to hand off)
+  //    - runs_singleton=false + empty spool -> Ok(false) (skip safely without blocking whole-station move)
+  //    - runs_singleton=false + pending spool -> Err (refuse move, preserve backlog)
+  //    - runs_singleton=false + corrupt spool -> Err (refuse move)
+  c5_ck(plugin_singleton_move_decision(data, ws, C5_DISC_ID, true) is Ok(true), "legacy singleton proceeds to handoff")
+  c5_ck(plugin_singleton_move_decision(data, ws, C5_DISC_ID, false) is Ok(false), "stale v1.0 singleton with empty spool skipped safely")
+
+  let stop_sp = host_runtime::CancelToken::new()
+  let in_sp : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let sp = p2b_open_ok(data, ws, "plugin:" + C5_DISC_ID, in_sp, stop_sp)
+  c5_ck(sp.enqueue(p2b_mk_ev(ws, "plugin:" + C5_DISC_ID, "ch-1", "ch-1", "m-1", "pending")) is Ok(_), "enqueue pending event")
+  sp.stop()
+  match plugin_singleton_move_decision(data, ws, C5_DISC_ID, false) {
+    Err(msg) => c5_ck(msg.contains("pending event"), "expected pending spool refusal, got: " + msg)
+    Ok(_) => panic("stale singleton with pending spool must refuse move")
+  }
+  let sp_path = plugin_inbound_spool_path(data, ws, "plugin:" + C5_DISC_ID)
+  c5_ck(station_sys::write_file_atomic(sp_path, "broken\n".to_bytes(), 384), "corrupt spool")
+  match plugin_singleton_move_decision(data, ws, C5_DISC_ID, false) {
+    Err(msg) => c5_ck(msg.contains("unreadable"), "expected unreadable spool refusal, got: " + msg)
+    Ok(_) => panic("stale singleton with corrupt spool must refuse move")
+  }
+  c5_ck(plugin_inbound_spool_remove(data, ws, "plugin:" + C5_DISC_ID).is_ok(), "clean spool")
+  c5_ck(plugin_singleton_move_decision(data, ws, C5_DISC_ID, false) is Ok(false), "after spool drained, stale singleton skipped")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

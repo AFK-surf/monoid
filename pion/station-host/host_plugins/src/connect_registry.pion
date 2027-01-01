@@ -195,9 +195,10 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
 }
 
-/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
-/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
-/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+/// `connect_runs` under `policy`: whether the effective manifest's legacy singleton connect runs here
+/// (`connect_here` and not `connect v1alpha2`/`v1.0`, which run only as explicit `kind: "plugin"` entries) is asked of
+/// the registry alone first, so one that does not has no module read, hashed or audited; then its module is checked
+/// (`load_entry`).
 pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
   let rk = match reckon(data, ws, policy, tally~) {
     Ok(rk) => rk
@@ -206,7 +207,7 @@ pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg:
   let runs = match rk.usable(id) {
     Ok(e) =>
     match effective_of(e) {
-      Some(m) => connect_here(m)
+      Some(m) => connect_here(m) && !proto::connect_v2(m)
       None => false
     }
     Err(_) => false

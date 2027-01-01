@@ -651,6 +651,27 @@ struct PluginHand {
   taken_in : () -> Bool
 }
 
+/// Refuses moving/skipping a legacy singleton whose inbound spool still has pending events or is unreadable.
+fn check_plugin_singleton_spool(data : String, ws : String, id : String) -> Result[Unit, String] {
+  let ids = if id.starts_with("plugin:") { [id] } else { [id, "plugin:" + id] }
+  for sid in ids {
+    match plugin_inbound_spool_state(data, ws, sid) {
+      Ok(0) => ()
+      Ok(n) => return Err("the plugin " + id + "'s inbound spool still has " + n.to_string() + " pending event(s); move refused")
+      Err(why) => return Err("the plugin " + id + "'s inbound spool is unreadable (" + why + "); move refused")
+    }
+  }
+  Ok(())
+}
+
+/// Decides whether a held legacy singleton claim should be handed over (`Ok(true)`), skipped safely (`Ok(false)`),
+/// or block the move (`Err`) because pending/unreadable inbound spool events remain.
+fn plugin_singleton_move_decision(data : String, ws : String, id : String, runs_singleton : Bool) -> Result[Bool, String] {
+  if runs_singleton { return Ok(true) }
+  check_plugin_singleton_spool(data, ws, id)?;
+  Ok(false)
+}
+
 /// Plugin `id`'s connect of `ws` handed to station `to` (the order above); why not, and then it runs here as before.
 fn hand_plugin_connect(data : String, here : String, home : String, ws : String, id : String, to : String, h : PluginHand) -> Result[Unit, String] {
   let known = plugin_known(id)
@@ -665,18 +686,7 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
     None => return Err("that station does not answer")
   }
   (h.pause)()
-  let spool_check : Result[Unit, String] = {
-    let mut err = ""
-    let ids = if id.starts_with("plugin:") { [id] } else { [id, "plugin:" + id] }
-    for sid in ids {
-      match plugin_inbound_spool_state(data, ws, sid) {
-        Ok(0) => ()
-        Ok(n) => { err = "the plugin " + id + "'s inbound spool still has " + n.to_string() + " pending event(s); move refused"; break }
-        Err(why) => { err = "the plugin " + id + "'s inbound spool is unreadable (" + why + "); move refused"; break }
-      }
-    }
-    if err == "" { Ok(()) } else { Err(err) }
-  }
+  let spool_check = check_plugin_singleton_spool(data, ws, id)
   let done = match spool_check {
     Err(e) => Err(e)
     Ok(_) => if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
@@ -710,7 +720,14 @@ fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String,
   let stayed : Array[(String, String)] = []
   for id in host_upkeep::plugin_connects_held(w, data, here, ws) {
     if only != "" && id != only { continue }
-    if !host_plugins::connect_runs(w, data, ws, id) { continue }
+    match plugin_singleton_move_decision(data, ws, id, host_plugins::connect_runs(w, data, ws, id)) {
+      Ok(true) => ()
+      Ok(false) => continue
+      Err(e) => {
+        stayed.push((id + "@" + PLUGIN_ORIGIN, e))
+        continue
+      }
+    }
     let hand = PluginHand::{
       ask: fn(rq) { ask_within(plane, ws, to, rq, PROBE_MS) },
       pause: fn() { pause_plugin_connect(w, ws, id) },
