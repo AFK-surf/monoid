@@ -1257,7 +1257,8 @@ fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summ
     ("chat_session", "")
   }
   let arm0 = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + id_idx + " WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
-  let arm1 = "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + sess_idx + " WHERE c.station = s.key AND c.session = k.value AND c.archived = 0" + sess_null + " AND c.id <> c.session"
+  let skip_direct = " AND NOT EXISTS (SELECT 1 FROM chat AS d INDEXED BY " + id_idx + " WHERE d.station = s.key AND d.archived = 0 AND d.id = k.value)"
+  let arm1 = "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + sess_idx + " WHERE c.station = s.key AND c.session = k.value AND c.archived = 0" + sess_null + " AND c.id <> c.session" + skip_direct
   (job_creator_sql(db, arm0 + " UNION ALL " + arm1, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
 }
 

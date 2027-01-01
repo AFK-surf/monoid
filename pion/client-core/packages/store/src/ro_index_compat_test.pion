@@ -121,3 +121,10 @@ test "chat_index_current accepts chat_listed_session whitespace/case/quoting var
     ric_must(!chat_index_current("chat_listed_session", v), "chat_index_current should reject: " + v)
   }
 }
+
+test "schema_object_state recognizes uppercase CHAT_LISTED_SESSION on chat" {
+  let upper = "CREATE INDEX \"CHAT_LISTED_SESSION\" ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"
+  ric_must(schema_object_state("index", "chat", "CHAT_LISTED_SESSION", upper) == Some(upper), "uppercase name keeps raw DDL for normalized check")
+  ric_must(schema_object_state("index", "CHAT", "CHAT_LISTED_SESSION", sqlite_kept_ddl(chat_listed_session_ddl())) == Some("match"), "uppercase name with canonical DDL matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_LISTED_SESSION", upper) == None, "wrong owner table still rejected")
+}

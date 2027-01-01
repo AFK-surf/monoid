@@ -360,6 +360,16 @@ test "listed bound: differential parity across small scan, led-dense point looku
     let dm_r = clb_snapshot(dense_db, batch, false)
     let ds_r = clb_snapshot(dense_db, batch, true)
     cor_must(sm == tm && ss == ts && dm_r == tm && ds_r == ts, "rand#" + trial.to_string() + " parity")
+    // Re-check ready `chat_listed_session` mode alongside the deferred fallback mode.
+    small_db.verified_tables.set("chat_listed_session", true)
+    dense_db.verified_tables.set("chat_listed_session", true)
+    let sm_r = clb_snapshot(small_db, batch, false)
+    let ss_r = clb_snapshot(small_db, batch, true)
+    let dm_rr = clb_snapshot(dense_db, batch, false)
+    let ds_rr = clb_snapshot(dense_db, batch, true)
+    cor_must(sm_r == tm && ss_r == ts && dm_rr == tm && ds_rr == ts, "rand#" + trial.to_string() + " ready parity")
+    small_db.verified_tables.remove("chat_listed_session")
+    dense_db.verified_tables.remove("chat_listed_session")
     if trial % 3 == 0 {
       small_db.verified_tables.remove("chat_counts")
       dense_db.verified_tables.remove("chat_counts")

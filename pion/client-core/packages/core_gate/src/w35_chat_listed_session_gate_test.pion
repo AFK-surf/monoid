@@ -363,13 +363,44 @@ fn w35l_fmt(label : String, m : W35LMetric) -> String {
   + "|us=" + m.us.to_string()
 }
 
+fn w35l_check_covering_explain(db : sql::Sql, stmt : String, param_json : String, label : String) -> Unit {
+  let chat_root = w35l_int(db, "SELECT rootpage FROM main.sqlite_master WHERE type = 'table' AND name = 'chat'")
+  w35l_must(chat_root > 0, label + ": chat rootpage must be > 0")
+  let ops = match db.all("EXPLAIN " + stmt, params=[base_codec::json_str(param_json)]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("w35_chat_listed_session_gate EXPLAIN: " + e.to_string())
+  }
+  let table_cursors : Map[Int, Bool] = Map::new()
+  // Track `chat` table cursors by `rootpage` and reject any `SeekRowid` or `Column` read on them.
+  // Note: SQLite 3.46.1 still emits a lazy `DeferredSeek(iIdxCur, 0, iTabCur)` stub on partial-index
+  // scans where `archived = 0` is only in `WHERE`, but performs zero table reads when no `Column`/`SeekRowid`
+  // executes on `iTabCur`.
+  for op in ops {
+    let opcode = sql::col_text(op, 1)
+    let p1 = sql::col_int(op, 2)
+    let p2 = sql::col_int(op, 3)
+    let p3 = sql::col_int(op, 4)
+    if (opcode == "OpenRead" || opcode == "OpenWrite") && p2 == chat_root && p3 == 0 {
+      table_cursors.set(p1, true)
+    } else if opcode == "Close" {
+      let _ = table_cursors.remove(p1)
+    } else if opcode == "SeekRowid" && table_cursors.contains(p1) {
+      panic("w35_chat_listed_session_gate: " + label + " unexpected SeekRowid on chat cursor " + p1.to_string())
+    } else if opcode == "Column" && table_cursors.contains(p1) {
+      panic("w35_chat_listed_session_gate: " + label + " unexpected Column on chat table cursor " + p1.to_string())
+    }
+  }
+}
+
 fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, W35LMetric, W35LMetric, W35LMetric, Int, Int) {
   let path = dir + "/acct-" + tag + ".db"
   let (mixed, direct) = match w35l_build_corpus(path, total_chats, 3) {
     Ok(p) => p
     Err(e) => panic("build " + tag + ": " + e)
   }
-  w35l_must(mixed.length() == 40, tag + ": exact 40 mixed targets")
+  let uniq_mixed : Map[String, Bool] = Map::new()
+  for t in mixed { uniq_mixed.set(store::listed_target_key(t.0, t.1), true) }
+  w35l_must(mixed.length() == 40 && uniq_mixed.length() == 40, tag + ": exact 40 unique deduplicated mixed targets, got " + mixed.length().to_string() + "/" + uniq_mixed.length().to_string())
 
   // (1) Upgraded open missing `chat_listed_session` (separate verification handle so measurement handles stay cold).
   let (ps_chk, _, db_chk, ran_open, open_us) = match w35l_open_existing(path) {
@@ -430,7 +461,7 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
   ps_bm.close()
   w35l_must(before_sum.scan_sql > 0, tag + ": baseline mixed summary should trigger scan_sql > 0")
   w35l_must(before_sum.hits == 32 && before_mat.hits == 32 && before_dir.hits == 32, tag + ": exact 32 hits")
-  w35l_must(before_sum.steps > 0L && before_mat.steps > 0L && before_sum.ops >= 0L && before_mat.ops >= 0L, tag + ": before non-negative ops & positive steps")
+  w35l_must(before_sum.steps > 0L && before_dir.steps > 0L && before_mat.steps > 0L && before_sum.ops >= 0L && before_dir.ops >= 0L && before_mat.ops >= 0L, tag + ": before non-negative ops & positive steps")
   w35l_say("W35L|" + tag + "|corpus=total:" + total_n.to_string() + ",active:" + active_n.to_string() + ",alias:" + alias_n.to_string() + "|upgrade_open_us=" + open_us.to_string() + "|conc_open_us=" + c_open_us.to_string() + "|before_sum_scan=" + before_sum.scan_sql.to_string())
   w35l_say(w35l_fmt(tag + ".before.summary_mixed", before_sum))
   w35l_say(w35l_fmt(tag + ".before.summary_direct", before_dir))
@@ -503,32 +534,30 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
   w35l_must(after_sum.scan_sql == 0 && after_sum.probe_sql == 0 && after_sum.point_sql == 1, tag + ": after summary mixed must be 0 scan, 0 probe, 1 UNION ALL point")
   w35l_must(after_dir.scan_sql == 0 && after_dir.probe_sql == 0 && after_dir.point_sql == 1, tag + ": after summary direct must be 0 scan, 0 probe, 1 UNION ALL point")
   w35l_must(after_mat.scan_sql == 0 && after_mat.probe_sql == 0 && after_mat.point_sql == 1, tag + ": after matches mixed must be 0 scan, 0 probe, 1 UNION ALL point")
-  w35l_must(after_sum.steps > 0L && after_mat.steps > 0L && after_sum.ops >= 0L && after_mat.ops >= 0L, tag + ": after non-negative ops & positive steps")
+  w35l_must(after_sum.steps > 0L && after_dir.steps > 0L && after_mat.steps > 0L && after_sum.ops >= 0L && after_dir.ops >= 0L && after_mat.ops >= 0L, tag + ": after non-negative ops & positive steps")
   w35l_must(after_sum.keys == before_sum.keys, tag + ": summary mixed exact full-record parity")
   w35l_must(after_dir.keys == before_dir.keys, tag + ": summary direct exact full-record parity")
   w35l_must(after_mat.keys == before_mat.keys, tag + ": matches mixed exact set parity")
 
-  // EQP & result checks before and after ANALYZE for the single `UNION ALL` SQL of BOTH summary and matches.
-  let param_sum = sql::SqlParam::Text(store::grouped_station_keys_json(mixed))
+  // EQP & EXPLAIN covering checks before and after ANALYZE for the single `UNION ALL` SQL of BOTH summary and matches.
+  let param_json = store::grouped_station_keys_json(mixed)
+  let param_sum = sql::SqlParam::Text(param_json)
   let eqp_sum = w35l_plan(db1m, trace_sum[0], [param_sum])
   let eqp_mat = w35l_plan(db1m, trace_mat[0], [param_sum])
   w35l_must(eqp_sum.contains("SEARCH c USING INDEX chat_listed_id") && eqp_sum.contains("SEARCH c USING INDEX chat_listed_session") && !eqp_sum.contains("SCAN c"), tag + " EQP sum UNION ALL: " + eqp_sum)
+  w35l_must(eqp_sum.index_of("SEARCH d USING COVERING INDEX chat_listed_id") >= 0 && eqp_sum.index_of("SEARCH d USING COVERING INDEX chat_listed_id") < eqp_sum.index_of("SEARCH c USING INDEX chat_listed_session"), tag + " EQP sum NOT EXISTS d before c: " + eqp_sum)
   w35l_must(eqp_mat.contains("USING INDEX chat_listed_id") || eqp_mat.contains("COVERING INDEX chat_listed_id"), tag + " EQP mat arm0: " + eqp_mat)
   w35l_must((eqp_mat.contains("USING INDEX chat_listed_session") || eqp_mat.contains("COVERING INDEX chat_listed_session")) && !eqp_mat.contains("SCAN c"), tag + " EQP mat arm1: " + eqp_mat)
-  match db1m.all("EXPLAIN " + trace_mat[0], params=[base_codec::json_str(store::grouped_station_keys_json(mixed))]) {
-    sql::SqlResult::Ok(ops) => {
-      for op in ops {
-        let opcode = sql::col_text(op, 1)
-        w35l_must(opcode != "SeekRowid", tag + " unexpected SeekRowid in matches UNION ALL")
-      }
-    }
-    sql::SqlResult::Err(e) => panic("w35_chat_listed_session_gate EXPLAIN: " + e.to_string())
-  }
+  w35l_must(eqp_mat.index_of("SEARCH d USING COVERING INDEX chat_listed_id") >= 0 && eqp_mat.index_of("SEARCH d USING COVERING INDEX chat_listed_id") < eqp_mat.index_of("chat_listed_session"), tag + " EQP mat NOT EXISTS d before c: " + eqp_mat)
+  w35l_check_covering_explain(db1m, trace_mat[0], param_json, tag + " pre-ANALYZE matches")
   match db1m.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.to_string()) }
   let eqp_sum_a = w35l_plan(db1m, trace_sum[0], [param_sum])
   let eqp_mat_a = w35l_plan(db1m, trace_mat[0], [param_sum])
   w35l_must(eqp_sum_a.contains("SEARCH c USING INDEX chat_listed_id") && eqp_sum_a.contains("SEARCH c USING INDEX chat_listed_session") && !eqp_sum_a.contains("SCAN c"), tag + " post-ANALYZE EQP sum: " + eqp_sum_a)
+  w35l_must(eqp_sum_a.index_of("SEARCH d USING COVERING INDEX chat_listed_id") >= 0 && eqp_sum_a.index_of("SEARCH d USING COVERING INDEX chat_listed_id") < eqp_sum_a.index_of("SEARCH c USING INDEX chat_listed_session"), tag + " post-ANALYZE EQP sum NOT EXISTS d before c: " + eqp_sum_a)
   w35l_must((eqp_mat_a.contains("USING INDEX chat_listed_id") || eqp_mat_a.contains("COVERING INDEX chat_listed_id")) && (eqp_mat_a.contains("USING INDEX chat_listed_session") || eqp_mat_a.contains("COVERING INDEX chat_listed_session")) && !eqp_mat_a.contains("SCAN c"), tag + " post-ANALYZE EQP mat: " + eqp_mat_a)
+  w35l_must(eqp_mat_a.index_of("SEARCH d USING COVERING INDEX chat_listed_id") >= 0 && eqp_mat_a.index_of("SEARCH d USING COVERING INDEX chat_listed_id") < eqp_mat_a.index_of("chat_listed_session"), tag + " post-ANALYZE EQP mat NOT EXISTS d before c: " + eqp_mat_a)
+  w35l_check_covering_explain(db1m, trace_mat[0], param_json, tag + " post-ANALYZE matches")
   let after_sum_a = w35l_measure_summary(ps1m, db1m, mixed, trace)
   let after_mat_a = w35l_measure_matches(ps1m, db1m, mixed, trace)
   w35l_must(after_sum_a.keys == before_sum.keys && after_mat_a.keys == before_mat.keys, tag + ": post-ANALYZE exact parity")
@@ -597,7 +626,7 @@ test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNIO
   w35l_must(m900.ops <= m300.ops + 4L, "matches 1x->3x ops O(1): " + m300.ops.to_string() + " -> " + m900.ops.to_string())
   w35l_must(m900.steps * 10L <= m300.steps * 12L + 200L, "matches 1x->3x steps O(1): " + m300.steps.to_string() + " -> " + m900.steps.to_string())
   w35l_must(a900.steps * 10L <= a300.steps * 12L + 200L, "summary 1x->3x steps O(1): " + a300.steps.to_string() + " -> " + a900.steps.to_string())
-  w35l_must(m900.steps <= 1200L, "cold matches_mixed UNION ALL steps ceiling: " + m900.steps.to_string())
+  w35l_must(m900.steps <= 1200L, "cold matches_mixed UNION ALL+NOT EXISTS steps ceiling: " + m900.steps.to_string())
   w35l_must(p900 > 0 && p900 <= 8, "900-chat chat_listed_session stays tiny (1..8 pages / <= 32 KB), got pages=" + p900.to_string())
   w35l_say("W35L|LOCK|p300=" + p300.to_string() + "|p900=" + p900.to_string() + "|sum_steps=" + a300.steps.to_string() + "->" + a900.steps.to_string() + "|mat_steps=" + m300.steps.to_string() + "->" + m900.steps.to_string())
 
@@ -717,6 +746,38 @@ test "w35l_legacy_compat: retired chat_listed lock-free and query_only=0 chat_ru
   }
   db_lro.close()
   ps_lro.close()
+
+  // (c) Uppercase equivalent index name `CHAT_LISTED_SESSION` on `chat`: reopen recognizes it as ready,
+  //     does NOT queue rebuild, writes 0 dirty pages, runs 0 DDL, and leaves `schema_version` unchanged.
+  let up_path = dir + "/acct-upper-idx.db"
+  let (up_mixed, _) = match w35l_build_corpus(up_path, 300, 3) { Ok(p) => p; Err(e) => panic(e) }
+  let ps_up_seed = match PhysSql::open(up_path) { Ok(p) => p; Err(e) => panic(e) }
+  let _ = match ps_up_seed.run_sql("CREATE INDEX \"CHAT_LISTED_SESSION\" ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session", []) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = match ps_up_seed.checkpoint_truncate() { Ok(_) => (); Err(e) => panic(e) }
+  let sv_up_before = match ps_up_seed.all_sql("PRAGMA schema_version", []) {
+    Ok(rs) if rs.length() == 1 => match rs[0] {
+      base_codec::Json::Arr(cols) => sql::col_int(cols, 0)
+      _ => panic("sv row shape")
+    }
+    Ok(_) => panic("sv rows count")
+    Err(e) => panic("sv query failed: " + e)
+  }
+  ps_up_seed.close()
+  let (ps_up, rt_up, db_up, ran_up, _) = match w35l_open_existing(up_path) { Ok(x) => x; Err(e) => panic("uppercase reopen: " + e) }
+  w35l_must(store::chat_listed_session_ready(db_up) && !db_up.indexes_later.contains("chat_listed_session"), "uppercase CHAT_LISTED_SESSION recognized as ready")
+  w35l_must(w35l_count_sql(ran_up, "CREATE INDEX") == 0 && w35l_count_sql(ran_up, "DROP INDEX") == 0 && ps_up.dirty_pages() == 0L, "uppercase CHAT_LISTED_SESSION open ran 0 DDL/dirty")
+  w35l_must(w35l_int(db_up, "PRAGMA schema_version") == sv_up_before, "uppercase CHAT_LISTED_SESSION keeps schema_version unchanged")
+  let core_up = sync::ClientCore::new("ws", "ws/s0", rt_up, db_up, noop_transport(), fn() -> Unit {})
+  let _ = core_up.set_db_account_sub("u-w35l-up")
+  core_up.maint_open()
+  w35l_must(!core_up.maint_has(store::maint_chat_index_task("chat_listed_session")), "uppercase CHAT_LISTED_SESSION does not queue rebuild")
+  match store::chat_listed_active_matches(db_up, up_mixed) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 32, "uppercase CHAT_LISTED_SESSION matches returned 32")
+    sql::SqlResult::Err(e) => panic("uppercase matches err: " + e.to_string())
+  }
+  core_up.stop()
+  db_up.close()
+  ps_up.close()
 
   phys_test_gone(dir)
 }

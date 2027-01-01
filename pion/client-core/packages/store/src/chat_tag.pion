@@ -996,8 +996,8 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   let names = chat_schema_indexes()
   // Read definitions only for indexes checked below. For the others only presence matters. One kept as this core makes
   // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
-  "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
-  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND (name IN ('" +
+  "SELECT name, CASE WHEN type <> 'index' OR name COLLATE NOCASE IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
+  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND (name COLLATE NOCASE IN ('" +
   names.join("','") + "') OR (tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')))) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
@@ -1129,10 +1129,8 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
                 Some(owner) if !ascii_lower_eq(tbl, owner) => continue
                 _ => ()
               }
-              if (n_lower == "chat_running" || n_lower == "chat_desk") && ascii_lower_eq(tbl, "chat") {
-                had.set(n_lower, v)
-                continue
-              }
+              had.set(n_lower, v)
+              continue
             }
             had.set(n, v)
           }

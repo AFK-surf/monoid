@@ -67,7 +67,7 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let s2 = sh.ran.length()
   let r_mix = cor_ok(store::chat_opened_summary_active(db, mixed, stats=Some(st_mix)))
   cor_must(sh.ran.length() - s2 == 1 && st_mix.point_sql == 1, "mixed runs 1 atomic UNION ALL SQL")
-  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && sh.ran[s2].contains("UNION ALL") && sh.ran[s2].contains("INDEXED BY chat_listed_session") && !sh.ran[s2].contains("chat_session"), "mixed uses chat_listed_id UNION ALL chat_listed_session")
+  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && sh.ran[s2].contains("UNION ALL") && sh.ran[s2].contains("NOT EXISTS (SELECT 1 FROM chat AS d INDEXED BY chat_listed_id") && sh.ran[s2].contains("INDEXED BY chat_listed_session") && !sh.ran[s2].contains("chat_session"), "mixed uses chat_listed_id UNION ALL chat_listed_session with NOT EXISTS skip")
   cor_must(r_mix.length() == 5, "mixed hits=5: " + r_mix.length().to_string())
   cor_must(r_mix.get(store::listed_target_key("ws/a", "s-alias-req")) is Some(ac) && ac.id == "c-alias-act", "alias resolved")
   cor_must(r_mix.get(store::listed_target_key("ws/a", "arch-x")) is Some(ax) && ax.id == "live-for-arch", "archived id falls back to active alias")
@@ -114,16 +114,28 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   db.verified_tables.set("chat_creator", true)
 
   // 4. EQP after ANALYZE stays driven by json_each on both branches (no reversed join / SCAN c), ready and deferred.
+  // Verify NOT EXISTS (`d`) is checked BEFORE probing `c` (`chat_listed_session` / `chat_session`) both pre- and post-ANALYZE.
+  let check_skip_order = fn(plan : String, sess_idx : String, label : String) -> Unit {
+    let pos_d = plan.index_of("SEARCH d USING COVERING INDEX chat_listed_id")
+    let pos_c = plan.index_of("SEARCH c USING INDEX " + sess_idx)
+    cor_must(pos_d >= 0 && pos_c >= 0 && pos_d < pos_c, label + " NOT EXISTS d must precede c (" + sess_idx + "): " + plan)
+  }
+  let s5_pre = sh.ran.length()
+  let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
+  let p_pre = clp_plan(db, sh.ran[s5_pre], sh.ran_params[s5_pre])
+  check_skip_order(p_pre, "chat_listed_session", "ready pre-ANALYZE")
   cor_ok(db.exec("ANALYZE"))
   let s6 = sh.ran.length()
   let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
   let p_all = clp_plan(db, sh.ran[s6], sh.ran_params[s6])
   cor_must(p_all.contains("SCAN s") && p_all.contains("SCAN k") && p_all.contains("SEARCH c USING INDEX chat_listed_id") && p_all.contains("SEARCH c USING INDEX chat_listed_session") && !p_all.contains("SCAN c"), "ready ANALYZE EQP: " + p_all)
+  check_skip_order(p_all, "chat_listed_session", "ready post-ANALYZE")
   db.verified_tables.remove("chat_listed_session")
   let s6d = sh.ran.length()
   let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
   let p_all_d = clp_plan(db, sh.ran[s6d], sh.ran_params[s6d])
   cor_must(p_all_d.contains("SCAN s") && p_all_d.contains("SCAN k") && p_all_d.contains("SEARCH c USING INDEX chat_listed_id") && p_all_d.contains("SEARCH c USING INDEX chat_session") && !p_all_d.contains("SCAN c"), "deferred ANALYZE EQP: " + p_all_d)
+  check_skip_order(p_all_d, "chat_session", "deferred post-ANALYZE")
 
   // 5. Single-snapshot atomicity: flipping `(id='arch-x', session='arch-x')` <-> `(id='live-for-arch', session='arch-x')`
   // executes inside ONE statement (`UNION ALL`), eliminating any split-SELECT miss window.
@@ -137,6 +149,69 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let r_atom_m2 = cor_ok(store::chat_listed_active_matches(db, [("ws/a", "arch-x")]))
   let r_atom_s2 = cor_ok(store::chat_opened_summary_active(db, [("ws/a", "arch-x")]))
   cor_must(sh.ran.length() - s_atom2 == 2 && r_atom_m2.length() == 1 && r_atom_s2.get(store::listed_target_key("ws/a", "arch-x")) is Some(ax1) && ax1.id == "arch-x", "after swap sees unarchived id in 1 SQL per API")
+
+  db.close()
+  sh.dispose()
+  let _ = unsafe { po_unlink((path + "\u{0}").as_cstr()) }
+  let _ = unsafe { po_unlink((path + "-wal\u{0}").as_cstr()) }
+  let _ = unsafe { po_unlink((path + "-shm\u{0}").as_cstr()) }
+  let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
+}
+
+test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases (ready and deferred)" {
+  let (sh, db, dir, path) = clp_open("clp-skip4100")
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','other','other','DirectOther',1,0,99.0,0,'{\"id\":\"other\",\"session\":\"other\",\"title\":\"DirectOther\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i <= 4100) " +
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) " +
+    "SELECT 'ws/a','alias-'||i,'other','Alias',1000+i,0,CAST(i AS REAL),0," +
+    "json_object('id','alias-'||i,'session','other','title','Alias','opener',json_object('led',json('true'))),NULL,1,8 FROM r"
+  ))
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 5000)), "4101 rows derived")
+  cor_ok(db.exec("COMMIT"))
+  let target = [("ws/a", "other")]
+
+  for ready_mode in [true, false] {
+    if ready_mode { db.verified_tables.set("chat_listed_session", true) } else { db.verified_tables.remove("chat_listed_session") }
+    let tag = if ready_mode { "ready" } else { "deferred" }
+
+    // Summary API: raw SQL returns strictly 1 row (NOT 4,101), constant O(1) VM steps.
+    let s0 = sh.ran.length()
+    let got_s = cor_ok(store::chat_opened_summary_active(db, target))
+    cor_must(sh.ran.length() - s0 == 1, tag + " summary 1 SQL")
+    let raw_s = cor_ok(db.all(sh.ran[s0], params=sh.ran_params[s0]))
+    cor_must(raw_s.length() == 1, tag + " summary raw SQL rows=" + raw_s.length().to_string() + " want 1")
+    cor_must(sh.ran_steps[s0] > 0L && sh.ran_steps[s0] <= 250L, tag + " summary steps O(1): " + sh.ran_steps[s0].to_string())
+    cor_must(got_s.get(store::listed_target_key("ws/a", "other")) is Some(hit) && hit.id == "other", tag + " summary picked direct id")
+
+    // Matches API: raw SQL returns strictly 1 row (NOT 4,101), constant O(1) VM steps.
+    let s1 = sh.ran.length()
+    let got_m = cor_ok(store::chat_listed_active_matches(db, target))
+    cor_must(sh.ran.length() - s1 == 1, tag + " matches 1 SQL")
+    let raw_m = cor_ok(db.all(sh.ran[s1], params=sh.ran_params[s1]))
+    cor_must(raw_m.length() == 1, tag + " matches raw SQL rows=" + raw_m.length().to_string() + " want 1")
+    cor_must(sh.ran_steps[s1] > 0L && sh.ran_steps[s1] <= 250L, tag + " matches steps O(1): " + sh.ran_steps[s1].to_string())
+    cor_must(got_m.length() == 1 && got_m[0] == ("ws/a", "other"), tag + " matches picked direct tuple")
+
+    // Verify EQP checks `d` (NOT EXISTS) before `c` (`chat_listed_session` / `chat_session`).
+    let plan = clp_plan(db, sh.ran[s1], sh.ran_params[s1])
+    let sess_idx = if ready_mode { "chat_listed_session" } else { "chat_session" }
+    let pd = plan.index_of("SEARCH d USING COVERING INDEX chat_listed_id")
+    let pc = plan.index_of("INDEX " + sess_idx)
+    cor_must(pd >= 0 && pc >= 0 && pd < pc, tag + " skip order d before c: " + plan)
+  }
+
+  // Archiving direct id 'other' re-enables arm1 alias resolution (picks lowest-ord active alias 'alias-1').
+  cor_ok(db.exec("UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id = 'other'"))
+  for ready_mode in [true, false] {
+    if ready_mode { db.verified_tables.set("chat_listed_session", true) } else { db.verified_tables.remove("chat_listed_session") }
+    let tag = if ready_mode { "ready" } else { "deferred" }
+    let got_a = cor_ok(store::chat_opened_summary_active(db, target))
+    cor_must(got_a.get(store::listed_target_key("ws/a", "other")) is Some(hit) && hit.id == "alias-1", tag + " archived direct id still resolves alias-1")
+    let got_am = cor_ok(store::chat_listed_active_matches(db, target))
+    cor_must(got_am.length() == 1 && got_am[0] == ("ws/a", "other"), tag + " archived direct id matches alias")
+  }
 
   db.close()
   sh.dispose()

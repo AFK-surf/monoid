@@ -348,8 +348,27 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   w216_expect(scan_span, "n.chat.opened_stats.plain_fb_rows", "1")
   w216_expect(scan_span, "n.chat.opened_stats.nonplain", "1")
 
-  // Overflow `moved` past MOVED_STATION_MOST to exercise `moved_over`.
+  // Ready-state counterpart: with `chat_listed_session` verified, the same 32 led children use single atomic UNION ALL point lookup.
   send(h, sess, "{\"id\":20,\"unsubscribe\":true}")
+  db.verified_tables.set("chat_listed_session", true)
+  let parent_pt = "{\"id\":\"parent-pt\",\"session\":\"parent-pt\",\"thread\":22,\"title\":\"Point Parent\",\"agents\":[],\"opened\":" + opened_json + "}"
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-pt',0,1.2,22,'parent-pt',100,'" + parent_pt + "',NULL,0,8)")
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',22,1,1,1,0,'chat','{\"id\":22,\"title\":\"Point Parent\",\"surface\":\"chat\"}')")
+  send(h, sess, "{\"id\":22,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":22,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let pt_fetch = ct_take(h, CT_EXPORT)
+  let pt_span = ct_named(ct_body(pt_fetch), "chat.open")
+  h.reply(pt_fetch, 200, "{}")
+  w216_expect_str(pt_span, "summary_mode", "point")
+  w216_expect(pt_span, "n.chat.opened_sql.point", "1")
+  w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.probe")
+  w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.scan")
+  w216_expect(pt_span, "n.chat.opened_sql.plain_fb", "1")
+  w216_expect(pt_span, "n.chat.opened_stats.plain_fb_rows", "1")
+  w216_expect(pt_span, "n.chat.opened_stats.nonplain", "1")
+
+  // Overflow `moved` past MOVED_STATION_MOST to exercise `moved_over`.
+  send(h, sess, "{\"id\":22,\"unsubscribe\":true}")
   mg_exec(
     db,
     "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " +
