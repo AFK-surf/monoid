@@ -885,6 +885,24 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
     self.pending_job_spawns.push(PendingJobSpawn::{ id: id, restarted: restarted, extra: extra, reply: reply })
     return
   }
+  match parse_remote_job_owner(j.session) {
+    Some((ws, peer, session)) => {
+      match rig_workspace_role(self.data, ws) {
+        WorkspaceRole::Rig(station_id) => {
+          match check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=false) {
+            Ok(()) => ()
+            Err(e) => { reply(Err(rpc_err(e))); return }
+          }
+        }
+        WorkspaceRole::Unknown(why) => {
+          reply(Err(rpc_err("cannot verify workspace role: " + why)))
+          return
+        }
+        WorkspaceRole::Full(_) | WorkspaceRole::OrgOneway(_, _) => ()
+      }
+    }
+    None => ()
+  }
   let exit = self.jobs.prepare_job_files(j)
   let command = if use_colab {
     colab_command(self.data,self.exe,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")

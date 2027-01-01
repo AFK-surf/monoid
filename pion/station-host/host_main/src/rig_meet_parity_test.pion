@@ -209,3 +209,20 @@ test "parity(rig-bootstrap-admission): RigHostOp bridge glue drops pin-less rig_
   let _ = station_sys::unlink(db_path)
   let _ = station_sys::rmdir(dir)
 }
+
+test "RigTell::on_reply retries on explicit DEVICES_ACTOR_BUSY_ERR preserving ended and stops on other refusals" {
+  let ended = base_codec::json_obj([("r1", base_codec::json_str("revoked"))])
+  let tell = RigTell::new("ws-1", "peer-1", Some(ended), 1000L)
+  let busy_reply = host_mesh::PeerReply::{ token: 0L, result: Err(host_devices::DEVICES_ACTOR_BUSY_ERR), unreached: false, stopped: false, stopping: false, refused: true, no_bytes: false }
+  debug_assert(tell.on_reply(Some(busy_reply), 1000L), "DEVICES_ACTOR_BUSY_ERR must trigger retry backoff")
+  debug_assert(
+    match tell.ended {
+      Some(e) => base_codec::json_stringify(e) == "{\"r1\":\"revoked\"}"
+      None => false
+    },
+    "ended outcome must remain intact across busy retry",
+  )
+  debug_assert(tell.due == 2000L, "retry scheduled with backoff")
+  let refused_reply = host_mesh::PeerReply::{ token: 0L, result: Err("refused"), unreached: false, stopped: false, stopping: false, refused: true, no_bytes: false }
+  debug_assert(!tell.on_reply(Some(refused_reply), 2000L), "non-busy refusal must stop immediately")
+}

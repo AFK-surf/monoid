@@ -157,8 +157,13 @@ fn RigTell::on_reply(self : RigTell, reply : Option[host_mesh::PeerReply], now :
         self.due = now
         return now < self.until
       }
-      // Explicit peer refusal (`!unreached`, 1:1 with Node `error instanceof Refused`) stops immediately.
-      if r.result.is_ok() || !r.unreached { false } else { self.retry(now) }
+      // Retry on unreachable peers or explicit devices-actor busy so `ended` outcomes are preserved.
+      // Other explicit peer refusals stop immediately (1:1 with Node `error instanceof Refused`).
+      match r.result {
+        Ok(_) => false
+        Err(e) if r.unreached || e == host_devices::DEVICES_ACTOR_BUSY_ERR => self.retry(now)
+        Err(_) => false
+      }
     }
   }
 }

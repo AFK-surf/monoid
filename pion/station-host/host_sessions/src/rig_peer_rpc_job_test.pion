@@ -1,0 +1,435 @@
+// Zero-sleep unit tests for `Job::RigPeerRpc` WaitPool offload, enqueue-time deadline, post-queue
+// shutdown wording (with explicit `on_enter` sync point), `spawn_job` fail-closed authorization
+// gate against real `DevicesService`, pure-rig non-blocking `software_reqs`, and single-RPC
+// `reconcile_rig_jobs_budgeted` (`AllowAll` / `AllowRunningOnly` / `DenyAll` / `Transient` /
+// `BudgetExhausted` + starvation-free `after_owner` cursor with `j0` kept live).
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_sessions_host"
+import "station_sys"
+
+test "handle_rig_rpc_request skips cancelled, enqueues FIFO synchronously, honors enqueue deadline, and refuse_wait_job reports queued stop" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("rig-peer-rpc-job")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  let plane = host_mesh::PlaneInbox::new()
+  let body = "{\"method\":\"rig.describe\"}"
+  let make_req = fn() -> host_mesh::PeerRequest {
+    host_mesh::PeerRequest::local("ws1", "peer-b", body, plane)
+  }
+
+  let empty_waits = WaitPool::new(1, 1)
+  handle_rig_rpc_request(None, Some(plane), make_req(), empty_waits)
+  debug_assert(
+    plane.recv_next(0L) is Ok(Some(Answered(_, Err("rig devices service unavailable"), _))),
+    "missing devices answers immediately",
+  )
+
+  let mut svc_opt : Option[host_devices::DevicesService] = None
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws1", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    svc_opt = Some(svc.clone())
+    let waits = WaitPool::new(1, 1)
+
+    let cancelled_req = make_req()
+    cancelled_req.cancel()
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), cancelled_req, waits)
+    debug_assert(waits.held.load() == 0, "cancelled request must not reserve a WaitPool slot")
+    debug_assert(plane.recv_next(0L) is Err(_), "cancelled request must not send a reply")
+
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(waits.held.load() == 1, "queued on WaitPool without blocking caller")
+    debug_assert(plane.recv_next(0L) is Err(_), "no reply sent before worker runs")
+
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err("station busy"), _))),
+      "full WaitPool answers station busy",
+    )
+
+    waits.stop()
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))),
+      "stopped WaitPool answers station stopping before enqueue",
+    )
+
+    match waits.queue.try_recv() {
+      Ok(Some(Job::RigPeerRpc(job))) => {
+        debug_assert(job.reply.recv_timeout(2000L) is Ok(Some(Ok("{}"))), "FIFO enqueue happened on caller thread")
+        debug_assert(job_kind(Job::RigPeerRpc(job)) == "RigPeerRpc", "job_kind reports RigPeerRpc")
+        refuse_wait_job(Job::RigPeerRpc(job))
+      }
+      _ => panic("expected queued RigPeerRpc job")
+    }
+    debug_assert(
+      match plane.recv_next(0L) {
+        Ok(Some(Answered(_, Err(msg), _))) => msg == host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR && msg.contains("may have been applied")
+        _ => false
+      },
+      "refuse_wait_job after enqueue must report may have been applied",
+    )
+
+    let expired_job = RigPeerRpcJob::{
+      reply: Channel::new(1),
+      plane: Some(plane),
+      req: make_req(),
+      deadline_ms: clock_monotonic_us() / 1000L - 10L,
+      on_enter: None,
+    }
+    let t0_ms = clock_monotonic_us() / 1000L
+    expired_job.run(fn() { false })
+    debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "expired deadline must return immediately")
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err(e), _))) && e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR,
+      "expired deadline answers DEVICES_ACTOR_TIMEOUT_ERR",
+    )
+    svc.stop()
+  })
+  match svc_opt { Some(svc) => svc.release(w); None => () }
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(root), "remove temp dir")
+}
+
+test "handle_rig_rpc_request completes rig.describe asynchronously, attaches host metadata, and WaitPool::stop interrupts active wait with on_enter sync" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("rig-peer-rpc-async")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  ds_write(
+    root + "/mesh/cloud.json",
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"workspace\":\"ws1\",\"access\":\"oneway\",\"org\":{\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"ws1\"]}}",
+  )
+  let plane = host_mesh::PlaneInbox::new()
+  let _ = plane.set_host_software(base_codec::json_obj([("id", base_codec::json_str("station")), ("version", base_codec::json_str("1.0.0"))]))
+  let _ = plane.set_host_network(base_codec::json_obj([("dht", base_codec::json_bool(false)), ("dhtDefault", base_codec::json_bool(false)), ("dhtEnvOff", base_codec::json_bool(false))]))
+  let gate : Channel[Result[String, (Int, String)]] = Channel::new(1)
+  let answers : Channel[(Int, String)] = Channel::new(1)
+  let _ = answers.send((200, "{}"))
+
+  let mut svc_opt : Option[host_devices::DevicesService] = None
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws1", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    svc_opt = Some(svc.clone())
+    let waits = WaitPool::new(1, 2, name="waits")
+    waits.start(w, s, None, devices=Some(svc.clone()))
+    debug_assert(
+      waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate, paths: [].to_imm(), to: ClearAnswer::Chan(answers) })),
+      "hold single worker behind gate channel",
+    )
+    let req = host_mesh::PeerRequest::local("ws1", "peer-b", "{\"method\":\"rig.describe\"}", plane)
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), req, waits)
+    debug_assert(plane.recv_next(0L) is Err(_), "handle_rig_rpc_request returned before worker replied")
+
+    let _ = gate.send(Ok("{}"))
+    let _ = answers.recv()
+    match plane.recv_next(5000L) {
+      Ok(Some(Answered(_, Ok(ans), _))) => {
+        debug_assert(ans.result.contains("\"managed\":\"org\""), "rig.describe body present: " + ans.result)
+        debug_assert(ans.result.contains("\"software\":{\"id\":\"station\",\"version\":\"1.0.0\"}"), "software attached: " + ans.result)
+        debug_assert(ans.result.contains("\"network\":{\"dht\":false,\"dhtDefault\":false,\"dhtEnvOff\":false}"), "network attached: " + ans.result)
+      }
+      Ok(Some(Answered(_, Err(e), _))) => panic("unexpected rig.describe error: " + e)
+      _ => panic("timed out waiting for async rig.describe reply")
+    }
+
+    let entered : Channel[Unit] = Channel::new(1)
+    let never_reply : Channel[Result[String, String]] = Channel::new(1)
+    let job = RigPeerRpcJob::{
+      reply: never_reply,
+      plane: Some(plane),
+      req: host_mesh::PeerRequest::local("ws1", "peer-b", "{\"method\":\"rig.describe\"}", plane),
+      deadline_ms: clock_monotonic_us() / 1000L + 30000L,
+      on_enter: Some(entered),
+    }
+    debug_assert(waits.submit(Job::RigPeerRpc(job)), "submit waiting RigPeerRpcJob")
+    debug_assert(entered.recv_timeout(2000L) is Ok(Some(_)), "worker entered recv_rig_reply_until before stop")
+    let t0_ms = clock_monotonic_us() / 1000L
+    waits.stop()
+    match plane.recv_next(1500L) {
+      Ok(Some(Answered(_, Err(msg), _))) => {
+        debug_assert(msg == host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR, "unexpected stop err: " + msg)
+        debug_assert(clock_monotonic_us() / 1000L - t0_ms < 1000L, "real WaitPool::stop() must interrupt active wait promptly")
+      }
+      _ => panic("WaitPool::stop() did not answer active RigPeerRpcJob")
+    }
+    svc.stop()
+  })
+  match svc_opt { Some(svc) => svc.release(w); None => () }
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(root), "remove temp dir")
+}
+
+test "reconcile single RPC handles AllowAll/AllowRunningOnly/DenyAll/Transient/BudgetExhausted and prevents starvation with j0 live" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("rig-busy-semantics")
+  ds_write(
+    dir + "/mesh/cloud.json",
+    "{\"workspace\":\"w\",\"station\":\"here\",\"rig\":{\"owner\":\"owner\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+  )
+  let req = base_codec::json_obj([("method", base_codec::json_str("task.run")), ("session", base_codec::json_str("s1"))])
+  debug_assert(
+    check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) { Err(host_devices::DEVICES_ACTOR_BUSY_ERR) }) == Err(host_devices::DEVICES_ACTOR_BUSY_ERR),
+    "inbound gate must fail closed on busy",
+  )
+  debug_assert(
+    check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) { Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR) }) == Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR),
+    "inbound gate must fail closed on timeout",
+  )
+
+  let jobs_same = activity_test_jobs(dir)
+  debug_assert(
+    jobs_same.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("p-started", None, false),
+      session: "remote:w:peer:same",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(123),
+    }),
+    "register p-started",
+  )
+  debug_assert(
+    jobs_same.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("p-prod-queued", None, false),
+      session: "remote:w:peer:same",
+      state: station_jobs::JobState::Running,
+      queued: true,
+      pgid: None,
+    }),
+    "register p-prod-queued",
+  )
+  let calls : Array[String] = []
+  let stops_allow : Array[String] = []
+  let _ = reconcile_rig_jobs_budgeted(jobs_same, fn(_ws, _peer, s, _dl) {
+    calls.push(s)
+    ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll)
+  }, fn(id) { stops_allow.push(id) })
+  debug_assert(calls.length() == 1 && stops_allow.length() == 0, "AllowAll keeps both jobs in 1 call")
+
+  calls.clear()
+  let stops_run_only : Array[String] = []
+  let _ = reconcile_rig_jobs_budgeted(jobs_same, fn(_ws, _peer, s, _dl) {
+    calls.push(s)
+    ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowRunningOnly)
+  }, fn(id) { stops_run_only.push(id) })
+  debug_assert(calls.length() == 1 && stops_run_only == ["p-prod-queued"], "AllowRunningOnly stops unstarted Running+queued+no-pgid and keeps started")
+
+  calls.clear()
+  let stops_deny : Array[String] = []
+  let _ = reconcile_rig_jobs_budgeted(jobs_same, fn(_ws, _peer, s, _dl) {
+    calls.push(s)
+    ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+  }, fn(id) { stops_deny.push(id) })
+  debug_assert(calls.length() == 1 && stops_deny == ["p-prod-queued", "p-started"], "DenyAll stops both unstarted and started in 1 call")
+
+  // BudgetExhausted stops nothing and does NOT advance cursor.
+  let stops_budget : Array[String] = []
+  let after_budget = reconcile_rig_jobs_budgeted(jobs_same, fn(_ws, _peer, _s, _dl) {
+    ReconcileOutcome::BudgetExhausted
+  }, fn(id) { stops_budget.push(id) }, after_owner="remote:w:peer:prev", budget_ms=2000L)
+  debug_assert(stops_budget.length() == 0 && after_budget == "remote:w:peer:prev", "BudgetExhausted must keep jobs and cursor")
+
+  // Codex Astra starvation counterexample with j0 KEPT LIVE during pass 2, then removed for wrap-around pass 3.
+  let jobs_starve = activity_test_jobs(dir)
+  for pair in [("ja", "remote:w:peer:a"), ("jb", "remote:w:peer:b")] {
+    debug_assert(
+      jobs_starve.load_from_store(station_jobs::JobRecord::{
+        ..d8p_job_record(pair.0, None, false),
+        session: pair.1,
+        state: station_jobs::JobState::Running,
+        queued: false,
+        pgid: Some(100),
+      }),
+      "register " + pair.0,
+    )
+  }
+  let q1 : Array[String] = []
+  let after1 = reconcile_rig_jobs_budgeted(jobs_starve, fn(_ws, _peer, session, _dl) {
+    q1.push(session)
+    ReconcileOutcome::Transient
+  }, fn(_id) { () }, after_owner="", budget_ms=2000L)
+  debug_assert(q1 == ["a"] && after1 == "remote:w:peer:a", "pass 1 stops after a transient")
+
+  // Keep j0 live in [0, a, b]: pass 2 must still visit b next (neither 0 nor a).
+  debug_assert(
+    jobs_starve.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("j0", None, false),
+      session: "remote:w:peer:0",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(200),
+    }),
+    "insert live owner 0",
+  )
+  let q2 : Array[String] = []
+  let after2 = reconcile_rig_jobs_budgeted(jobs_starve, fn(_ws, _peer, session, _dl) {
+    q2.push(session)
+    ReconcileOutcome::Transient
+  }, fn(_id) { () }, after_owner=after1, budget_ms=2000L)
+  debug_assert(q2 == ["b"] && after2 == "remote:w:peer:b", "pass 2 with j0 live must advance to b: " + q2.join(","))
+
+  jobs_starve.forget(["j0"])
+  let q3 : Array[String] = []
+  let after3 = reconcile_rig_jobs_budgeted(jobs_starve, fn(_ws, _peer, session, _dl) {
+    q3.push(session)
+    ReconcileOutcome::Transient
+  }, fn(_id) { () }, after_owner=after2, budget_ms=2000L)
+  debug_assert(q3 == ["a"] && after3 == "remote:w:peer:a", "pass 3 wraps cleanly to a: " + q3.join(","))
+
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(dir), "remove temp dir")
+}
+
+test "Remoting::spawn_job fence replay fails closed with real DevicesService and serve_rig_only rejects full software_reqs" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("spawn-gate-and-sw-full")
+  let data = root + "/data"
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let spawned : Array[String] = []
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Err("stubbed spawn")
+    },
+    spawn_proc_log: None,
+    kill_handle: fn(_ : station_sys::ChildProcess, _ : Int, _ : Bool) -> Int { 0 },
+    group_alive_handle: None,
+    close_handle: fn(_ : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_ : Int, _ : Int, _ : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_ : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("tok-gate") },
+  }
+  let st = ds_open_station("spawn-gate", data, [1700000000000L], 0L, 1L)
+  ds_write(
+    data + "/mesh/cloud.json",
+    "{\"workspace\":\"ws-rig\",\"station\":\"here\",\"rig\":{\"owner\":\"owner\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+  )
+  let mut svc_opt : Option[host_devices::DevicesService] = None
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: "ws-rig", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    svc_opt = Some(svc.clone())
+    let custom_jobs = station_jobs::JobManager::new(
+      data + "/jobs",
+      station_jobs::sys_fs(),
+      backend,
+      "",
+      fn(_ : String, _ : String) -> Unit {},
+      fn(_ : station_jobs::JobRecord) -> Unit {},
+    )
+    custom_jobs.fence_pending = true
+    let rem = open_remoting_opt(
+      Some(w),
+      st.engine,
+      data,
+      "",
+      0,
+      st.db,
+      custom_jobs,
+      InboxNotices::new(),
+      Some(st.plane),
+      st.requests,
+      st.admin,
+      None,
+      devices=Some(svc.clone()),
+      rig_only=true,
+      now_fn=fn() -> Int64 { 1700000000000L },
+    )
+    let mut new_res : Option[Result[base_codec::Json, String]] = None
+    rem.new_job([
+      base_codec::json_str("remote:ws-rig:peer1:sess1"),
+      base_codec::json_str("task"),
+      base_codec::json_str("echo hi"),
+      base_codec::json_str(""),
+      base_codec::json_null(),
+      base_codec::json_bool(false),
+      base_codec::json_str("job_rig_fence"),
+      base_codec::json_null(),
+      base_codec::json_null(),
+    ], fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      new_res = Some(match r { Ok(v) => Ok(v); Err(e) => Err(e.message) })
+    })
+    debug_assert(new_res is Some(Ok(_)), "new_job succeeded")
+    let mut replay_err = ""
+    rem.spawn_job("job_rig_fence", false, base_codec::json_obj([]), fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      match r {
+        Ok(_) => panic("expected real DevicesService refusal on rig workspace without grant")
+        Err(e) => replay_err = e.message
+      }
+    })
+    debug_assert(replay_err == "", "fence pending defers spawn until set_job_fence")
+    rem.set_job_fence(None)
+    debug_assert(replay_err == "rig not active in workspace", "real DevicesService fence replay refused: " + replay_err)
+    debug_assert(spawned.length() == 0, "spawn_proc must not be called when rig gate refuses")
+
+    // Stopped real DevicesService also fails closed on fence replay.
+    svc.stop()
+    custom_jobs.fence_pending = true
+    custom_jobs.fence_resolved = false
+    let mut stopped_err = ""
+    rem.spawn_job("job_rig_fence", false, base_codec::json_obj([]), fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      match r {
+        Ok(_) => panic("expected stopped DevicesService refusal")
+        Err(e) => stopped_err = e.message
+      }
+    })
+    rem.set_job_fence(None)
+    debug_assert(stopped_err == "devices actor stopped", "stopped DevicesService fence replay refused: " + stopped_err)
+    debug_assert(spawned.length() == 0, "spawn_proc still never called")
+  })
+  match svc_opt { Some(svc) => svc.release(w); None => () }
+
+  ds_write(
+    data + "/mesh/cloud.json",
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"workspace\":\"ws1\",\"access\":\"oneway\",\"org\":{\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"ws1\"]}}",
+  )
+  let sw_ch : Channel[host_mesh::PeerRequest] = Channel::new(1)
+  let plane = host_mesh::PlaneInbox::new()
+  debug_assert(sw_ch.try_send(host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"rig.software\"}", plane)) is Ok(true), "fill software_reqs")
+  let rig = RigRemoting::{
+    remote: st.remoting,
+    peer_in: st.remoting.peer_in,
+    sent: Mutex::new(Map::new()),
+    commands: Channel::new(2),
+    software_reqs: sw_ch,
+  }
+  let t0_ms = clock_monotonic_us() / 1000L
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"rig.software\"}", plane))
+  debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "full software_reqs must not block")
+  debug_assert(
+    plane.recv_next(0L) is Ok(Some(Answered(_, Err("rig is busy; retry shortly"), _))),
+    "full software_reqs answers busy",
+  )
+  sw_ch.close()
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

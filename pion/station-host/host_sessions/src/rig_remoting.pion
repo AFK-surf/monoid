@@ -114,6 +114,7 @@ fn check_rig_session_grant_auth(
   touch : Bool,
   peer_rev_seq~ : Int64 = 0L,
   for_running~ : Bool = false,
+  timeout_ms~ : Int64 = host_devices::RIG_SESSION_ACCESS_TIMEOUT_MS,
 ) -> Result[Unit, String] {
   if session.length() == 0 {
     return Err("missing session")
@@ -122,7 +123,7 @@ fn check_rig_session_grant_auth(
     Some(d) => d
     None => return Err("rig devices service unavailable")
   }
-  dev.check_rig_session_access(ws, station_id, peer, session, touch, peer_rev_seq=peer_rev_seq, for_running=for_running)
+  dev.check_rig_session_access(ws, station_id, peer, session, touch, peer_rev_seq=peer_rev_seq, for_running=for_running, timeout_ms=timeout_ms)
 }
 
 /// Authoritative per-request rig-workspace gate shared by whole/mixed hosts and pure rigs.
@@ -135,6 +136,19 @@ pub fn check_rig_peer_gate(
   peer : String,
   request : base_codec::Json,
   allow_rig : Bool = false,
+) -> Result[Bool, String] {
+  check_rig_peer_gate_with(data, ws, peer, request, allow_rig, fn(station_id, ws, peer, session, peer_rev_seq) {
+    check_rig_session_grant_auth(devices, station_id, ws, peer, session, true, peer_rev_seq=peer_rev_seq)
+  })
+}
+
+fn check_rig_peer_gate_with(
+  data : String,
+  ws : String,
+  peer : String,
+  request : base_codec::Json,
+  allow_rig : Bool,
+  check_grant : (String, String, String, String, Int64) -> Result[Unit, String],
 ) -> Result[Bool, String] {
   let method = station_common::json_str_field(request, "method").unwrap_or("")
   let station_id = match rig_workspace_role(data, ws) {
@@ -164,7 +178,7 @@ pub fn check_rig_peer_gate(
       }
       _ => 0L
     }
-    check_rig_session_grant_auth(devices, station_id, ws, peer, session, true, peer_rev_seq=peer_rev_seq)?
+    check_grant(station_id, ws, peer, session, peer_rev_seq)?
   }
   Ok(true)
 }
@@ -211,52 +225,39 @@ fn Remoting::has_active_rig_jobs(self : Remoting) -> Bool {
 }
 
 /// Renew idle grants while tasks are active. The decision is shared only within
-/// this pass and only by jobs with the exact same remote owner.
+/// this pass and only by jobs with the exact same remote owner, capped by a total
+/// wall-clock budget with a resumable cursor so a slow devices actor cannot stall the loop.
 fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   // Keep the workspace role for this pass only. Each session still needs its own grant.
   let roles : Map[String, WorkspaceRole] = Map::new()
-  reconcile_rig_jobs(self.jobs, fn(ws : String, peer : String, session : String) -> Bool {
+  let next = reconcile_rig_jobs_budgeted(self.jobs, fn(ws : String, peer : String, session : String, deadline_ms : Int64) -> ReconcileOutcome {
     let role = match roles.get(ws) {
       Some(r) => r
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
-      WorkspaceRole::OrgOneway(_, _) => true
-      WorkspaceRole::Full(_) => true
-      WorkspaceRole::Unknown(_) => false
-      WorkspaceRole::Rig(station_id) =>
-      check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=true) is Ok(_)
+      WorkspaceRole::OrgOneway(_, _) | WorkspaceRole::Full(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll)
+      WorkspaceRole::Unknown(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+      WorkspaceRole::Rig(station_id) => {
+        let rem = deadline_ms - clock_monotonic_us() / 1000L
+        if rem <= 0L { return ReconcileOutcome::BudgetExhausted }
+        let dev = match self.devices {
+          Some(d) => d
+          None => return ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+        }
+        let call_timeout = if rem < RECONCILE_RIG_ONE_TIMEOUT_MS { rem } else { RECONCILE_RIG_ONE_TIMEOUT_MS }
+        match dev.check_rig_session_reconcile_access(ws, station_id, peer, session, true, timeout_ms=call_timeout) {
+          Ok(decision) => ReconcileOutcome::Decision(decision)
+          Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => ReconcileOutcome::Transient
+          Err(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+        }
+      }
     }
   }, fn(id : String) -> Unit {
     let _ = hosts.jobs.stop(id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-  })
-}
-
-fn reconcile_rig_jobs(
-  jobs : station_jobs::JobManager,
-  allowed : (String, String, String) -> Bool,
-  stop : (String) -> Unit,
-) -> Unit {
-  let checked : Map[String, Bool] = Map::new()
-  for j in jobs.active_remote_jobs() {
-    // Stopping the previous job may already have ended or replaced this one.
-    if !(j.state is Running || j.state is Queued) { continue }
-    match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
-    let (ws, peer, session) = match parse_remote_job_owner(j.session) {
-      Some(t) => t
-      None => continue
-    }
-    let still_ok = match checked.get(j.session) {
-      Some(v) => v
-      None => {
-        let ok = allowed(ws, peer, session)
-        checked.set(j.session, ok)
-        ok
-      }
-    }
-    if !still_ok { stop(j.id) }
-  }
+  }, after_owner=self.rig_reconcile_after_owner, budget_ms=RECONCILE_RIG_PASS_BUDGET_MS)
+  self.rig_reconcile_after_owner = next
 }
 
 fn spawn_rig_spool_checker_worker(
@@ -322,24 +323,6 @@ fn Remoting::start_rig(self : Remoting, spool_gate : Option[host_mesh::SpoolGate
   }
 }
 
-fn handle_rig_rpc_request(devices : Option[host_devices::DevicesService], plane : Option[host_mesh::PlaneInbox], req : host_mesh::PeerRequest) -> Unit {
-  let dev = match devices {
-    Some(d) => d
-    None => { req.answer(Err("rig devices service unavailable")); return }
-  }
-  match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
-    Ok(raw) => {
-      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-      let is_desc = req.method() == "rig.describe"
-      let load = if is_desc { match plane { Some(p) => p.host_load_said(); None => None } } else { None }
-      let software = if is_desc { match plane { Some(p) => p.host_software_said(); None => None } } else { None }
-      let network = if is_desc { match plane { Some(p) => p.host_network_said(); None => None } } else { None }
-      req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software, network=network), None)))
-    }
-    Err(e) => req.answer(Err(e))
-  }
-}
-
 /// What `rig.describe` answers (rig/module.ts `#withLoad`): how this rig is, with how busy its machine is as the
 /// sampler last said it, its latest `"station"` software line, and its network settings; a rig of another workspace (`{}`) says nothing either.
 pub fn rig_described_with_load(described : base_codec::Json, load : Option[base_codec::Json], software~ : Option[base_codec::Json] = None, network~ : Option[base_codec::Json] = None) -> base_codec::Json {
@@ -401,17 +384,28 @@ fn run_rig_software_request(
   plane : Option[host_mesh::PlaneInbox],
   updates : Option[host_upkeep::UpdatesDoor],
   req : host_mesh::PeerRequest,
+  stop : host_runtime::CancelToken,
 ) -> Unit {
+  if req.is_cancelled() { req.discard_spool(); return }
+  if host_runtime::cancelled(stop) { req.answer(Err("rig stopping")); return }
   let dev = match devices {
     Some(d) => d
     None => { req.answer(Err("rig devices service unavailable")); return }
   }
-  let verified = match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(v) => v
-      Err(_) => { req.answer(Err("invalid software verification response")); return }
+  let verified = match dev.handle_rig_peer_rpc_bounded(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer, is_stopping=fn() { host_runtime::cancelled(stop) || req.is_cancelled() }) {
+    Ok(raw) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      if host_runtime::cancelled(stop) { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+      match base_codec::json_parse(raw) {
+        Ok(v) => v
+        Err(_) => { req.answer(Err("invalid software verification response")); return }
+      }
     }
-    Err(e) => { req.answer(Err(e)); return }
+    Err(e) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      req.answer(Err(e))
+      return
+    }
   }
   let action = field(verified, "action")
   let auto_opt = match base_codec::json_get(verified, "auto") {
@@ -453,17 +447,28 @@ fn run_rig_network_request(
   devices : Option[host_devices::DevicesService],
   plane : Option[host_mesh::PlaneInbox],
   req : host_mesh::PeerRequest,
+  stop : host_runtime::CancelToken,
 ) -> Unit {
+  if req.is_cancelled() { req.discard_spool(); return }
+  if host_runtime::cancelled(stop) { req.answer(Err("rig stopping")); return }
   let dev = match devices {
     Some(d) => d
     None => { req.answer(Err("rig devices service unavailable")); return }
   }
-  let verified = match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(v) => v
-      Err(_) => { req.answer(Err("invalid network verification response")); return }
+  let verified = match dev.handle_rig_peer_rpc_bounded(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer, is_stopping=fn() { host_runtime::cancelled(stop) || req.is_cancelled() }) {
+    Ok(raw) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      if host_runtime::cancelled(stop) { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+      match base_codec::json_parse(raw) {
+        Ok(v) => v
+        Err(_) => { req.answer(Err("invalid network verification response")); return }
+      }
     }
-    Err(e) => { req.answer(Err(e)); return }
+    Err(e) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      req.answer(Err(e))
+      return
+    }
   }
   let dht = match base_codec::json_get(verified, "dht") {
     Some(Bool(b)) => b
@@ -514,13 +519,24 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
     Ok(false) => { req.answer(Err("rig not active in workspace")); return }
   }
   if req.method() == "rig.software" || req.method() == "rig.network" {
-    if !self.software_reqs.send(req) {
-      req.answer(Err("rig stopping"))
+    match self.software_reqs.try_send(req) {
+      Ok(true) => ()
+      Ok(false) => {
+        req.discard_spool()
+        req.answer(Err("rig stopping"))
+      }
+      Err(_) => {
+        req.discard_spool()
+        req.answer(Err(if host_runtime::cancelled(self.remote.stop_tok) { "rig stopping" } else { "rig is busy; retry shortly" }))
+      }
     }
     return
   }
   if req.method().starts_with("rig.") {
-    handle_rig_rpc_request(remote.devices, remote.plane, req)
+    match remote.place_waits {
+      Some(waits) => handle_rig_rpc_request(remote.devices, remote.plane, req, waits)
+      None => req.answer(Err("rig stopping"))
+    }
     return
   }
   if req.method().starts_with("vault.") {
@@ -642,7 +658,7 @@ pub fn run_rig_remoting(
       while true {
         match software_reqs.recv() {
           None => break
-          Some(req) => if req.is_cancelled() { req.discard_spool() } else if req.method() == "rig.network" { run_rig_network_request(w, data, sw_devs, Some(plane), req) } else { run_rig_software_request(w, data, sw_devs, Some(plane), updates, req) }
+          Some(req) => if req.is_cancelled() { req.discard_spool() } else if req.method() == "rig.network" { run_rig_network_request(w, data, sw_devs, Some(plane), req, stop) } else { run_rig_software_request(w, data, sw_devs, Some(plane), updates, req, stop) }
         }
       }
     })
@@ -735,6 +751,7 @@ pub fn run_rig_remoting(
       }
     }
     host_runtime::cancel(stop)
+    host_runtime::cancel(remoting.stop_tok)
     waits.stop()
     drain_rig_stopping(remoting, requests, upkeep_gate)
     commands.close()
