@@ -343,7 +343,7 @@ fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase
     Some(o) if o.session.starts_with("new:") => {
       for d in cur_days {
         for it in d.items {
-          if it.client_key == o.session {
+          if it.client_key == o.session && (r.session.starts_with("new:") || it.id == "" || it.id.starts_with("new:")) {
             return "r/" + sfbase::row_name(it)
           }
         }
@@ -427,8 +427,11 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // its days in the order shown, and its rows by their names: worked out once as what is read, or the hand on it,
   // changes (held_order), what its lines and rows read
   let ordered : signals::Signal[Array[sfbase::ChatDay]] = signals::signal([])
-  let active_highlight_key = signals::computed(fn(_) {
-    active_row_key_in(ordered.get(), resolved_open_chat(src), open_chat())
+  let active_pending_key = signals::computed(fn(_) {
+    match open_chat() {
+      Some(orig) if orig.session.starts_with("new:") => active_row_key_in(ordered.get(), resolved_open_chat(src), Some(orig))
+      _ => ""
+    }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let group_is_collapsed = fn(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
     !loose_bare_alone(ds, gk) && sfbase::group_collapsed(src, id, gk)
@@ -1442,7 +1445,13 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/sidebar_node.mbt:984:15-992:6@stillfail")
     let item = fn() { now.get() }
-    let on = fn() { active_highlight_key.get() == key() }
+    let on = fn() {
+      match open_chat() {
+        Some(orig) if orig.session.starts_with("new:") => active_pending_key.get() == key()
+        Some(r) => sfbase::row_is(item(), r)
+        Option::None => false
+      }
+    }
     // (gone from the list: its line closing its room where it was (the list's `goes`), drawn as it was; archived from
     // it, its line kept, the row's own node showing its tray there, till that is over and its room closes so)
     // (a mouse's row dragged into a folder: folder_drag's)

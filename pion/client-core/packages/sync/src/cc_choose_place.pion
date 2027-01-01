@@ -1198,7 +1198,7 @@ fn ClientCore::rebind_pending_station(self : ClientCore, op : PendingChatOp, the
   let _ = self.local_outbox.remove_queued_pending(old_st, key)
   self.local_outbox.queue_pending(next_op)
   self.local_outbox.rebind_pending_trace(old_st, there, key)
-  self.rebind_pending_open_chat(old_st, there, key)
+  self.sync_pending_open_stations([old_st, there])
   let _ = self.composers.move_draft(old_st, there, key)
   self.folder_order_station_moved(old_st, there, key)
   self.rows_memo.invalidate_station(old_st, keep_row_span=true, archived=false)

@@ -25,17 +25,12 @@ fn ClientCore::upgrade_to_formal_session(self : ClientCore, station : String, id
   id_or_sess
 }
 
-fn ClientCore::resolve_pending_focus_made(self : ClientCore, ws : String, eff_st : String, key : String, chat_json : base_codec::Json, window : Int64) -> Option[(String, String, String)] {
-  // 1. Prefer an already-resolved formal session from outbox/DB or an already-promoted pending entry.
+fn ClientCore::resolve_pending_focus_made(self : ClientCore, ws : String, eff_st : String, key : String, chat_json : base_codec::Json) -> Option[(String, String, String)] {
+  // 1. Prefer an already-resolved formal session from outbox/DB.
   match self.resolve_made_pending_session(eff_st, key) {
     Some((made_sess, _)) if made_sess.length() > 0 && !made_sess.starts_with("new:") =>
     return Some((ws, eff_st, self.upgrade_to_formal_session(eff_st, made_sess)))
     _ => ()
-  }
-  match self.pending_open_promoted_for(eff_st, key, window) {
-    Some((pws, pst, pkey)) =>
-    return Some((pws, pst, self.upgrade_to_formal_session(pst, pkey)))
-    None => ()
   }
   // 2. Look up by thread: prefer stored formal `session` via parse_chat_session_thread, then made_here, then rec.id.
   match base_codec::json_get(chat_json, "thread") {
@@ -66,64 +61,27 @@ fn ClientCore::resolve_pending_focus_made(self : ClientCore, ws : String, eff_st
 
 fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
   let window = focus_window_of(params)
-  let before_eff : Map[String, Option[(String, String)]] = Map::new()
+  let touched : Array[String] = []
   let touch_ws = fn(ws : String) {
-    if ws.length() > 0 && !before_eff.contains(ws) {
-      before_eff.set(ws, self.effective_open_now(ws))
-    }
+    if ws.length() > 0 && !touched.contains(ws) { touched.push(ws) }
   }
-  let notify_eff = fn(skip : Array[String]) {
-    for ws in self.pending_open_changed_ws(before_eff) {
-      if !skip.contains(ws) { self.chats_grouped_said_again(ws, open_only=true) }
-    }
-  }
-  if j_bool(params, "closed") {
-    match self.chats_windows.pending_open_chat.get(window) {
-      Some(e) => {
-        touch_ws(e.ws)
-        let _ = self.clear_pending_open_window(window)
-        notify_eff([])
-      }
-      None => ()
-    }
-    return
-  }
-  let mut cleared_pending = false
-  match base_codec::json_get(params, "left") {
-    Some(l) => match (nc_chat_of(l), self.chats_windows.pending_open_chat.get(window)) {
-      (Some(left), Some(e)) => {
-        let sess = left.session.unwrap_or("")
-        let eff_left_st = if sess.starts_with("new:") {
-          self.resolve_pending_station(left.station, sess).unwrap_or(left.station)
-        } else {
-          left.station
-        }
-        let canon = canonical_station(e.ws, eff_left_st)
-        let st_hit = e.station == eff_left_st || (canon.length() > 0 && e.station == canon)
-        let key_hit = sess.length() > 0 && (sess == e.key || sess == e.orig_key)
-        if st_hit && key_hit {
-          touch_ws(e.ws)
-          let _ = self.clear_pending_open_window(window)
-          cleared_pending = true
-        }
-      }
-      _ => ()
-    }
+  match self.notices.windows.get(window) {
+    Some(f) => match self.focus_window_ws(f) { Some(ws) => touch_ws(ws); None => () }
     None => ()
   }
-  let chat_is_null = match base_codec::json_get(params, "chat") {
-    Some(base_codec::Json::Null) => true
-    _ => false
-  }
-  if chat_is_null {
-    match self.chats_windows.pending_open_chat.get(window) {
-      Some(e) => {
-        touch_ws(e.ws)
-        let _ = self.clear_pending_open_window(window)
-        cleared_pending = true
+  if j_bool(params, "closed") {
+    for win in self.notices.windows.keys() {
+      match self.notices.windows.get(win) {
+        Some(f) => match f.chat {
+          Some(ch) if ch.session.unwrap_or("").starts_with("new:") =>
+          match self.focus_window_ws(f) { Some(ws) => touch_ws(ws); None => () }
+          _ => ()
+        }
+        None => ()
       }
-      None => ()
     }
+    self.sync_pending_open_ws(touched, [], None)
+    return
   }
   let chat = present_focus_place(params)
   let opened = match chat {
@@ -145,53 +103,41 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   }
   let clear = proto_str(params, "newChat").unwrap_or("")
   let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
-  if opened.is_none() && !may_clear && !cleared_pending { return }
+  if may_clear { touch_ws(clear) }
+  match opened {
+    Some((ws, _, _)) => touch_ws(ws)
+    None => ()
+  }
+  if opened.is_none() && !may_clear {
+    self.sync_pending_open_ws(touched, [], None)
+    return
+  }
   let mut persist_open : Option[(String, String, String)] = None
   let chat_json = base_codec::json_get(params, "chat").unwrap_or(base_codec::Json::Null)
   match opened {
-    Some((ws, station, key)) if station != "" => {
-      touch_ws(ws)
-      match self.chats_windows.pending_open_chat.get(window) {
-        Some(prev) => touch_ws(prev.ws)
-        None => ()
-      }
+    Some((ws, station, key)) if station != "" && !self.other_window_focused_in_ws(window, ws) => {
       if key.starts_with("new:") {
-        match self.resolve_pending_focus_made(ws, station, key, chat_json, window) {
+        match self.resolve_pending_focus_made(ws, station, key, chat_json) {
           Some((mws, mst, formal)) => {
             touch_ws(mws)
-            let _ = self.clear_pending_open_window(window)
-            let _ = self.clear_pending_open_matching(mst, key)
-            self.bump_formal_open_seq(mws)
             persist_open = Some((mws, mst, formal))
           }
-          None => self.set_pending_open_chat(window, ws, station, key, key)
+          None => ()
         }
       } else {
-        let _ = self.clear_pending_open_window(window)
-        self.bump_formal_open_seq(ws)
         persist_open = Some((ws, station, key))
       }
     }
     _ => ()
   }
-  if may_clear {
-    touch_ws(clear)
-    match self.chats_windows.pending_open_chat.get(window) {
-      Some(e) if e.ws == clear => {
-        let _ = self.clear_pending_open_window(window)
-      }
-      _ => ()
-    }
-    self.bump_formal_open_seq(clear)
-  }
   if persist_open.is_none() && !may_clear {
-    notify_eff([])
+    self.sync_pending_open_ws(touched, [], None)
     return
   }
   let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => {
-      notify_eff([])
+      self.sync_pending_open_ws(touched, [], None)
       return
     }
   }
@@ -211,7 +157,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     if base_codec::json_get(legacy, clear).is_some() { legacy = with_field(legacy, clear, None) }
   }
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) {
-    notify_eff([])
+    self.sync_pending_open_ws(touched, [], None)
     return
   }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
@@ -226,13 +172,18 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let _ = doc_guard.settle(self.db)
   let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
   match self.commit_prefs_doc(next, defer_commit=true) {
-    Err(_) => return
+    Err(_) => {
+      self.sync_pending_open_ws(touched, [], None)
+      return
+    }
     Ok(_) => ()
   }
+  let mut keep_last_group_ws : Option[String] = None
   if plain && self.prefs_override.is_none() && pref_guard.is_current(self.db) && doc_guard.step(self.db, 1L) {
     if self.advance_group_account_doc(before_group, doc_guard.gens[0]) && self.chats_windows.last_group is Some(g) {
       let (_, place) = chats_collapsed_of(next, g.ws)
       g.place = self.effective_open_chat_for_ws(g.ws, place)
+      keep_last_group_ws = Some(g.ws)
     }
   } else { self.chats_windows.last_group = None }
   // The router holds both the primary subscription and each peer shadow.
@@ -253,7 +204,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
       self.chats_grouped_said_again(clear, open_only=true)
     }
   }
-  notify_eff(notified)
+  self.sync_pending_open_ws(touched, notified, keep_last_group_ws)
 }
 
 fn present_focus_place(params : base_codec::Json) -> Option[(String, String)] {

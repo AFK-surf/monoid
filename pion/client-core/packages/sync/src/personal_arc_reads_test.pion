@@ -769,6 +769,7 @@ test "personal Arc: closing or abandoning window 2 pending chat unblocks window 
   gp_must(pa_group_has_id(vc, "unclassified", "old-u0") && !pa_group_has_id(vc, "unclassified", "new:w2-null"), "chat:null on window 2 must unblock old-u0: " + base_codec::json_stringify(vc))
   // (d) pending_gone on window 2 unblocks old-u0 too
   open_pend(4, "new:w2-gone")
+  let _ = core.local_outbox.remove_queued_pending(st0, "new:w2-gone")
   let t_g = ChatTally::new()
   let s_g = StationTally::new()
   let _ = core.tally_station_event(s_g, t_g, CoreEvent::OverlayRolledBack(st0, "new:w2-gone", "session.new", "pending_gone", ""))
@@ -828,15 +829,17 @@ test "personal Arc: multi-window focus sequence keeps newer formal focus over st
   let v1 = arc_groups_of(core, 14, 30)
   gp_must(pa_group_has_id(v1, "unclassified", "c-mw-b") && !pa_group_has_id(v1, "unclassified", "new:mw-a"), "newer formal B must beat stale W1 pending A: " + base_codec::json_stringify(v1))
 
-  // Switch back to W1 and re-report the SAME pending A -> must switch effective open back to A and invalidate last_group.
-  let _ = core.handle_wire("{\"id\":15,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"new:mw-a\"}}}")
+  // Switch back to W1 (focused: true) -> must switch effective open back to A and invalidate last_group.
+  let _ = core.handle_wire("{\"id\":15,\"call\":\"client.focus\",\"params\":{\"window\":2,\"focused\":false}}")
+  let _ = core.handle_wire("{\"id\":150,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"new:mw-a\"}}}")
   rt.run_ready()
   let _ = core.drain_frame()
   let v2 = arc_groups_of(core, 16, 30)
   gp_must(pa_group_has_id(v2, "unclassified", "new:mw-a") && !pa_group_has_id(v2, "unclassified", "c-mw-b"), "re-reporting W1 pending A must switch back to A: " + base_codec::json_stringify(v2))
 
-  // Switch back to W2 and re-report the SAME formal B (kept == before in prefs!) -> must switch back to B.
-  let _ = core.handle_wire("{\"id\":17,\"call\":\"client.focus\",\"params\":{\"window\":2,\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"c-mw-b\"}}}")
+  // Switch back to W2 (focused: true) -> must switch back to B.
+  let _ = core.handle_wire("{\"id\":17,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":false}}")
+  let _ = core.handle_wire("{\"id\":170,\"call\":\"client.focus\",\"params\":{\"window\":2,\"focused\":true,\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"c-mw-b\"}}}")
   rt.run_ready()
   let _ = core.drain_frame()
   let v3 = arc_groups_of(core, 18, 30)
@@ -886,4 +889,115 @@ test "personal Arc: focus_chat repeat with id != session resolves formal session
   core.rows_memo.invalidate_station(st0, keep_row_span=false, archived=false)
   let v_cold = arc_groups_of(core, 12, 30)
   gp_must(pa_group_has_id(v_cold, "unclassified", "c-diff") && present::cj_arr(pa_find_group(v_cold, "unclassified"), "items").length() == 1, "cold SQL open_cand id!=session must show 1 row c-diff: " + base_codec::json_stringify(v_cold))
+}
+
+test "personal Arc: persistent chats sub respects focused priority, background progress, refocus without chat, and close fallback" {
+  let rt = effect::Runtime::new()
+  let now = 1790000500000L
+  let st0 = DL_ST
+  let rows : Array[base_codec::Json] = [
+    personal_row(gp_chat("old-f0", 1, "f0", now - 50000L)),
+    personal_row(gp_chat("formal-b", 2, "", now - 60000L)),
+  ]
+  let (core, _) = ok_core(rt, rows)
+  let _ = gp_call(core, 1, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f0\",\"name\":\"F0\"}")
+  pa_collapse(core, 2, "\\\"folder:f0\\\",\\\"unclassified\\\"")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+
+  // Persistent grouped chats subscription.
+  let _ = core.handle_wire("{\"id\":80,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"limit\":30}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let latest_unclass = fn() -> base_codec::Json {
+    let mut last = base_codec::json_null()
+    for ev in core.drain_pending_wire_events() {
+      match base_codec::json_parse(ev.0) {
+        base_codec::JsonParseResult::Ok(j) if ch_s(j, "id") == "80" =>
+        match base_codec::json_get(j, "value") {
+          Some(v) => last = v
+          None => ()
+        }
+        _ => ()
+      }
+    }
+    last
+  }
+  let _ = latest_unclass()
+
+  let ask = base_codec::json_obj([("runtime", base_codec::json_str("codex"))])
+  let _ = core.local_outbox.ask_new_chat(rt, "new:fp-a", ask, now + 1L, st0, dispatch=false)
+  let _ = core.local_outbox.pending_queue("new:fp-a", base_codec::json_obj([("idem", base_codec::json_str("m-fp-a")), ("text", base_codec::json_str("hi"))]), now + 1L)
+
+  // 1) W1 pending A (focused:true) -> W2 formal B (focused:true, W1 focused:false) -> W1 background seen/endSeq (no focused).
+  let _ = core.handle_wire("{\"id\":10,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\",\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"new:fp-a\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v0 = latest_unclass()
+  gp_must(pa_group_has_id(v0, "unclassified", "new:fp-a"), "W1 pending A focused first: " + base_codec::json_stringify(v0))
+
+  let _ = core.handle_wire("{\"id\":11,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":false}}")
+  let _ = core.handle_wire("{\"id\":12,\"call\":\"client.focus\",\"params\":{\"window\":2,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\",\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"formal-b\"}}}")
+  let _ = core.handle_wire("{\"id\":13,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"new:fp-a\",\"end\":true,\"endSeq\":3,\"seen\":3}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v1 = latest_unclass()
+  gp_must(pa_group_has_id(v1, "unclassified", "formal-b") && !pa_group_has_id(v1, "unclassified", "new:fp-a"), "W1 background seen/endSeq must keep formal-b: " + base_codec::json_stringify(v1))
+
+  // 2) W1 pure refocus {window:1, focused:true, visible:true, workspace:OPS_WS} (no chat) switches back to A.
+  let _ = core.handle_wire("{\"id\":14,\"call\":\"client.focus\",\"params\":{\"window\":2,\"focused\":false}}")
+  let _ = core.handle_wire("{\"id\":15,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\"}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v2 = latest_unclass()
+  gp_must(pa_group_has_id(v2, "unclassified", "new:fp-a") && !pa_group_has_id(v2, "unclassified", "formal-b"), "W1 pure refocus without chat must switch back to new:fp-a: " + base_codec::json_stringify(v2))
+
+  // 3) Refocus W2 (focused:true) -> close foreground W2 ({window:2, closed:true}) falls back to W1's A.
+  let _ = core.handle_wire("{\"id\":16,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":false}}")
+  let _ = core.handle_wire("{\"id\":17,\"call\":\"client.focus\",\"params\":{\"window\":2,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\"}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v3 = latest_unclass()
+  gp_must(pa_group_has_id(v3, "unclassified", "formal-b"), "W2 refocus brings back formal-b: " + base_codec::json_stringify(v3))
+
+  let _ = core.handle_wire("{\"id\":18,\"call\":\"client.focus\",\"params\":{\"window\":2,\"closed\":true}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v4 = latest_unclass()
+  gp_must(pa_group_has_id(v4, "unclassified", "new:fp-a") && !pa_group_has_id(v4, "unclassified", "formal-b"), "closing foreground W2 must fall back to W1's new:fp-a: " + base_codec::json_stringify(v4))
+}
+
+test "personal Arc: restored unlisted made pending populates made_here and keyless id!=session shared row clears it" {
+  let rt = effect::Runtime::new()
+  let now = 1790000600000L
+  let st0 = DL_ST
+  let (core, _) = ok_core(rt, [])
+  let pk = "new:restore-keyless"
+  let row_json = base_codec::json_obj([
+    ("station", base_codec::json_str(st0)),
+    ("clientKey", base_codec::json_str(pk)),
+    ("title", base_codec::json_str("Restored")),
+    ("createdAt", base_codec::json_int64(now)),
+    ("made", base_codec::json_arr([
+      base_codec::json_str("chat:rk-1"),
+      base_codec::json_int(777),
+    ])),
+    ("listed", base_codec::json_bool(false)),
+    ("queue", base_codec::json_arr([])),
+  ])
+  let _ = core.db.run_typed(
+    "INSERT OR REPLACE INTO pending (station, key, json) VALUES (?1, ?2, ?3)",
+    [sql::SqlParam::Text(st0), sql::SqlParam::Text(pk), sql::SqlParam::Text(base_codec::json_stringify(row_json))],
+  )
+  core.local_outbox.load_from_db()
+  gp_must(core.local_outbox.made_here_target(st0, pk) == Some(("chat:rk-1", 777)), "restored unlisted made pending must populate made_here")
+  gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")) == Some(pk), "unlisted_made_pending indexed by session")
+
+  let shared = present::cj_with(personal_row(gp_chat("rk-1", 777, "", now + 5L)), "session", base_codec::json_str("chat:rk-1"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(shared) }]) }
+    None => panic("no stream")
+  }
+  gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")).is_none(), "keyless id!=session shared row must reconcile unlisted_made_pending")
 }

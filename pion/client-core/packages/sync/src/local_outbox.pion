@@ -642,10 +642,11 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
             match op.made {
               // (made and its row here already, archived or not, or handed on by its station: listed, so it is never
               // looked for again)
-              Some((ms, _)) if ms.length() > 0 =>
+              Some((ms, mth)) if ms.length() > 0 =>
               if self.made_shown_elsewhere(op, ms) {
                 self.mark_pending_listed(op)
               } else {
+                if mth > 0 { self.remember_made_here(op.station, mth, ms, op.client_key) }
                 self.unlisted_made_pending.set(station_item_key(op.station, ms), op.client_key)
               }
               _ => ()

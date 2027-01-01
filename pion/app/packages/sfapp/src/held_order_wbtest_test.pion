@@ -583,3 +583,63 @@ test "sidebar hover: same-station formal id beats cross-station new: clientKey a
     panic("expected [a@ws/s1, x] with z dropped, got " + held_ids(got2).join(","))
   }
 }
+
+///|
+test "sidebar hover: keyless id != session handoff matches by unique formal session" {
+  fresh_app()
+  let k = "held/id-ne-session-keyless"
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["chat:c-1"]),
+    chat_count: 2,
+    day_breaks: [(0, "今天"), (1, "昨天")],
+    items: [
+      held_new_item("ws/s1", "chat:c-1", "new:k-sess"),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  ignore(sfbase::held_order(k, d0, false))
+  let landed = sfbase::ChatItem::{ ..held_new_item("ws/s1", "c-1", ""), session: "chat:c-1" }
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["c-1"]),
+    chat_count: 3,
+    day_breaks: [(0, "今天")],
+    items: [
+      held_new_item("ws/s1", "brand_new", ""),
+      landed,
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  let got = sfbase::held_order(k, d1, true, hover=true)
+  if held_ids(got) != ["c-1", "x"] || got[0].items[0].session != "chat:c-1" || got[0].day_breaks != d0[0].day_breaks {
+    panic("expected [c-1(session=chat:c-1), x] keeping day_breaks, got " + held_ids(got).join(","))
+  }
+}
+
+///|
+test "sidebar hover: dual-formal cross-station new: clientKey does not steal archived row slot" {
+  fresh_app()
+  let k = "held/dual-formal-new-ck"
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 2,
+    day_breaks: [(0, "今天"), (1, "昨天")],
+    items: [
+      held_new_item("ws/s1", "a", "new:k-dual"),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  ignore(sfbase::held_order(k, d0, false))
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["b"]),
+    chat_count: 2,
+    day_breaks: [(0, "今天")],
+    items: [
+      held_new_item("ws/s2", "b", "new:k-dual"),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  let got = sfbase::held_order(k, d1, true, hover=true)
+  if held_ids(got) != ["x"] || got[0].items[0].station != "ws/s1" {
+    panic("expected [x@ws/s1] with A archived and B held back, got " + held_ids(got).join(","))
+  }
+}

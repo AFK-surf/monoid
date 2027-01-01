@@ -827,6 +827,8 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   let fresh_ck : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let fresh_ck_dup : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let fresh_id : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let fresh_sess : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let fresh_sess_dup : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let meta : collections::OrderedMap[String, ChatDay] = collections::ordered_map_new()
   let row_day : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let index_day_breaks = fn(d : ChatDay, overwrite : Bool) {
@@ -865,6 +867,10 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         }
       }
       if item.id != "" && !item.id.starts_with("new:") { fresh_id.set(item.station + "/" + item.id, item) }
+      if item.session != "" && !item.session.starts_with("new:") {
+        let sk = item.station + "/" + item.session
+        if collections::ordered_map_contains_mapkey(fresh_sess, sk) { fresh_sess_dup.set(sk, true) } else { fresh_sess.set(sk, item) }
+      }
     }
   }
   let held : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -877,7 +883,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   let mut kept_absent = 0
   // A row a collapsed (or just collapsed or opened) group takes from the core is shown there alone, whichever group
   // came first or still holds it: no other group keeps it by `fresh`.
-  let (fresh_claimed, matched_fresh) = held_match_rows(shown, meta, here_set, fresh, fresh_id, fresh_ck, fresh_ck_dup)
+  let (fresh_claimed, matched_fresh) = held_match_rows(shown, meta, here_set, fresh, fresh_id, fresh_sess, fresh_sess_dup, fresh_ck, fresh_ck_dup)
   for d in shown {
     if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
       fresh_keys.set(d.key, true)

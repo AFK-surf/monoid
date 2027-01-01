@@ -1279,7 +1279,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
         None => ()
       }
     }
-    if made_for_origin.length() > 0 { self.promote_pending_open_chat(st, from_st, want_sess, ckey, made_for_origin) }
+    if made_for_origin.length() > 0 { self.sync_pending_open_stations(match from_st { Some(o) => [o, st]; None => [st] }) }
     match from_st { Some(origin) => self.notify_pending_from_station(st, want_sess, made_for_origin, origin); None => () }
     self.notify_pending_key_subs(st, want_sess)
     let key = page_session(self.page_station(st), want_sess)
