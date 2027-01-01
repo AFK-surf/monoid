@@ -134,6 +134,17 @@ fn mark_thread(mark : SharedMarkChange) -> Option[Int64] {
   base_codec::parse_int64_str(key)
 }
 
+fn unread_null_last_seq_sql(c : String) -> String { "CASE WHEN json_valid(" + c + ") THEN (json_type(" + c + ", '$.unread') IS NULL AND json_type(" + c + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + c + ", '$.last.seq')) = 'integer') ELSE 0 END" }
+let UN_W : String = "archived = 0 AND thread IS NOT NULL AND unread IS NULL AND "
+let UN_CW : String = "c.archived = 0 AND c.thread IS NOT NULL AND c.unread IS NULL AND " + unread_null_last_seq_sql("c.json")
+let UN_P : String = "SELECT 1 FROM chat WHERE station = ?1 AND " + UN_W + unread_null_last_seq_sql("json") + " LIMIT 9"
+let UN_JC : String = "SELECT DISTINCT c.thread, sm.v FROM chat AS c CROSS JOIN shared_mark AS sm ON sm.station = c.station AND sm.kind = 'read' AND sm.k = CAST(c.thread AS TEXT) WHERE c.station = ?1 AND " + UN_CW
+let UN_JM : String = "SELECT DISTINCT c.thread, sm.v FROM shared_mark AS sm CROSS JOIN chat AS c ON c.station = sm.station AND c.thread = CAST(sm.k AS INTEGER) WHERE sm.station = ?1 AND sm.kind = 'read' AND CAST(CAST(sm.k AS INTEGER) AS TEXT) = sm.k AND " + UN_CW
+
+let UN_MK : String = "SELECT 1 FROM shared_mark WHERE station = ?1 AND kind = 'read' LIMIT "
+let UN_MK1 : String = UN_MK + "1"
+let UN_MK9 : String = UN_MK + "9"
+
 fn StationEvents::backfill_unread_null_in_burst(
   self : StationEvents,
   burst : sql::Burst,
@@ -146,49 +157,20 @@ fn StationEvents::backfill_unread_null_in_burst(
   // (2) `shared_mark` PK `(station, kind='read')` (`LIMIT 9` only when `chat` has >= 9 candidates).
   // Drive the JOIN from the smaller side so BOTH `MIX` (1 unmatched NULL chat, N marks) and `nomark`
   // (N unmatched NULL chats, 1 mark) stay strictly O(1), while still materializing all rows in one `whole`.
-  let cand_probe = match store::rows_typed(
-    burst.db,
-    "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND thread IS NOT NULL AND unread IS NULL AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND json_type(json, '$.last.seq') = 'integer' AND typeof(json_extract(json, '$.last.seq')) = 'integer') ELSE 0 END LIMIT 9",
-    [sql::SqlParam::Text(self.station)],
-    fn(_r : sql::SqlRow) -> Int { 1 },
-  ) {
+  let cand_probe = match store::rows_typed(burst.db, UN_P, [sql::SqlParam::Text(self.station)], fn(_r : sql::SqlRow) -> Int { 1 }) {
     sql::SqlResult::Ok(xs) => xs.length()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   if cand_probe == 0 {
     return sql::SqlResult::Ok([])
   }
-  let drive_from_chat = if cand_probe < 9 {
-    let has_read_mark = match store::row_typed(
-      burst.db,
-      "SELECT 1 FROM shared_mark WHERE station = ?1 AND kind = 'read' LIMIT 1",
-      [sql::SqlParam::Text(self.station)],
-      fn(_r : sql::SqlRow) -> Int { 1 },
-    ) {
-      sql::SqlResult::Ok(Some(_)) => true
-      sql::SqlResult::Ok(None) => false
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-    if !has_read_mark { return sql::SqlResult::Ok([]) }
-    true
-  } else {
-    let mark_probe = match store::rows_typed(
-      burst.db,
-      "SELECT 1 FROM shared_mark WHERE station = ?1 AND kind = 'read' LIMIT 9",
-      [sql::SqlParam::Text(self.station)],
-      fn(_r : sql::SqlRow) -> Int { 1 },
-    ) {
-      sql::SqlResult::Ok(xs) => xs.length()
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-    if mark_probe == 0 { return sql::SqlResult::Ok([]) }
-    mark_probe >= 9
+  let mark_probe = match store::rows_typed(burst.db, if cand_probe < 9 { UN_MK1 } else { UN_MK9 }, [sql::SqlParam::Text(self.station)], fn(_r : sql::SqlRow) -> Int { 1 }) {
+    sql::SqlResult::Ok(xs) => xs.length()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  let join_sql = if drive_from_chat {
-    "SELECT DISTINCT c.thread, sm.v FROM chat AS c CROSS JOIN shared_mark AS sm ON sm.station = c.station AND sm.kind = 'read' AND sm.k = CAST(c.thread AS TEXT) WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NOT NULL AND c.unread IS NULL AND CASE WHEN json_valid(c.json) THEN (json_type(c.json, '$.unread') IS NULL AND json_type(c.json, '$.last.seq') = 'integer' AND typeof(json_extract(c.json, '$.last.seq')) = 'integer') ELSE 0 END"
-  } else {
-    "SELECT DISTINCT c.thread, sm.v FROM shared_mark AS sm CROSS JOIN chat AS c ON c.station = sm.station AND c.thread = CAST(sm.k AS INTEGER) WHERE sm.station = ?1 AND sm.kind = 'read' AND CAST(CAST(sm.k AS INTEGER) AS TEXT) = sm.k AND c.archived = 0 AND c.thread IS NOT NULL AND c.unread IS NULL AND CASE WHEN json_valid(c.json) THEN (json_type(c.json, '$.unread') IS NULL AND json_type(c.json, '$.last.seq') = 'integer' AND typeof(json_extract(c.json, '$.last.seq')) = 'integer') ELSE 0 END"
-  }
+  if mark_probe == 0 { return sql::SqlResult::Ok([]) }
+  let drive_from_chat = cand_probe < 9 || mark_probe >= 9
+  let join_sql = if drive_from_chat { UN_JC } else { UN_JM }
   let rows = match store::rows_typed(
     burst.db,
     join_sql,
@@ -282,21 +264,21 @@ fn StationEvents::apply_whole_marks_in_burst(
       hw_to_persist.push((th, ms))
     }
   }
+  let max_read_seen = fn(key : String, th : Int64) -> Option[Int64] {
+    let mut max_seen = store::parse_strict_non_neg_i64_str(previous.get(key).unwrap_or(""))
+    for opt in [self.woke.reads_confirmed.get(th), (self.woke.confirmed_read_floor_i64)(th), self.woke.seen_confirmed_high_water.get(th)] {
+      if let Some(v) = opt {
+        if v > max_seen.unwrap_or(-1L) { max_seen = Some(v) }
+      }
+    }
+    max_seen
+  }
   for key in wanted.keys() {
     match wanted.get(key) {
       Some(mark) if mark.kind == "read" => {
         match (store::parse_strict_non_neg_i64_str(mark.value.unwrap_or("")), mark_thread(mark)) {
           (Some(incoming), Some(th)) => {
-            let disk_n = store::parse_strict_non_neg_i64_str(previous.get(key).unwrap_or(""))
-            let m1 = self.woke.reads_confirmed.get(th)
-            let m2 = (self.woke.confirmed_read_floor_i64)(th)
-            let prev_hw = self.woke.seen_confirmed_high_water.get(th)
-            let mut max_seen : Option[Int64] = disk_n
-            for opt in [m1, m2, prev_hw] {
-              if let Some(v) = opt {
-                if v > max_seen.unwrap_or(-1L) { max_seen = Some(v) }
-              }
-            }
+            let max_seen = max_read_seen(key, th)
             if let Some(ms) = max_seen {
               if ms > incoming {
                 record_hw(th, ms)
@@ -335,17 +317,7 @@ fn StationEvents::apply_whole_marks_in_burst(
       // R17 P1-7: authoritative whole snapshot deleting a `read` mark persists its prior high water in `meta`.
       if kind == "read" {
         if let Some(th) = base_codec::parse_int64_str(id) {
-          let disk_n = store::parse_strict_non_neg_i64_str(previous.get(key).unwrap_or(""))
-          let m1 = self.woke.reads_confirmed.get(th)
-          let m2 = (self.woke.confirmed_read_floor_i64)(th)
-          let prev_hw = self.woke.seen_confirmed_high_water.get(th)
-          let mut max_seen : Option[Int64] = disk_n
-          for opt in [m1, m2, prev_hw] {
-            if let Some(v) = opt {
-              if v > max_seen.unwrap_or(-1L) { max_seen = Some(v) }
-            }
-          }
-          if let Some(ms) = max_seen {
+          if let Some(ms) = max_read_seen(key, th) {
             record_hw(th, ms)
           }
         }
