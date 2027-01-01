@@ -8,3 +8,27 @@ test "the store scanner distinguishes bare keywords from SQL after joining liter
     panic("unexpected store statements " + found.join(" | "))
   }
 }
+
+test "full_scan catches SQLite EXISTS scans without matching unrelated suffixes" {
+  let hits = [
+    ("SCAN e EXISTS USING COVERING INDEX entry_person", "e", None),
+    ("SCAN t AS e EXISTS USING INDEX idx_t", "t", Some("e")),
+    ("SCAN e EXISTS", "e", None),
+  ]
+  for h in hits {
+    let (detail, want_t, want_a) = h
+    match full_scan(detail) {
+      Some((t, a)) if t == want_t && a == want_a => ()
+      got => panic("expected full_scan(" + detail + ") = Some((" + want_t + ")), got " + (match got { Some((t, _)) => "Some(" + t + ")"; None => "None" }))
+    }
+  }
+  let bad = bad_of(["SCAN e EXISTS USING COVERING INDEX entry_person"])
+  if bad != ["SCAN e EXISTS USING COVERING INDEX entry_person"] {
+    panic("expected bad_of to report EXISTS scan, got " + bad.join(" | "))
+  }
+  for miss in ["SCAN e EXISTENCE", "SCAN e EXISTS FOO", "SCAN e EXISTS USING FOO"] {
+    if !(full_scan(miss) is None) {
+      panic("expected full_scan(" + miss + ") = None")
+    }
+  }
+}

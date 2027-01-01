@@ -158,7 +158,29 @@ test "chat_held people_entries_of and message_at stay intact on real SQLite" {
   // Verify unindexed edit fallback branch too.
   db.indexes_later.set("entry_edit", true)
   let rows_u = pha_ok(store::people_entries_of(db, "ws/a", 7, 10, [1]), "people_entries_of unindexed")
-  pha_must(rows_u.length() == 2 && rows_u[0].0 == 1 && rows_u[1].0 == 3, "people_entries_of unindexed matches")
+  pha_must(rows_u.length() == 2 && rows_u[0].0 == 1 && rows_u[1].0 == 3, "people_entries_of unindexed returns msg 1 and edit 3")
+  db.close()
+  sh.dispose()
+}
+
+test "chat_held people_entries_of returns all 401 consecutive person messages across chunks" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pha-held-401")
+  let db = pha_ok(store::open_account_db(sh.sh, "pha-held-401"), "open").db
+  let ids : Array[Int] = []
+  let _ = pha_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for n in 1..=401 {
+      ids.push(n)
+      let ej = "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin\",\"ts\":\"200." + n.to_string() + "\",\"text\":\"m" + n.to_string() + "\"}"
+      match b.run("INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',8,?1,?2)", params=[base_codec::json_int(n), base_codec::json_str(ej)]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }), "insert 401 person entries")
+  let rows = pha_ok(store::people_entries_of(db, "ws/a", 8, 401, ids), "people_entries_of 401")
+  pha_must(rows.length() == 401 && rows[0].0 == 1 && rows[400].0 == 401, "expected 401 rows 1..401, got len=" + rows.length().to_string())
   db.close()
   sh.dispose()
 }

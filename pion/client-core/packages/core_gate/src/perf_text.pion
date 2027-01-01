@@ -389,7 +389,7 @@ fn source_statements(file : String, text : String, whole : Array[StoreStatement]
 
 // ── what a plan says ──
 
-/// `/^SCAN (\w+)(?: AS (\w+))?(?: USING (?:COVERING )?INDEX .+)?$/i`: the table read whole and its alias.
+/// `/^SCAN (\w+)(?: AS (\w+))?(?: EXISTS)?(?: USING (?:COVERING )?INDEX .+)?$/i`: the table read whole and its alias.
 fn full_scan(detail : String) -> Option[(String, Option[String])] {
   let u = u16_of(detail)
   let n = u.length()
@@ -414,6 +414,9 @@ fn full_scan(detail : String) -> Option[(String, Option[String])] {
       alias = Some(u16_str(u, p + 4, q))
       p = q
     }
+  }
+  if u16_has(u, p, " EXISTS", true) && (p + 7 == n || u16_has(u, p + 7, " USING ", true)) {
+    p += 7
   }
   if p == n {
     return Some((table, alias))
