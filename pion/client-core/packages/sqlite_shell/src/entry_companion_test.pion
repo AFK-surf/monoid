@@ -399,3 +399,35 @@ test "entry_media_open propagates SQLITE_CORRUPT and rolls back trigger upgrade"
   raw.close()
   s.dispose()
 }
+
+test "shadowing VIEW named like a companion trigger never fools open checks (read-only or writable)" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "ec-shadow-view"
+  let db = ec_open(s, name)
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  // Drop real trigger and create a shadowing VIEW with the same name.
+  ec_exec(db, "DROP TRIGGER entry_person_drop")
+  ec_exec(db, "CREATE VIEW entry_person_drop AS SELECT 1")
+  ec_exec(db, "DROP TRIGGER entry_media_drop")
+  ec_exec(db, "CREATE VIEW entry_media_drop AS SELECT 1")
+  ec_exec(db, "DROP TRIGGER entry_thing_drop")
+  ec_exec(db, "CREATE VIEW entry_thing_drop AS SELECT 1")
+  db.close()
+
+  // Read-only open must NOT treat shadowing VIEWs as valid triggers.
+  let ro = match store::open_account_db(rdi_query_only_shell(s), name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry companion: ro open " + name + ": " + e.message)
+  }
+  ec_must(ro.is_read_only(), "ro open")
+  ec_must(!ro.verified_tables.contains(store::ENTRY_PERSON_READY), "ro rejects shadowing view for entry_person_drop")
+  ec_must(!ro.verified_tables.contains(store::ENTRY_MEDIA_READY), "ro rejects shadowing view for entry_media_drop")
+  ec_must(!ro.verified_tables.contains("entry_thing"), "ro rejects shadowing view for entry_thing_drop")
+  ro.close()
+
+  // Writable open must reject the shadowing VIEWs and restore the real triggers.
+  let rw = ec_open(s, name)
+  ec_must(ec_count(rw, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entry' AND name IN ('entry_person_drop','entry_media_drop','entry_thing_drop')") == 3, "rw restored all 3 real triggers")
+  rw.close()
+  s.dispose()
+}

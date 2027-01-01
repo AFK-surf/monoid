@@ -111,6 +111,8 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   if typ != "index" && SCHEMA_INDEX_NAME_SET.contains(name) { return None }
   if !(typ == "trigger" && tbl_name == "chat") && SCHEMA_CHAT_TRIGGER_SET.contains(name) { return None }
   if typ != "table" && name == "chat_counts" { return None }
+  if typ != "table" && (name == "entry_media" || name == "entry_person_row" || name == "entry_thing") { return None }
+  if !(typ == "trigger" && tbl_name == "entry") && (name == "entry_media_put" || name == "entry_media_set" || name == "entry_media_drop" || name == "entry_person_put" || name == "entry_person_set" || name == "entry_person_drop" || name == "entry_thing_put" || name == "entry_thing_set" || name == "entry_thing_drop") { return None }
   if is_schema_told_name(name) {
     if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { return Some("match") }
     if (name == "session_connect_set" && raw_sql == SCHEMA_PRIOR_CONNECT_SET) || (name == "session_connect_active_set" && raw_sql == SCHEMA_PRIOR_CONNECT_ACTIVE_SET) { return Some("prior") }

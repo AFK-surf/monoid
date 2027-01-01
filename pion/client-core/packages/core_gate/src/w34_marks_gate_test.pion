@@ -1,0 +1,413 @@
+// Permanent 4 KiB WAL `subscribe:workspaceMarks` gate (Wave 34 Lane C):
+//   - Zero test DDL; seeds real 1x (80 waits) / 3x (240 waits) workspaces via `apply_snapshot` and `put_threads_listed`.
+//   - Covers cold/warm `workspaceMarks(summary=true)`, post-`#19078` empty `chat_marks_row` recovery including
+//     partial-station `ok[p.hit] = false` backfill retention (`marks_cold.pion`), unchanged-surface `thread` writes
+//     preserving `THREAD_SURFACE_GEN` (`person_answered.pion`), and direct 4 KiB WAL `person_said_after_many`
+//     miss80/hit80 metrics & EQP (`entry_person_row` probed before `entry_span` and `thread`).
+
+import "base_codec"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+fn w34g_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
+}
+
+fn w34g_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w34_marks_gate: " + msg) }
+}
+
+fn w34g_int(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    sql::SqlResult::Ok(_) => panic("w34_marks_gate: expected 1 row for " + q)
+    sql::SqlResult::Err(e) => panic("w34_marks_gate: " + q + ": " + e.to_string())
+  }
+}
+
+fn w34g_text(db : sql::Sql, q : String) -> String {
+  match db.all(q) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    sql::SqlResult::Ok(_) => panic("w34_marks_gate: expected 1 row for " + q)
+    sql::SqlResult::Err(e) => panic("w34_marks_gate: " + q + ": " + e.to_string())
+  }
+}
+
+/// Builds a real 4 KiB WAL workspace with `stations_n` stations and `waits_n` waiting chats (~10 KB payloads),
+/// plus `answered_every` (0 = none answered; N = every N-th chat has a later person message).
+fn w34g_build_db(path : String, stations_n : Int, waits_n : Int, answered_every : Int) -> Result[(Array[String], Array[(String, Int, Int)]), String] {
+  let ws = "ws"
+  let st_ids : Array[String] = []
+  for i in 0..<stations_n { st_ids.push("s" + i.to_string()) }
+  let (ps, core) = rt_open_core(path, ws, "ws/s0", [(ws, st_ids)])?
+  let db = core.db
+  match store::ensure_chat_indexes_later(db, fn(n : String) -> Bool { n == "chat_marks" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("chat_marks: " + e.to_string()) }
+  }
+  let st_cores : Array[sync::ClientCore] = []
+  for i in 0..<stations_n {
+    let sid = "s" + i.to_string()
+    let sc = sync::ClientCore::new(ws, "ws/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
+    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_chat_overview(sid, i) }])
+    st_cores.push(sc)
+  }
+  let base_ts = 1_789_900_000_000L
+  let chats_by_st : Array[Array[base_codec::Json]] = []
+  let threads_by_st : Array[Array[base_codec::Json]] = []
+  let asked : Array[(String, Int, Int)] = []
+  for _ in 0..<stations_n {
+    chats_by_st.push([])
+    threads_by_st.push([])
+  }
+  for i in 0..<waits_n {
+    let si = i % stations_n
+    let st = "ws/s" + si.to_string()
+    let th = 1000 + i
+    let cid = "wait-" + i.to_string()
+    let last_at = base_ts + i.to_int64() * 1000L
+    let is_answered = answered_every > 0 && (i % answered_every == 0)
+    threads_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_int(th)), ("surface", base_codec::json_str("chat")),
+      ("last", base_codec::json_int(45)),
+      ("read", base_codec::json_int(38)), ("unread", base_codec::json_int(2)),
+    ]))
+    asked.push((st, th, 40))
+    chats_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_str(cid)), ("ord", base_codec::json_int(i)),
+      ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(cid)),
+      ("title", base_codec::json_str("Wait " + i.to_string())),
+      ("lastActiveAt", base_codec::json_int64(last_at)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(true)),
+      ("decision", base_codec::json_obj([
+        ("seq", base_codec::json_int(40)),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("title", base_codec::json_str("Confirm " + i.to_string())),
+          ("context", base_codec::json_str(perf_repeat_char("C", 1000))),
+          ("options", base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Go")), ("detail", base_codec::json_str(perf_repeat_char("O", 200)))]),
+            base_codec::json_obj([("label", base_codec::json_str("Hold")), ("detail", base_codec::json_str(perf_repeat_char("H", 200)))]),
+          ])),
+          ("assignee", base_codec::json_str("lin@example.com")),
+        ])),
+        ("message", base_codec::json_obj([
+          ("seq", base_codec::json_int(40)), ("authorKind", base_codec::json_str("agent")),
+          ("text", base_codec::json_str(perf_repeat_char("M", 2500))),
+        ])),
+      ])),
+      ("agents", base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("a-" + cid)), ("process", base_codec::json_str("cold")),
+          ("extra", base_codec::json_str(perf_repeat_char("A", 3000))),
+          ("lastTurn", base_codec::json_obj([
+            ("kind", base_codec::json_str("message")), ("outcome", base_codec::json_str("completed")),
+            ("declared", base_codec::json_str("block")), ("ending", base_codec::json_str("need_human")),
+            ("need", base_codec::json_str("Check plan")),
+            ("detail", base_codec::json_str(perf_repeat_char("D", 1200))),
+            ("startedAt", base_codec::json_int64(last_at - 5000L)), ("endedAt", base_codec::json_int64(last_at)),
+          ])),
+        ]),
+      ])),
+      ("last", base_codec::json_obj([
+        ("seq", base_codec::json_int(40)), ("authorKind", base_codec::json_str("agent")),
+        ("text", base_codec::json_str(perf_repeat_char("L", 1000))),
+      ])),
+    ]))
+  }
+  for si in 0..<stations_n {
+    let _ = st_cores[si].events.put_threads_listed(threads_by_st[si])
+    let _ = st_cores[si].events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats_by_st[si]))]))
+    // Seed real entries via SSE so `entry_person_row` and `entry_span` are populated by production triggers.
+    let evs : Array[wire::Event] = []
+    for i in 0..<waits_n {
+      if (i % stations_n) != si { continue }
+      let th = 1000 + i
+      let is_answered = answered_every > 0 && (i % answered_every == 0)
+      let entries : Array[base_codec::Json] = [
+        base_codec::json_obj([
+          ("n", base_codec::json_int(40)), ("thread", base_codec::json_int(th)),
+          ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+          ("text", base_codec::json_str("asking " + perf_repeat_char("x", 200))),
+        ]),
+        // Realistic follow-up agent message so `entry_span.max_n > seq` (45 > 40) even when no person answered.
+        base_codec::json_obj([
+          ("n", base_codec::json_int(45)), ("thread", base_codec::json_int(th)),
+          ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+          ("text", base_codec::json_str("follow-up " + perf_repeat_char("y", 100))),
+        ]),
+      ]
+      if is_answered {
+        entries.push(base_codec::json_obj([
+          ("n", base_codec::json_int(42)), ("thread", base_codec::json_int(th)),
+          ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")),
+          ("text", base_codec::json_str("approved")),
+        ]))
+      }
+      let data = base_codec::json_obj([
+        ("id", base_codec::json_int(th)), ("last", base_codec::json_int(45)),
+        ("entries", base_codec::json_arr(entries)),
+      ])
+      evs.push(wire::Event::{ id: Some("w34." + th.to_string()), name: "thread", data: base_codec::json_stringify(data) })
+    }
+    if evs.length() > 0 {
+      let _ = st_cores[si].events.apply_sse_batch(evs)
+    }
+  }
+  rt_flush_all(db)?
+  // Warm `chat_marks_sum` + `chat_marks_row` on disk cleanly.
+  let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "warm seed")?
+  let _ = core.workspace_marks.flush_marks_rows(db)
+  core.flush_all_md_stores()
+  let _ = store::station_page_documents(db, ws, "brief")
+  let _ = db.flush_soon()
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok((st_ids, asked))
+}
+
+struct W34MarksSample {
+  sql_n : Int
+  miss_n : Int
+  pa_n : Int
+  ops : Int64
+  bytes : Int64
+  steps : Int64
+  us : Int64
+  out_b : Int64
+  badge : Int
+}
+
+fn w34g_measure_cold(path : String, st_ids : Array[String], label : String) -> Result[W34MarksSample, String] {
+  let (ps, core) = rt_open_core(path, "ws", "ws/s0", [("ws", st_ids)])?
+  let _ = store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_marks" })
+  ps.reset_meter()
+  let sql_n = [0]
+  let miss_n = [0]
+  let pa_n = [0]
+  let t0 = clock_monotonic_us()
+  let (resp, out_b) = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    if q == views::MARKS_POINTS_MISS { miss_n[0] += 1 }
+    if q.contains("entry_person_row e") { pa_n[0] += 1 }
+  }, fn() -> Result[(String, Int64), String] {
+    rt_wire_must(core, "{\"id\":10,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", label)
+  })?
+  let us = clock_monotonic_us() - t0
+  let ops = ps.read_ops()
+  let bytes = ps.read_bytes()
+  let steps = ps.take_vm_steps()
+  let badge = match rt_parse_json(resp, label) {
+    Ok(j) => j_i(j_get(j, "value"), "badge")
+    Err(e) => { core.stop(); ps.close(); return Err(e) }
+  }
+  core.stop()
+  ps.close()
+  w34g_say(
+    "W34|" + label +
+    "|ops=" + ops.to_string() +
+    "|kb=" + (bytes / 1024L).to_string() +
+    "|steps=" + steps.to_string() +
+    "|us=" + us.to_string() +
+    "|sql_n=" + sql_n[0].to_string() +
+    "|miss_n=" + miss_n[0].to_string() +
+    "|pa_n=" + pa_n[0].to_string() +
+    "|outB=" + out_b.to_string() +
+    "|badge=" + badge.to_string(),
+  )
+  Ok(W34MarksSample::{ sql_n: sql_n[0], miss_n: miss_n[0], pa_n: pa_n[0], ops, bytes, steps, us, out_b, badge })
+}
+
+test "w34_marks_cold_warm_and_1x_3x_scale" {
+  let dir = phys_test_dir()
+  let p1 = dir + "/w34_1x.db"
+  let p3 = dir + "/w34_3x.db"
+  let (st1, asked1) = match w34g_build_db(p1, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (st3, _) = match w34g_build_db(p3, 15, 240, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  let s1 = match w34g_measure_cold(p1, st1, "cold_sum_1x") { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let s3 = match w34g_measure_cold(p3, st3, "cold_sum_3x") { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  w34g_must(s1.badge == 80 && s3.badge == 240, "expected badges 80/240")
+  w34g_must(s1.miss_n == 0 && s3.miss_n == 0, "expected 0 MARKS_POINTS_MISS on warm chat_marks_row")
+
+  // Direct 4 KiB WAL `person_said_after_many` miss80 vs hit80.
+  let p_hit = dir + "/w34_hit80.db"
+  let (st_hit, asked_hit) = match w34g_build_db(p_hit, 15, 80, 1) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let measure_pa = fn(path : String, st_ids : Array[String], asked : Array[(String, Int, Int)], label : String, want_cnt : Int) -> (Int64, Int64, Int64, Int64) {
+    let (ps, core) = match rt_open_core(path, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+    w34g_must(core.db.verified_tables.contains(store::ENTRY_PERSON_READY), "ENTRY_PERSON_READY")
+    w34g_must(core.db.verified_tables.contains(store::ENTRY_SPAN_READY), "ENTRY_SPAN_READY")
+    let _ = store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_marks" })
+    ps.reset_meter()
+    let t0 = clock_monotonic_us()
+    let got = match store::person_said_after_many(core.db, asked) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.to_string()) }
+    }
+    let us = clock_monotonic_us() - t0
+    let ops = ps.read_ops()
+    let bytes = ps.read_bytes()
+    let steps = ps.take_vm_steps()
+    core.stop()
+    ps.close()
+    w34g_must(got.length() == want_cnt, label + " count=" + got.length().to_string() + " want=" + want_cnt.to_string())
+    w34g_say("W34|" + label + "|ops=" + ops.to_string() + "|kb=" + (bytes / 1024L).to_string() + "|steps=" + steps.to_string() + "|us=" + us.to_string())
+    (ops, bytes, steps, us)
+  }
+  let (_, _, miss80_steps, _) = measure_pa(p1, st1, asked1, "pa_miss80", 0)
+  let (_, _, hit80_steps, _) = measure_pa(p_hit, st_hit, asked_hit, "pa_hit80", 80)
+  // Guard the `entry_person_row`-first plan: old plan spent ~2,900 steps on miss80 and ~3,600 on hit80
+  // (when entry_span.max_n > seq due to follow-up agent messages).
+  w34g_must(miss80_steps <= 1200L, "pa_miss80 vm_steps regressed: " + miss80_steps.to_string())
+  w34g_must(hit80_steps <= 3100L, "pa_hit80 vm_steps regressed: " + hit80_steps.to_string())
+  phys_test_gone(dir)
+}
+
+test "w34_marks_partial_failure_retains_backfill_and_unchanged_surface_preserves_gen" {
+  let dir = phys_test_dir()
+  let p = dir + "/w34_recover.db"
+  let (st_ids, _) = match w34g_build_db(p, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  // Simulate post-#19078 empty `chat_marks_row` while `chat_marks_sum` stays intact,
+  // AND poison station ws/s0's sum with 1 non-wait id listed as waiting so `ok[p.hit] = false`.
+  let (ps_prep, core_prep) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let _ = core_prep.db.run("DELETE FROM chat_marks_row")
+  let bad_base = w34g_text(core_prep.db, "SELECT base FROM chat_marks_sum WHERE station = 'ws/s0'")
+  w34g_must(bad_base.contains("[\"wait-0\""), "expected wait-0 first in ws/s0 sum base: " + bad_base)
+  let _ = core_prep.db.run("UPDATE chat_marks_sum SET base = ? WHERE station = 'ws/s0'", params=[base_codec::json_str(bad_base.replace("[\"wait-0\"", "[\"nonexistent-wait\",\"wait-0\""))])
+  let _ = ps_prep.checkpoint_truncate()
+  core_prep.stop()
+  ps_prep.close()
+
+  // First cold open after empty `chat_marks_row`: ws/s0 fails summary validation (`ok[p.hit]=false`),
+  // yet every valid row read by `MARKS_POINTS_MISS` must STILL be backfilled on `flush_marks_rows`.
+  let (ps1, core1) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let _ = store::ensure_chat_indexes_later(core1.db, fn(n : String) -> Bool { n == "chat_marks" })
+  ps1.reset_meter()
+  let miss_n1 = [0]
+  let t0 = clock_monotonic_us()
+  let _ = match core1.db.with_read_trace(fn(q : String) -> Unit {
+    if q == views::MARKS_POINTS_MISS { miss_n1[0] += 1 }
+  }, fn() -> Result[(String, Int64), String] {
+    rt_wire_must(core1, "{\"id\":20,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "recover cold")
+  }) { Ok(v) => v; Err(e) => { core1.stop(); ps1.close(); phys_test_gone(dir); panic(e) } }
+  let us1 = clock_monotonic_us() - t0
+  let ops1 = ps1.read_ops()
+  let bytes1 = ps1.read_bytes()
+  let steps1 = ps1.take_vm_steps()
+  let flushed = match core1.workspace_marks.flush_marks_rows(core1.db) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => { core1.stop(); ps1.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  let s0_rows = w34g_int(core1.db, "SELECT count(*) FROM chat_marks_row WHERE station = 'ws/s0'")
+  let total_rows = w34g_int(core1.db, "SELECT count(*) FROM chat_marks_row")
+  w34g_say(
+    "W34|recover_empty_row|ops=" + ops1.to_string() +
+    "|kb=" + (bytes1 / 1024L).to_string() +
+    "|steps=" + steps1.to_string() +
+    "|us=" + us1.to_string() +
+    "|miss_n=" + miss_n1[0].to_string() +
+    "|flushed=" + flushed.to_string() +
+    "|s0_rows=" + s0_rows.to_string() +
+    "|total_rows=" + total_rows.to_string(),
+  )
+  // Restore ws/s0's sum and checkpoint so next cold open measures post-backfill recovery cleanly.
+  let _ = core1.db.run("UPDATE chat_marks_sum SET base = ? WHERE station = 'ws/s0'", params=[base_codec::json_str(bad_base)])
+  let _ = ps1.checkpoint_truncate()
+  core1.stop()
+  ps1.close()
+  w34g_must(miss_n1[0] == 1, "recover cold should hit MARKS_POINTS_MISS once")
+  w34g_must(s0_rows >= 5, "partial-failure station ws/s0 must retain backfilled chat_marks_row rows, got " + s0_rows.to_string())
+  w34g_must(total_rows == 80, "all 80 rows must be backfilled, got " + total_rows.to_string())
+
+  let s_after = match w34g_measure_cold(p, st_ids, "recover_after_backfill") { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  w34g_must(s_after.miss_n == 0 && s_after.badge == 80, "second cold open after backfill must have 0 MARKS_POINTS_MISS")
+
+  // Unchanged-surface `thread` update must NOT bump `THREAD_SURFACE_GEN` or trigger `person_said_after_many`.
+  let (ps2, core2) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let _ = store::ensure_chat_indexes_later(core2.db, fn(n : String) -> Bool { n == "chat_marks" })
+  let _ = match rt_wire_must(core2, "{\"id\":30,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "warm before surface") {
+    Ok(v) => v; Err(e) => { core2.stop(); ps2.close(); phys_test_gone(dir); panic(e) }
+  }
+  let sc0 = sync::ClientCore::new("ws", "ws/s0", core2.rt, core2.db, noop_transport(), fn() -> Unit {})
+  let _ = sc0.events.put_threads_listed([
+    base_codec::json_obj([
+      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
+      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(38)), ("unread", base_codec::json_int(2)),
+    ]),
+  ])
+  // Prime CACHE_ELSEWHERE_THREAD on thread 1000 via a real write (read=37), then repeat with unchanged surface (read=39).
+  let _ = sc0.events.put_threads_listed([
+    base_codec::json_obj([
+      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
+      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(37)), ("unread", base_codec::json_int(3)),
+    ]),
+  ])
+  let gen_before = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
+  let _ = sc0.events.put_threads_listed([
+    base_codec::json_obj([
+      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
+      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(39)), ("unread", base_codec::json_int(1)),
+    ]),
+  ])
+  let tg_after = core2.db.table_generation("thread")
+  let gen_after = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
+  w34g_say("W34|surface_unchanged|gen_before=" + gen_before.to_string() + "|gen_after=" + gen_after.to_string() + "|tg_after=" + tg_after.to_string())
+  w34g_must(gen_after == gen_before, "unchanged surface must preserve THREAD_SURFACE_GEN")
+
+  // Changed surface inside a real savepoint (`Burst::in_tx` returning `Err` inside an outer `BEGIN`) must bump on write and roll back cleanly.
+  let outer = core2.db.exec("BEGIN IMMEDIATE")
+  w34g_must(outer is sql::SqlResult::Ok(_), "outer tx begin")
+  let gen_changed_box = [-1L]
+  let tg_changed_box = [-1L]
+  let sp_res = sql::Burst::in_host_tx(core2.db, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let r = store::thread_run(
+      b, "ws/s0", 1000, "row",
+      "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s0' AND id = 1000",
+      params=[],
+      surfaces=Some([(1000, Some("slack"))]),
+    )
+    tg_changed_box[0] = core2.db.table_generation("thread")
+    gen_changed_box[0] = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
+    match r {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    sql::SqlResult::Err(shell::ShellError::{ message: "forced rollback" })
+  })
+  w34g_must(sp_res is sql::SqlResult::Err(_), "expected forced savepoint rollback")
+  let _ = core2.db.exec("ROLLBACK")
+  let gen_changed = gen_changed_box[0]
+  let gen_rb = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
+  w34g_say("W34|surface_changed_sp|gen_before=" + gen_before.to_string() + "|gen_changed=" + gen_changed.to_string() + "|tg_changed=" + tg_changed_box[0].to_string() + "|gen_rb=" + gen_rb.to_string())
+  w34g_must(gen_changed > gen_before, "changed surface must bump THREAD_SURFACE_GEN")
+  w34g_must(gen_rb >= gen_changed, "savepoint rollback must invalidate touched THREAD_SURFACE_GEN key (not revert to stale pre-change gen)")
+
+  core2.stop()
+  ps2.close()
+  phys_test_gone(dir)
+}
+
+test "w34_marks_routine_unread_update_measures_option_b_cost" {
+  let dir = phys_test_dir()
+  let p = dir + "/w34_unread.db"
+  let (st_ids, _) = match w34g_build_db(p, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (ps_u, core_u) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let _ = store::ensure_chat_indexes_later(core_u.db, fn(n : String) -> Bool { n == "chat_marks" })
+  // Routine single-chat unread clear triggers chat_marks_row_drop_upd (Option B preserves <=64 step write budget).
+  let _ = core_u.db.run("UPDATE chat SET unread = 0 WHERE station = 'ws/s0' AND archived = 0 AND id = 'wait-0'")
+  let _ = core_u.db.flush_soon()
+  let _ = ps_u.checkpoint_truncate()
+  core_u.stop()
+  ps_u.close()
+
+  let s = match w34g_measure_cold(p, st_ids, "after_unread_update_option_b") { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  w34g_must(s.badge == 80, "expected badge=80 after unread=0 update")
+  phys_test_gone(dir)
+}

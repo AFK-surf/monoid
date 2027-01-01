@@ -506,6 +506,18 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     }
   }
   if (wait_keys.length() > 0 || other_keys.length() > 0) && (gen != db.table_generation("chat") || losses != db.soon_rollback_count()) { return }
+  // Queue backfill for every row read from `chat` (`missed == true`) regardless of per-station
+  // summary validation (`ok[p.hit]`), so a single stale/mismatched wait never drops the whole station's cache fill.
+  if !db.is_read_only() {
+    for entry in read {
+      if let Some((r, true)) = entry {
+        match r.parsed {
+          Some(slim) => self.marks_pending.hold_parsed(db, r.station, r.id, r.last_active, r.unread, slim)
+          None => self.marks_pending.hold(db, r.station, r.id, r.last_active, r.unread, r.text)
+        }
+      }
+    }
+  }
   let rows : Array[(MarksSumPoint, MarkedRow, ColdMarkRow, Bool)] = []
   let asked : Array[(String, Int, Int)] = []
   // Points are grouped by hit. Only conversational asks depend on the thread.
@@ -569,7 +581,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   }
   let batch_said : Map[String, Array[MarkedRow]] = Map::new()
   for entry in rows {
-    let (p, row, r, missed) = entry
+    let (p, row, r, _missed) = entry
     let st = match made.get(p.hit) {
       Some(st) => st
       None => continue
@@ -594,13 +606,6 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       }
       st.put_row(row)
       let _ = row_contrib(st.base, row, false, false, false, false, -1)
-    }
-    // (one read of its record is kept as `cold_rows` keeps one missed, in the flush after)
-    if missed && !db.is_read_only() {
-      match r.parsed {
-        Some(slim) => self.marks_pending.hold_parsed(db, r.station, r.id, r.last_active, r.unread, slim)
-        None => self.marks_pending.hold(db, r.station, r.id, r.last_active, r.unread, r.text)
-      }
     }
   }
   let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }
