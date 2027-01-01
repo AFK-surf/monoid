@@ -78,9 +78,16 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
     params.push(base_codec::json_str(t))
   }
   let triggers : Array[(String, String)] = []
-  match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN (" + marks.join(", ") + ") ORDER BY name", params=params) {
+  let entry_names : Map[String, Bool] = Map::new()
+  match db.all("SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN (" + marks.join(", ") + ") ORDER BY name", params=params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => { for r in rows { triggers.push((sql::col_text(r, 0), sql::col_text(r, 1))) } }
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let name = sql::col_text(r, 0)
+        triggers.push((name, sql::col_text(r, 1)))
+        if ascii_lower_eq(sql::col_text(r, 2), "entry") { entry_names.set(ascii_lower_preserve(name), true) }
+      }
+    }
   }
   let has = fn(t : String) -> Bool { tables.get(t).is_some() }
   let emptied : Array[String] = []
@@ -145,25 +152,25 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
       statements.push(t.1)
     }
   }
-  let things = has("entry_thing") && names.get("entry_thing_put").is_some() && names.get("entry_thing_set").is_some() &&
-  names.get("entry_thing_drop").is_some()
+  let things = has("entry_thing") && entry_names.get("entry_thing_put").is_some() && entry_names.get("entry_thing_set").is_some() &&
+  entry_names.get("entry_thing_drop").is_some()
   if things {
     statements.push("DROP INDEX IF EXISTS entry_things")
   }
   // (whole after: made so where filling, every trigger of either state dropped above; else where its four stand)
   let mut spans = has("entry_span")
   for t in ["entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop"] {
-    if !filling && names.get(t).is_none() { spans = false }
+    if !filling && entry_names.get(t).is_none() { spans = false }
   }
   if filling {
     statements.push("DROP TABLE entry_span_fill")
     for t in entry_span_triggers() { statements.push(t) }
   }
   // (whole after where it and its three triggers stand: its cursor gone with `CLEARED_FILLS`)
-  let media = has("entry_media") && names.get("entry_media_put").is_some() && names.get("entry_media_set").is_some() &&
-  names.get("entry_media_drop").is_some()
-  let persons = has("entry_person_row") && names.get("entry_person_put").is_some() && names.get("entry_person_set").is_some() &&
-  names.get("entry_person_drop").is_some()
+  let media = has("entry_media") && entry_names.get("entry_media_put").is_some() && entry_names.get("entry_media_set").is_some() &&
+  entry_names.get("entry_media_drop").is_some()
+  let persons = has("entry_person_row") && entry_names.get("entry_person_put").is_some() && entry_names.get("entry_person_set").is_some() &&
+  entry_names.get("entry_person_drop").is_some()
   sql::SqlResult::Ok(ClearAllPlan::{ statements, counted: if has("log_bytes_done") { counted } else { [] }, things, spans, media, persons, whole: true, ws_records })
 }
 
@@ -210,22 +217,35 @@ pub fn clear_all_kept(db : sql::Sql) -> Result[ClearAllPlan, String] {
     db.verified_tables.remove(ENTRY_THINGS_SEEN)
     db.verified_tables.remove(ENTRY_THING_FILL_KEY)
     db.verified_tables.set(ENTRY_THING_READY, true)
+  } else if plan.whole {
+    db.verified_tables.remove(ENTRY_THINGS_SEEN)
+    db.verified_tables.remove(ENTRY_THING_READY)
+    db.verified_tables.remove(ENTRY_THING_FILL_KEY)
   }
   // (none left for `entry.span` to count, its cursor gone with the tables: `entry_span` read of from now on, as
   // `maint_entry_span` done leaves it)
   if plan.spans {
     db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
     db.verified_tables.set(ENTRY_SPAN_READY, true)
+  } else if plan.whole {
+    db.verified_tables.remove(ENTRY_SPAN_READY)
+    db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
   }
   // (none left for `entry.media` to fill: `entry_media` read of from now on, as `maint_entry_media` done leaves it)
   if plan.media {
     db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
     db.verified_tables.set(ENTRY_MEDIA_READY, true)
+  } else if plan.whole {
+    db.verified_tables.remove(ENTRY_MEDIA_READY)
+    db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
   }
   // (none left for `entry.person` to fill: `entry_person_row` read of from now on, as `maint_entry_person` done leaves it)
   if plan.persons {
     db.verified_tables.remove(ENTRY_PERSON_FILL_KEY)
     db.verified_tables.set(ENTRY_PERSON_READY, true)
+  } else if plan.whole {
+    db.verified_tables.remove(ENTRY_PERSON_READY)
+    db.verified_tables.remove(ENTRY_PERSON_FILL_KEY)
   }
   Ok(plan)
 }

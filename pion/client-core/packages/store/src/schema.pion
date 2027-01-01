@@ -1113,10 +1113,10 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
         _ => ()
       }
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_thing') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_thing_put','entry_thing_set','entry_thing_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_thing_open(db, defs, false, false)
       }
       _ => ()
@@ -1132,18 +1132,18 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       }
       _ => ()
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_media','entry_media_put','entry_media_set','entry_media_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_MEDIA_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_media') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_media_put','entry_media_set','entry_media_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_MEDIA_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_media_open(db, defs, false, false)
       }
       _ => ()
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_person_row','entry_person_put','entry_person_set','entry_person_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_PERSON_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_person_row') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_person_put','entry_person_set','entry_person_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_PERSON_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_person_open(db, defs, false, false)
       }
       _ => ()
