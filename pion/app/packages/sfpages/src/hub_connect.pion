@@ -10,8 +10,10 @@ import "view"
 
 // A connect Monoid Hub runs, its page laid out as a station's connect's (connect.pion): its head with its ⋯ (checked,
 // connected again, renamed, its credentials replaced, turned off or on, moved back to a station, deleted); why its link
-// fails in amber; how it runs (its model and runtime, how its conversations become sessions, Feishu's direct chats in
-// threads, where its new conversations start, what a change reaches); and why it may not answer.
+// fails in amber; what it was put to as a colleague and how far it is (hub_connect_report.pion); how it runs (its model
+// and runtime, how its conversations become sessions, the one they all go into, Feishu's direct chats in threads, where its
+// new conversations start, what a change reaches); its latest sessions, on whichever station has them; and why it may not
+// answer.
 
 fn hub_params(ws : String, id : String, fields : Array[(String, codec::Json)]) -> codec::Json {
   let args = [("workspace", settings::str(ws)), ("id", settings::str(id))]
@@ -257,7 +259,7 @@ fn hub_model_state(core : settings::Core, here : settings::Here, of_name : Strin
 fn hub_model_row_for(p : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, title : () -> String, of_name : () -> String, fallback_note : () -> String) -> Unit {
   let state = fn() { hub_model_state(core, here(), of_name()) }
   let control = fn(e : view::View) {
-    model_triple_node(e, src, hub_pick_station(here()), signals::untracked(of_name), saved=signals::untracked(fn() { sf::t("web-pages.connect.bindSaved") }))
+    model_triple_node(e, src, hub_pick_station(signals::untracked(here)), signals::untracked(of_name), saved=signals::untracked(fn() { sf::t("web-pages.connect.bindSaved") }))
   }
   p.pick(fn() { state().0 }, fn(q, at) {
     match at {
@@ -359,7 +361,7 @@ fn hub_auto_readonly_node(b : view::View, item : () -> Option[core_bus::TypedCon
   }
 }
 
-fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
+fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit, tips : sf::TipLayer) -> Unit {
   let cv = fn() { cd_cv_of(item()) }
   let admin = fn() { cd_view_flag(item(), fn(v) { v.hub_can_manage == Some(true) }) }
   let has_rev = fn() { cd_view_flag(item(), fn(v) { v.revision.unwrap_or(0L) > 0L }) }
@@ -372,6 +374,7 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
     }, loc="src/sfpages/hub_connect.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/hub_connect.pion@stillfail")
+  hub_report_node(b, core, here, item)
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
     let can_auto = fn() { admin() && has_rev() && cd_view_flag(item(), fn(v) { v.auto is Some(_) }) }
     let auto_run_on = fn() { cd_auto_run_of(item(), false) is Some(_) }
@@ -399,6 +402,8 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
           if editable { hub_mode_dialog(asker.core, here(), signals::untracked(item)) }
         }, value=fn() { cd_cv_str(cv(), fn(c) { c.mode_label }) }, note=fn() { cd_cv_str(cv(), fn(c) { c.mode_sentence }) }, goes=editable, chevron=editable, busy=asker.busy, lost=failed_there(asker.failed), loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail") }, loc="src/sfpages/hub_connect.pion@stillfail")
+      // the one they all go into (which it is, its stations settle: none chosen here)
+      g.show(fn() { cd_cv_str(cv(), fn(c) { c.mode }) == "single-session" }, fn(s) { cd_current_node(s, core, "hub", item) }, loc="src/sfpages/hub_connect.pion@stillfail")
       // a Feishu connect's direct chats in threads or not
       g.show(fn() { cd_cv_str(cv(), fn(c) { c.kind }) == "feishu" && admin() }, fn(d) {
         let asker = hub_asker(core, here, item, "directThreads")
@@ -436,6 +441,7 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
       }, loc="src/sfpages/hub_connect.pion@stillfail")
     }, loc="src/sfpages/hub_connect.pion@stillfail")
   }, loc="src/sfpages/hub_connect.pion@stillfail")
+  cd_sessions_node(b, core, "hub", item, tips)
   cd_check_node(b, cv)
 }
 

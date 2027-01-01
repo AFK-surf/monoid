@@ -982,7 +982,12 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     }
     MaintJob::ConnectRunning => store::maint_connect_running(db, b, n)
     MaintJob::MovedListed => store::maint_moved_listed(db, b, n)
-    MaintJob::ConnectActive => store::maint_connect_active(db, b, n)
+    MaintJob::ConnectActive => {
+      let s = store::maint_connect_active(db, b, n)
+      // (the page of a connect of the Hub's shows none of its chats till then)
+      if s is store::MaintStepped::More(false) { self.transcripts.stations_touched = true }
+      s
+    }
     MaintJob::RunCounts => store::maint_run_counts(db, b, n)
     MaintJob::TagCounts => store::maint_tag_counts(db, b, n)
     MaintJob::ChatCounts => store::maint_chat_counts(db, b)

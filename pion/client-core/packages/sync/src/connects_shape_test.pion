@@ -121,13 +121,18 @@ fn cst_full() -> core_bus::TypedConnect {
 
 test "a connect's page and the list with every field said are sent whole" {
   let session = core_bus::TypedConnectSession::{
-    key: "k", title: Some("t"), title_text: "t", status_text: "s", status_lead: Some("l"), status_rest: Some("r"), tone: "ok",
+    station: Some("ws/st1"), key: "k", title: Some("t"), title_text: "t", status_text: "s", status_lead: Some("l"), status_rest: Some("r"), tone: "ok",
     time: core_bus::TypedConnectSessionTime::{ last_active_at: Some(core_bus::TypedConnectAgo::{ ago: "1m" }) },
   }
   let run = core_bus::TypedConnectAutoRun::{ decision_model: "m", decision_name: "M", tiers: Some(core_bus::TypedConnectTiers::{ high: Some("h"), medium: Some("m"), low: Some("l") }) }
   let page = core_bus::TypedConnectView::{
     station: "ws/st1", station_name: "Maple", connect: cst_full(), hub_hosted: Some(true), revision: Some(3L), allowlist: Some(core_bus::Rows::of(["st1"])),
-    auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), transport: Some("events_api"), can_export_to_station: Some(false), offline: Some(true), origin: Some("st2"), directory_id: Some("d"),
+    auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), transport: Some("events_api"), can_export_to_station: Some(false), offline: Some(true),
+    onboarding: Some(core_bus::TypedConnectOnboarding::{
+      report_id: "onb-1", status: "delivered", triggered_at: 1796997600000L, mode: "public_channel", report_channel_id: "C1", report_channel_name: "amu",
+      report_thread_ts: "1796997600.000100", invited_count: 3L, signal_channels: core_bus::Rows::of([core_bus::TypedOnboardingChannel::{ id: "C2", name: "product" }]),
+      restricted_channel_count: 1L, proactive_loop: true,
+    }), origin: Some("st2"), directory_id: Some("d"),
     can_takeover: Some(true), targets: Some(core_bus::Rows::of([core_bus::TypedConnectTarget::{ station: "ws/st1", station_name: "Maple" }])), runtime_changes: true,
     telegram_pairing: Some(core_bus::TypedTelegramPairing::{ connect: "c1", code: "AAAA1111", link: "l", expires_at: 1796997600000L }),
     telegram_pairing_qr: Some(core_bus::TypedQrCode::{ size: 1, rows: core_bus::Rows::of(["1"]) }),
@@ -137,7 +142,7 @@ test "a connect's page and the list with every field said are sent whole" {
   }
   cst_is("ConnectView", core_bus::TypedView::Connect(page), "the page", full=true)
   let list = core_bus::TypedConnectsView::{
-    items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true) }]),
+    items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true), shared_app: Some(true), last_oauth_state: Some("st"), turned_off: Some(true) }]),
     hub_can_manage: Some(true),
     wait: Some(core_bus::TypedUsageWait::{ reading: true, text: Some("t"), failing: core_bus::Rows::of([core_bus::TypedUsageFailing::{ station: "s", text: "t", message: Some("m") }]), empty: false, has_offline: Some(true) }),
     slack_apps: core_bus::Rows::of([core_bus::TypedWaitingSlackApp::{ station: "ws/st1", station_name: "Maple", app: core_bus::TypedMadeSlackApp::{ app_id: "a", name: "n", team: Some("t"), install: Some("i"), installed: true, installed_team: Some("t") } }]),

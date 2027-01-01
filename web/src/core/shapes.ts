@@ -705,6 +705,13 @@ export interface PrefsView {
 	 */
 	qcc?: Record<string, string>;
 	/**
+	 * Where the AI colleague's onboarding stands on this device, by workspace: `asked=<state>` (Slack was asked for here, by the
+	 * authorization of that `state`: the connector it brings is this one's, the channels are next, after a restart too), `asked:<id>`
+	 * (that connector is there and runs as the colleague does: this one alone), `done:<id>` (its channels joined) or `done`
+	 * (skipped: it never comes back by itself). None, or empty: not begun here, or nothing came of it.
+	 */
+	teamOnboarding?: Record<string, string>;
+	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.
 	 */

@@ -120,6 +120,12 @@ fn hub_pick_rig(one : String, two : String, rows : String, refreshed : Array[Int
   let core = ch_core(h.rt, ChStation::new())
   ce_send(core, ch_st("st1"), "overview", one)
   ch_overview(core, "st2", two)
+  hub_rig_connects(h, core, rows, refreshed)
+  (h, core)
+}
+
+/// `h` running `CH_WS`'s connects for `core`, its list `rows`.
+fn hub_rig_connects(h : FakeHub, core : ClientCore, rows : String, refreshed : Array[Int]) -> Unit {
   // (as `core_runtime`'s `hub_transport` says it: every `pick` made again)
   core.set_hub_connector_pool(Some(h.pool), fn() {
     refreshed[0] = refreshed[0] + 1
@@ -132,7 +138,6 @@ fn hub_pick_rig(one : String, two : String, rows : String, refreshed : Array[Int
   h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
   h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[]}")
   hub_pick_list(h, rows)
-  (h, core)
 }
 
 /// The Hub answering the list it was last asked with `rows`.

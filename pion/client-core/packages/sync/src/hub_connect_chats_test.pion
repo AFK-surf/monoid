@@ -1,0 +1,126 @@
+// A Hub connect's page lists the chats the workspace's stations run for it, on real SQLite: each station's own list
+// asked as the page is shown, the latest of them all, its one chat where it keeps to one, and the work it was put to.
+
+import "base_codec"
+import "present"
+import "sqlite_shell"
+import "store"
+
+let HCC_ID : String = "bot@hub." + CH_WS
+
+struct HccRig {
+  h : FakeHub
+  s : sqlite_shell::SqliteShell
+  station : ChStation
+  core : ClientCore
+}
+
+/// `hub_pick_rig` on real SQLite: a chat is found by the order kept of it there.
+fn hcc_rig(name : String, mode : String, settings : String = "") -> HccRig {
+  let h = FakeHub::new(workspace=CH_WS)
+  let s = sqlite_shell::SqliteShell::new(h.rt)
+  s.seed_empty_account(name)
+  let station = ChStation::new()
+  let core = css_real_core(h.rt, css_real_db(s, name), station)
+  hub_rig_connects(h, core, "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":1,\"autoStation\":true,\"mode\":\"" + mode + "\",\"bind\":{\"runtime\":\"claude\"},\"settings\":{\"botName\":\"Amu\"" + settings + "}}", [0])
+  HccRig::{ h, s, station, core }
+}
+
+fn HccRig::page(self : HccRig, n : Int) -> base_codec::Json {
+  let page = ch_topic(self.core, n, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}")
+  self.h.drain()
+  page
+}
+
+fn HccRig::over(self : HccRig) -> Unit {
+  self.h.stop()
+  self.s.dispose()
+}
+
+/// Station `sid`'s list: `(key, its connect as the station calls it, last active at, more of it)`.
+fn HccRig::lists(self : HccRig, sid : String, rows : Array[(String, String, Int, String)]) -> Unit {
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    let (key, of, at, more) = row
+    out.push(hub_test_json("{\"key\":\"" + key + "\",\"connect\":\"" + of + "\",\"runtime\":\"claude\",\"title\":\"" + key + "\",\"lastActiveAt\":" + at.to_string() + more + "}"))
+  }
+  store::sessions_put(self.core.db, ch_st(sid), out)
+}
+
+/// `key@station` of a chat as the page says it, "-" where it says none.
+fn hcc_at(chat : base_codec::Json) -> String {
+  if present::cj_is_obj(chat) { j_str(chat, "titleText") + "@" + j_str(chat, "station").replace(CH_WS + "/", "") } else { "-" }
+}
+
+fn hcc_said(page : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for chat in present::cj_arr(page, "sessions") { out.push(hcc_at(chat)) }
+  out.join(" ") + " | " + hcc_at(present::cj_at(page, "bound"))
+}
+
+test "hub connect chats: the latest of every station's, each with its station, and the one it keeps to" {
+  let r = hcc_rig("acct-hcc-one", "single-session")
+  hub_must(hcc_said(r.page(1)) == " | -", "none before a station said any")
+  r.lists("st1", [("main", HCC_ID, 50, ",\"scope\":\"all\""), ("older", "bot@hub", 90, ",\"scope\":\"thread\""), ("another", "other@hub." + CH_WS, 99, ",\"scope\":\"all\"")])
+  r.lists("st2", [("bound", HCC_ID, 40, ",\"scope\":\"all\",\"boundTo\":[\"" + HCC_ID + "\"]"), ("main", HCC_ID, 10, ",\"scope\":\"all\"")])
+  let said = hcc_said(r.page(2))
+  hub_must(said == "older@st1 main@st1 bound@st2 | bound@st2", "every station's, a chat handed over once, the one bound to it: " + said)
+  // Nothing says which it is bound to: the later one made for all it hears.
+  r.lists("st2", [("bound", HCC_ID, 40, ",\"scope\":\"all\"")])
+  let unbound = hcc_said(r.page(3))
+  hub_must(unbound == "older@st1 main@st1 bound@st2 | main@st1", "the latest that takes everything: " + unbound)
+  r.over()
+}
+
+test "hub connect chats: one that answers each conversation in its own names no one chat, and lists the latest dozen of all" {
+  let r = hcc_rig("acct-hcc-many", "multi-session")
+  let many : Array[(String, String, Int, String)] = []
+  for i in 0..<14 { many.push(("a" + i.to_string(), HCC_ID, 100 + i * 2, ",\"scope\":\"thread\"")) }
+  r.lists("st1", many)
+  r.lists("st2", [("b", HCC_ID, 125, ",\"scope\":\"all\"")])
+  let said = hcc_said(r.page(1))
+  hub_must(said == "a13@st1 b@st2 a12@st1 a11@st1 a10@st1 a9@st1 a8@st1 a7@st1 a6@st1 a5@st1 a4@st1 a3@st1 | -", "a dozen by when each was last active: " + said)
+  r.over()
+}
+
+test "hub connect chats: a page shown asks each station up for its list once, and one that comes up after as it does" {
+  let r = hcc_rig("acct-hcc-ask", "single-session")
+  let _ = r.page(1)
+  hub_must(r.station.count("GET", "/sessions") == 1, "asked as it is shown: " + r.station.count("GET", "/sessions").to_string())
+  let _ = r.page(2)
+  hub_must(r.station.count("GET", "/sessions") == 1, "not again while that is out")
+  r.station.answer("GET", "/sessions", 200, "[{\"key\":\"main\",\"title\":\"main\",\"connect\":\"" + HCC_ID + "\",\"scope\":\"all\",\"lastActiveAt\":5}]")
+  r.h.drain()
+  hub_must(hcc_said(r.page(3)) == "main@st1 | main@st1", "its chat is on the page")
+  hub_must(r.station.count("GET", "/sessions") == 1 && r.station.count("POST", "/changed/sessions") == 0, "nor once it is listed")
+  r.over()
+  let later = hcc_rig("acct-hcc-later", "single-session")
+  later.core.note_station_link(ch_st("st1"), ConnectionState::Disconnected("offline"))
+  let _ = later.page(1)
+  hub_must(later.station.count("GET", "/sessions") == 0, "none of a station that is down")
+  later.core.note_station_link(ch_st("st1"), ConnectionState::Connected)
+  later.core.transcript_stream_opened(ch_st("st1"))
+  later.h.drain()
+  hub_must(later.station.count("GET", "/sessions") == 1, "asked as its stream opens")
+  later.over()
+  // A page of no Hub connect asks nothing of the others.
+  let none = hcc_rig("acct-hcc-none", "single-session")
+  let _ = ch_topic(none.core, 1, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}")
+  none.core.transcript_stream_opened(ch_st("st1"))
+  none.h.drain()
+  hub_must(none.station.count("GET", "/sessions") == 0, "the choice of a model lists no chats")
+  none.over()
+}
+
+test "hub connect chats: its page says the work it was put to as the Hub keeps it, none where it was put to none" {
+  let work = "{\"reportId\":\"onb-1\",\"status\":\"delivered\",\"triggeredAt\":1796997600000,\"mode\":\"public_channel\",\"reportChannelId\":\"C9\",\"reportChannelName\":\"amu\",\"reportThreadTs\":\"1796997600.000100\",\"invitedCount\":3,\"signalChannels\":[{\"id\":\"C1\",\"name\":\"product\"},{\"id\":\"C2\",\"name\":\"eng-release\"}],\"restrictedChannelCount\":1,\"proactiveLoop\":true}"
+  let r = hcc_rig("acct-hcc-work", "single-session", settings=",\"onboarding\":" + work)
+  let said = present::cj_at(r.page(1), "onboarding")
+  hub_must(base_codec::json_eq(said, hub_test_json(work)), "field for field: " + base_codec::json_stringify(said))
+  r.over()
+  for settings in ["", ",\"onboarding\":null", ",\"onboarding\":{\"status\":\"pending\"}"] {
+    let none = hcc_rig("acct-hcc-idle", "single-session", settings~)
+    hub_must(!present::cj_is_obj(present::cj_at(none.page(1), "onboarding")), "none said of " + settings)
+    none.over()
+  }
+}

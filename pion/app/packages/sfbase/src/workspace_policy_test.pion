@@ -126,6 +126,7 @@ test "a page of a hidden feature: the stack goes back to the page under it, Home
   wp_must(page_feature(Page::Place("usage")) == "usage" && page_feature(Page::Place("chats")) == "", "places")
   wp_must(route_feature(settings::Route::Station("ws/st")) == "stations" && route_feature(settings::Route::Workspace) == "", "routes")
   wp_must(page_feature(Page::Archived) == "archive" && page_feature(Page::Files) == "files", "archived, files")
+  wp_must(page_feature(onboarding_page) == "connects", "the AI colleague's onboarding, which makes a connect")
   wp_must(route_feature(settings::Route::Archive) == "archive", "settings' archive")
   wp_must(route_feature(settings::Route::Hub) == "stations" && route_feature(settings::Route::Scheduling) == "stations", "hub, scheduling")
   wp_must(page_feature(Page::Place("plugin:x")) == "plugins", "a plugin's applet")

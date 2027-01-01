@@ -1125,6 +1125,7 @@ fn ClientCore::live_calls_stream_opened(self : ClientCore, st : String) -> Unit 
 /// station's sessions listed where they were not this run.
 pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
+  if st == "hub" { self.hub_connect_shown_lists(topic) }
   if st.length() == 0 || st == "hub" {
     return
   }
@@ -1245,6 +1246,9 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       listed = true
       self.sessions_read(st)
     }
+  }
+  if !listed {
+    for t in self.stream_topics(StreamGroup::Reopen("hub")) { self.hub_connect_shown_lists(t, only=Some(st)) }
   }
   // (what the chats shown read of it: what was said in Slack, as a `live` topic shown is read: sync.ts `#catchUpShown`)
   for key in self.transcripts.chat_reads.reopen(st) {
