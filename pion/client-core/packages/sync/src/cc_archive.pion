@@ -176,7 +176,7 @@ fn ClientCore::archive_forget_where(self : ClientCore, take : (String) -> Bool) 
   }
 }
 
-fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[protocol::Topic] = None, confirmed : Bool = false) -> Unit {
+fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[protocol::Topic] = None, confirmed : Bool = false, mark_dirty : Bool = true) -> Unit {
   let want = self.archive_demand(st, opening=opening)
   match want {
     ArchiveDemand::Hidden => {
@@ -212,17 +212,23 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     (ArchiveDemand::Fleet(needed), Some(covered)) if covered <= needed => return
     _ => ()
   }
+  let names_opening = match opening {
+    Some(t) => self.archive_names_station(t, st)
+    None => true
+  }
   let reopen_bypass = match opening {
-    Some(t) => self.archive_names_station(t, st) && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
+    Some(t) => names_opening && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
     None => false
   }
   if self.rt.now() < slot.blocked_until && !reopen_bypass {
     if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
-    slot.dirty = true
-    if slot.retry.is_none() {
-      let rem = slot.blocked_until - self.rt.now()
-      let wait = if rem <= 1L { 1 } else if rem > 64000L { 64000 } else { rem.to_int() }
-      self.archive_arm_retry(st, slot, wait)
+    if mark_dirty && names_opening {
+      slot.dirty = true
+      if slot.retry.is_none() {
+        let rem = slot.blocked_until - self.rt.now()
+        let wait = if rem <= 1L { 1 } else if rem > 64000L { 64000 } else { rem.to_int() }
+        self.archive_arm_retry(st, slot, wait)
+      }
     }
     return
   }
@@ -252,8 +258,9 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
   let stations = self.extra_sync.keys()
   if !stations.contains(self.station) { stations.push(self.station) }
   for st in stations {
-    if self.archives.get(st).is_some() || self.archive_names_station(t, st) {
-      self.archive_tune(st, opening=if opening { Some(t) } else { None })
+    let names = self.archive_names_station(t, st)
+    if self.archives.get(st).is_some() || names {
+      self.archive_tune(st, opening=if opening { Some(t) } else { None }, mark_dirty=names)
     }
   }
 }
@@ -280,6 +287,22 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         match retry { Some(f) => f.interrupt(); None => () }
       }
       if slot.reading {
+        // Waiting on a same-page retry timer (no request in flight): preserve backoff and attempt cap unless reconnecting.
+        if !reconnect && slot.request.is_none() && slot.retry.is_some() {
+          if !self.station_read_open(st) || self.archive_demand(st) is ArchiveDemand::Hidden {
+            slot.cancel()
+            self.archive_waiting.remove(st)
+            self.archive_slot_token.remove(st)
+            self.archive_slots.forget(st)
+            self.archive_pump()
+            return
+          }
+          match slot.position {
+            Some(p) => if p.cursor == "" { slot.page1_owed = true } else { slot.dirty = true }
+            None => slot.page1_owed = true
+          }
+          return
+        }
         let position = slot.position
         slot.cancel()
         self.archive_waiting.remove(st)
@@ -596,7 +619,6 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
         self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, archived_only=true)
       }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
-      if cursor == "" { r.slot.page1_owed = false }
       r.ord = put.last
       r.upper = end
       for row in rows {
@@ -633,6 +655,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     r.slot.blocked_until = 0L
     r.slot.reading = false
     r.slot.position = None
+    r.slot.page1_owed = false
     if r.slot.dirty {
       r.slot.current = false
       r.slot.floor = None

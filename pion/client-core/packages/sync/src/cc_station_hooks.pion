@@ -264,6 +264,10 @@ fn ClientCore::wire_station_hooks(
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
     if is_removal { self.linked_meta_asks.note_dropped(station) }
     if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
+    if is_removal && (sessions.length() > 0 || threads.length() > 0) && !events.woke.archive_changed_in_batch && (match self.archives.get(station) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
+      self.archive_changed(station)
+    }
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
@@ -508,6 +512,7 @@ fn ClientCore::wire_station_hooks(
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop, find_last_active_moved=events.woke.committed_find_last_active_moved)
     if archived.touched && (match self.archives.get(st) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
       self.archive_changed(st)
     }
   }
@@ -528,6 +533,7 @@ fn ClientCore::wire_station_hooks(
       None => self.archive_look()
     }
     if events.untracked_archived && (match self.archives.get(st) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
       self.archive_changed(st)
     }
   }
