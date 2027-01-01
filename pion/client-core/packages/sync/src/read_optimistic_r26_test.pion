@@ -358,3 +358,107 @@ test "optimistic read persist P1-1 regression: malformed sibling JSON aborts and
   core.stop()
   sq.dispose()
 }
+
+test "resolve_one_fp_in_burst: regular LIMIT 33 overflow fails closed (1+1 dup and 0+1 late hit) while 32 hits" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st-l33-msg"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop-l33-msg")
+  let fp = ReadMsgFp::{ src_n: 1L, ts: "1700.l33", author: "a", client_key: "", kind: "message", at: 0L, target: "", text_hash: fp_text_hash("m"), target_ts: "", target_ck: "" }
+  // Thread 7101: exact 32 rows (1 hit at n=1, 31 distractors at n=2..32) -> Hit(1L)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 1..=32 {
+      let au = if i == 1 { "a" } else { "b" }
+      let ej = "{\"n\":" + i.to_string() + ",\"thread\":7101,\"kind\":\"message\",\"author\":\"" + au + "\",\"ts\":\"1700.l33\",\"text\":\"m\"}"
+      if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7101), base_codec::json_int(i), base_codec::json_str(ej)]) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  let r32 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7101L, 1L, Some(fp), false)
+  })
+  rop_must(match r32 { sql::SqlResult::Ok(FpResolve::Hit(1L)) => true; _ => false }, "32 matching rows (1 hit + 31 distractors) must return Hit(1L)")
+  // Scenario 1: add 33rd row also matching -> Unmappable (never false Hit(1L))
+  let _ = db.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7101), base_codec::json_int(33), base_codec::json_str("{\"n\":33,\"thread\":7101,\"kind\":\"message\",\"author\":\"a\",\"ts\":\"1700.l33\",\"text\":\"m\"}")])
+  let _ = db.flush_soon()
+  let r33_dup = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7101L, 1L, Some(fp), false)
+  })
+  rop_must(match r33_dup { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "33 matching rows (1 hit + 31 distractors + 1 hit at 33) must return Unmappable")
+  // Scenario 2: thread 7102 has 32 distractors at n=1..32 + 1 real hit at n=33 -> Unmappable (never false Miss)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 1..=33 {
+      let au = if i == 33 { "a" } else { "b" }
+      let ej = "{\"n\":" + i.to_string() + ",\"thread\":7102,\"kind\":\"message\",\"author\":\"" + au + "\",\"ts\":\"1700.l33\",\"text\":\"m\"}"
+      if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7102), base_codec::json_int(i), base_codec::json_str(ej)]) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  let _ = db.flush_soon()
+  let r33_late = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7102L, 1L, Some(fp), false)
+  })
+  rop_must(match r33_late { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "33 matching rows (0 hits in 1..32 + 1 hit at 33) must return Unmappable")
+  sq.dispose()
+}
+
+test "resolve_one_fp_in_burst: edit target anchor LIMIT 33 overflow fails closed" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st-l33-etgt"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop-l33-etgt")
+  let efp = ReadMsgFp::{ src_n: 100L, ts: "", author: "a", client_key: "", kind: "edit", at: 555L, target: "", text_hash: fp_text_hash("edited"), target_ts: "1700.tgt33", target_ck: "ck-tgt33" }
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 1..=33 {
+      let ck = if i == 1 || i == 33 { "ck-tgt33" } else { "ck-other" }
+      let ej = "{\"n\":" + i.to_string() + ",\"thread\":7201,\"kind\":\"message\",\"author\":\"a\",\"ts\":\"1700.tgt33\",\"clientKey\":\"" + ck + "\",\"text\":\"orig\"}"
+      if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7201), base_codec::json_int(i), base_codec::json_str(ej)]) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7201), base_codec::json_int(100), base_codec::json_str("{\"n\":100,\"thread\":7201,\"kind\":\"edit\",\"author\":\"a\",\"target\":\"1\",\"at\":555,\"text\":\"edited\"}")]) {
+      return sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(())
+  })
+  let _ = db.flush_soon()
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7201L, 100L, Some(efp), false)
+  })
+  rop_must(match res { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "edit target anchor with 33 candidates must return Unmappable")
+  sq.dispose()
+}
+
+test "resolve_one_fp_in_burst: edit candidate scan LIMIT 33 overflow fails closed with string target while <=32 hits" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st-l33-ecand"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop-l33-ecand")
+  let efp = ReadMsgFp::{ src_n: 41L, ts: "", author: "a", client_key: "", kind: "edit", at: 555L, target: "", text_hash: fp_text_hash("edited"), target_ts: "1700.ec40", target_ck: "ck-ec40" }
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7301), base_codec::json_int(40), base_codec::json_str("{\"n\":40,\"thread\":7301,\"kind\":\"message\",\"author\":\"a\",\"ts\":\"1700.ec40\",\"clientKey\":\"ck-ec40\",\"text\":\"orig\"}")]) {
+      return sql::SqlResult::Err(e)
+    }
+    for i in 41..=72 {
+      let body = if i == 41 { "edited" } else { "other" + i.to_string() }
+      let ej = "{\"n\":" + i.to_string() + ",\"thread\":7301,\"kind\":\"edit\",\"author\":\"a\",\"target\":\"40\",\"at\":555,\"text\":\"" + body + "\"}"
+      if let sql::SqlResult::Err(e) = b.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7301), base_codec::json_int(i), base_codec::json_str(ej)]) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  let _ = db.flush_soon()
+  let r32 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7301L, 41L, Some(efp), false)
+  })
+  rop_must(match r32 { sql::SqlResult::Ok(FpResolve::Hit(41L)) => true; _ => false }, "32 edit candidates with string target '40' must return Hit(41L)")
+  let _ = db.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(7301), base_codec::json_int(73), base_codec::json_str("{\"n\":73,\"thread\":7301,\"kind\":\"edit\",\"author\":\"a\",\"target\":\"40\",\"at\":555,\"text\":\"edited\"}")])
+  let _ = db.flush_soon()
+  let r33 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] {
+    resolve_one_fp_in_burst(b, st, 7301L, 41L, Some(efp), false)
+  })
+  rop_must(match r33 { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "33 edit candidates with string target '40' must return Unmappable")
+  sq.dispose()
+}

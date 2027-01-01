@@ -4,7 +4,7 @@
 // - Stores compact FNV-1a text hash (never full message body text) in `rm:*` (`P1-15`).
 // - Rejects corrupt `rm:*` records missing both `p` and `l` (`P2-6`) and never deletes source on read `Err`/`Corrupt`.
 // - Uses an in-memory `(dest_st -> session)` index so unrelated list updates issue 0 `meta` / `entry` scans (`P2-7`).
-// - Uses bounded `entry` SQL windows (`LIMIT 64`) and checks `ts`, `clientKey`, and edit `target` strictly (`P1-9`).
+// - Uses bounded `entry` SQL windows (`LIMIT 33`, failing closed on overflow) and checks `ts`, `clientKey`, and edit `target` strictly (`P1-9`).
 // - Verifies `(db0, account_epoch0, run_epoch0, auth_gen0)` and current `moved` route on every replayed record (`P1-15`, `P1-16`).
 
 import "base_codec"
@@ -312,76 +312,63 @@ fn put_read_moved_merged_in_burst(b : sql::Burst, rm_key : String, incoming : Re
   }
 }
 
+fn find_unique_fp_row(db : sql::Sql, q : String, ps : Array[sql::SqlParam], pred : (base_codec::Json) -> Bool) -> sql::SqlResult[FpResolve] {
+  let rows = match store::rows_typed(db, q, ps, fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if rows.length() > 32 { return sql::SqlResult::Ok(FpResolve::Unmappable) }
+  let mut n = -1L
+  let mut cnt = 0
+  for p in rows {
+    if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(p.1) {
+      if pred(ej) {
+        n = p.0; cnt += 1
+        if cnt > 1 { return sql::SqlResult::Ok(FpResolve::Unmappable) }
+      }
+    }
+  }
+  sql::SqlResult::Ok(if cnt == 1 { FpResolve::Hit(n) } else { FpResolve::Miss })
+}
+
 /// R26 P1-2 / P1-3: never guess `seq` when `fp` is missing or lacks a usable stable ID; supports `edit` anchored by `target_ts`/`target_ck`.
 fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, target_n : Int64, fp_opt : Option[ReadMsgFp], dest_platform : Bool) -> sql::SqlResult[FpResolve] {
   if target_n <= 0L { return sql::SqlResult::Ok(FpResolve::Hit(0L)) }
   let fp = match fp_opt { Some(f) => f; None => return sql::SqlResult::Ok(FpResolve::Unmappable) }
   if !fp_has_usable_id(fp) { return sql::SqlResult::Ok(FpResolve::Unmappable) }
   if fp.kind == "edit" && fp.ts.length() == 0 && fp.client_key.length() == 0 {
-    let trows = match store::rows_typed(
-      b.db,
-      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 32",
-      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.target_ts), sql::SqlParam::Text(fp.target_ck)],
-      fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
-    ) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(xs) => xs
-    }
     let tfp = ReadMsgFp::{ ..fp, ts: fp.target_ts, client_key: fp.target_ck, kind: "", author: "" }
-    let mut t_n = -1L
-    let mut t_cnt = 0
-    for pair in trows {
-      if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
-        if fp_matches_entry(tfp, ej, dest_platform=dest_platform) {
-          t_n = pair.0; t_cnt += 1
-          if t_cnt > 1 { break }
-        }
-      }
-    }
-    if t_cnt != 1 || t_n <= 0L { return sql::SqlResult::Ok(if t_cnt > 1 { FpResolve::Unmappable } else { FpResolve::Miss }) }
-    let erows = match store::rows_typed(
+    let t_n = match find_unique_fp_row(
       b.db,
-      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_extract(json, '$.kind') = 'edit' AND CAST(json_extract(json, '$.target') AS INTEGER) = ?3 LIMIT 32",
-      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(t_n)],
-      fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 33",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.target_ts), sql::SqlParam::Text(fp.target_ck)],
+      fn(ej) { fp_matches_entry(tfp, ej, dest_platform=dest_platform) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Ok(FpResolve::Hit(n)) => if n > 0L { n } else { return sql::SqlResult::Ok(FpResolve::Miss) }
+      sql::SqlResult::Ok(FpResolve::Unmappable) => return sql::SqlResult::Ok(FpResolve::Unmappable)
+      sql::SqlResult::Ok(FpResolve::Miss) => return sql::SqlResult::Ok(FpResolve::Miss)
     }
-    let mut e_n = -1L
-    let mut e_cnt = 0
-    for pair in erows {
-      if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
+    return find_unique_fp_row(
+      b.db,
+      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_extract(json, '$.kind') = 'edit' AND CAST(json_extract(json, '$.target') AS INTEGER) = ?3 LIMIT 33",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(t_n)],
+      fn(ej) {
         let e_at = match j_opt_int64(ej, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(ej, "createdAt").unwrap_or(0L) }
-        if j_str(ej, "author") == fp.author && e_at == fp.at && fp_text_hash(j_str(ej, "text")) == fp.text_hash {
-          e_n = pair.0; e_cnt += 1
-          if e_cnt > 1 { break }
-        }
-      }
-    }
-    return sql::SqlResult::Ok(if e_cnt == 1 { FpResolve::Hit(e_n) } else if e_cnt > 1 { FpResolve::Unmappable } else { FpResolve::Miss })
+        j_str(ej, "author") == fp.author && e_at == fp.at && fp_text_hash(j_str(ej, "text")) == fp.text_hash
+      },
+    )
   }
-  let rows = match store::rows_typed(
+  match find_unique_fp_row(
     b.db,
-    "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 32",
+    "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 33",
     [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.ts), sql::SqlParam::Text(fp.client_key)],
-    fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+    fn(ej) { fp_matches_entry(fp, ej, dest_platform=dest_platform) },
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Ok(FpResolve::Miss) => ()
+    sql::SqlResult::Ok(res) => return sql::SqlResult::Ok(res)
   }
-  let mut match_n = -1L
-  let mut match_cnt = 0
-  for pair in rows {
-    if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
-      if fp_matches_entry(fp, ej, dest_platform=dest_platform) {
-        match_n = pair.0; match_cnt += 1
-        if match_cnt > 1 { break }
-      }
-    }
-  }
-  if match_cnt == 1 { return sql::SqlResult::Ok(FpResolve::Hit(match_n)) }
-  if match_cnt > 1 { return sql::SqlResult::Ok(FpResolve::Unmappable) }
   if fp.kind != "edit" {
     let rs = match store::rows_typed(b.db, "SELECT json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 LIMIT 4", [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
