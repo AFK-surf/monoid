@@ -230,7 +230,9 @@ fn computer_pixels_run_pipe(
     let no_shot = base_codec::json_get(args,"screenshot") is Some(Bool(false))
     // A simulator does what it was sent behind the write, and drops what it had not done once the view closes: the
     // view stays open until it says it is done (`DesktopFrames::settle`), and the screenshot waits for that too.
-    let settled = match settle { Some(settle) => settle(); None => Ok(None) }
+    // (an action that reached nothing, a touch screen's bare move, did nothing: nothing to wait for or doubt)
+    let acted = reached.load() > 0
+    let settled = match settle { Some(settle) if acted => settle(); _ => Ok(None) }
     match settled {
       Err(e) => {
         computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
@@ -248,7 +250,7 @@ fn computer_pixels_run_pipe(
     match desktop_delay(w,stop,tree_number(args,"wait").unwrap_or(500.0)) {
       Ok(_) => ()
       Err(e) => {
-        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        if acted { computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch) }
         return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
       }
     }
@@ -258,7 +260,7 @@ fn computer_pixels_run_pipe(
     Ok(f) => f
     Err(e) => {
       if operating {
-        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        if reached.load() > 0 { computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch) }
         return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
       }
       return Err(e)

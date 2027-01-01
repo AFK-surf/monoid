@@ -16,6 +16,8 @@ fn sf_fence_id(wire : String) -> String {
   if parts.length() < 2 { return "" }
   let rest = parts[parts.length() - 1]
   let end = rest.split("\"")
+  // (an id cut short by a read that ended inside it is none yet)
+  if end.length() < 2 { return "" }
   end[0]
 }
 
@@ -78,6 +80,21 @@ test "simulator fence: one not said back in time, or a view that ends first, is 
     Err(e) => debug_assert(e == HELPER_CLOSED, "ended: " + e)
     Ok(_) => debug_assert(false, "an ended view is no done")
   }
+  // The Helper says the fence back with the failure of an op before it: an error, said as it said it.
+  let failed_reply : Array[Bytes] = []
+  let said_failed = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", fn(_ : Int) -> Result[Option[Bytes], String] {
+    if failed_reply.length() == 0 { return Ok(None) }
+    Ok(Some(failed_reply.remove(0)))
+  }, fn(raw : String) -> Result[Unit, String] {
+    let id = sf_fence_id(raw)
+    if id != "" { failed_reply.push(sf_event("{\"fenced\":\"" + id + "\",\"error\":\"the simulator did not take the pasted text\"}")) }
+    Ok(())
+  })
+  said_failed.fence_ok = true
+  match said_failed.settle() {
+    Err(e) => debug_assert(e == "the simulator did not take the pasted text", "the op's failure: " + e)
+    Ok(_) => debug_assert(false, "a fence said back with a failure is no done")
+  }
   let failing = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", read, fn(_ : String) -> Result[Unit, String] { Err("socket closed") })
   failing.fence_ok = true
   debug_assert(failing.settle() is Err(_), "a fence that cannot be written is an error")
@@ -138,4 +155,12 @@ test "simulator fence over a socket: the view is held open until the Helper says
   })
   debug_assert(old is Ok(Some(false)), "an old Helper cannot say")
   debug_assert(!old_wire.contains("\"op\":\"fence\"") && old_wire.contains("\"op\":\"key\""), "keys sent, no fence: " + old_wire)
+}
+
+test "simulator fence: only an agent's simulator view asks the Helper to drop what follows a failed op; a person's does not" {
+  let agent = base_codec::json_obj(simulator_view_fields(agent_picture_options(), "jpeg", "tok", "UDID-SF", agent=true))
+  debug_assert(base_codec::json_get(agent, "fences") is Some(Bool(true)), "an agent's view fences: " + base_codec::json_stringify(agent))
+  let person = base_codec::json_obj(simulator_view_fields(sf_opts(), "jpeg", "tok", "UDID-SF"))
+  debug_assert(base_codec::json_get(person, "fences") is None, "a person's view does not")
+  debug_assert(sf_fence_id("{\"op\":\"fence\",\"id\":\"fence-1") == "", "a half-read id is none yet")
 }
