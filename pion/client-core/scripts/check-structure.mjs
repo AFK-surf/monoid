@@ -469,10 +469,12 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 327;
+// The five `chat_clp` entries cover PR #18512's pre-existing v8 triggers and legacy/fallback queries written before R30 landed (to be lowered in follow-up cleanup).
+const R30_JSON_EXTRACT_TOTAL = 365;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
+  "packages/store/src/chat_clp.pion": 11,
   "packages/store/src/chat_filter.pion": 8,
   "packages/store/src/chat_filter_arc.pion": 2,
   "packages/store/src/chat_held.pion": 10,
@@ -531,7 +533,11 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/cc_read_moved.pion": 5,
   "packages/sync/src/cc_read_pending.pion": 5,
   "packages/sync/src/cc_topics_chat_list_plugin.pion": 2,
+  "packages/sync/src/cc_topics_chat_list_plugin_clp.pion": 2,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 3,
+  "packages/sync/src/cc_topics_chat_list_plugin_dirty.pion": 10,
+  "packages/sync/src/cc_topics_chat_list_plugin_legacy.pion": 6,
+  "packages/sync/src/cc_topics_chat_list_plugin_sql.pion": 9,
   "packages/sync/src/cc_topics_folders.pion": 1,
   "packages/sync/src/membership_drop.pion": 4,
   "packages/sync/src/overview_fit_backfill.pion": 3,
@@ -544,10 +550,11 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 182;
+const R30_JSON_TYPE_TOTAL = 261;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
+  "packages/store/src/chat_clp.pion": 16,
   "packages/store/src/chat_list.pion": 9,
   "packages/store/src/chat_organize.pion": 2,
   "packages/store/src/chat_tag.pion": 25,
@@ -576,7 +583,11 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/station_parts_slim.pion": 4,
   "packages/sync/src/borrow_preload.pion": 1,
   "packages/sync/src/cc_read_coverage.pion": 4,
+  "packages/sync/src/cc_topics_chat_list_plugin_clp.pion": 13,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
+  "packages/sync/src/cc_topics_chat_list_plugin_dirty.pion": 21,
+  "packages/sync/src/cc_topics_chat_list_plugin_legacy.pion": 19,
+  "packages/sync/src/cc_topics_chat_list_plugin_sql.pion": 10,
   "packages/sync/src/cc_vault_lock.pion": 1,
   "packages/sync/src/station_marks_whole.pion": 2,
   "packages/views/src/archive_view.pion": 4,
