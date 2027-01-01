@@ -265,3 +265,138 @@ test "a relay removed during a level clears the retry without a probe or failure
   let history = c.handle.history.list(w,ws,10,fn(_s : Bool, id : String) { id })
   debug_assert(history is Arr(rows) && rows.length() == 0, "no failure history")
 }
+
+test "T4: replica_level_s3_retry passes host_mesh allowlist and fires on real S3 live_retry" (w : World) {
+  station_sys::set_world(w)
+  let tr = host_mesh::Traces::new(true, tail_only=true)
+  let mut direct_payload : Option[base_codec::Json] = None
+  replica_level_s3_retry(Some(fn(p) { direct_payload = Some(p); host_mesh::record_trace_payload(Some(tr), p) }), 1000L, 1250L)
+  let dp = match direct_payload { Some(v) => v; None => panic("no direct payload") }
+  debug_assert(ct_keys(dp) == "stillfail.target_kind,stillfail.reason", "retry keys: " + ct_keys(dp))
+  debug_assert(ct_str(dp, "stillfail.target_kind") == "s3" && ct_str(dp, "stillfail.reason") == "live_retry", "retry attrs")
+  debug_assert(base_codec::json_get(dp, "failed") is Some(Bool(true)) && base_codec::json_get(dp, "alwaysKeep") is Some(Bool(true)), "failed+alwaysKeep")
+  debug_assert(base_codec::json_get(dp, "slowMs").is_none(), "no slowMs on live_retry")
+  debug_assert(tr.spans.length() == 1, "host_mesh accepted live_retry span")
+  let accepted_attrs = match base_codec::json_get(tr.spans[0], "attributes") { Some(Arr(xs)) => xs; _ => panic("no accepted attrs") }
+  debug_assert(accepted_attrs.length() == 2, "both attributes retained by host_mesh")
+  tr.close()
+
+  // Trigger a real live_retry via S3Backup::sync (sweep-retire during inventory raises plan_retry; no files so exports chan never blocks).
+  let rig = W8hRig::new("t4-live-retry-span")
+  vpt_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "t4-b0", 128)
+  let stamp = rig.stamp()
+  let s3 = rw3_make_handle(rig.root).s3
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-t4", 1700000000000L, 100L)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut bumped = false
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if !bumped && catalog_write_locks_held() == 0 && m == "PUT" && u.contains("/objects/head/") {
+      bumped = true
+      catalog_note_sweep(rig.target, "w1", ORIGIN)
+    }
+    base_send(m, u, hs, b)
+  }
+  let traces : Array[base_codec::Json] = []
+  let tr2 = host_mesh::Traces::new(true, tail_only=true)
+  s3.sync(
+    Some(w), rig.root, exports, host_runtime::CancelToken::new(),
+    test_head(1L, [b0], Map::new()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(),
+    stamp=stamp, send=Some(send),
+    on_trace=Some(fn(p) { traces.push(p); host_mesh::record_trace_payload(Some(tr2), p) }),
+  )
+  debug_assert(bumped, "sweep injected during live inventory")
+  let mut saw_retry = false
+  for p in traces {
+    if ct_str(p, "stillfail.reason") == "live_retry" {
+      saw_retry = true
+      ct_no_leak(p, ["w1", rig.target.bucket, rig.target.name, rig.target.id])
+    }
+  }
+  debug_assert(saw_retry, "real live_retry emitted replica.level live_retry span, got " + traces.length().to_string())
+  let mut mesh_saw_retry = false
+  for sp in tr2.spans {
+    let txt = base_codec::json_stringify(sp)
+    if txt.contains("live_retry") { mesh_saw_retry = true }
+  }
+  debug_assert(mesh_saw_retry, "host_mesh accepted real live_retry span")
+  tr2.close()
+  rig.close()
+}
+
+test "P2-7: replica_level_tell clamps extreme timestamps and copies_trace_to saturates non-blockingly" {
+  let told : Array[base_codec::Json] = []
+  let trace = Some(fn(p : base_codec::Json) -> Unit { told.push(p) })
+  replica_level_s3_retry(trace, -5000L, -100L)
+  replica_level_s3_retry(trace, 9223372036854775807L, 9223372036854775807L)
+  replica_level_s3_retry(trace, 5000L, 1000L)
+  debug_assert(told.length() == 3, "3 clamped spans")
+  debug_assert(base_codec::json_get(told[0], "startMs") is Some(Num(s0, _)) && s0 == 0.0 && base_codec::json_get(told[0], "endMs") is Some(Num(e0, _)) && e0 == 0.0, "negative timestamps clamped to 0")
+  debug_assert(base_codec::json_get(told[1], "startMs") is Some(Num(s1, _)) && s1 <= COPIES_TRACE_MAX_MS.to_double() && base_codec::json_get(told[1], "endMs") is Some(Num(e1, _)) && e1 <= COPIES_TRACE_MAX_MS.to_double(), "overflow timestamps clamped")
+  debug_assert(base_codec::json_get(told[2], "startMs") is Some(Num(s2, _)) && s2 == 5000.0 && base_codec::json_get(told[2], "endMs") is Some(Num(e2, _)) && e2 == 5000.0, "end clamped >= start")
+
+  // Non-blocking saturation of COPIES_TRACES_MOST (256) increments drop counter without blocking.
+  let ch : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(COPIES_TRACES_MOST)
+  let drop0 = copies_traces_dropped.load()
+  let emit = copies_trace_to(ch)
+  for i in 0..<(COPIES_TRACES_MOST + 10) {
+    replica_level_s3_retry(Some(emit), i.to_int64(), i.to_int64() + 1L)
+  }
+  let drop1 = copies_traces_dropped.load()
+  debug_assert(drop1 - drop0 == 10, "expected exactly 10 dropped spans past 256 cap, got " + (drop1 - drop0).to_string())
+  let mut drained = 0
+  while ch.try_recv() is Ok(Some(_)) { drained += 1 }
+  debug_assert(drained == COPIES_TRACES_MOST, "channel held exactly 256 spans, got " + drained.to_string())
+}
+
+test "stillfail.sub_reason maps full closed enum through host_mesh and rejects unknown values" (w : World) {
+  station_sys::set_world(w)
+  let tr = host_mesh::Traces::new(true, tail_only=true)
+  let emit = Some(fn(p : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(tr), p) })
+  let stale_cases = [
+    ("The local copy changed before it could be sent", "copy_changed"),
+    (live_stale, "live_stale"),
+    ("S3 already holds a newer generation", "newer_gen"),
+    ("unexpected refresh reason", "other"),
+  ]
+  for pair in stale_cases {
+    let sub = stale_export_sub_reason(pair.0)
+    debug_assert(sub == pair.1, "stale_export_sub_reason mismatch: " + sub + " vs " + pair.1)
+    replica_level_s3_stale(emit, 100L, 105L, sub_reason=sub)
+    let span = tr.spans[tr.spans.length() - 1]
+    let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs") }
+    debug_assert(attrs.length() == 3, "stale_export sub_reason retained for " + sub)
+  }
+  let retry_cases = [
+    ("plan_retry", "plan_retry"),
+    ("legacy_retry", "legacy_retry"),
+    ("precheck_retry", "precheck_retry"),
+    ("upload_retry", "upload_retry"),
+    ("z_defer", "z_defer"),
+    ("lock_retry", "lock_retry"),
+    ("pre_mod", "pre_mod"),
+    ("pre_swept", "pre_swept"),
+    ("rebase_exhausted", "rebase_exhausted"),
+    ("heads_changed", "heads_changed"),
+    ("deps_stale", "deps_stale"),
+    ("staged_stale", "staged_stale"),
+    ("put_err", "put_err"),
+    ("lock_mod", "other"),
+    ("lock_swept", "other"),
+    ("something_else", "other"),
+  ]
+  for pair in retry_cases {
+    let sub = live_retry_sub_reason(pair.0)
+    debug_assert(sub == pair.1, "live_retry_sub_reason mismatch: " + sub + " vs " + pair.1)
+    replica_level_s3_retry(emit, 100L, 105L, sub_reason=sub)
+    let span = tr.spans[tr.spans.length() - 1]
+    let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs") }
+    debug_assert(attrs.length() == 3, "live_retry sub_reason retained for " + sub)
+  }
+  replica_level_s3_retry(emit, 100L, 105L, sub_reason="private-bucket-name")
+  let bad_span = tr.spans[tr.spans.length() - 1]
+  let bad_attrs = match base_codec::json_get(bad_span, "attributes") { Some(Arr(xs)) => xs; _ => panic("bad attrs") }
+  debug_assert(bad_attrs.length() == 2, "unknown sub_reason dropped by host_mesh")
+  tr.close()
+}

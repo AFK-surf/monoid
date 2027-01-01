@@ -187,7 +187,26 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   // Prompt line parity.
   let hint = station_cloud::garden_prompt_line("https://monoid.garden", "acme", "monoid-bot")
   let instr = station_drivers::session_instructions("/ws", None, "/repos", "/m/MEMORY.md", "", "", "S1", true, true, "", garden_hint=Some(hint))
-  debug_assert(instr.contains("Monoid Garden is connected at https://monoid.garden (workspace acme, agent monoid-bot): use the sf-garden MCP tools directly; git and git-lfs are authenticated for https://monoid.garden with this agent's current permissions; fetch https://monoid.garden/SKILL.md when you need full Garden workflows."), "prompt line present")
+  debug_assert(instr.contains("Monoid Garden is connected at https://monoid.garden (workspace acme, agent monoid-bot): use the sf-garden MCP tools directly (your chat's Garden Social secondary identity is auto-bound; pass `as` to override); git and git-lfs are authenticated for https://monoid.garden with this agent's current permissions; fetch https://monoid.garden/SKILL.md when you need full Garden workflows."), "prompt line present")
+  let h1 = station_cloud::garden_social_actor_handle("chat:abc-1")
+  let h2 = station_cloud::garden_social_actor_handle("chat:abc-1")
+  let h3 = station_cloud::garden_social_actor_handle("chat:abc-2")
+  debug_assert(h1 == h2 && h1 != h3 && h1.starts_with("c-") && h1.length() == 14, "deterministic social actor handle")
+  let hdrs = garden_social_headers("chat:abc-1")
+  debug_assert(hdrs.length() == 2 && hdrs[0] == ("X-Garden-Social-Actor", h1) && hdrs[1] == ("X-Garden-Social-Chat", "monoid:chat:abc-1"), "social headers")
+  let named_hdrs = garden_social_headers("chat:abc-1", display_name="性能优化 主会话\n")
+  debug_assert(named_hdrs.length() == 3 && named_hdrs[2] == ("X-Garden-Social-Display-Name", "%E6%80%A7%E8%83%BD%E4%BC%98%E5%8C%96%20%E4%B8%BB%E4%BC%9A%E8%AF%9D"), "percent-encoded display name header")
+  debug_assert(garden_social_headers("chat:abc-1", display_name="   \n").length() == 2, "blank display name omitted")
+  debug_assert(garden_social_headers("").length() == 0 && garden_social_headers("bad\nkey").length() == 0, "reject empty or multiline chat id")
+  // Multi-workspace disambiguated dynamic server (`garden_<6hex>`) still resolves to `garden:<ws>`.
+  let ws2_key = "garden:ws_two"
+  let ws2_name = "garden_" + host_shim::sha256_hex(ws2_key.to_bytes()).slice(0, 6)
+  mgr.dynamic.with_lock(fn(m) {
+    m.set(ws2_key, DynamicMcpEntry::{ name: "garden", workspace: Some("ws_two"), cfg: garden_mcp_config(station_cloud::CloudGarden::{ origin: "https://monoid.garden", tenant_slug: "acme2", handle: "monoid-bot", token: "tok2", files: false }) })
+    m.set("other:ws_two", DynamicMcpEntry::{ name: "other", workspace: Some("ws_two"), cfg: garden_mcp_config(station_cloud::CloudGarden::{ origin: "https://other.example", tenant_slug: "x", handle: "y", token: "tok3", files: false }) })
+  })
+  debug_assert(mgr.source_of("ws_two", ws2_name).starts_with("garden:"), "disambiguated garden mount resolves to garden: source")
+  debug_assert(!mgr.source_of("ws_two", "other").starts_with("garden:"), "non-garden dynamic mount does not receive social headers")
   debug_assert(remove_tree_under_root(station_sys::tmpdir(), data).is_ok(), "remove test dir " + data)
   debug_assert(station_sys::read_file_strict(data + "/mesh/cloud.json").is_err(), "test dir removed")
 }

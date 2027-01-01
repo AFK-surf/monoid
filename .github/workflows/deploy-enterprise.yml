@@ -25,7 +25,7 @@ on:
         default: both
         required: true
       enterprise_ref:
-        description: "Branch name or commit SHA in AFK-surf/monoid-enterprise"
+        description: "Enterprise main or a commit on main from 0900c7a31c onward. Earlier versions need the pre-migration public checkout."
         type: string
         default: main
         required: false
@@ -83,12 +83,15 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
           AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
-          # Once still.fail's accounts moved into monoid's cloud (the variable CLOUD_MOVED on: workflows/move-cloud.yml),
-          # its API forwards there (cloud/src/guests.ts).
+          # Once still.fail's accounts moved into monoid's cloud (CLOUD_MOVED on),
+          # its API forwards there.
           FORWARD_TO: ${{ vars.CLOUD_MOVED == 'on' && 'https://app.monoid.build' || '' }}
           FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
         run: |
@@ -126,8 +129,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           STILLFAIL_CI_NATIVE_R2: 'on'
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
-          # Once still.fail's accounts moved in (CLOUD_MOVED on: workflows/move-cloud.yml): still.fail's keys, and answered
-          # as still.fail too (cloud/src/guests.ts).
+          # Once still.fail's accounts moved in (CLOUD_MOVED on): still.fail's keys, and answered
+          # as still.fail too.
           DEPLOY_KEYS_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.DEPLOY_KEYS_JSON || secrets.MONOID_DEPLOY_KEYS_JSON }}
           FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
           GUEST_GOOGLE_OAUTH_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.GOOGLE_OAUTH_JSON || '' }}
@@ -140,6 +143,9 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}

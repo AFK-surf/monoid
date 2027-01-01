@@ -13,7 +13,7 @@ fn rtcn_page(name : String) -> core_bus::TypedView {
 fn rtcn_list(names : Array[String]) -> core_bus::TypedView {
   let rows : Array[core_bus::TypedConnectRow] = []
   for n in names {
-    rows.push(core_bus::TypedConnectRow::{ station: "ws1/st1", station_name: "Mac", connect: core_bus::TypedConnectBrief::of(rtcn_connect(n)), hub_hosted: None, offline: None })
+    rows.push(core_bus::TypedConnectRow::{ station: "ws1/st1", station_name: "Mac", connect: core_bus::TypedConnectBrief::of(rtcn_connect(n)), hub_hosted: None, offline: None, shared_app: None, last_oauth_state: None, turned_off: None })
   }
   core_bus::TypedView::Connects(core_bus::TypedConnectsView::{
     items: core_bus::Rows::of(rows), hub_can_manage: None, wait: None, slack_apps: core_bus::Rows::of([]), no_profile: false, offered: core_bus::Rows::of([]),

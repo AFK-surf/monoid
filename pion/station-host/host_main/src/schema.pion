@@ -226,6 +226,20 @@ fn schema_busy_delay(attempt : Int, slice : Int, spent_us : Int64, left_us : Int
   Some(if delay < left { delay } else { left })
 }
 
+let SIGNIN_ASKS_TABLE_DDL : String = "CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)"
+let SIGNIN_ASKS_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)"
+
+fn ensure_signin_asks(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let found = db.has_schemas([("table", "signin_asks"), ("index", "signin_asks_by_session")])?
+  if !found[0] {
+    let _ = db.exec(SIGNIN_ASKS_TABLE_DDL)?
+  }
+  if !found[1] {
+    let _ = db.exec(SIGNIN_ASKS_INDEX_DDL)?
+  }
+  Ok(())
+}
+
 // The tables the actors keep of their own, made in a new store before any of them opens it: one made once other
 // connections are open has each of them read the whole schema again. Best effort: each actor makes what its table lacks.
 fn install_actor_tables(db : sql_db::Db) -> Unit {
@@ -334,17 +348,8 @@ fn open_schema_db_detail(
   let reconcile_warns : Array[String] = []
   if check.is_ok() {
     on_schema_phase()
-    let mut has_signin_asks = false
-    let mut has_signin_asks_idx = false
     if !fresh_schema {
       let _ = db.set_busy_timeout_ms(nonfatal_busy_ms)
-      match db.has_schemas([("table", "signin_asks"), ("index", "signin_asks_by_session")]) {
-        Ok(found) => {
-          has_signin_asks = found[0]
-          has_signin_asks_idx = found[1]
-        }
-        Err(_) => ()
-      }
       if db_version == station_store::SCHEMA_VERSION {
         match station_store::reconcile_core_schema(db) {
           Ok(ws) => {
@@ -374,12 +379,13 @@ fn open_schema_db_detail(
         Ok(_) => ()
         Err(e) => reconcile_warns.push("add_letters_table: " + e.message)
       }
-    }
-    if !has_signin_asks {
-      let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
-    }
-    if !has_signin_asks_idx {
-      let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
+      match ensure_signin_asks(db) {
+        Ok(_) => ()
+        Err(e) => reconcile_warns.push("signin_asks: " + e.message)
+      }
+    } else {
+      let _ = db.exec(SIGNIN_ASKS_TABLE_DDL)
+      let _ = db.exec(SIGNIN_ASKS_INDEX_DDL)
     }
     let _ = host_sessions::install_site_signin_save_index(db)
     if !fresh_schema {

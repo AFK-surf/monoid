@@ -152,7 +152,7 @@ test "automatic assignment: late create failure with !ours restores first draft 
   let (_, ny1) = bar_places_at()
   t1.tap(bar_action_x, ny1)
   t1.run_for(ui::move_most_ms)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "其他对话", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "其他对话", station_name: "Willow", chat_id: "" })
   t1.run_for(ui::move_most_ms)
   let other_top = sfbase::app.nav.top()
   held1[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("boom"))]))))
@@ -499,7 +499,7 @@ test "cross-station threadMoved chat: composer send uses {station, session} with
     panic("chat.cc must target ws1/st2: " + collections::arr_map(ccs, fn(c) { c.params.stringify() }).join(", "))
   }
   // Trigger relay, publish preview, and outline topic through real entrypoints with ORIGINAL r (ws1/st1).
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let cv = match signals::untracked(fn() { sfbase::chat_view_now(raw_src, r) }) {
     Some(v) => v
     Option::None => panic("expected chat view")
@@ -697,7 +697,7 @@ test "cross-station threadMoved: image thumb_id matches viewer, file card reads 
       (base.leave)(name, params, kind)
     },
   }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站验证", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站验证", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r4")
   t.run_for(ui::move_most_ms)
@@ -894,7 +894,7 @@ test "cross-station threadMoved: live progress and desktop/phone history subscri
       },
     }
   }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站进度与历史", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站进度与历史", station_name: "Willow", chat_id: "" }
   // Part 1 & 2: Wide desktop live working row + desktop side panel history.
   new_run()
   let live_st_w : Array[String] = []
@@ -1230,7 +1230,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
       },
     }
   }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Trap测试", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Trap测试", station_name: "Willow", chat_id: "" }
   let ws = sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "lin@example.com" }
   // Desktop flow under strict trap source.
   new_run()
@@ -1335,8 +1335,8 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   let after_st = history_station_of(m_src, r, "chat-b-21")
   if after_st != "ws1/st2" { panic("history_station_of after load must resolve ws1/st2 (not cached ws1/st1), got " + after_st) }
   // Phone jobs + service push + job detail + stop.
-  let job_web_json = sffixture::fix_job("j-web")
-  job_press(m_src, r, Some(job_web_json), fn() { })
+  let job_web_json = sfbase::job_view_of(Some(sffixture::fix_job("j-web")))
+  job_press(m_src, r, job_web_json, fn() { })
   tm.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
     sfbase::Page::Service(st, id) => if st != "ws1/st2" || id != "j-web" { panic("job_press must push Service(ws1/st2, j-web), got " + st + "/" + id) }

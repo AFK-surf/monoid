@@ -17,7 +17,7 @@ fn folder_groups_sql(tag : Bool, unread : Bool) -> String {
       " ORDER BY coalesce(k.created_at, 0) DESC, coalesce(k.thread, -1) DESC, k.id DESC, k.station ASC LIMIT ?8",
     )
   }
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (SELECT r.rowid " +
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(?2) AS g CROSS JOIN chat AS c ON c.rowid IN (SELECT r.rowid " +
   "FROM chat_tag AS k INDEXED BY " + (if unread { "chat_tag_unread" } else { "chat_tag_window" }) +
   " CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id WHERE k.archived = 0" +
   (if unread { " AND k.unread = 1" } else { "" }) +
@@ -48,8 +48,8 @@ pub fn sql_chat_folder_fill() -> String {
   " AND instr(?2, char(1) || c.station || char(1)) > 0 ORDER BY coalesce(c.created_at, 0) DESC, coalesce(c.thread, -1) DESC, c.id DESC, c.station ASC LIMIT ?3"
 }
 
-/// `sql_chat_folder_fill`'s rows: each one's station, id, creation time and thread (none: None).
-pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int, personal~ : Bool = false) -> sql::SqlResult[Array[(String, String, Int64, Option[Int])]] {
+/// `sql_chat_folder_fill`'s rows with lossless `Int64` thread numbers: each one's station, id, creation time and thread (none: None).
+pub fn query_chat_folder_fill_i64(db : sql::Sql, project : String, stations : Array[String], limit : Int, personal~ : Bool = false) -> sql::SqlResult[Array[(String, String, Int64, Option[Int64])]] {
   let query = if personal {
     let (folder, created) = personal_folder_columns(db)
     "SELECT station, archived, id, " + created + ", thread FROM chat WHERE " + folder + " = ?1 AND archived = 0 AND coalesce(led, 0) = 0" +
@@ -58,12 +58,40 @@ pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[
   match db.all(query, params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String, Int64, Option[Int])] = []
+      let out : Array[(String, String, Int64, Option[Int64])] = []
       for r in rows {
-        let thread = match sql::col_opt_int64(r, 4) { Some(t) => Some(t.to_int()); None => None }
-        out.push((sql::col_text(r, 0), sql::col_text(r, 2), sql::col_opt_int64(r, 3).unwrap_or(0L), thread))
+        out.push((sql::col_text(r, 0), sql::col_text(r, 2), sql::col_opt_int64(r, 3).unwrap_or(0L), sql::col_opt_int64(r, 4)))
       }
       sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// `sql_chat_folder_fill`'s rows: each one's station, id, creation time and thread (none: None).
+pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int, personal~ : Bool = false) -> sql::SqlResult[Array[(String, String, Int64, Option[Int])]] {
+  match query_chat_folder_fill_i64(db, project, stations, limit, personal~) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(String, String, Int64, Option[Int])] = []
+      for r in rows {
+        let thread = match r.3 { Some(t) => Some(t.to_int()); None => None }
+        out.push((r.0, r.1, r.2, thread))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// One chat of `station` by its id as `query_chat_folder_fill_i64` reads it (`personal`): its creation time, lossless
+/// `Int64` thread (none: None) and session (none: ""); None where it is not listed or a leader opened it (`led`).
+pub fn query_chat_folder_one_i64(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Int64, Option[Int64], String)]] {
+  let (_, created) = personal_folder_columns(db)
+  let query = "SELECT " + created + ", thread, session FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0"
+  match db.all(query, params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 { return sql::SqlResult::Ok(None) }
+      sql::SqlResult::Ok(Some((sql::col_opt_int64(rows[0], 0).unwrap_or(0L), sql::col_opt_int64(rows[0], 1), sql::col_opt_text(rows[0], 2).unwrap_or(""))))
     }
   }
 }
@@ -71,14 +99,12 @@ pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[
 /// One chat of `station` by its id as `query_chat_folder_fill` reads it (`personal`): its creation time, thread (none:
 /// None) and session (none: ""); None where it is not listed or a leader opened it (`led`).
 pub fn query_chat_folder_one(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Int64, Option[Int], String)]] {
-  let (_, created) = personal_folder_columns(db)
-  let query = "SELECT " + created + ", thread, session FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0"
-  match db.all(query, params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+  match query_chat_folder_one_i64(db, station, id) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() == 0 { return sql::SqlResult::Ok(None) }
-      let thread = match sql::col_opt_int64(rows[0], 1) { Some(t) => Some(t.to_int()); None => None }
-      sql::SqlResult::Ok(Some((sql::col_opt_int64(rows[0], 0).unwrap_or(0L), thread, sql::col_opt_text(rows[0], 2).unwrap_or(""))))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some((created, thread, session))) => {
+      let t = match thread { Some(n) => Some(n.to_int()); None => None }
+      sql::SqlResult::Ok(Some((created, t, session)))
     }
   }
 }

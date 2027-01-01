@@ -1,6 +1,6 @@
 // Failed action text, aligned with lock-pending.ts.
 
-import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// A member's role as the security pages name it (`views/lock.ts roleText`): a role it does not know as it is.
@@ -50,40 +50,22 @@ fn old_device_text(names : Array[String], lang : String) -> String {
   i18n::tr(lang, "core-misc.lock.sharedSignerOldDevicesNamed", [("names", quoted.join(i18n::tr(lang, "core-views.list_separator")))])
 }
 
-pub fn pending_row_json(p : PendingLockEntry, lang : String) -> base_codec::Json {
+pub fn pending_row_typed(p : PendingLockEntry, lang : String) -> core_bus::TypedLockPending {
+  let dismiss = Some(i18n::tr(lang, "core-misc.lock.pending.dismiss"))
   if p.act == "sharedSignerOldDevice" {
-    return base_codec::json_obj([
-      ("id", base_codec::json_str(p.id)),
-      ("state", base_codec::json_str(p.state)),
-      ("text", base_codec::json_str(old_device_text(p.names, lang))),
-      ("stations", base_codec::json_arr([])),
-      ("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))),
-    ])
+    return core_bus::TypedLockPending::{ id: p.id, text: old_device_text(p.names, lang), state: p.state, stations: core_bus::Rows::of([]), why: None, dismiss_text: dismiss }
   }
-  let pf : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(p.id)), ("state", base_codec::json_str(p.state))]
   let action = pending_act_text(p.act, p.name, p.role, lang)
-  match p.why {
-    Some(w) => {
-      pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)]))))
-      pf.push(("stations", base_codec::json_arr([])))
-      pf.push(("why", base_codec::json_str(w)))
-    }
-    None => {
-      let text = if p.shown_as == "off" {
-        i18n::tr(lang, "core-misc.lock.pending.failedOff", [("action", action)])
-      } else if p.shown_as == "trusted" {
-        i18n::tr(lang, "core-misc.lock.pending.failedTrusted", [("action", action)])
-      } else {
-        let what = match p.what {
-          Some(w) => if w.length() > 0 { w } else { p.name }
-          None => p.name
-        }
-        i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", what)])
-      }
-      pf.push(("text", base_codec::json_str(text)))
-      pf.push(("stations", base_codec::json_arr([])))
+  let text = match p.why {
+    Some(_) => i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)])
+    None => if p.shown_as == "off" {
+      i18n::tr(lang, "core-misc.lock.pending.failedOff", [("action", action)])
+    } else if p.shown_as == "trusted" {
+      i18n::tr(lang, "core-misc.lock.pending.failedTrusted", [("action", action)])
+    } else {
+      let what = match p.what { Some(w) => if w.length() > 0 { w } else { p.name }; None => p.name }
+      i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", what)])
     }
   }
-  pf.push(("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))))
-  base_codec::json_obj(pf)
+  core_bus::TypedLockPending::{ id: p.id, text, state: p.state, stations: core_bus::Rows::of([]), why: p.why, dismiss_text: dismiss }
 }

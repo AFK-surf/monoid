@@ -16,13 +16,31 @@ fn row_test_profile(id : String, more : String) -> String {
   "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"group\":\"claude\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"checkTone\":\"green\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":62,\"level\":\"ok\"}]}" + more + "}"
 }
 
+fn row_test_share(j : codec::Json) -> ShareStation {
+  let blk = settings::field(Some(j), "safeModeBlock")
+  ShareStation::{
+    id: settings::text(Some(j), "id"),
+    station: settings::text(Some(j), "station"),
+    name: settings::text(Some(j), "name"),
+    online: settings::flag(Some(j), "online"),
+    joined: settings::flag(Some(j), "joined"),
+    accept_auto_chats: settings::flag(Some(j), "acceptAutoChats"),
+    console_only: settings::station_console_only(Some(j)),
+    unprotected: settings::flag(Some(j), "unprotected") || blk is Some(_),
+    too_old: settings::text(blk, "reason") == "tooOld",
+    can_protect: settings::flag(blk, "canProtect"),
+    labels: [],
+    egress_group: "",
+  }
+}
+
 ///|
 /// The rows of 批量管理 opened on station `ws1/st1`, up or not, with `profiles` and what its page says of each.
 fn row_test_station_rows(online : Bool, profiles : Array[String], states : String, overview~ : String) -> Array[ProfileRow] {
   let st = row_test_station(online, profiles, states, overview~)
   let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
   let birch = pool_test_json("{\"station\":\"ws1/st3\",\"id\":\"st3\",\"name\":\"Birch\",\"online\":true}")
-  pm_station_rows("ws1/st1", Some(typed_station_fill(st)), Some(st), [st, maple, birch])
+  pm_station_rows("ws1/st1", Some(typed_station_fill(st)), Some(row_test_share(st)), [row_test_share(st), row_test_share(maple), row_test_share(birch)])
 }
 
 ///|
@@ -98,7 +116,7 @@ test "批量管理 of one station says the same of each account as the station's
     let st = pool_test_json("{\"id\":\"st1\",\"online\":true,\"joined\":true,\"profileStates\":" + states + "}")
     let view = typed_station_fill(st)
     for i, r in rows {
-      let own = profile_row_of_station("ws1/st1", typed_profile_from(pool_test_json(profiles[i])), collections::opt_map(view.profile_states, fn(xs) { xs.items }), Some(st), "ws1", fn(_) { false })
+      let own = profile_row_of_station("ws1/st1", typed_profile_from(pool_test_json(profiles[i])), collections::opt_map(view.profile_states, fn(xs) { xs.items }), true, true, "ws1", fn(_) { false })
       if r.usable != own.usable || r.state != own.state || r.manual != own.manual { panic(r.id + " with " + states) }
     }
   }
@@ -209,7 +227,7 @@ test "a station's row says whether its share follows the whitelist, and whether 
 test "a machine's own login says its kind in a station's list, an account what it is for" {
   let row = fn(machine : String) {
     let p = typed_profile_from(pool_test_json("{\"id\":\"p\",\"machine\":" + machine + ",\"usesText\":\"对话\",\"kindText\":\"本机登录\"}"))
-    profile_row_of_station("ws1/st1", p, None, None, "ws1", fn(_) { false }).uses
+    profile_row_of_station("ws1/st1", p, None, true, false, "ws1", fn(_) { false }).uses
   }
   if row("true") != "本机登录" || row("false") != "对话" { panic(row("true") + " / " + row("false")) }
 }
@@ -221,7 +239,7 @@ fn row_test_manual(p : codec::Json, state : Option[codec::Json]) -> Bool {
   let states = collections::opt_map(state, fn(st) {
     [core_bus::TypedProfileStateEntry::{ id: settings::text(Some(p), "id"), state: typed_state_from(st).unwrap_or(no_profile_row.state) }].take_imm()
   })
-  profile_row_of_station("ws1/st1", typed_profile_from(p), states, None, "ws1", fn(_) { false }).manual
+  profile_row_of_station("ws1/st1", typed_profile_from(p), states, true, false, "ws1", fn(_) { false }).manual
 }
 
 ///|
@@ -241,12 +259,12 @@ test "an allowance that cannot be read shows what was last read, grey and with i
 
 ///|
 test "Kimi rows name the station for an unmarked login even when it is offline" {
-  let willow = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
-  let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
-  let stations = fn() { [willow, maple] }
+  let willow = settings::station_row_sample("ws1/st1", "Willow")
+  let maple = settings::station_row_sample("ws1/st2", "Maple", online=false)
+  let stations = fn() { Some(ImmArray::from_array([willow, maple])) }
   let row = ProfileRow::{ ..no_profile_row, id: "ki", group: "kimi", station: "ws1/st2", key: "ws1/st2/ki" }
   if pl_login_station(row, stations) != "Maple" { panic("missing station label") }
-  if pl_login_station(row, fn() { [] }) != "" || pl_login_station(row, fn() { [maple] }) != "" {
+  if pl_login_station(row, fn() { None }) != "" || pl_login_station(row, fn() { Some(ImmArray::from_array([maple])) }) != "" {
     panic("unexpected station label before loading or in a single-station workspace")
   }
   let online = ProfileRow::{ ..row, station: "ws1/st1", key: "ws1/st1/ki", usable: true }

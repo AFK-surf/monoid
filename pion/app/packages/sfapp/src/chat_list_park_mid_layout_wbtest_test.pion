@@ -77,7 +77,7 @@ test "chat_list_park_mid_layout: a narrow Android chat's list, long replies of n
     }
     sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)), version: p + 1 }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "示例对话", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "示例对话", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=380.0, h=872.0, scale=3.0, platform=2, words_over_held=true, loc="src/sfapp/chat_list_park_mid_layout_wbtest_test.pion:1@stillfail")
   t.run_for(ui::move_most_ms)
   // the 19th come while its agent works, then the 20th as its turn ends, every frame drawn

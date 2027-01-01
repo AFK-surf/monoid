@@ -255,18 +255,37 @@ fn merge_catalog_with_provider_models(cloud : Option[base_codec::Json], prov : O
     (None, Some(p)) => Some(p)
     (None, None) => None
     (Some(Obj(c_fs)), Some(Obj(p_fs))) => {
+      let cloud_by_key : Map[String, base_codec::Json] = Map::new()
+      for pair in c_fs {
+        if !cloud_by_key.contains(pair.0) { cloud_by_key.set(pair.0, pair.1) }
+      }
       let by_key : Map[String, base_codec::Json] = Map::new()
       let order : Array[String] = []
       for pair in p_fs {
         if !by_key.contains(pair.0) { order.push(pair.0) }
-        by_key.set(pair.0, pair.1)
+        let merged = match cloud_by_key.get(pair.0) {
+          Some(Str(target)) => match cloud_by_key.get(target) {
+            Some(Obj(t_fs)) => merge_model_entry(pair.1, base_codec::Json::Obj(t_fs))
+            _ => pair.1
+          }
+          _ => pair.1
+        }
+        by_key.set(pair.0, merged)
       }
       for pair in c_fs {
-        match by_key.get(pair.0) {
-          Some(prev) => by_key.set(pair.0, merge_model_entry(prev, pair.1))
-          None => {
-            order.push(pair.0)
-            by_key.set(pair.0, pair.1)
+        match pair.1 {
+          Str(_) => {
+            if !by_key.contains(pair.0) {
+              order.push(pair.0)
+              by_key.set(pair.0, pair.1)
+            }
+          }
+          _ => match by_key.get(pair.0) {
+            Some(prev) => by_key.set(pair.0, merge_model_entry(prev, pair.1))
+            None => {
+              order.push(pair.0)
+              by_key.set(pair.0, pair.1)
+            }
           }
         }
       }

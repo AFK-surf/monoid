@@ -224,7 +224,7 @@ fn catalog_sweep_seq(t : station_replica::NormalizedS3Target, ws : String, origi
 }
 
 fn catalog_note_sweep(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); catalog_note_sweep_retire_key(k); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
 }
 
 fn catalog_note_remote_replay(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, at : Int64) -> Unit {
@@ -704,13 +704,15 @@ fn submit_catalog_matches(db : sql_db::Db, ws : String, fence : station_replica:
 }
 
 fn sync_pending_tx(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
-  ws : String, origin : String, target : station_replica::NormalizedS3Target, flag : CatalogPending, reserve : Bool) -> Result[Unit, String] {
-  if sync_pending_skip_tx(db, domain, expected, pin, ws, origin, target, flag, reserve)? { return Ok(()) }
+  ws : String, origin : String, target : station_replica::NormalizedS3Target, flag : CatalogPending, reserve : Bool) -> Result[Bool, String] {
+  if sync_pending_skip_tx(db, domain, expected, pin, ws, origin, target, flag, reserve)? { return Ok(reserve) }
+  let wrote = [false]
   catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let current = read_catalog_pin(t,domain,delete_target_scope(target),ws,origin)?
     if !same_catalog_pin(expected,Some(pin)) || !same_catalog_pin(current,Some(pin)) { return Err(sql_db::sql_error(1,"The backup pin changed. Open the catalog again.")) }
-    update_pending(t,target,ws,origin,flag,reserve=reserve)
-  }))
+    if pending_noop(read_catalog_pending(t,target,ws,origin)?,flag,reserve) { return Ok(()) }
+    wrote[0] = true; update_pending(t,target,ws,origin,flag,reserve=reserve)
+  }))?; Ok(reserve || wrote[0])
 }
 
 pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String, origin : String,
@@ -746,8 +748,8 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
           let fk = catalog_fence_key(target, ws, origin)
           CATALOG_PENDING_EPOCH.with_lock(fn(m) {
             let tx_res = sync_pending_tx(db,domain,expected,pin,ws,origin,target,flag,reserve)
-            if tx_res.is_ok() { m.set(fk, m.get(fk).unwrap_or(0L) + 1L) }
-            tx_res
+            if tx_res == Ok(true) { m.set(fk, m.get(fk).unwrap_or(0L) + 1L) }
+            match tx_res { Ok(_) => Ok(()); Err(e) => Err(e) }
           })
         },
         observe: fn(events : Array[station_replica::S3Tombstone]) -> Result[Unit,String] {
@@ -782,7 +784,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
         Err(e) => {
           if !clear && e != "The backup pin changed. Open the catalog again." &&
           e != "The backup endpoint changed. Restore its settings before cleanup." {
-            catalog_unsaved_pin_record(unsaved_key, domain, expected, pin, pending)
+            catalog_unsaved_pin_record(unsaved_key, domain, expected, pin, pending, db_key, ws, origin, target)
             catalog_note_mod(target, ws, origin)
           }
           return Err(e)

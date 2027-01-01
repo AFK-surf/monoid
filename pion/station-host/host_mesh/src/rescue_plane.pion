@@ -39,9 +39,11 @@ pub struct RescueSide {
   mut peers : Option[station_cloud::RescuePeerCache]
   mut trust_dirty : Bool
   mut trust_at : Int64
+  mut peers_dirty : Bool
+  mut peers_at : Int64
 }
 
-pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), timed_out_connects: Map::new(), peers: None, trust_dirty: false, trust_at: 0L } }
+pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), timed_out_connects: Map::new(), peers: None, trust_dirty: false, trust_at: 0L, peers_dirty: false, peers_at: 0L } }
 
 // A rescue's id this station's rescue said, or none (trust.ts `readOwnRescueId`: a file of its own, not a link).
 fn rescue_file(path : String) -> Option[String] {
@@ -88,27 +90,68 @@ fn Plane::rescue_binding(self : Plane, now_ms : Int64) -> Array[(String, base_co
   out
 }
 
+let RESCUE_REMOVED_RETRY_BACKOFF_MS : Int64 = 5000L
+
 // The roster or the ways changed: the trust snapshot written a second after the last change (trust.ts
-// `RescueTrustSync.schedule`), at once for a station removed.
-fn Plane::rescue_trust_changed(self : Plane, now : Int64) -> Unit {
+// `RescueTrustSync.schedule`), at once for a station removed (with 5s backoff on retries).
+fn Plane::rescue_trust_changed(self : Plane, now : Int64, retry : Bool = false) -> Unit {
   // timer: debounce trust.json writes on bursty cloud/ways updates
   self.rescue.trust_dirty = true
-  self.rescue.trust_at = if self.client.store.removed() { now } else { now + RESCUE_TRUST_DEBOUNCE_MS }
+  self.rescue.trust_at = if self.client.store.removed() {
+    if retry { now + RESCUE_REMOVED_RETRY_BACKOFF_MS } else { now }
+  } else {
+    now + RESCUE_TRUST_DEBOUNCE_MS
+  }
+}
+
+fn Plane::rescue_flush_peers(self : Plane) -> Unit {
+  if !self.rescue.peers_dirty { return }
+  self.rescue.peers_dirty = false
+  self.rescue.peers_at = 0L
+  match (self.disk_writer, self.rescue.peers) {
+    (Some(dw), Some(cache)) => dw.submit_rescue_peers(self.tools.data_dir + "/rescue", base_codec::json_stringify(cache.to_json()) + "\n")
+    _ => ()
+  }
 }
 
 fn Plane::rescue_flush_trust(self : Plane, secs : Int64) -> Unit {
   if !self.rescue.trust_dirty { return }
   self.rescue.trust_dirty = false
   self.rescue.trust_at = 0L
-  match self.write_rescue_trust(secs) {
-    Err(e) => self.said.push("failed to write rescue trust.json: " + e)
-    Ok(_) => ()
+  match self.disk_writer {
+    Some(dw) => match self.build_rescue_trust_payload(secs) {
+      Some((dir, next, empty_workspaces)) => dw.submit_rescue_trust(dir, next, empty_workspaces)
+      None => ()
+    }
+    None => match self.write_rescue_trust(secs) {
+      Err(e) => self.said.push("failed to write rescue trust.json: " + e)
+      Ok(_) => ()
+    }
   }
 }
 
 fn Plane::rescue_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  match self.disk_writer {
+    Some(dw) => {
+      if dw.take_trust_failed() {
+        self.said.push("failed to write rescue trust.json: async write failed")
+        if !self.rescue.trust_dirty {
+          self.rescue_trust_changed(now, retry=true)
+        }
+      }
+      if dw.take_peers_failed() {
+        self.said.push("the verified rescue peers were not kept")
+        self.rescue.peers_dirty = true
+        self.rescue.peers_at = now + RESCUE_TRUST_DEBOUNCE_MS
+      }
+    }
+    None => ()
+  }
   if self.rescue.trust_dirty && now >= self.rescue.trust_at {
     self.rescue_flush_trust(secs)
+  }
+  if self.rescue.peers_dirty && now >= self.rescue.peers_at {
+    self.rescue_flush_peers()
   }
   for id in self.rescue.dials.keys() {
     let d = self.rescue.dials[id]
@@ -121,8 +164,9 @@ fn Plane::rescue_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn Plane::rescue_stop_all(self : Plane, secs : Int64) -> Unit {
-  // Flush any pending debounced rescue trust snapshot before tearing down dials (trust.ts `RescueTrustSync.close`).
+  // Flush any pending debounced rescue trust/peers snapshot before tearing down dials (trust.ts `RescueTrustSync.close`).
   self.rescue_flush_trust(secs)
+  self.rescue_flush_peers()
   for id in self.rescue.dials.keys() {
     match self.rescue.dials.get(id) {
       Some(d) => {
@@ -135,24 +179,25 @@ fn Plane::rescue_stop_all(self : Plane, secs : Int64) -> Unit {
   self.rescue.timed_out_connects.clear()
 }
 
-/// trust.ts `buildTrustSnapshot` and `writeTrustSnapshot`: the snapshot written 0600 in a 0700 `<data>/rescue/`, the
-/// one before kept as `.bak` only where it was a valid one; a removed station's written to both.
-fn Plane::write_rescue_trust(self : Plane, secs : Int64) -> Result[Unit, String] {
+fn Plane::build_rescue_trust_payload(self : Plane, secs : Int64) -> Option[(String, String, Bool)] {
   let ways = self.effective_ways(secs)
   let roster = self.ways_roster(secs)
   let snap = match station_cloud::build_rescue_trust_snapshot(self.client.store, self.client.key.id, secs.to_double(), secs * 1000L,
     fn(ws : String) -> Array[String] { ways.workspace_relays(ws) }, fn(ws : String) -> Array[String] { ways.off_relays(ws) },
     station_mesh::ours_off(roster, ways)) {
     Some(s) => s
-    None => return Ok(())
+    None => return None
   }
   let dir = self.tools.data_dir + "/rescue"
-  let _ = station_sys::mkdir_mode(dir, mode=448)
-  let _ = station_sys::chmod(dir, 448)
   let next = base_codec::json_stringify(station_cloud::rescue_trust_to_json(snap)) + "\n"
+  Some((dir, next, snap.workspaces.length() == 0))
+}
+
+fn write_rescue_trust_files(dir : String, next : String, empty_workspaces : Bool) -> Result[Unit, String] {
+  if !ensure_rescue_dir(dir) { return Err("not written") }
   let primary = dir + "/trust.json"
   let bak = dir + "/trust.json.bak"
-  if snap.workspaces.length() == 0 {
+  if empty_workspaces {
     if !station_sys::write_file_atomic(primary, next.to_bytes(), mode=384) || !station_sys::write_file_atomic(bak, next.to_bytes(), mode=384) { return Err("not written") }
     return Ok(())
   }
@@ -161,6 +206,15 @@ fn Plane::write_rescue_trust(self : Plane, secs : Int64) -> Result[Unit, String]
     _ => ()
   }
   if station_sys::write_file_atomic(primary, next.to_bytes(), mode=384) { Ok(()) } else { Err("not written") }
+}
+
+/// trust.ts `buildTrustSnapshot` and `writeTrustSnapshot`: the snapshot written 0600 in a 0700 `<data>/rescue/`, the
+/// one before kept as `.bak` only where it was a valid one; a removed station's written to both.
+fn Plane::write_rescue_trust(self : Plane, secs : Int64) -> Result[Unit, String] {
+  match self.build_rescue_trust_payload(secs) {
+    Some((dir, next, empty_workspaces)) => write_rescue_trust_files(dir, next, empty_workspaces)
+    None => Ok(())
+  }
 }
 
 fn rescue_file_capped(path : String) -> Option[String] {
@@ -189,9 +243,18 @@ fn Plane::rescue_heard(self : Plane, ws : String, id : String, name : String, de
   let cache = self.rescue_peers()
   if cache.record_from_describe(id, name, described, addr.relays, addr.disabled_relays, secs * 1000L) {
     let dir = self.tools.data_dir + "/rescue"
-    let _ = station_sys::mkdir_mode(dir, mode=448)
-    if !station_sys::write_file_atomic(dir + "/peers.json", (base_codec::json_stringify(cache.to_json()) + "\n").to_bytes(), mode=384) {
-      self.said.push("the verified rescue peers were not kept")
+    let body = base_codec::json_stringify(cache.to_json()) + "\n"
+    match self.disk_writer {
+      Some(dw) => {
+        self.rescue.peers_dirty = false
+        self.rescue.peers_at = 0L
+        dw.submit_rescue_peers(dir, body)
+      }
+      None => {
+        if !ensure_rescue_dir(dir) || !station_sys::write_file_atomic(dir + "/peers.json", body.to_bytes(), mode=384) {
+          self.said.push("the verified rescue peers were not kept")
+        }
+      }
     }
   }
 }

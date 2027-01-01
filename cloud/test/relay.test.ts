@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { harness } from "./harness.ts";
 import { TEST_CONNECTIONS } from "./relay-limit.ts";
-import { LIMITS } from "../src/limits.ts";
-import { relayCounters } from "../src/relay-metrics.ts";
+import { LIMITS } from "../relay/limits.ts";
+import { relayCounters } from "../relay/relay-metrics.ts";
 import { relays } from "../src/relays.ts";
 
 const upgrade = { upgrade: "websocket", "sec-websocket-protocol": "iroh-relay" };
@@ -15,7 +15,6 @@ test("native relay works without Google configuration or credentials", async () 
   const h = await harness({ noGoogle: true });
   try {
     assert.equal((await h.fetch("/v1/auth/session")).status, 503);
-    assert.equal((await h.fetch("/v1/admin/relay/restart", { method: "POST", headers: { authorization: "Bearer " + h.adminToken } })).status, 200);
     assert.equal((await h.fetch("/relay")).status, 426);
     assert.equal((await h.fetch("/relay", { method: "POST" })).status, 405);
     assert.equal((await h.fetchWorker("relay", "https://wrong.example/relay", { headers: upgrade })).status, 421);

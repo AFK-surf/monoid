@@ -90,10 +90,15 @@ fn LocalOutbox::keep_first_sends(self : LocalOutbox, first : FirstChatSends) -> 
 struct FirstSends {
   all : Map[String, OutboxSlot[FirstChatSends]]
   at : OutboxOrder[FirstChatSends]
+  mut station_hub_sleeping : (String) -> Bool
 }
 
 fn FirstSends::new() -> FirstSends {
-  FirstSends::{ all: Map::new(), at: OutboxOrder::new() }
+  FirstSends::{ all: Map::new(), at: OutboxOrder::new(), station_hub_sleeping: fn(_st : String) -> Bool { false } }
+}
+
+fn FirstSends::reset_for_db(self : FirstSends) -> FirstSends {
+  FirstSends::{ all: Map::new(), at: OutboxOrder::new(), station_hub_sleeping: self.station_hub_sleeping }
 }
 
 fn FirstSends::get(self : FirstSends, key : String) -> Option[FirstChatSends] {
@@ -277,11 +282,30 @@ fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, r
   }
 }
 
+/// Fail any first sends for `station` parked waiting on a sleeping station (`making == true`,
+/// no thread yet, no in-flight request) so a failed wake surfaces the reason and offers retry.
+pub fn LocalOutbox::fail_waiting_first_sends(
+  self : LocalOutbox,
+  station : String,
+  reason : String,
+  code~ : Option[base_codec::Json] = None,
+) -> Unit {
+  self.load_first_station(station)
+  for key in self.first_sends.keys_at(station) {
+    if self.in_flight_pending.get(key).is_some() { continue }
+    match self.first_sends.get(key) {
+      Some(first) if first.station == station && first.making && first.thread.is_none() =>
+      self.first_sends_failed(first, reason, code=code)
+      _ => ()
+    }
+  }
+}
+
 fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, first : FirstChatSends) -> Unit {
   let st = first.station
   let sk = first.session
   let key = first_sends_key(st, sk)
-  if !self.online || !first.making || self.in_flight_pending.get(key).is_some() || (self.station_down)(st) || !(self.may_dispatch_first)(st) {
+  if !self.online || !first.making || self.in_flight_pending.get(key).is_some() || (self.station_down)(st) || (self.first_sends.station_hub_sleeping)(st) || !(self.may_dispatch_first)(st) {
     return
   }
   match self.first_sends.get(key) {
@@ -306,7 +330,7 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
       done(effect::Exit::Succeeded(()))
       return
     }
-    if !(self.may_dispatch_first)(st) {
+    if !(self.may_dispatch_first)(st) || (self.first_sends.station_hub_sleeping)(st) {
       self.in_flight_pending.remove(key)
       done(effect::Exit::Succeeded(()))
       return
@@ -323,8 +347,14 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
               self.first_sends_failed(current, why, code=station_error_code(reply.body))
             }
           }
-          (Some(current), effect::Exit::Failed(_)) | (Some(current), effect::Exit::Interrupted) =>
-          self.first_sends_failed(current, "network_error")
+          (Some(current), effect::Exit::Failed(e)) =>
+          if !(self.first_sends.station_hub_sleeping)(st) && !is_station_sleeping_error(e) && !is_sleeping_close_error(e) {
+            self.first_sends_failed(current, "network_error")
+          }
+          (Some(current), effect::Exit::Interrupted) =>
+          if !(self.first_sends.station_hub_sleeping)(st) {
+            self.first_sends_failed(current, "network_error")
+          }
           _ => ()
         }
       }

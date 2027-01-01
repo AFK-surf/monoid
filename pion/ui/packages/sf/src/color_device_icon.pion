@@ -1,0 +1,211 @@
+import "paint"
+import "view"
+
+// Colour device, picker, and brand icons (`invar_icons_color` registered via `sf::register_color_icons`
+// on Native or lazily decoded from `color_icons.gz` via `sf::register_color_icons_gz` on Web, plus pure
+// `paint::Shape` conversions of `invar_logos::linux_logo()` and `invar_logos::chrome_logo()` in
+// `color_logo_shapes.pion`).
+// Every colour icon renders on a single `view::View` node with zero monochrome tint, zero extra wrapper nodes,
+// and zero `host_image_bytes_known` cache overhead.
+//
+// `is_color_icon`, `is_color_asset_icon`, and `is_color_logo` are pure string checks so `sf` carries zero
+// static dependency on `invar_icons_color`. When `color_icons.gz` has not yet arrived on Web, the automatic
+// device icons fall back to monochrome `icon_drawn` shapes in explicit light/dark neutral ink so no icon
+// renders blank under `.tint(0L)`.
+
+///|
+/// Whether `name` names one of the 89 colour icons carried in `color_icons.gz` / `register_color_icons`.
+fn is_color_asset_icon(name : String) -> Bool {
+  match name {
+    "color:mail"
+    | "color:chat"
+    | "color:bell"
+    | "color:inbox"
+    | "color:phone"
+    | "color:mic"
+    | "color:headphones"
+    | "color:megaphone"
+    | "color:folder"
+    | "color:package"
+    | "color:file"
+    | "color:book"
+    | "color:bookmark"
+    | "color:clipboard"
+    | "color:archive"
+    | "color:printer"
+    | "color:calendar"
+    | "color:clock"
+    | "color:alarm-clock"
+    | "color:hourglass"
+    | "color:image"
+    | "color:camera"
+    | "color:music"
+    | "color:music-album"
+    | "color:palette"
+    | "color:brush"
+    | "color:lock"
+    | "color:shield-check"
+    | "color:credit-card"
+    | "color:key"
+    | "color:wallet"
+    | "color:shopping-bag"
+    | "color:gift"
+    | "color:tag"
+    | "color:receipt"
+    | "color:coin"
+    | "color:terminal"
+    | "color:cpu"
+    | "color:database"
+    | "color:server"
+    | "color:hard-drive"
+    | "color:battery"
+    | "color:laptop"
+    | "color:monitor"
+    | "color:smartphone"
+    | "color:mini-pc"
+    | "color:mini-pc-studio"
+    | "color:monitor-windows"
+    | "color:laptop-pro"
+    | "color:smartphone-island"
+    | "color:smartphone-android"
+    | "color:calculator"
+    | "color:foldable-phone"
+    | "color:foldable-phone-back"
+    | "color:foldable-phone-half"
+    | "color:foldable-phone-open"
+    | "color:foldable-phone-open-back"
+    | "color:foldable-phone-laptop"
+    | "color:foldable-phone-tent"
+    | "color:search"
+    | "color:settings"
+    | "color:wrench"
+    | "color:hammer"
+    | "color:flask"
+    | "color:magnet"
+    | "color:map-pin"
+    | "color:home"
+    | "color:building"
+    | "color:globe"
+    | "color:compass"
+    | "color:car"
+    | "color:rocket"
+    | "color:sun"
+    | "color:moon"
+    | "color:cloud"
+    | "color:cloud-sun"
+    | "color:flame"
+    | "color:leaf"
+    | "color:heart"
+    | "color:star"
+    | "color:trophy"
+    | "color:medal"
+    | "color:crown"
+    | "color:light-bulb"
+    | "color:puzzle"
+    | "color:trash"
+    | "color:user"
+    | "color:comma-logo"
+    | "color:comma-logo-tile" => true
+    _ => false
+  }
+}
+
+///|
+/// Whether `name` names a colour logo converted to pure `paint::Shape` in `color_logo_shapes.pion`.
+fn is_color_logo(name : String) -> Bool {
+  name == "color:linux" || name == "color:chrome"
+}
+
+///|
+/// Whether `name` names a colour device/brand icon (`"color:<name>"`, rendered without monochrome tint).
+pub fn is_color_icon(name : String) -> Bool {
+  is_color_asset_icon(name) || is_color_logo(name)
+}
+
+///|
+/// Monochrome fallback icon key for the 10 automatic device colour icons while `color_icons.gz` is absent on Web.
+/// Every returned key maps to an entry in `invar_icon.pion` so `icon_drawn` works even without `icon_data`.
+fn color_icon_fallback_mono(name : String) -> String {
+  match name {
+    "color:server" => "server"
+    "color:monitor" | "color:mini-pc" | "color:mini-pc-studio" | "color:monitor-windows" => "monitor"
+    "color:laptop-pro" => "laptop"
+    "color:smartphone-island" | "color:smartphone-android" | "color:foldable-phone" | "color:foldable-phone-open" => "phone"
+    _ => ""
+  }
+}
+
+///|
+/// Neutral monochrome fallback shapes drawn while `color_icons.gz` has not yet arrived on Web.
+/// Uses explicit non-transparent ink because colour icon nodes apply `.tint(0L)`.
+fn color_icon_fallback_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
+  let mono = color_icon_fallback_mono(name)
+  if mono == "" {
+    return []
+  }
+  let pal_ink = if dark { palette_dark().muted } else { palette_light().muted }
+  let ink = if pal_ink != 0L { pal_ink } else if dark { 0xA8AAAEFFL } else { 0x565B62FFL }
+  icon_drawn(mono, size, ink)
+}
+
+///|
+/// Shapes for colour device or brand icon `name` at `size` points square (`dark`: on a dark ground).
+pub fn color_icon_shapes(name : String, size : Double, dark~ : Bool = false) -> Array[paint::Shape] {
+  match name {
+    "color:linux" => return color_linux_shapes(size)
+    "color:chrome" => return color_chrome_shapes(size)
+    _ => ()
+  }
+  if is_color_asset_icon(name) {
+    return match color_icon_asset_shapes(name, size, dark) {
+      Some(shapes) => shapes
+      None => color_icon_fallback_shapes(name, size, dark)
+    }
+  }
+  []
+}
+
+///|
+/// Maps an explicit user-picked colour glyph name (`"color-<name>"`) to its `"color:<name>"` rendering key.
+pub fn explicit_color_glyph(glyph_name : String) -> Option[String] {
+  guard glyph_name.starts_with("color-") else { return Option::None }
+  let key = "color:" + glyph_name.slice(6, glyph_name.length())
+  if is_color_icon(key) { Some(key) } else { Option::None }
+}
+
+///|
+/// Maps an uncoloured station/device glyph name to its automatic colour device icon key.
+pub fn color_glyph_of(glyph_name : String) -> Option[String] {
+  if explicit_color_glyph(glyph_name) is Some(ck) {
+    return Some(ck)
+  }
+  match glyph_name {
+    "mini" => Some("color:mini-pc")
+    "studio" | "mac-studio" => Some("color:mini-pc-studio")
+    "laptop" | "macbook" => Some("color:laptop-pro")
+    "windows" => Some("color:monitor-windows")
+    "linux" => Some("color:linux")
+    "chrome" => Some("color:chrome")
+    "phone" | "iphone" => Some("color:smartphone-island")
+    "android" => Some("color:smartphone-android")
+    "duo" | "foldable" => Some("color:foldable-phone")
+    "duo-open" | "foldable-open" => Some("color:foldable-phone-open")
+    "desktop" => Some("color:monitor")
+    "server" => Some("color:server")
+    _ => Option::None
+  }
+}
+
+///|
+/// Renders colour icon `name` in `parent` at `size` points square on a single node with zero monochrome tint.
+pub fn color_icon_node(parent : view::View, name : () -> String, size : Double, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(i) {
+    i
+    .width(.Is(Some(size)), loc="src/controls/color_device_icon.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/color_device_icon.pion@ui")
+    .shapes(.By(fn() { color_icon_shapes(name(), size, dark=theme().dark) }), loc="src/controls/color_device_icon.pion@ui")
+    .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/color_device_icon.pion@ui")
+    .tint(.Is(0L), loc="src/controls/color_device_icon.pion@ui")
+    |> ignore
+  }, loc="src/controls/color_device_icon.pion@ui")
+}

@@ -509,5 +509,37 @@ test "parity(traces): replica.level payloads keep only allowed enums, flags and 
   let d = match base_codec::json_get(tr.spans[4], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes d") }
   debug_assert(attr_str(d[1]) == ("stillfail.reason", "stale_export"), "stale_export kept")
   debug_assert(base_codec::json_get(tr.spans[4], "name") is Some(Str("replica.level")), "name")
+  // A live_retry event is always kept, quick or not, with status error.
+  level([("stillfail.target_kind", base_codec::json_str("s3")), ("stillfail.reason", base_codec::json_str("live_retry"))], 100, 102, true, true)
+  debug_assert(tr.spans.length() == 6, "live_retry kept")
+  let e = match base_codec::json_get(tr.spans[5], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes e") }
+  debug_assert(attr_str(e[0]) == ("stillfail.target_kind", "s3") && attr_str(e[1]) == ("stillfail.reason", "live_retry"), "live_retry attrs kept")
+  debug_assert(base_codec::json_get(base_codec::json_get(tr.spans[5], "status").unwrap_or(base_codec::json_null()), "code") is Some(Num(n, _)) && n == 2.0, "live_retry status error")
+  // Closed-enum `stillfail.sub_reason` accepts every documented value and drops unknown/PII strings.
+  let valid_sub = [
+    "copy_changed", "live_stale", "newer_gen",
+    "plan_retry", "legacy_retry", "precheck_retry", "upload_retry",
+    "z_defer", "lock_retry", "pre_mod", "pre_swept",
+    "rebase_exhausted", "heads_changed", "deps_stale",
+    "staged_stale", "put_err", "other",
+  ]
+  for i in 0..<valid_sub.length() {
+    let sub = valid_sub[i]
+    level([
+      ("stillfail.target_kind", base_codec::json_str("s3")),
+      ("stillfail.reason", base_codec::json_str(if i < 3 { "stale_export" } else { "live_retry" })),
+      ("stillfail.sub_reason", base_codec::json_str(sub)),
+    ], 100, 102, true, true)
+    let span = tr.spans[tr.spans.length() - 1]
+    let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("sub attrs") }
+    debug_assert(attrs.length() == 3 && attr_str(attrs[2]) == ("stillfail.sub_reason", sub), "sub_reason accepted: " + sub)
+  }
+  level([
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str("live_retry")),
+    ("stillfail.sub_reason", base_codec::json_str("secret-bucket-error")),
+  ], 100, 102, true, true)
+  let bad_sub_attrs = match base_codec::json_get(tr.spans[tr.spans.length() - 1], "attributes") { Some(Arr(xs)) => xs; _ => panic("bad sub attrs") }
+  debug_assert(bad_sub_attrs.length() == 2, "unknown sub_reason dropped")
   tr.close()
 }

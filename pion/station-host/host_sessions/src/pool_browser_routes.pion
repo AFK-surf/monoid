@@ -58,7 +58,8 @@ fn pool_send_open(w : World, fd : Int, id : String, access : PoolBrowserAccess, 
   let browser = match access.open {
     Some(browser) => Some(browser)
     None => {
-      if connects.open_login_page(access.page).is_err() {
+      if let Err(err) = connects.open_login_page(access.page) {
+        io_eprintln(w, "pool browser open failed (" + id + "): " + err)
         host_connects::write_drive_watch_error_fd(w,fd,pool_refused(409,"could not open the sign-in browser",None))
         return
       }

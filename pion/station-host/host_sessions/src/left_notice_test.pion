@@ -689,7 +689,7 @@ fn ln_command_again(w : World, older : String) -> Unit {
         }
         if older != "" { ln_older_store(db, at) }
         for edit in there {
-          let ev = host_connects::ConnectInboundEvent::{ ..pe_event(edit.0, edit.1), connect_id: "ember", workspace: BPR_WS, surface: "chat", channel: "CHAT", thread_ts: "s1.1" }
+          let ev = host_connects::ConnectInboundEvent::{ ..pe_event(edit.0, edit.1), connect_id: "ember", workspace: BPR_WS, surface: "chat", channel: "CHAT", thread_ts: "s1.1", card_choices: [] }
           debug_assert(edit_inbound_in_db(db, clock.now_wall(), ev, BPR_WS, BPR_WS) == Ok(true), at + ": edited")
         }
         lg_cancel(w, db, owner, at)

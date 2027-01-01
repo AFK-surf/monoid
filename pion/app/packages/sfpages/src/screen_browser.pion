@@ -298,12 +298,14 @@ fn desktop_preview_row(parent : view::View, batch : DesktopPreviews, source : ()
   let pw = desktop_preview_w
   let ph = desktop_preview_h
   sf::panel_content_row_node(parent, label, fn(_) { press() }, fn(row) {
-    sf::style_node(row, fn() { sf::panel_row_in_node(row).then(desktop_preview_row_style()) }, loc="src/sfpages/screen_browser.pion:row")
+    // (in a sheet in Comma's look its picture on the line of the sheet's words, as far in from its ground all round)
+    let inset = if sf::in_even_panel_node(row) { sf::corner_inset } else { desktop_preview_in }
+    sf::style_node(row, fn() { sf::panel_row_in_node(row).then(desktop_preview_row_style()).then(ui::style(p=sf::room_of(inset))) }, loc="src/sfpages/screen_browser.pion:row")
     // (a panel's row's corner, all four alike; its picture's all four alike, a small block's)
     // (in a small panel beside what opened it, its row's corner concentric with the panel's, a menu's row's)
     let row_r = fn() { if sf::in_small_panel_node(row) { sf::menu_item_corner() } else { sf::look_corner(sf::quiet_row_corner) } }
     row.radius(.By(row_r), loc="src/sfpages/screen_browser.pion:radius") |> ignore
-    let corner = fn() { sf::dmax(paint::concentric(row_r(), desktop_preview_in), desktop_preview_least) }
+    let corner = fn() { sf::dmax(paint::concentric(row_r(), inset), desktop_preview_least) }
     sf::focus_ring_node(row)
     row.box(fn(pic) {
       sf::style_node(pic, desktop_preview_box, in_row=true, loc="src/sfpages/screen_browser.pion:preview")

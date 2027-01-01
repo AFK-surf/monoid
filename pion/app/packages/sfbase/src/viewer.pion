@@ -374,6 +374,7 @@ fn pv_frame_tell(id : String) -> Unit {
 pub struct FirstFrame {
   pub mut view : Option[ui::NativeView]
   pub mut picture : String
+  pub mut retry : Bool
 }
 
 ///|
@@ -454,6 +455,16 @@ fn first_player(src : Source, station : String, key : String, a : Attachment) ->
 }
 
 ///|
+/// Valid cached local first-frame image key for `id` (subscribes `pv_first_told`), or `""` if none/failed.
+fn pv_first_ready(id : String) -> String {
+  pv_first_told.get() |> ignore
+  match collections::ordered_map_get_mapkey(pv_first, id) {
+    Some(f) if f.picture != "" && f.picture != "!" && !image_failed(f.picture) => f.picture
+    _ => ""
+  }
+}
+
+///|
 /// The first frame of chat video `a` as first_frame has it, for a node of the window's tree `v` (a chat's things'
 /// tile): what it shows read as it comes (an image's key, "" while it comes or where it is too big to read for it, "!"
 /// when it could not be). The same grab as first_frame's (pv_first, by `id`): asked once at its moment, as an old
@@ -461,8 +472,16 @@ fn first_player(src : Source, station : String, key : String, a : Attachment) ->
 /// the host says it has no player or one that cannot read it, or once its decoder has waited media_decode_wait_ms
 /// from when all its bytes came (decode_stalled's): first_frame's rule, followed as it is told, not asked
 /// each frame.
-pub fn first_frame_node(v : view::View, src : Source, station : String, key : String, a : Attachment, id : String) -> () -> String {
-  first_frame_by(v, id, a.name, a.size, fn() { first_player(src, station, key, a) })
+pub fn first_frame_node(
+  v : view::View,
+  src : Source,
+  station : String,
+  key : String,
+  a : Attachment,
+  id : String,
+  allow_start : () -> Bool = fn() { true },
+) -> () -> String {
+  first_frame_by(v, id, a.name, a.size, fn() { first_player(src, station, key, a) }, allow_start=allow_start)
 }
 
 ///|
@@ -482,16 +501,8 @@ pub fn bytes_first_frame_node(v : view::View, id : String, name : String, bytes 
 }
 
 ///|
-/// first_frame_node's grab of the video `open` makes (`id` naming it, `name` its file's, `size` its bytes').
-fn first_frame_by(v : view::View, id : String, name : String, size : Double, open : () -> ui::NativeView) -> () -> String {
-  let picture = fn() {
-    pv_first_told.get() |> ignore
-    match collections::ordered_map_get_mapkey(pv_first, id) {
-      Some(f) => f.picture
-      Option::None => ""
-    }
-  }
-  // (shown by `v` while it is made: never let go of meanwhile, as what shows it would not grab it again)
+/// Register `v` as an active viewer of `pv_first[id]` while mounted so 64-entry LRU eviction never drops it.
+fn pv_first_watch(v : view::View, id : String) -> Unit {
   pv_first_shown.set(id, collections::ordered_map_get_mapkey(pv_first_shown, id).unwrap_or(0) + 1)
   v.owns(fn() {
     let n = collections::ordered_map_get_mapkey(pv_first_shown, id).unwrap_or(0) - 1
@@ -502,47 +513,151 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
     }
   })
   |> ignore
-  if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Option::None {
-    // (come to what it is before: asked for now, kept the latest)
-    pv_first_asked(id)
-  }
-  if !collections::ordered_map_contains_mapkey(pv_first, id) {
-    if size <= 0.0 || size > big_file {
-      return picture
+}
+
+///|
+/// first_frame_node's grab of the video `open` makes (`id` naming it, `name` its file's, `size` its bytes').
+/// When `allow_start` is false, this node still watches and settles any in-flight grab without opening a new player.
+fn first_frame_by(
+  v : view::View,
+  id : String,
+  name : String,
+  size : Double,
+  open : () -> ui::NativeView,
+  allow_start : () -> Bool = fn() { true },
+) -> () -> String {
+  let picture = fn() {
+    pv_first_told.get() |> ignore
+    match collections::ordered_map_get_mapkey(pv_first, id) {
+      Some(f) if f.picture != "" && f.picture != "!" && !image_failed(f.picture) => f.picture
+      Some(f) if f.retry || f.view is Some(_) => ""
+      Some(f) if f.picture == "!" || image_failed(f.picture) => "!"
+      Some(f) => f.picture
+      Option::None => ""
     }
-    let f : FirstFrame = FirstFrame::{ view: Option::None, picture: "" }
-    pv_first.set(id, f)
-    let n = open()
-    if !n.here() {
-      f.picture = "!"
-      pv_first_asked(id)
-      return picture
-    }
-    f.view = Some(n)
   }
-  pv_first_arm(v, id)
+  // (shown by `v` while it is made: never let go of meanwhile, as what shows it would not grab it again)
+  pv_first_watch(v, id)
+  if size <= 0.0 || size > big_file {
+    return picture
+  }
+  let grab_gen = signals::signal(0)
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let waiting = fn() {
-    match collections::ordered_map_get_mapkey(pv_first, id) {
-      Some(f) => f.view
-      Option::None => None
+  let stall_for : signals::Ref[Option[ui::NativeView]] = signals::ref_new(Option::None)
+  let arm_grab_timer = fn(n : ui::NativeView, at : Double) -> Unit {
+    if stall_for.v is Some(prev) && physical_equal(prev, n) && at <= 0.0 {
+      return
     }
+    (stall.v)()
+    stall_for.v = Some(n)
+    let deadline = (if at > 0.0 { at } else { v.cause_at() }) + player::media_decode_wait_ms
+    stall.v = v.at_moment(deadline, fn() {
+      if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) {
+        first_settled(cur, n, id, name, "".to_bytes())
+      }
+    }, loc="src/sfbase/viewer.pion@stillfail")
   }
-  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state()) }) }, fn(told) {
-    guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else { return }
+  let ensure_grab = fn(can_start : Bool) -> Unit {
+    let cur = collections::ordered_map_get_mapkey(pv_first, id)
+    let pending_retry = match cur {
+      Some(f) => f.view is Option::None && f.retry
+      Option::None => false
+    }
+    if cur is Some(f) && f.view is Option::None && !pending_retry {
+      // (come to what it is before: asked for now, kept the latest)
+      pv_first_asked(id)
+    }
+    let needs_start = match cur {
+      Option::None => can_start
+      Some(_) => pending_retry
+    }
+    if needs_start {
+      let f = match cur {
+        Some(existing) => existing
+        Option::None => {
+          let created : FirstFrame = FirstFrame::{ view: Option::None, picture: "", retry: false }
+          pv_first.set(id, created)
+          created
+        }
+      }
+      f.retry = false
+      let n = open()
+      if !n.here() {
+        if f.picture == "" {
+          f.picture = "!"
+        }
+        pv_first_asked(id)
+        first_told()
+        return
+      }
+      f.view = Some(n)
+      first_told()
+    }
+    pv_first_arm(v, id, on_grab=fn(n) {
+      if n.state() == 1 {
+        arm_grab_timer(n, 0.0)
+      }
+    })
+  }
+  ensure_grab(signals::untracked(allow_start))
+  v.reacts(fn() {
+    grab_gen.get() |> ignore
+    pv_first_told.get() |> ignore
+    let can_start = allow_start()
+    let (needs_start, state) = match collections::ordered_map_get_mapkey(pv_first, id) {
+      Option::None => (can_start, Option::None)
+      Some(f) =>
+      if f.view is Option::None && f.retry {
+        (true, Option::None)
+      } else {
+        (false, collections::opt_map(f.view, fn(n) { (n.grabs_told(), n.state(), n.grabbing()) }))
+      }
+    }
+    (can_start, needs_start, state)
+  }, fn(told) {
+    if told.1 {
+      (stall.v)()
+      stall.v = fn() { }
+      stall_for.v = Option::None
+      ensure_grab(told.0)
+      if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(_) {
+        grab_gen.set(grab_gen.untracked() + 1)
+      }
+      return
+    }
+    guard told.2 is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else {
+      (stall.v)()
+      stall.v = fn() { }
+      stall_for.v = Option::None
+      return
+    }
     match n.grabbed() {
-      Some(png) => first_settled(f, n, id, name, png)
-      Option::None =>
-      if n.state() < 0 && !n.grabbing() {
-        first_settled(f, n, id, name, "".to_bytes())
-      } else if n.state() == 2 && n.decode_since() >= 0.0 {
+      Some(png) => {
         (stall.v)()
-        stall.v = v.at_moment(n.decode_since() + player::media_decode_wait_ms, fn() {
-          if f.view is Some(m) && physical_equal(m, n) {
-            first_settled(f, n, id, name, "".to_bytes())
-          }
-        }, loc="src/sfbase/viewer.pion@stillfail")
+        stall.v = fn() { }
+        stall_for.v = Option::None
+        first_settled(f, n, id, name, png)
+      }
+      Option::None => {
+        if !n.grabbing() && n.state() >= 0 {
+          pv_first_arm(v, id, on_grab=fn(m) {
+            if m.state() == 1 {
+              arm_grab_timer(m, 0.0)
+            }
+          })
+        }
+        if n.state() < 0 && !n.grabbing() {
+          (stall.v)()
+          stall.v = fn() { }
+          stall_for.v = Option::None
+          first_settled(f, n, id, name, "".to_bytes())
+        } else if n.state() == 2 && n.decode_since() >= 0.0 {
+          arm_grab_timer(n, n.decode_since())
+        } else if n.state() == 1 {
+          // Arm fail-open timer even when another node started the grab so surviving nodes stay protected.
+          arm_grab_timer(n, 0.0)
+        }
       }
     }
   })
@@ -554,11 +669,15 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
 /// keeps it), none: "!"; its player closed, what shows it told.
 fn first_settled(f : FirstFrame, n : ui::NativeView, id : String, name : String, png : Bytes) -> Unit {
   f.view = Option::None
+  f.retry = false
   if png.length() > 0 {
     let k = first_key(id, name)
+    if image_failed(k) {
+      ui::forget_image(k)
+    }
     ui::add_image(k, png)
     f.picture = k
-  } else {
+  } else if f.picture == "" {
     f.picture = "!"
   }
   n.close()
@@ -577,6 +696,28 @@ fn first_key(id : String, name : String) -> String {
 /// told as any is.
 // kept across runs: a count, only what changed is read of it
 // moved to 00_init_order.pion: pv_first_told
+
+///|
+/// Whether image key `k` has failed to decode according to the host (`ui::image_state(k) == -1`, tracked reactively).
+fn image_failed(k : String) -> Bool {
+  k != "" && k != "!" && ui::image_state(k) == -1
+}
+
+///|
+/// Marks a failed cached first-frame grab (`"!"` or decode-failed picture) for a fresh grab on manual retry
+/// without dropping the entry or forgetting a potentially recoverable host image before replacement bytes arrive.
+pub fn retry_video_first_frame(id : String) -> Unit {
+  match collections::ordered_map_get_mapkey(pv_first, id) {
+    Some(f) if f.view is Option::None && (f.picture == "!" || image_failed(f.picture)) => {
+      if f.picture == "!" {
+        f.picture = ""
+      }
+      f.retry = true
+      first_told()
+    }
+    _ => ()
+  }
+}
 
 ///|
 /// A first frame come to what it is, told (pv_first_told).
@@ -871,7 +1012,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   }
   // (in a window of its own already, sent there from the whole window's viewer or a tab: that window to the front, never
   // a second viewer of it here)
-  if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
+  if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "", chat_id: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
   // (opened again while the one closed still goes back, over a ground of its colour: its ground goes on from as much of
@@ -2531,7 +2672,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
         // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole)
         Some(n) if !(self.tree_way.untracked() && now < self.tree_way_end.untracked()) && n.here() && n.shown() && !n.grabbing() => {
           self.set_close_phase(ClosePhase::Grabbing(now))
-          self.left_at = left_from(n)
+          self.left_at = self.left_from()
           c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
         }
         _ => self.tree_film_back(now)
@@ -3860,40 +4001,69 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
     return ""
   }
   pv_frame_track(self.id())
-  match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
-    // (where it was left kept with no frame of it: what shows of it as before)
-    // (where it was left kept with no frame of it: what shows of it as before)
-    Some((k, _)) if k != "" => return k
-    _ => ()
+  let keep_poster = fn() -> Unit {
+    if self.draft_id() is Option::None {
+      src.images.keep_watched(poster_image_id(self.station, self.key, self.name))
+    }
+  }
+  let kept_fallback = match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
+    // (where it was left kept with no frame of it, or a decode-failed one: what shows of it as before)
+    Some((k, at)) if at > 0.0 && k != "" && !image_failed(k) => {
+      keep_poster()
+      return k
+    }
+    Some((k, _)) if k != "" && !image_failed(k) => k
+    _ => ""
   }
   // (one sent from here: the picture it was picked as, where no thumbnail of it was drawn)
   match sent_picture_told(self.station, self.file) {
-    Some(k) if k != "" && k != "!" => return k
+    Some(k) if k != "" && k != "!" && !image_failed(k) => {
+      keep_poster()
+      return k
+    }
     _ => ()
   }
   // (one still in a draft: what was picked of it, else the first frame drawn here of its bytes; never a station's)
   match self.draft_id() {
     Some(id) =>
     match writing_picture_told(id) {
-      Some(k) if k != "" && k != "!" => return k
+      Some(k) if k != "" && k != "!" && !image_failed(k) => return k
       _ => {
         pv_first_told.get() |> ignore
         return match collections::ordered_map_get_mapkey(pv_first, "draft/" + id) {
-          Some(f) if f.picture != "!" => f.picture
+          Some(f) if f.picture != "!" && !image_failed(f.picture) => f.picture
           _ => ""
         }
       }
     }
     Option::None => ()
   }
-  match src.poster_told(self.station, self.key, self.name) {
-    // none made by the station: the first frame the chat drew of it, if it did
-    // none made by the station: the first frame the chat drew of it, if it did
+  let raw_p = src.poster_told(self.station, self.key, self.name)
+  let p = if image_failed(raw_p) { "!" } else { raw_p }
+  match p {
+    // none made by the station (or failed to decode): the first frame the chat drew of it, else the last good frame
     "!" => {
       pv_first_told.get() |> ignore
       match collections::ordered_map_get_mapkey(pv_first, self.id()) {
-        Some(f) if f.picture != "!" => f.picture
-        _ => ""
+        Some(f) if f.picture != "" && f.picture != "!" && !image_failed(f.picture) => f.picture
+        _ =>
+        if kept_fallback != "" {
+          keep_poster()
+          kept_fallback
+        } else {
+          ""
+        }
+      }
+    }
+    "" => {
+      let ready = pv_first_ready(self.id())
+      if ready != "" {
+        ready
+      } else if kept_fallback != "" {
+        keep_poster()
+        kept_fallback
+      } else {
+        ""
       }
     }
     k => k
@@ -3901,15 +4071,18 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
 }
 
 ///|
-/// Where a film left at player `n` goes on from as it is opened again (ms): where it is, but from its start where it
-/// has played to its end (or within left_end_ms of it: a short recording watched through, opened again, plays again,
-/// never opened at its end).
-fn left_from(n : ui::NativeView) -> Double {
-  let (at, d) = (n.position(), n.duration())
-  if n.ended() || (d > 0.0 && at >= d - left_end_ms) {
-    0.0
-  } else {
-    at
+/// Where this video was left (ms), reading `self.media.status()` (which carries Invar's initial-position guard).
+fn Viewer::left_from(self : Viewer) -> Double {
+  match self.media {
+    Some(m) => {
+      let st = m.status()
+      if st.ended || (st.duration > 0.0 && st.position >= st.duration - left_end_ms) {
+        0.0
+      } else {
+        st.position
+      }
+    }
+    Option::None => 0.0
   }
 }
 
@@ -3918,17 +4091,21 @@ fn left_from(n : ui::NativeView) -> Double {
 // moved to 00_init_order.pion: left_end_ms
 
 ///|
-/// A chat's video closed: where its player has got to (left_from) kept for its thumbnail's id (pv_frames), so that
-/// opened again it goes on from there, whether its thumbnail is on the screen or not; no frame with it ("": its still
-/// as before) till the one it shows is grabbed (Viewer::left_with_picture), a frame kept from where it was left before
-/// not shown for where it is now. Back at its start (taken back there, or played through), nothing kept: from its
-/// start, its still.
+/// A chat's video closed: where its player has got to (Viewer::left_from) kept for its thumbnail's id (pv_frames), so that
+/// opened again it goes on from there, whether its thumbnail is on the screen or not. An existing valid display frame key
+/// is kept even when `at` resets to `0.0` (so a video with no poster never falls back to a retry button after ending);
+/// only when no valid frame exists is the entry removed.
 fn Viewer::keep_left_at(self : Viewer) -> Unit {
-  guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
-  let at = left_from(n)
+  guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.media is Some(_) else { return }
+  let at = self.left_from()
   let id = self.id()
-  if at > 0.0 {
-    pv_frame_keep(id, "", at)
+  let prev_k = match collections::ordered_map_get_mapkey(pv_frames, id) {
+    // Keep previously decoded frame key even if Android GL rebuild transiently marks it `-1`.
+    Some((k, _)) if k != "" => k
+    _ => ""
+  }
+  if at > 0.0 || prev_k != "" {
+    pv_frame_keep(id, prev_k, at)
   } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
     pv_frames.remove(id)
     pv_frames_used.remove(id)
@@ -4190,18 +4367,22 @@ pub fn video_still_node(v : view::View, src : Source, station : String, owner : 
   }
   let id = poster_image_id(station, owner, base_name(a.path))
   let grab = fn() { known() == "!" && !src.images.unreached_told(id) }
-  let first : signals::Signal[Option[() -> String]] = signals::signal_ref(Option::None)
-  v.reacts(grab, fn(none) {
-    if none && first.untracked() is Option::None {
-      first.set(Some(first_frame_node(v, src, station, owner, a, thumb)))
-    }
-  })
+  let first = first_frame_node(v, src, station, owner, a, thumb, allow_start=grab)
   fn() {
     match known() {
-      "!" if !src.images.unreached_told(id) =>
-      match first.get() {
-        Some(f) => f()
-        Option::None => ""
+      "!" => {
+        let got = first()
+        if got != "" && got != "!" {
+          got
+        } else if src.images.unreached_told(id) {
+          "!"
+        } else {
+          got
+        }
+      }
+      "" => {
+        let got = first()
+        if got != "" && got != "!" { got } else { "" }
       }
       k => k
     }
@@ -4219,16 +4400,39 @@ fn video_still_known(src : Source, station : String, owner : String, a : Attachm
   if told {
     pv_frame_track(thumb)
   }
-  match collections::ordered_map_get_mapkey(pv_frames, thumb) {
-    // (where it was left kept with no frame of it: its still as before)
-    // (where it was left kept with no frame of it: its still as before)
-    Some((k, _)) if k != "" => k
-    _ =>
-    match (if told { sent_picture_told(station, a) } else { sent_picture(station, a) }) {
-      Some(k) => k
-      Option::None => if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
+  let poster_id = poster_image_id(station, owner, base_name(a.path))
+  let kept_fallback = match collections::ordered_map_get_mapkey(pv_frames, thumb) {
+    // (where it was left kept with no frame of it, or a decode-failed one: its still as before)
+    Some((k, at)) if at > 0.0 && k != "" && !image_failed(k) => {
+      if told {
+        src.images.keep_watched(poster_id)
+      }
+      return k
     }
+    Some((k, _)) if k != "" && !image_failed(k) => k
+    _ => ""
   }
+  match (if told { sent_picture_told(station, a) } else { sent_picture(station, a) }) {
+    Some(k) if k != "" && k != "!" && !image_failed(k) => {
+      if told {
+        src.images.keep_watched(poster_id)
+      }
+      return k
+    }
+    _ => ()
+  }
+  let raw_p = if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
+  let p = if image_failed(raw_p) { "!" } else { raw_p }
+  if p != "" && p != "!" {
+    return p
+  }
+  if kept_fallback != "" {
+    if told {
+      src.images.keep_watched(poster_id)
+    }
+    return kept_fallback
+  }
+  p
 }
 
 ///|
@@ -4379,9 +4583,12 @@ pub fn Viewer::reveal_saved(self : Viewer) -> Unit {
 /// and drop the unfinished entry so the host does not leak a hidden player and a later mount grabs anew.
 fn pv_first_unshown(id : String) -> Unit {
   pv_first_shown.remove(id)
-  if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(view) {
-    f.view = Option::None
-    view.close()
+  if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) {
+    f.retry = false
+    if f.view is Some(view) {
+      f.view = Option::None
+      view.close()
+    }
     if f.picture == "" {
       pv_first.remove(id)
       pv_first_used.remove(id)
@@ -4392,11 +4599,13 @@ fn pv_first_unshown(id : String) -> Unit {
 ///|
 /// Arm a first-frame grab for `id` on `v` if its native player is still open and has not started grabbing yet.
 /// Arming per mounted node guarantees a second node still triggers the grab if the first unmounts before `at_moment`.
-fn pv_first_arm(v : view::View, id : String) -> Unit {
+fn pv_first_arm(v : view::View, id : String, on_grab? : (ui::NativeView) -> Unit) -> Unit {
+  let on_grab = match on_grab { Some(f) => f, None => fn(_) { } }
   if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) && !n.grabbing() {
     v.at_moment(v.cause_at(), fn() {
       if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() {
         n.grab_frame(0.0)
+        on_grab(n)
       }
     }, loc="src/sfbase/viewer.pion@stillfail")
     |> ignore

@@ -228,13 +228,13 @@ fn ct_att(a : core_bus::TypedChatAttachment) -> Attachment {
 
 ///|
 fn ct_opener(o : core_bus::TypedChatOpener) -> Opener {
-  Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
+  Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "", chat_id: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
 }
 
 ///|
 fn ct_opened(o : core_bus::TypedOpenedChat) -> OpenedChat {
   OpenedChat::{
-    chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: o.station_name.unwrap_or("") },
+    chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: o.station_name.unwrap_or(""), chat_id: "" },
     mark: o.mark.unwrap_or(""), state_lead: o.state_lead.unwrap_or(""), state_text: o.state_text.unwrap_or(""),
     archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false), tone: o.tone.unwrap_or(""),
     state_lead_text: o.state_lead_text.unwrap_or(""), state_rest: o.state_rest.unwrap_or(""),
@@ -337,6 +337,12 @@ fn ct_card(c : core_bus::TypedMessageCard) -> Card {
     context: c.context.unwrap_or(""),
     context_md: match c.context_md { Some(md) => md_json_parse(md.raw); None => Option::None },
     quote: c.quote,
+    question_context_mds: match c.questions {
+      Some(rs) => collections::arr_map(rs.items.to_array(), fn(q) {
+        match q.context_md { Some(md) => md_json_parse(md.raw); None => Option::None }
+      })
+      None => []
+    },
   }
 }
 
@@ -495,10 +501,11 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
   let tags = match was { Some((p, v)) if physical_equal(p.tags, snap.tags) || p.tags == snap.tags => v.tags; _ => match snap.tags { Some(ts) => ts.to_array(); Option::None => [] } }
   ChatView::{
     title: snap.title, thread: match snap.thread { Some(th) => Some(th.id.to_double()); Option::None => Option::None },
+    thread_i64: match snap.thread { Some(th) => Some(th.id); Option::None => Option::None },
     thread_moved: snap.thread_moved.unwrap_or(false), thread_station: match snap.thread_station { Some(st) if st != "" => Some(st); _ => Option::None },
     unread: match snap.thread { Some(th) => th.unread.to_double(); Option::None => 0.0 },
     people, agents, inline_previews, messages, elsewhere, outbox, asks, mine_asks, tabs, cc, screens, opener, openers, opened, tags,
-    more: snap.more, newer: snap.newer, room: collections::opt_map(snap.room, fn(n) { n.to_int() }), first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry),
+    more: snap.more, newer: snap.newer, room: collections::opt_map(snap.room, fn(n) { n.to_int() }), first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry), last_entry_i64: snap.last_entry,
     older: snap.older.unwrap_or(""), older_failed: snap.older_failed.unwrap_or(""), letters: snap.letters.unwrap_or(0L).to_int(),
     at: ct_opt_d(snap.at), at_offset: snap.at_offset, unread_line: ct_opt_d(snap.unread_line), unread_above: snap.unread_above.unwrap_or(false),
     joins_until: ct_opt_d(snap.joins_until), offline: snap.offline, offline_note: snap.offline_note,
@@ -517,9 +524,9 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     handoff_stage: match snap.handoff_stage { Some(h) if h.stage != "" => Some(h); _ => Option::None },
     cache_cold: match snap.cache_cold { Some(c) => Some((c.session, c.status, c.detail, c.afresh)); Option::None => Option::None },
     state: match snap.state_text { Some(words) => Some((words, snap.state_lead.unwrap_or(""), snap.state_rest.unwrap_or(""))); Option::None => Option::None },
-    state_ask: ct_opt_d(snap.state_ask), ask_clear: snap.ask_clear.unwrap_or(false),
+    state_ask: ct_opt_d(snap.state_ask), ask_back: ct_opt_d(snap.ask_back), ask_clear: snap.ask_clear.unwrap_or(false),
     archived: snap.archived, archivable: snap.archivable.unwrap_or(false), muted: snap.muted.unwrap_or(false),
-    station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""),
+    station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""), chat_id: snap.chat_id,
     opened_summary: snap.opened_summary,
     opened_text: snap.opened_text.unwrap_or(""),
     projects: snap.projects.unwrap_or(false), projects_writable: snap.projects_writable.unwrap_or(false), folders: snap.folders.unwrap_or(false),
@@ -602,26 +609,111 @@ pub fn quota_window_of_attention(q : core_bus::TypedQuotaAttention) -> core_bus:
 
 struct MdArraySplit {
   raw : String
-  prefix : String
+  commas : Array[Int]
   split_at : Int
   end_at : Int
   count : Int
 }
 
 ///|
+fn md_is_ws(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+///|
 fn md_array_split(raw : String) -> Option[MdArraySplit] {
   let n = raw.length()
   if n < 2 || raw.code_unit_at(0) != 91 { return Option::None }
+  let commas : Array[Int] = Array::with_capacity(if n >= 64 { n / 64 } else { 4 })
   let mut i = 1
   let mut depth = 0
-  let mut commas = 0
-  let mut last_comma = -1
   let mut has_val = false
+  let mut elem_has_val = false
   let mut end_at = -1
   while i < n {
     let c = raw.code_unit_at(i)
     if c == 34 {
       has_val = true
+      elem_has_val = true
+      i += 1
+      let mut closed = false
+      while i < n {
+        let d = raw.code_unit_at(i)
+        i += 1
+        if d == 34 { closed = true; break }
+        if d == 92 {
+          if i >= n { return Option::None }
+          i += 1
+        }
+      }
+      if !closed { return Option::None }
+      continue
+    }
+    if c == 91 || c == 123 { depth += 1; has_val = true; elem_has_val = true }
+    else if c == 93 || c == 125 {
+      if depth == 0 {
+        if c == 93 {
+          if !has_val || !elem_has_val { return Option::None }
+          end_at = i
+          break
+        }
+        return Option::None
+      }
+      depth -= 1
+    } else if c == 44 && depth == 0 {
+      if !elem_has_val { return Option::None }
+      commas.push(i)
+      elem_has_val = false
+    } else if !md_is_ws(c) {
+      has_val = true
+      elem_has_val = true
+    }
+    i += 1
+  }
+  if end_at < 0 || !has_val || !elem_has_val || depth != 0 { return Option::None }
+  let mut k = end_at + 1
+  while k < n {
+    if !md_is_ws(raw.code_unit_at(k)) { return Option::None }
+    k += 1
+  }
+  let cl = commas.length()
+  let split_at = if cl > 0 { commas[cl - 1] + 1 } else { 0 }
+  Some(MdArraySplit::{ raw, commas, split_at, end_at, count: cl + 1 })
+}
+
+///|
+/// Scan top-level commas in `raw[start..end]` (validated JSON element list without outer brackets).
+fn md_scan_mid_commas(raw : String, start : Int, end : Int, out : Array[Int]) -> Unit {
+  let mut i = start
+  let mut depth = 0
+  while i < end {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
+      i += 1
+      while i < end {
+        let d = raw.code_unit_at(i)
+        i += 1
+        if d == 34 { break }
+        if d == 92 { if i < end { i += 1 } }
+      }
+      continue
+    }
+    if c == 91 || c == 123 { depth += 1 }
+    else if c == 93 || c == 125 { depth -= 1 }
+    else if c == 44 && depth == 0 { out.push(i) }
+    i += 1
+  }
+}
+
+///|
+/// Scan top-level commas and closing `]` in `raw[start..n]` (validated tail ending with `]` + ws).
+fn md_scan_tail_end(raw : String, start : Int, out : Array[Int]) -> Int {
+  let n = raw.length()
+  let mut i = start
+  let mut depth = 0
+  while i < n {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
       i += 1
       while i < n {
         let d = raw.code_unit_at(i)
@@ -631,30 +723,55 @@ fn md_array_split(raw : String) -> Option[MdArraySplit] {
       }
       continue
     }
-    if c == 91 || c == 123 { depth += 1; has_val = true }
+    if c == 91 || c == 123 { depth += 1 }
     else if c == 93 || c == 125 {
-      if depth == 0 {
-        if c == 93 { end_at = i; break }
-        return Option::None
-      }
+      if depth == 0 { return i }
       depth -= 1
-    } else if c == 44 && depth == 0 {
-      commas += 1
-      last_comma = i
-    } else if c != 32 && c != 9 && c != 10 && c != 13 {
-      has_val = true
-    }
+    } else if c == 44 && depth == 0 { out.push(i) }
     i += 1
   }
-  if end_at < 0 || !has_val { return Option::None }
-  let split_at = if last_comma > 0 { last_comma + 1 } else { 0 }
-  Some(MdArraySplit::{ raw, prefix: if split_at > 0 { raw.slice(0, split_at) } else { "" }, split_at, end_at, count: commas + 1 })
+  -1
+}
+
+///|
+fn md_split_promote(i : Int) -> MdArraySplit {
+  let sp = md_split_cache[i]
+  if i + 1 < md_split_cache.length() {
+    collections::arr_remove(md_split_cache, i) |> ignore
+    md_split_cache.push(sp)
+  }
+  sp
+}
+
+///|
+fn md_split_put(sp : MdArraySplit) -> Unit {
+  let len = md_split_cache.length()
+  let mut i = len - 1
+  while i >= 0 {
+    if physical_equal(md_split_cache[i].raw, sp.raw) {
+      md_split_cache[i] = sp
+      let _ = md_split_promote(i)
+      return
+    }
+    i -= 1
+  }
+  if len >= 4 { collections::arr_remove(md_split_cache, 0) |> ignore }
+  md_split_cache.push(sp)
 }
 
 ///|
 fn md_split_of(prev_raw : String) -> Option[MdArraySplit] {
-  for e in md_split_cache { if physical_equal(e.raw, prev_raw) { return Some(e) } }
-  for e in md_split_cache { if e.raw == prev_raw { return Some(e) } }
+  let len = md_split_cache.length()
+  let mut i = len - 1
+  while i >= 0 {
+    if physical_equal(md_split_cache[i].raw, prev_raw) { return Some(md_split_promote(i)) }
+    i -= 1
+  }
+  i = len - 1
+  while i >= 0 {
+    if md_split_cache[i].raw == prev_raw { return Some(md_split_promote(i)) }
+    i -= 1
+  }
   match md_array_split(prev_raw) {
     Some(sp) => {
       if md_split_cache.length() >= 4 { collections::arr_remove(md_split_cache, 0) |> ignore }
@@ -666,22 +783,177 @@ fn md_split_of(prev_raw : String) -> Option[MdArraySplit] {
 }
 
 ///|
+fn md_lcp(a : String, b : String) -> Int {
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  let mut i = 0
+  while i < n && a.code_unit_at(i) == b.code_unit_at(i) { i += 1 }
+  i
+}
+
+///|
+fn md_head_keep(commas : Array[Int], lcp : Int) -> Int {
+  let mut lo = 0
+  let mut hi = commas.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if commas[mid] < lcp { lo = mid + 1 } else { hi = mid }
+  }
+  lo
+}
+
+///|
+fn md_tail_prefix_start(prev_raw : String, raw : String, min_prev : Int, min_raw : Int) -> Int {
+  let mut ai = prev_raw.length() - 1
+  let mut bi = raw.length() - 1
+  while ai >= min_prev && bi >= min_raw && prev_raw.code_unit_at(ai) == raw.code_unit_at(bi) {
+    ai -= 1
+    bi -= 1
+  }
+  ai + 1
+}
+
+///|
+fn md_tail_keep_from(commas : Array[Int], lo0 : Int, min_comma : Int) -> Int {
+  let mut lo = lo0
+  let mut hi = commas.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if commas[mid] >= min_comma { hi = mid } else { lo = mid + 1 }
+  }
+  lo + 1
+}
+
+///|
 fn md_json_parse(raw : String) -> Option[codec::Json] {
   if raw == "" || raw == "null" { return Option::None }
   match codec::parse_json(raw) { Ok(j) => Some(j); Err(_) => Option::None }
 }
 
 ///|
-fn md_join_tail(prev_arr : Array[codec::Json], keep : Int, tail_raw : String) -> Option[codec::Json] {
+fn md_join_tail(prev_arr : Array[codec::Json], keep : Int, tail_raw : String) -> Option[Array[codec::Json]] {
   guard codec::parse_json("[" + tail_raw) is Ok(.Array(tail)) && tail.length() > 0 else { return Option::None }
   let out : Array[codec::Json] = Array::with_capacity(keep + tail.length())
   for i in 0..<keep { out.push(prev_arr[i]) }
   for x in tail { out.push(x) }
-  Some(.Array(out))
+  Some(out)
 }
 
 ///|
-/// Parse `TypedMd.raw` directly with incremental top-level array prefix reuse against `(prev_md, prev_j)`.
+fn md_splice_cache_tail(raw : String, prev_commas : Array[Int], keep_commas : Int, extra_comma : Int, scan_start : Int, count : Int) -> Unit {
+  let extra_slot = if extra_comma >= 0 { 1 } else { 0 }
+  let commas : Array[Int] = Array::with_capacity(count - 1)
+  for i in 0..<keep_commas { commas.push(prev_commas[i]) }
+  if extra_slot > 0 { commas.push(extra_comma) }
+  let end_at = md_scan_tail_end(raw, scan_start, commas)
+  if end_at >= 0 && commas.length() + 1 == count {
+    let cl = commas.length()
+    let split_at = if cl > 0 { commas[cl - 1] + 1 } else { 0 }
+    md_split_put(MdArraySplit::{ raw, commas, split_at, end_at, count })
+  }
+}
+
+///|
+fn md_splice_any(prev_arr : Array[codec::Json], s : MdArraySplit, raw : String) -> Option[codec::Json] {
+  let pm_raw = s.raw
+  let pn = pm_raw.length()
+  let rn = raw.length()
+  let m = s.count
+  let commas = s.commas
+  let lcp = md_lcp(pm_raw, raw)
+  let keep_head = md_head_keep(commas, lcp)
+  if m >= 2 && keep_head == m - 1 {
+    if rn > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && lcp >= s.end_at {
+      guard md_join_tail(prev_arr, m, raw.slice(s.end_at + 1, rn)) is Some(out) else { return Option::None }
+      md_splice_cache_tail(raw, commas, m - 1, s.end_at, s.end_at + 1, out.length())
+      return Some(.Array(out))
+    }
+    if rn > s.split_at {
+      guard md_join_tail(prev_arr, m - 1, raw.slice(s.split_at, rn)) is Some(out) else { return Option::None }
+      md_splice_cache_tail(raw, commas, m - 1, -1, s.split_at, out.length())
+      return Some(.Array(out))
+    }
+    return Option::None
+  }
+  if m == 1 && rn > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && lcp >= s.end_at {
+    guard md_join_tail(prev_arr, 1, raw.slice(s.end_at + 1, rn)) is Some(out) else { return Option::None }
+    md_splice_cache_tail(raw, commas, 0, s.end_at, s.end_at + 1, out.length())
+    return Some(.Array(out))
+  }
+  let head_comma = if keep_head > 0 { commas[keep_head - 1] } else { 0 }
+  let head_end = head_comma + 1
+  let shift = rn - pn
+  let min_prev = if keep_head > 0 { head_comma } else { 1 }
+  let suf_prev = md_tail_prefix_start(pm_raw, raw, min_prev, min_prev)
+  if keep_head == 0 && suf_prev <= 1 && shift > 1 && raw.code_unit_at(shift) == 44 {
+    guard codec::parse_json("[" + raw.slice(1, shift) + "]") is Ok(.Array(mid)) && mid.length() > 0 else { return Option::None }
+    let out_len = mid.length() + m
+    let out : Array[codec::Json] = Array::with_capacity(out_len)
+    for x in mid { out.push(x) }
+    for i in 0..<m { out.push(prev_arr[i]) }
+    let nc : Array[Int] = Array::with_capacity(out_len - 1)
+    if mid.length() > 1 { md_scan_mid_commas(raw, 1, shift, nc) }
+    nc.push(shift)
+    for c in commas { nc.push(c + shift) }
+    if nc.length() + 1 == out_len {
+      let cl = nc.length()
+      let split_at = if cl > 0 { nc[cl - 1] + 1 } else { 0 }
+      md_split_put(MdArraySplit::{ raw, commas: nc, split_at, end_at: s.end_at + shift, count: out_len })
+    }
+    return Some(.Array(out))
+  }
+  let min_comma_raw = head_comma - shift
+  let min_comma = if suf_prev > min_comma_raw { suf_prev } else { min_comma_raw }
+  let lo0 = if keep_head > 0 && shift > 0 { keep_head - 1 } else { keep_head }
+  let keep_tail_from = md_tail_keep_from(commas, lo0, min_comma)
+  if keep_tail_from < m {
+    let tail_delim = commas[keep_tail_from - 1] + shift
+    let tail_len = m - keep_tail_from
+    if tail_delim == head_comma && keep_head > 0 && keep_tail_from > keep_head {
+      let out_len = keep_head + tail_len
+      let out : Array[codec::Json] = Array::with_capacity(out_len)
+      for i in 0..<keep_head { out.push(prev_arr[i]) }
+      for i in keep_tail_from..<m { out.push(prev_arr[i]) }
+      let nc : Array[Int] = Array::with_capacity(out_len - 1)
+      for i in 0..<keep_head { nc.push(commas[i]) }
+      for i in keep_tail_from..<commas.length() { nc.push(commas[i] + shift) }
+      if nc.length() + 1 == out_len {
+        let cl = nc.length()
+        let split_at = if cl > 0 { nc[cl - 1] + 1 } else { 0 }
+        md_split_put(MdArraySplit::{ raw, commas: nc, split_at, end_at: s.end_at + shift, count: out_len })
+      }
+      return Some(.Array(out))
+    }
+    if tail_delim > head_end {
+      guard codec::parse_json("[" + raw.slice(head_end, tail_delim) + "]") is Ok(.Array(mid)) && mid.length() > 0 else { return Option::None }
+      let out_len = keep_head + mid.length() + tail_len
+      let out : Array[codec::Json] = Array::with_capacity(out_len)
+      for i in 0..<keep_head { out.push(prev_arr[i]) }
+      for x in mid { out.push(x) }
+      for i in keep_tail_from..<m { out.push(prev_arr[i]) }
+      let nc : Array[Int] = Array::with_capacity(out_len - 1)
+      for i in 0..<keep_head { nc.push(commas[i]) }
+      if mid.length() > 1 { md_scan_mid_commas(raw, head_end, tail_delim, nc) }
+      nc.push(tail_delim)
+      for i in keep_tail_from..<commas.length() { nc.push(commas[i] + shift) }
+      if nc.length() + 1 == out_len {
+        let cl = nc.length()
+        let split_at = if cl > 0 { nc[cl - 1] + 1 } else { 0 }
+        md_split_put(MdArraySplit::{ raw, commas: nc, split_at, end_at: s.end_at + shift, count: out_len })
+      }
+      return Some(.Array(out))
+    }
+    return Option::None
+  }
+  if keep_head > 0 && rn > head_end {
+    guard md_join_tail(prev_arr, keep_head, raw.slice(head_end, rn)) is Some(out) else { return Option::None }
+    md_splice_cache_tail(raw, commas, keep_head, -1, head_end, out.length())
+    return Some(.Array(out))
+  }
+  Option::None
+}
+
+///|
+/// Parse `TypedMd.raw` directly with incremental top-level array head/tail slice reuse against `(prev_md, prev_j)`.
 pub fn md_json_incremental(next_md : Option[core_bus::TypedMd], prev_md : Option[core_bus::TypedMd], prev_j : Option[codec::Json]) -> Option[codec::Json] {
   guard next_md is Some(nm) && nm.raw != "" && nm.raw != "null" else { return Option::None }
   let raw = nm.raw
@@ -689,17 +961,8 @@ pub fn md_json_incremental(next_md : Option[core_bus::TypedMd], prev_md : Option
     if physical_equal(pm.raw, raw) || pm.raw == raw { return Some(pj) }
     if pj is .Array(prev_arr) && prev_arr.length() > 0 && raw.length() > 1 && raw.code_unit_at(0) == 91 {
       if md_split_of(pm.raw) is Some(s) && s.count == prev_arr.length() {
-        if s.split_at > 0 && raw.length() > s.split_at && raw.starts_with(s.prefix) {
-          let joined = if raw.length() > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && raw.slice(s.split_at, s.end_at) == pm.raw.slice(s.split_at, s.end_at) {
-            md_join_tail(prev_arr, s.count, raw.slice(s.end_at + 1, raw.length()))
-          } else {
-            md_join_tail(prev_arr, s.count - 1, raw.slice(s.split_at, raw.length()))
-          }
-          if joined is Some(_) { return joined }
-        } else if s.split_at == 0 && raw.length() > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && raw.starts_with(pm.raw.slice(0, s.end_at)) {
-          let joined = md_join_tail(prev_arr, s.count, raw.slice(s.end_at + 1, raw.length()))
-          if joined is Some(_) { return joined }
-        }
+        let spliced = md_splice_any(prev_arr, s, raw)
+        if spliced is Some(_) { return spliced }
       }
     }
   }
@@ -738,8 +1001,9 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
   let pm_nsmd = match pn { Some(x) => x.said_md; _ => Option::None }
   let seq = m.seq.to_double()
   let n = m.notice
+  let notice_last_seq_i64 = match n { Some(x) => match x.last_seq { Some(ls) => ls; _ => m.seq }; _ => m.seq }
   Message::{
-    seq, thread: m.thread.to_double(), ts: m.ts, author_kind: m.author_kind, author: m.author, text: m.text,
+    seq, seq_i64: m.seq, thread: m.thread.to_double(), ts: m.ts, author_kind: m.author_kind, author: m.author, text: m.text,
     md: md_json_incremental(m.md, pm_md, p_md), words: md_json_incremental(m.words, pm_w, p_w),
     attachments: collections::arr_map(m.attachments.to_array(), ct_att),
     quotes: m.quotes.to_array(),
@@ -758,18 +1022,18 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_link: match n { Some(x) => match x.link_at { Some(la) => la.to_int(); _ => -1 }; _ => -1 },
     notice_profile_action: match n { Some(x) => x.profile_action.unwrap_or(""); _ => "" },
     notice_proxy_action: match n { Some(x) => x.proxy_action.unwrap_or(""); _ => "" },
-    notice_job_action: match n { Some(x) => x.job_action.unwrap_or(""); _ => "" },
-    notice_job_id: match n { Some(x) => x.job_id.unwrap_or(""); _ => "" },
     notice_software: match n { Some(x) => x.software; _ => Option::None },
     notice_md: match n { Some(x) => md_json_incremental(x.md, pm_nmd, p_nmd); _ => Option::None },
     notice_retry_session: match n { Some(x) => x.retry_session.unwrap_or(""); _ => "" },
     notice_again_session: match n { Some(x) => x.again_session.unwrap_or(""); _ => "" },
     notice_continue_session: match n { Some(x) => x.continue_session.unwrap_or(""); _ => "" },
     notice_compact_session: match n { Some(x) => x.compact_session.unwrap_or(""); _ => "" },
+    notice_afresh_session: match n { Some(x) => x.afresh_session.unwrap_or(""); _ => "" },
     notice_reassign_session: match n { Some(x) => x.reassign_session.unwrap_or(""); _ => "" },
     notice_detail: match n { Some(x) => x.detail.unwrap_or(""); _ => "" },
     notice_count: match n { Some(x) => match x.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }; _ => 1 },
-    notice_last_seq: match n { Some(x) => match x.last_seq { Some(ls) => ls.to_double(); _ => seq }; _ => seq },
+    notice_last_seq: notice_last_seq_i64.to_double(),
+    notice_last_seq_i64,
     notice_opened_chat: match n { Some(x) => x.opened_chat.unwrap_or(false); _ => false },
     notice_lines: match n { Some(x) => match x.lines { Some(ls) => ls.to_array(); _ => [] }; _ => [] },
     notice_sides: match n { Some(x) => x.sides; _ => Option::None },
@@ -791,6 +1055,10 @@ fn ct_fill_msg(o : collections::OrderedMap[String, codec::Json]) -> Unit {
     ("install", "runtime state title"), ("blocked", "runtime state title"),
     ("options[]", "label"), ("decision", "resolved?"),
     ("card", "type"), ("card.options[]", "label"),
+    ("card.quote", "author text comment"),
+    ("card.questions[]", "question options[]"),
+    ("card.questions[].options[]", "label"),
+    ("card.questions[].quote", "author text comment"),
     ("card.vaultAsk", "name reason mode hosts[]"), ("card.vaultAsk.save", "kind"),
     ("card.vaultAsk.saveTargets[]", "id name"), ("card.vaultAsk.describe", "name about wasAbout"),
     ("card.vaultAsk.cross", "workspace workspaceName vaultName"),
@@ -874,6 +1142,7 @@ pub struct ChatSaid {
   pub notice_count : Int
   /// The last seq its notice folds (its notice's `lastSeq`, else `seq`).
   pub notice_last_seq : Double
+  pub notice_last_seq_i64 : Int64
   pub notice_failed : Bool
   /// The agent how which stands its notice says (notice_stands_of's), "" none.
   pub notice_stands_of : String
@@ -903,6 +1172,7 @@ pub fn chat_said_of_json(j : codec::Json) -> ChatSaid {
       _ => 1
     },
     notice_last_seq: opt_number(notice, "lastSeq").unwrap_or(seq),
+    notice_last_seq_i64: match settings::field(notice, "lastSeq") { Some(codec::Json::Number(x, raw)) => match raw { Some(r) => pv_parse_int64_dec(r).unwrap_or(x.to_int64()); None => x.to_int64() }; _ => match settings::field(s, "seq") { Some(codec::Json::Number(x, raw)) => match raw { Some(r) => pv_parse_int64_dec(r).unwrap_or(x.to_int64()); None => x.to_int64() }; _ => seq.to_int64() } },
     notice_failed: settings::flag(notice, "failed"),
     notice_stands_of: settings::text(settings::field(notice, "standing"), "session"),
   }
@@ -937,6 +1207,10 @@ pub fn chat_said_of_typed(m : core_bus::TypedChatMessage) -> ChatSaid {
       Some(n) => match n.last_seq { Some(s) => s.to_double(); _ => seq }
       Option::None => seq
     },
+    notice_last_seq_i64: match m.notice {
+      Some(n) => match n.last_seq { Some(s) => s; _ => m.seq }
+      Option::None => m.seq
+    },
     notice_failed: match m.notice { Some(n) => n.failed; Option::None => false },
     notice_stands_of: match m.notice {
       Some(n) => match n.standing { Some(st) => st.session; Option::None => "" }
@@ -963,6 +1237,7 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
     notice_fold_kind: notice_fold_kind(m),
     notice_count: m.notice_count,
     notice_last_seq: m.notice_last_seq,
+    notice_last_seq_i64: m.notice_last_seq_i64,
     notice_failed: m.notice_failed,
     notice_stands_of: notice_stands_of(m),
   }

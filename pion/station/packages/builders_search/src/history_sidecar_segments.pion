@@ -1,0 +1,3828 @@
+// Multi-segment immutable-cold + bounded-hot wrapper (v3) over `HistorySidecarCore`.
+//
+// Layout under `<data>/search-index/`:
+// - `history-v3-manifest.json` — atomically replaced JSON manifest (`v: 3`, `fmt: "3"`,
+//   `parser`, `next_seg_id`, ordered oldest->newest `segments: [...]`).
+// - `history-v3-seg-<id>.db` + `.seal` — bounded single-segment v3 `HistorySidecarCore` DBs.
+//
+// Invariants:
+// - Only the final segment may have `sealed == false` (the active hot segment).
+// - Once promoted to `sealed == true`, a cold segment is NEVER opened read-write again and its
+//   `.seal` is NEVER unlinked; restarts verify cold segments strictly via `.seal` (0 full verify).
+// - Lookups and writes resolve paths newest->oldest (LSM shadowing): both live rows (`status = 0`)
+//   and tombstones (`status = 2`) shadow any older segment.
+// - Bounded compaction merges a contiguous window of 2..4 cold segments in place (preserving
+//   shadowing order) without re-reading or re-parsing transcript files on disk.
+
+import "base_codec"
+import "fs"
+import "host_shim"
+import "ioerr"
+import "sql_db"
+
+pub let HISTORY_V3_MANIFEST_FILE : String = "history-v3-manifest.json"
+pub let HISTORY_V3_SEG_PREFIX : String = "history-v3-seg-"
+pub let HISTORY_V3_MANIFEST_MAX_BYTES : Int64 = 1048576L
+pub let HISTORY_V3_SEG_MAX_CHUNKS : Int64 = 16L
+pub let HISTORY_V3_SEG_MAX_BYTES : Int64 = 64L * 1024L * 1024L
+pub let HISTORY_V3_WRITER_MAX_OPEN_COLD : Int = 8
+pub let HISTORY_V3_READER_MAX_OPEN_COLD : Int = 4
+pub let HISTORY_V3_COMPACT_MAX_COLD_SEGS : Int = 32
+pub let HISTORY_V3_COMPACT_BATCH_MIN : Int = 2
+pub let HISTORY_V3_COMPACT_BATCH_MAX : Int = 4
+pub let HISTORY_V3_COMPACT_COOLDOWN_MS : Int64 = 600_000L
+pub let HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS : Int64 = 60_000L
+pub let HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS : Int = 8
+
+// Process-wide active reader/writer handle refcounts per segment DB path so compaction
+// and orphan cleanup never unlink a segment file still held open by a concurrent reader.
+let HISTORY_V3_SEG_REFCNT : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let HISTORY_V3_MANIFEST_WRITE_FAIL_ONCE : Mutex[Array[Int]] = Mutex::new([0])
+let HISTORY_V3_COMPACT_DST_FAIL_ONCE : Mutex[Array[Int]] = Mutex::new([0])
+let HISTORY_V3_COLD_LOOKUP_ERR_ONCE : Mutex[Array[Int]] = Mutex::new([0])
+let HISTORY_V3_COLD_OPEN_ERR_ONCE : Mutex[Array[Int]] = Mutex::new([0])
+
+pub fn set_history_v3_manifest_write_fail_once_for_test(n : Int) -> Unit {
+  HISTORY_V3_MANIFEST_WRITE_FAIL_ONCE.with_lock(fn(a) {
+    a[0] = if n > 0 { n } else { 0 }
+  })
+}
+
+pub fn set_history_v3_compact_dst_fail_once_for_test(n : Int) -> Unit {
+  HISTORY_V3_COMPACT_DST_FAIL_ONCE.with_lock(fn(a) {
+    a[0] = if n > 0 { n } else { 0 }
+  })
+}
+
+pub fn set_history_v3_cold_lookup_err_once_for_test(n : Int) -> Unit {
+  HISTORY_V3_COLD_LOOKUP_ERR_ONCE.with_lock(fn(a) {
+    a[0] = if n > 0 { n } else { 0 }
+  })
+}
+
+pub fn set_history_v3_cold_open_err_once_for_test(n : Int) -> Unit {
+  HISTORY_V3_COLD_OPEN_ERR_ONCE.with_lock(fn(a) {
+    a[0] = if n > 0 { n } else { 0 }
+  })
+}
+
+fn take_cold_open_err_once() -> Bool {
+  HISTORY_V3_COLD_OPEN_ERR_ONCE.with_lock(fn(a) {
+    if a[0] > 0 {
+      a[0] = a[0] - 1
+      true
+    } else {
+      false
+    }
+  })
+}
+
+fn take_compact_dst_fail_once() -> Bool {
+  HISTORY_V3_COMPACT_DST_FAIL_ONCE.with_lock(fn(a) {
+    if a[0] > 0 {
+      a[0] = a[0] - 1
+      true
+    } else {
+      false
+    }
+  })
+}
+
+fn take_cold_lookup_err_once() -> Bool {
+  HISTORY_V3_COLD_LOOKUP_ERR_ONCE.with_lock(fn(a) {
+    if a[0] > 0 {
+      a[0] = a[0] - 1
+      true
+    } else {
+      false
+    }
+  })
+}
+
+pub fn write_bad_posting_sealed_for_test(db_path : String, main_db_path : String, wall_ms : Int64) -> Result[Unit, String] {
+  let wr = match HistorySidecarWriter::open(db_path, main_db_path, format_version=HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let res = wr.core.write_tx_err(
+    fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), String] {
+      let raw = meta_get_all(tx)?
+      let mut meta = parse_history_meta(raw, expected_format_version=HISTORY_SIDECAR_FORMAT_V3)?
+      match tx.exec("INSERT OR REPLACE INTO postings (gram, chunk, data) VALUES (100, 0, X'DEADBEEF')") {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      meta = HistorySidecarMeta::{
+        ..meta,
+        postings_count: meta.postings_count + 1L,
+        commit_gen: meta.commit_gen + 1L,
+      }
+      write_history_meta_all(tx, meta)?;
+      let dv = match tx.data_version() {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      enter_commit()
+      Ok((dv, tx.total_changes(), compute_history_meta_crc(meta).to_string(), meta))
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+      let (dv, tc, crc, pmeta) = v
+      wr.core.record_verified_vals(dv, tc, pmeta.commit_gen, crc, meta=Some(pmeta))
+    },
+  )
+  match res {
+    Ok(_) => ()
+    Err(e) => {
+      wr.close_no_ckpt()
+      return Err(e)
+    }
+  }
+  let _ = wr.wal_checkpoint_truncate_checked()
+  let _ = wr.core.db.set_journal_delete()
+  let wres = wr.write_seal(wall_ms=wall_ms, force_sync_fsync=true, fast_only=true, skip_wal_ckpt=true)
+  wr.close_no_ckpt()
+  wres
+}
+
+fn take_manifest_write_fail_once() -> Bool {
+  HISTORY_V3_MANIFEST_WRITE_FAIL_ONCE.with_lock(fn(a) {
+    if a[0] > 0 {
+      a[0] = a[0] - 1
+      true
+    } else {
+      false
+    }
+  })
+}
+
+fn v3_seg_ref_acquire(db_p : String) -> Unit {
+  if db_p == "" { return }
+  HISTORY_V3_SEG_REFCNT.with_lock(fn(m) {
+    let cur = m.get(db_p).unwrap_or(0)
+    m.set(db_p, cur + 1)
+  })
+}
+
+fn v3_seg_ref_release(db_p : String) -> Unit {
+  if db_p == "" { return }
+  HISTORY_V3_SEG_REFCNT.with_lock(fn(m) {
+    let cur = m.get(db_p).unwrap_or(0)
+    if cur <= 1 {
+      let _ = m.remove(db_p)
+    } else {
+      m.set(db_p, cur - 1)
+    }
+  })
+}
+
+pub fn history_v3_seg_refcount(db_p : String) -> Int {
+  if db_p == "" { return 0 }
+  HISTORY_V3_SEG_REFCNT.with_lock(fn(m) { m.get(db_p).unwrap_or(0) })
+}
+
+pub struct HistoryV3SegmentEntry {
+  pub id : Int64
+  pub sealed : Bool
+  pub files : Int
+  pub live_blocks : Int64
+  pub chunks : Int64
+  pub tombstones : Int
+  pub file_id : String
+}
+
+pub struct HistoryV3Manifest {
+  pub mut next_seg_id : Int64
+  pub segments : Array[HistoryV3SegmentEntry]
+  pub protected_files : Array[(Int64, String)]
+}
+
+pub enum HistoryV3ManifestRead {
+  Missing
+  Ok(HistoryV3Manifest)
+  Corrupt(String)
+}
+
+pub fn history_v3_manifest_path(data : String) -> String {
+  history_sidecar_dir(data) + "/" + HISTORY_V3_MANIFEST_FILE
+}
+
+pub fn history_v3_seg_filename(id : Int64) -> String {
+  HISTORY_V3_SEG_PREFIX + id.to_string() + ".db"
+}
+
+pub fn history_v3_seg_db_path(data : String, id : Int64) -> String {
+  history_sidecar_dir(data) + "/" + history_v3_seg_filename(id)
+}
+
+pub fn history_v3_seg_seal_filename(id : Int64) -> String {
+  HISTORY_V3_SEG_PREFIX + id.to_string() + ".seal"
+}
+
+pub fn history_v3_seg_seal_path(data : String, id : Int64) -> String {
+  history_sidecar_dir(data) + "/" + history_v3_seg_seal_filename(id)
+}
+
+pub fn has_history_v3_manifest(data : String) -> Bool {
+  match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(_) => true
+    _ => false
+  }
+}
+
+/// Returns `true` only when a valid v3 manifest exists AND publishes at least one non-empty segment.
+/// Legacy v1/v2 cleanup MUST gate on this so an empty manifest never deletes older generations.
+pub fn has_published_history_v3_manifest(data : String) -> Bool {
+  match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => {
+      for s in m.segments {
+        if s.files > 0 || s.tombstones > 0 {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Parses a `history-v3-seg-<id>{.db,.db-wal,.db-shm,.seal,.seal.tmp.*}` filename into its segment ID.
+pub fn parse_history_v3_seg_artifact(name : String) -> Option[Int64] {
+  parse_history_sidecar_gen_artifact_with_prefix(name, HISTORY_V3_SEG_PREFIX)
+}
+
+fn v3_protected_files_copy(src : Array[(Int64, String)]) -> Array[(Int64, String)] {
+  let out : Array[(Int64, String)] = []
+  for p in src {
+    out.push((p.0, p.1))
+  }
+  out
+}
+
+fn v3_add_protected_file(list : Array[(Int64, String)], id : Int64, fid : String) -> Unit {
+  if id < 1L || fid == "" {
+    return
+  }
+  for p in list {
+    if p.0 == id && p.1 == fid {
+      return
+    }
+  }
+  list.push((id, fid))
+}
+
+fn v3_manifest_max_seg_id(m : HistoryV3Manifest) -> Int64 {
+  let mut max_id = m.next_seg_id - 1L
+  for s in m.segments {
+    if s.id > max_id { max_id = s.id }
+  }
+  for p in m.protected_files {
+    if p.0 > max_id { max_id = p.0 }
+  }
+  max_id
+}
+
+fn collect_protected_files_for_removed(
+  data : String,
+  old_m : HistoryV3Manifest,
+  removed : Array[HistoryV3SegmentEntry],
+  stop_word~ : Option[Int64] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Array[(Int64, String)], String] {
+  let protected = v3_protected_files_copy(old_m.protected_files)
+  for s in removed {
+    match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    if s.file_id == "" {
+      continue
+    }
+    let sp = history_v3_seg_db_path(data, s.id)
+    match sql_db::file_stat_status(sp) {
+      sql_db::FileStatStatus::Error => return Err("sql_retryable:protect_stat_io")
+      sql_db::FileStatStatus::Ok(cur_fid, _, _) if cur_fid != s.file_id => {
+        v3_add_protected_file(protected, s.id, cur_fid)
+      }
+      sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular | sql_db::FileStatStatus::Ok(_, _, _) => ()
+    }
+  }
+  Ok(protected)
+}
+
+pub fn history_v3_empty_manifest() -> HistoryV3Manifest {
+  HistoryV3Manifest::{ next_seg_id: 1L, segments: [], protected_files: [] }
+}
+
+fn history_v3_manifest_to_json(m : HistoryV3Manifest) -> String {
+  let seg_arr : Array[base_codec::Json] = []
+  for s in m.segments {
+    seg_arr.push(base_codec::json_obj([
+      ("id", base_codec::json_int64(s.id)),
+      ("sealed", base_codec::json_bool(s.sealed)),
+      ("files", base_codec::json_int(s.files)),
+      ("live_blocks", base_codec::json_int64(s.live_blocks)),
+      ("chunks", base_codec::json_int64(s.chunks)),
+      ("tombstones", base_codec::json_int(s.tombstones)),
+      ("file_id", base_codec::json_str(s.file_id)),
+    ]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(3)),
+    ("fmt", base_codec::json_str(HISTORY_SIDECAR_FORMAT_V3)),
+    ("parser", base_codec::json_str(HISTORY_PARSER_TAG)),
+    ("next_seg_id", base_codec::json_int64(m.next_seg_id)),
+    ("segments", base_codec::json_arr(seg_arr)),
+  ]
+  if m.protected_files.length() > 0 {
+    let pf_arr : Array[base_codec::Json] = []
+    for p in m.protected_files {
+      pf_arr.push(base_codec::json_obj([
+        ("id", base_codec::json_int64(p.0)),
+        ("file_id", base_codec::json_str(p.1)),
+      ]))
+    }
+    fields.push(("protected_files", base_codec::json_arr(pf_arr)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn json_req_nonneg_i64(obj : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, raw)) => {
+      if raw != "" {
+        match base_codec::parse_int64_str(raw) {
+          Some(v) if v >= 0L => Some(v)
+          _ => None
+        }
+      } else {
+        let v = n.to_int64()
+        if v >= 0L && v.to_double() == n { Some(v) } else { None }
+      }
+    }
+    _ => None
+  }
+}
+
+fn json_req_bool(obj : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn json_req_str(obj : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn parse_history_v3_manifest_json(raw : String) -> Result[HistoryV3Manifest, String] {
+  let root = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(_) => return Err("corrupt_manifest")
+  }
+  match json_req_nonneg_i64(root, "v") {
+    Some(3L) => ()
+    _ => return Err("corrupt_manifest")
+  }
+  match json_req_str(root, "fmt") {
+    Some(f) if f == HISTORY_SIDECAR_FORMAT_V3 => ()
+    _ => return Err("format_version_changed")
+  }
+  match json_req_str(root, "parser") {
+    Some(p) if p == HISTORY_PARSER_TAG => ()
+    _ => return Err("parser_tag_changed")
+  }
+  let next_seg_id = match json_req_nonneg_i64(root, "next_seg_id") {
+    Some(n) if n >= 1L => n
+    _ => return Err("corrupt_manifest")
+  }
+  let arr = match base_codec::json_get(root, "segments") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err("corrupt_manifest")
+  }
+  let seen_ids : Map[Int64, Bool] = Map::new()
+  let segments : Array[HistoryV3SegmentEntry] = []
+  for i in 0..<arr.length() {
+    let item = arr[i]
+    let id = match json_req_nonneg_i64(item, "id") {
+      Some(n) if n >= 1L && n < next_seg_id => n
+      _ => return Err("corrupt_manifest")
+    }
+    // `segments` is ordered oldest-to-newest logically; compaction replaces a contiguous slice
+    // in place with a freshly allocated `new_id`, so IDs must be unique in `[1, next_seg_id)`
+    // rather than strictly increasing by array index.
+    if seen_ids.contains(id) {
+      return Err("corrupt_manifest")
+    }
+    seen_ids.set(id, true)
+    let sealed = match json_req_bool(item, "sealed") {
+      Some(b) => b
+      None => return Err("corrupt_manifest")
+    }
+    // Only the final segment may be unsealed (the active hot segment).
+    if !sealed && i + 1 < arr.length() {
+      return Err("corrupt_manifest")
+    }
+    let files = match json_req_nonneg_i64(item, "files") {
+      Some(n) if n <= 2147483647L => n.to_int()
+      _ => return Err("corrupt_manifest")
+    }
+    let live_blocks = match json_req_nonneg_i64(item, "live_blocks") {
+      Some(n) => n
+      None => return Err("corrupt_manifest")
+    }
+    let chunks = match json_req_nonneg_i64(item, "chunks") {
+      Some(n) => n
+      None => return Err("corrupt_manifest")
+    }
+    let tombstones = match json_req_nonneg_i64(item, "tombstones") {
+      Some(n) if n <= 2147483647L => n.to_int()
+      _ => return Err("corrupt_manifest")
+    }
+    let file_id = match json_req_str(item, "file_id") {
+      Some(s) => s
+      None => return Err("corrupt_manifest")
+    }
+    // Every sealed cold segment and every non-empty hot segment (including live_blocks/chunks > 0)
+    // MUST record a non-empty `file_id`.
+    if (sealed || files > 0 || tombstones > 0 || live_blocks > 0L || chunks > 0L) && file_id == "" {
+      return Err("corrupt_manifest")
+    }
+    segments.push(HistoryV3SegmentEntry::{ id, sealed, files, live_blocks, chunks, tombstones, file_id })
+  }
+  let protected_files : Array[(Int64, String)] = []
+  match base_codec::json_get(root, "protected_files") {
+    None => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for item in xs {
+        let pid = match json_req_nonneg_i64(item, "id") {
+          Some(n) if n >= 1L && n < next_seg_id => n
+          _ => return Err("corrupt_manifest")
+        }
+        let pfid = match json_req_str(item, "file_id") {
+          Some(s) if s != "" => s
+          _ => return Err("corrupt_manifest")
+        }
+        v3_add_protected_file(protected_files, pid, pfid)
+      }
+    }
+    Some(_) => return Err("corrupt_manifest")
+  }
+  Ok(HistoryV3Manifest::{ next_seg_id, segments, protected_files })
+}
+
+pub fn read_history_v3_manifest_status(data : String) -> HistoryV3ManifestRead {
+  if data == "" {
+    return HistoryV3ManifestRead::Corrupt("empty_data_dir")
+  }
+  let p = history_v3_manifest_path(data)
+  match host_shim::world() {
+    Some(w) => {
+      match fs::lstat(w, p) {
+        Ok(m) => {
+          if m.kind != fs::FileKind::File {
+            return HistoryV3ManifestRead::Corrupt("not_regular_file")
+          }
+          if m.size < 0L || m.size > HISTORY_V3_MANIFEST_MAX_BYTES {
+            return HistoryV3ManifestRead::Corrupt("corrupt_manifest")
+          }
+        }
+        Err(e) => {
+          if e.kind is ioerr::ErrorKind::NotFound {
+            return HistoryV3ManifestRead::Missing
+          }
+          return HistoryV3ManifestRead::Corrupt("lstat_failed")
+        }
+      }
+    }
+    None => ()
+  }
+  match sql_db::read_small_file(p, HISTORY_V3_MANIFEST_MAX_BYTES.to_int()) {
+    Some(raw) => match parse_history_v3_manifest_json(raw) {
+      Ok(m) => HistoryV3ManifestRead::Ok(m)
+      Err(e) => HistoryV3ManifestRead::Corrupt(e)
+    }
+    None => match host_shim::world() {
+      Some(w) => match fs::lstat(w, p) {
+        Err(e) if e.kind is ioerr::ErrorKind::NotFound => HistoryV3ManifestRead::Missing
+        _ => HistoryV3ManifestRead::Corrupt("read_failed")
+      }
+      None => HistoryV3ManifestRead::Missing
+    }
+  }
+}
+
+pub fn write_history_v3_manifest(data : String, manifest : HistoryV3Manifest) -> Result[Unit, String] {
+  if data == "" || manifest.next_seg_id < 1L {
+    return Err("invalid_history_v3_manifest")
+  }
+  if take_manifest_write_fail_once() {
+    return Err("failed to write history v3 manifest")
+  }
+  let p = history_v3_manifest_path(data)
+  if sql_db::write_file_atomic(p, history_v3_manifest_to_json(manifest)) {
+    Ok(())
+  } else {
+    Err("failed to write history v3 manifest")
+  }
+}
+
+fn remove_v3_seg_files_safe(data : String, id : Int64, expected_fid : String) -> Bool {
+  if data == "" || id <= 0L || expected_fid == "" {
+    return false
+  }
+  let db_p = history_v3_seg_db_path(data, id)
+  let seal_p = history_v3_seg_seal_path(data, id)
+  // Never unlink orphan -wal/-shm/.seal when the .db itself is absent.
+  if history_path_is_missing(db_p) {
+    return false
+  }
+  if history_check_path_not_symlink(db_p, false).is_err() {
+    return false
+  }
+  match sql_db::file_id_of(db_p) {
+    Some(cur_fid) if cur_fid == expected_fid => ()
+    _ => return false
+  }
+  // Verify `.seal` ownership when present so we never remove a foreign or unreadable seal.
+  match inspect_history_seal_owner(db_p, expected_fid) {
+    HistorySealOwner::Foreign | HistorySealOwner::ReadError => return false
+    _ => ()
+  }
+  // Snapshot regular non-symlink attachments and bind their file_ids before unlinking `.db` first.
+  let atts : Array[(String, String)] = []
+  for ap in [seal_p, db_p + "-wal", db_p + "-shm"] {
+    if history_path_is_missing(ap) { continue }
+    if history_check_path_not_symlink(ap, false).is_err() {
+      return false
+    }
+    match sql_db::file_id_of(ap) {
+      Some(af) if af != "" => atts.push((ap, af))
+      _ => return false
+    }
+  }
+  if sql_db::file_id_of(db_p) != Some(expected_fid) || !sql_db::unlink_file(db_p) {
+    return false
+  }
+  let mut ok = true
+  for pair in atts {
+    let (ap, af) = pair
+    if history_path_is_missing(ap) { continue }
+    if history_check_path_not_symlink(ap, false).is_err() || sql_db::file_id_of(ap) != Some(af) {
+      ok = false
+      continue
+    }
+    if !sql_db::unlink_file(ap) {
+      ok = false
+    }
+  }
+  ok
+}
+
+pub enum V3ColdHealth {
+  AllHealthy
+  RetryLater(Int64, String)
+  Corrupt(Int64, String)
+}
+
+fn check_v3_cold_segment_health(
+  data : String,
+  s : HistoryV3SegmentEntry,
+  wall_ms : Int64,
+  stop_word : Option[Int64],
+) -> V3ColdHealth {
+  let p = history_v3_seg_db_path(data, s.id)
+  let fid = match sql_db::file_stat_status(p) {
+    sql_db::FileStatStatus::Ok(f, _, _) => f
+    sql_db::FileStatStatus::Missing => return V3ColdHealth::Corrupt(s.id, "sidecar_missing")
+    sql_db::FileStatStatus::NonRegular => return V3ColdHealth::Corrupt(s.id, "sidecar_symlink_unsupported")
+    sql_db::FileStatStatus::Error => return V3ColdHealth::RetryLater(s.id, "sidecar_stat_error")
+  }
+  if s.file_id == "" || fid != s.file_id {
+    return V3ColdHealth::Corrupt(s.id, "sidecar_file_replaced")
+  }
+  if is_history_sidecar_suspect(p, fid) {
+    return V3ColdHealth::Corrupt(s.id, "sidecar_corrupt")
+  }
+  if history_sidecar_seal_valid_for_file(p, fid, wall_ms=wall_ms) {
+    return V3ColdHealth::AllHealthy
+  }
+  match HistorySidecarReader::verify_seal_cold_snapshot_status(
+    p, fid, wall_ms=wall_ms, format_version=HISTORY_SIDECAR_FORMAT_V3, stop_word=stop_word,
+  ) {
+    HistorySealVerifyStatus::Healthy => V3ColdHealth::AllHealthy
+    HistorySealVerifyStatus::RetryLater(reason) => V3ColdHealth::RetryLater(s.id, reason)
+    HistorySealVerifyStatus::Corrupt(e) => V3ColdHealth::Corrupt(s.id, e)
+  }
+}
+
+fn wrap_cold_seg_err(seg_id : Int64, e : String) -> String {
+  if e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) || e.starts_with("sql_retryable:") || e.starts_with("cold_seg_corrupt:") {
+    e
+  } else {
+    "cold_seg_corrupt:" + seg_id.to_string() + ":" + e
+  }
+}
+
+/// Fast O(segments) stat + `.seal` check for immutable cold segments (zero full-table verifies).
+/// Distinguishes transient `RetryLater` (2s mtime window / SQLITE_BUSY / transient I/O) from real
+/// `Corrupt` so callers never wipe healthy manifests on fast restarts.
+pub fn find_unhealthy_v3_cold_segment_status(
+  data : String,
+  wall_ms~ : Int64 = 0L,
+  stop_word~ : Option[Int64] = None,
+) -> V3ColdHealth {
+  let manifest = match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => m
+    _ => return V3ColdHealth::AllHealthy
+  }
+  let mut first_retry : Option[(Int64, String)] = None
+  for s in manifest.segments {
+    if !s.sealed { continue }
+    match stop_word {
+      Some(sw) if unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(sw)) } => {
+        return V3ColdHealth::RetryLater(s.id, "cancelled")
+      }
+      _ => ()
+    }
+    match check_v3_cold_segment_health(data, s, wall_ms, stop_word) {
+      V3ColdHealth::AllHealthy => ()
+      V3ColdHealth::RetryLater(id, reason) => {
+        if first_retry.is_none() {
+          first_retry = Some((id, reason))
+        }
+      }
+      V3ColdHealth::Corrupt(id, reason) => return V3ColdHealth::Corrupt(id, reason)
+    }
+  }
+  match first_retry {
+    Some((id, reason)) => V3ColdHealth::RetryLater(id, reason)
+    None => V3ColdHealth::AllHealthy
+  }
+}
+
+fn v3_check_repair_stop(
+  stop_word : Option[Int64],
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Option[String] {
+  match stop_word {
+    Some(sw) if unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(sw)) } => return Some("cancelled")
+    _ => ()
+  }
+  history_check_stop(now_ms, deadline_ms, is_cancelled)
+}
+
+fn v3_is_repair_interrupt_msg(r : String) -> Bool {
+  r == "cancelled" || r == "deadline_exceeded" || r == "interrupted" || r == "preempted: out of its budget"
+}
+
+/// Re-reads the on-disk manifest and verifies that `expected_bad_id` is still a listed sealed
+/// cold segment and genuinely corrupt/missing/replaced (never clearing healthy manifests on
+/// `RetryLater` or transient I/O). When `verify_full` is true and `.seal` looks healthy on the
+/// surface, performs a full integrity check on that single cold segment.
+pub fn repair_v3_corrupt_cold_segment(
+  data : String,
+  expected_bad_id : Int64,
+  verify_full~ : Bool = false,
+  wall_ms~ : Int64 = 0L,
+  stop_word~ : Option[Int64] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  pending_verify_after_ms~ : Int64 = 0L,
+  cur_now_ms~ : Int64 = 0L,
+) -> Result[Bool, String] {
+  if expected_bad_id < 1L {
+    return Ok(false)
+  }
+  match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let manifest = match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => m
+    HistoryV3ManifestRead::Missing => return Ok(false)
+    HistoryV3ManifestRead::Corrupt(e) => {
+      if e == "lstat_failed" || e == "read_failed" {
+        return Err("sql_retryable:" + e)
+      }
+      return Ok(false)
+    }
+  }
+  let mut target_opt : Option[HistoryV3SegmentEntry] = None
+  let max_id = v3_manifest_max_seg_id(manifest)
+  for s in manifest.segments {
+    if s.sealed && s.id == expected_bad_id {
+      target_opt = Some(s)
+    }
+  }
+  let target = match target_opt {
+    Some(s) => s
+    None => return Ok(false)
+  }
+  let mut confirmed_bad = false
+  match check_v3_cold_segment_health(data, target, wall_ms, stop_word) {
+    V3ColdHealth::Corrupt(_, _) => confirmed_bad = true
+    V3ColdHealth::RetryLater(_, r) => {
+      if v3_is_repair_interrupt_msg(r) {
+        return Err(r)
+      }
+      return Err("sql_retryable:" + r)
+    }
+    V3ColdHealth::AllHealthy => {
+      if !verify_full {
+        return Ok(false)
+      }
+      if pending_verify_after_ms > 0L && cur_now_ms < pending_verify_after_ms {
+        return Err("verify_cooldown")
+      }
+      match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      let p = history_v3_seg_db_path(data, target.id)
+      let mut open_err : Option[String] = None
+      let rd_opt = match HistorySidecarReader::open_fast(
+        p, wall_ms=wall_ms, opened=v3_stop_opened_cb(stop_word), format_version=HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true,
+      ) {
+        Ok(r) => Some(r)
+        Err(e) => {
+          open_err = Some(e)
+          None
+        }
+      }
+      match rd_opt {
+        None => {
+          let e = open_err.unwrap_or("open_failed")
+          if e == "cancelled" || e == "deadline_exceeded" {
+            return Err(e)
+          }
+          match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+            Some(r) => return Err(r)
+            None => ()
+          }
+          if history_is_definite_corrupt_err(e) {
+            confirmed_bad = true
+          } else {
+            return Err("sql_retryable:" + e)
+          }
+        }
+        Some(rd) => {
+          let vres = rd.verify_integrity(
+            is_cancelled=is_cancelled,
+            now_ms=now_ms,
+            deadline_ms=deadline_ms,
+          )
+          rd.close()
+          match vres {
+            Ok(true) => return Ok(false)
+            Ok(false) => confirmed_bad = true
+            Err(e) if e == "cancelled" || e == "deadline_exceeded" => return Err(e)
+            Err(e) if history_is_definite_corrupt_err(e) => confirmed_bad = true
+            Err(e) => return Err("sql_retryable:" + e)
+          }
+        }
+      }
+    }
+  }
+  if !confirmed_bad {
+    return Ok(false)
+  }
+  match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let prot_res = collect_protected_files_for_removed(
+    data, manifest, manifest.segments,
+    stop_word=stop_word, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled,
+  )
+  match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let protected = match prot_res {
+    Ok(pf) => pf
+    Err(e) => return Err(e)
+  }
+  let next_id = if max_id + 1L > manifest.next_seg_id { max_id + 1L } else { manifest.next_seg_id }
+  let empty_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: [], protected_files: protected }
+  match write_history_v3_manifest(data, empty_m) {
+    Ok(()) => Ok(true)
+    Err(e) => Err("sql_retryable:" + e)
+  }
+}
+
+/// Re-reads the on-disk manifest and, if the final unsealed hot segment matches
+/// `expected_hot_id` (when given) and is stat-confirmed missing, non-regular, or replaced
+/// (`cur_fid != hot.file_id`), drops ONLY that stale hot tail entry from the manifest
+/// (preserving all cold segments and monotonic `next_seg_id`) without unlinking the file on disk.
+pub fn repair_v3_replaced_hot_tail_if_confirmed(
+  data : String,
+  expected_hot_id~ : Option[Int64] = None,
+) -> Result[Bool, String] {
+  let manifest = match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => m
+    HistoryV3ManifestRead::Missing => return Ok(false)
+    HistoryV3ManifestRead::Corrupt(e) => {
+      if e == "lstat_failed" || e == "read_failed" {
+        return Err("sql_retryable:" + e)
+      }
+      return Ok(false)
+    }
+  }
+  if manifest.segments.length() == 0 {
+    return Ok(false)
+  }
+  let last_idx = manifest.segments.length() - 1
+  let hot = manifest.segments[last_idx]
+  if hot.sealed || hot.file_id == "" {
+    return Ok(false)
+  }
+  match expected_hot_id {
+    Some(eid) if eid != hot.id => return Ok(false)
+    _ => ()
+  }
+  let hp = history_v3_seg_db_path(data, hot.id)
+  match sql_db::file_stat_status(hp) {
+    sql_db::FileStatStatus::Error => return Err("sql_retryable:hot_stat_io")
+    sql_db::FileStatStatus::Ok(cur_fid, _, _) if cur_fid == hot.file_id => return Ok(false)
+    sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular | sql_db::FileStatStatus::Ok(_, _, _) => ()
+  }
+  let kept : Array[HistoryV3SegmentEntry] = []
+  for i in 0..<last_idx {
+    kept.push(seg_entry_copy(manifest.segments[i]))
+  }
+  let protected = match collect_protected_files_for_removed(data, manifest, [hot]) {
+    Ok(pf) => pf
+    Err(e) => return Err(e)
+  }
+  let max_id = v3_manifest_max_seg_id(manifest)
+  let next_id = if max_id + 1L > manifest.next_seg_id { max_id + 1L } else { manifest.next_seg_id }
+  let updated = HistoryV3Manifest::{ next_seg_id: next_id, segments: kept, protected_files: protected }
+  match write_history_v3_manifest(data, updated) {
+    Ok(()) => Ok(true)
+    Err(e) => Err("sql_retryable:" + e)
+  }
+}
+
+pub fn find_unhealthy_v3_cold_segment(data : String, wall_ms~ : Int64 = 0L) -> Option[(Int64, String)] {
+  match find_unhealthy_v3_cold_segment_status(data, wall_ms=wall_ms) {
+    V3ColdHealth::AllHealthy => None
+    V3ColdHealth::RetryLater(id, reason) | V3ColdHealth::Corrupt(id, reason) => Some((id, reason))
+  }
+}
+
+/// Repairs `history-v3-manifest.json` after a background writer open/recovery error without
+/// deleting unverified/foreign files on disk.
+/// - Never clears healthy segments when cold verification returns `RetryLater` (2s window / busy).
+/// - If the tail segment is unsealed (`hot`), drops ONLY that hot entry (preserving all healthy
+///   cold segments and advancing `next_seg_id`) and returns `true` (caller resets scan).
+/// - If a sealed cold segment is genuinely corrupt/missing/replaced, resets the manifest to empty
+///   while advancing `next_seg_id` so the builder re-indexes cleanly.
+pub fn repair_v3_manifest_after_open_error(
+  data : String,
+  wall_ms~ : Int64 = 0L,
+  stop_word~ : Option[Int64] = None,
+) -> Bool {
+  let manifest = match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => m
+    _ => return false
+  }
+  let max_id = v3_manifest_max_seg_id(manifest)
+  let next_id = if max_id + 1L > manifest.next_seg_id { max_id + 1L } else { manifest.next_seg_id }
+  match find_unhealthy_v3_cold_segment_status(data, wall_ms=wall_ms, stop_word=stop_word) {
+    V3ColdHealth::RetryLater(_, _) => return false
+    V3ColdHealth::AllHealthy => {
+      if manifest.segments.length() > 0 && !manifest.segments[manifest.segments.length() - 1].sealed {
+        let last_idx = manifest.segments.length() - 1
+        let protected = match collect_protected_files_for_removed(data, manifest, [manifest.segments[last_idx]], stop_word=stop_word) {
+          Ok(pf) => pf
+          Err(_) => return false
+        }
+        if v3_check_repair_stop(stop_word, None, 0L, None).is_some() {
+          return false
+        }
+        let next_segs : Array[HistoryV3SegmentEntry] = []
+        for i in 0..<last_idx {
+          next_segs.push(seg_entry_copy(manifest.segments[i]))
+        }
+        let next_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: next_segs, protected_files: protected }
+        if write_history_v3_manifest(data, next_m).is_err() {
+          return false
+        }
+        return true
+      }
+      false
+    }
+    V3ColdHealth::Corrupt(_, _) => {
+      let protected = match collect_protected_files_for_removed(data, manifest, manifest.segments, stop_word=stop_word) {
+        Ok(pf) => pf
+        Err(_) => return false
+      }
+      if v3_check_repair_stop(stop_word, None, 0L, None).is_some() {
+        return false
+      }
+      let empty_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: [], protected_files: protected }
+      write_history_v3_manifest(data, empty_m).is_ok()
+    }
+  }
+}
+
+pub fn history_v3_manifest_fingerprint_of(data : String) -> Option[String] {
+  match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => Some(manifest_fingerprint(m, data=data))
+    _ => None
+  }
+}
+
+fn seg_entry_copy(s : HistoryV3SegmentEntry) -> HistoryV3SegmentEntry {
+  HistoryV3SegmentEntry::{
+    id: s.id,
+    sealed: s.sealed,
+    files: s.files,
+    live_blocks: s.live_blocks,
+    chunks: s.chunks,
+    tombstones: s.tombstones,
+    file_id: s.file_id,
+  }
+}
+
+fn manifest_clone(m : HistoryV3Manifest) -> HistoryV3Manifest {
+  let segs : Array[HistoryV3SegmentEntry] = []
+  for s in m.segments { segs.push(seg_entry_copy(s)) }
+  HistoryV3Manifest::{ next_seg_id: m.next_seg_id, segments: segs, protected_files: v3_protected_files_copy(m.protected_files) }
+}
+
+fn manifest_fingerprint(m : HistoryV3Manifest, data~ : String = "") -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(m.next_seg_id.to_string())
+  for s in m.segments {
+    sb.write_string("|")
+    sb.write_string(s.id.to_string())
+    sb.write_string(":")
+    sb.write_string(if s.sealed { "1" } else { "0" })
+    sb.write_string(":")
+    sb.write_string(s.files.to_string())
+    sb.write_string(":")
+    sb.write_string(s.tombstones.to_string())
+    sb.write_string(":")
+    sb.write_string(s.live_blocks.to_string())
+    sb.write_string(":")
+    sb.write_string(s.chunks.to_string())
+    sb.write_string(":")
+    sb.write_string(s.file_id)
+  }
+  // Include live tail DB file_id/size/wal_size so an empty->non-empty write committed between
+  // DB commit and manifest sync always invalidates resident `SearchReadConn` readers.
+  if data != "" && m.segments.length() > 0 {
+    let tail = m.segments[m.segments.length() - 1]
+    if !tail.sealed {
+      let hp = history_v3_seg_db_path(data, tail.id)
+      match sql_db::file_stat_of(hp) {
+        Some((fid, sz, mt)) => {
+          sb.write_string("#tail:")
+          sb.write_string(fid)
+          sb.write_string(":")
+          sb.write_string(sz.to_string())
+          sb.write_string(":")
+          sb.write_string(mt.to_string())
+          sb.write_string(":")
+          sb.write_string(history_wal_size_bytes(hp).to_string())
+        }
+        None => sb.write_string("#tail:missing")
+      }
+    }
+  }
+  sb.to_string()
+}
+
+// ── Multi-segment Writer & Bounded Compaction ──
+
+/// Persistent compaction scheduling state owned by the worker so cooldowns, failure counts,
+/// and backoff survive writer close/reopen cycles until `cold_sig` changes or a compaction succeeds.
+pub struct HistoryV3CompactState {
+  pub mut max_window : Int
+  pub cooldown_until : Map[String, Int64]
+  pub mut failed_attempts : Int
+  pub mut backoff_until_ms : Int64
+  pub mut next_due_ms : Int64
+  pub mut last_yielded_fg : Bool
+  pub mut cold_sig : String
+  pub mut no_progress_sig : String
+}
+
+pub fn HistoryV3CompactState::new() -> HistoryV3CompactState {
+  HistoryV3CompactState::{
+    max_window: HISTORY_V3_COMPACT_BATCH_MAX,
+    cooldown_until: Map::new(),
+    failed_attempts: 0,
+    backoff_until_ms: 0L,
+    next_due_ms: 0L,
+    last_yielded_fg: false,
+    cold_sig: "",
+    no_progress_sig: "",
+  }
+}
+
+pub fn HistoryV3CompactState::reset_for_manifest_change(self : HistoryV3CompactState, new_sig : String) -> Unit {
+  self.max_window = HISTORY_V3_COMPACT_BATCH_MAX
+  self.cooldown_until.clear()
+  self.failed_attempts = 0
+  self.backoff_until_ms = 0L
+  self.next_due_ms = 0L
+  self.last_yielded_fg = false
+  self.cold_sig = new_sig
+  self.no_progress_sig = ""
+}
+
+fn v3_cold_sig_of(entries : Array[HistoryV3SegmentEntry]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<entries.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(entries[i].id.to_string())
+  }
+  sb.to_string()
+}
+
+pub struct HistorySegmentWriter {
+  priv data : String
+  priv main_db_path : String
+  priv max_chunks : Int64
+  priv max_bytes : Int64
+  priv stop_word : Option[Int64]
+  priv mut manifest : HistoryV3Manifest
+  priv cold_entries : Array[HistoryV3SegmentEntry]
+  priv cold_pool : V3ColdHandlePool
+  priv cold_path_owner : Map[String, Int64]
+  priv pending_cleanup : Array[(Int64, String)]
+  priv mut hot_writer : Option[HistorySidecarWriter]
+  priv mut hot_entry : Option[HistoryV3SegmentEntry]
+  priv mut sync_off : Bool
+  priv mut write_peak_wal_bytes : Int64
+  priv mut initial_wal_bytes : Int64
+  priv mut compact_peak_wal_bytes : Int64
+  priv mut last_delta_partial_cap_cached : Bool
+  priv mut last_committed_while_growing_cached : Bool
+  priv compact_state : HistoryV3CompactState
+  priv mut poisoned : Bool
+  priv mut closed : Bool
+}
+
+pub fn HistorySegmentWriter::open(
+  data : String,
+  main_db_path : String,
+  max_chunks~ : Int64 = HISTORY_V3_SEG_MAX_CHUNKS,
+  max_bytes~ : Int64 = HISTORY_V3_SEG_MAX_BYTES,
+  wall_ms~ : Int64 = 0L,
+  stop_word~ : Option[Int64] = None,
+  compact_state~ : Option[HistoryV3CompactState] = None,
+) -> Result[HistorySegmentWriter, String] {
+  if data == "" {
+    return Err("empty_data_dir")
+  }
+  let eff_max = if max_chunks >= 1L { max_chunks } else { HISTORY_V3_SEG_MAX_CHUNKS }
+  let eff_bytes = if max_bytes >= 1L { max_bytes } else { HISTORY_V3_SEG_MAX_BYTES }
+  let manifest = match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => m
+    HistoryV3ManifestRead::Missing => history_v3_empty_manifest()
+    HistoryV3ManifestRead::Corrupt(e) => {
+      if e == "lstat_failed" || e == "read_failed" {
+        return Err("sql_retryable:" + e)
+      }
+      return Err(e)
+    }
+  }
+  let opened_cb = v3_stop_opened_cb(stop_word)
+  let cold_entries : Array[HistoryV3SegmentEntry] = []
+  let cold_pool = V3ColdHandlePool::new(data, HISTORY_V3_WRITER_MAX_OPEN_COLD)
+  let cold_path_owner : Map[String, Int64] = Map::new()
+  let mut hot_writer : Option[HistorySidecarWriter] = None
+  let mut hot_entry : Option[HistoryV3SegmentEntry] = None
+  for entry in manifest.segments {
+    if entry.sealed {
+      match cold_pool.acquire(entry, wall_ms, opened_cb, false) {
+        Ok(r) => {
+          match r.list_segment_files(wall_ms=wall_ms, allow_full_verify=false) {
+            Ok((live, tombs)) => {
+              for rec in live { cold_path_owner.set(rec.path, entry.id) }
+              for tp in tombs { cold_path_owner.set(tp, entry.id) }
+              cold_entries.push(seg_entry_copy(entry))
+            }
+            Err(e) => {
+              cold_pool.close_all()
+              if e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
+                return Err(e)
+              }
+              match check_v3_cold_segment_health(data, entry, wall_ms, stop_word) {
+                V3ColdHealth::Corrupt(id, reason) => return Err("cold_seg_corrupt:" + id.to_string() + ":" + reason)
+                V3ColdHealth::RetryLater(_, reason) => return Err("sql_retryable:" + reason)
+                V3ColdHealth::AllHealthy => ()
+              }
+              if history_is_definite_corrupt_err(e) || e == "parser_tag_changed" || e.starts_with("rebuild:") || e.starts_with("foreign_") {
+                return Err(wrap_cold_seg_err(entry.id, e))
+              }
+              if e.starts_with("sql_retryable:") {
+                return Err(e)
+              }
+              return Err("sql_retryable:" + e)
+            }
+          }
+        }
+        Err(e) => {
+          cold_pool.close_all()
+          if e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
+            return Err(e)
+          }
+          match check_v3_cold_segment_health(data, entry, wall_ms, stop_word) {
+            V3ColdHealth::Corrupt(id, reason) => return Err("cold_seg_corrupt:" + id.to_string() + ":" + reason)
+            V3ColdHealth::RetryLater(_, reason) => return Err("sql_retryable:" + reason)
+            V3ColdHealth::AllHealthy => ()
+          }
+          if history_is_definite_corrupt_err(e) || e == "parser_tag_changed" || e.starts_with("rebuild:") || e.starts_with("foreign_") {
+            return Err(wrap_cold_seg_err(entry.id, e))
+          }
+          if e.starts_with("sql_retryable:") {
+            return Err(e)
+          }
+          return Err("sql_retryable:" + e)
+        }
+      }
+    } else {
+      let hp = history_v3_seg_db_path(data, entry.id)
+      if entry.file_id != "" {
+        match sql_db::file_stat_status(hp) {
+          sql_db::FileStatStatus::Error => {
+            cold_pool.close_all()
+            return Err("sql_retryable:hot_stat_io")
+          }
+          sql_db::FileStatStatus::Ok(cur_fid, _, _) if cur_fid == entry.file_id => ()
+          sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular | sql_db::FileStatStatus::Ok(_, _, _) => {
+            cold_pool.close_all()
+            return Err("sidecar_file_replaced")
+          }
+        }
+      }
+      match HistorySidecarWriter::open(hp, main_db_path, stop_word=stop_word, format_version=HISTORY_SIDECAR_FORMAT_V3) {
+        Ok(wr) => {
+          if entry.file_id != "" && wr.file_id() != entry.file_id {
+            wr.close()
+            cold_pool.close_all()
+            return Err("sidecar_file_replaced")
+          }
+          hot_writer = Some(wr)
+          hot_entry = Some(seg_entry_copy(entry))
+        }
+        Err(e) => {
+          cold_pool.close_all()
+          if history_is_definite_corrupt_err(e) || e == "parser_tag_changed" || e.starts_with("rebuild:") || e.starts_with("sql_retryable:") || e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
+            return Err(e)
+          }
+          return Err("sql_retryable:" + e)
+        }
+      }
+    }
+  }
+  let cstate = match compact_state {
+    Some(cs) => cs
+    None => HistoryV3CompactState::new()
+  }
+  let sig = v3_cold_sig_of(cold_entries)
+  if cstate.cold_sig != "" && cstate.cold_sig != sig {
+    cstate.reset_for_manifest_change(sig)
+  } else {
+    cstate.cold_sig = sig
+  }
+  let out = HistorySegmentWriter::{
+    data,
+    main_db_path,
+    max_chunks: eff_max,
+    max_bytes: eff_bytes,
+    stop_word,
+    manifest,
+    cold_entries,
+    cold_pool,
+    cold_path_owner,
+    pending_cleanup: [],
+    hot_writer,
+    hot_entry,
+    sync_off: false,
+    write_peak_wal_bytes: 0L,
+    initial_wal_bytes: 0L,
+    compact_peak_wal_bytes: 0L,
+    last_delta_partial_cap_cached: false,
+    last_committed_while_growing_cached: false,
+    compact_state: cstate,
+    poisoned: false,
+    closed: false,
+  }
+  // Reconcile manifest tail if a previous crash committed rows before updating manifest counts.
+  match (out.hot_writer, out.hot_entry) {
+    (Some(wr), Some(he)) if he.files == 0 && he.tombstones == 0 => {
+      match wr.segment_counts() {
+        Ok((f, t, _, _)) if f > 0 || t > 0 => {
+          let _ = out.sync_hot_entry_in_manifest(wr)
+          if out.poisoned {
+            return Err("failed to sync history v3 manifest")
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  Ok(out)
+}
+
+pub fn HistorySegmentWriter::is_poisoned(self : HistorySegmentWriter) -> Bool {
+  self.poisoned
+}
+
+pub fn HistorySegmentWriter::is_closed(self : HistorySegmentWriter) -> Bool {
+  self.closed || self.poisoned
+}
+
+fn HistorySegmentWriter::record_hot_wal_telemetry(self : HistorySegmentWriter) -> Unit {
+  match self.hot_writer {
+    Some(wr) => {
+      let pw = wr.peak_wal_bytes()
+      if pw > self.write_peak_wal_bytes { self.write_peak_wal_bytes = pw }
+      let iw = wr.initial_wal_bytes()
+      if iw > self.initial_wal_bytes { self.initial_wal_bytes = iw }
+    }
+    None => ()
+  }
+}
+
+fn HistorySegmentWriter::record_compact_wal(self : HistorySegmentWriter, dst_wr : HistorySidecarWriter) -> Unit {
+  let pw = dst_wr.peak_wal_bytes()
+  if pw > self.compact_peak_wal_bytes { self.compact_peak_wal_bytes = pw }
+}
+
+pub fn HistorySegmentWriter::take_wal_telemetry(self : HistorySegmentWriter) -> (Int64, Int64, Int64) {
+  self.record_hot_wal_telemetry()
+  let wp = self.write_peak_wal_bytes
+  let iw = self.initial_wal_bytes
+  let cp = self.compact_peak_wal_bytes
+  self.write_peak_wal_bytes = 0L
+  self.initial_wal_bytes = 0L
+  self.compact_peak_wal_bytes = 0L
+  match self.hot_writer {
+    Some(wr) => wr.reset_peak_wal_bytes()
+    None => ()
+  }
+  (wp, iw, cp)
+}
+
+fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
+  if self.poisoned {
+    return
+  }
+  self.poisoned = true
+  self.closed = true
+  match self.hot_writer {
+    Some(wr) => {
+      self.record_hot_wal_telemetry()
+      wr.close_no_ckpt()
+      self.hot_writer = None
+    }
+    None => ()
+  }
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
+}
+
+pub fn HistorySegmentWriter::segment_count(self : HistorySegmentWriter) -> Int {
+  self.manifest.segments.length()
+}
+
+pub fn HistorySegmentWriter::cold_count(self : HistorySegmentWriter) -> Int {
+  self.cold_entries.length()
+}
+
+pub fn HistorySegmentWriter::open_cold_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.open_map.length()
+}
+
+pub fn HistorySegmentWriter::peak_open_cold_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.peak_open
+}
+
+pub fn HistorySegmentWriter::cold_open_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.open_count
+}
+
+pub fn HistorySegmentWriter::compact_state(self : HistorySegmentWriter) -> HistoryV3CompactState {
+  self.compact_state
+}
+
+pub fn HistorySegmentWriter::has_hot(self : HistorySegmentWriter) -> Bool {
+  self.hot_writer.is_some()
+}
+
+pub fn HistorySegmentWriter::set_synchronous_off(self : HistorySegmentWriter) -> Result[Unit, String] {
+  self.sync_off = true
+  match self.hot_writer {
+    Some(wr) => wr.set_synchronous_off()
+    None => Ok(())
+  }
+}
+
+pub fn HistorySegmentWriter::set_synchronous_normal(self : HistorySegmentWriter) -> Result[Unit, String] {
+  self.sync_off = false
+  match self.hot_writer {
+    Some(wr) => wr.set_synchronous_normal()
+    None => Ok(())
+  }
+}
+
+pub fn HistorySegmentWriter::is_sync_off(self : HistorySegmentWriter) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.is_sync_off()
+    None => self.sync_off
+  }
+}
+
+pub fn HistorySegmentWriter::used_sync_off(self : HistorySegmentWriter) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.used_sync_off()
+    None => self.sync_off
+  }
+}
+
+pub fn HistorySegmentWriter::last_delta_partial_cap(self : HistorySegmentWriter) -> Bool {
+  self.last_delta_partial_cap_cached
+}
+
+pub fn HistorySegmentWriter::last_committed_while_growing(self : HistorySegmentWriter) -> Bool {
+  self.last_committed_while_growing_cached
+}
+
+pub fn HistorySegmentWriter::has_in_session_staged(self : HistorySegmentWriter) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.has_in_session_staged()
+    None => false
+  }
+}
+
+pub fn HistorySegmentWriter::stop_off(self : HistorySegmentWriter) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.stop_off()
+    None => true
+  }
+}
+
+pub fn HistorySegmentWriter::set_busy_timeout_ms(self : HistorySegmentWriter, ms : Int) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.set_busy_timeout_ms(ms)
+    None => true
+  }
+}
+
+pub fn HistorySegmentWriter::committed_wal_bytes(self : HistorySegmentWriter) -> Int64 {
+  match self.hot_writer {
+    Some(wr) => wr.committed_wal_bytes()
+    None => 0L
+  }
+}
+
+pub fn HistorySegmentWriter::hot_seg_id(self : HistorySegmentWriter) -> Int64 {
+  match self.hot_entry {
+    Some(e) => e.id
+    None => 0L
+  }
+}
+
+pub fn HistorySegmentWriter::hot_db_path(self : HistorySegmentWriter) -> String {
+  match self.hot_entry {
+    Some(e) => history_v3_seg_db_path(self.data, e.id)
+    None => ""
+  }
+}
+
+pub fn HistorySegmentWriter::hot_seal_path(self : HistorySegmentWriter) -> String {
+  match self.hot_entry {
+    Some(e) => history_v3_seg_seal_path(self.data, e.id)
+    None => ""
+  }
+}
+
+pub fn HistorySegmentWriter::hot_file_id(self : HistorySegmentWriter) -> String {
+  match self.hot_writer {
+    Some(wr) => wr.file_id()
+    None => ""
+  }
+}
+
+pub fn HistorySegmentWriter::hot_has_valid_seal(self : HistorySegmentWriter, wall_ms~ : Int64 = 0L) -> Bool {
+  match self.hot_writer {
+    Some(wr) => wr.has_valid_seal(wall_ms=wall_ms)
+    None => true
+  }
+}
+
+pub fn HistorySegmentWriter::prune_abandoned_staged(
+  self : HistorySegmentWriter,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Int, String] {
+  match self.hot_writer {
+    Some(wr) => wr.prune_abandoned_staged(is_cancelled=is_cancelled)
+    None => Ok(0)
+  }
+}
+
+pub fn HistorySegmentWriter::drop_hot_segment(self : HistorySegmentWriter) -> Unit {
+  let dropped_id = match self.hot_entry { Some(e) => e.id; None => 0L }
+  if dropped_id <= 0L {
+    match self.hot_writer {
+      Some(wr) => {
+        self.record_hot_wal_telemetry()
+        wr.close_no_ckpt()
+        self.hot_writer = None
+      }
+      None => ()
+    }
+    self.hot_entry = None
+    return
+  }
+  // Update manifest BEFORE closing/unlinking so a failed manifest write leaves the referenced file intact.
+  let next_segs : Array[HistoryV3SegmentEntry] = []
+  let removed : Array[HistoryV3SegmentEntry] = []
+  for s in self.manifest.segments {
+    if s.id != dropped_id { next_segs.push(seg_entry_copy(s)) } else { removed.push(s) }
+  }
+  let protected = match collect_protected_files_for_removed(self.data, self.manifest, removed) {
+    Ok(pf) => pf
+    Err(_) => {
+      self.poison()
+      return
+    }
+  }
+  let max_id = v3_manifest_max_seg_id(self.manifest)
+  let next_id = if max_id + 1L > self.manifest.next_seg_id { max_id + 1L } else { self.manifest.next_seg_id }
+  let next_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: next_segs, protected_files: protected }
+  if write_history_v3_manifest(self.data, next_m).is_err() {
+    self.poison()
+    return
+  }
+  self.manifest = next_m
+  let dropped_fid = match self.hot_writer {
+    Some(wr) => {
+      let fid = wr.file_id()
+      self.record_hot_wal_telemetry()
+      wr.close_no_ckpt()
+      self.hot_writer = None
+      fid
+    }
+    None => ""
+  }
+  self.hot_entry = None
+  let _ = remove_v3_seg_files_safe(self.data, dropped_id, dropped_fid)
+}
+
+/// Flushes cold segment files deferred during compaction (safe only after manifest swap).
+pub fn HistorySegmentWriter::flush_pending_cleanup(self : HistorySegmentWriter) -> Int {
+  if self.pending_cleanup.length() == 0 {
+    return 0
+  }
+  let live_ids : Map[Int64, Bool] = Map::new()
+  for s in self.manifest.segments {
+    live_ids.set(s.id, true)
+  }
+  let mut removed = 0
+  let keep : Array[(Int64, String)] = []
+  for item in self.pending_cleanup {
+    let (id, fid) = item
+    if live_ids.contains(id) {
+      continue
+    }
+    // Defer unlinking while any reader handle in this process still holds the segment open.
+    if history_v3_seg_refcount(history_v3_seg_db_path(self.data, id)) > 0 {
+      keep.push(item)
+      continue
+    }
+    if remove_v3_seg_files_safe(self.data, id, fid) {
+      removed = removed + 1
+    } else if !history_path_is_missing(history_v3_seg_db_path(self.data, id)) {
+      keep.push(item)
+    }
+  }
+  self.pending_cleanup.clear()
+  for item in keep { self.pending_cleanup.push(item) }
+  removed
+}
+
+pub fn HistorySegmentWriter::manifest_fingerprint(self : HistorySegmentWriter) -> String {
+  manifest_fingerprint(self.manifest, data=self.data)
+}
+
+fn HistorySegmentWriter::hot_over_limit(self : HistorySegmentWriter, wr : HistorySidecarWriter) -> Bool {
+  let sealed_chunks = wr.sealed_max_chunk_cached() + 1L
+  let total_chunks = wr.max_chunk_cached() + 1L
+  if sealed_chunks >= self.max_chunks || total_chunks >= self.max_chunks {
+    return true
+  }
+  wr.db_only_size_bytes() >= self.max_bytes
+}
+
+fn HistorySegmentWriter::ensure_hot_open(
+  self : HistorySegmentWriter,
+  stop_word~ : Option[Int64] = None,
+) -> Result[HistorySidecarWriter, String] {
+  match self.hot_writer {
+    Some(wr) => return Ok(wr)
+    None => ()
+  }
+  let eff_stop = match stop_word {
+    Some(s) => Some(s)
+    None => self.stop_word
+  }
+  // Never append a second unsealed segment: if the manifest already ends with an unsealed tail
+  // (e.g. after a previous roll_hot_to_cold failed to swap manifest), reopen that tail instead.
+  if self.manifest.segments.length() > 0 && !self.manifest.segments[self.manifest.segments.length() - 1].sealed {
+    let tail = seg_entry_copy(self.manifest.segments[self.manifest.segments.length() - 1])
+    let hp = history_v3_seg_db_path(self.data, tail.id)
+    let wr = HistorySidecarWriter::open(hp, self.main_db_path, stop_word=eff_stop, format_version=HISTORY_SIDECAR_FORMAT_V3)?;
+    if tail.file_id != "" && wr.file_id() != tail.file_id {
+      wr.close()
+      return Err("sidecar_file_replaced")
+    }
+    if self.sync_off {
+      let _ = wr.set_synchronous_off()
+    }
+    self.hot_writer = Some(wr)
+    self.hot_entry = Some(tail)
+    return Ok(wr)
+  }
+  let (id, hp, excl_fid) = v3_alloc_exclusive_seg(self.data, self.manifest.next_seg_id)?
+  let wr = match HistorySidecarWriter::open(hp, self.main_db_path, stop_word=eff_stop, format_version=HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x
+    Err(e) => {
+      let _ = remove_v3_seg_files_safe(self.data, id, excl_fid)
+      return Err(e)
+    }
+  }
+  if wr.file_id() != excl_fid {
+    wr.close_no_ckpt()
+    let _ = remove_v3_seg_files_safe(self.data, id, excl_fid)
+    return Err("seg_id_conflict")
+  }
+  if self.sync_off {
+    let _ = wr.set_synchronous_off()
+  }
+  let new_fid = excl_fid
+  let entry = HistoryV3SegmentEntry::{
+    id,
+    sealed: false,
+    files: 0,
+    live_blocks: 0L,
+    chunks: 0L,
+    tombstones: 0,
+    file_id: new_fid,
+  }
+  let next_m = manifest_clone(self.manifest)
+  next_m.next_seg_id = id + 1L
+  next_m.segments.push(seg_entry_copy(entry))
+  match write_history_v3_manifest(self.data, next_m) {
+    Ok(()) => ()
+    Err(e) => {
+      wr.close_no_ckpt()
+      // Poison writer because atomic rename may have succeeded before dir fsync failed.
+      self.poison()
+      return Err(e)
+    }
+  }
+  self.manifest = next_m
+  self.hot_writer = Some(wr)
+  self.hot_entry = Some(entry)
+  Ok(wr)
+}
+
+fn HistorySegmentWriter::sync_hot_entry_in_manifest(
+  self : HistorySegmentWriter,
+  wr : HistorySidecarWriter,
+) -> Result[HistoryV3SegmentEntry, String] {
+  let he = match self.hot_entry {
+    Some(x) => x
+    None => return Err("missing_hot_segment")
+  }
+  let (files, tombs, live_blocks, chunks) = wr.segment_counts()?
+  let updated = HistoryV3SegmentEntry::{
+    id: he.id,
+    sealed: false,
+    files,
+    live_blocks,
+    chunks,
+    tombstones: tombs,
+    file_id: wr.file_id(),
+  }
+  let next_m = manifest_clone(self.manifest)
+  match read_history_v3_manifest_status(self.data) {
+    HistoryV3ManifestRead::Corrupt(e) => {
+      if e == "lstat_failed" || e == "read_failed" {
+        return Err("sql_retryable:manifest_read_io")
+      }
+      return Err("manifest_corrupt")
+    }
+    HistoryV3ManifestRead::Missing => return Err("pointer_changed")
+    HistoryV3ManifestRead::Ok(disk_m) => {
+      if disk_m.next_seg_id != self.manifest.next_seg_id {
+        return Err("pointer_changed")
+      }
+    }
+  }
+  if next_m.segments.length() > 0 && next_m.segments[next_m.segments.length() - 1].id == updated.id {
+    next_m.segments[next_m.segments.length() - 1] = seg_entry_copy(updated)
+    match write_history_v3_manifest(self.data, next_m) {
+      Ok(()) => ()
+      Err(e) => {
+        self.poison()
+        return Err(e)
+      }
+    }
+    self.manifest = next_m
+  }
+  self.hot_entry = Some(seg_entry_copy(updated))
+  Ok(updated)
+}
+
+/// Seals the active hot segment, verifies its `.seal`, marks it permanently immutable (`sealed: true`)
+/// in `history-v3-manifest.json`, and opens it as a read-only cold reader.
+pub fn HistorySegmentWriter::roll_hot_to_cold(
+  self : HistorySegmentWriter,
+  wall_ms~ : Int64 = 0L,
+  force_sync_fsync~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  nonblocking_ckpt~ : Bool = false,
+) -> Result[Bool, String] {
+  if self.closed || self.poisoned {
+    return Err("sidecar_closed")
+  }
+  match is_cancelled {
+    Some(cf) if cf() => return Err("cancelled")
+    _ => ()
+  }
+  let wr = match self.hot_writer {
+    Some(x) => x
+    None => return Ok(false)
+  }
+  if wr.has_in_session_staged() {
+    return Ok(false)
+  }
+  let he = match self.hot_entry {
+    Some(x) => x
+    None => return Err("missing_hot_segment")
+  }
+  let (files, tombs, live_blocks, chunks) = wr.segment_counts()?
+  if files == 0 && tombs == 0 {
+    return Ok(false)
+  }
+  let eff_sync = force_sync_fsync || wr.is_sync_off() || wr.used_sync_off()
+  match wr.finalize_for_cold_immutable(wall_ms=wall_ms, force_sync_fsync=eff_sync, is_cancelled=is_cancelled, nonblocking_ckpt=nonblocking_ckpt)? {
+    true => ()
+    false => return Ok(false)
+  }
+  let fid = wr.file_id()
+  self.record_hot_wal_telemetry()
+  wr.close()
+  self.hot_writer = None
+  let hp = history_v3_seg_db_path(self.data, he.id)
+  if fid == "" || sql_db::file_id_of(hp) != Some(fid) || history_wal_size_status(hp) != Ok(0L) || !history_sidecar_seal_valid_for_file(hp, fid, wall_ms=wall_ms) {
+    self.poison()
+    return Err("seal_file_changed")
+  }
+  let sealed_entry = HistoryV3SegmentEntry::{
+    id: he.id,
+    sealed: true,
+    files,
+    live_blocks,
+    chunks,
+    tombstones: tombs,
+    file_id: fid,
+  }
+  let next_m = manifest_clone(self.manifest)
+  if next_m.segments.length() == 0 || next_m.segments[next_m.segments.length() - 1].id != he.id {
+    self.poison()
+    return Err("manifest_hot_mismatch")
+  }
+  next_m.segments[next_m.segments.length() - 1] = seg_entry_copy(sealed_entry)
+  match write_history_v3_manifest(self.data, next_m) {
+    Ok(()) => ()
+    Err(e) => {
+      self.poison()
+      return Err(e)
+    }
+  }
+  self.hot_entry = None
+  self.manifest = next_m
+  // Evict LRU BEFORE opening the new cold reader so true SQLite handles never exceed max_open.
+  self.cold_pool.reserve_one_slot()
+  let r = match open_v3_seg_reader(self.data, sealed_entry, wall_ms, v3_stop_opened_cb(self.stop_word), false) {
+    Ok(x) => x
+    Err(e) => {
+      self.poison()
+      return Err(e)
+    }
+  }
+  match r.list_segment_files(wall_ms=wall_ms, allow_full_verify=false) {
+    Ok((live, tombs)) => {
+      for rec in live { self.cold_path_owner.set(rec.path, sealed_entry.id) }
+      for tp in tombs { self.cold_path_owner.set(tp, sealed_entry.id) }
+    }
+    Err(e) => {
+      close_v3_seg_reader(self.data, sealed_entry.id, r)
+      self.poison()
+      return Err(e)
+    }
+  }
+  self.cold_entries.push(sealed_entry)
+  self.cold_pool.insert_open(sealed_entry.id, r)
+  self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_entries))
+  Ok(true)
+}
+
+pub fn HistorySegmentWriter::seal_hot(
+  self : HistorySegmentWriter,
+  wall_ms~ : Int64 = 0L,
+  force_sync_fsync~ : Bool = false,
+  fast_only~ : Bool = false,
+) -> Result[Unit, String] {
+  let wr = match self.hot_writer {
+    Some(x) => x
+    None => return Ok(())
+  }
+  let hp = self.hot_db_path()
+  let fid = wr.file_id()
+  if fid != "" && hp != "" {
+    match sql_db::file_stat_status(hp) {
+      sql_db::FileStatStatus::Ok(cur_fid, _, _) if cur_fid == fid => ()
+      sql_db::FileStatStatus::Error => return Err("sql_retryable:seal_stat_io")
+      _ => return Err("seal_file_changed")
+    }
+  }
+  let eff_sync = force_sync_fsync || wr.is_sync_off() || wr.used_sync_off()
+  if fast_only {
+    // Do NOT run `wr.segment_counts()` on stop fast_only path: `stop_word` may already be set,
+    // which would abort before `write_seal(fast_only=true)` gets a chance to unbind and seal.
+    wr.write_seal(wall_ms=wall_ms, force_sync_fsync=eff_sync, fast_only=true)?;
+    return Ok(())
+  }
+  let (files, tombs, _, _) = match wr.segment_counts() {
+    Ok(x) => x
+    Err(e) => {
+      if e == "sidecar_file_replaced" { return Err("seal_file_changed") }
+      return Err(e)
+    }
+  }
+  if files == 0 && tombs == 0 {
+    let has_staged = wr.has_any_staged_rows()?
+    if has_staged {
+      return Err("seal_checkpoint_busy")
+    }
+    self.drop_hot_segment()
+    return Ok(())
+  }
+  wr.write_seal(wall_ms=wall_ms, force_sync_fsync=eff_sync, fast_only=false)?;
+  let _ = self.sync_hot_entry_in_manifest(wr)?;
+  Ok(())
+}
+
+pub fn HistorySegmentWriter::verify_integrity(self : HistorySegmentWriter) -> Result[Bool, String] {
+  match self.hot_writer {
+    Some(wr) => wr.verify_integrity()
+    None => Ok(true)
+  }
+}
+
+pub fn HistorySegmentWriter::meta_snapshot(self : HistorySegmentWriter) -> Result[HistorySidecarMetaSnapshot, String] {
+  match self.hot_writer {
+    Some(wr) => wr.meta_snapshot()
+    None => Err("no_hot_segment")
+  }
+}
+
+pub fn HistorySegmentWriter::close(self : HistorySegmentWriter) -> Unit {
+  if self.closed { return }
+  self.closed = true
+  match self.hot_writer {
+    Some(wr) => {
+      self.record_hot_wal_telemetry()
+      wr.close()
+      self.hot_writer = None
+    }
+    None => ()
+  }
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
+}
+
+pub fn HistorySegmentWriter::close_no_ckpt(self : HistorySegmentWriter) -> Unit {
+  if self.closed { return }
+  self.closed = true
+  match self.hot_writer {
+    Some(wr) => {
+      self.record_hot_wal_telemetry()
+      wr.close_no_ckpt()
+      self.hot_writer = None
+    }
+    None => ()
+  }
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
+}
+
+fn HistorySegmentWriter::find_cold_entry_by_id(
+  self : HistorySegmentWriter,
+  id : Int64,
+) -> Option[HistoryV3SegmentEntry] {
+  for ce in self.cold_entries {
+    if ce.id == id {
+      return Some(ce)
+    }
+  }
+  None
+}
+
+fn HistorySegmentWriter::lookup_cold_status(
+  self : HistorySegmentWriter,
+  path : String,
+  wall_ms : Int64,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[HistorySidecarFileStatus, String] {
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
+  if self.cold_entries.length() <= HISTORY_V3_WRITER_MAX_OPEN_COLD {
+    let mut si = self.cold_entries.length() - 1
+    while si >= 0 {
+      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      let ce = self.cold_entries[si]
+      if take_cold_lookup_err_once() {
+        return Err(wrap_cold_seg_err(ce.id, "not_verified"))
+      }
+      let r = match self.cold_pool.acquire(ce, wall_ms, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      match r.lookup_file_status(path, wall_ms=wall_ms, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+        Ok(HistorySidecarFileStatus::Missing) => ()
+        Ok(st) => return Ok(st)
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      si = si - 1
+    }
+    return Ok(HistorySidecarFileStatus::Missing)
+  }
+  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  match self.cold_path_owner.get(path) {
+    None => Ok(HistorySidecarFileStatus::Missing)
+    Some(oid) => match self.find_cold_entry_by_id(oid) {
+      None => Ok(HistorySidecarFileStatus::Missing)
+      Some(ce) => {
+        if take_cold_lookup_err_once() {
+          return Err(wrap_cold_seg_err(ce.id, "not_verified"))
+        }
+        let r = match self.cold_pool.acquire(ce, wall_ms, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+        }
+        match r.lookup_file_status(path, wall_ms=wall_ms, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+          Ok(st) => Ok(st)
+          Err(e) => Err(wrap_cold_seg_err(ce.id, e))
+        }
+      }
+    }
+  }
+}
+
+pub fn HistorySegmentWriter::index_file(
+  self : HistorySegmentWriter,
+  path : String,
+  runtime : String,
+  zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+  now_ms~ : Int64 = 0L,
+  world~ : Option[World] = None,
+  skip_noise_lines~ : Bool = false,
+  trust_append_only~ : Bool = false,
+  wall_ms~ : Int64 = 0L,
+  force_rebuild~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  clock_now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[HistoryIndexFileOutcome, String] {
+  self.last_delta_partial_cap_cached = false
+  self.last_committed_while_growing_cached = false
+  if self.closed || self.poisoned { return Err("sidecar_closed") }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  // Roll a non-empty hot segment before indexing a new file if it is already at its chunk/byte cap,
+  // unless it holds in-session staged rows for a chunked file currently being built.
+  match (self.hot_writer, self.hot_entry) {
+    (Some(hw), Some(he)) if !hw.has_in_session_staged() && (he.files > 0 || he.tombstones > 0) && self.hot_over_limit(hw) => {
+      match self.roll_hot_to_cold(wall_ms=eff_wall, is_cancelled=is_cancelled, nonblocking_ckpt=true)? {
+        true => ()
+        false => return Err("seal_checkpoint_busy")
+      }
+    }
+    _ => ()
+  }
+  let wr = self.ensure_hot_open()?
+  let hot_st = wr.lookup_file_status(path, now_ms=clock_now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled)?
+  let cold_st = if hot_st is HistorySidecarFileStatus::Tombstone(_) {
+    HistorySidecarFileStatus::Missing
+  } else {
+    self.lookup_cold_status(path, eff_wall, now_ms=clock_now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled)?
+  }
+  let in_cold_live = cold_st is HistorySidecarFileStatus::Live(_)
+  let mut hot_had_live = false
+  let outcome = match hot_st {
+    HistorySidecarFileStatus::Live(_) => {
+      hot_had_live = true
+      wr.index_file(
+        path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
+        skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
+        wall_ms=eff_wall, force_rebuild=force_rebuild, is_cancelled=is_cancelled,
+        is_tx_cancelled=is_tx_cancelled,
+        clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
+        tombstone_on_delete=in_cold_live,
+      )?
+    }
+    HistorySidecarFileStatus::Tombstone(_) | HistorySidecarFileStatus::Missing => {
+      match cold_st {
+        HistorySidecarFileStatus::Live(cold_rec) => {
+          let w = match world {
+            Some(x) => x
+            None => match host_shim::world() { Some(x) => x; None => return Err("no_world") }
+          }
+          match open_transcript_file_with(w, path, fs::open_read)? {
+            None => {
+              let _ = wr.write_tombstone(path, now_ms=now_ms, is_cancelled=is_cancelled)?
+              HistoryIndexFileOutcome::Deleted
+            }
+            Some((f, live_meta, is_zst)) => {
+              let fm_res = if !force_rebuild && cold_rec.runtime == runtime && cold_rec.is_zst == is_zst {
+                match classify_file_against_sidecar_counted(w, f, live_meta, cold_rec, trust_append_only, eff_wall, now_ms=clock_now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+                  Ok((fm, _)) => Ok(fm)
+                  Err(e) => Err(e)
+                }
+              } else {
+                Ok(HistoryFileMatch::Stale)
+              }
+              let _ = fs::close(w, f)
+              match fm_res? {
+                HistoryFileMatch::Exact => HistoryIndexFileOutcome::UpToDate
+                HistoryFileMatch::Appended(_, _, _) | HistoryFileMatch::Stale => {
+                  // Shadow the immutable cold record by indexing the full file into the hot segment.
+                  // If the file was truncated to empty between stat and read, write a tombstone atomically.
+                  wr.index_file(
+                    path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
+                    skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
+                    wall_ms=eff_wall, force_rebuild=true, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled,
+                    clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
+                    tombstone_on_delete=true,
+                  )?
+                }
+              }
+            }
+          }
+        }
+        HistorySidecarFileStatus::Tombstone(_) | HistorySidecarFileStatus::Missing => {
+          wr.index_file(
+            path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
+            skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
+            wall_ms=eff_wall, force_rebuild=force_rebuild, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled,
+            clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
+          )?
+        }
+      }
+    }
+  }
+  self.last_delta_partial_cap_cached = wr.last_delta_partial_cap()
+  self.last_committed_while_growing_cached = wr.last_committed_while_growing()
+  let mut should_roll = false
+  let mut hot_was_empty = false
+  let has_staged = wr.has_in_session_staged() || wr.has_any_staged_rows()?
+  match outcome {
+    HistoryIndexFileOutcome::UpToDate | HistoryIndexFileOutcome::SkippedRacy => ()
+    HistoryIndexFileOutcome::SkippedEmpty if !hot_had_live => ()
+    HistoryIndexFileOutcome::Deleted | HistoryIndexFileOutcome::SkippedEmpty => {
+      let updated = self.sync_hot_entry_in_manifest(wr)?
+      if updated.files == 0 && updated.tombstones == 0 {
+        if !has_staged {
+          // Retire empty tail immediately so startup seal check never loops and starves urgent queue.
+          self.drop_hot_segment()
+        }
+      } else if !has_staged && !self.last_delta_partial_cap_cached && self.hot_over_limit(wr) {
+        should_roll = true
+      }
+    }
+    _ => {
+      hot_was_empty = match self.hot_entry {
+        Some(he) => he.files == 0 && he.tombstones == 0
+        None => true
+      }
+      if !has_staged && !self.last_delta_partial_cap_cached && self.hot_over_limit(wr) {
+        should_roll = true
+      } else if hot_was_empty {
+        // Transition the manifest hot entry from empty to non-empty once per segment so
+        // concurrent readers discover it immediately; avoid per-file manifest fsyncs.
+        let updated = self.sync_hot_entry_in_manifest(wr)?
+        hot_was_empty = false
+        if !has_staged && !self.last_delta_partial_cap_cached && (updated.chunks >= self.max_chunks || self.hot_over_limit(wr)) {
+          should_roll = true
+        }
+      }
+    }
+  }
+  if should_roll {
+    // Sync empty tail counts BEFORE rolling so if `roll_hot_to_cold` returns `Ok(false)`
+    // (`seal_checkpoint_busy`), the next `index_file` call sees non-empty `hot_entry` and pre-rolls.
+    if hot_was_empty {
+      let _ = self.sync_hot_entry_in_manifest(wr)?
+    }
+    match self.roll_hot_to_cold(wall_ms=eff_wall, is_cancelled=is_cancelled, nonblocking_ckpt=true)? {
+      true => ()
+      false => return Err("seal_checkpoint_busy")
+    }
+  }
+  Ok(outcome)
+}
+
+/// Writes a tombstone for `path` in the hot segment (used when deleting a file that lives in a cold segment).
+pub fn HistorySegmentWriter::delete_file(
+  self : HistorySegmentWriter,
+  path : String,
+  now_ms~ : Int64 = 0L,
+  wall_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  clock_now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Bool, String] {
+  if self.closed { return Err("sidecar_closed") }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let in_cold = match self.lookup_cold_status(path, eff_wall, now_ms=clock_now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled)? {
+    HistorySidecarFileStatus::Live(_) => true
+    _ => false
+  }
+  let wr = self.ensure_hot_open()?
+  if in_cold {
+    let _ = wr.write_tombstone(path, now_ms=now_ms, is_cancelled=is_cancelled)?
+    let _ = self.sync_hot_entry_in_manifest(wr)?
+    self.compact_state.no_progress_sig = ""
+    Ok(true)
+  } else {
+    let removed = wr.delete_live_file(path, is_cancelled=is_cancelled)?
+    if removed {
+      let updated = self.sync_hot_entry_in_manifest(wr)?
+      let has_staged = wr.has_in_session_staged() || wr.has_any_staged_rows()?
+      if updated.files == 0 && updated.tombstones == 0 && !has_staged {
+        self.drop_hot_segment()
+      }
+    }
+    Ok(removed)
+  }
+}
+
+/// Merges a contiguous slice `[start_idx ..= end_idx]` of immutable cold segments into one new
+/// sealed cold segment without re-reading or re-parsing transcript files on disk.
+/// Streams postings strictly one chunk (512 blocks) at a time so peak memory is bounded to 1 chunk.
+pub fn HistorySegmentWriter::compact_cold_range(
+  self : HistorySegmentWriter,
+  start_idx : Int,
+  end_idx : Int,
+  wall_ms~ : Int64 = 0L,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Bool, String] {
+  if self.closed { return Err("sidecar_closed") }
+  let n_cold = self.cold_entries.length()
+  if start_idx < 0 || end_idx >= n_cold || end_idx - start_idx + 1 < HISTORY_V3_COMPACT_BATCH_MIN {
+    return Ok(false)
+  }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
+  // 1) Resolve surviving paths inside [start_idx ..= end_idx] (newest wins within the window).
+  let winner_seg : Map[String, Int] = Map::new()
+  let winner_rec : Map[String, HistorySidecarFileRec] = Map::new()
+  let winner_tomb : Map[String, Bool] = Map::new()
+  let all_paths : Array[String] = []
+  let seen_path : Map[String, Bool] = Map::new()
+  let mut si = end_idx
+  while si >= start_idx {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    let ce = self.cold_entries[si]
+    let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+      Ok(x) => x
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
+    let (live, tombs) = match r.list_segment_files(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+      Ok(v) => v
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
+    for rec in live {
+      if !seen_path.contains(rec.path) {
+        seen_path.set(rec.path, true)
+        all_paths.push(rec.path)
+        winner_seg.set(rec.path, si)
+        winner_rec.set(rec.path, rec)
+      }
+    }
+    for tp in tombs {
+      if !seen_path.contains(tp) {
+        seen_path.set(tp, true)
+        all_paths.push(tp)
+        winner_tomb.set(tp, true)
+      }
+    }
+    si = si - 1
+  }
+  // 2) Drop any path already shadowed (live or tombstoned) by segments strictly newer than `end_idx`.
+  let shadowed_by_newer : Map[String, Bool] = Map::new()
+  let sql_q = [0]
+  if all_paths.length() > 0 {
+    let mut newer_i = n_cold - 1
+    while newer_i > end_idx {
+      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      let ce = self.cold_entries[newer_i]
+      let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      let sts = match r.core.run_verified_read(
+        now_ms, deadline_ms, is_cancelled,
+        fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
+          db_load_file_statuses_by_paths_in_snapshot(r.core.db, all_paths, r.core.allows_tombstone(), now_ms, deadline_ms, is_cancelled, sql_q)
+        },
+        allow_full_verify=false,
+        wall_ms=eff_wall,
+      ) {
+        Ok(v) => v
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      for p in all_paths {
+        match sts.get(p) {
+          Some(HistorySidecarFileStatus::Live(_)) | Some(HistorySidecarFileStatus::Tombstone(_)) => shadowed_by_newer.set(p, true)
+          _ => ()
+        }
+      }
+      newer_i = newer_i - 1
+    }
+    match self.hot_writer {
+      Some(hw) => {
+        for p in all_paths {
+          match hw.lookup_file_status(p, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled)? {
+            HistorySidecarFileStatus::Live(_) | HistorySidecarFileStatus::Tombstone(_) => shadowed_by_newer.set(p, true)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  // 3) Check which surviving tombstones still hide a live row in segments strictly older than `start_idx`.
+  let tomb_paths : Array[String] = []
+  for p in all_paths {
+    if winner_tomb.contains(p) && !shadowed_by_newer.contains(p) {
+      tomb_paths.push(p)
+    }
+  }
+  let keep_tombs : Map[String, Bool] = Map::new()
+  if tomb_paths.length() > 0 && start_idx > 0 {
+    let mut old_i = start_idx - 1
+    while old_i >= 0 {
+      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      let ce = self.cold_entries[old_i]
+      let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      let sts = match r.core.run_verified_read(
+        now_ms, deadline_ms, is_cancelled,
+        fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
+          db_load_file_statuses_by_paths_in_snapshot(r.core.db, tomb_paths, r.core.allows_tombstone(), now_ms, deadline_ms, is_cancelled, sql_q)
+        },
+        allow_full_verify=false,
+        wall_ms=eff_wall,
+      ) {
+        Ok(v) => v
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      for p in tomb_paths {
+        if sts.get(p) is Some(HistorySidecarFileStatus::Live(_)) {
+          keep_tombs.set(p, true)
+        }
+      }
+      old_i = old_i - 1
+    }
+  }
+  // 4) Pure-dead window fast path: zero DB creation, zero postings scan, instant manifest drop.
+  let live_recs : Array[(Int, HistorySidecarFileRec)] = []
+  for src_i in start_idx..<(end_idx + 1) {
+    for p in all_paths {
+      if shadowed_by_newer.contains(p) { continue }
+      if winner_seg.get(p) != Some(src_i) { continue }
+      match winner_rec.get(p) {
+        Some(rec) => live_recs.push((src_i, rec))
+        None => ()
+      }
+    }
+  }
+  let keep_tomb_list : Array[String] = []
+  for p in tomb_paths {
+    if keep_tombs.contains(p) { keep_tomb_list.push(p) }
+  }
+  if self.closed || self.poisoned { return Err("sidecar_closed") }
+  let win_len = end_idx - start_idx + 1
+
+  let release_built_refs = fn(built : Array[(HistoryV3SegmentEntry, Array[String])]) -> Unit {
+    for bp in built {
+      v3_seg_ref_release(history_v3_seg_db_path(self.data, bp.0.id))
+    }
+  }
+  let apply_manifest_swap = fn(
+    built : Array[(HistoryV3SegmentEntry, Array[String])],
+  ) -> Result[Bool, String] {
+    let next_segs : Array[HistoryV3SegmentEntry] = []
+    let old_entries : Array[HistoryV3SegmentEntry] = []
+    for i in 0..<self.manifest.segments.length() {
+      if i == start_idx {
+        for bp in built {
+          if bp.0.files > 0 || bp.0.tombstones > 0 {
+            next_segs.push(seg_entry_copy(bp.0))
+          }
+        }
+        old_entries.push(self.manifest.segments[i])
+      } else if i > start_idx && i <= end_idx {
+        old_entries.push(self.manifest.segments[i])
+      } else {
+        next_segs.push(seg_entry_copy(self.manifest.segments[i]))
+      }
+    }
+    let protected = match collect_protected_files_for_removed(
+      self.data, self.manifest, old_entries,
+      stop_word=self.stop_word, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled,
+    ) {
+      Ok(pf) => pf
+      Err(e) => {
+        release_built_refs(built)
+        return Err(e)
+      }
+    }
+    match v3_check_repair_stop(self.stop_word, now_ms, deadline_ms, is_cancelled) {
+      Some(r) => {
+        release_built_refs(built)
+        return Err(r)
+      }
+      None => ()
+    }
+    let removed_ids : Map[Int64, Bool] = Map::new()
+    for oe in old_entries { removed_ids.set(oe.id, true) }
+    let drop_owner_paths : Array[String] = []
+    for p in self.cold_path_owner.keys() {
+      match self.cold_path_owner.get(p) {
+        Some(oid) if removed_ids.contains(oid) => drop_owner_paths.push(p)
+        _ => ()
+      }
+    }
+    let built_path_set : Map[String, Bool] = Map::new()
+    for bp in built {
+      if bp.0.files > 0 || bp.0.tombstones > 0 {
+        for p in bp.1 {
+          built_path_set.set(p, true)
+        }
+      }
+    }
+    // Restore `cold_path_owner` for paths dropped from the compacted window (e.g. shadowed by hot
+    // segment H) that still exist in older cold segments strictly before `start_idx`, so deleting
+    // H later still writes a tombstone instead of resurrecting the older cold segment.
+    let restored_owners : Map[String, Int64] = Map::new()
+    if start_idx > 0 {
+      let mut remaining_restore : Array[String] = []
+      for p in drop_owner_paths {
+        if !built_path_set.contains(p) {
+          remaining_restore.push(p)
+        }
+      }
+      let mut old_i = start_idx - 1
+      while old_i >= 0 && remaining_restore.length() > 0 {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => {
+            release_built_refs(built)
+            return Err(r)
+          }
+          None => ()
+        }
+        let ce = self.cold_entries[old_i]
+        let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => {
+            release_built_refs(built)
+            return Err(wrap_cold_seg_err(ce.id, e))
+          }
+        }
+        let sts = match r.core.run_verified_read(
+          now_ms, deadline_ms, is_cancelled,
+          fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
+            db_load_file_statuses_by_paths_in_snapshot(r.core.db, remaining_restore, r.core.allows_tombstone(), now_ms, deadline_ms, is_cancelled, sql_q)
+          },
+          allow_full_verify=false,
+          wall_ms=eff_wall,
+        ) {
+          Ok(v) => v
+          Err(e) => {
+            release_built_refs(built)
+            return Err(wrap_cold_seg_err(ce.id, e))
+          }
+        }
+        let next_rem : Array[String] = []
+        for p in remaining_restore {
+          match sts.get(p) {
+            Some(HistorySidecarFileStatus::Live(_)) | Some(HistorySidecarFileStatus::Tombstone(_)) => {
+              restored_owners.set(p, ce.id)
+            }
+            _ => next_rem.push(p)
+          }
+        }
+        remaining_restore = next_rem
+        old_i = old_i - 1
+      }
+    }
+    match v3_check_repair_stop(self.stop_word, now_ms, deadline_ms, is_cancelled) {
+      Some(r) => {
+        release_built_refs(built)
+        return Err(r)
+      }
+      None => ()
+    }
+    let next_m_tmp = HistoryV3Manifest::{ next_seg_id: self.manifest.next_seg_id, segments: next_segs, protected_files: protected }
+    let max_id = v3_manifest_max_seg_id(next_m_tmp)
+    let next_id = if max_id + 1L > next_m_tmp.next_seg_id { max_id + 1L } else { next_m_tmp.next_seg_id }
+    let next_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: next_segs, protected_files: protected }
+    match write_history_v3_manifest(self.data, next_m) {
+      Ok(()) => ()
+      Err(e) => {
+        release_built_refs(built)
+        self.poison()
+        return Err(e)
+      }
+    }
+    self.manifest = next_m
+    let next_entries : Array[HistoryV3SegmentEntry] = []
+    let keep_open_ids : Map[Int64, Bool] = Map::new()
+    for i in 0..<self.cold_entries.length() {
+      if i == start_idx {
+        for bp in built {
+          if bp.0.files > 0 || bp.0.tombstones > 0 {
+            next_entries.push(seg_entry_copy(bp.0))
+          } else {
+            self.pending_cleanup.push((bp.0.id, bp.0.file_id))
+          }
+        }
+      } else if i > start_idx && i <= end_idx {
+        ()
+      } else {
+        let e = self.cold_entries[i]
+        next_entries.push(e)
+        keep_open_ids.set(e.id, true)
+      }
+    }
+    self.cold_pool.evict_except(keep_open_ids)
+    self.cold_entries.clear()
+    for e in next_entries { self.cold_entries.push(e) }
+    self.compact_state.no_progress_sig = ""
+    for p in drop_owner_paths {
+      let _ = self.cold_path_owner.remove(p)
+    }
+    for p in restored_owners.keys() {
+      match restored_owners.get(p) {
+        Some(oid) => self.cold_path_owner.set(p, oid)
+        None => ()
+      }
+    }
+    for bp in built {
+      if bp.0.files > 0 || bp.0.tombstones > 0 {
+        for p in bp.1 {
+          self.cold_path_owner.set(p, bp.0.id)
+        }
+      }
+    }
+    release_built_refs(built)
+    for oe in old_entries {
+      self.pending_cleanup.push((oe.id, oe.file_id))
+    }
+    Ok(true)
+  }
+
+  if live_recs.length() == 0 && keep_tomb_list.length() == 0 {
+    return apply_manifest_swap([])
+  }
+
+  // Count surviving blocks and proportional bytes per `(src_i, old_fid)` from tiny `blocks`
+  // metadata so we can split into bounded output segments respecting both `max_chunks` and `max_bytes`.
+  let per_file_blocks : Map[String, Int64] = Map::new()
+  let per_file_est_bytes : Map[String, Int64] = Map::new()
+  let mut total_surv_blocks = 0L
+  let mut total_surv_bytes = 0L
+  let need_src : Map[Int, Map[Int64, String]] = Map::new()
+  for lr in live_recs {
+    let (si2, rec) = lr
+    let k = si2.to_string() + ":" + rec.fid.to_string()
+    match need_src.get(si2) {
+      Some(m) => m.set(rec.fid, k)
+      None => {
+        let m : Map[Int64, String] = Map::new()
+        m.set(rec.fid, k)
+        need_src.set(si2, m)
+      }
+    }
+  }
+  for src_i in start_idx..<(end_idx + 1) {
+    match need_src.get(src_i) {
+      None => continue
+      Some(fmap) => {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+        let se = self.cold_entries[src_i]
+        let sr = match self.cold_pool.acquire(se, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(wrap_cold_seg_err(se.id, e))
+        }
+        let src_sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, se.id)) {
+          Some((_, b, _)) => b
+          None => 0L
+        }
+        let mut src_tot_blks = 0L
+        let src_counts : Array[(String, Int64)] = []
+        let cnt_res = sr.core.run_verified_read(
+          now_ms, deadline_ms, is_cancelled,
+          fn(_m : HistorySidecarMeta) -> Result[Unit, String] {
+            match sr.core.db.each_row_args_while(
+              "SELECT fid, COUNT(*) FROM blocks GROUP BY fid",
+              [],
+              fn(cur : sql_db::RowCursor) -> Bool {
+                let fid = cur.raw_i64(0)
+                let cnt = cur.raw_i64(1)
+                src_tot_blks = src_tot_blks + cnt
+                match fmap.get(fid) {
+                  Some(k) => {
+                    per_file_blocks.set(k, cnt)
+                    total_surv_blocks = total_surv_blocks + cnt
+                    src_counts.push((k, cnt))
+                  }
+                  None => ()
+                }
+                true
+              },
+            ) {
+              Ok(_) => Ok(())
+              Err(e) => Err(e.message)
+            }
+          },
+          allow_full_verify=false,
+          wall_ms=eff_wall,
+        )
+        match cnt_res {
+          Ok(()) => ()
+          Err(e) => return Err(wrap_cold_seg_err(se.id, e))
+        }
+        let denom = if src_tot_blks > 0L { src_tot_blks } else { se.live_blocks }
+        for sc in src_counts {
+          let eb = v3_est_file_bytes(src_sz, sc.1, denom)
+          per_file_est_bytes.set(sc.0, eb)
+          total_surv_bytes = total_surv_bytes + eb
+        }
+      }
+    }
+  }
+  let max_seg_blocks = self.max_chunks * (1L << HISTORY_CHUNK_SHIFT)
+  let groups : Array[(Array[(Int, HistorySidecarFileRec)], Array[String])] = []
+  if (total_surv_blocks <= max_seg_blocks && total_surv_bytes <= self.max_bytes) || live_recs.length() <= 1 {
+    groups.push((live_recs, keep_tomb_list))
+  } else {
+    // Partition into bounded contiguous groups respecting both `max_seg_blocks` and `max_bytes`.
+    let mut cur_grp : Array[(Int, HistorySidecarFileRec)] = []
+    let mut cur_blks = 0L
+    let mut cur_bytes = 0L
+    for lr in live_recs {
+      let k = lr.0.to_string() + ":" + lr.1.fid.to_string()
+      let b = per_file_blocks.get(k).unwrap_or(0L)
+      let eb = per_file_est_bytes.get(k).unwrap_or(0L)
+      if cur_grp.length() > 0 && (cur_blks + b > max_seg_blocks || cur_bytes + eb > self.max_bytes) {
+        let tombs_here : Array[String] = if groups.length() == 0 { keep_tomb_list } else { [] }
+        groups.push((cur_grp, tombs_here))
+        cur_grp = []
+        cur_blks = 0L
+        cur_bytes = 0L
+      }
+      cur_grp.push(lr)
+      cur_blks = cur_blks + b
+      cur_bytes = cur_bytes + eb
+    }
+    if cur_grp.length() > 0 {
+      let tombs_here : Array[String] = if groups.length() == 0 { keep_tomb_list } else { [] }
+      groups.push((cur_grp, tombs_here))
+    }
+    if groups.length() >= win_len {
+      return Ok(false)
+    }
+  }
+
+  // 5) Build each output cold segment using O_CREAT|O_EXCL, k-way PK-order merge, and batched commits.
+  // Recheck actual built `.db` size against `self.max_bytes`; split multi-file groups in order if oversized.
+  let built : Array[(HistoryV3SegmentEntry, Array[String])] = []
+  let built_ids : Array[(Int64, String)] = []
+  let cleanup_built = fn() -> Unit {
+    release_built_refs(built)
+    for bi in built_ids { let _ = remove_v3_seg_files_safe(self.data, bi.0, bi.1) }
+  }
+  let mut pending : Array[(Array[(Int, HistorySidecarFileRec)], Array[String])] = groups
+  let mut gi = 0
+  while gi < pending.length() {
+    let (grp_live, grp_tombs) = pending[gi]
+    match self.compact_build_one_seg(
+      start_idx, end_idx, grp_live, grp_tombs, eff_wall, now_ms, deadline_ms, is_cancelled,
+    ) {
+      Ok((entry, rd, bpaths)) => {
+        let out_db_sz = match sql_db::file_stat_status(history_v3_seg_db_path(self.data, entry.id)) {
+          sql_db::FileStatStatus::Ok(_, sz, _) => sz
+          _ => {
+            close_v3_seg_reader(self.data, entry.id, rd)
+            let _ = remove_v3_seg_files_safe(self.data, entry.id, entry.file_id)
+            cleanup_built()
+            return Err("sql_retryable:compact_stat_io")
+          }
+        }
+        if out_db_sz > self.max_bytes {
+          close_v3_seg_reader(self.data, entry.id, rd)
+          let _ = remove_v3_seg_files_safe(self.data, entry.id, entry.file_id)
+          if grp_live.length() <= 1 {
+            cleanup_built()
+            return Ok(false)
+          }
+          let remaining = pending.length() - gi - 1
+          if built.length() + remaining + 2 >= win_len || pending.length() >= win_len * 2 {
+            cleanup_built()
+            return Ok(false)
+          }
+          let mid = grp_live.length() / 2
+          let left : Array[(Int, HistorySidecarFileRec)] = []
+          let right : Array[(Int, HistorySidecarFileRec)] = []
+          for li in 0..<grp_live.length() {
+            if li < mid { left.push(grp_live[li]) } else { right.push(grp_live[li]) }
+          }
+          let next_pending : Array[(Array[(Int, HistorySidecarFileRec)], Array[String])] = []
+          next_pending.push((left, grp_tombs))
+          next_pending.push((right, []))
+          for qi in (gi + 1)..<pending.length() {
+            next_pending.push(pending[qi])
+          }
+          pending = next_pending
+          gi = 0
+          continue
+        }
+        // Keep a refcount pin so orphan cleanup cannot delete the staging segment, while
+        // closing the SQLite reader handle so `built` holds 0 open DB fds.
+        v3_seg_ref_acquire(history_v3_seg_db_path(self.data, entry.id))
+        close_v3_seg_reader(self.data, entry.id, rd)
+        built_ids.push((entry.id, entry.file_id))
+        built.push((entry, bpaths))
+        gi = gi + 1
+      }
+      Err(e) => {
+        cleanup_built()
+        return Err(e)
+      }
+    }
+  }
+  // 6) Atomically swap [start_idx ..= end_idx] for the newly built cold segment(s).
+  match apply_manifest_swap(built) {
+    Ok(b) => Ok(b)
+    Err(e) => {
+      for bi in built_ids {
+        self.pending_cleanup.push(bi)
+      }
+      Err(e)
+    }
+  }
+}
+
+let HISTORY_V3_COMPACT_GRAM_BATCH : Int = 4096
+let HISTORY_V3_COMPACT_SCAN_LIMIT : Int = 256
+
+struct V3KWaySrc {
+  src_i : Int
+  bid_map : Map[Int64, Int64]
+  p_rows : Array[(Int, Int64, Bytes)]
+  mut p_idx : Int
+  mut p_done : Bool
+  mut p_last_g : Int64
+  mut p_last_ch : Int64
+  a_rows : Array[(Int, Int64)]
+  mut a_idx : Int
+  mut a_done : Bool
+  mut a_last_g : Int64
+  mut a_last_b : Int64
+}
+
+fn v3_alloc_exclusive_seg(data : String, start_id : Int64) -> Result[(Int64, String, String), String] {
+  let mut new_id = start_id
+  let max_i64 = 9223372036854775807L
+  let mut skipped = 0
+  while skipped < 4096 {
+    let p = history_v3_seg_db_path(data, new_id)
+    let seal_p = history_v3_seg_seal_path(data, new_id)
+    if sql_db::file_stat_of(seal_p).is_some() ||
+    sql_db::file_stat_of(p + "-wal").is_some() ||
+    sql_db::file_stat_of(p + "-shm").is_some() {
+      if new_id >= max_i64 { return Err("seg_id_overflow") }
+      new_id = new_id + 1L
+      skipped = skipped + 1
+      continue
+    }
+    match sql_db::create_exclusive_file(p) {
+      sql_db::CreateExclusiveStatus::Created(fid) => return Ok((new_id, p, fid))
+      sql_db::CreateExclusiveStatus::AlreadyExists => {
+        if new_id >= max_i64 { return Err("seg_id_overflow") }
+        new_id = new_id + 1L
+        skipped = skipped + 1
+      }
+      sql_db::CreateExclusiveStatus::Error => return Err("seg_create_failed")
+    }
+  }
+  Err("seg_id_exhausted")
+}
+
+fn v3_kway_refill_postings(
+  src : V3KWaySrc,
+  sr : HistorySidecarReader,
+  eff_wall : Int64,
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Result[Unit, String] {
+  while !src.p_done && src.p_idx >= src.p_rows.length() {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    src.p_rows.clear()
+    src.p_idx = 0
+    let mut fetched = 0
+    let rd_res = sr.core.run_verified_read(
+      now_ms, deadline_ms, is_cancelled,
+      fn(_m : HistorySidecarMeta) -> Result[Unit, String] {
+        let mut p_err : Option[String] = None
+        match sr.core.db.each_row_args_while(
+          "SELECT gram, chunk, data FROM postings WHERE (gram, chunk) > (?, ?) ORDER BY gram, chunk LIMIT 256",
+          [sql_db::SqlArg::I64(src.p_last_g), sql_db::SqlArg::I64(src.p_last_ch)],
+          fn(cur : sql_db::RowCursor) -> Bool {
+            match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+              Some(r) => { p_err = Some(r); return false }
+              None => ()
+            }
+            let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { p_err = Some("corrupt_posting"); return false } }
+            let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_err = Some("corrupt_posting"); return false } }
+            let blob = cur.blob(2)
+            src.p_last_g = g.to_int64()
+            src.p_last_ch = ch
+            src.p_rows.push((g, ch, blob))
+            fetched = fetched + 1
+            true
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match p_err { Some(e) => Err(e); None => Ok(()) }
+      },
+      allow_full_verify=false,
+      wall_ms=eff_wall,
+    )
+    match rd_res {
+      Ok(()) => {
+        if fetched == 0 || fetched < HISTORY_V3_COMPACT_SCAN_LIMIT {
+          src.p_done = true
+        }
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
+fn v3_kway_refill_active(
+  src : V3KWaySrc,
+  sr : HistorySidecarReader,
+  eff_wall : Int64,
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Result[Unit, String] {
+  while !src.a_done && src.a_idx >= src.a_rows.length() {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    src.a_rows.clear()
+    src.a_idx = 0
+    let mut fetched = 0
+    let rd_res = sr.core.run_verified_read(
+      now_ms, deadline_ms, is_cancelled,
+      fn(_m : HistorySidecarMeta) -> Result[Unit, String] {
+        let mut a_err : Option[String] = None
+        match sr.core.db.each_row_args_while(
+          "SELECT gram, bid FROM active_postings WHERE (gram, bid) > (?, ?) ORDER BY gram, bid LIMIT 256",
+          [sql_db::SqlArg::I64(src.a_last_g), sql_db::SqlArg::I64(src.a_last_b)],
+          fn(cur : sql_db::RowCursor) -> Bool {
+            match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+              Some(r) => { a_err = Some(r); return false }
+              None => ()
+            }
+            let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { a_err = Some("corrupt_active_posting"); return false } }
+            let ob = match cur.strict_i64(1) { Some(v) => v; None => { a_err = Some("corrupt_active_posting"); return false } }
+            src.a_last_g = g.to_int64()
+            src.a_last_b = ob
+            fetched = fetched + 1
+            match src.bid_map.get(ob) {
+              Some(nb) => src.a_rows.push((g, nb))
+              None => ()
+            }
+            true
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match a_err { Some(e) => Err(e); None => Ok(()) }
+      },
+      allow_full_verify=false,
+      wall_ms=eff_wall,
+    )
+    match rd_res {
+      Ok(()) => {
+        if fetched == 0 || fetched < HISTORY_V3_COMPACT_SCAN_LIMIT {
+          src.a_done = true
+        }
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
+fn HistorySegmentWriter::compact_build_one_seg(
+  self : HistorySegmentWriter,
+  start_idx : Int,
+  end_idx : Int,
+  grp_live : Array[(Int, HistorySidecarFileRec)],
+  grp_tombs : Array[String],
+  eff_wall : Int64,
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader, Array[String]), String] {
+  // Keep total live SQLite connections strictly <= 5 during compaction:
+  // `1 dst_wr` + (`1 hot_writer` if open) + up to `3` or `4` source cold readers.
+  let saved_max_open = self.cold_pool.max_open
+  let src_cap = if self.hot_writer.is_some() { 3 } else { 4 }
+  if self.cold_pool.max_open > src_cap {
+    self.cold_pool.max_open = src_cap
+  }
+  let keep_src_ids : Map[Int64, Bool] = Map::new()
+  for si in start_idx..<(end_idx + 1) {
+    keep_src_ids.set(self.cold_entries[si].id, true)
+  }
+  self.cold_pool.evict_except(keep_src_ids)
+  while self.cold_pool.open_map.length() > src_cap && self.cold_pool.lru_order.length() > 0 {
+    self.cold_pool.evict_one_lru()
+  }
+  let (new_id, new_path, excl_fid) = match v3_alloc_exclusive_seg(self.data, self.manifest.next_seg_id) {
+    Ok(v) => v
+    Err(e) => {
+      self.cold_pool.max_open = saved_max_open
+      return Err(e)
+    }
+  }
+  let dst_wr = match HistorySidecarWriter::open(new_path, self.main_db_path, stop_word=self.stop_word, format_version=HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x
+    Err(e) => {
+      self.cold_pool.max_open = saved_max_open
+      let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+      return Err(e)
+    }
+  }
+  if dst_wr.file_id() != excl_fid {
+    self.record_compact_wal(dst_wr)
+    dst_wr.close_no_ckpt()
+    self.cold_pool.max_open = saved_max_open
+    return Err("seg_id_conflict")
+  }
+  let res = self.compact_build_one_seg_inner(
+    dst_wr, new_id, new_path, excl_fid, start_idx, end_idx, grp_live, grp_tombs,
+    eff_wall, now_ms, deadline_ms, is_cancelled,
+  )
+  self.cold_pool.max_open = saved_max_open
+  match res {
+    Ok((new_entry, bpaths)) => {
+      // `dst_wr` and source cold handles were already closed before validating the dest reader.
+      let new_cold_reader = match open_v3_seg_reader(self.data, new_entry, eff_wall, v3_stop_opened_cb(self.stop_word), false) {
+        Ok(r) => r
+        Err(e) => {
+          let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+          return Err(e)
+        }
+      }
+      // Persist monotonic `next_seg_id` ONLY after destination build + open validation both succeeded,
+      // so a failed build or reader open never leaks `next_seg_id`.
+      let next_m_reserve = manifest_clone(self.manifest)
+      if new_id + 1L > next_m_reserve.next_seg_id {
+        next_m_reserve.next_seg_id = new_id + 1L
+        match write_history_v3_manifest(self.data, next_m_reserve) {
+          Ok(()) => self.manifest = next_m_reserve
+          Err(e) => {
+            close_v3_seg_reader(self.data, new_entry.id, new_cold_reader)
+            let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+            self.poison()
+            return Err(e)
+          }
+        }
+      }
+      Ok((new_entry, new_cold_reader, bpaths))
+    }
+    Err(e) => {
+      self.record_compact_wal(dst_wr)
+      dst_wr.close_no_ckpt()
+      let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+      Err(e)
+    }
+  }
+}
+
+fn HistorySegmentWriter::compact_build_one_seg_inner(
+  self : HistorySegmentWriter,
+  dst_wr : HistorySidecarWriter,
+  new_id : Int64,
+  new_path : String,
+  excl_fid : String,
+  start_idx : Int,
+  end_idx : Int,
+  grp_live : Array[(Int, HistorySidecarFileRec)],
+  grp_tombs : Array[String],
+  eff_wall : Int64,
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Result[(HistoryV3SegmentEntry, Array[String]), String] {
+  // Unpublished staging DB uses synchronous=OFF for speed; finalize_for_cold_immutable switches
+  // back to synchronous=NORMAL + wal_checkpoint(TRUNCATE) + DELETE mode + fsync + .seal before publish.
+  let _ = dst_wr.set_synchronous_off()
+  let _ = dst_wr.ensure_initialized(is_cancelled=is_cancelled)?;
+
+  let mut next_fid = 1L
+  let mut next_bid = 1L
+  let mut f_cnt = 0L
+  let mut f_xor = 0L
+  let mut b_cnt = 0L
+  let mut b_xor = 0L
+  let mut p_cnt = 0L
+  let mut p_xor = 0L
+  let mut ap_cnt = 0L
+  let mut ap_xor = 0L
+  let mut live_cnt = 0
+  let mut tomb_cnt = 0
+  let mut total_blocks = 0L
+  let mut commit_gen = 0L
+  let kway_srcs : Array[V3KWaySrc] = []
+
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
+  // Pass A: copy surviving live files, blocks, and tombstones in logical order (single short write tx).
+  let pass_a = dst_wr.core.write_tx_err(
+    fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+      for src_i in start_idx..<(end_idx + 1) {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(TxAbort::Err(r))
+          None => ()
+        }
+        let ce = self.cold_entries[src_i]
+        let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(TxAbort::Err(wrap_cold_seg_err(ce.id, e)))
+        }
+        let old_fid_to_new : Map[Int64, Int64] = Map::new()
+        let old_bid_to_new : Map[Int64, Int64] = Map::new()
+        for lr in grp_live {
+          if lr.0 != src_i { continue }
+          match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+            Some(r) => return Err(TxAbort::Err(r))
+            None => ()
+          }
+          let rec = lr.1
+          let new_fid = next_fid
+          next_fid = next_fid + 1L
+          let ins_rec = HistorySidecarFileRec::{ ..rec, fid: new_fid, status: 0, commit_gen: 1L }
+          insert_file_row_tx(tx, ins_rec)?;
+          f_cnt = f_cnt + 1L
+          f_xor = f_xor ^ history_file_hash64(ins_rec)
+          live_cnt = live_cnt + 1
+          old_fid_to_new.set(rec.fid, new_fid)
+        }
+        if old_fid_to_new.length() == 0 {
+          continue
+        }
+        let mut src_has_blocks = false
+        let mut dst_err : Option[String] = None
+        let src_res = sr.core.run_verified_read(
+          now_ms, deadline_ms, is_cancelled,
+          fn(_m : HistorySidecarMeta) -> Result[Unit, String] {
+            let mut blk_err : Option[String] = None
+            match sr.core.db.each_row_args_while(
+              "SELECT bid, fid, byte_off, byte_len, start_entry, entry_count, read_state, unindexed FROM blocks ORDER BY bid ASC",
+              [],
+              fn(cur : sql_db::RowCursor) -> Bool {
+                match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                  Some(r) => { blk_err = Some(r); return false }
+                  None => ()
+                }
+                match read_block_span_cursor(cur) {
+                  Some(b) => {
+                    let nf = match old_fid_to_new.get(b.fid) {
+                      Some(v) => v
+                      None => return true
+                    }
+                    let new_bid = next_bid
+                    next_bid = next_bid + 1L
+                    let nb = HistoryBlockSpan::{ ..b, bid: new_bid, fid: nf }
+                    if take_compact_dst_fail_once() {
+                      dst_err = Some("database disk image is malformed")
+                      return false
+                    }
+                    match insert_block_row_tx(tx, nb) {
+                      Ok(()) => {
+                        b_cnt = b_cnt + 1L
+                        b_xor = b_xor ^ history_block_hash64(nb)
+                        total_blocks = total_blocks + 1L
+                        old_bid_to_new.set(b.bid, new_bid)
+                        src_has_blocks = true
+                        true
+                      }
+                      Err(TxAbort::Err(e)) | Err(TxAbort::Conflict(e)) | Err(TxAbort::Rebuild(e)) => {
+                        dst_err = Some(e)
+                        false
+                      }
+                    }
+                  }
+                  None => { blk_err = Some("corrupt_block_row"); false }
+                }
+              },
+            ) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+            match blk_err { Some(e) => Err(e); None => Ok(()) }
+          },
+          allow_full_verify=false,
+          wall_ms=eff_wall,
+        )
+        match dst_err {
+          Some(de) => return Err(TxAbort::Err("compact_dst_err:" + de))
+          None => ()
+        }
+        match src_res {
+          Ok(()) => ()
+          Err(e) => return Err(TxAbort::Err(wrap_cold_seg_err(self.cold_entries[src_i].id, e)))
+        }
+        if src_has_blocks {
+          kway_srcs.push(V3KWaySrc::{
+            src_i,
+            bid_map: old_bid_to_new,
+            p_rows: [],
+            p_idx: 0,
+            p_done: false,
+            p_last_g: -1L,
+            p_last_ch: -1L,
+            a_rows: [],
+            a_idx: 0,
+            a_done: false,
+            a_last_g: -1L,
+            a_last_b: -1L,
+          })
+        }
+      }
+      for p in grp_tombs {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(TxAbort::Err(r))
+          None => ()
+        }
+        let new_fid = next_fid
+        next_fid = next_fid + 1L
+        let tomb = HistorySidecarFileRec::{
+          fid: new_fid, path: p, runtime: "", is_zst: false, dev: 0L, ino: 0L,
+          indexed_size: 0L, observed_size: 0L, mtime_ms: 0L, mtime_nsec: 0,
+          ctime_ms: 0L, ctime_nsec: 0, head_crc: 0L, tail_crc: 0L, prefix_crc: 0L,
+          total_entries: 0L, end_read_state: "", trust_level: 0, status: 2,
+          commit_gen: 1L, updated_at: 0L,
+        }
+        insert_file_row_tx(tx, tomb)?;
+        f_cnt = f_cnt + 1L
+        f_xor = f_xor ^ history_file_hash64(tomb)
+        tomb_cnt = tomb_cnt + 1
+      }
+      let new_sealed = history_sealed_limit_for_next_bid(next_bid)
+      commit_gen = commit_gen + 1L
+      let meta_a = HistorySidecarMeta::{
+        format_version: HISTORY_SIDECAR_FORMAT_V3,
+        parser_tag: HISTORY_PARSER_TAG,
+        commit_gen,
+        ready: kway_srcs.length() == 0,
+        next_fid,
+        next_bid,
+        sealed_max_chunk: new_sealed,
+        sealing_chunk: -1L,
+        files_count: f_cnt,
+        files_xor: f_xor,
+        blocks_count: b_cnt,
+        blocks_xor: b_xor,
+        postings_count: p_cnt,
+        postings_xor: p_xor,
+        active_postings_count: ap_cnt,
+        active_postings_xor: ap_xor,
+      }
+      match write_history_meta_all(tx, meta_a) {
+        Ok(()) => {
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          enter_commit()
+          Ok((commit_gen, dv, tx.total_changes(), compute_history_meta_crc(meta_a).to_string(), meta_a))
+        }
+        Err(e) => Err(TxAbort::Err(e)),
+      }
+    },
+    history_tx_abort_sql,
+    fn(v : (Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+      let (gen, dv, tc, crc, pmeta) = v
+      dst_wr.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
+      dst_wr.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+    },
+  )
+  match pass_a {
+    Ok(_) => ()
+    Err(TxAbort::Err(e)) => return Err(e)
+    Err(TxAbort::Conflict(r)) | Err(TxAbort::Rebuild(r)) => return Err(r)
+  }
+
+  // Pass B: true k-way merge in primary-key `(gram, chunk)` / `(gram, bid)` order (zero temp sort!).
+  // Commits small batches of `HISTORY_V3_COMPACT_GRAM_BATCH` grams, checking stop/deadline/yield between batches.
+  let new_sealed = history_sealed_limit_for_next_bid(next_bid)
+  let mut kway_done = kway_srcs.length() == 0
+  while !kway_done {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    let batch_p_rows : Array[PostingWriteRow] = []
+    let batch_ap_rows : Array[ActivePostingRow] = []
+    let mut batch_grams = 0
+    let mut batch_p_cnt = 0L
+    let mut batch_p_xor = 0L
+    let mut batch_ap_cnt = 0L
+    let mut batch_ap_xor = 0L
+    let cur_bids : Array[Int64] = []
+    let cur_locs : Array[Int] = []
+
+    while batch_grams < HISTORY_V3_COMPACT_GRAM_BATCH {
+      if (batch_grams & 15) == 0 && batch_grams > 0 {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+      }
+      let mut min_g = -1
+      for ks in kway_srcs {
+        let need_p = !ks.p_done && ks.p_idx >= ks.p_rows.length()
+        let need_a = !ks.a_done && ks.a_idx >= ks.a_rows.length()
+        if need_p || need_a {
+          let ce = self.cold_entries[ks.src_i]
+          let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+            Ok(x) => x
+            Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+          }
+          if need_p {
+            match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
+          if need_a {
+            match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
+        }
+        if ks.p_idx < ks.p_rows.length() {
+          let g = ks.p_rows[ks.p_idx].0
+          if min_g < 0 || g < min_g { min_g = g }
+        }
+        if ks.a_idx < ks.a_rows.length() {
+          let g = ks.a_rows[ks.a_idx].0
+          if min_g < 0 || g < min_g { min_g = g }
+        }
+      }
+      if min_g < 0 {
+        kway_done = true
+        break
+      }
+      cur_bids.clear()
+      for ks in kway_srcs {
+        let ce = self.cold_entries[ks.src_i]
+        while true {
+          if !ks.p_done && ks.p_idx >= ks.p_rows.length() {
+            let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+              Ok(x) => x
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+            match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
+          if ks.p_idx >= ks.p_rows.length() || ks.p_rows[ks.p_idx].0 != min_g {
+            break
+          }
+          let (_, ch, blob) = ks.p_rows[ks.p_idx]
+          ks.p_idx = ks.p_idx + 1
+          match history_posting_decode(min_g, ch, blob) {
+            Ok(cp) => {
+              let old_bids : Array[Int64] = []
+              if !history_posting_append_bids(ch, cp, old_bids) {
+                return Err(wrap_cold_seg_err(ce.id, "corrupt_posting"))
+              }
+              for ob in old_bids {
+                match ks.bid_map.get(ob) {
+                  Some(nb) => cur_bids.push(nb)
+                  None => ()
+                }
+              }
+            }
+            Err(_) => return Err(wrap_cold_seg_err(ce.id, "corrupt_posting"))
+          }
+        }
+        while true {
+          if !ks.a_done && ks.a_idx >= ks.a_rows.length() {
+            let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+              Ok(x) => x
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+            match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
+          if ks.a_idx >= ks.a_rows.length() || ks.a_rows[ks.a_idx].0 != min_g {
+            break
+          }
+          let nb = ks.a_rows[ks.a_idx].1
+          ks.a_idx = ks.a_idx + 1
+          cur_bids.push(nb)
+        }
+      }
+      if cur_bids.length() > 0 {
+        sort_i64_in_place(cur_bids)
+        let mut bi = 0
+        let n_b = cur_bids.length()
+        while bi < n_b {
+          let first_b = cur_bids[bi]
+          let out_ch = first_b >> HISTORY_CHUNK_SHIFT
+          if out_ch <= new_sealed {
+            cur_locs.clear()
+            let mut prev_loc = -1
+            while bi < n_b && (cur_bids[bi] >> HISTORY_CHUNK_SHIFT) == out_ch {
+              let loc = (cur_bids[bi] & HISTORY_CHUNK_MASK).to_int()
+              if loc != prev_loc {
+                prev_loc = loc
+                cur_locs.push(loc)
+              }
+              bi = bi + 1
+            }
+            if cur_locs.length() > 0 {
+              let (blob, crc) = history_posting_encode(min_g, out_ch, cur_locs)
+              batch_p_rows.push(PostingWriteRow::{ gram: min_g.to_int64(), chunk: out_ch, data: blob })
+              batch_p_cnt = batch_p_cnt + 1L
+              batch_p_xor = batch_p_xor ^ posting_row_hash64(min_g, out_ch, crc)
+            }
+          } else {
+            let mut prev_b = -1L
+            while bi < n_b {
+              let nb = cur_bids[bi]
+              if nb != prev_b {
+                prev_b = nb
+                batch_ap_rows.push(ActivePostingRow::{ gram: min_g.to_int64(), bid: nb })
+                batch_ap_cnt = batch_ap_cnt + 1L
+                batch_ap_xor = batch_ap_xor ^ history_active_posting_hash64(min_g, nb)
+              }
+              bi = bi + 1
+            }
+          }
+        }
+      }
+      batch_grams = batch_grams + 1
+    }
+
+    let is_final = kway_done
+    p_cnt = p_cnt + batch_p_cnt
+    p_xor = p_xor ^ batch_p_xor
+    ap_cnt = ap_cnt + batch_ap_cnt
+    ap_xor = ap_xor ^ batch_ap_xor
+    commit_gen = commit_gen + 1L
+    let batch_res = dst_wr.core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+        if batch_p_rows.length() > 0 {
+          let chunk_buf : Array[PostingWriteRow] = []
+          for r in batch_p_rows {
+            chunk_buf.push(r)
+            if chunk_buf.length() >= 16 {
+              match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                Some(e) => return Err(TxAbort::Err(e))
+                None => ()
+              }
+              flush_posting_writes(tx, chunk_buf, false, is_active=false)?;
+            }
+          }
+          if chunk_buf.length() > 0 {
+            flush_posting_writes(tx, chunk_buf, false, is_active=false)?;
+          }
+        }
+        if batch_ap_rows.length() > 0 {
+          let ap_buf : Array[ActivePostingRow] = []
+          for r in batch_ap_rows {
+            ap_buf.push(r)
+            if ap_buf.length() >= 256 {
+              match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                Some(e) => return Err(TxAbort::Err(e))
+                None => ()
+              }
+              flush_active_posting_rows(tx, ap_buf)?;
+            }
+          }
+          if ap_buf.length() > 0 {
+            flush_active_posting_rows(tx, ap_buf)?;
+          }
+        }
+        let next_meta = HistorySidecarMeta::{
+          format_version: HISTORY_SIDECAR_FORMAT_V3,
+          parser_tag: HISTORY_PARSER_TAG,
+          commit_gen,
+          ready: is_final,
+          next_fid,
+          next_bid,
+          sealed_max_chunk: new_sealed,
+          sealing_chunk: -1L,
+          files_count: f_cnt,
+          files_xor: f_xor,
+          blocks_count: b_cnt,
+          blocks_xor: b_xor,
+          postings_count: p_cnt,
+          postings_xor: p_xor,
+          active_postings_count: ap_cnt,
+          active_postings_xor: ap_xor,
+        }
+        match write_history_meta_all(tx, next_meta) {
+          Ok(()) => {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            enter_commit()
+            Ok((commit_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
+          }
+          Err(e) => Err(TxAbort::Err(e)),
+        }
+      },
+      history_tx_abort_sql,
+      fn(v : (Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+        let (gen, dv, tc, crc, pmeta) = v
+        dst_wr.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
+        dst_wr.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+      },
+    )
+    match batch_res {
+      Ok(_) => ()
+      Err(TxAbort::Err(e)) => return Err(e)
+      Err(TxAbort::Conflict(r)) | Err(TxAbort::Rebuild(r)) => return Err(r)
+    }
+  }
+
+  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  match dst_wr.finalize_for_cold_immutable(wall_ms=eff_wall, force_sync_fsync=true, is_cancelled=is_cancelled)? {
+    true => ()
+    false => return Err("seal_checkpoint_busy")
+  }
+  let new_fid = dst_wr.file_id()
+  if new_fid != excl_fid || sql_db::file_id_of(new_path) != Some(excl_fid) || history_wal_size_status(new_path) != Ok(0L) || !history_sidecar_seal_valid_for_file(new_path, excl_fid, wall_ms=eff_wall) {
+    return Err("seal_file_changed")
+  }
+  // Close target writer and release finished source cold handles BEFORE caller opens dest reader
+  // so true SQLite connection peak stays strictly <= 5.
+  self.record_compact_wal(dst_wr)
+  dst_wr.close_no_ckpt()
+  self.cold_pool.close_all()
+  let new_entry = HistoryV3SegmentEntry::{
+    id: new_id,
+    sealed: true,
+    files: live_cnt,
+    live_blocks: total_blocks,
+    chunks: new_sealed + 1L,
+    tombstones: tomb_cnt,
+    file_id: excl_fid,
+  }
+  let bpaths : Array[String] = []
+  for lr in grp_live { bpaths.push(lr.1.path) }
+  for tp in grp_tombs { bpaths.push(tp) }
+  Ok((new_entry, bpaths))
+}
+
+fn v3_est_file_bytes(seg_sz : Int64, file_blks : Int64, seg_tot_blks : Int64) -> Int64 {
+  if file_blks <= 0L || seg_sz <= 0L {
+    return 0L
+  }
+  if seg_tot_blks <= 0L || file_blks >= seg_tot_blks {
+    return seg_sz
+  }
+  (seg_sz * file_blks + seg_tot_blks - 1L) / seg_tot_blks
+}
+
+fn v3_simulate_pack_out_segs(
+  surv_items : Array[(Int64, Int64)],
+  max_seg_blocks : Int64,
+  max_bytes : Int64,
+) -> Int {
+  if surv_items.length() == 0 {
+    return 1
+  }
+  let mut out_segs = 1
+  let mut cur_len = 0
+  let mut cur_blks = 0L
+  let mut cur_bytes = 0L
+  for item in surv_items {
+    let (b, eb) = item
+    if cur_len > 0 && (cur_blks + b > max_seg_blocks || cur_bytes + eb > max_bytes) {
+      out_segs = out_segs + 1
+      cur_len = 0
+      cur_blks = 0L
+      cur_bytes = 0L
+    }
+    cur_len = cur_len + 1
+    cur_blks = cur_blks + b
+    cur_bytes = cur_bytes + eb
+  }
+  out_segs
+}
+
+fn v3_compact_window_key(first_seg_id : Int64, win_len : Int) -> String {
+  first_seg_id.to_string() + ":" + win_len.to_string()
+}
+
+/// Bounded compaction policy: only compacts 2..4 contiguous cold segments when cold segment count
+/// exceeds `HISTORY_V3_COMPACT_MAX_COLD_SEGS` or tombstone ratio is high.
+/// Simulates exact whole-file greedy bin-packing (respecting `max_blocks` and `max_bytes`) so
+/// windows that cannot actually shrink segment count are skipped.
+/// Records timed-out or cancelled windows in `compact_cooldown_until` (shrinking `4 -> 2` when
+/// `win_len > 2`), returning `Ok(false)` once all feasible windows are cooled down.
+pub fn HistorySegmentWriter::compact_if_needed(
+  self : HistorySegmentWriter,
+  wall_ms~ : Int64 = 0L,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_fg_yield~ : Option[() -> Bool] = None,
+) -> Result[Bool, String] {
+  // Latch foreground-read yield inside the cancel callback so a short foreground read that ends
+  // right before `compact_cold_range` returns never causes false failure/backoff penalties.
+  let fg_yield_latched : Array[Bool] = [false]
+  let was_fg_yield = self.compact_state.last_yielded_fg
+  let fg_yielded_now = fn() -> Bool {
+    if fg_yield_latched[0] { return true }
+    match is_fg_yield {
+      Some(f) => {
+        if f() {
+          fg_yield_latched[0] = true
+          self.compact_state.last_yielded_fg = true
+          true
+        } else {
+          false
+        }
+      }
+      None => false
+    }
+  }
+  let eff_cancelled : Option[() -> Bool] = match (is_cancelled, is_fg_yield) {
+    (Some(c), Some(_)) => Some(fn() -> Bool {
+      if fg_yielded_now() { return true }
+      c()
+    })
+    (Some(c), None) => Some(c)
+    (None, Some(_)) => Some(fn() -> Bool { fg_yielded_now() })
+    (None, None) => None
+  }
+  let n_cold = self.cold_entries.length()
+  if n_cold < HISTORY_V3_COMPACT_BATCH_MIN {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
+    return Ok(false)
+  }
+  let mut total_live = 0
+  let mut total_tomb = 0
+  for ce in self.cold_entries {
+    total_live = total_live + ce.files
+    total_tomb = total_tomb + ce.tombstones
+  }
+  let too_many_segs = n_cold > HISTORY_V3_COMPACT_MAX_COLD_SEGS
+  let high_tombstones = n_cold >= 4 && total_tomb > 0 && total_tomb * 2 >= total_live
+  if !too_many_segs && !high_tombstones {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
+    return Ok(false)
+  }
+  let cur_sig = v3_cold_sig_of(self.cold_entries)
+  if cur_sig != "" && self.compact_state.no_progress_sig == cur_sig {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
+    return Ok(false)
+  }
+  let cur_now = fn() -> Int64 {
+    match now_ms {
+      Some(f) => f()
+      None => host_shim::now_ms()
+    }
+  }
+  let earliest_compact_due = fn(now_v : Int64) -> Int64 {
+    let mut best = 0L
+    if self.compact_state.backoff_until_ms > now_v {
+      best = self.compact_state.backoff_until_ms
+    }
+    for k in self.compact_state.cooldown_until.keys() {
+      match self.compact_state.cooldown_until.get(k) {
+        Some(until) if until > now_v && (best == 0L || until < best) => {
+          best = until
+        }
+        _ => ()
+      }
+    }
+    best
+  }
+  let start_now = cur_now()
+  if start_now < self.compact_state.backoff_until_ms {
+    self.compact_state.last_yielded_fg = false
+    if too_many_segs {
+      self.compact_state.next_due_ms = earliest_compact_due(start_now)
+    }
+    return Ok(false)
+  }
+  if was_fg_yield && start_now < self.compact_state.next_due_ms {
+    return Ok(false)
+  }
+  self.compact_state.last_yielded_fg = false
+  let dyn_cd = n_cold.to_int64() * 60_000L
+  let cd_ms = if dyn_cd > HISTORY_V3_COMPACT_COOLDOWN_MS { dyn_cd } else { HISTORY_V3_COMPACT_COOLDOWN_MS }
+  let expired_keys : Array[String] = []
+  for k in self.compact_state.cooldown_until.keys() {
+    match self.compact_state.cooldown_until.get(k) {
+      Some(until) if until <= start_now => expired_keys.push(k)
+      _ => ()
+    }
+  }
+  for k in expired_keys {
+    let _ = self.compact_state.cooldown_until.remove(k)
+  }
+  let is_cooled_down = fn(s_idx : Int, win_len : Int) -> Bool {
+    let wkey = v3_compact_window_key(self.cold_entries[s_idx].id, win_len)
+    match self.compact_state.cooldown_until.get(wkey) {
+      Some(until) => until > start_now
+      None => false
+    }
+  }
+  let cool_window = fn(wkey : String) -> Unit {
+    if self.compact_state.cooldown_until.length() >= 256 && !self.compact_state.cooldown_until.contains(wkey) {
+      let ks = self.compact_state.cooldown_until.keys()
+      if ks.length() > 0 {
+        let _ = self.compact_state.cooldown_until.remove(ks[0])
+      }
+    }
+    self.compact_state.cooldown_until.set(wkey, cur_now() + cd_ms)
+  }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let cap_win = if self.compact_state.max_window < HISTORY_V3_COMPACT_BATCH_MIN {
+    HISTORY_V3_COMPACT_BATCH_MIN
+  } else if self.compact_state.max_window > HISTORY_V3_COMPACT_BATCH_MAX {
+    HISTORY_V3_COMPACT_BATCH_MAX
+  } else {
+    self.compact_state.max_window
+  }
+  let max_win = if n_cold < cap_win { n_cold } else { cap_win }
+  let max_seg_blocks = self.max_chunks * (1L << HISTORY_CHUNK_SHIFT)
+  let seg_bytes : Array[Int64] = []
+  for ce in self.cold_entries {
+    let sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, ce.id)) {
+      Some((_, b, _)) => b
+      None => 0L
+    }
+    seg_bytes.push(sz)
+  }
+
+  // Load exact per-file `(path, block_count)` from each cold segment via bounded LRU pool.
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
+  let newest_seg_of : Map[String, Int] = Map::new()
+  let oldest_live_of : Map[String, Int] = Map::new()
+  let seg_live_paths : Array[Array[(String, Int64)]] = []
+  let seg_total_blocks : Array[Int64] = []
+  let seg_tomb_paths : Array[Array[String]] = []
+  for si in 0..<n_cold {
+    match history_check_stop(now_ms, deadline_ms, eff_cancelled) {
+      Some(r) => {
+        if r == "cancelled" && fg_yield_latched[0] {
+          if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+          return Ok(false)
+        }
+        if r == "deadline_exceeded" || r == "cancelled" {
+          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+          if too_many_segs {
+            self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+          }
+          return Ok(false)
+        }
+        return Err(r)
+      }
+      None => ()
+    }
+    let ce = self.cold_entries[si]
+    let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+      Ok(x) => x
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
+      }
+      Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
+        self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+        if too_many_segs {
+          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+        }
+        return Ok(false)
+      }
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
+    let (live, tombs) = match sr.list_segment_file_blocks(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=eff_cancelled) {
+      Ok(v) => v
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
+      }
+      Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
+        self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+        if too_many_segs {
+          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+        }
+        return Ok(false)
+      }
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
+    let mut tot_b = 0L
+    for item in live {
+      let (p, b) = item
+      tot_b = tot_b + b
+      newest_seg_of.set(p, si)
+      if !oldest_live_of.contains(p) {
+        oldest_live_of.set(p, si)
+      }
+    }
+    for tp in tombs {
+      newest_seg_of.set(tp, si)
+    }
+    seg_live_paths.push(live)
+    seg_total_blocks.push(tot_b)
+    seg_tomb_paths.push(tombs)
+  }
+  let hot_shadows : Map[String, Bool] = Map::new()
+  match self.hot_writer {
+    Some(hw) => {
+      let (hlive, htombs) = hw.list_segment_files()?
+      for rec in hlive { hot_shadows.set(rec.path, true) }
+      for tp in htombs { hot_shadows.set(tp, true) }
+    }
+    None => ()
+  }
+
+  let run_compact_range = fn(s_idx : Int, e_idx : Int) -> Result[Bool, String] {
+    let wlen = e_idx - s_idx + 1
+    let wkey = v3_compact_window_key(self.cold_entries[s_idx].id, wlen)
+    let res = self.compact_cold_range(s_idx, e_idx, wall_ms=eff_wall, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=eff_cancelled)
+    match res {
+      Ok(true) => {
+        self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_entries))
+        res
+      }
+      Ok(false) => {
+        cool_window(wkey)
+        self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
+        if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
+          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+        }
+        if too_many_segs {
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+        }
+        res
+      }
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        // Foreground-read yield must never burn compaction budget, shrink window, or enter 60s cooldown.
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
+      }
+      Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
+        if wlen > HISTORY_V3_COMPACT_BATCH_MIN {
+          self.compact_state.max_window = HISTORY_V3_COMPACT_BATCH_MIN
+        }
+        cool_window(wkey)
+        self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
+        if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
+          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+          }
+          return Ok(false)
+        }
+        if too_many_segs {
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+        }
+        res
+      }
+      Err(e) => {
+        if e.starts_with("cold_seg_corrupt:") {
+          cool_window(wkey)
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+          }
+          return Err(e)
+        }
+        if !self.poisoned {
+          cool_window(wkey)
+          self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
+          if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
+            self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+            if too_many_segs {
+              self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+            }
+            return Ok(false)
+          }
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+          }
+        }
+        res
+      }
+    }
+  }
+
+  // Score candidate windows (win = max_win..2):
+  //   1) Skip windows currently in cooldown.
+  //   2) Pure-dead windows (`est_out == 0`) first (instant zero-rewrite delete!).
+  //   3) Always simulate exact whole-file greedy bin-packing matching `compact_cold_range`
+  //      (no `chunks`-sum shortcut that ignores tail blocks) and keep only `est_out < win`.
+  let mut best_start = -1
+  let mut best_win = 0
+  let mut best_reduction = -1
+  let mut best_is_pure_dead = false
+  let mut best_surv_blocks = 9223372036854775807L
+  let win_order : Array[Int] = []
+  let mut w0 = max_win
+  while w0 >= HISTORY_V3_COMPACT_BATCH_MIN {
+    win_order.push(w0)
+    w0 = w0 - 1
+  }
+  let abs_max_win = if n_cold < HISTORY_V3_COMPACT_BATCH_MAX { n_cold } else { HISTORY_V3_COMPACT_BATCH_MAX }
+  let mut w1 = max_win + 1
+  while w1 <= abs_max_win {
+    win_order.push(w1)
+    w1 = w1 + 1
+  }
+  let mut skipped_cooldown = false
+  for win in win_order {
+    if win > max_win && best_start >= 0 {
+      break
+    }
+    for s in 0..<(n_cold - win + 1) {
+      if is_cooled_down(s, win) {
+        skipped_cooldown = true
+        continue
+      }
+      let e = s + win - 1
+      let mut surv_files = 0
+      let mut surv_tombs = 0
+      let mut est_surv_blks = 0L
+      let surv_items : Array[(Int64, Int64)] = []
+      for j in s..<(e + 1) {
+        let denom = if seg_total_blocks[j] > 0L { seg_total_blocks[j] } else { self.cold_entries[j].live_blocks }
+        let lp = seg_live_paths[j]
+        for item in lp {
+          let (p, b) = item
+          if !hot_shadows.contains(p) && newest_seg_of.get(p) == Some(j) {
+            surv_files = surv_files + 1
+            est_surv_blks = est_surv_blks + b
+            surv_items.push((b, v3_est_file_bytes(seg_bytes[j], b, denom)))
+          }
+        }
+        for tp in seg_tomb_paths[j] {
+          if !hot_shadows.contains(tp) && newest_seg_of.get(tp) == Some(j) {
+            match oldest_live_of.get(tp) {
+              Some(oi) if oi < s => surv_tombs = surv_tombs + 1
+              _ => ()
+            }
+          }
+        }
+      }
+      let pure_dead = surv_files == 0 && surv_tombs == 0
+      let est_out = if pure_dead {
+        0
+      } else {
+        v3_simulate_pack_out_segs(surv_items, max_seg_blocks, self.max_bytes)
+      }
+      let reduction = win - est_out
+      if reduction <= 0 {
+        continue
+      }
+      let better_best = if pure_dead && !best_is_pure_dead {
+        true
+      } else if !pure_dead && best_is_pure_dead {
+        false
+      } else if reduction != best_reduction {
+        reduction > best_reduction
+      } else {
+        est_surv_blks < best_surv_blocks
+      }
+      if better_best {
+        best_start = s
+        best_win = win
+        best_reduction = reduction
+        best_is_pure_dead = pure_dead
+        best_surv_blocks = est_surv_blks
+      }
+    }
+  }
+  if best_start >= 0 {
+    return run_compact_range(best_start, best_start + best_win - 1)
+  }
+  if high_tombstones {
+    let mut tomb_start = -1
+    let mut best_tomb = -1
+    for s in 0..<(n_cold - HISTORY_V3_COMPACT_BATCH_MIN + 1) {
+      if is_cooled_down(s, HISTORY_V3_COMPACT_BATCH_MIN) {
+        skipped_cooldown = true
+        continue
+      }
+      let mut t_sum = 0
+      for j in s..<(s + HISTORY_V3_COMPACT_BATCH_MIN) {
+        t_sum = t_sum + self.cold_entries[j].tombstones
+      }
+      if t_sum > best_tomb {
+        best_tomb = t_sum
+        tomb_start = s
+      }
+    }
+    if tomb_start >= 0 && best_tomb > 0 {
+      return run_compact_range(tomb_start, tomb_start + HISTORY_V3_COMPACT_BATCH_MIN - 1)
+    }
+  }
+  if too_many_segs && skipped_cooldown {
+    self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+  } else {
+    if !skipped_cooldown && cur_sig != "" {
+      self.compact_state.no_progress_sig = cur_sig
+    }
+    self.compact_state.next_due_ms = 0L
+  }
+  Ok(false)
+}

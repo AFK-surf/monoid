@@ -96,7 +96,7 @@ test "w181 restore settlement carries other stations through deletion, absent an
 fn w181_clear(c : ClientCore, n : Int) -> Unit {
   for k in 0..<n {
     for thread in [1, 3] {
-      let (changed, ids) = wpk_ok(c.show_read_asked_ids(pa_station(k), thread, 10), "optimistic read")
+      let (changed, ids) = wpk_ok(c.show_read_asked_ids(pa_station(k), thread.to_int64(), 10L), "optimistic read")
       gp_must(changed && ids.length() == 1, "one row cleared")
       c.mark_thread_rows_dirty(pa_station(k), thread)
     }
@@ -110,7 +110,7 @@ test "w181 unread undo keeps unrelated Arc entries" {
     let initial = w181_read(c)
     w181_clear(c, n)
     let cleared = w181_read(c)
-    gp_must(c.undo_read_asked().length() == n * 2, "undo")
+    gp_must(match c.undo_read_asked() { sql::SqlResult::Ok(xs) => xs.length() == n * 2; sql::SqlResult::Err(_) => false }, "undo")
     for k in n..<29 { gp_must(c.rows_memo.has_list_counts(pa_station(k)), "unrelated count") }
     gp_must(c.chats_windows.arc_folders.length() == 29 - n && c.chats_windows.arc_tops.length() > 0, "only touched folders")
     c.rows_memo.reset_counters()
@@ -135,7 +135,7 @@ test "w181 unread undo cannot cover an intervening write" {
   ids.set("s0c0", true)
   let touched : Map[String, Map[String, Bool]] = Map::new()
   touched.set(pa_station(0), ids)
-  c.opened_over_undo_unread(touched, [(pa_station(0), "s0c0", 1)], first, opened_chat_gen(c.db), observed, 1L)
+  c.opened_over_undo_unread(touched, [(pa_station(0), "s0c0", 1L)], first, opened_chat_gen(c.db), observed, 1L)
   let value = w181_read(c)
   gp_must(mkst_int(c.db, "SELECT sum(unread) FROM chat WHERE id IN ('s0c0','s1c0')") == 0, "both writes landed")
   gp_must(old.contains("\"id\":\"s1c0\""), "second row visible")
@@ -151,11 +151,11 @@ test "w181 unread undo restores filtered and grouped lists" {
     let (c, s) = carry_list_core()
     let initial = carry_list_read(c, c.rows_memo, mode)
     for k in 0..<2 {
-      gp_must(wpk_ok(c.show_read_asked(pa_station(k), 1, 10), "clear"), "cleared")
+      gp_must(wpk_ok(c.show_read_asked(pa_station(k), 1L, 10L), "clear"), "cleared")
       c.mark_thread_rows_dirty(pa_station(k), 1)
     }
     let cleared = carry_list_read(c, c.rows_memo, mode)
-    gp_must(c.undo_read_asked().length() == 2, "both restored")
+    gp_must(match c.undo_read_asked() { sql::SqlResult::Ok(xs) => xs.length() == 2; sql::SqlResult::Err(_) => false }, "both restored")
     let got = carry_compare(c, s, mode)
     gp_must(initial == got && cleared != got, mode + " restored")
     s.dispose()

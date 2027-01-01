@@ -188,6 +188,12 @@ test "tools: a call past its 15 s request or 60 s whole deadline ends by the cal
   }
   let a = tools.call(WS, locked(), get, "{\"id\":\"ENG-1\"}", env(f.net(), long_vault))
   ck(a.is_error && a.text == "timeout: the call took longer than 60000 ms" && f.dials.length() == 0, "60 s: " + a.text)
+  let (n, _) = match tools.found(WS, locked(), get) { Ok(p) => p; Err(e) => panic(e) }
+  let custom_run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env: env(f.net(), fn(_p, k, h) { token(k, h) }), given: [], deadline: c.now, budget_ms: 12345L, signalled: 0, fx: None, chat: None, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+  match custom_run.over() {
+    Some(Ran::Answered(proto::InvokeResult::Err("timeout", msg))) => ck(msg == "the call took longer than 12345 ms", "custom budget_ms msg: " + msg)
+    _ => panic("expected custom budget_ms timeout")
+  }
   remove_tree(data)
 }
 
@@ -223,7 +229,7 @@ fn run_held(tools : PluginTools, name : String, args : String, env : CallEnv) ->
     Ok(f) => f
     Err(why) => panic(why)
   }
-  let run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None }
+  let run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, budget_ms: CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   let inst = match run.start(wasm) {
     Ok(i) => i
     Err(_) => panic("start")
@@ -505,7 +511,7 @@ test "egress: a step's reads are on their way together, answered in their order 
   let m = proto::Manifest::{ ..m, limits: proto::Limits::{ ..m.limits, max_concurrent_ops: 5L } }
   let log : Array[String] = []
   let env = CallEnv::{ secret: fn(_p, k, h) { token(k, h) }, net: cutting(log, 0, fn() { () }), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } }
-  let run = Run::{ tools, ws: WS, id: "monoid.example.tool-linear", m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None }
+  let run = Run::{ tools, ws: WS, id: "monoid.example.tool-linear", m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: CALL_DEADLINE_MS, budget_ms: CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   let ask = fn(id : Int64, method : String, to : String, secret : String) { proto::Effect::HttpRequest(id, method, to, [], "", secret, proto::BODY_UTF8) }
   let at = "https://api.linear.app/v1/"
   let out = run.perform_all([ask(1L, "GET", at + "a", "api_token"), ask(2L, "GET", "https://evil.example.com/b", ""), ask(3L, "GET", at + "c", ""), ask(4L, "POST", at + "d", ""), ask(5L, "GET", at + "e", ""), ask(6L, "GET", at + "f", "")])

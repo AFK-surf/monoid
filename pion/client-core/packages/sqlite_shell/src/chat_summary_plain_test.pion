@@ -51,11 +51,22 @@ fn csp_before(db : sql::Sql) -> Map[String, String] {
   out
 }
 
-/// `targets` answered alike with the index and without it, in a list small enough for point reads and in one that is
-/// scanned. Returns how many records were read whole.
+/// Active rows keyed by id: `(led == 1, raw_json)`.
+fn csp_rows_by_id(db : sql::Sql) -> Map[String, (Bool, String)] {
+  let out : Map[String, (Bool, String)] = Map::new()
+  for r in cor_ok(db.all("SELECT id, coalesce(led, 0) = 1, json FROM chat WHERE station = 'ws/a' AND archived = 0")) {
+    out.set(sql::col_text(r, 0), (sql::col_int(r, 1) == 1, sql::col_text(r, 2)))
+  }
+  out
+}
+
+/// With `chat_summary_plain` ready, all `led = 1` rows match `without` and `before` verbatim while `led = 0` or `NULL`
+/// rows return `Some(c.json)` (avoiding `c.made` after `c.json`). Without the index, every row matches `before`.
+/// Returns how many records were read whole.
 fn csp_same(s : SqliteShell, db : sql::Sql, targets : Array[(String, String)], what : String) -> Int {
   let mut whole = 0
   let before = csp_before(db)
+  let raw_by_id = csp_rows_by_id(db)
   let few : Array[(String, String)] = []
   for t in targets { if few.length() < 24 { few.push(t) } }
   for group in [few, targets] {
@@ -66,13 +77,28 @@ fn csp_same(s : SqliteShell, db : sql::Sql, targets : Array[(String, String)], w
     db.verified_tables.set(CSP_INDEX, true)
     csp_must(!still, what + ": reads without the index")
     for i in 0..<group.length() {
-      csp_must(with_index[i] == without[i], what + ": " + group[i].1 + "\n" + with_index[i] + "\n" + without[i])
-      if with_index[i] != "(no row)" {
-        let cut = with_index[i].index_of("\n")
-        let id = with_index[i].slice(0, cut)
-        csp_must(before.get(id) == Some(with_index[i].slice(cut + 1, with_index[i].length())), what + ": as before for " + id)
+      if with_index[i] == "(no row)" {
+        csp_must(without[i] == "(no row)", what + ": absent parity for " + group[i].1)
+        continue
       }
-      if group.length() == targets.length() && !with_index[i].ends_with("\n(none)") && with_index[i] != "(no row)" { whole += 1 }
+      let cut = with_index[i].index_of("\n")
+      let id = with_index[i].slice(0, cut)
+      let got_rec = with_index[i].slice(cut + 1, with_index[i].length())
+      let wo_cut = without[i].index_of("\n")
+      let wo_id = without[i].slice(0, wo_cut)
+      let wo_rec = without[i].slice(wo_cut + 1, without[i].length())
+      csp_must(id == wo_id && before.get(wo_id) == Some(wo_rec), what + ": without-index parity for " + group[i].1)
+      match raw_by_id.get(id) {
+        Some((true, _)) => {
+          csp_must(with_index[i] == without[i], what + ": led=1 parity for " + group[i].1)
+          csp_must(before.get(id) == Some(got_rec), what + ": led=1 as before for " + id)
+        }
+        Some((false, raw_json)) => {
+          csp_must(got_rec == raw_json, what + ": led=0/NULL returns raw json for " + id)
+        }
+        None => panic("chat summary plain: missing active row " + id)
+      }
+      if group.length() == targets.length() && got_rec != "(none)" { whole += 1 }
     }
   }
   whole
@@ -206,4 +232,168 @@ test "a database without chat_summary_plain, or with another of that name, reads
     again.close()
   }
   s.dispose()
+}
+
+fn csp_meter_summary_steps(s : SqliteShell) -> (Int64, Int64) {
+  let mut calls = 0L
+  let mut steps = 0L
+  match base_codec::json_get(cor_ok(sql::meter(s.sh, take=true)), "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        let text = match base_codec::json_get(e, "text") {
+          Some(base_codec::Json::Str(t)) => t
+          _ => ""
+        }
+        if !text.contains("INDEXED BY " + CSP_INDEX) { continue }
+        calls += sql::col_int64([base_codec::json_get(e, "calls").unwrap_or(base_codec::json_null())], 0)
+        steps += sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => ()
+  }
+  (calls, steps)
+}
+
+fn csp_seed_mixed_wal(db : sql::Sql, bystanders : Int) -> (Array[(String, String)], Map[String, String]) {
+  let mut pad32k = "0123456789abcdef"
+  for _ in 0..<11 { pad32k = pad32k + pad32k }
+  let pad24k = pad32k.slice(0, 24 * 1024 - 128)
+  let pad512 = pad24k.slice(0, 440)
+  let expected : Map[String, String] = Map::new()
+  let targets : Array[(String, String)] = []
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  let spec = [
+    ("p24-plain", true, "", "{\"id\":\"p24-plain\",\"opener\":{\"led\":true},\"pad\":\"" + pad24k + "\"}"),
+    ("p24-card", true, "", "{\"id\":\"p24-card\",\"opener\":{\"led\":true},\"card\":{\"kind\":\"ask\"},\"pad\":\"" + pad24k + "\"}"),
+    ("p24-run", true, "run", "{\"id\":\"p24-run\",\"opener\":{\"led\":true},\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"process\":\"running\"}],\"pad\":\"" + pad24k + "\"}"),
+    ("p24-unled", false, "", "{\"id\":\"p24-unled\",\"pad\":\"" + pad24k + "\"}"),
+    ("p512-plain", true, "", "{\"id\":\"p512-plain\",\"opener\":{\"led\":true},\"pad\":\"" + pad512 + "\"}"),
+    ("p512-card", true, "", "{\"id\":\"p512-card\",\"opener\":{\"led\":true},\"card\":{\"kind\":\"ask\"},\"pad\":\"" + pad512 + "\"}"),
+    ("p512-unled", false, "", "{\"id\":\"p512-unled\",\"pad\":\"" + pad512 + "\"}"),
+  ]
+  for i in 0..<spec.length() {
+    let (id, led, st, doc) = spec[i]
+    let _ = cor_ok(db.run_typed(
+      "INSERT INTO chat (station, id, session, archived, ord, mine, json) VALUES ('ws/a', ?1, ?1, 0, ?2, 0, ?3)",
+      params=[sql::SqlParam::Text(id), sql::SqlParam::Int(i), sql::SqlParam::Text(doc)],
+    ))
+    let _ = led
+    if st != "" {
+      let _ = cor_ok(db.run_typed(
+        "UPDATE chat SET state = ?1 WHERE station = 'ws/a' AND archived = 0 AND id = ?2",
+        params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id)],
+      ))
+    }
+    expected.set(id, if id == "p24-plain" || id == "p512-plain" { "(none)" } else { doc })
+    targets.push(("ws/a", id))
+  }
+  targets.push(("ws/a", "missing-key"))
+  for i in 0..<bystanders {
+    let id = "by-" + i.to_string()
+    let doc = "{\"id\":\"" + id + "\",\"opener\":{\"led\":true},\"pad\":\"" + pad512 + "\"}"
+    let _ = cor_ok(db.run_typed(
+      "INSERT INTO chat (station, id, session, archived, ord, mine, json) VALUES ('ws/a', ?1, ?1, 0, ?2, 0, ?3)",
+      params=[sql::SqlParam::Text(id), sql::SqlParam::Int(100 + i), sql::SqlParam::Text(doc)],
+    ))
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db, bystanders + 50)), "rows derived")
+  cor_ok(db.exec("COMMIT"))
+  (targets, expected)
+}
+
+test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 1x vs 3x scale" {
+  let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
+  let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let template = (root + "/csp-scale-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { po_mkdtemp(bytes_data_ptr(template)) }) { panic("mkdtemp") }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+  let mut prev_steps = 0L
+  let mut prev_misses = 0L
+  for bystanders in [60, 180] {
+    let path = dir + "/acct-" + bystanders.to_string()
+    let sh = SqliteShell::new(effect::Runtime::new())
+    seed_empty_account_file(path)
+    sh.keep_wal_file("mix", path)
+    let writer = csp_open(sh, "mix")
+    let (targets, want) = csp_seed_mixed_wal(writer, bystanders)
+    writer.close()
+
+    // Cold empty-cache reopen on real 4 KiB WAL file.
+    let cold = csp_open(sh, "mix")
+    let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
+    let _ = cor_ok(sql::meter(sh.sh, take=true))
+    let m0 = file.cache_misses()
+    let at = sh.ran.length()
+    let found = cor_ok(store::chat_opened_summary_active(cold, targets))
+    let misses = file.cache_misses() - m0
+    let (summary_calls, steps) = csp_meter_summary_steps(sh)
+    csp_must(summary_calls == 2L && steps > 0L, "metered target SQL: calls=" + summary_calls.to_string() + " steps=" + steps.to_string())
+    for i in at..<sh.ran.length() {
+      let q = sh.ran[i]
+      csp_must(q.contains("INDEXED BY " + CSP_INDEX) && !q.contains("c.made"), "skips c.made when index ready: " + q)
+    }
+    csp_must(!found.contains(store::listed_target_key("ws/a", "missing-key")), "wrong key absent")
+    for t in targets {
+      if t.1 == "missing-key" { continue }
+      let got = match found.get(store::listed_target_key(t.0, t.1)) {
+        Some(c) => c.record.unwrap_or("(none)")
+        None => "(missing)"
+      }
+      csp_must(want.get(t.1) == Some(got), "bystanders=" + bystanders.to_string() + " id=" + t.1)
+    }
+    if bystanders == 60 {
+      prev_steps = steps
+      prev_misses = misses
+    } else {
+      csp_must(steps == prev_steps, "3x bystanders keep steps constant: " + prev_steps.to_string() + " vs " + steps.to_string())
+      csp_must(misses <= prev_misses + 8L, "3x bystanders keep misses bounded: " + prev_misses.to_string() + " vs " + misses.to_string())
+    }
+    cold.close()
+
+    // Read-only reopen (PRAGMA query_only=ON) stays read-only and takes the safe fallback path (exact `before` parity).
+    let ro = cor_ok(store::open_account_db(rdi_query_only_shell(sh), "mix")).db
+    csp_must(ro.is_read_only() && !ro.verified_tables.contains(CSP_INDEX), "query_only reopen is read-only fallback")
+    let ro_before = csp_before(ro)
+    let ro_at = sh.ran.length()
+    let ro_found = cor_ok(store::chat_opened_summary_active(ro, targets))
+    for i in ro_at..<sh.ran.length() {
+      csp_must(!sh.ran[i].contains("INDEXED BY " + CSP_INDEX), "query_only skips INDEXED BY")
+    }
+    csp_must(!ro_found.contains(store::listed_target_key("ws/a", "missing-key")), "ro wrong key absent")
+    for t in targets {
+      if t.1 == "missing-key" { continue }
+      let got = match ro_found.get(store::listed_target_key(t.0, t.1)) {
+        Some(c) => c.record.unwrap_or("(none)")
+        None => "(missing)"
+      }
+      csp_must(ro_before.get(t.1) == Some(got), "ro fallback id=" + t.1)
+    }
+    ro.close()
+
+    // Future user_version read-only reopen marks the handle read-only and takes the same safe fallback path.
+    let bump = csp_open(sh, "mix")
+    cor_ok(bump.exec("PRAGMA user_version = 9999"))
+    bump.close()
+    let ro2 = csp_open(sh, "mix")
+    csp_must(ro2.is_read_only() && !ro2.verified_tables.contains(CSP_INDEX), "future user_version reopen is read-only fallback")
+    let ro2_at = sh.ran.length()
+    let ro2_found = cor_ok(store::chat_opened_summary_active(ro2, targets))
+    for i in ro2_at..<sh.ran.length() {
+      csp_must(!sh.ran[i].contains("INDEXED BY " + CSP_INDEX), "user_version>1 skips INDEXED BY")
+    }
+    csp_must(!ro2_found.contains(store::listed_target_key("ws/a", "missing-key")), "ro2 wrong key absent")
+    for t in targets {
+      if t.1 == "missing-key" { continue }
+      let got = match ro2_found.get(store::listed_target_key(t.0, t.1)) {
+        Some(c) => c.record.unwrap_or("(none)")
+        None => "(missing)"
+      }
+      csp_must(ro_before.get(t.1) == Some(got), "ro2 fallback id=" + t.1)
+    }
+    ro2.close()
+    sh.dispose()
+    let _ = unsafe { po_unlink(path.as_cstr()) }
+  }
+  cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
 }

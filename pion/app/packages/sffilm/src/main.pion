@@ -283,6 +283,8 @@ fn main(world : World) -> Unit {
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
+    } else if native_env("STILLFAIL_FIXTURE").starts_with("team-onboarding-") {
+      team_onboarding_film(root, src, native_env("STILLFAIL_FIXTURE"))
     } else if at > 0 {
       let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
       // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)

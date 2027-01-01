@@ -109,24 +109,30 @@ fn ClientCore::pd_gone(self : ClientCore, address : String, pid : String) -> Boo
 /// A kept profile as its station's page shows it: its models being saved and what is being put of it shown over it,
 /// decorated (`present.ts` `profile`); none where it is gone (`pd_gone`). `live_models`: what is kept of the accounts is
 /// behind its stations (`stale`), so what the station's overview committed is read over it.
-fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, live_models : Bool = false) -> Option[base_codec::Json] {
+fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, live_models : Bool = false, detail : Bool = true, raw_override : Option[String] = None) -> Option[base_codec::Json] {
   if self.pd_gone(address, pid) {
     return None
   }
-  let mut profile = match store::pc_profile_raw(self.db, address, pid) {
-    sql::SqlResult::Ok(Some(raw)) => pc_parse(raw)
-    _ => return None
+  let raw = match raw_override {
+    Some(r) => r
+    None => match store::pc_profile_raw(self.db, address, pid) {
+      sql::SqlResult::Ok(Some(r)) => r
+      _ => return None
+    }
   }
+  let mut profile = pc_parse(raw)
   // The overview transaction can commit a model edit a turn before the account index catches up.
-  if live_models && self.can_read_station_key(address, "chats:" + address) {
+  if detail && live_models && self.can_read_station_key(address, "chats:" + address) {
     match store::station_profile_models_part(self.db, address, pid) {
-      Some(raw) => if pc_parse(raw) is base_codec::Json::Obj(fields) {
+      Some(part) => if pc_parse(part) is base_codec::Json::Obj(fields) {
         for field in fields { profile = present::cj_with(profile, field.0, field.1) }
       }
       None => ()
     }
   }
-  Some(present::present_profile(self.profile_shown(address, profile), self.lang, may_set=self.forms_manages(address)))
+  let shown = self.profile_shown(address, profile)
+  let may_set = self.forms_manages(address)
+  Some(if detail { present::present_profile_detail(shown, self.lang, may_set~) } else { present::present_profile_summary(shown, self.lang, may_set~) })
 }
 
 /// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that
@@ -275,23 +281,58 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
     }
     _ => ()
   }
+  let kept_connects : Map[String, String] = Map::new()
+  let asked_cids : Map[String, Bool] = Map::new()
   let connects : Array[base_codec::Json] = []
-  for u in used {
-    if connects.length() >= PD_CONNECTS {
-      break
-    }
-    match u {
-      base_codec::Json::Str(cid) =>
-      match store::pc_connect_of(self.db, rs.address, cid) {
-        // (as shown while a write of it is on its way: none where it is shown deleted)
-        sql::SqlResult::Ok(Some(row)) =>
-        match self.put_item_shown(rs.address, "connects", pc_parse(row)) {
-          base_codec::Json::Null => ()
-          c => connects.push(present::present_connect(c, self.lang))
+  let mut idx = 0
+  while idx < used.length() && connects.length() < PD_CONNECTS {
+    let need = PD_CONNECTS - connects.length()
+    let batch : Array[String] = []
+    let mut scan = idx
+    while scan < used.length() && batch.length() < need {
+      match used[scan] {
+        base_codec::Json::Str(cid) => if !asked_cids.contains(cid) {
+          asked_cids.set(cid, true)
+          batch.push(cid)
         }
         _ => ()
       }
-      _ => ()
+      scan += 1
+    }
+    if batch.length() > 0 {
+      match store::pc_connects_by_ids(self.db, rs.address, batch) {
+        sql::SqlResult::Ok(m) => {
+          for k in m.keys() {
+            match m.get(k) {
+              Some(row) => kept_connects.set(k, row)
+              None => ()
+            }
+          }
+        }
+        sql::SqlResult::Err(_) => {
+          for cid in batch {
+            match store::pc_connect_of(self.db, rs.address, cid) {
+              sql::SqlResult::Ok(Some(row)) => kept_connects.set(cid, row)
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    while idx < scan && connects.length() < PD_CONNECTS {
+      match used[idx] {
+        base_codec::Json::Str(cid) => match kept_connects.get(cid) {
+          // (as shown while a write of it is on its way: none where it is shown deleted)
+          Some(row) =>
+          match self.put_item_shown(rs.address, "connects", pc_parse(row)) {
+            base_codec::Json::Null => ()
+            c => connects.push(present::present_connect(c, self.lang))
+          }
+          None => ()
+        }
+        _ => ()
+      }
+      idx += 1
     }
   }
   ov.push(("connects", base_codec::json_arr(connects)))
@@ -500,16 +541,41 @@ fn ClientCore::pd_account_shown(self : ClientCore, ws : String, roster : PcRoste
 }
 
 /// Member `m`'s row as its account lists it; none where its profile is not kept.
-fn ClientCore::pd_member_row(self : ClientCore, roster : PcRoster, m : store::PcMember, stale : Bool = false) -> Option[base_codec::Json] {
+fn ClientCore::pd_member_row_of(self : ClientCore, roster : PcRoster, m : store::PcMember, p : base_codec::Json) -> Option[base_codec::Json] {
   let rs = match pd_roster_at(roster, m.address) {
     Some(x) => x
     None => return None
   }
-  match self.pd_profile(m.address, m.pid, live_models=stale) {
-    Some(p) => {
-      let stations = self.pd_member_stations(roster, rs, p)
-      Some(present::account_member_row(stations, stations[0], p, m.twin > 1, self.lang, self.cloud_origin))
+  let stations = self.pd_member_stations(roster, rs, p)
+  Some(present::account_member_row(stations, stations[0], p, m.twin > 1, self.lang, self.cloud_origin))
+}
+
+fn ClientCore::pd_profile_raws(self : ClientCore, pairs : Array[(String, String)]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  if pairs.length() == 0 { return out }
+  match store::pc_profiles_by_pairs(self.db, pairs, true, with_sum=false) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        if r.3 is Some(raw) {
+          out.set(pc_row_key(r.0, r.1), raw)
+        }
+      }
     }
+    sql::SqlResult::Err(_) => {
+      for pair in pairs {
+        match store::pc_profile_raw(self.db, pair.0, pair.1) {
+          sql::SqlResult::Ok(Some(raw)) => out.set(pc_row_key(pair.0, pair.1), raw)
+          _ => ()
+        }
+      }
+    }
+  }
+  out
+}
+
+fn ClientCore::pd_member_row(self : ClientCore, roster : PcRoster, m : store::PcMember, raw_override : Option[String] = None) -> Option[base_codec::Json] {
+  match self.pd_profile(m.address, m.pid, live_models=false, detail=false, raw_override~) {
+    Some(p) => self.pd_member_row_of(roster, m, p)
     None => None
   }
 }
@@ -548,27 +614,72 @@ fn pd_member_after(cursor : String) -> Option[(Int, String, String)] {
 
 /// A page of an account's members: `most` of them after `after`, each's own place (what a page cut after it goes on
 /// from), and where the page after begins (none where none is).
-fn ClientCore::pd_members(self : ClientCore, ws : String, roster : PcRoster, key : String, after : Option[(Int, String, String)], most : Int, stale : Bool = false) -> (Array[base_codec::Json], Array[String], base_codec::Json) {
+fn ClientCore::pd_members(
+  self : ClientCore,
+  ws : String,
+  roster : PcRoster,
+  key : String,
+  after : Option[(Int, String, String)],
+  most : Int,
+  primary : Option[(String, String, base_codec::Json)] = None,
+  extra_pairs : Array[(String, String)] = [],
+) -> (Array[base_codec::Json], Array[String], base_codec::Json, Map[String, String], Map[String, base_codec::Json]) {
   let page = match store::pc_members_page(self.db, ws, key, after, most + 1) {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => []
   }
+  let limit = if page.length() < most { page.length() } else { most }
+  let pairs : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_pair = fn(addr : String, pid : String) -> Unit {
+    match primary {
+      Some((pa, pp, _)) => if pa == addr && pp == pid { return }
+      None => ()
+    }
+    let pk = pc_row_key(addr, pid)
+    if seen.contains(pk) || self.pd_gone(addr, pid) { return }
+    seen.set(pk, true)
+    pairs.push((addr, pid))
+  }
+  for i in 0..<limit {
+    if pd_roster_at(roster, page[i].address).is_some() {
+      add_pair(page[i].address, page[i].pid)
+    }
+  }
+  for ep in extra_pairs {
+    add_pair(ep.0, ep.1)
+  }
+  let raws = self.pd_profile_raws(pairs)
   let items : Array[base_codec::Json] = []
   let places : Array[String] = []
-  for i in 0..<page.length() {
-    if i >= most {
-      break
+  let built : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<limit {
+    let m = page[i]
+    let row = match primary {
+      Some((pa, pp, pv)) => if pa == m.address && pp == m.pid {
+        self.pd_member_row_of(roster, m, pv)
+      } else {
+        match raws.get(pc_row_key(m.address, m.pid)) {
+          Some(raw) => self.pd_member_row(roster, m, raw_override=Some(raw))
+          None => None
+        }
+      }
+      None => match raws.get(pc_row_key(m.address, m.pid)) {
+        Some(raw) => self.pd_member_row(roster, m, raw_override=Some(raw))
+        None => None
+      }
     }
-    match self.pd_member_row(roster, page[i], stale~) {
+    match row {
       Some(r) => {
         items.push(r)
-        places.push(pd_member_cursor(page[i]))
+        places.push(pd_member_cursor(m))
+        built.set(pc_row_key(m.address, m.pid), r)
       }
       None => ()
     }
   }
   let cursor = if page.length() > most { base_codec::json_str(pd_member_cursor(page[most - 1])) } else { base_codec::Json::Null }
-  (items, places, cursor)
+  (items, places, cursor, raws, built)
 }
 
 /// How many bytes `s` is in UTF-8: a Pion string's own length (its bytes).
@@ -630,7 +741,8 @@ fn pd_with_cut(v : base_codec::Json, what : String) -> base_codec::Json {
 /// cursor then the place of the last it keeps, so the page after goes on from there: `places`, each item's), then the
 /// profile's lists, then any text longer than `PD_TEXT_MOST`, then optional detail fields, each said in `cut`. The profile identity always stays.
 fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json {
-  if pd_bytes(v) <= PD_BYTES_MOST {
+  let mut bytes = pd_bytes(v)
+  if bytes <= PD_BYTES_MOST {
     return v
   }
   let mut out = v
@@ -638,7 +750,7 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
   if present::cj_is_obj(account) {
     let items = present::cj_arr(account, "items")
     let mut n = items.length()
-    while n > 1 && pd_bytes(out) > PD_BYTES_MOST {
+    while n > 1 && bytes > PD_BYTES_MOST {
       n = n / 2
       let kept : Array[base_codec::Json] = []
       for i in 0..<n {
@@ -646,9 +758,10 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
       }
       let cursor = if n < places.length() { base_codec::json_str(places[n - 1]) } else { present::cj_at(account, "cursor") }
       out = present::cj_with(out, "account", present::cj_with(present::cj_with(present::cj_with(account, "items", base_codec::json_arr(kept)), "cursor", cursor), "cut", base_codec::json_bool(true)))
+      bytes = pd_bytes(out)
     }
   }
-  if pd_bytes(out) <= PD_BYTES_MOST {
+  if bytes <= PD_BYTES_MOST {
     return out
   }
   let p = present::cj_at(out, "profile")
@@ -665,45 +778,50 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
       cut.push(base_codec::json_str(k))
     }
   }
-  out = present::cj_with(out, "profile", q)
   if cut.length() > 0 {
+    out = present::cj_with(out, "profile", q)
     let all = present::cj_arr(out, "cut").copy()
     for c in cut {
       all.push(c)
     }
     out = present::cj_with(out, "cut", base_codec::json_arr(all))
-  }
-  if pd_bytes(out) <= PD_BYTES_MOST {
-    return out
+    bytes = pd_bytes(out)
+    if bytes <= PD_BYTES_MOST {
+      return out
+    }
   }
   if !(present::cj_at(out, "acp") is base_codec::Json::Null) {
     out = pd_with_cut(present::cj_without(out, "acp"), "acp")
-    if pd_bytes(out) <= PD_BYTES_MOST {
+    bytes = pd_bytes(out)
+    if bytes <= PD_BYTES_MOST {
       return out
     }
   }
   // Shorten long text before dropping optional detail. The profile must still be present.
   out = pd_with_cut(pd_texts_cut(out, PD_TEXT_MOST), "text")
-  if pd_bytes(out) <= PD_BYTES_MOST {
+  bytes = pd_bytes(out)
+  if bytes <= PD_BYTES_MOST {
     return out
   }
   out = pd_texts_cut(out, PD_TEXT_LEAST)
+  bytes = pd_bytes(out)
   for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login", "labels"] {
-    if pd_bytes(out) <= PD_BYTES_MOST { return out }
+    if bytes <= PD_BYTES_MOST { return out }
     let profile = present::cj_at(out, "profile")
     match present::cj_get(profile, field_name) {
       None => ()
-      Some(v) => {
-        let next = if v is base_codec::Json::Arr(_) {
+      Some(fv) => {
+        let next = if fv is base_codec::Json::Arr(_) {
           present::cj_with(profile, field_name, base_codec::json_arr([]))
         } else {
           present::cj_without(profile, field_name)
         }
         out = pd_with_cut(present::cj_with(out, "profile", next), field_name)
+        bytes = pd_bytes(out)
       }
     }
   }
-  if pd_bytes(out) > PD_BYTES_MOST {
+  if bytes > PD_BYTES_MOST {
     let station = present::cj_at(out, "station")
     let overview = present::cj_with(present::cj_at(station, "overview"), "connects", base_codec::json_arr([]))
     out = pd_with_cut(present::cj_with(out, "station", present::cj_with(station, "overview", overview)), "connects")
@@ -762,23 +880,14 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   // (the quick way to the Google AI Ultra plan: only of an account that could have it, and then of its station's
   // runtimes alone, never its whole overview, which grows with the workspace)
   let ultra = if present::fm_ultra_could(p, self.lang) && self.can_read_station_key(address, "chats:" + address) {
-    present::fm_ultra_entries(p, store::station_ultra_overview(self.db, address), self.lang)
+    present::fm_ultra_entries(p, store::station_ultra_overview(self.db, address, fills=Some(self.overview_cache.model_row_fills)), self.lang)
   } else {
     []
   }
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
     ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra, present::cj_string(present::cj_at(p, "acp"), "plugin"))),
-    ("profile", {
-      let profile = self.pd_machines_chats(p, address)
-      let count = base_codec::json_int(present::cj_arr(profile, "available").length())
-      let saving = base_codec::json_bool(present::cj_at(profile, "modelsSaving") is base_codec::Json::Arr(_))
-      let named = match present::cj_text(profile, "model") {
-        Some(m) => present::cj_with(profile, "modelName", present::cj_at(present::cj_at(profile, "names"), m))
-        None => profile
-      }
-      present::cj_with(present::cj_with(named, "availableCount", count), "modelsSavingNow", saving)
-    }),
+    ("profile", self.pd_machines_chats(p, address)),
   ]
   match present::cj_get(p, "acp") {
     Some(a) if present::cj_is_obj(a) => fs.push(("acp", a))
@@ -792,8 +901,6 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let mut member_places : Array[String] = []
   match account {
     Some(a) => {
-      let rep = if a.rep_address == address && a.rep_pid == pid { Some(p) } else { self.pd_profile(a.rep_address, a.rep_pid, live_models=(state == "stale")) }
-      let rp = rep.unwrap_or(p)
       let after = match topic.param_str("membersAfter") {
         Some(c) =>
         match pd_member_after(c) {
@@ -802,8 +909,25 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
         }
         None => None
       }
-      let (items, places, cursor) = self.pd_members(ws, roster, a.key, after, PD_MEMBERS, stale=(state == "stale"))
+      let extra_pairs : Array[(String, String)] = [(a.rep_address, a.rep_pid)]
+      match a.host {
+        Some((ha, hp)) => extra_pairs.push((ha, hp))
+        None => ()
+      }
+      let (items, places, cursor, raws, built) = self.pd_members(
+        ws, roster, a.key, after, PD_MEMBERS,
+        primary=Some((address, pid, p)),
+        extra_pairs=extra_pairs,
+      )
       member_places = places
+      let rp = if a.rep_address == address && a.rep_pid == pid {
+        p
+      } else {
+        match raws.get(pc_row_key(a.rep_address, a.rep_pid)) {
+          Some(raw) => self.pd_profile(a.rep_address, a.rep_pid, live_models=false, detail=false, raw_override=Some(raw)).unwrap_or(p)
+          None => p
+        }
+      }
       let afs : Array[(String, base_codec::Json)] = [
         ("key", base_codec::json_str(a.key)),
         ("group", base_codec::json_str(present::profile_group(rp))),
@@ -815,14 +939,29 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
         ("cursor", cursor),
       ]
       match a.host {
-        Some((ha, hp)) =>
-        match store::pc_member_of(self.db, ha, hp) {
-          sql::SqlResult::Ok(Some(m)) =>
-          match self.pd_member_row(roster, m, stale=(state == "stale")) {
+        Some((ha, hp)) => {
+          let hk = pc_row_key(ha, hp)
+          match built.get(hk) {
             Some(r) => afs.push(("lender", r))
-            None => ()
+            None =>
+            match store::pc_member_of(self.db, ha, hp) {
+              sql::SqlResult::Ok(Some(m)) => {
+                let row = if ha == address && hp == pid {
+                  self.pd_member_row_of(roster, m, p)
+                } else {
+                  match raws.get(hk) {
+                    Some(raw) => self.pd_member_row(roster, m, raw_override=Some(raw))
+                    None => None
+                  }
+                }
+                match row {
+                  Some(r) => afs.push(("lender", r))
+                  None => ()
+                }
+              }
+              _ => ()
+            }
           }
-          _ => ()
         }
         None => ()
       }
@@ -841,7 +980,9 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     fs.push(("cut", base_codec::json_arr(cut_share)))
   }
   let made = pd_value(state, fs)
-  let c = self.made_clock_json("profileDetail", protocol::topic_key(topic), made)
+  let exp_epoch = present::quota_pool_expiry_epoch(present::cj_at(p, "quota"), self.station_clock().now)
+  let detail_key = if exp_epoch > 0 { protocol::topic_key(topic) + "\u{1}pe=" + exp_epoch.to_string() } else { protocol::topic_key(topic) }
+  let c = self.made_clock_json("profileDetail", detail_key, made)
   Some(protocol::CoreEvent::Value(id, pd_bounded(present::as_shaped("ProfileDetail", present::present_times(made, c)), member_places), None))
 }
 

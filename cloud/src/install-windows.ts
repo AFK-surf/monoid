@@ -892,7 +892,7 @@ if ($Token) {
 $tells.why = 'other'
 
 # Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
-# preserve an existing <app>\\node runtime (zero downloads) during the 7-day hook-shim window until 2027-01-04.
+# preserve an existing <app>\\node runtime (zero downloads) during the 7-day hook-shim window until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s).
 # Legacy releases carrying NODE_VERSION keep their runtime in node\\v<version> beside the data and copy it to <app>\\node.
 $nodeDir = $null
 $nodeKept = $null
@@ -935,7 +935,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
   }
 } elseif (-not (Test-Path -LiteralPath (Join-Path $new 'node\\node.exe'))) {
-  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>\\node\\node.exe with zero downloads
+  # 7-day in-place upgrade compatibility (until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s)): preserve existing <app>\\node\\node.exe with zero downloads
   # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>\\node and stay zero-Node.
   $prevNode = Join-Path $app 'node\\node.exe'
   if ((Test-Path -LiteralPath $prevNode) -and (PeMachine $prevNode) -eq $wantMachine) {

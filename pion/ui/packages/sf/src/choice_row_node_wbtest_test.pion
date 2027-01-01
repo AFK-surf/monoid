@@ -139,7 +139,15 @@ fn panel_choice_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool)
       // (a list in a panel a share of the window tall, as tall as what it holds up to its share: hugs)
       panel_nodes("选一个", from=from, tall=if listed { 0.8 } else { 0.0 }, hugs=listed, fn(v, _) {
         if listed {
-          panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i) { node_choice_row(b, i, tally) }, est=60.0, loc="src/controls/choice_row_node_wbtest.mbt:159:9-159:119@ui") |> ignore
+          panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i_fn) {
+            let i0 = signals::untracked(i_fn)
+            let s0 = choice_rows[i0]
+            let s = fn() { choice_rows[i_fn()] }
+            choice_row_node(b, fn() { s().label }, fn() { s().chosen }, press=fn() { tally("new " + signals::untracked(s).label) }, note=fn() { s().note }, lead?=if s0.lead { Some(fn(l : view::View) { icon_node(l, "folder", 18.0, .By(fn() { theme().p.muted }), loc="src/controls/choice_row_node_wbtest.mbt:132:51-132:109@ui") |> ignore }) } else { Option::None }, ink?=if s0.red { Some(fn() { theme().p.red }) } else { Option::None }, disabled=fn() { s().disabled }, tag?=if s0.tag != "" { Some(fn(v : view::View) { words_node(v, fn() { s().tag }, fn() { secondary }, loc="src/controls/choice_row_node_wbtest.mbt:135:55-135:104@ui") |> ignore }) } else { Option::None }, trail?=if s0.trail != "" { Some(fn(v : view::View) { words_node(v, fn() { s().trail }, fn() { secondary }, loc="src/controls/choice_row_node_wbtest.mbt:136:59-136:110@ui") |> ignore }) } else { Option::None }, body?=if s0.body != "" { Some(fn(v : view::View) { words_node(v, fn() { s().body }, fn() { body }, loc="src/controls/choice_row_node_wbtest.mbt:137:57-137:102@ui") |> ignore }) } else { Option::None }, loc="src/controls/choice_row_node_wbtest.mbt:126:5-138:6@ui")
+          }, shape=fn(i) {
+            let s = choice_rows[i]
+            (if s.lead { 1 } else { 0 }) | (if s.red { 2 } else { 0 }) | (if s.tag != "" { 4 } else { 0 }) | (if s.trail != "" { 8 } else { 0 }) | (if s.body != "" { 16 } else { 0 })
+          }, est=60.0, loc="src/controls/choice_row_node_wbtest.mbt:159:9-159:119@ui") |> ignore
         } else {
           node_choice_rows(v, tally)
         }

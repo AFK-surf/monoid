@@ -24,9 +24,13 @@ struct LooseTold {
 fn LooseTold::new() -> LooseTold { LooseTold::{ told_us: Mutex::new(0L) } }
 
 // All of them told to stop, now.
-fn LooseTold::told(self : LooseTold) -> Unit {
+fn LooseTold::told(self : LooseTold) -> Unit { self.told_at_us(0L) }
+
+/// All of them told to stop at `at_us` (falls back to now when `at_us <= 0L`).
+fn LooseTold::told_at_us(self : LooseTold, at_us : Int64) -> Unit {
+  let when_us = if at_us > 0L { at_us } else { clock_monotonic_us() }
   let was = self.told_us.lock()
-  if was == 0L { self.told_us.set(clock_monotonic_us()) }
+  if was == 0L { self.told_us.set(when_us) }
   self.told_us.unlock()
 }
 
@@ -78,6 +82,7 @@ fn leave_loose_station(w : World, ex : LooseExit, still : Array[String], elapsed
     leave_run_ids(ex.dir, ex.pid, ex.control_fd, ex.ports_id, ex.mcp_id, ex.status_id, mcp_unix_id=ex.mcp_unix_id, account_lease_unix_id=ex.account_lease_unix_id)
   }
   for fd in [ex.mcp_fd, ex.api_fd, ex.signals_fd, take_watch_fd(ex.watch)] { if fd >= 0 { tcp_close(w, fd) } }
+  host_upkeep::flush_unsaved_catalog_pins_at(ex.data + "/stillfail.db")
   end_run(w, ex.data, ex.ver, ex.served, ex.exit_code)
 }
 

@@ -69,12 +69,15 @@ fn ascii_lower(s : String) -> String {
 
 /// `present.ts isViewer(me, person, [])`.
 pub fn is_viewer_match(me : base_codec::Json, person : String) -> Bool {
+  if person.length() == 0 {
+    return false
+  }
   match base_codec::json_get(me, "id") {
-    Some(base_codec::Json::Str(id)) => if id == person { return true }
+    Some(base_codec::Json::Str(id)) if id.length() > 0 => if id == person { return true }
     _ => ()
   }
   match base_codec::json_get(me, "email") {
-    Some(base_codec::Json::Str(em)) => ascii_lower(em) == ascii_lower(person)
+    Some(base_codec::Json::Str(em)) if em.length() > 0 => ascii_lower(em) == ascii_lower(person)
     _ => false
   }
 }
@@ -390,24 +393,6 @@ fn leads_active(row : base_codec::Json) -> Bool {
   opened_counts(row).1 > 0
 }
 
-/// `chat-stage.ts isRunningOrWaitingAsync(row)`.
-pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
-  if j_bool(row, "pending") {
-    return true
-  }
-  let agents = session_state::raw_sessions_of_row(row)
-  if agents.length() == 0 {
-    return true
-  }
-  for i in 0..<agents.length() {
-    let s = session_state::session_status(agents[i])
-    if s == "running" || s == "queued" || j_bool(agents[i].as_json(), "waitingAsync") {
-      return true
-    }
-  }
-  leads_active(row)
-}
-
 /// `chat-stage.ts noTurnBegun(row)`.
 pub fn no_turn_begun(row : base_codec::Json) -> Bool {
   let agents = session_state::raw_sessions_of_row(row)
@@ -465,6 +450,46 @@ pub fn archive_read(row : base_codec::Json, me : base_codec::Json) -> Bool {
   !is_led_subchat(row) && archivable_row(row) && started_by(row, me)
 }
 
+/// Five-state unified chat status for `views.chat_list` (`OP_UI_DATA` `chats[].st`) and `board_stage_of`.
+pub fn chat_status_of(
+  row : base_codec::Json,
+  me : base_codec::Json,
+  failure_gone : Bool = false,
+  unsent_opt : Option[Bool] = None,
+) -> String {
+  if needs_viewer(row, me, failure_gone~, unsent_opt~) {
+    return "need_human"
+  }
+  let agents = session_state::raw_sessions_of_row(row)
+  if session_state::has_active_watch(agents) {
+    return "watching"
+  }
+  if has_open_ask_for_others(row, me) {
+    return "waiting"
+  }
+  if j_bool(row, "pending") {
+    return "working"
+  }
+  if agents.length() == 0 {
+    return "working"
+  }
+  let mut has_wait = false
+  for i in 0..<agents.length() {
+    let a = agents[i]
+    if a.at_work() {
+      return "working"
+    }
+    let s = session_state::session_status(a)
+    if s == "running" || s == "queued" || j_bool(a.as_json(), "waitingAsync") {
+      has_wait = true
+    }
+  }
+  if has_wait || leads_active(row) {
+    return "waiting"
+  }
+  "done"
+}
+
 /// `chat-stage.ts boardStageOf(row, me, opts)`.
 pub fn board_stage_of(
   row : base_codec::Json,
@@ -472,16 +497,12 @@ pub fn board_stage_of(
   failure_gone : Bool = false,
   unsent_opt : Option[Bool] = None,
 ) -> String {
-  if needs_viewer(row, me, failure_gone~, unsent_opt~) {
-    return "wait"
+  match chat_status_of(row, me, failure_gone~, unsent_opt~) {
+    "need_human" => "wait"
+    "watching" => "watch"
+    "working" | "waiting" => "run"
+    _ => "done"
   }
-  if session_state::has_active_watch(session_state::raw_sessions_of_row(row)) {
-    return "watch"
-  }
-  if is_running_or_waiting_async(row) || has_open_ask_for_others(row, me) {
-    return "run"
-  }
-  "done"
 }
 
 /// `chat-stage.ts subchatsLabel(row)`.
@@ -592,7 +613,7 @@ fn chat_rows_failed_sends(rows : Array[ProjectedItem], failed_sends : Map[String
   for i in 0..<rows.length() {
     let item = rows[i]
     let sends = match failed_sends.get(item.station) { Some(sends) => sends; None => continue }
-    let thread = match item.row.thread { Some(th) => th.to_int(); None => continue }
+    let thread = match item.row.thread { Some(th) if th >= -2147483648L && th <= 2147483647L => th.to_int(); _ => continue }
     match sends.get(thread) {
       Some(text) => rows[i] = ProjectedItem::{ ..item, row: chat_row_failed_send(item.row, text, lang) }
       None => ()
@@ -602,7 +623,7 @@ fn chat_rows_failed_sends(rows : Array[ProjectedItem], failed_sends : Map[String
 
 fn chat_row_made_here(entry : MemoEntry, going : Option[Map[Int, Bool]], made : Option[Array[(Int, String, String)]]) -> core_bus::TypedChatItem {
   let mut row = entry.row
-  let thread = match row.thread { Some(th) => th.to_int(); None => return row }
+  let thread = match row.thread { Some(th) if th >= -2147483648L && th <= 2147483647L => th.to_int(); _ => return row }
   if row.client_key.is_none() {
     for known in made.unwrap_or([]) {
       if known.0 == thread && row.session == known.1 {

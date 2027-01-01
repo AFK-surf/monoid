@@ -88,8 +88,6 @@ function outsideCloud() {
 test("every file the cloud's code and tests import from outside cloud/ is in cloud_inputs", () => {
   const out = outsideCloud();
   assert.ok(out.includes("shared/release-keys.ts"), `the walk reaches shared/release-keys.ts: ${out}`);
-  // admin-scale loads the same projections as the console through its untyped import helper.
-  for (const f of ["web/src/admin/views/admin.ts", "web/src/admin/pages.ts", "client/format.ts"]) assert.ok(out.includes(f), f);
   const missing = out.filter((f) => !covered(f));
   assert.deepEqual(missing, [], "add these to cloud_inputs in scripts/check.sh");
 });
@@ -282,56 +280,6 @@ test("each step that reads the index says so, and no test is given it", () => {
 });
 
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
-test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
-  const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
-  assert.deepEqual(parts.map((j) => j.name), ["plan", "check-linux"]);
-  const planJobEntry = checking.find((j) => j.name === "plan")!;
-  assert.match(planJobEntry.body, /PLAN_CHECK_LINUX: \$\{\{ steps\.plan\.outputs\.check_linux \}\}/);
-  assert.match(jobScript(planJobEntry), /\$\{PLAN_CHECK_LINUX:-\}.*false/);
-  assert.match(planJobEntry.body, /STILLFAIL_NO_PREP:\s*'?1'?/);
-  const linuxJob = checking.find((j) => j.name === "check-linux")!;
-  assert.match(linuxJob.body, /needs\.plan\.outputs\.check_linux == 'true'/);
-  const start = check.indexOf("if part ts; then");
-  const end = check.indexOf("  # The clients' types", start);
-  assert.ok(start >= 0 && end > start);
-  const selection = `
-    ${check.match(/^part\(\).*$/m)![0]}
-    ${check.match(/^touches\(\).*$/m)![0]}
-    ${check.match(/^touches_but\(\).*$/m)![0]}
-    prep() { case "$1" in root) root=1;; esac; }
-    step() { echo "$root $*"; }
-    wasm_pkg() { :; }
-    remembered() { :; }
-    later() { :; }
-    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 ts_cloud='^cloud/'
-    ${check.slice(start, end)}
-    fi`;
-  const dir = mkdtempSync(join(tmpdir(), "admin-check-"));
-  try {
-    const run = (file: string, full = 1, parts = "ts") =>
-      execFileSync("sh", ["-ec", selection, "sh", file, String(full), parts], { cwd: dir, encoding: "utf8" }).trim();
-    const admin = "1 tests: admin after root node --test --test-concurrency=1 test/admin-*.test.ts";
-    for (const file of [
-      "web/admin/index.html", "web/src/admin/views/admin.ts", "web/src/login/signin.ts", "web/src/channel.ts",
-      "web/src/ui.tsx", "web/src/styles.css.ts", "web/ui/src/words.ts", "web/ui/package.json", "web/public/_headers",
-      "web/vite.config.ts", "web/build-assets.ts", "web/admin-build.ts", "web/tsconfig.json", "pnpm-lock.yaml",
-      "client/base64.ts", "client/i18n/brand.ts", "test/admin-runtime.test.ts",
-    ]) assert.equal(run(file), admin, file);
-    const view = "web/src/admin/store.ts";
-    assert.equal(run(view, 1, ""), admin);
-    assert.equal(run(view, 0), "");
-    assert.equal(run(view, 1, "cloud-tests"), "");
-    for (const file of ["web/AGENTS.md", "web/ui/README.md", "web/src/admin/notes.md", "web/public/privacy.html"]) assert.equal(run(file), "", file);
-    const both = view + "\nclient/format.ts";
-    assert.equal(run(both), admin, "root suite deferred without wasm");
-    mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
-    writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
-    assert.equal(run(both), "1 tests after root after station pnpm test");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("standalone root test/*.test.ts edits run only changed files without triggering all root tests", () => {
   const coreStart = check.indexOf("  # Core tests also run");
   const coreEnd = check.indexOf("  # The clients' types", coreStart);
@@ -375,7 +323,6 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
     for (const f of [
       "test/delta.test.ts",
       "test/pipeline-gates.test.ts",
-      "test/admin-views.test.ts",
       "test/stillfail-admin-wrapper.test.ts",
       "test/core-client.test.ts",
       "test/native-missing-plan.test.ts",
@@ -390,11 +337,6 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
     assert.deepEqual(run(["test/pipeline-gates.test.ts"]), ["STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts"]);
     assert.deepEqual(run(["test/pipeline-gates.test.ts", "test/delta.test.ts"]), [
       "STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts",
-      "STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts",
-    ]);
-    assert.deepEqual(run(["test/admin-views.test.ts"]), ["STEP:tests: admin:node --test --test-concurrency=1 test/admin-views.test.ts"]);
-    assert.deepEqual(run(["test/admin-views.test.ts", "test/delta.test.ts"]), [
-      "STEP:tests: admin:node --test --test-concurrency=1 test/admin-views.test.ts",
       "STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts",
     ]);
     assert.deepEqual(run(["test/stillfail-admin-wrapper.test.ts"]), [
@@ -420,8 +362,6 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
     for (const f of [
       "test/plan-matrix.ts",
       "test/run-files.mjs",
-      "test/admin-storage.ts",
-      "test/admin-words.ts",
       "test/pq-vault-vectors.json",
       "test/browser/opfs-journal.mjs",
       "test/e2e-local-cleanup.test.mjs",
@@ -546,6 +486,8 @@ test("the Linux probe rejects unmarked steps and each independent parser gate", 
   assert.equal(probe(path, false), "linux");
   assert.equal(probe("pion/client-core/packages/sync/src/baz_test.pion", false), "inline");
   assert.equal(probe("pion/station-host/host_sessions/src/foo_test.pion", true), "inline");
+  assert.equal(probe("pion/client-core/test/fb241-core-pion-e2e.test.mjs", false), "linux");
+  assert.equal(probe("pion/client-core/test/fb241-core-pion-e2e.test.mjs", true), "inline");
   assert.equal(probe("pion/client-core/scripts/gen-pc-scale-fixture.mjs", true), "linux");
   assert.equal(probe("scripts/station-slice.sh", true), "linux");
   const marker = 'step --inline "AGENTS.md paths and sizes"';
@@ -637,6 +579,11 @@ test("plan and base together run each shared guard once", () => {
     assert.deepEqual(
       runMixed("ts", "false", "1", "", "pion/app/packages/sfpages/src/bar_test.pion"),
       ["the tests' real waits only fall (pion unit tests)"],
+    );
+    // Singular pion/client-core/test/ file with no check-base owner runs the full parser gate directly in check-linux.
+    assert.deepEqual(
+      runMixed("ts", "false", "", "", "pion/client-core/test/fb241-core-pion-e2e.test.mjs"),
+      ["the tests' real waits only fall (scripts/test-sleeps.allow.json)"],
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -3022,8 +3022,8 @@ test "how the device is set, asked as its page has it live and as it is back, è°
   is_so("back, asked", 11, true, "")
   let late = r.held[r.held.length() - 1]
   signals::batch(fn() {
-    told("away", true)
-    told("live", true)
+    rs_told(r, "away")
+    rs_told(r, "live")
   })
   logs_rest(r)
   is_so("started again in one go", 12, false, "")

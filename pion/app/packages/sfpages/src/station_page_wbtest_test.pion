@@ -1440,7 +1440,7 @@ test "备份 says station backup is off, R2 / S3 apart from it, and leads to the
     if all.find("未开启互备 · Cloudflare R2 · 不接收他人备份") is None || all.find("未开启互备 · 不接收他人备份") is None { panic("each station says it is off") }
   }
   // One peer that takes backups, or is not heard from yet (its station says it does), and none is to be changed.
-  let row = fn(id : String, online : Bool) { settings::obj([("station", settings::str("ws1/" + id)), ("online", copies_bool(online))]) }
+  let row = fn(id : String, online : Bool) { settings::station_row_sample("ws1/" + id, id, online=online) }
   let copies_of = fn(mode : String, peers : Array[(String, Bool)]) {
     let given = collections::arr_map(peers, fn(p) { core_bus::TypedCopyPeerChoice::{ station: p.0, name: p.0, accept_others: p.1, online: true } })
     Some(core_bus::TypedCopyBackup::{ include_attachments: Option::None, include_transcripts: Option::None, mode, stations: core_bus::Rows::of([]), accept_others: false, upload_mbps: Option::None, evict_archived_after_days: Option::None, can_compact: Option::None, can_edit_s3: Option::None, s3_stopped: Option::None, s3_returning: Option::None, s3_version: Option::None, peers: core_bus::Rows::of(given), s3: core_bus::Rows::of([]), settings_summary: "" })
@@ -1450,11 +1450,11 @@ test "备份 says station backup is off, R2 / S3 apart from it, and leads to the
   if to_change("auto", [("a", false), ("b", true)]) != 0 { panic("one takes them") }
   if to_change("auto", []) != 0 || to_change("manual", [("a", false)]) != 0 { panic("none to change") }
   // One gone from the workspace has no page to open; one this device does not reach is away, whatever the station heard.
-  let listed = Some([row("st1", true), row("a", false)])
+  let listed = Some(ImmArray::from_array([row("st1", true), row("a", false)]))
   let left = copies_declined_peers(copies_of("auto", [("a", false), ("gone", false)]), "ws1/", listed)
   if left.length() != 1 || left[0].station != "a" { panic("only the one still in the workspace") }
   if copies_declined_note(left[0], "ws1/", listed) != "不接收他人备份 · 当前离线" { panic("away from this device") }
-  if copies_declined_note(left[0], "ws1/", Some([row("a", true)])) != "不接收他人备份" { panic("reached") }
+  if copies_declined_note(left[0], "ws1/", Some(ImmArray::from_array([row("a", true)]))) != "不接收他人备份" { panic("reached") }
   if copies_declined_note(left[0], "ws1/", None) != "不接收他人备份" { panic("the list not read yet: as the station heard") }
 }
 
@@ -3662,7 +3662,7 @@ test "MCP: the page and its add dialog draw the same, clean, at 60, 120, 24 and 
 
 ///|
 test "MCP: what the page knows of the stations, told apart: hosted, away with none known, up and unread" {
-  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let st = fn(addr : String, up : Bool) { core_bus::TypedStationRow::{ ..settings::station_row_sample(addr, addr, online=up), id: addr } }
   let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("transport", settings::str("stdio")), ("enabled", codec::Json::True), ("shared", if shared { codec::Json::True } else { codec::Json::False }), ("status", settings::str("ready")), ("toolCount", codec::Json::Number(0.0, Option::None))]) }
   let wholes : Map[String, codec::Json] = Map::new()
   let whole_of = fn(addr : String, srvs : Array[codec::Json]) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", codec::Json::True), ("overview", settings::obj([("mcpServers", codec::Json::Array(srvs))]))]) }

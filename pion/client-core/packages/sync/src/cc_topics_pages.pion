@@ -262,7 +262,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   let st = topic_text(topic, "station")
   let cid = topic_text(topic, "id")
   if st == "hub" {
-    if topic.name != "connectCandidates" { return Some(connect_said(id, self.hub_connect_page(ws, cid))) }
+    if topic.name != "connectCandidates" { return Some(self.evaluate_hub_connect(id, topic, ws, cid, infos)) }
     let asked = fn(name : String) { topic.param_str(name) }
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("HubModelCandidates", self.hub_model_candidates(ws, cid, infos, asked("runtime"), asked("stations"))), None))
   }

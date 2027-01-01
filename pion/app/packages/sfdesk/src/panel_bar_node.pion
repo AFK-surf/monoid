@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "paint"
 import "settings"
 import "sf"
 import "sfbase"
@@ -32,20 +34,20 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     Some((kind, station, screen)) =>
     return SideMark::Icon(match kind {
       "drive" => "folder"
-      "adb" => "phone"
+      "adb" => "color:smartphone-android"
       "terminal" => "terminal"
       "screen" => {
         let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
-        let sk = match sfbase::screen_card_view_of(card) { Some(c) => c.kind; Option::None => "" }
-        if sk == "simulator" || screen.starts_with("android:") {
-          "phone"
-        } else if sk == "browser" || screen.starts_with("browser:") {
-          "web"
+        let (sk, st) = match sfbase::screen_card_view_of(card) { Some(c) => (c.kind, c.title); Option::None => ("", "") }
+        if sk == "browser" || screen.starts_with("browser:") {
+          "color:chrome"
+        } else if sk == "simulator" || sfbase::screen_is_mobile_id(screen) {
+          sfbase::remote_color_icon(screen, title=st)
         } else {
-          "monitor"
+          "color:monitor"
         }
       }
-      _ => "monitor"
+      _ => "color:monitor"
     })
     Option::None => ()
   }
@@ -110,6 +112,19 @@ fn side_own_bar_node(n : view::View, tabs : Array[String], front : String, on_ta
 }
 
 ///|
+/// The height of `side_bar_node` (`side_bar_look_node` / `side_bar_tape_in`): fixed off the tape, top inset + tallest
+/// item + bottom padding on the tape.
+fn side_bar_h(on_tape : Bool) -> Double {
+  if on_tape {
+    let side = bar_button_side()
+    let pt = if sf::comma_look_now() { sf::tape_bar_over() + sf::bar_keys_top() + (sf::bar_key_side() - side) / 2.0 } else { paint::capsule_in(sf::tape_corner, side) }
+    pt + side + ui::Space::px(.S1_5)
+  } else {
+    (if sf::comma_look_now() { sf::wide_bar_h() } else { ui::Space::px(.S11) }) + sf::window_keys_bar_over_now()
+  }
+}
+
+///|
 /// The bar's look: beside the page side_bar's, its switch at the window's corner; on the tape side_bar_tape's, in the
 /// tape's panel's corners as they are now; each corner as the tree has the window's.
 fn side_bar_look_node(on_tape : Bool) -> ui::Style {
@@ -121,7 +136,7 @@ fn side_bar_look_node(on_tape : Bool) -> ui::Style {
     // (in Comma's look as high as a page's bar beside it, its line under it within that height as the page's is, so its
     // keys stand on the page's keys' line and as far in from the window's side as from its top: sf::bar_keys_top)
     let comma = sf::comma_look_now()
-    let bar_h = (if comma { sf::wide_bar_h() } else { ui::Space::px(.S11) }) + over
+    let bar_h = side_bar_h(false)
     let under = if comma { sf::hairline_h } else { 0.0 }
     // (in Comma's look its first tab as far in from the panel's line at its start as from the bar's top: the line's
     // width, then the room over and under a tab in the bar's height under its own line)
@@ -269,8 +284,8 @@ fn side_mark_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       m.box(fn(d) {
         sf::style_node(d, fn() { side_tab_mark() }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
         let st = sfbase::chat_live_station(src, r)
-        let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
-        jobs_pop_dot(d, fn() { settings::text(job_held.get(), "tone") })
+        let job_held = sfbase::topic_typed_held(src, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
+        jobs_pop_dot(d, fn() { match job_held.get() { Some(j) => j.tone.unwrap_or(""); None => "" } })
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }
@@ -396,13 +411,13 @@ fn side_tab_menu_icon(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
 /// support and edge fades, overflow switcher menu, context menu, and drag-to-reorder.
 fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tabs : () -> Array[String], front : () -> String, on_tape : Bool, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   let act = action_src.unwrap_or(src)
-  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
-  let job_of = fn(job : String) -> Option[codec::Json] {
+  let jobs_held : collections::OrderedMap[String, signals::Computed[Option[core_bus::TypedJob]]] = collections::ordered_map_new()
+  let job_of = fn(job : String) -> Option[core_bus::TypedJob] {
     let held = match collections::ordered_map_get_mapkey(jobs_held, job) {
       Some(c) => c
       Option::None => {
         let st = sfbase::chat_live_station(src, r)
-        let c = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+        let c = sfbase::topic_typed_held(src, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
         jobs_held.set(job, c)
         c
       }
@@ -433,13 +448,13 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   }
   let menu_job_of = match action_src {
     Some(outer) => {
-      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
-      fn(job : String) -> Option[codec::Json] {
+      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[core_bus::TypedJob]]] = collections::ordered_map_new()
+      fn(job : String) -> Option[core_bus::TypedJob] {
         let held = match collections::ordered_map_get_mapkey(menu_jobs_held, job) {
           Some(c) => c
           Option::None => {
             let st = sfbase::chat_live_station(outer, r)
-            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+            let c = sfbase::topic_typed_held(outer, "job", collections::ordered_map_from_array([("station", codec::Json::String(st)), ("id", codec::Json::String(job))]), sfbase::job_view_of)
             menu_jobs_held.set(job, c)
             c
           }

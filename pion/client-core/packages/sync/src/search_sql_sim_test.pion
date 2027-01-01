@@ -184,7 +184,7 @@ fn SimAccountDb::sim_search_listed_messages(
 fn SimAccountDb::sim_search_listed_candidates(
   self : SimAccountDb, p : Array[base_codec::Json], stmt : String,
 ) -> Array[base_codec::Json] {
-  let exclude_led = stmt.contains("$.opener.led")
+  let exclude_led = stmt.contains("coalesce(c.led, 0) = 0")
   let want_station = p_str(p, 0)
   let exact_words = search_decode(p_str(p, 1))
   let exclude = p_str(p, 2)
@@ -309,7 +309,7 @@ fn SimAccountDb::sim_hydrate_listed_messages(
 /// descending order, at most the part's number, those that have the words and a listed chat (none said before `?9`), and
 /// the part's last row's key with no id where the part is whole.
 fn SimAccountDb::sim_said_part(self : SimAccountDb, p : Array[base_codec::Json], stmt : String) -> Array[base_codec::Json] {
-  let exclude_led = stmt.contains("$.opener.led")
+  let exclude_led = stmt.contains("coalesce(c.led, 0) = 0")
   let include_archived = !stmt.contains("c.archived = 0")
   let want_station = p_str(p, 0)
   let before_thread = p_int64(p, 1)
@@ -368,7 +368,7 @@ fn SimAccountDb::sim_said_listed(self : SimAccountDb, station : String, thread :
 
 /// What a walk found read again by its keys (`store::SaidWalk::finish`).
 fn SimAccountDb::sim_said_again(self : SimAccountDb, p : Array[base_codec::Json], stmt : String) -> Array[base_codec::Json] {
-  let exclude_led = stmt.contains("$.opener.led")
+  let exclude_led = stmt.contains("coalesce(c.led, 0) = 0")
   let include_archived = !stmt.contains("c.archived = 0")
   let keys = match search_decode(p_str(p, 0)) { base_codec::Json::Arr(ks) => ks; _ => [] }
   let exact_words = search_decode(p_str(p, 3))

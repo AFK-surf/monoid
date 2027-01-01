@@ -54,6 +54,7 @@ pub enum Command {
   Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
+  JobActivity(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -113,7 +114,8 @@ pub enum Request {
   CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String, Bool)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, String, Bool, Bool, String)
-  HandoffActivateDone(String, Bool)
+  HandoffActivateDone(String, String, Bool, Option[HandoffActivateReply])
+  SlackWriteDone(String)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
@@ -178,6 +180,8 @@ pub enum Request {
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
   ToolsLost(String,String,String)
+  // What a turn's program wrote on stderr before it ended by itself, "" for nothing (exit_words.pion): (key, turn, words).
+  ExitWords(String,String,String)
   // A word of the station's for a session's agent from another thread: an inbox notice.
   StationNotice(String,String)
   // The same of a workspace over its limit, which is measured again after a restart: not kept.
@@ -198,6 +202,9 @@ pub enum Request {
   // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
   // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
   PlatformIdentityResolved(PlatformIdentityResolved)
+  // A remote/Hub platform person's NameBook entry (`slack-names.json` / `feishu-names.json`) was updated on disk:
+  // re-export this station's chats to Comma indexes and refresh shared chat lists.
+  NameBookUpdated
   // The platforms' users the chats kept here name whom no member is bound to yet, as `IdentityLooks` asked (identity_looks.pion).
   PlatformUsersFound(ImmArray[FoundPlatformUsers])
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
@@ -232,6 +239,8 @@ pub enum Request {
   TranscriptLengthRead(String, Int64, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // An ambient group message's triage verdict (ambient_triage.pion): deliver if intervene, else stay record_only.
+  AmbientTriageDecided(AmbientTriageDecided)
   // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
   HeldEnded(String, String, Bool, ImmArray[(String, Bool)])
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
@@ -333,11 +342,11 @@ pub enum Request {
   RelayOriginPosted(RelayOriginPostedReq)
   // A keyed write done outside the store, kept as begun or answered (write_receipts.pion).
   KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
-  // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
-  // took before is in the store (a whole move's, before its chats go).
-  ConnectsPause(String,Channel[Bool])
-  // Those paused to run again as config.json says.
-  ConnectsResume
+  // These connects stopped taking what their platforms say, keyed by caller-supplied `op_id`,
+  // told true once they did and what they took before is in the store.
+  ConnectsPause(String,ImmArray[String],Channel[Bool])
+  // Release exactly the pause registered under `op_id`.
+  ConnectsResume(String)
   // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.
   ConnectsFenced
   // Which plugins may claim members' identities may have changed (plugin_identity_door.pion).
@@ -345,8 +354,6 @@ pub enum Request {
   // The station's Linux cgroup job fence probe finished off the actor thread (`job_fence_probe.pion`).
   JobFenceReady
   ModelServerEvent(ModelServerEvent)
-  // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
-  ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
@@ -620,6 +627,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
+  }))
+  routes.add("GET","/jobs/activity",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    let query = req.query
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobActivity(auth,query), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")

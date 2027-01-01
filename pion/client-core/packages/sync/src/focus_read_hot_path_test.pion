@@ -113,7 +113,7 @@ test "B5-ck RC1: show_read_asked and settle_read_asked use soon_tx (0 sync WAL C
 
   // 1. show_read_asked_ids writes inside soon_tx with 0 synchronous WAL COMMITs.
   let s0 = sh.ran.length()
-  match core.show_read_asked_ids(OR_ST, 7, 3) {
+  match core.show_read_asked_ids(OR_ST, 7L, 3L) {
     sql::SqlResult::Ok((shown, ids)) => {
       frhp_must(shown, "show_read_asked_ids must report shown=true")
       frhp_must(ids == ["k1"], "cleared ids must be [k1]")
@@ -122,7 +122,9 @@ test "B5-ck RC1: show_read_asked and settle_read_asked use soon_tx (0 sync WAL C
   }
   frhp_must(sbs_count(sh, s0, "COMMIT") == 0, "show_read_asked_ids must perform 0 sync WAL COMMITs, got " + sbs_count(sh, s0, "COMMIT").to_string())
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "uncommitted unread=0 visible on same connection")
-  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = 'read-asked'") == 1, "read-asked meta written in same soon_tx")
+  let k7 = read_asked_key(OR_ST, 7L)
+  let k8 = read_asked_key(OR_ST, 8L)
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 1, "read-asked meta written in same soon_tx")
 
   // Flush persists durably to another connection.
   match core.db.flush_soon() {
@@ -132,31 +134,31 @@ test "B5-ck RC1: show_read_asked and settle_read_asked use soon_tx (0 sync WAL C
   frhp_must(sbs_count(sh, s0, "COMMIT") == 1, "flush_soon commits once, got " + sbs_count(sh, s0, "COMMIT").to_string())
   let other = prb_open(sh, "frhp-rc1")
   frhp_must(prb_count(other, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "unread=0 durable after flush_soon")
-  frhp_must(prb_count(other, "SELECT count(*) FROM meta WHERE key = 'read-asked'") == 1, "meta read-asked durable after flush_soon")
+  frhp_must(prb_count(other, "SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 1, "meta read-asked durable after flush_soon")
 
   // 2. settle_read_asked also rides soon_tx (0 sync WAL COMMITs) and persists on flush_soon.
   core.read_recovery.asked.set(rr_thread_key(OR_ST, 7), true)
   let s1 = sh.ran.length()
-  core.settle_read_asked(OR_ST, 7)
+  core.settle_read_asked(OR_ST, 7L)
   frhp_must(sbs_count(sh, s1, "COMMIT") == 0, "settle_read_asked must perform 0 sync WAL COMMITs, got " + sbs_count(sh, s1, "COMMIT").to_string())
-  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = 'read-asked'") == 0, "read-asked cleared in soon_tx")
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 0, "read-asked cleared in soon_tx")
   match core.db.flush_soon() {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic(e.message)
   }
   frhp_must(sbs_count(sh, s1, "COMMIT") == 1, "settle_read_asked commits on flush_soon")
-  frhp_must(prb_count(other, "SELECT count(*) FROM meta WHERE key = 'read-asked'") == 0, "read-asked deletion durable after flush_soon")
+  frhp_must(prb_count(other, "SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 0, "read-asked deletion durable after flush_soon")
   other.close()
 
   // 3. Savepoint failure during meta write rolls back chat.unread=0 atomically.
   frhp_insert_chat(core.db, OR_ST, "k2", 8, 3, 1, Some("done"))
   frhp_insert_thread(core.db, OR_ST, 8, 3, 1, 2)
-  prb_exec(core.db, "CREATE TEMP TRIGGER fail_read_asked_meta BEFORE INSERT ON meta WHEN NEW.key = 'read-asked' BEGIN SELECT RAISE(ABORT, 'injected meta failure'); END")
+  prb_exec(core.db, "CREATE TEMP TRIGGER fail_read_asked_meta BEFORE INSERT ON meta WHEN NEW.key LIKE 'read-asked:%' BEGIN SELECT RAISE(ABORT, 'injected meta failure'); END")
   let _ = core.db.flush_soon()
-  let res_fail = core.show_read_asked_ids(OR_ST, 8, 3)
+  let res_fail = core.show_read_asked_ids(OR_ST, 8L, 3L)
   frhp_must(res_fail is sql::SqlResult::Err(_), "injected trigger must fail show_read_asked_ids")
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k2' AND unread = 1 AND tone = 'done'") == 1, "savepoint rollback must restore k2 unread=1 and tone='done'")
-  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = 'read-asked'") == 0, "savepoint rollback must leave no read-asked meta")
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM meta WHERE key = '" + k8 + "'") == 0, "savepoint rollback must leave no read-asked meta")
   sh.dispose()
 }
 
@@ -169,7 +171,7 @@ test "B5-ck RC1: undo_read_asked_if preserves 503 rollback, core.stop() rollback
   frhp_insert_chat(core.db, OR_ST, "k1", 7, 3, 1, Some("done"))
   let _ = core.db.flush_soon()
 
-  // 1. 503 refusal restores chat.unread=1 and tone='done'.
+  // 1. Transient 503 keeps k1 read and parked; reconnect + permanent 403 restores chat.unread=1 and tone='done'.
   let _ = core.read_thread_reconciled(OR_ST, 7, 3)
   rhr_pump(rt, 10)
   frhp_must(puts[0] == 1 && held_puts.length() == 1, "PUT dispatched and held")
@@ -179,27 +181,38 @@ test "B5-ck RC1: undo_read_asked_if preserves 503 rollback, core.stop() rollback
     None => panic("expected held PUT")
   }
   rhr_pump(rt, 10)
-  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 1 AND tone = 'done'") == 1, "503 must roll back k1 unread=1 and tone='done'")
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "503 keeps k1 unread=0 and parked")
+  core.station_reached_again(OR_ST)
+  rhr_pump(rt, 10)
+  match held_puts.pop() {
+    Some(cb) => cb(effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [], body: "{}".to_bytes() }))
+    None => panic("expected replayed held PUT")
+  }
+  rhr_pump(rt, 10)
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 1 AND tone = 'done'") == 1, "403 must roll back k1 unread=1 and tone='done'")
 
-  // 2. core.stop() rolls back unconfirmed read-asked.
+  // 2. core.stop() persists unconfirmed read-asked instead of rolling back.
   let _ = core.read_thread_reconciled(OR_ST, 7, 3)
   rhr_pump(rt, 10)
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "cleared again before stop")
   core.stop()
   let check_db = prb_open(sh, "frhp-undo")
-  frhp_must(prb_count(check_db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 1 AND tone = 'done'") == 1, "core.stop() must roll back k1 unread=1 durably")
+  frhp_must(prb_count(check_db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "core.stop() must keep k1 unread=0 durably")
   check_db.close()
 
-  // 3. Process-crash restart recovery: read-asked flushed to disk without stop() is undone by left_over=true.
+  // 3. Process-crash restart recovery: per-thread read-asked persists across crash (never undone by left_over=true);
+  //    only explicit undo_read_asked(only=...) rolls it back.
   let rt2 = effect::Runtime::new()
   let (core2, _, _) = frhp_setup_core(rt2, sh, "frhp-undo", put_status)
-  let _ = core2.show_read_asked_ids(OR_ST, 7, 3)
-  let _ = core2.db.flush_soon()
+  let _ = core2.show_read_asked_ids(OR_ST, 7L, 3L, persist_target=true)
   let rt3 = effect::Runtime::new()
   let (core3, _, _) = frhp_setup_core(rt3, sh, "frhp-undo", put_status)
-  let undone = core3.undo_read_asked(left_over=true)
-  frhp_must(undone.length() == 1 && undone[0] == (OR_ST, 7), "restart recovery must undo left-over read-asked")
-  frhp_must(prb_count(core3.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 1 AND tone = 'done'") == 1, "restart recovery must restore unread=1 and tone='done'")
+  let undone_lo = match core3.undo_read_asked(left_over=true) { sql::SqlResult::Ok(xs) => xs; sql::SqlResult::Err(e) => panic(e.message) }
+  frhp_must(undone_lo.length() == 0, "per-thread persisted read must not be undone by left_over=true")
+  frhp_must(prb_count(core3.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 0") == 1, "per-thread read stays unread=0 across crash restart")
+  let undone = match core3.undo_read_asked(only=Some((OR_ST, 7L))) { sql::SqlResult::Ok(xs) => xs; sql::SqlResult::Err(e) => panic(e.message) }
+  frhp_must(undone.length() == 1 && undone[0] == (OR_ST, 7L), "explicit undo must restore read-asked")
+  frhp_must(prb_count(core3.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k1' AND unread = 1 AND tone = 'done'") == 1, "explicit undo must restore unread=1 and tone='done'")
   sh.dispose()
 }
 
@@ -228,14 +241,14 @@ test "B5-ck RC3: known_ids and known_thread reuse matches uncached path on singl
   let th_reads_10 = frhp_count_sub(sh, s10, "FROM thread WHERE station = ? AND id = ?")
   let chat_id_reads_10 = frhp_count_sub(sh, s10, "SELECT id FROM chat INDEXED BY chat_thread")
   frhp_must(th_reads_10 == 1, "single-row read_thread_reconciled must query thread once, got " + th_reads_10.to_string())
-  frhp_must(chat_id_reads_10 == 0, "single-row read_thread_reconciled must skip get_chat_id_by_thread, got " + chat_id_reads_10.to_string())
+  frhp_must(chat_id_reads_10 == 1, "single-row read_thread_reconciled queries all live thread ids once (R19 P1-1), got " + chat_id_reads_10.to_string())
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k10' AND unread = 0") == 1, "k10 cleared")
 
   // 2. Multi-row thread: k20b cleared and merged into known_ids without extra get_chat_id_by_thread.
   let s20 = sh.ran.length()
   let _ = core.read_thread_reconciled(OR_ST, 20, 6)
   let chat_id_reads_20 = frhp_count_sub(sh, s20, "SELECT id FROM chat INDEXED BY chat_thread")
-  frhp_must(chat_id_reads_20 == 0, "multi-row with cleared row must skip get_chat_id_by_thread, got " + chat_id_reads_20.to_string())
+  frhp_must(chat_id_reads_20 == 1, "multi-row read_thread_reconciled queries all live thread ids once (R19 P1-1), got " + chat_id_reads_20.to_string())
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k20b' AND unread = 0") == 1, "k20b cleared")
 
   // 3. No-row thread: known_ids is None, falls back to get_chat_id_by_thread and invalidates station in MarksMemo.
@@ -260,12 +273,12 @@ test "B5-ck RC4: chat_open_note_focus queries lookup_thread_for_session at most 
   // Open two rendered slots so the slot-iteration loop in chat_open_note_focus also checks focus_showing_chat.
   let slot7 = core.chat_open_slot_for(OR_ST, 7)
   slot7.view_rendered = true
-  slot7.view_shown_newest = 3
-  slot7.view_tail = 3
+  slot7.view_shown_newest = 3L
+  slot7.view_tail = 3L
   let slot8 = core.chat_open_slot_for(OR_ST, 8)
   slot8.view_rendered = true
-  slot8.view_shown_newest = 2
-  slot8.view_tail = 2
+  slot8.view_shown_newest = 2L
+  slot8.view_tail = 2L
 
   let params = frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"sess-7\",\"end\":true,\"endSeq\":3,\"seen\":3}}")
   let start = sh.ran.length()
@@ -333,15 +346,15 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_chat(core.db, OR_ST, "k53", 53, 10, 1, Some("done"))
   // Seed confirmed station marks for the confirmed threads.
   core.read_recovery.marks_loaded.set(OR_ST, true)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 40), 10)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 41), 10)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 42), 10)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 43), 5)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 46), 10)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 47), 6)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 48), 0)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 53), 10)
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 54), 5)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 40), 10L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 41), 10L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 42), 10L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 43), 5L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 46), 10L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 47), 6L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 48), 0L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 53), 10L)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 54), 5L)
   let _ = core.db.flush_soon()
 
   // Seed marks memo and subscribe to chats & workspaceMarks to verify refresh notifications.
@@ -350,7 +363,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = b6e1a_ct_wire(core, "{\"id\":101,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\"}}")
   let _ = b6e1a_ct_wire(core, "{\"id\":102,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
   let marks_before = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks before failed: " + e)
   }
   frhp_must(marks_before.contains("k40") && marks_before.contains("k41") && marks_before.contains("k47b") && marks_before.contains("k54b"), "precondition: stale unread items visible in workspaceMarks: " + marks_before)
@@ -432,7 +445,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("heal legacy expected parsed sub 102 wire frame")
   }
   let marks_after_41 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after failed: " + e)
   }
   frhp_must(!marks_after_41.contains("k40") && !marks_after_41.contains("k41"), "workspaceMarks cleared both k40 and k41: " + marks_after_41)
@@ -454,7 +467,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = core.read_thread_reconciled(OR_ST, 43, 10)
   rhr_pump(rt, 10)
   frhp_must(held_puts.length() == 1, "legacy unread row must not block PUT dispatch")
-  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k43' AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL") == 1, "optimistic show_read_asked_ids skips legacy $.unread row")
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k43' AND unread = 0 AND tone IS NULL AND json_type(json, '$.unread') IS NULL") == 1, "optimistic show_read_asked_ids clears legacy $.unread row")
   match held_puts.pop() {
     Some(cb) => cb(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":10}".to_bytes() }))
     None => panic("expected held PUT for thread 43")
@@ -472,16 +485,16 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("multi-row heal expected parsed sub 102 wire frame")
   }
   let marks_after_47 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 47 failed: " + e)
   }
   frhp_must(!marks_after_47.contains("k47b"), "workspaceMarks cleared second-row k47b: " + marks_after_47)
 
   // 5b. P1-5: 2xx settlement on multi-row same thread (k54a already read, k54b legacy $.unread=true) clears k54b in sub 102 and workspaceMarks.
+  let frames_before_54 = wire_frames.length()
   let _ = core.read_thread_reconciled(OR_ST, 54, 10)
   rhr_pump(rt, 10)
   frhp_must(held_puts.length() == 1, "P1-5: expected held PUT for thread 54")
-  let frames_before_54 = wire_frames.length()
   match held_puts.pop() {
     Some(cb) => cb(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":10}".to_bytes() }))
     None => panic("expected held PUT for thread 54")
@@ -494,7 +507,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("P1-5: expected parsed sub 102 wire frame after 2xx")
   }
   let marks_after_54 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 54 failed: " + e)
   }
   frhp_must(!marks_after_54.contains("k54b"), "P1-5: workspaceMarks cleared k54b after 2xx: " + marks_after_54)
@@ -508,21 +521,21 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   // 7. P1-2 & P1-3: attend_check_due_read self-heals stale unread on first call, uses 0 SQL on repeat, and re-heals after snapshot rewrite.
   let slot46 = core.chat_open_slot_for(OR_ST, 46)
   slot46.view_rendered = true
-  slot46.view_shown_newest = 10
-  slot46.view_tail = 10
+  slot46.view_shown_newest = 10L
+  slot46.view_tail = 10L
   core.history_focus(frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"k46\",\"end\":true,\"endSeq\":10,\"seen\":10}}"))
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k46' AND unread = 0 AND tone IS NULL") == 1, "attend_check_due_read healed k46")
   let marks_after_46 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 46 failed: " + e)
   }
   frhp_must(!marks_after_46.contains("k46"), "workspaceMarks cleared k46 after attend heal: " + marks_after_46)
   let sql_before_repeat = sh.ran.length()
-  core.attend_check_due_read(OR_ST, 46, Some("k46"), 10, false, 10)
+  core.attend_check_due_read(OR_ST, 46, Some("k46"), 10L, false, 10L)
   frhp_must(sh.ran.length() == sql_before_repeat, "repeat attend_check_due_read for same up_to must issue 0 SQL, got " + (sh.ran.length() - sql_before_repeat).to_string())
   // P1-3: rewrite k46 back to unread=1 (simulating stale snapshot arriving later); heal_checked must invalidate via table_generation.
   prb_exec(core.db, "UPDATE chat SET unread = 1, tone = 'done' WHERE station = 'ws/a' AND id = 'k46'")
-  core.attend_check_due_read(OR_ST, 46, Some("k46"), 10, false, 10)
+  core.attend_check_due_read(OR_ST, 46, Some("k46"), 10L, false, 10L)
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k46' AND unread = 0 AND tone IS NULL") == 1, "P1-3: attend_check_due_read re-healed k46 after snapshot rewrite")
 
   // 7b. P1-2: inside an uncommitted outer transaction, defer heal completely (no DB write, no inbox keep, no notifications,
@@ -533,8 +546,8 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = bp_call(core, 92, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
   let slot53 = core.chat_open_slot_for(OR_ST, 53)
   slot53.view_rendered = true
-  slot53.view_shown_newest = 10
-  slot53.view_tail = 10
+  slot53.view_shown_newest = 10L
+  slot53.view_tail = 10L
   let rk53 = rr_thread_key(OR_ST, 53)
   let _ = core.db.flush_soon()
   let frames_before_53 = wire_frames.length()
@@ -545,7 +558,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     core.history_focus(frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"k53\",\"end\":true,\"endSeq\":10,\"seen\":10}}"))
     frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k53' AND unread = 1") == 1, "P1-2 outer tx: attend heal must be deferred inside uncommitted outer tx")
     let exp_53 = core.read_thread_reconciled(OR_ST, 53, 10, keep=true, on_settled=Some(fn(r) { settled_53_outer.push(r) }))
-    frhp_must(exp_53 is sql::SqlResult::Err(_), "P1-2 outer tx: explicit heal must return Err while outer tx uncommitted")
+    frhp_must(exp_53 is sql::SqlResult::Ok(_), "P2-1 outer tx: explicit heal defers cleanly while outer tx uncommitted")
     frhp_must(settled_53_outer.length() == 0, "P1-2 outer tx: explicit heal must not call on_settled(Ok)")
     frhp_must(!core.inbox_state_shown("ws").kept.contains("chat:" + OR_ST + "/k53"), "P1-2 outer tx: inboxState.kept must not contain k53")
     frhp_must(core.read_recovery.heal_checked.get(rk53).is_none(), "P1-2 outer tx: heal_checked must not be populated inside an outer transaction")
@@ -566,7 +579,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
       frhp_must(prb_count(reader_53, "SELECT count(*) FROM inbox_item WHERE ws = 'ws' AND key = 'chat:ws/a/k53'") == 1, "R6 P1: independent connection must see committed inbox_item for k53 on first wire callback")
     }
   })
-  core.attend_check_due_read(OR_ST, 53, Some("k53"), 10, false, 10)
+  core.attend_check_due_read(OR_ST, 53, Some("k53"), 10L, false, 10L)
   frhp_must(reader_checked_wire_53[0], "R6 P1: wire callback ran after committed heal")
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k53' AND unread = 0 AND tone IS NULL") == 1, "P1-2: attend_check_due_read healed k53 after outer tx rollback")
   frhp_must(core.inbox_state_shown("ws").kept.contains("chat:" + OR_ST + "/k53"), "P1-2: k53 kept in inbox after autocommit heal")
@@ -579,10 +592,10 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   // and commit-failure trigger emits zero wire notifications and zero `on_settled(Ok)`.
   frhp_insert_thread(core.db, OR_ST, 60, 10, 10, 0)
   frhp_insert_chat(core.db, OR_ST, "k60", 60, 10, 1, Some("done"))
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 60), 10)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 60), 10L)
   frhp_insert_thread(core.db, OR_ST, 61, 10, 10, 0)
   frhp_insert_chat(core.db, OR_ST, "k61", 61, 10, 1, Some("done"))
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 61), 10)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 61), 10L)
   let _ = core.db.flush_soon()
   let settled_60 : Array[Result[Int, protocol::CoreError]] = []
   let _ = core.read_thread_reconciled(OR_ST, 60, 10, keep=true, on_settled=Some(fn(r) {
@@ -605,12 +618,12 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   // 7c. P1-4: synchronous wire-sink callback rewriting chat.unread=1 must prevent caching heal_checked.
   frhp_insert_thread(core.db, OR_ST, 55, 10, 10, 0)
   frhp_insert_chat(core.db, OR_ST, "k55", 55, 10, 1, Some("done"))
-  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 55), 10)
+  core.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 55), 10L)
   let _ = core.db.flush_soon()
   let slot55 = core.chat_open_slot_for(OR_ST, 55)
   slot55.view_rendered = true
-  slot55.view_shown_newest = 10
-  slot55.view_tail = 10
+  slot55.view_shown_newest = 10L
+  slot55.view_tail = 10L
   let rk55 = rr_thread_key(OR_ST, 55)
   let injected_55 = [false]
   core.set_wire_sink(fn(_txt : String, _b : Option[Bytes]) -> Unit {
@@ -622,7 +635,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   core.history_focus(frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"k55\",\"end\":true,\"endSeq\":10,\"seen\":10}}"))
   frhp_must(injected_55[0], "P1-4: wire sink callback ran during heal")
   frhp_must(core.read_recovery.heal_checked.get(rk55).is_none(), "P1-4: callback mutating chat table must prevent heal_checked caching")
-  core.attend_check_due_read(OR_ST, 55, Some("k55"), 10, false, 10)
+  core.attend_check_due_read(OR_ST, 55, Some("k55"), 10L, false, 10L)
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k55' AND unread = 0 AND tone IS NULL") == 1, "P1-4: subsequent attend_check_due_read re-healed k55")
   core.set_wire_sink(fn(txt : String, _b : Option[Bytes]) -> Unit { wire_frames.push(txt) })
 
@@ -635,11 +648,11 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_thread(core2.db, OR_ST, 44, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k44", 44, 8, 1, Some("done"), ord=1)
   frhp_insert_chat(core2.db, OR_ST, "k44b", 44, 5, 1, Some("done"), ord=2)
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 44), 2)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 44), 2L)
   // Thread 44c: P1-1 concurrent SSE shared_mark=5 while PUT(5) is in flight -> 403 must keep k44c read and viewer_marks at 5.
   frhp_insert_thread(core2.db, OR_ST, 440, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k440", 440, 5, 1, Some("done"))
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 440), 2)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 440), 2L)
   // Thread 441: P1-2 transport detach + crash restart left_over=true with !marks_loaded, confirmed=None, disk=10, last.seq=5.
   frhp_insert_thread(core2.db, OR_ST, 441, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k441", 441, 5, 1, Some("done"))
@@ -649,7 +662,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_thread(core2.db, OR_ST, 45, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k45a", 45, 6, 1, Some("done"), ord=1)
   frhp_insert_chat(core2.db, OR_ST, "k45b", 45, 8, 1, Some("done"), ord=2)
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 45), 6)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 45), 6L)
   // Thread 52: P1-2/P1-3 online, !marks_loaded, confirmed_reads ABSENT, disk thread.read=10, last.seq=5 unread=1.
   frhp_insert_thread(core2.db, OR_ST, 52, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k52", 52, 5, 1, Some("done"))
@@ -683,7 +696,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   rhr_pump(rt2, 10)
   frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k440' AND unread = 0") == 1, "P1-1 SSE: shared_mark=5 must keep k440 read on 403")
   frhp_must(core2.viewer_marks.reads.get(rr_mark_key(OR_ST, 440)) == Some(5), "P1-1 SSE: viewer_marks must stay at 5 (not revert to 2)")
-  frhp_must(core2.read_recovery.confirmed_reads.get(rr_mark_key(OR_ST, 440)) == Some(5), "P1-1 SSE: confirmed_reads advanced to shared_mark=5")
+  frhp_must(core2.read_recovery.confirmed_reads.get(rr_mark_key(OR_ST, 440)) == Some(5L), "P1-1 SSE: confirmed_reads advanced to shared_mark=5")
 
   // P1-2: online, !marks_loaded, confirmed_reads missing, disk=10, k52 (last.seq=5, unread=1):
   // PUT(5) in flight + second call chat.read(7) must NOT short-circuit to fake Ok(10), must queue and send PUT(7), and settle Ok(7).
@@ -725,10 +738,10 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_thread(core2.db, OR_ST, 49, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k49a", 49, 10, 0, None, ord=1)
   frhp_insert_chat(core2.db, OR_ST, "k49b", 49, 10, 1, Some("done"), ord=2)
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 49), 10)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 49), 10L)
   frhp_insert_thread(core2.db, OR_ST, 50, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k50", 50, 10, 1, Some("done"))
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 50), 10)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 50), 10L)
   let _ = core2.db.flush_soon()
   let _ = core2.read_thread_reconciled(OR_ST, 49, 10, keep=true)
   let _ = core2.read_thread_reconciled(OR_ST, 50, 10, keep=false)
@@ -740,7 +753,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   // 10. P2-1 & P2-2: Heal SQL error propagates Err without calling read_unchanged, on_settled(Ok), or leaking k51 into inboxState.kept.
   frhp_insert_thread(core2.db, OR_ST, 51, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k51", 51, 10, 1, Some("done"))
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 51), 10)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 51), 10L)
   let _ = core2.db.flush_soon()
   prb_exec(core2.db, "CREATE TEMP TRIGGER fail_heal_update BEFORE UPDATE OF unread ON chat WHEN NEW.id = 'k51' BEGIN SELECT RAISE(ABORT, 'injected heal failure'); END")
   let unchanged_51 = [false]
@@ -758,7 +771,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_thread(core2.db, OR_ST, 56, 10, 10, 0)
   frhp_insert_chat(core2.db, OR_ST, "k56a", 56, 10, 1, Some("done"), ord=1)
   frhp_insert_chat(core2.db, OR_ST, "k56b", 56, 10, 1, Some("done"), ord=2)
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 56), 10)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 56), 10L)
   let _ = core2.db.flush_soon()
   prb_exec(core2.db, "CREATE TEMP TRIGGER fail_inbox_item_56 BEFORE INSERT ON inbox_item WHEN NEW.key LIKE '%k56b%' BEGIN SELECT RAISE(ABORT, 'injected inbox failure'); END")
   let res_56 = core2.read_thread_reconciled(OR_ST, 56, 10, keep=true)
@@ -770,7 +783,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_insert_thread(core2.db, OR_ST, 57, 10, 5, 1)
   frhp_insert_chat(core2.db, OR_ST, "k57a", 57, 10, 1, Some("done"), ord=1)
   frhp_insert_chat(core2.db, OR_ST, "k57b", 57, 10, 1, Some("done"), ord=2)
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 57), 5)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 57), 5L)
   let _ = core2.db.flush_soon()
   prb_exec(core2.db, "CREATE TEMP TRIGGER fail_inbox_item_57 BEFORE INSERT ON inbox_item WHEN NEW.key LIKE '%k57b%' BEGIN SELECT RAISE(ABORT, 'injected inbox failure 57'); END")
   let puts_before_57 = puts2[0]
@@ -791,8 +804,8 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     let ej = "{\"seq\":" + n.to_string() + ",\"thread\":59,\"ts\":\"t" + n.to_string() + "\",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"msg-59-" + n.to_string() + "\",\"at\":" + (1790000000000L + n.to_int64()).to_string() + "}"
     prb_exec(core2.db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/a', 59, " + n.to_string() + ", '" + ej + "')")
   }
-  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 59), 5)
-  core2.read_recovery.attend_sent.set(rr_thread_key(OR_ST, 59), 5)
+  core2.read_recovery.confirmed_reads.set(rr_mark_key(OR_ST, 59), 5L)
+  core2.read_recovery.attend_sent.set(rr_thread_key(OR_ST, 59), 5L)
   let _ = core2.db.flush_soon()
   let sub_103_reply = b6e1a_ct_wire(core2, "{\"id\":103,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + OR_ST + "\",\"session\":\"k59\"}}")
   let mut saw_103_msg = sub_103_reply.contains("msg-59-10")
@@ -802,8 +815,8 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_must(saw_103_msg, "R6 P1-1: sub 103 pushed real message content msg-59-10, reply=" + sub_103_reply)
   let slot59 = core2.chat_open_slot_for(OR_ST, 59)
   slot59.view_rendered = true
-  slot59.view_shown_newest = 5
-  slot59.view_tail = 5
+  slot59.view_shown_newest = 5L
+  slot59.view_tail = 5L
   core2.history_focus(frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"k59\",\"end\":false,\"seen\":5}}"))
   let puts_before_59 = puts2[0]
   let settled_59 : Array[Result[Int, protocol::CoreError]] = []
@@ -828,11 +841,12 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = core2.db.flush_soon()
   frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k58' AND unread = 0") == 1, "R5 P2-3: k58 optimistically cleared")
   prb_exec(core2.db, "ALTER TABLE shared_mark RENAME TO shared_mark_bak")
-  let undone_58 = core2.undo_read_asked(only=Some((OR_ST, 58)))
+  let undone_58 = core2.undo_read_asked(only=Some((OR_ST, 58L)))
   prb_exec(core2.db, "ALTER TABLE shared_mark_bak RENAME TO shared_mark")
-  frhp_must(undone_58.length() == 0, "R5 P2-3: undo_read_asked must abort safely when shared_mark query fails")
+  frhp_must(undone_58 is sql::SqlResult::Err(_), "R5 P2-3: undo_read_asked must abort safely when shared_mark query fails")
   frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k58' AND unread = 0") == 1, "R5 P2-3: k58 must not be erroneously restored when shared_mark query failed")
-  frhp_must(prb_count(core2.db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value LIKE '%k58%'") == 1, "R5 P2-3: read-asked recovery record preserved on shared_mark error")
+  let k58 = read_asked_key(OR_ST, 58L)
+  frhp_must(prb_count(core2.db, "SELECT count(*) FROM meta WHERE key = '" + k58 + "' AND value LIKE '%k58%'") == 1, "R5 P2-3: read-asked recovery record preserved on shared_mark error")
   let _ = held2.pop()
 
   // 12. P1-2: detached transport rollback (441) and crash-restart left_over=true (442) must both restore unread=1 despite disk thread.read=10.
@@ -847,8 +861,9 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = core2.undo_read_asked(left_over=true)
   frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k442' AND unread = 1") == 1, "P1-2 left_over: undo_read_asked(left_over=true) must restore k442 despite disk thread.read=10")
   core2.detach_station_transport(OR_ST)
-  let _ = core2.undo_read_asked(only=Some((OR_ST, 441)))
-  frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k441' AND unread = 1") == 1, "P1-2 detach: undo after transport detach must restore k441 despite disk thread.read=10")
+  frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k441' AND unread = 0") == 1, "P1-2 detach: transport detach keeps k441 optimistically read and parked")
+  let _ = core2.undo_read_asked(only=Some((OR_ST, 441L)))
+  frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k441' AND unread = 1") == 1, "P1-2 detach: explicit undo after transport detach must restore k441 despite disk thread.read=10")
   let _ = held2.pop(); let _ = held2.pop()
   sh2.dispose()
   sh.dispose()

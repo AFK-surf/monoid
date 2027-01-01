@@ -140,7 +140,7 @@ pub fn said_walk(
     }
   }
   let has_groups = terms.needs_post && terms.unicode_cased && char_groups.length() > 0
-  let extra_where = (if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }) +
+  let extra_where = (if exclude_led { " AND coalesce(c.led, 0) = 0" } else { "" }) +
   (if mine_only { " AND c.mine = 1" } else { "" })
   let scoped = if project.is_some() { extra_where + " AND coalesce(c.project, '') = ?11" } else { extra_where }
   let match_sql = said_match_sql(scoped, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups, include_archived, after_ms, before_ms)
@@ -163,13 +163,13 @@ pub fn said_walk(
   }
 }
 
-/// The same search begun again from its start: nothing found, nothing read.
-pub fn SaidWalk::fresh(self : SaidWalk) -> SaidWalk {
+/// The same search begun again from its start: nothing found, nothing read. `room`: how many more it may find.
+pub fn SaidWalk::fresh(self : SaidWalk, room~ : Int = 0) -> SaidWalk {
   SaidWalk::{
     include_archived: self.include_archived, after_ms: self.after_ms, before_ms: self.before_ms,
     stations: self.stations, exact_j: self.exact_j, ik_j: self.ik_j, groups_j: self.groups_j,
     project: self.project, exclude: self.exclude, exclude_led: self.exclude_led, mine_only: self.mine_only, post_filter: self.post_filter,
-    limit: self.limit, part_sql: self.part_sql, recent_sql: self.recent_sql, earlier_sql: self.earlier_sql, again_sql: self.again_sql,
+    limit: self.limit + room, part_sql: self.part_sql, recent_sql: self.recent_sql, earlier_sql: self.earlier_sql, again_sql: self.again_sql,
     station_at: 0, before_thread: SAID_START, before_seq: 0,
     time_index: None, fallback: false, before_at: None, prefix: [],
     top: [], handed: 0, parts: 0,
@@ -179,6 +179,11 @@ pub fn SaidWalk::fresh(self : SaidWalk) -> SaidWalk {
 /// Whether every station has supplied its best matches.
 pub fn SaidWalk::done(self : SaidWalk) -> Bool {
   self.station_at >= self.stations.length()
+}
+
+/// Whether it found as many as it may: there may be more that match.
+pub fn SaidWalk::full(self : SaidWalk) -> Bool {
+  self.top.length() >= self.limit
 }
 
 /// Read one part: at most `rows` rows of the station walked now. Whether the walk is done.

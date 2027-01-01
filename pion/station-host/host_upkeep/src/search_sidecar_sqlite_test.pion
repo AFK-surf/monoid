@@ -85,6 +85,7 @@ fn sc_build_all(
   batch_rows : Int = 64,
   epoch : Int64 = 0L,
 ) -> Unit {
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "sc_build_all ensure epoch")
   let b = builders_search::SidecarIndexBuilder::new()
   let read_ep = sc_const_epoch(epoch)
   while true {
@@ -534,6 +535,7 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   let cc_sc_path = dir + "/cc_sc.db"
   let cc_m1 = sc_ok_db(sql_db::Db::create(cc_main_path, 250), "cc_m1")
   sc_init_schema(cc_m1, false)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(cc_m1), "cc epoch")
   sc_insert(cc_m1, 1L, 0L, "message", sql_db::SqlArg::Null, "concword1", "[]", 1L)
   sc_insert(cc_m1, 2L, 0L, "message", sql_db::SqlArg::Null, "concword2", "[]", 2L)
   let cc_w1 = sc_ok_str(builders_search::open_sidecar_writer(cc_sc_path, cc_main_path), "cc_w1")
@@ -589,6 +591,8 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   let ep_sc_path = dir + "/ep_sc.db"
   let ep_m = sc_ok_db(sql_db::Db::create(ep_main_path, 250), "ep_m")
   sc_init_schema(ep_m, false)
+  let _ = sc_ok_db(ep_m.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "ep letter col")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(ep_m), "ep epoch")
   let _ = sc_ok_db(ep_m.exec("CREATE TABLE sidecar_epoch (id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL)"), "ep table")
   let _ = sc_ok_db(ep_m.run_args("INSERT INTO sidecar_epoch(id, epoch) VALUES(1, 0)", []), "ep init")
   sc_insert(ep_m, 1L, 0L, "message", sql_db::SqlArg::Null, "epochorig", "[]", 10L)
@@ -816,6 +820,7 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   let r4p1_sc_path = dir + "/r4p1_sc.db"
   let r4p1_m = sc_ok_db(sql_db::Db::create(r4p1_main_path, 250), "r4p1_m")
   sc_init_schema(r4p1_m, false)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(r4p1_m), "r4p1 epoch")
   sc_insert(r4p1_m, 1L, 0L, "message", sql_db::SqlArg::Null, "abc", "[]", 1L)
   let r4p1_w = sc_ok_str(builders_search::open_sidecar_writer(r4p1_sc_path, r4p1_main_path), "r4p1_w")
   let r4p1_b = builders_search::SidecarIndexBuilder::new()
@@ -1167,15 +1172,15 @@ test "search_sidecar_epoch v2: safe tail-only DELETE trigger, v1 upgrade, anchor
   }
   let g_outflow0 = sql_db::outflow_chats_write_gen()
   let g_search0 = sql_db::search_threads_write_gen()
-  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(up_db), "upgrade v1 -> v2")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(up_db), "upgrade v1 -> v2+at")
   fw_assert(sql_db::outflow_chats_write_gen() == g_outflow0, "v2 DDL must not bump outflow_chats_write_gen")
   fw_assert(sql_db::search_threads_write_gen() == g_search0, "v2 DDL must not bump search_threads_write_gen")
-  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "upgraded epoch") == 7L, "epoch preserved across v1->v2 upgrade")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "upgraded epoch") == 7L, "first-time update_at install on healthy legacy DB preserves epoch")
   let sv1 = sc_ok_db(up_db.schema_version_i64(), "sv1")
   sc_ok_str(builders_search::ensure_sidecar_epoch_installed(up_db), "v2 fast path")
   fw_assert(sc_ok_db(up_db.schema_version_i64(), "sv2") == sv1, "v2 fast path must not bump schema_version")
   let trigs = sc_ok_db(up_db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries' AND name LIKE 'search_sidecar_epoch%'", []), "list triggers")
-  fw_assert(trigs.length() == 2, "expected 2 epoch triggers after upgrade, got " + trigs.length().to_string())
+  fw_assert(trigs.length() == 3, "expected 3 epoch triggers after upgrade, got " + trigs.length().to_string())
   for r in trigs {
     let tname = match r.get("name") { Some(Str(s)) => s; _ => "" }
     let tsql = match r.get("sql") { Some(Str(s)) => s; _ => "" }

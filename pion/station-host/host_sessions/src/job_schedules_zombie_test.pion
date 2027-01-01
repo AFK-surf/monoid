@@ -1,6 +1,6 @@
 // Regression tests for zombie scheduled jobs (handed/retired/archived/deleted sessions),
 // returning (`coming:`) deferral, fast `SCHEDULE_WAKES_BY_SESSION_SQL` startup healing,
-// `expire_job_checks` suppression, runtime unheld-run settlement, and handoff suspend/resume.
+// `expire_job_checks`, runtime unheld-run settlement, and handoff suspend/resume.
 import "base_codec"
 import "host_shim"
 import "job_runs"
@@ -425,10 +425,9 @@ test "schedule_wakes_retold heals handed and ended runs across pages while prese
   // Direct retry of schedule_wakes_retold_for_session also deduplicates via waits_already.
   schedule_wakes_retold_for_session(db, act_jobs, owner_c.notices, "s-coming", now_ms=act_now + 200L)
   js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 deduplicated by waits_already")
-  let entries_before_check = entries_count(db)
-  da_ok(expire_job_checks(db, act_now + 500L, dir), "expire after activate")
-  js_must(entries_count(db) == entries_before_check, "no Missed alert after real activate")
-  js_must(jsz_check_row(db, "j_coming").0 == 0L, "j_coming failures remains 0")
+  let waited = jsz_check_row(db, "j_coming").1
+  da_ok(expire_job_checks(db, act_now + 500L), "expire after activate")
+  js_must(waited.is_some() && jsz_check_row(db, "j_coming").1 == waited, "still waited for after real activate")
 
   // Once live & coming runs are bound/settled, a second restart finds 0 wakes.
   occ_run(db, "UPDATE job_runs SET outcome='ok' WHERE id IN ('zl_1','zc_1')")
@@ -437,7 +436,7 @@ test "schedule_wakes_retold heals handed and ended runs across pages while prese
   occ_rm(dir)
 }
 
-test "expire_job_checks suppresses missed alerts for handed, ended, and coming sessions" (w : World) {
+test "expire_job_checks lets go of every deadline passed but one of a chat on its way here" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("sched-checks-states")
@@ -451,7 +450,6 @@ test "expire_job_checks suppresses missed alerts for handed, ended, and coming s
   jsz_seed_handed(db, "s-handed", "peer-b", "ws-1")
   jsz_seed_session(db, "s-archived", Some("ws-1"), archived_at=Some(t0))
 
-  // Use notices_store()'s pre-seeded "live" session (which has a home thread for posting notices).
   jsz_seed_sched(db, "j_live", "live", spec, Some(t0))
   jsz_arm_check(db, "j_live", t0)
   jsz_seed_sched(db, "j_coming", "s-coming", spec, Some(t0))
@@ -463,13 +461,10 @@ test "expire_job_checks suppresses missed alerts for handed, ended, and coming s
   jsz_seed_sched(db, "j_gone", "s-missing", spec, Some(t0))
   jsz_arm_check(db, "j_gone", t0)
 
-  da_ok(expire_job_checks(db, t0 + 10L, dir), "expire")
-  js_must(jsz_check_row(db, "j_handed") == (0L, None), "handed cleared without alert")
-  js_must(jsz_check_row(db, "j_archived") == (0L, None), "archived cleared without alert")
-  js_must(jsz_check_row(db, "j_gone") == (0L, None), "deleted cleared without alert")
-  js_must(jsz_check_row(db, "j_coming") == (0L, Some(t0 + 10L + job_runs::CHECK_GRACE_MS)), "coming deferred without alert")
-  js_must(jsz_check_row(db, "j_live").0 == 2L, "live still alerts Missed")
-  js_must(entries_count(db) == 1, "only live emitted a Missed notice")
+  da_ok(expire_job_checks(db, t0 + 10L), "expire")
+  for id in ["j_live", "j_handed", "j_archived", "j_gone"] { js_must(jsz_check_row(db, id).1.is_none(), id + " let go of") }
+  js_must(jsz_check_row(db, "j_coming").1 == Some(t0 + 10L + job_runs::CHECK_GRACE_MS), "coming moved on")
+  js_must(entries_count(db) == 0, "nothing said in a chat")
   db.close()
   occ_rm(dir)
 }

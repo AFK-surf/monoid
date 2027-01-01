@@ -23,7 +23,7 @@ fn image_in_chat(name : String, platform? : Int, w? : Double, h? : Double) -> (u
 
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/quote_image_wbtest.mbt:16:11-16:94@stillfail")
   nav_rested(t)
   files_page_over(t, w, h)
@@ -105,9 +105,9 @@ test "a person's image held: quoted (whose, the file named), its file once in th
   let d = chat_draft()
   if !(d.quotes.get().length() == 1) { panic("assert_eq failed at quote_image_wbtest.mbt:95") }
   let q = Some(d.quotes.get()[0])
-  if !(settings::text(q, "author") == "Ana") { panic("assert_eq failed at quote_image_wbtest.mbt:97") }
-  if !(settings::text(q, "role") == "person") { panic("assert_eq failed at quote_image_wbtest.mbt:98") }
-  if !(settings::text(settings::field(q, "own"), "name") == "插画参考.png") { panic("assert_eq failed at quote_image_wbtest.mbt:99") }
+  if !((match q { Some(x) => x.author; Option::None => "" }) == "Ana") { panic("assert_eq failed at quote_image_wbtest.mbt:97") }
+  if !((match q { Some(x) => x.role.unwrap_or(""); Option::None => "" }) == "person") { panic("assert_eq failed at quote_image_wbtest.mbt:98") }
+  if !((match q { Some(x) => (match x.own { Some(o) => o.name; Option::None => "" }); Option::None => "" }) == "插画参考.png") { panic("assert_eq failed at quote_image_wbtest.mbt:99") }
   if !(d.files.get().length() == 0) { panic("assert_eq failed at quote_image_wbtest.mbt:100") }
   // held again: another quote
   hold_quote(t, x, y)
@@ -176,7 +176,7 @@ test "an image quoted and sent: its picture in its card in the message concentri
 fn quoted_preview_places(platform : Int, width : Double, count : Int) -> Result[Unit, MbtFailure] {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   // Both the original and the new message fit in the chat at once.
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=6000.0, platform=platform, loc="src/sfapp/quote_image_wbtest.mbt:176:11-176:100@stillfail")
   nav_rested(t)
@@ -378,7 +378,7 @@ fn local_quote_visible(name : String) -> Unit {
   let station = "ws1/st1"
   let path = "/w/uploads/" + name
   let picture = "mem:test/quoted-local"
-  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:397:11-397:100@stillfail")
   ui::add_image(picture, png_head())
   sfbase::sent_picture_kept(sfbase::sent_key(station, path), picture)
@@ -437,7 +437,7 @@ fn local_quote_uncovered(name : String) -> Unit {
   let station = "ws1/st1"
   let path = "/w/uploads/" + name
   let picture = "mem:test/uncovered-quote"
-  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:463:11-463:100@stillfail")
   ui::add_image(picture, png_head())
   sfbase::sent_picture_kept(sfbase::sent_key(station, path), picture)
@@ -517,7 +517,7 @@ test "a quoted video cover that arrives during the flight is shown on that same 
     if file == name && !available.get() { "" } else { (base.poster)(station, owner, file) }
   } }
   let station = "ws1/st1"
-  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:561:11-561:100@stillfail")
   let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/late-quote.mp4")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   let w = sfbase::writing(src, station + ":s-c1")
@@ -657,8 +657,8 @@ test "an agent's video and file card right clicked: 引用 quotes each, its file
   }
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at quote_image_wbtest.mbt:716: expected true") }
   let d = chat_draft()
-  if !(collections::arr_map(d.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }) == ["演示录屏.mp4", "发布包.zip"]) { panic("assert_eq failed at quote_image_wbtest.mbt:718") }
-  if !(settings::text(Some(d.quotes.get()[0]), "role") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:719") }
+  if !(collections::arr_map(d.quotes.get(), fn(q) { (match q.own { Some(o) => o.name; Option::None => "" }) }) == ["演示录屏.mp4", "发布包.zip"]) { panic("assert_eq failed at quote_image_wbtest.mbt:718") }
+  if !(d.quotes.get()[0].role.unwrap_or("") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:719") }
   if !(d.files.get().length() == 0) { panic("assert_eq failed at quote_image_wbtest.mbt:720") }
 }
 
@@ -669,8 +669,8 @@ test "an agent's image held: quoted, not a passage of its words picked; whose it
   if !(sfbase::pk.ts == "") { panic("assert_eq failed at quote_image_wbtest.mbt:727") }
   let d = chat_draft()
   if !(d.quotes.get().length() == 1) { panic("assert_eq failed at quote_image_wbtest.mbt:729") }
-  if !(settings::text(Some(d.quotes.get()[0]), "role") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:730") }
-  if !(settings::text(settings::field(Some(d.quotes.get()[0]), "own"), "name") == "compare.png") { panic("assert_eq failed at quote_image_wbtest.mbt:731") }
+  if !(d.quotes.get()[0].role.unwrap_or("") == "agent") { panic("assert_eq failed at quote_image_wbtest.mbt:730") }
+  if !((match d.quotes.get()[0].own { Some(o) => o.name; Option::None => "" }) == "compare.png") { panic("assert_eq failed at quote_image_wbtest.mbt:731") }
 }
 
 ///|

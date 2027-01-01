@@ -1252,6 +1252,19 @@ fn post_cloud_notify_batch(
   )
 }
 
+/// Sends Garden Social human `@mention` / `Ask` notices via the existing signed cloud push endpoint.
+pub fn send_garden_social_push(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  ws : String,
+  notices : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  if notices.length() == 0 { return Ok(()) }
+  let ws_opt = if ws != "" { Some(ws) } else { None }
+  post_cloud_notify_batch(w, stop, data, ws_opt, notices, [])
+}
+
 /// Posts each gathered workspace batch (`{ws, at, notices, dismiss}`, as `cloud_notify_tick` makes it; a plain array of
 /// notices from before), isolating failures per workspace batch so one failing workspace does not drop subsequent ones.
 fn post_cloud_notify_batches_json_with(

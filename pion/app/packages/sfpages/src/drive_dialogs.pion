@@ -385,15 +385,26 @@ fn picker_rows_from(idx : PickerIndex, wanted : String) -> Array[String] {
 /// The rows in node `v`: the panel's list (its share of the window, whatever a folder holds), each folder or disk a row
 /// to go into, the disks' heading over them.
 fn picker_list_node(v : view::View, src : sfbase::Source, idx_c : signals::Computed[PickerIndex], rows_c : signals::Computed[Array[String]]) -> Unit {
-  sf::panel_list_node(v, fn() { rows_c.get() }, fn(r, k) {
-    if k == "h" {
+  sf::panel_list_node(v, fn() { rows_c.get() }, fn(r, k_fn) {
+    if signals::untracked(k_fn) == "h" {
       sf::panel_heading_node(r, fn() { sf::t("web-pages.drive.disks") }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       return
     }
-    let lookup = fn() { collections::ordered_map_get_mapkey(idx_c.get().by_key, k) }
+    let lookup = fn() { collections::ordered_map_get_mapkey(idx_c.get().by_key, k_fn()) }
     guard signals::untracked(lookup) is Some(was) else { return }
     let e = fn() { lookup().unwrap_or(was) }
-    picker_row_node(r, was, fn() { e().name }, fn() { if e().unreadable { sf::t("web-pages.drive.pickUnreadable") } else { "" } }, fn() { picker_go(src, dialogs.station.untracked(), Some(was.path)) })
+    picker_row_node(r, e, fn() { e().name }, fn() { if e().unreadable { sf::t("web-pages.drive.pickUnreadable") } else { "" } }, fn() { picker_go(src, dialogs.station.untracked(), Some(signals::untracked(e).path)) })
+  }, shape=fn(k) {
+    if k == "h" {
+      0
+    } else {
+      match collections::ordered_map_get_mapkey(idx_c.untracked().by_key, k) {
+        Some(e) if e.git => 1
+        _ => 2
+      }
+    }
+  }, reuses=fn(k) {
+    k == "h" || signals::untracked(fn() { collections::ordered_map_get_mapkey(idx_c.get().by_key, k) is Some(_) })
   }, est=picker_row_est, fills=true, at_once=true, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
@@ -402,20 +413,24 @@ fn picker_list_node(v : view::View, src : sfbase::Source, idx_c : signals::Compu
 /// A folder's (or a disk's) row in node `v`, pressed whole to go into it: its mark, its `name` over its `note` ("" none),
 /// a chevron right at its end; as high as a press at least, its words on the panel's words' line (panel_row_in_node),
 /// its ground under the hand out to the panel's sides as the panel's rows' are.
-fn picker_row_node(v : view::View, e : PickerEntry, name : () -> String, note : () -> String, press : () -> Unit) -> Unit {
+fn picker_row_node(v : view::View, e : () -> PickerEntry, name : () -> String, note : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(v, name, fn(_) { press() }, fn(r) {
     sf::style_node(r, fn() { picker_row_at().then(sf::panel_row_in_node(r)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     r.lines_up(.By(fn() { Some(if note() != "" { .Start } else { .Middle }) }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
     sf::hover_ground_node(r)
-    if e.git {
+    if signals::untracked(e).git {
       r.box(fn(l) {
         l.shrink(.Is(0.0), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
-        picker_mark_node(l, e)
+        l.switch_by(fn() { let x = e(); x.path + "\u{0}" + x.name }, contents=true, fn(s, _) {
+          picker_mark_node(s, signals::untracked(e))
+        })
       }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
     } else {
       sf::first_line_node(r, .Body, leading=.L6, fn(l) {
-        picker_mark_node(l, e)
+        l.switch_by(fn() { let x = e(); x.path + "\u{0}" + x.name }, contents=true, fn(s, _) {
+          picker_mark_node(s, signals::untracked(e))
+        })
       }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
     }
@@ -530,7 +545,7 @@ fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, clo
   }, disabled=fn() {
     picker_here() == ""
   }, loc="src/sfpages/drive_dialogs.pion@stillfail")
-  |> ignore
+  |> sf::foot_start_key_node
   sf::foot_spacer_node(v, loc="src/sfpages/drive_dialogs.pion@stillfail")
   let taken = fn() {
     let here = picker_here()

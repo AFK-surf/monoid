@@ -14,7 +14,7 @@ let LIVE_INVENTORY_LOADED_LIMIT : Int = 16
 let LIVE_PLAN_RETRY_SENTINEL : String = "__live_plan_retry__"
 let LIVE_PLAN_SWEEP_RETRY_SENTINEL : String = "__live_plan_sweep_retry__"
 
-struct LiveInit { cat : Catalog; view : LiveView; mod_seq : Int; sweep_seq : Int }
+struct LiveInit { cat : Catalog; view : LiveView; mod_seq : Int; sweep_seq : Int; sweep_retire_seq : Int }
 
 struct LiveSnapshot {
   mut cat : Catalog
@@ -61,12 +61,11 @@ fn LiveSnapshot::has_changed(self : LiveSnapshot) -> Bool {
 }
 
 fn live_snapshot_seed(prev : Catalog, fresh : Catalog) -> Unit {
-  if prev.loaded_limit < LIVE_LOADED_LIMIT {
+  if prev.loaded_limit <= LIVE_INVENTORY_LOADED_LIMIT {
     fresh.loaded_limit = prev.loaded_limit
     fresh.opened_limit = CATALOG_WARM_OPENED_LIMIT
   } else {
-    fresh.loaded_limit = LIVE_LOADED_LIMIT
-    fresh.ensure_warm_loaded_capacity()
+    fresh.loaded_limit = prev.loaded_limit
     fresh.opened_limit = CATALOG_WARM_OPENED_LIMIT
     fresh.seed_unchanged_leaves(prev)
   }
@@ -322,6 +321,7 @@ fn live_build_plan(
       can_seed_step=(legacy.length() == 0 && !init.cat.replayed),
       seed_existing=seed_existing, seed_reused_absent=reused_absent,
       seed_init_pages=init_pages, init_mod_seq=init.mod_seq,
+      init_sweep_retire_seq=init.sweep_retire_seq,
     )
   }) {
     Ok(s) => s
@@ -385,18 +385,22 @@ fn live_build_plan(
     verified_c_pages: inv_state.verified_c_pages, verified_b_pages: inv_state.verified_b_pages,
     confirmed_broken_paths: inv_state.confirmed_broken_paths,
     confirmed_broken_locators: inv_state.confirmed_broken_locators,
-    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq, sweep_retire_seq: init.sweep_retire_seq,
     inv_refreshed: inv_refreshed, inv_absent: inv_absent,
   }))
 }
 
-fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash : String) -> Bool {
+fn live_same_page_in(cat : Catalog, cur_pages : Map[String, String], key : String, pages : Map[String, String], hash : String) -> Bool {
   let bucket = cat.bucket(key)
   let pid = match pages.get(hash) {
     Some(p) => p
     None => pages.get("p:" + bucket).unwrap_or("")
   }
-  pid != "" && cat.pages.get(bucket) == Some(pid)
+  pid != "" && cur_pages.get(bucket) == Some(pid)
+}
+
+fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash : String) -> Bool {
+  live_same_page_in(cat, cat.pages, key, pages, hash)
 }
 
 // Verify Phase 1B-relied entries under the contended Phase 2 write lock without bulk S3 LIST/HEAD/verify_small.
@@ -407,6 +411,14 @@ fn live_verify_contended_deps(
   cat : Catalog, view : LiveView, heads : Map[String, LiveHead], head : station_replica::Head,
   originals : Bool, light : Map[String, Int64], tf : Map[String, Int64], plan : LivePlan,
   stager_meta : Map[String, station_replica::FileMeta], prev_set : Map[String, Bool], proven : Map[String, Bool],
+  allow_unlocked_bundle_reverify : Bool = false,
+  verified_packs : Option[LiveVerifiedPacks] = None,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+  reverified_small_out : Option[Map[String, String]] = None,
+  stop : () -> Bool = fn() { false },
+  is_stale_snapshot : () -> Bool = fn() { false },
+  force_resolve_existing : Bool = false,
+  conflict_path_out : Option[Array[String]] = None,
 ) -> Result[Option[(LiveInventory, Map[String, station_replica::FileMeta])], String] {
   let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
   let required : Map[String, Bool] = Map::new()
@@ -440,7 +452,10 @@ fn live_verify_contended_deps(
   for hash in all_check.keys() {
     match plan.verified_cas.get(hash) {
       Some(expected) => {
-        if prev_set.contains(expected) { return Ok(None) }
+        if prev_set.contains(expected) {
+          if let Some(cp) = conflict_path_out { cp[0] = expected }
+          return Ok(None)
+        }
         if live_same_page(cat, "c:" + hash, plan.verified_c_pages, hash) {
           inv.present.set(hash, true)
         } else {
@@ -450,7 +465,11 @@ fn live_verify_contended_deps(
       None => match plan.verified_small.get(hash) {
         Some(expected_loc) => {
           let bundle_path = live_bundle_path(cat, expected_loc)?
-          if prev_set.contains(bundle_path) { return Ok(None) }
+          if prev_set.contains(bundle_path) {
+            if allow_unlocked_bundle_reverify { need_c_check.push(hash); continue }
+            if let Some(cp) = conflict_path_out { cp[0] = bundle_path }
+            return Ok(None)
+          }
           let c_same = live_same_page(cat, "c:" + hash, plan.verified_c_pages, hash)
           let b_same = live_same_page(cat, "b:s:" + hash, plan.verified_b_pages, hash)
           if c_same && b_same {
@@ -466,13 +485,13 @@ fn live_verify_contended_deps(
             if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
             continue
           }
-          if live_step_present_same(cat, plan.init_pages, hash) {
+          if !force_resolve_existing && live_step_present_same(cat, plan.init_pages, hash) {
             inv.present.set(hash, true)
           } else {
             need_c_check.push(hash)
           }
         } else if plan.step_present.contains(hash) {
-          if live_step_present_same(cat, plan.init_pages, hash) {
+          if !force_resolve_existing && live_step_present_same(cat, plan.init_pages, hash) {
             inv.present.set(hash, true)
           } else {
             need_c_check.push(hash)
@@ -490,7 +509,10 @@ fn live_verify_contended_deps(
       Some(expected) => {
         if cur == Some(expected) && !prev_set.contains(expected) { inv.present.set(hash, true) }
         else if cur.is_none() && !required.contains(hash) { () }
-        else { return Ok(None) }
+        else {
+          if cur == Some(expected) { if let Some(cp) = conflict_path_out { cp[0] = expected } }
+          return Ok(None)
+        }
       }
       None => match plan.verified_small.get(hash) {
         Some(_) => {
@@ -506,18 +528,31 @@ fn live_verify_contended_deps(
           match cur {
             Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
             Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            Some(v) if cat.valid_object(v) && prev_set.contains(v) => {
+              if required.contains(hash) {
+                if let Some(cp) = conflict_path_out { cp[0] = v }
+                let _ = proven.remove(hash); return Ok(None)
+              }
+            }
             _ => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
           }
         } else if plan.step_present.contains(hash) {
           match cur {
             Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
             Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            Some(v) if cat.valid_object(v) && prev_set.contains(v) => {
+              if required.contains(hash) {
+                if let Some(cp) = conflict_path_out { cp[0] = v }
+                return Ok(None)
+              }
+            }
             _ => if required.contains(hash) { return Ok(None) }
           }
         } else if required.contains(hash) { return Ok(None) }
       }
     }
   }
+  let reverify_by_loc : Map[String, Array[String]] = Map::new()
   for hash in live_by_page(cat, "b:s:", check_small_verified) {
     let expected_loc = plan.verified_small[hash]
     let bundle_path = live_bundle_path(cat, expected_loc)?
@@ -527,17 +562,72 @@ fn live_verify_contended_deps(
     }
     let cur_loc = cat.get("b:s:" + hash)?
     if cur_loc == Some(expected_loc) && !prev_set.contains(bundle_path) { inv.present.set(hash, true) }
+    else if allow_unlocked_bundle_reverify {
+      match cur_loc {
+        Some(new_loc) if new_loc != "" => {
+          let new_bp = live_bundle_path(cat, new_loc)?
+          if prev_set.contains(new_bp) || cat.retired.contains(new_bp) {
+            if prev_set.contains(new_bp) { if let Some(cp) = conflict_path_out { cp[0] = new_bp } }
+            return Ok(None)
+          }
+          match reverify_by_loc.get(new_loc) {
+            Some(arr) => arr.push(hash)
+            None => reverify_by_loc.set(new_loc, [hash])
+          }
+        }
+        None if !required.contains(hash) => ()
+        _ => return Ok(None)
+      }
+    }
     else if cur_loc.is_none() && !required.contains(hash) { () }
     else { return Ok(None) }
   }
+  let mut old_leaf_loaded = false
+  let mut old_leaf_bucket = ""
+  let mut old_leaf_rows : Option[Map[String, String]] = None
   for hash in live_by_page(cat, "b:s:", check_small_existing) {
     match cat.get("b:s:" + hash)? {
-      Some(loc) => {
+      Some(loc) if loc != "" => {
         let bundle_path = live_bundle_path(cat, loc)?
-        if !prev_set.contains(bundle_path) { inv.present.set(hash, true) }
-        else if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+        if prev_set.contains(bundle_path) || cat.retired.contains(bundle_path) {
+          if required.contains(hash) {
+            if prev_set.contains(bundle_path) { if let Some(cp) = conflict_path_out { cp[0] = bundle_path } }
+            let _ = proven.remove(hash); return Ok(None)
+          }
+        } else if allow_unlocked_bundle_reverify {
+          let bucket = cat.bucket("b:s:" + hash)
+          let cur_pid = live_page_id(cat, "b:s:" + hash)
+          let unmoved = if cur_pid != "" && plan.init_pages.get(bucket) == Some(cur_pid) {
+            true
+          } else {
+            if !old_leaf_loaded || bucket != old_leaf_bucket {
+              old_leaf_loaded = true
+              old_leaf_bucket = bucket
+              old_leaf_rows = live_load_cached_old_leaf(cat, plan.init_pages, bucket)
+            }
+            match old_leaf_rows {
+              Some(rows) => rows.get("b:s:" + hash) == Some(loc)
+              None => false
+            }
+          }
+          if unmoved {
+            inv.present.set(hash, true)
+          } else {
+            match reverify_by_loc.get(loc) {
+              Some(arr) => arr.push(hash)
+              None => reverify_by_loc.set(loc, [hash])
+            }
+          }
+        } else {
+          inv.present.set(hash, true)
+        }
       }
-      None => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+      _ => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+    }
+  }
+  if reverify_by_loc.length() > 0 {
+    if !live_reverify_moved_bundles(cat, reverify_by_loc, verified_packs, now_mono_ms, stop, inv, reverified_small_out, is_stale_snapshot=is_stale_snapshot)? {
+      return Ok(None)
     }
   }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
@@ -588,8 +678,12 @@ fn live_reopen_contended(
   let gen = head.gen
   let ws = head.workspace
   let cat = s3_step("catalog", open_catalog)?
-  cat.loaded_limit = LIVE_LOADED_LIMIT
-  cat.ensure_warm_loaded_capacity()
+  if allow_contended_retry {
+    cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  } else {
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+  }
   cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
   if let Some(cs) = commit_stats { cs.cat = Some(cat) }
   if allow_contended_retry {
@@ -665,4 +759,31 @@ fn live_small_prior_ok(
     None => return Ok(false)
   }
   Ok(inv.present.contains(stored) || live_small_ok(cat, inv, stored, prior, contended)?)
+}
+
+fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
+  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
+  let prior = live_head_objects(heads)?
+  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
+  let check : Map[String, Bool] = Map::new()
+  let required : Map[String, Bool] = Map::new()
+  let mut prefix = 0
+  match base {
+    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
+    None => {
+      for g in heads.keys() {
+        if live_replaces(g, head.gen, retire) { continue }
+        let h = heads[g]
+        for batch in h.logs.keys() {
+          let key = h.logs[batch]
+          check.set(key, true)
+          required.set(key, true)
+        }
+      }
+      for batch in head.batches {
+        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
+      }
+    }
+  }
+  Ok((old_logs, prefix, check, required, prior))
 }

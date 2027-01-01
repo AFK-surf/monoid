@@ -1,0 +1,268 @@
+// R4 architectural consolidation regression tests for PR #18809 (`feat/connect-api-v1alpha2-sessions`).
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r4_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn r4_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  r4_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  db
+}
+
+fn r4_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-r4-" + tag + "-" + clock_monotonic_us().to_string()
+  r4_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  r4_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed config")
+  dir
+}
+
+fn r4_count(db : sql_db::Db, q : String) -> Int64 {
+  match db.first(q, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+test "R4 P1-01: threadless remote plugin alias sends op=post (never begin) and keeps raw instance identity" (w : World) {
+  station_sys::set_world(w)
+  let data = r4_mkdata("p101")
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Go\"}]}"
+  let stop = host_runtime::CancelToken::new()
+  // Seed remote-connects.json so bot-1@st_b is known as a plugin connect held by st_b
+  let kept = base_codec::json_obj([
+    ("bot-1@st_b", base_codec::json_obj([
+      ("station", base_codec::json_str("st_b")),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("plugin")),
+        ("pluginId", base_codec::json_str("acme.chat")),
+        ("workspace", base_codec::json_str("ws_a")),
+      ])),
+    ])),
+  ])
+  r4_ck(station_sys::write_file_atomic(data + "/" + REMOTE_FILE, base_codec::json_stringify(kept).to_bytes(), 384), "write remote-connects.json")
+  let plane = host_mesh::PlaneInbox::new()
+  // Threadless remote alias reply with card MUST ask op="post", never op="begin"
+  match remote_connect_post_open(stop, Some(plane), data, "ws_a", "bot-1@st_b", "room-1", "", "pick one", Some(card), [], want_kind="plugin") {
+    Some(RemotePostAsked(_, req_raw, _)) => {
+      let req = match base_codec::json_parse(req_raw) { Ok(j) => j; Err(e) => panic(e) }
+      r4_ck(field(req, "op") == "post", "must send op=post, got " + field(req, "op"))
+      r4_ck(field(prop(req, "connect"), "id") == "bot-1" && field(prop(req, "connect"), "origin") == "st_b", "connect ref keeps raw id + origin")
+    }
+    Some(RemotePosted(Err(e))) => panic("unexpected refusal: " + e)
+    _ => panic("expected RemotePostAsked")
+  }
+  // A->B migrated old thread storing bare bot-1 encodes (bot-1, here), never (acme.chat@bot-1, plugin)
+  match remote_connect_post_open(stop, Some(plane), data, "ws_a", "bot-1", "room-1", "th-1", "hello after move", None, [], held_by="st_b", want_kind="plugin") {
+    Some(RemotePostAsked(_, req_raw, _)) => {
+      let req = match base_codec::json_parse(req_raw) { Ok(j) => j; Err(e) => panic(e) }
+      let c_ref = prop(req, "connect")
+      r4_ck(field(req, "op") == "post", "migrated post uses op=post")
+      r4_ck(field(c_ref, "id") == "bot-1" && field(c_ref, "origin") != PLUGIN_ORIGIN, "migrated instance never encoded as plugin origin: " + base_codec::json_stringify(c_ref))
+    }
+    Some(RemotePosted(Err(e))) => panic("unexpected migrated refusal: " + e)
+    _ => panic("expected RemotePostAsked for migrated instance")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R4 P1-02 & P1-04: token-counted move pauses, unsettled move guard, and singleton vs instance isolation" (w : World) {
+  station_sys::set_world(w)
+  let data = r4_mkdata("p102-p104")
+  let cfg_json = "{\"connects\":[{\"id\":\"acme.dup\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.dup\",\"config\":{}}}]}"
+  r4_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes(), 384), "write cfg")
+
+  // Singleton vs same-named explicit instance have distinct media dirs & status keys
+  let d_sing = plugin_media_dir_for(data, "ws_a", "acme.dup", "")
+  let d_inst = plugin_media_dir_for(data, "ws_a", "acme.dup", "acme.dup")
+  r4_ck(d_sing != d_inst && d_sing.contains("singleton-acme.dup") && d_inst.contains("inst-acme.dup"), "distinct media dirs: " + d_sing + " vs " + d_inst)
+  plugin_connect_status_set_gen("ws_a", "acme.dup", 1, PluginConnectStatus::{ state: "connected", bot_id: "s", bot_name: "Sing", detail: "", updated_at: 1L }, is_singleton=true)
+  plugin_connect_status_set_gen("ws_a", "acme.dup", 2, PluginConnectStatus::{ state: "error", bot_id: "i", bot_name: "Inst", detail: "bad", updated_at: 2L }, is_singleton=false)
+  r4_ck(plugin_connect_status_get("ws_a", "acme.dup", is_singleton=true) is Some(ss) && ss.state == "connected", "singleton status preserved")
+  r4_ck(plugin_connect_status_get("ws_a", "acme.dup", is_singleton=false) is Some(is_) && is_.state == "error", "instance status isolated")
+  plugin_connect_status_clear("ws_a", "acme.dup", is_singleton=true)
+  plugin_connect_status_clear("ws_a", "acme.dup", is_singleton=false)
+
+  // Batch pause and single move pause do not clear each other (explicit op_id)
+  let gb = plugin_move_pause_register_sync("batch:1", ["acme.dup"].to_imm())
+  let go = plugin_move_pause_register_sync("one:1", ["acme.dup"].to_imm())
+  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "batch:1", gb)
+  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "one:1", go)
+  let _ = plugin_move_pause_release_op("batch:1")
+  r4_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.dup", false, [], instance_id="acme.dup", home="ws_a"), "single move pause survives batch resume")
+  let _ = plugin_move_pause_release_op("one:1")
+  r4_ck(plugin_connect_may_run(data, "st_a", "ws_a", "acme.dup", false, [], instance_id="acme.dup", home="ws_a"), "single resume allows restart once all tokens released")
+
+  // Unsettled move file on disk blocks restart
+  let mv_dir = data + "/replica/connects-moving"
+  r4_ck(station_sys::mkdir_p(mv_dir), "mkdir connects-moving")
+  let mv_path = mv_dir + "/" + crypto::sha256_hex("acme.dup".to_bytes()).slice(0, 32) + ".json"
+  r4_ck(station_sys::write_file_atomic(mv_path, "{\"id\":\"acme.dup\",\"to\":\"st_b\",\"ws\":\"ws_a\"}".to_bytes(), 384), "seed moving file")
+  r4_ck(host_upkeep::connect_move_pending(data, "acme.dup"), "connect_move_pending detects unsettled move")
+  r4_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.dup", false, [], instance_id="acme.dup", home="ws_a"), "unsettled move blocks plugin restart")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R4 P1-03: connect_entry_print round-trips directly into connects_have" {
+  let e_same = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1")),
+    ("kind", base_codec::json_str("plugin")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.chat")), ("config", base_codec::json_obj([("k", base_codec::json_str("v"))]))])),
+  ])
+  let e_diff = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-2")),
+    ("kind", base_codec::json_str("plugin")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.chat")), ("config", base_codec::json_obj([("k", base_codec::json_str("other"))]))])),
+  ])
+  let fp_same = connect_entry_print("bot-1", "plugin", prop(e_same, "plugin"))
+  let fp_diff = connect_entry_print("bot-2", "plugin", prop(e_diff, "plugin"))
+  let cfg = base_codec::json_obj([("connects", base_codec::json_arr([e_same]))])
+  r4_ck(prop(connects_have(cfg, "ws_a", "ws_a", base_codec::json_obj([("fingerprint", base_codec::json_str(fp_same))])), "has") is Bool(true), "matching fingerprint found")
+  r4_ck(prop(connects_have(cfg, "ws_a", "ws_a", base_codec::json_obj([("fingerprint", base_codec::json_str(fp_diff))])), "has") is Bool(false), "different config fingerprint not matched")
+}
+
+test "R4 P1-06: prefix-sharing cards do not collide and comma-containing multi-select round-trips" (w : World) {
+  station_sys::set_world(w)
+  let db = r4_db()
+  let now = 1700004000000L
+  r4_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r4_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','i1','s1','plugin:acme.chat:u1','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
+  r4_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','i1',0)", []) is Ok(_), "ts1")
+  let c1 = "{\"type\":\"text\",\"placeholder\":\"Q1\"}"
+  let c2 = "{\"type\":\"text\",\"placeholder\":\"Q2\"}"
+  r4_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','m1-old','agent','s1','Q1',?1,?2)", [base_codec::json_str(c1), sql_db::int64_to_json(now)]) is Ok(_), "m1-old")
+
+  let ev1 = host_connects::ConnectInboundEvent::{
+    kind: "plugin-card", connect_id: "i1", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "th-1", message_ts: "m1-old", author: "plugin:acme.chat:u1", text: "A1",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
+    card_choices: [],
+  }
+  r4_ck(plugin_card_pressed(db, now + 1L, ev1, home_ws="ws_1"), "first card answered")
+  r4_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,3,'message','m1','agent','s1','Q2',?1,?2)", [base_codec::json_str(c2), sql_db::int64_to_json(now + 2L)]) is Ok(_), "m1")
+  let ev2 = host_connects::ConnectInboundEvent::{ ..ev1, message_ts: "m1", text: "A2", card_choices: [] }
+  r4_ck(plugin_card_pressed(db, now + 3L, ev2, home_ws="ws_1"), "second prefix-sharing card m1 is NOT shadowed by m1-old")
+  r4_ck(r4_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='person' AND text IN ('A1','A2')") == 2L, "both replies stored")
+
+  // Comma-containing multi-select label round-trips across wire formats and matches verbatim
+  let comma_card = "{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Paris, France\"},{\"label\":\"Tokyo, Japan\"}]}"
+  r4_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,5,'message','m-comma','agent','s1','where?',?1,?2)", [base_codec::json_str(comma_card), sql_db::int64_to_json(now + 4L)]) is Ok(_), "m-comma")
+  let ev_raw = host_plugins::ConnectEvent::{
+    plugin: "acme.chat", instance_id: "i1", ws: "ws_1", event_type: "card.answered", author: "plugin:acme.chat:u1",
+    payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("room-1")), ("threadId", proto::js("th-1")), ("cardId", proto::js("m-comma")), ("externalUid", proto::js("u1")), ("choices", proto::Json::Arr([proto::js("Paris, France"), proto::js("Tokyo, Japan")]))]),
+    ts: "m-comma",
+  }
+  let ev_in = match plugin_event_to_inbound(ev_raw, now_ms=now + 5L) { Some(e) => e; None => panic("expected inbound") }
+  let wire = chat_event_of(ev_in)
+  let ev_rt = match plugin_remote_event("ws_1", "acme.chat", base_codec::json_obj([("event", wire)])) { Ok(e) => e; Err(e) => panic(e) }
+  r4_ck(plugin_card_pressed(db, now + 6L, host_connects::ConnectInboundEvent::{ ..ev_rt, connect_id: "i1" }, home_ws="ws_1"), "comma-containing multi-select matches verbatim")
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  db.close()
+}
+
+test "R4 P1-07: v1 ignores ended notifications and v2 supersede emits ended" {
+  let db = r4_db()
+  let now = 1700005000000L
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
+  r4_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','room-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r4_ck(station_store::merge_thread_links_in_tx(db, 1L, "{\"pluginThreadId\":\"srv-th-99\"}") is Ok(_), "save pluginThreadId")
+  r4_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','i1','s1','plugin:acme.chat:u','claude','cc','/w','ws_1','t1',0,0)", []) is Ok(_), "s1")
+  r4_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','i1',0)", []) is Ok(_), "ts1")
+  r4_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','c1','agent','s1','q1',?1,?2),(1,2,'message','u2','person','plugin:acme.chat:u','unrelated reply',NULL,?3)", [base_codec::json_str(card), sql_db::int64_to_json(now), sql_db::int64_to_json(now + 1L)]) is Ok(_), "entries")
+
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  plugin_card_replied(db, "ws_1", 1L)
+  let snap = PLUGIN_CARDS.with_lock(fn(q) {
+    let out : Array[String] = []
+    for a in q { out.push(a.action + "|" + a.reason + "|" + a.thread_id) }
+    q.clear()
+    out
+  })
+  r4_ck(snap.length() == 1 && snap[0] == "ended|superseded|srv-th-99", "non-option reply emits ended using pluginThreadId: " + snap.join(","))
+
+  // v1alpha1 run receives 0 calls on `ended` and 1 call on real `answered`
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let r_v1 = PluginConnectRun::{
+    serial, ws: "ws_v1", plugin_id: "acme.v1", instance_id: "",
+    media_dir: "", inbox: host_plugins::ConnectInbox::new(),
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_meta_set(serial, false, [])
+  let k_v1 = plugin_connect_key("ws_v1", "acme.v1", "s1")
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k_v1, r_v1) })
+  r4_ck(plugin_connect_card_v2("ws_v1", "plugin:acme.v1", "room-1", "", "c1", "ended", card, "", reason="superseded") is Ok(_), "v1 ended returns Ok without sending")
+  r4_ck(r_v1.inbox.waiting().length() == 0, "v1 must receive 0 calls for ended")
+  r4_ck(plugin_connect_card_v2("ws_v1", "plugin:acme.v1", "room-1", "", "c1", "answered", card, "Yes") is Ok(_), "v1 answered sends")
+  r4_ck(r_v1.inbox.waiting().length() == 1, "v1 receives exactly 1 call for answered")
+  plugin_connect_ended(k_v1, r_v1)
+  db.close()
+}
+
+test "R4 P1-08, P1-09 & P1-10: authorless edit finds thread, pluginThreadId round-trips, media sweep & deferred release" (w : World) {
+  station_sys::set_world(w)
+  let db = r4_db()
+  let now = 1700006000000L
+  r4_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','@u1/room-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r4_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.chat','s1','u1@example.com','claude','cc','/w','ws_1','t1',0,0)", []) is Ok(_), "s1")
+  r4_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.chat',0)", []) is Ok(_), "ts1")
+  r4_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','ext-m1','person','plugin:acme.chat:u1','old',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "orig")
+  // Authorless plugin-edit targeting channel (without knowing claimed @u1/room-1) locates the entry by ts
+  let edit_ev = host_connects::ConnectInboundEvent::{
+    kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "room-1", message_ts: "ext-m1", author: "", text: "edited via ts",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
+    card_choices: [],
+  }
+  r4_ck(edit_inbound_in_db(db, now + 10L, edit_ev, "ws_1", "ws_1") == Ok(true), "authorless edit locates claimed thread by entries.ts")
+
+  // Dual mediaHandle + ref preserved in deferred_files
+  r4_ck(record_deferred_files_in_tx(db, 1L, 1L, "[{\"mediaHandle\":\"h1\",\"ref\":\"r1\",\"name\":\"a.png\",\"size\":10}]") is Ok(_), "dual ref saved")
+  let got_url = match db.first("SELECT url FROM deferred_files WHERE thread=1 AND n=1 LIMIT 1", []) { Ok(Some(r)) => text_column(r, "url"); _ => "" }
+  r4_ck(got_url == "plugin-handle:h1|ref:r1", "dual handle+ref url preserved: " + got_url)
+
+  // sweep_orphan_outbound_media(dir, 0L) NEVER deletes live sibling .tmp-* files
+  let data = r4_mkdata("p110")
+  let mdir = plugin_media_dir_for(data, "ws_1", "acme.chat", "i1")
+  r4_ck(station_sys::mkdir_p(mdir), "mkdir mdir")
+  let tmp_sib = mdir + "/.tmp-live-sibling"
+  let src = data + "/f.txt"
+  r4_ck(station_sys::write_file_atomic(tmp_sib, "wip".to_bytes(), 384), "write sibling tmp")
+  r4_ck(station_sys::write_file_atomic(src, "payload".to_bytes(), 384), "write src")
+  sweep_orphan_outbound_media(mdir, 0L)
+  r4_ck((station_jobs::sys_fs().stat)(tmp_sib).is_some(), "now_ms=0 must never delete live .tmp-*")
+
+  // PostV2WithMedia releases staged file automatically once driver finishes (P1-10)
+  let (_, handles) = match stage_outbound_media_tracked(mdir, [src]) { Ok(x) => x; Err(e) => panic(e) }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  let inbox = host_plugins::ConnectInbox::new()
+  let req = host_plugins::ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [] }
+  inbox.post_v2_with_media(req, reply, mdir, handles.to_imm())
+  r4_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_some(), "file stays while queued in inbox")
+  inbox.close()
+  r4_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_none(), "file released automatically when inbox closes/drains")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

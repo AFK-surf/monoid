@@ -43,9 +43,56 @@ fn mat_chat(fake : ViewsFakeDb, station : String, id : String, thread : Int, at 
   })
 }
 
+import "core_bus"
+
+fn wmt_json(v : core_bus::TypedWorkspaceMarksView) -> base_codec::Json {
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(v))
+  match base_codec::json_parse(wire) {
+    Ok(j) => j
+    Err(e) => panic("wmt_json parse: " + e + " wire=" + wire)
+  }
+}
+
+fn wmt_mark(j : base_codec::Json) -> core_bus::TypedWorkspaceMark {
+  let raw = "{\"workspaces\":{\"w\":" + base_codec::json_stringify(j) + "}}"
+  match core_bus::view_read("workspaceMarks", raw) {
+    Some(core_bus::TypedView::WorkspaceMarks(v)) => v.workspaces.items[0].1
+    _ => panic("wmt_mark: " + raw)
+  }
+}
+
+fn wmt_bk(j : base_codec::Json) -> core_bus::TypedBadgeKinds {
+  let raw = "{\"workspaces\":{},\"badgeKinds\":" + base_codec::json_stringify(j) + "}"
+  match core_bus::view_read("workspaceMarks", raw) {
+    Some(core_bus::TypedView::WorkspaceMarks(v)) => v.badge_kinds
+    _ => panic("wmt_bk: " + raw)
+  }
+}
+
+fn wmt_item_json(it : core_bus::TypedMarkItem) -> base_codec::Json {
+  let m = core_bus::TypedWorkspaceMark::{
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+    workspace_name: None, workspace_emoji: None, workspace_icon: None,
+    items: [it].take_imm(), item_count: None, item_tone: None, action_count: None,
+    elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
+    muted: None, snoozed_count: None, snoozed_items: None,
+  }
+  let v = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", m)].take_imm() },
+    badge: Some(0L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  }
+  let ws = base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "w").unwrap_or(base_codec::Json::Null)
+  j_arr(ws, "items")[0]
+}
+
+fn wmt_item_str(it : core_bus::TypedMarkItem) -> String {
+  base_codec::json_stringify(wmt_item_json(it))
+}
+
 fn mat_items(db : sql::Sql) -> Array[base_codec::Json] {
   let m = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(MarksMemo::new())) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let ws = base_codec::json_get(base_codec::json_get(m, "workspaces").unwrap_or(base_codec::Json::Null), "ws").unwrap_or(base_codec::Json::Null)

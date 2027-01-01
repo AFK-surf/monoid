@@ -6,6 +6,7 @@
 // is asked. A body lacking, not the owner as the cloud says, a chain of its own already; two owners at once (409) and
 // an answer lost (502): the cloud's chain read back and taken as any return is.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "form"
@@ -69,7 +70,7 @@ fn rl_pump(w : MwWorld, swap : (String) -> (Int, base_codec::Json)) -> Unit {
 }
 
 fn rl_upgrade(w : MwWorld) -> Option[base_codec::Json] {
-  base_codec::json_get(w.core.upgrade_in_lock_view(LW_WS, base_codec::json_obj([])), "upgrade")
+  base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(w.core.upgrade_in_lock_view(LW_WS, w.core.safe_mode_view_for(LW_WS)))), "upgrade")
 }
 
 /// The swap's request said: its entries and its `replaceMoved`.

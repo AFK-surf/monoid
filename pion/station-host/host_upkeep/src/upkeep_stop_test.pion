@@ -25,7 +25,7 @@ test "upkeep stop: orphan transcripts look into no other directory once the stat
     }
   }
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec("CREATE TABLE sessions(key TEXT, runtime TEXT, runtime_session_id TEXT, original_runtime TEXT); CREATE TABLE runtime_sessions(session TEXT, id TEXT, runtime TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE sessions(key TEXT, runtime TEXT, runtime_session_id TEXT, original_runtime TEXT); CREATE TABLE runtime_sessions(session_key TEXT, id TEXT, runtime TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
   let now = clock_now_ms(w)
   let listed = fn(stop_at : Int) -> Int {
     let stop = host_runtime::CancelToken::new()

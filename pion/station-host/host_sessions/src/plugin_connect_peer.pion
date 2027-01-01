@@ -46,6 +46,7 @@ fn plugin_card_out(raw : String) -> Option[String] {
   for k in ["vault", "adb", "rig", "signin", "password", "plugin", "mcpServer", "move", "login"] { if !(prop(card, k) is Null) { return None } }
   let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(kind))]
   if field(card, "placeholder") != "" { out.push(("placeholder", prop(card, "placeholder"))) }
+  if prop(card, "multiple") is Bool(true) { out.push(("multiple", base_codec::json_bool(true))) }
   let options : Array[base_codec::Json] = []
   for o in values(prop(card, "options")) {
     let label = field(o, "label").trim()
@@ -62,92 +63,363 @@ fn plugin_card_out(raw : String) -> Option[String] {
   Some(base_codec::json_stringify(base_codec::json_obj(out)))
 }
 
+// Resolves `(plugin_id, instance_id, is_remote_alias)` for a post in a `plugin:*` thread (P1-01).
+fn resolve_plugin_post_identity(data : String, connect_id : String) -> Option[(String, String, Bool)] {
+  match plugin_instance_of_connect(connect_id) {
+    Some((pid, iid)) => Some((pid, iid, false))
+    None => if connect_id != "" {
+      match local_connect_entry(data, connect_id) {
+        Some(c) if c.kind == "plugin" && c.plugin_id != "" => return Some((c.plugin_id, connect_id, true))
+        _ => ()
+      }
+      match remote_connect_of(data, connect_id) {
+        Some((_, d)) if field(d, "kind") == "plugin" => {
+          let pid = if field(d, "pluginId") != "" { field(d, "pluginId") } else { field(d, "team") }
+          if pid != "" { Some((pid, connect_id, true)) } else { None }
+        }
+        _ => None
+      }
+    } else {
+      None
+    }
+  }
+}
+
 // A chat's post in a connect plugin's thread, sent out by the station holding the connect.
-fn plugin_post_open(job : ConnectPostJob) -> RemotePostStep {
+fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) -> RemotePostStep {
   let refused = fn(e : String) -> RemotePostStep { RemotePosted(Err(e)) }
-  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return refused("not a plugin's connect") }
+  let (id, iid, is_alias) = match resolve_plugin_post_identity(job.data, job.connect_id) {
+    Some(x) => x
+    None => return refused("not a plugin's connect")
+  }
   let card = match job.card_raw {
     Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return refused("a plugin's connect takes an options or text card alone") }
     None => None
   }
-  let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
-  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
-  // Recheck after the wait in the post pool. Carry the scope to the holder for its own check.
+  if job.edit_ts_opt.is_some() && (staged_files.length() > 0 || card.is_some()) {
+    return refused("plugin edit does not support attachments or cards")
+  }
   let shared = job.reply_ts_opt == Some(station_store::WORKSPACE_THREAD)
   if shared && !station_store::plugin_workspace_open(job.want_ws, id) { return refused("workspace channel not approved here") }
-  if holder == field(remote_connects_here(job.data), "station") {
-    return match plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) { Ok(ts) => RemotePosted(Ok(remote_post_out_plain(ts))); Err(e) => refused(e) }
+  let here = field(remote_connects_here(job.data), "station")
+  let out_thread_id = plugin_outbound_thread_id(job.channel, job.reply_ts_opt.unwrap_or(""), shared)
+  let forward_thread_ts = if shared {
+    station_store::WORKSPACE_THREAD
+  } else {
+    out_thread_id
   }
-  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, if shared { station_store::WORKSPACE_THREAD } else { job.channel }, job.text, card, [], held_by=holder) {
+  let ext_of = fn(local_ts : String) -> String {
+    if local_ts == "" || !local_ts.starts_with("p-") || job.existing_tid <= 0L { return local_ts }
+    match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=2000) {
+      Ok(db) => {
+        let ext = match db.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(job.existing_tid)]) {
+          Ok(Some(r)) => station_store::thread_links_external_msg_id(text_column(r, "links"), local_ts)
+          _ => ""
+        }
+        db.close()
+        if ext != "" { ext } else { local_ts }
+      }
+      Err(_) => local_ts
+    }
+  }
+  let eff_edit_ts = match job.edit_ts_opt { Some(v) => Some(ext_of(v)); None => None }
+  let eff_reply_to = match job.explicit_reply_to { Some(v) => Some(ext_of(v)); None => None }
+  // Explicit multi-instance `kind: "plugin"` entries run locally when hosted here, else forward via `remote_connect_of(iid)`.
+  if iid != "" {
+    let surf = "plugin:" + id
+    let local_cid = plugin_connect_id(id, iid)
+    if plugin_connect_run(job.want_ws, id, instance_id=iid).is_some() {
+      if let Some(edit_ts) = eff_edit_ts {
+        return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, thread_id=out_thread_id, surface=surf) {
+          Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
+          Err(e) => refused(e)
+        }
+      }
+      let reply_to = eff_reply_to.unwrap_or("")
+      return match plugin_connect_post_v2(job.want_ws, local_cid, job.channel, out_thread_id, reply_to, job.text, card, staged_files, surface=surf) {
+        Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
+        Err(e) => refused(e)
+      }
+    }
+    let holder = match remote_connect_of(job.data, iid) {
+      Some((h, _)) if h != "" && h != here => h
+      _ => return refused("no station holds the plugin " + id + " instance " + iid + " now")
+    }
+    if staged_files.length() > 0 { return refused("attachments cannot be forwarded to a remote plugin connect yet") }
+    let fwd_cid = if is_alias { job.connect_id } else { local_cid }
+    let fwd_held = if is_alias { "" } else { holder }
+    return match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, fwd_cid, job.channel, forward_thread_ts, job.text, card, [], edit_ts=eff_edit_ts, reply_to=eff_reply_to, held_by=fwd_held, want_kind="plugin") {
+      Some(step) => step
+      None => refused("the plugin " + id + " instance " + iid + " is not reached")
+    }
+  }
+  let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
+  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
+  if holder == here {
+    if let Some(edit_ts) = eff_edit_ts {
+      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text, thread_id=out_thread_id) {
+        Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
+        Err(e) => refused(e)
+      }
+    }
+    let reply_to = eff_reply_to.unwrap_or("")
+    return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, out_thread_id, reply_to, job.text, card, staged_files) {
+      Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
+      Err(e) => refused(e)
+    }
+  }
+  if staged_files.length() > 0 { return refused("attachments cannot be forwarded to a remote plugin connect yet") }
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, forward_thread_ts, job.text, card, [], edit_ts=eff_edit_ts, reply_to=eff_reply_to, held_by=holder, want_kind="plugin") {
     Some(step) => step
     None => refused("the plugin " + id + "'s connect is not reached")
   }
 }
 
-/// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post` a chat's message, `card` a card
-/// answered): nothing else of it is another station's to ask.
-fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-  if host_upkeep::plugin_connect_holder(data, ws, id) != here { return Err("that connect does not run on this station") }
+/// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post`, `edit`, `delete`, `typing`,
+/// `card`): nothing else of it is another station's to ask. `id` may be `<plugin_id>` or `<plugin_id>@<instance_id>`.
+fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json, home_ws~ : Option[String] = None, caller_station~ : String = "") -> Result[host_mesh::PeerAnswer, String] {
+  let (pid, iid) = match plugin_instance_of_connect("plugin:" + id) {
+    Some(x) => x
+    None => return Err("that connect does not run on this station")
+  }
+  let cid = plugin_connect_id(pid, iid)
+  let surf = "plugin:" + pid
+  if iid == "" {
+    if host_upkeep::plugin_connect_holder(data, ws, pid) != here { return Err("that connect does not run on this station") }
+  } else {
+    let home_str = home_ws.unwrap_or("")
+    match local_connect_entry(data, iid) {
+      Some(c) if c.enabled && c.kind == "plugin" && c.plugin_id == pid && connect_effective_ws(c, home_ws) == ws && host_upkeep::connect_local_activation_blocked(data, here, home_str, iid).is_none() => ()
+      _ => return Err("that connect does not run on this station")
+    }
+  }
   let args = values(prop(request, "args"))
   let arg = fn(i : Int) -> base_codec::Json { if i < args.length() { args[i] } else { base_codec::json_null() } }
-  let channel = field(arg(0), "channel")
-  if field(arg(0), "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
-  match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
+  let op = field(request, "op")
+  if op == "download" {
+    let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+      Some(r) => r
+      None => return Err("the plugin " + pid + "'s connect is not running on this station")
+    }
+    let dl = arg(0)
+    let fid = field(dl, "id")
+    let (local_handle, media_ref) = parse_plugin_media_locator(fid, field(dl, "url"), ref_field=field(dl, "ref"))
+    if local_handle != "" && is_valid_media_handle(local_handle) {
+      match station_sys::read_file_strict_capped(run.media_dir + "/" + local_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+        Ok(b) => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), Some(b)))
+        Err(_) => ()
+      }
+    }
+    let (is_v2, caps) = plugin_connect_meta_wait(run)?
+    if !is_v2 || !caps.contains("attachments_in") {
+      return Err("capability_missing: connect does not declare `attachments_in`")
+    }
+    let ref_val = if media_ref != "" { media_ref } else { fid }
+    let fjson = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str(fid)),
+      ("ref", base_codec::json_str(ref_val)),
+      ("name", base_codec::json_str(field(dl, "name"))),
+    ]))
+    return match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+      Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+        let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
+        release_staged_media_handles(run.media_dir, [res.media_handle])
+        match got {
+          Ok(b) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), Some(b)))
+          Err(_) => Err("downloaded plugin media file unavailable")
+        }
+      }
+      Err(e) => Err(e)
+      _ => Err("plugin media download failed or timed out")
+    }
+  }
+  let target = arg(0)
+  let channel = field(target, "channel")
+  if field(target, "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, pid) { return Err("workspace channel not approved here") }
+  match proto::connect_thread(pid, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
   let card = match arg(3) {
     Obj(_) => match plugin_card_out(base_codec::json_stringify(arg(3))) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }
     _ => None
   }
-  let result = match field(request, "op") {
+  let mut out_thread_id = ""
+  let result = match op {
     "post" => {
       if values(arg(2)).length() > 0 { return Err("a plugin's connect takes text and cards alone") }
-      base_codec::json_str(plugin_connect_post(ws, "plugin:" + id, channel, field_or_str(arg(1)), card)?)
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      let reply_to = field(target, "replyTo")
+      let (ts, tid) = plugin_connect_post_v2(ws, cid, channel, thread_id, reply_to, field_or_str(arg(1)), card, [], surface=surf)?
+      out_thread_id = tid
+      if tid != "" && tid != raw_tid && caller_station != "" && data != "" {
+        let route_id = if iid == "" { host_upkeep::plugin_route_id(ws, pid) } else { iid }
+        record_plugin_thread_route_db(data, route_id, channel, tid, caller_station)
+      }
+      base_codec::json_str(ts)
     }
-    "card" => match (plugin_connect_inbox(ws, id), card) {
-      (Some(inbox), Some(c)) if inbox.card(channel, c, field_or_str(arg(1))) => base_codec::json_bool(true)
-      _ => return Err("the plugin " + id + "'s connect is not running on this station")
+    "edit" => {
+      let (msg_id, edit_text) = if field(target, "ts") != "" {
+        (field(target, "ts"), field_or_str(arg(1)))
+      } else {
+        (field_or_str(arg(1)), field_or_str(arg(2)))
+      }
+      if msg_id == "" { return Err("edit requires message ts") }
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      plugin_connect_edit(ws, cid, channel, msg_id, edit_text, thread_id=thread_id, surface=surf)?
+      base_codec::json_bool(true)
+    }
+    "delete" => {
+      let msg_id = field(target, "ts")
+      if msg_id == "" { return Err("delete requires message ts") }
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      plugin_connect_delete(ws, cid, channel, msg_id, thread_id=thread_id, surface=surf)?
+      base_codec::json_bool(true)
+    }
+    "typing" => {
+      let status = optional(field(target, "status")).unwrap_or("typing")
+      plugin_connect_typing(ws, cid, channel, field(target, "threadId"), field(target, "ts"), status, surface=surf)?
+      base_codec::json_bool(true)
+    }
+    "working" => {
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      let status_text = field_or_str(arg(2))
+      let status = if status_text == "" { "idle" } else { "typing" }
+      plugin_connect_typing(ws, cid, channel, thread_id, field_or_str(arg(1)), status, surface=surf)?
+      base_codec::json_bool(true)
+    }
+    "card" => match card {
+      Some(c) => {
+        let action = optional(field(target, "action")).unwrap_or("answered")
+        plugin_connect_card_v2(ws, cid, channel, field(target, "threadId"), field(target, "ts"), action, c, field_or_str(arg(1)), reason=field(target, "reason"), by_name=field(target, "byName"), surface=surf)?
+        base_codec::json_bool(true)
+      }
+      None => return Err("the plugin " + pid + "'s connect takes an options or text card alone")
     }
     _ => return Err("that connect has no such call")
   }
-  Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", result)]), None))
+  let ans_fields : Array[(String, base_codec::Json)] = [("result", result)]
+  if out_thread_id != "" {
+    ans_fields.push(("threadId", base_codec::json_str(out_thread_id)))
+  }
+  Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(ans_fields), None))
 }
 
 // ---- cards answered ----
 
-// A card answered in a connect plugin's chat, waiting to be told the plugin.
+// A card answered or ended in a connect plugin's chat, carrying full instance/thread/message locator (P1-07).
 struct PluginCardAnswer {
   ws : String
   id : String
+  instance_id : String
+  connect_id : String
   channel : String
+  thread_id : String
+  message_id : String
   card : String
   choice : String
+  action : String
+  reason : String
+  by_name : String
 }
 
 let PLUGIN_CARDS_MOST : Int = 64
 
 let PLUGIN_CARDS : Mutex[Array[PluginCardAnswer]] = Mutex::new([])
 
-/// Card `n` of thread `tid` answered with `choice`: kept for the plugin whose connect the thread is of, where it is one
-/// and the card one that went out. Called on the actor: it asks the store alone.
-fn plugin_card_answered(db : sql_db::Db, home : String, tid : Int64, n : Int64, choice : String) -> Unit {
+fn build_plugin_card_answer_db(db : sql_db::Db, home : String, tid : Int64, n : Int64, choice : String, action~ : String = "answered", reason~ : String = "", by_name~ : String = "") -> Option[PluginCardAnswer] {
   let row = match db.first(
-    "SELECT t.channel AS channel, m.connect AS connect, COALESCE(s.ws,?3) AS ws, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=e.author JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'plugin:%' LIMIT 1",
+    "SELECT t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, t.links AS links, e.ts AS msg_ts, m.connect AS connect, COALESCE(s.ws,?3) AS ws, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=e.author JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'plugin:%' LIMIT 1",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(home)],
-  ) { Ok(Some(r)) => r; _ => return }
-  match (plugin_of_connect(text_column(row, "connect")), plugin_card_out(text_column(row, "card"))) {
-    (Some(id), Some(card)) => {
-      let kept = PLUGIN_CARDS.with_lock(fn(q) {
-        let kept = q.length() < PLUGIN_CARDS_MOST
-        if kept { q.push(PluginCardAnswer::{ ws: text_column(row, "ws"), id, channel: text_column(row, "channel"), card, choice }) }
-        kept
-      })
-      if kept { host_plugins::connects_changed() }
+  ) { Ok(Some(r)) => r; _ => return None }
+  let surf = text_column(row, "surface")
+  let connect = text_column(row, "connect")
+  let (pid, iid) = match plugin_target_of(surf, connect) {
+    Some(x) => x
+    None => return None
+  }
+  let card = match plugin_card_out(text_column(row, "card")) { Some(c) => c; None => return None }
+  let ws = text_column(row, "ws")
+  let channel = text_column(row, "channel")
+  let raw_tid = text_column(row, "thread_ts")
+  let link_tid = station_store::thread_links_plugin_thread_id(text_column(row, "links"))
+  let eff_tid = if link_tid != "" { link_tid } else { raw_tid }
+  let thread_id = plugin_outbound_thread_id(channel, eff_tid, false)
+  let message_id = text_column(row, "msg_ts")
+  let cid = plugin_connect_id(pid, iid)
+  Some(PluginCardAnswer::{ ws, id: pid, instance_id: iid, connect_id: cid, channel, thread_id, message_id, card, choice, action, reason, by_name })
+}
+
+fn enqueue_plugin_cards(items : Array[PluginCardAnswer]) -> Unit {
+  if items.length() == 0 { return }
+  let mut any = false
+  PLUGIN_CARDS.with_lock(fn(q) {
+    for a in items {
+      let mut replaced = false
+      for i in 0..<q.length() {
+        let cur = q[i]
+        if cur.ws == a.ws && cur.connect_id == a.connect_id && cur.channel == a.channel && cur.message_id == a.message_id && cur.action == a.action {
+          q[i] = a
+          replaced = true
+          any = true
+          break
+        }
+      }
+      if !replaced && q.length() < PLUGIN_CARDS_MOST {
+        q.push(a)
+        any = true
+      }
     }
-    _ => ()
+  })
+  if any { plugin_cards_changed() }
+}
+
+fn plugin_card_notify_db(db : sql_db::Db, home : String, tid : Int64, n : Int64, choice : String, action~ : String = "answered", reason~ : String = "", by_name~ : String = "") -> Unit {
+  match build_plugin_card_answer_db(db, home, tid, n, choice, action~, reason~, by_name~) {
+    Some(a) => enqueue_plugin_cards([a])
+    None => ()
   }
 }
 
-/// The newest message of thread `tid` is a person's that answers the options card before it: told as that choice. Any
-/// other reply (a text card's value too) is told to nobody outside.
+/// Card `n` of thread `tid` answered with `choice`: kept for the plugin whose connect the thread is of, where it is one
+/// and the card one that went out. Called on the actor: it asks the store alone.
+fn plugin_card_answered(db : sql_db::Db, home : String, tid : Int64, n : Int64, choice : String) -> Unit {
+  plugin_card_notify_db(db, home, tid, n, choice, action="answered")
+}
+
+/// Marks a card as ended (superseded, withdrawn, or expired) so plugins with `cards.close` can dismiss stale UI (P1-07).
+fn plugin_card_ended(db : sql_db::Db, home : String, tid : Int64, n : Int64, reason : String) -> Unit {
+  plugin_card_notify_db(db, home, tid, n, "", action="ended", reason=reason)
+}
+
+/// Collects prior truly-open plugin cards superseded by a new card post at `before_n` inside an open transaction (P1-07).
+/// Strictly matches `cards.pion` open-card semantics: excludes `closed_cards`, answered cards (`card_ended_after_in_tx`),
+/// and cards already superseded by a later card (`n < before_n`).
+fn collect_plugin_superseded_cards_in_tx(t : sql_db::Db, home : String, tid : Int64, before_n : Int64, reason : String, out : Array[PluginCardAnswer]) -> Unit {
+  if tid <= 0L || before_n <= 0L { return }
+  let tid_j = sql_db::int64_to_json(tid)
+  let rows = match t.all(
+    "SELECT e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.thread=?1 AND e.n<?2 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'plugin:%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=e.thread AND c.n=e.n) ORDER BY e.n DESC LIMIT 8",
+    [tid_j, sql_db::int64_to_json(before_n)],
+  ) { Ok(rs) => rs; _ => return }
+  for r in rows {
+    let card_n = match sql_db::row_val(r, "n") { Num(v, _) => v.to_int64(); _ => continue }
+    let card_nj = sql_db::int64_to_json(card_n)
+    // Exclude cards already ended by a later person reply or a later card strictly before `before_n` (matching `plugin_card_replied` & `CLOSED_CARD_AFTER_SQL`).
+    if (match t.first(
+      "SELECT 1 FROM entries p WHERE p.thread=?1 AND p.n>?2 AND p.n<?3 AND p.kind='message' AND (p.author_kind='person' OR p.card IS NOT NULL OR p.options IS NOT NULL) LIMIT 1",
+      [tid_j, card_nj, sql_db::int64_to_json(before_n)],
+    ) { Ok(Some(_)) => true; _ => false }) { continue }
+    match build_plugin_card_answer_db(t, home, tid, card_n, "", action="ended", reason=reason) {
+      Some(a) => out.push(a)
+      None => ()
+    }
+  }
+}
+
+/// The newest message of thread `tid` is a person's that answers the options card before it: told as that choice.
+/// Any other person reply supersedes the prior open card for `v1alpha2` plugins with `cards.close` (P1-07).
 fn plugin_card_replied(db : sql_db::Db, home : String, tid : Int64) -> Unit {
   let id = sql_db::int64_to_json(tid)
   let rows = match db.all("SELECT n, text, card, author_kind FROM entries WHERE thread=?1 AND kind='message' AND (author_kind='person' OR card IS NOT NULL) ORDER BY n DESC LIMIT 2", [id]) { Ok(rs) if rs.length() == 2 => rs; _ => return }
@@ -159,10 +431,11 @@ fn plugin_card_replied(db : sql_db::Db, home : String, tid : Int64) -> Unit {
   for o in values(prop(card, "options")) {
     if said != "" && field(o, "label").trim() == said { plugin_card_answered(db, home, tid, n, said); return }
   }
+  plugin_card_ended(db, home, tid, n, "superseded")
 }
 
-/// The cards answered since told to the stations holding their connects (`tell`: another station, never waited on), on
-/// the connects' own thread.
+/// The cards answered/ended since told to the stations holding their connects (`tell`: another station, never waited on),
+/// on the dedicated `plugin_card_notify` worker thread so slow callbacks never block hot-reload (P1-07).
 fn tell_plugin_cards(data : String, here : String, tell : (String, base_codec::Json) -> Unit) -> Unit {
   let all : Array[PluginCardAnswer] = []
   PLUGIN_CARDS.with_lock(fn(q) {
@@ -170,14 +443,49 @@ fn tell_plugin_cards(data : String, here : String, tell : (String, base_codec::J
     q.clear()
   })
   for a in all {
+    let target_obj : Array[(String, base_codec::Json)] = [
+      ("channel", base_codec::json_str(a.channel)),
+      ("action", base_codec::json_str(a.action)),
+    ]
+    if a.thread_id != "" { target_obj.push(("threadId", base_codec::json_str(a.thread_id))) }
+    if a.message_id != "" { target_obj.push(("ts", base_codec::json_str(a.message_id))) }
+    if a.reason != "" { target_obj.push(("reason", base_codec::json_str(a.reason))) }
+    if a.by_name != "" { target_obj.push(("byName", base_codec::json_str(a.by_name))) }
+    if a.instance_id != "" {
+      let local_cid = plugin_connect_id(a.id, a.instance_id)
+      let surf = "plugin:" + a.id
+      if plugin_connect_run(a.ws, a.id, instance_id=a.instance_id).is_some() {
+        match plugin_connect_card_v2(a.ws, local_cid, a.channel, a.thread_id, a.message_id, a.action, a.card, a.choice, reason=a.reason, by_name=a.by_name, surface=surf) {
+          Ok(()) => ()
+          Err(e) => awaited_say("plugin card notify failed for " + local_cid + ": " + e)
+        }
+        continue
+      }
+      match remote_connect_of(data, a.instance_id) {
+        Some((holder, _)) if holder != "" && holder != here => {
+          let card = match base_codec::json_parse(a.card) { Ok(c) => c; Err(_) => continue }
+          let (kid, korg) = connect_known_of(a.instance_id, here)
+          let known = base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])
+          tell(holder, base_codec::json_obj([
+            ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(a.ws)), ("connect", known), ("op", base_codec::json_str("card")),
+            ("args", base_codec::json_arr([base_codec::json_obj(target_obj), base_codec::json_str(a.choice), base_codec::json_null(), card])),
+          ]))
+        }
+        _ => ()
+      }
+      continue
+    }
     let holder = host_upkeep::plugin_connect_holder(data, a.ws, a.id)
     if holder == here {
-      match plugin_connect_inbox(a.ws, a.id) { Some(inbox) => { let _ = inbox.card(a.channel, a.card, a.choice) }; None => () }
+      match plugin_connect_card_v2(a.ws, "plugin:" + a.id, a.channel, a.thread_id, a.message_id, a.action, a.card, a.choice, reason=a.reason, by_name=a.by_name) {
+        Ok(()) => ()
+        Err(e) => awaited_say("plugin card notify failed for plugin:" + a.id + ": " + e)
+      }
     } else if holder != "" {
       let card = match base_codec::json_parse(a.card) { Ok(c) => c; Err(_) => continue }
       tell(holder, base_codec::json_obj([
         ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(a.ws)), ("connect", plugin_known(a.id)), ("op", base_codec::json_str("card")),
-        ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str(a.channel))]), base_codec::json_str(a.choice), base_codec::json_null(), card])),
+        ("args", base_codec::json_arr([base_codec::json_obj(target_obj), base_codec::json_str(a.choice), base_codec::json_null(), card])),
       ]))
     }
   }
@@ -195,6 +503,17 @@ fn plugin_route_entry(ws : String, id : String) -> host_connects::LiveConnectCon
   ])
   let c = host_connects::connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([raw]))]))
   host_connects::LiveConnectConfig::{ ..c[0], kind: "plugin" }
+}
+
+fn record_plugin_thread_route_db(data : String, route_id : String, channel : String, thread_ts : String, station : String) -> Unit {
+  if data == "" || route_id == "" || channel == "" || thread_ts == "" || station == "" { return }
+  if let Ok(db) = sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+    let _ = db.run(
+      "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,?2,?3,?4) ON CONFLICT(connect,channel,thread_ts) DO UPDATE SET station=excluded.station",
+      [base_codec::json_str(route_id), base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(station)],
+    )
+    db.close()
+  }
 }
 
 /// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
@@ -220,27 +539,99 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
 }
 
 /// Another station's `connect.event` of plugin `id`'s connect of `ws`, as this station takes one of its own: its author
-/// the host's name of an external user of that very plugin, its thread the channel's, whatever was sent.
+/// the host's name of an external user of that very plugin, its surface always `plugin:<id>`, any raw host paths stripped.
 fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> Result[host_connects::ConnectInboundEvent, String] {
-  let m = prop(prop(request, "event"), "message")
+  let ev_json = prop(request, "event")
+  let typ = field(ev_json, "type")
+  if typ == "changed" {
+    let channel = field(ev_json, "channel")
+    let ts = field(ev_json, "ts")
+    if channel == "" || ts == "" { return Err("not a plugin's edit") }
+    match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let raw_thread = field(ev_json, "threadTs")
+    let trusted = raw_thread == station_store::WORKSPACE_THREAD
+    if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
+    let thread_ts = match safe_plugin_thread_ts(id, channel, raw_thread, trusted) {
+      Some(t) => t
+      None => return Err("invalid edit thread")
+    }
+    return Ok(host_connects::ConnectInboundEvent::{
+      kind: "plugin-edit", connect_id: "plugin:" + id, workspace: ws, surface: "plugin:" + id,
+      channel, thread_ts, message_ts: ts, author: "", text: field(ev_json, "text"),
+      attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+      explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
+      card_choices: [],
+    })
+  }
+  if typ == "cardAnswered" {
+    let channel = field(ev_json, "channel")
+    let ts = field(ev_json, "ts")
+    let author = field(ev_json, "user")
+    let prefix = "plugin:" + id + ":"
+    if channel == "" || ts == "" || !author.starts_with(prefix) { return Err("not a plugin's card answer") }
+    let uid = author.slice(prefix.length(), author.length())
+    if !proto::is_valid_external_uid(uid) { return Err("not an external user of that plugin") }
+    match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let raw_thread = field(ev_json, "threadTs")
+    let thread_ts = match safe_plugin_thread_ts(id, channel, raw_thread, raw_thread == station_store::WORKSPACE_THREAD && station_store::plugin_workspace_open(ws, id)) {
+      Some(t) => t
+      None => return Err("invalid card answer thread")
+    }
+    let picked : Array[String] = []
+    match prop(ev_json, "choices") {
+      Arr(xs) => {
+        for x in xs {
+          match x { Str(s) if s.trim() != "" => picked.push(s.trim()); _ => () }
+        }
+      }
+      _ => ()
+    }
+    return Ok(host_connects::ConnectInboundEvent::{
+      kind: "plugin-card", connect_id: "plugin:" + id, workspace: ws, surface: "plugin:" + id,
+      channel, thread_ts, message_ts: ts, author, text: field(ev_json, "text"),
+      attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+      explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
+      card_choices: picked.to_imm(),
+    })
+  }
+  let m = prop(ev_json, "message")
   let prefix = "plugin:" + id + ":"
   let author = field(m, "user")
   let uid = if author.starts_with(prefix) { author.slice(prefix.length(), author.length()) } else { return Err("not an external user of that plugin") }
-  if !proto::is_valid_external_uid(uid) || field(prop(request, "event"), "type") != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
+  if !proto::is_valid_external_uid(uid) || typ != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
   match proto::connect_thread(id, field(m, "channel")) { Ok(_) => (); Err(e) => return Err(e.message) }
-  let trusted = field(m, "threadTs") == station_store::WORKSPACE_THREAD
+  let raw_thread = field(m, "threadTs")
+  let trusted = raw_thread == station_store::WORKSPACE_THREAD
   if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
-  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~))
+  let base = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~)
+  let thread_ts = if trusted {
+    station_store::WORKSPACE_THREAD
+  } else if raw_thread != "" && raw_thread != field(m, "channel") && proto::connect_thread(id, raw_thread) is Ok(_) {
+    raw_thread
+  } else {
+    base.thread_ts
+  }
+  let is_mention = match prop(m, "addressed") { Bool(b) => b; _ => base.is_mention }
+  let files_json = sanitize_plugin_attachments("", prop(m, "files"))
+  let quoted = field(m, "quoted")
+  let ext_mid = field(m, "externalMessageId")
+  if ext_mid != "" { plugin_note_ext_msg_id(id, field(m, "channel"), field(m, "ts"), ext_mid) }
+  Ok(host_connects::ConnectInboundEvent::{ ..base, thread_ts, is_mention, files_json, quoted, card_choices: [] })
 }
 
 /// The threads the station holding plugin `id`'s connect of `ws` hands on with it, kept before its claim comes (`peer` is
 /// the holder still, or no one's word is taken).
 fn plugin_routes_kept(db : sql_db::Db, data : String, here : String, peer : String, ws : String, id : String, threads : base_codec::Json) -> Result[base_codec::Json, String] {
   if host_upkeep::plugin_connect_holder(data, ws, id) != peer { return Err("no such connect") }
+  let route_id = host_upkeep::plugin_route_id(ws, id)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for x in values(threads) {
       if field(x, "channel") == "" || field(x, "threadTs") == "" { continue }
-      match route_connect_thread_db(t, here, host_upkeep::plugin_route_id(ws, id), field(x, "channel"), field(x, "threadTs"), Some(field(x, "station"))) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+      match route_connect_thread_db(t, here, route_id, field(x, "channel"), field(x, "threadTs"), Some(field(x, "station"))) { Ok(_) => (); Err(e) => return Err(reject(e)) }
     }
     Ok(())
   }) { Ok(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])); Err(e) => Err(e.message) }
@@ -274,19 +665,34 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
     None => return Err("that station does not answer")
   }
   (h.pause)()
-  let done = if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
-    match host_upkeep::plugin_connect_threads(data, here, home, ws, id, to) {
-      Err(e) => Err(e)
-      Ok(threads) => {
-        let mut told = true
-        let mut at = 0
-        while told && at < threads.length() {
-          let page : Array[base_codec::Json] = []
-          while at < threads.length() && page.length() < host_upkeep::PAGE_SIZE { page.push(threads[at]); at = at + 1 }
-          told = asked("connect.route", [("threads", base_codec::json_arr(page))]) is Some(_)
-        }
-        if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
-          match host_upkeep::plugin_connect_give(data, ws, id, here, to) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  let spool_check : Result[Unit, String] = {
+    let mut err = ""
+    let ids = if id.starts_with("plugin:") { [id] } else { [id, "plugin:" + id] }
+    for sid in ids {
+      match plugin_inbound_spool_state(data, ws, sid) {
+        Ok(0) => ()
+        Ok(n) => { err = "the plugin " + id + "'s inbound spool still has " + n.to_string() + " pending event(s); move refused"; break }
+        Err(why) => { err = "the plugin " + id + "'s inbound spool is unreadable (" + why + "); move refused"; break }
+      }
+    }
+    if err == "" { Ok(()) } else { Err(err) }
+  }
+  let done = match spool_check {
+    Err(e) => Err(e)
+    Ok(_) => if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
+      match host_upkeep::plugin_connect_threads(data, here, home, ws, id, to) {
+        Err(e) => Err(e)
+        Ok(threads) => {
+          let mut told = true
+          let mut at = 0
+          while told && at < threads.length() {
+            let page : Array[base_codec::Json] = []
+            while at < threads.length() && page.length() < host_upkeep::PAGE_SIZE { page.push(threads[at]); at = at + 1 }
+            told = asked("connect.route", [("threads", base_codec::json_arr(page))]) is Some(_)
+          }
+          if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
+            match host_upkeep::plugin_connect_give(data, ws, id, here, to) { Ok(_) => Ok(()); Err(e) => Err(e) }
+          }
         }
       }
     }
@@ -312,7 +718,7 @@ fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String,
       // (the actor's own word for a pause, of no connect: it comes after everything the connect sent)
       taken_in: fn() {
         let ch : Channel[Bool] = Channel::new(1)
-        if !box.send(Request::ConnectsPause("", ch)) { return false }
+        if !box.send(Request::ConnectsPause(plugin_pause_op_id("sync"), [], ch)) { return false }
         wake()
         ch.recv_timeout(PLUGIN_HANDED_MS) is Ok(Some(true))
       },

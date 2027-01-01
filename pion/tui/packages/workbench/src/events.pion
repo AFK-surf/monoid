@@ -36,6 +36,11 @@ fn Workbench::change_workspace(self : Workbench, index : Int) -> Array[Action] {
 
 fn Workbench::leader_key(self : Workbench, key : Int, mods : Int) -> Array[Action] {
   self.leader = false
+  if self.overlay is Overlay::Card(_) && self.card_submitting is Some(_) {
+    if key == 122 && mods == 4 { return [Action::Suspend] }
+    if mods == 0 && key == 113 { return [Action::Quit] }
+    return []
+  }
   if key >= 49 && key <= 57 && mods == 0 { return self.change_workspace(key - 49) }
   if key == 122 && mods == 4 { return [Action::Suspend] }
   if mods != 0 { return [] }
@@ -61,15 +66,24 @@ fn Workbench::leader_key(self : Workbench, key : Int, mods : Int) -> Array[Actio
 
 fn Workbench::close_overlay(self : Workbench) -> Array[Action] {
   if self.overlay is Overlay::NewChat { return if self.create.creating { [] } else { self.close_new() } }
+  if self.overlay is Overlay::Card(_) && self.card_submitting is Some(_) { return [] }
   self.overlay = Overlay::None
   self.field.text = ""
   self.result = ""
-  self.card_notice = ""
+  self.reset_card_state()
   []
 }
 
+pub fn Workbench::resize(self : Workbench, cols : Int, rows : Int) -> Unit {
+  self.cols = cols
+  self.rows = rows
+  if let Overlay::Card(seq) = self.overlay {
+    self.sync_questions_caps(self.message_for(seq))
+  }
+}
+
 fn Workbench::overlay_key(self : Workbench, key : Int, mods : Int, event : input::Event) -> Array[Action] {
-  if key == 27 { return self.close_overlay() }
+  if key == 27 && !(self.overlay is Overlay::Card(_) && self.card_note_editing) { return self.close_overlay() }
   let delta = if key == 57352 { -1 } else if key == 57353 { 1 } else { 0 }
   match self.overlay {
     Overlay::Commands => {
@@ -274,6 +288,7 @@ fn Workbench::mouse(self : Workbench, button : Int, x : Int, y : Int, released :
 
 pub fn Workbench::render(self : Workbench, screen : cellbuf::ScreenBuf) -> Unit {
   self.cols = screen.cols
+  self.rows = screen.rows
   let root = cellbuf::Rect::new(0, 0, screen.cols, screen.rows)
   let theme = self.theme
   screen.clear()

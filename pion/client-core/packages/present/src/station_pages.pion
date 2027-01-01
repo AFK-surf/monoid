@@ -2,68 +2,22 @@
 // (`connectSessions`, `connectCandidates`) and `client/core-ts/src/present.ts` `modeChanges` / `slackSections` say them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
-/// `SLACK_SECTIONS` and `slackSections`' words: each section's title and its groups (as the station's `SLACK_GROUPS`
-/// has them), each its id, name, what it lets the app do, and what only Slack's admins allow of it ("" none).
-let SLACK_SECTIONS : Array[(String, Array[(String, String, String, String)])] = [
-  ("web-pages.slackApp.section.messages", [
-    ("base", "web-pages.slackApp.group.base", "web-pages.slackApp.group.base.description", ""),
-    ("public", "web-pages.slackApp.group.public", "web-pages.slackApp.group.public.description", ""),
-    ("dm", "web-pages.slackApp.group.dm", "web-pages.slackApp.group.dm.description", ""),
-    ("customize", "web-pages.slackApp.group.customize", "web-pages.slackApp.group.customize.description", ""),
-    ("reactions", "web-pages.slackApp.group.reactions", "web-pages.slackApp.group.reactions.description", ""),
-  ]),
-  ("web-pages.slackApp.section.channels", [
-    ("channels", "web-pages.slackApp.group.channels", "web-pages.slackApp.group.channels.description", ""),
-    ("topics", "web-pages.slackApp.group.topics", "web-pages.slackApp.group.topics.description", ""),
-    ("connect", "web-pages.slackApp.group.connect", "web-pages.slackApp.group.connect.description", "web-pages.slackApp.group.connect.admin"),
-  ]),
-  ("web-pages.slackApp.section.files", [
-    ("files", "web-pages.slackApp.group.files", "web-pages.slackApp.group.files.description", ""),
-    ("canvases", "web-pages.slackApp.group.canvases", "web-pages.slackApp.group.canvases.description", ""),
-    ("lists", "web-pages.slackApp.group.lists", "web-pages.slackApp.group.lists.description", ""),
-  ]),
-  ("web-pages.slackApp.section.people", [
-    ("people", "web-pages.slackApp.group.people", "web-pages.slackApp.group.people.description", ""),
-    ("usergroups", "web-pages.slackApp.group.usergroups", "web-pages.slackApp.group.usergroups.description", "web-pages.slackApp.group.usergroups.admin"),
-    ("search", "web-pages.slackApp.group.search", "web-pages.slackApp.group.search.description", ""),
-  ]),
-  ("web-pages.slackApp.section.other", [
-    ("extras", "web-pages.slackApp.group.extras", "web-pages.slackApp.group.extras.description", ""),
-    ("more", "web-pages.slackApp.group.more", "web-pages.slackApp.group.more.description", ""),
-  ]),
-]
-
-/// `slackSections`: each section's title and its groups, each named, what it lets the app do, what Slack's admins must
-/// allow of it (its tip says both) and whether it is always on.
-pub fn slack_sections(lang : String) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for sec in SLACK_SECTIONS {
-    let groups : Array[base_codec::Json] = []
-    for g in sec.1 {
-      let (id, label, about, only) = g
-      let description = i18n::tr(lang, about)
-      let admin = if only == "" { None } else { Some(i18n::tr(lang, only)) }
-      groups.push(base_codec::json_obj([
-        ("id", base_codec::json_str(id)),
-        ("label", base_codec::json_str(i18n::tr(lang, label))),
-        ("description", base_codec::json_str(description)),
-        ("admin", match admin { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-        ("tip", base_codec::json_str(match admin { Some(a) => description + " " + a; None => description })),
-        ("fixed", base_codec::json_bool(id == "base")),
-      ]))
-    }
-    out.push(base_codec::json_obj([("title", base_codec::json_str(i18n::tr(lang, sec.0))), ("groups", base_codec::json_arr(groups))]))
-  }
-  base_codec::json_arr(out)
-}
-
 /// The `slackApp` topic's value (`present.ts` `slackApp`): what the station said of a connect's app with its
-/// permissions' sections.
-pub fn slack_app_shown(v : base_codec::Json, lang : String) -> base_codec::Json {
-  if cj_is_obj(v) { cj_with(v, "sections", slack_sections(lang)) } else { v }
+/// permissions' sections (`fm_slack_sections`).
+pub fn slack_app_shown(v : base_codec::Json, lang : String) -> Option[core_bus::TypedSlackAppView] {
+  if !cj_is_obj(v) { return None }
+  let l = cj_at(v, "links")
+  Some(core_bus::TypedSlackAppView::{
+    state: fm_str(v, "state"), app_id: cj_string(v, "appId"),
+    links: if cj_is_obj(l) { Some(core_bus::TypedSlackAppLinks::{ settings: fm_str(l, "settings"), install: fm_str(l, "install"), app_token: fm_str(l, "appToken"), oauth: fm_str(l, "oauth") }) } else { None },
+    settings: match fm_settings_read(cj_at(v, "settings")) { Ok(x) => Some(x); _ => None },
+    groups: if cj_in(v, "groups") { Some(preset_strings(v, "groups")) } else { None },
+    error: cj_string(v, "error"), sections: fm_slack_sections(lang),
+  })
 }
 
 /// A Feishu or Telegram connect's key said as its own where it has one (`modeChanges`' `say`).
@@ -165,12 +119,12 @@ fn cp_at_of(v : base_codec::Json) -> Double {
 }
 
 /// Sessions by when they were last active, the latest first (a stable sort, as `Array.sort` is).
-fn cp_latest_first(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn cp_latest_first[T](xs : Array[T], at : (T) -> Double) -> Array[T] {
+  let out : Array[T] = []
   for x in xs {
     out.push(x)
     let mut i = out.length() - 1
-    while i > 0 && cp_at_of(out[i - 1]) < cp_at_of(x) {
+    while i > 0 && at(out[i - 1]) < at(x) {
       out[i] = out[i - 1]
       i -= 1
     }
@@ -219,29 +173,63 @@ pub fn connect_sessions(
     }
     None => ()
   }
-  connect_session_page(cp_latest_first(own_all), bound, running, shown)
+  connect_session_page(cp_latest_first(own_all, cp_at_of), bound, running, shown)
+}
+
+/// `c`: a session as the clients show it. `station`: where it runs, where its page's connect is on no one station.
+fn cp_session(c : base_codec::Json, station : Option[String]) -> core_bus::TypedConnectSession {
+  core_bus::TypedConnectSession::{
+    station,
+    key: cj_string(c, "key").unwrap_or(""),
+    title: cj_string(c, "title"),
+    title_text: cj_string(c, "titleText").unwrap_or(""),
+    status_text: cj_string(c, "statusText").unwrap_or(""),
+    status_lead: cj_string(c, "statusLead"),
+    status_rest: cj_string(c, "statusRest"),
+    tone: cj_string(c, "tone").unwrap_or(""),
+    time: core_bus::TypedConnectSessionTime::{ last_active_at: pc_part(cj_at(c, "time"), "lastActiveAt", fn(t) { core_bus::TypedConnectAgo::{ ago: cj_string(t, "ago").unwrap_or("") } }) },
+  }
 }
 
 pub fn connect_session_page(latest : Array[base_codec::Json], current : Option[base_codec::Json], running : Int, shown : (base_codec::Json) -> base_codec::Json) -> ConnectSessions {
-  let page = fn(s : base_codec::Json) -> core_bus::TypedConnectSession {
-    let c = shown(s)
-    core_bus::TypedConnectSession::{
-      key: cj_string(c, "key").unwrap_or(""),
-      title: cj_string(c, "title"),
-      title_text: cj_string(c, "titleText").unwrap_or(""),
-      status_text: cj_string(c, "statusText").unwrap_or(""),
-      status_lead: cj_string(c, "statusLead"),
-      status_rest: cj_string(c, "statusRest"),
-      tone: cj_string(c, "tone").unwrap_or(""),
-      time: core_bus::TypedConnectSessionTime::{ last_active_at: pc_part(cj_at(c, "time"), "lastActiveAt", fn(t) { core_bus::TypedConnectAgo::{ ago: cj_string(t, "ago").unwrap_or("") } }) },
-    }
-  }
+  let page = fn(s : base_codec::Json) -> core_bus::TypedConnectSession { cp_session(shown(s), None) }
   let own : Array[core_bus::TypedConnectSession] = []
   for s in latest {
     if own.length() == 12 { break }
     own.push(page(s))
   }
   ConnectSessions::{ own: core_bus::Rows::of(own), bound: match current { Some(s) => Some(page(s)); None => None }, running }
+}
+
+/// The chats of a connect that runs on several stations: the latest dozen of `rows` (each station's latest, with its
+/// address), and, where it keeps to one chat (`single`), that one: bound to it by one of the `ids` the stations know it
+/// by, else made for all it hears. A chat two stations list as it goes from one to the other is the later one's alone.
+pub fn connect_sessions_over(
+  rows : Array[(String, base_codec::Json)],
+  ids : Array[String],
+  single : Bool,
+  shown : (String, base_codec::Json) -> base_codec::Json,
+) -> (core_bus::Rows[core_bus::TypedConnectSession], Option[core_bus::TypedConnectSession]) {
+  let sorted = cp_latest_first(rows, fn(row : (String, base_codec::Json)) -> Double { cp_at_of(row.1) })
+  let page = fn(row : (String, base_codec::Json)) -> core_bus::TypedConnectSession { cp_session(shown(row.0, row.1), Some(row.0)) }
+  let own : Array[core_bus::TypedConnectSession] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut bound : Option[(String, base_codec::Json)] = None
+  let mut whole : Option[(String, base_codec::Json)] = None
+  for row in sorted {
+    let key = cj_string(row.1, "key").unwrap_or("")
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    if own.length() < 12 { own.push(page(row)) }
+    if bound.is_none() {
+      for x in ch_strings(cj_arr(row.1, "boundTo"), empty=true) {
+        if ids.contains(x) { bound = Some(row) }
+      }
+    }
+    if whole.is_none() && cj_string(row.1, "scope") == Some("all") { whole = Some(row) }
+  }
+  let one = if !single { None } else if bound.is_some() { bound } else { whole }
+  (core_bus::Rows::of(own), match one { Some(row) => Some(page(row)); None => None })
 }
 
 /// `connectCandidates`: the sessions a connect could deliver into instead, its runtime's, the latest first: each its
@@ -274,7 +262,7 @@ pub fn connect_candidates(
     }
   }
   let out : Array[core_bus::TypedConnectCandidate] = []
-  for s in cp_latest_first(of_runtime) {
+  for s in cp_latest_first(of_runtime, cp_at_of) {
     let others : Array[String] = []
     for x in cj_arr(s, "boundTo") {
       match x {

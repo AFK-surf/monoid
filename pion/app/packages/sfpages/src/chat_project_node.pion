@@ -25,15 +25,25 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
     out
   }
   let change = fn(on : Bool, id : String) {
-    let chat = sfbase::ChatRef::{ station, session, title: "", station_name: "" }
+    let chat = sfbase::ChatRef::{ station, session, title: "", station_name: "", chat_id: "" }
     let acted = sfbase::acted_here_row("pin", chat, fn(row) {
       row.pin_folder.unwrap_or("") == id && (row.pinned == Some(true)) == (on && id == "")
     }, absent=!on)
     sfbase::pin_session(src, station, session, on, folder=id, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
   }
   let move_to = fn(id : String) { change(true, id) }
-  sf::panel_list_node(body, keys, est=36.0, est_of=fn(k) { if k == "sep" { Some(9.0) } else { Option::None } }, fills=true, fn(row, k) {
+  sf::panel_list_node(body, keys, est=36.0, est_of=fn(k) { if k == "sep" { Some(9.0) } else { Option::None } }, shape=fn(k) {
     match k {
+      "top" => 0
+      "sep" => 1
+      "more" => 2
+      "retry" => 3
+      "new" => 4
+      "unpin" => 5
+      _ => 6
+    }
+  }, fills=true, fn(row, k_fn) {
+    match signals::untracked(k_fn) {
       "top" => proj_picker_item_row(row, fn() { sf::t("web-main.chat.pin") }, fn() { pinned && !in_folder }, fn() { close(); move_to("") }, lead=fn(b) {
         sf::icon_node(b, "pin", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
       })
@@ -54,10 +64,10 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
         change(false, "")
       })
       _ => {
-        let id = utf16::exact_view(k, start=2)
-        let label = fn() { collections::opt_map_or(collections::arr_iter(chain.read(src).items).find_first(fn(f) { f.id == id }), "", fn(f) { f.name }) }
-        proj_picker_item_row(row, label, fn() { folder == Some(id) }, fn() { close(); move_to(id) }, lead=fn(b) {
-          folder_mark_node(b, fn() { folder_icon_now(src, ws, id) }, 14.0)
+        let id = fn() { utf16::exact_view(k_fn(), start=2) }
+        let label = fn() { let cur = id(); collections::opt_map_or(collections::arr_iter(chain.read(src).items).find_first(fn(f) { f.id == cur }), "", fn(f) { f.name }) }
+        proj_picker_item_row(row, label, fn() { folder == Some(id()) }, fn() { close(); move_to(signals::untracked(id)) }, lead=fn(b) {
+          folder_mark_node(b, fn() { folder_icon_now(src, ws, id()) }, 14.0)
         })
       }
     }

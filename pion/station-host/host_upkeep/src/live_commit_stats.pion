@@ -82,17 +82,17 @@ fn live_run_or_defer(post_commit_out : Option[Array[() -> Unit]], f : () -> Unit
 fn live_post_head_finish(
   record : Bool, verified_packs : Option[LiveVerifiedPacks],
   adopted_bundles : Array[(LiveStagedBundle, Array[String])],
-  target : station_replica::NormalizedS3Target, ws : String, origin : String,
-  sweep_seq : Int, sweep_skip : Bool, plan : LivePlan, inv : LiveInventory,
+  sweep_skip : Bool, plan : LivePlan, inv : LiveInventory,
   cat : Catalog, contended : Bool, obj_swept : Bool, keep_step : Bool,
   tf : Map[String, Int64], stager : LiveStagedPass, proven : Map[String, Bool],
   on_landed : (Array[String]) -> Unit, on_released : (Array[String]) -> Unit,
   notify_landed : Bool, carry : LiveCarry, carry_mode : Int,
   now_mono_ms : () -> Int64,
+  base_pages : Option[Map[String, String]] = None,
 ) -> Unit {
   if record {
-    live_record_committed_packs(verified_packs, adopted_bundles, target, ws, origin, sweep_seq, sweep_skip, now_mono_ms)
-    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms)
+    live_record_committed_packs(verified_packs, adopted_bundles, sweep_skip, now_mono_ms)
+    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms, base_pages=base_pages)
   }
   for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
   if notify_landed { on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written)) }

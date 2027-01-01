@@ -624,6 +624,12 @@ struct Plane {
   rescue : RescueSide
   // This station's membership token and expiry (seconds) from the cloud's `membership` frame (presence.ts:833-839).
   mut membership_token : Option[(String, Int64)]
+  // Optional coalescing background disk writer for production Plane loops (`None` keeps sync writes in tests).
+  disk_writer : Option[PlaneDiskWriter]
+  // Coalesce `cloud.json` saves and the 6 frame-change hooks across a single `take_burst` of cloud WS frames.
+  mut in_burst : Bool
+  mut presence_frame_dirty : Bool
+  mut presence_frame_dirty_secs : Int64
 }
 
 fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs : Int64) -> Result[Bool, (Int, String)] {
@@ -700,6 +706,33 @@ fn Plane::take_membership_token(self : Plane, token : String, expires_at : Int64
   changed
 }
 
+fn Plane::flush_presence_frame_dirty(self : Plane, now : Int64, secs : Int64) -> Unit {
+  self.client.store.defer_save_state = false
+  let _ = self.client.store.flush_deferred_save_state()
+  if self.presence_frame_dirty {
+    self.presence_frame_dirty = false
+    let use_secs = if self.presence_frame_dirty_secs > secs {
+      self.presence_frame_dirty_secs
+    } else {
+      secs
+    }
+    self.presence_frame_dirty_secs = 0L
+    self.members_changed(use_secs, refresh_rescue=false)
+    // Sample fresh monotonic time after cloud.json save_state/lock checks so reconfigure_by does not start expired.
+    self.hub_on_change(clock_monotonic_us() / 1000L, use_secs, recheck_hub=false, refresh_rescue=false)
+    self.rosters_changed()
+    self.mark_lock_sync_dirty()
+    self.sync_locks_look(now, use_secs)
+    self.ways_cloud_changed(now, use_secs)
+  }
+}
+
+fn Plane::flush_if_presence_dirty(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.presence_frame_dirty || self.client.store.pending_save_state {
+    self.flush_presence_frame_dirty(now, secs)
+  }
+}
+
 fn Plane::rosters_changed(self : Plane) -> Unit {
   for l in self.roster_latches { l.notify() }
   for to in self.watchers { to.tell(Ok(PeerAnswer::of(base_codec::json_obj([("changed",base_codec::json_bool(true))]),None))) }
@@ -720,6 +753,7 @@ fn Plane::call(self : Plane,op : String,fields : Array[(String,base_codec::Json)
 fn socket_arg(id : Int) -> Array[(String,base_codec::Json)] { [("id",base_codec::json_int(id))] }
 
 fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,secs : Int64) -> Unit {
+  self.flush_presence_frame_dirty(now, secs)
   match self.client.ws_handle { Some(id) => { let _ = self.call("ws.close",socket_arg(id)) }; None => () }
   let phase = if self.opening!=0L && why.starts_with("websocket refused (404)") {
     self.client.on_http_error(404,secs,now)
@@ -837,13 +871,17 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
 }
 
 fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64,proc_scope : Option[Scope] = None) -> Unit {
+  let _ = self.completed_kind(w,d,now,secs,proc_scope=proc_scope)
+}
+
+fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64,proc_scope : Option[Scope] = None) -> String {
   if d.id==self.opening && (self.stale_open || self.inbox.presence_retired() || self.inbox.is_dark_wake()) {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
     self.opening=0L
     // (retired: none opened again, so the loop waits on its inbox, presence_retire.pion)
     self.next=if self.inbox.presence_retired() || self.inbox.is_dark_wake() { now+station_cloud::BACKOFF_MAX_MS } else { now }
-    return
+    return "presence:open"
   }
   if d.id==self.opening {
     match station_http::decode_ws_open_done(d) {
@@ -871,21 +909,23 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         self.reading=self.call("ws.next",socket_arg(id))
       }
     }
-    return
+    return "presence:open"
   }
-  let id=match self.client.ws_handle { Some(id) => id; None => return }
+  let id=match self.client.ws_handle { Some(id) => id; None => return "presence:other" }
   if d.id==self.sending {
     // A peer can send state and Close together. Keep sends blocked until the pending read
     // delivers the close code used for replacement and removal.
-    if d.error == "the socket is closed" && self.reading != 0L { return }
-    if d.error!="" { self.disconnect(None,d.error,now,secs); return }
+    if d.error == "the socket is closed" && self.reading != 0L { return "presence:send" }
+    if d.error!="" { self.disconnect(None,d.error,now,secs); return "presence:send" }
     self.sending=0L
     self.hub.sending_work_reply = false
     self.send_next(id)
+    return "presence:send"
   } else if d.id==self.reading {
+    let mut read_kind = "presence:other"
     match station_http::decode_ws_next_done(d) {
-      Err(e) => { self.disconnect(None,e.message,now,secs); return }
-      Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
+      Err(e) => { self.disconnect(None,e.message,now,secs); return "presence:other" }
+      Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return "presence:other" }
       Ok(Text(frame)) => {
         let mut has_state = false
         if frame != "pong" {
@@ -893,7 +933,15 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           update_rig_ips_from_json(self.net.rig_ips, body)
           has_state = station_common::json_str_field(body, "type") == Some("state")
         }
+        read_kind = if frame == "pong" { "presence:pong" } else if has_state { "presence:state" } else { "presence:frame" }
+        let defer_save = frame != "pong" && self.in_burst
+        if defer_save {
+          self.client.store.defer_save_state = true
+        }
         let applied=self.client.on_text_frame(frame,secs)
+        if defer_save {
+          self.client.store.defer_save_state = false
+        }
         match applied.cloud_said {
           Some(station_cloud::CloudSaid::Release) => {
             for latch in self.said_watchers { latch.notify_release() }
@@ -949,13 +997,13 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         }
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
         if frame!="pong" {
-          self.members_changed(secs)
-          // Sample fresh monotonic time after cloud.json save_state/lock checks so reconfigure_by does not start expired.
-          self.hub_on_change(clock_monotonic_us()/1000L,secs)
-          self.rosters_changed()
-          self.mark_lock_sync_dirty()
-          self.sync_locks_look(now, secs)
-          self.ways_cloud_changed(now, secs)
+          self.presence_frame_dirty = true
+          if secs > self.presence_frame_dirty_secs {
+            self.presence_frame_dirty_secs = secs
+          }
+          if !self.in_burst || applied.tool_call.is_some() || self.client.store.removed() {
+            self.flush_presence_frame_dirty(now, secs)
+          }
         }
         match (w, applied.tool_call) {
           (Some(world), Some((call_id, req_j))) => {
@@ -1004,7 +1052,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           None => ()
         }
         for f in applied.outbound { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
-        if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
+        if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return read_kind }
         if has_state {
           let (due, told, _) = self.inbox.schedule_due.lock()
           self.inbox.schedule_due.set((due, told, true))
@@ -1016,7 +1064,9 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
       _ => ()
     }
     self.reading=self.call("ws.next",socket_arg(id))
+    return read_kind
   }
+  "presence:other"
 }
 
 fn Plane::take_org_rpc_result(self : Plane, call_id : String, req_ws_gen : Int64, status : Int, resp_json : String, now : Int64, secs : Int64) -> Bool {
@@ -1064,19 +1114,83 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
   }
 }
 
+fn Plane::dispatch_endpoint_done_kind(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64, w_opt : Option[World] = None) -> String {
+  if self.mesh_op_completed(d) { return "mesh_op" }
+  if self.leaf_attach_completed(d, secs) { return "leaf_attach" }
+  if self.enroll_completed(d, now) { return "enroll" }
+  if self.rescue_completed(d, now) { return "rescue" }
+  if self.peer_completed(d, now, secs) { return "peer" }
+  if self.relay_sample_done(d, now, w_opt) { return "relay_sample" }
+  if self.relay_completed(d, now) { return "relay" }
+  if self.peer_relays_completed(d, secs, now=now) { return "peer_relays" }
+  if self.storms_completed(d, now) { return "storms" }
+  if self.peer_rtt_completed(d) { return "peer_rtt" }
+  if self.meter_path_completed(d) { return "meter_path" }
+  if self.gate_completed(d, now, secs) { return "gate" }
+  if self.forward_completed(d, now, secs) { return "forward" }
+  ""
+}
+
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64, w_opt : Option[World] = None) -> Bool {
-  self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now, w_opt) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs, now=now) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.meter_path_completed(d) || self.gate_completed(d, now, secs) ||
-  self.forward_completed(d, now, secs)
+  self.dispatch_endpoint_done_kind(d, now, secs, w_opt) != ""
+}
+
+fn Plane::dispatch_shell_done_kind(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> String {
+  if self.tools_alpn_completed(Some(w), d, now, proc_scope=proc_scope) { return "tools_alpn" }
+  let ep = self.dispatch_endpoint_done_kind(d, now, secs, Some(w))
+  if ep != "" { return ep }
+  let mk = self.member_completed_kind(Some(w), d, now, secs)
+  if mk != "" { return mk }
+  self.completed_kind(Some(w), d, now, secs, proc_scope=proc_scope)
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Unit {
-  if !self.tools_alpn_completed(Some(w), d, now, proc_scope=proc_scope) && !self.dispatch_endpoint_done(d, now, secs, Some(w)) && !self.member_completed(Some(w), d, now, secs) {
-    self.completed(Some(w), d, now, secs, proc_scope=proc_scope)
-  }
+  let _ = self.dispatch_shell_done_kind(w, d, now, secs, proc_scope=proc_scope)
+}
+
+fn Plane::front_drain_timed(self : Plane, w : World, clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  self.front_drain_with(fn(d, now, secs) -> Unit {
+    let t0 = clock_ms()
+    let kind = self.dispatch_shell_done_kind(w, d, now, secs)
+    stat.record(kind, clock_ms() - t0)
+  })
+  stat
 }
 
 let PRESENCE_DISK_POLL_MS : Int64 = 200L
+let PRESENCE_SLOW_ROUND_MS : Int64 = 500L
+
+fn slow_plane_round_fields(
+  total_ms : Int64,
+  dispatch_ms : Int64,
+  disk_poll_ms : Int64,
+  sync_ticks_ms : Int64,
+  mesh_tick_ms : Int64,
+  tick_ms : Int64,
+  front_drain_ms : Int64,
+  hub_tick_ms : Int64,
+  publish_ms : Int64,
+  maintenance_ms : Int64,
+  burst_ms : Int64,
+  burst_count : Int,
+) -> Option[Array[(String, base_codec::Json)]] {
+  if total_ms < PRESENCE_SLOW_ROUND_MS { return None }
+  Some([
+    ("totalMs", base_codec::json_int64(total_ms)),
+    ("dispatchMs", base_codec::json_int64(dispatch_ms)),
+    ("diskPollMs", base_codec::json_int64(disk_poll_ms)),
+    ("syncTicksMs", base_codec::json_int64(sync_ticks_ms)),
+    ("meshTickMs", base_codec::json_int64(mesh_tick_ms)),
+    ("tickMs", base_codec::json_int64(tick_ms)),
+    ("frontDrainMs", base_codec::json_int64(front_drain_ms)),
+    ("hubTickMs", base_codec::json_int64(hub_tick_ms)),
+    ("publishMs", base_codec::json_int64(publish_ms)),
+    ("maintenanceMs", base_codec::json_int64(maintenance_ms)),
+    ("burstMs", base_codec::json_int64(burst_ms)),
+    ("burstCount", base_codec::json_int(burst_count)),
+  ])
+}
 
 fn should_poll_mesh_disk(last_poll_ms : Int64, now_ms : Int64, last_gen : Int, cur_gen : Int) -> Bool {
   last_poll_ms < 0L || now_ms - last_poll_ms >= PRESENCE_DISK_POLL_MS || cur_gen != last_gen
@@ -1086,18 +1200,24 @@ fn default_monotonic_ms() -> Int64 {
   clock_monotonic_us() / 1000L
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover,async_disk,startup=startup,on_ready=on_ready,sessions_ready_gate=sessions_ready_gate)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,disk_gate : Option[PlaneDiskGate] = None,cfg_path_override : String = "",startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None) -> Unit {
+  let t_p0=clock_ms()
   let store=station_cloud::CloudStore::open(data,fs)
+  let t_store=clock_ms()
   // (the clock a moved return waiting is tried again at, as a log is saved or a body taken)
   store.wall_secs=Some(fn() -> Double { (clock_now_ms(w)/1000L).to_double() })
+  let t_ways_0=clock_ms()
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
-  let hub = HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
+  let _ = store.full_memberships((clock_now_ms(w)/1000L).to_double())
+  let ways_ms=clamp_nonneg_ms(clock_ms()-t_ways_0)
+  let cfg_path = if cfg_path_override != "" { cfg_path_override } else { config_path(w,data) }
+  let hub = HubRuntime::new(data,cfg_path,env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
     dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS")),
     env_mode=env_get(w,"STILLFAIL_HUB_MODE").unwrap_or(""),
     env_sleep_mode=env_get(w,"STILLFAIL_SLEEP_MODE").unwrap_or(""),
@@ -1109,17 +1229,40 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
     clock_ms=Some(clock_ms),
     inbox_required=inbox_required)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
+  let disk_writer = if async_disk { Some(PlaneDiskWriter::start(proc_scope, inbox.retired, gate=disk_gate)) } else { None }
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data),cloud_entry:CloudEntryWatch::new(cfg_path,app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None,disk_writer:disk_writer,in_burst:false,presence_frame_dirty:false,presence_frame_dirty_secs:0L}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
-  match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
+  match store.cloud_raw_text() { Some(s) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); None => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
-  let path=station_cloud::presence_status_path(data)
-  let _=(fs.remove_file)(path)
-  p.hub_on_change(clock_ms(),clock_now_ms(w)/1000L)
+  p.hub.inbox_db_ms=0L
+  let t_hub_change_0=clock_ms()
+  p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
+  let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
+  let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
   p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
   p.rescue_trust_changed(0L)
+  let t_pre_gate=clock_ms()
+  let mut eff_startup : Option[StartupTimings] = startup
+  let mut t_post_gate=t_pre_gate
+  match sessions_ready_gate {
+    Some(gate) => {
+      match gate.recv() {
+        Some(Some(st)) => { eff_startup = Some(st); t_post_gate = clock_ms() }
+        _ => {
+          p.hub.inbox_store.close()
+          p.begin_stop_disk_writer(drop_presence=true)
+          p.wait_disk_writer_stopped()
+          match on_ready { Some(ch) => ch.close(); None => () }
+          return
+        }
+      }
+    }
+    None => ()
+  }
+  let path=station_cloud::presence_status_path(data)
+  let _=(fs.remove_file)(path)
   p.front_start()
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
@@ -1128,12 +1271,26 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let waited = inbox.input.queued_extra()
   if waited > 256 { said.push("INFO mesh: " + waited.to_string() + " asks waited for the mesh to start") }
   inbox.input.open()
+  match on_ready { Some(ch) => { let _ = ch.send(true) }; None => () }
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
+  let started_ms = clock_ms()
+  match (eff_startup, on_trace) {
+    (Some(st), Some(send)) => {
+      let cloud_store_ms = clamp_nonneg_ms(t_store - t_p0)
+      let hub_init_ms = clamp_nonneg_ms(t_pre_gate - t_store) + clamp_nonneg_ms(started_ms - t_post_gate)
+      let presence_init_ms = clamp_nonneg_ms(t_pre_gate - t_p0) + clamp_nonneg_ms(started_ms - t_post_gate)
+      let total_ms = clamp_nonneg_ms(started_ms - st.start_mono_ms)
+      let _ = send(build_handover_trace_payload(st, cloud_store_ms, hub_init_ms, presence_init_ms, total_ms, ways_ms=ways_ms, hub_change_ms=hub_change_ms, inbox_db_ms=inbox_db_ms))
+    }
+    _ => ()
+  }
+  let slow_limiter = SlowRoundLimiter::new()
   while true {
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
+    let round_t0=clock_ms()
     p.dispatch_drop_streams(inbox)
     p.dispatch_probe_ask(w, inbox)
     let now=clock_ms()
@@ -1151,13 +1308,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       store.lock_returned=false
       p.lock_reloaded(clock_ms(),secs)
     }
+    let disk_t1=clock_ms()
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
     p.sync_moved_pin_tick(now,secs)
     p.sync_persons_tick(now,secs)
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)
+    let sync_t1=clock_ms()
     p.mesh_tick(w,now)
+    let mesh_t1=clock_ms()
     p.enroll_tick(now)
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
@@ -1165,16 +1325,59 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.rtt_tick(now)
     p.tick(now,secs)
     if let Some(id) = p.client.ws_handle { p.tell_schedule_due(id) }
-    p.front_drain(w)
-    p.hub_tick(clock_ms(),secs)
+    let tick_t1=clock_ms()
+    let front_stat = p.front_drain_timed(w, clock_ms)
+    let front1_t1=clock_ms()
+    let hub_stat = p.hub_tick_timed(front1_t1, secs, clock_ms)
+    let rescue_t0 = clock_ms()
     p.rescue_tick(now,secs)
-    match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-    p.front_drain(w)
+    let hub_t1=clock_ms()
+    hub_stat.record("rescue_tick", hub_t1 - rescue_t0)
+    match p.publish_presence(fs,path,now=now) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+    let pub_t1=clock_ms()
+    front_stat.merge(p.front_drain_timed(w, clock_ms))
+    let front2_t1=clock_ms()
     p.drain_mesh_logs(w)
     trim_pace.waited(host_runtime::trim_clock_ms()); p.hub.inbox_store.rest_if_idle(host_runtime::trim_clock_ms())
+    let pre_wait_t1=clock_ms()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
-    let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L,proc_scope=procs) }, proc_scope=Some(proc_scope))
+    let has_burst=first is Ok(Some(_))
+    let burst_t0=if has_burst { clock_ms() } else { 0L }
+    let burst_stat = SlowItemStat::new()
+    let mut burst_count=0
+    p.in_burst = true
+    let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+      burst_count += 1
+      let msg_t0 = clock_ms()
+      let (looked_msg, msg_kind) = p.take_message_kind(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
+      burst_stat.record(msg_kind, clock_ms() - msg_t0)
+      looked_msg
+    }, proc_scope=Some(proc_scope))
+    p.in_burst = false
+    p.flush_presence_frame_dirty(clock_ms(), clock_now_ms(w) / 1000L)
+    p.flush_hub_sync_dirty()
+    let burst_ms=if has_burst { clock_ms()-burst_t0 } else { 0L }
+    let total_ms=(pre_wait_t1-round_t0)+burst_ms
+    let dispatch_ms = now-round_t0
+    let disk_poll_ms = disk_t1-now
+    let sync_ticks_ms = sync_t1-disk_t1
+    let mesh_tick_ms = mesh_t1-sync_t1
+    let tick_ms = tick_t1-mesh_t1
+    let front_drain_ms = (front1_t1-tick_t1)+(front2_t1-pub_t1)
+    let hub_tick_ms = hub_t1-front1_t1
+    let publish_ms = pub_t1-hub_t1
+    let maintenance_ms = pre_wait_t1-front2_t1
+    match slow_plane_round_fields(total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, hub_tick_ms, publish_ms, maintenance_ms, burst_ms, burst_count) {
+      Some(fields) => {
+        p.emit_mesh_log("WARN", "slow plane round", fields)
+        p.drain_mesh_logs(w)
+        let uptime_ms = clamp_nonneg_ms(round_t0 - started_ms)
+        let is_handover = match handover { Some(f) => f(uptime_ms); None => false }
+        let _ = emit_slow_plane_round(slow_limiter, on_trace, clock_ms(), clock_now_ms(w), total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, is_handover)
+      }
+      None => ()
+    }
     if looked {
       last_disk_poll_ms = clock_ms()
       last_mesh_gen = mesh_gen()
@@ -1219,7 +1422,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.reverse_stop_all("station stopping")
-  p.rescue_stop_all(clock_now_ms(w)/1000L)
+  let stop_secs = clock_now_ms(w)/1000L
+  p.rescue_stop_all(stop_secs)
+  p.begin_stop_disk_writer(drop_presence=true)
   for line in p.said { io_eprintln(w,line) }
   p.said.clear()
   p.tools_alpn_close_all()
@@ -1237,9 +1442,13 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
-  inbox.remove_presence(fs,path)
   p.leave_endpoint(inbox, closing, fs, fn() -> Int64 { clock_monotonic_us() / 1000L }, waited=stopping.is_some())
+  p.wait_disk_writer_stopped()
+  inbox.remove_presence(fs,path)
+  for line in p.said { io_eprintln(w,line) }
+  p.said.clear()
   match stopping { Some(done) => { let _ = done.send(true) }; None => () }
+  match on_ready { Some(ch) => ch.close(); None => () }
 }
 
 // The last of a stop. Where someone waits on it, the endpoint's close is waited for (bounded): answered once its

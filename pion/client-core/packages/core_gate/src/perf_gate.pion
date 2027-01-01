@@ -652,6 +652,18 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   ] {
     asked.push(StoreStatement::{ file: "chat_filter.pion", line: 0, sql })
   }
+  // (`ops.pion` builds these from shared SQL fragments, so `store_statements` reads none of them whole: asked as made)
+  for sql in [
+    store::sql_chat_set_unread(),
+    store::sql_chat_set_unread_legacy_json(),
+    store::sql_chat_materialize_unread_null(),
+    store::sql_chat_rows_read_asked(),
+    store::sql_chat_stale_unread_ids(),
+    store::sql_chat_row_unread_again(),
+    store::sql_chat_row_unread_again_legacy(),
+  ] {
+    asked.push(StoreStatement::{ file: "ops.pion", line: 0, sql })
+  }
   for db in g.dbs {
     for sql in db.gs.seen.keys() {
       asked.push(StoreStatement::{ file: "ran", line: 0, sql })

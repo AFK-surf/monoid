@@ -278,3 +278,45 @@ test "slack-markdown: rich list bare URLs and padded or titled Markdown links st
     "bare URL uppercase scheme, CJK boundary, notice mark, brackets, and empty hosts",
   )
 }
+
+test "slack-markdown: GFM pipe table compiles to native table block and respects single-table limit" {
+  let md = [
+    "Summary:",
+    "",
+    "| Name | Link | Count |",
+    "| :--- | :---: | ---: |",
+    "| **Alpha** `v1` | [docs](https://example.com/a) | 10 |",
+    "| Beta \\| 2 | <https://example.com/b|ref> | |",
+    "",
+    "Second table:",
+    "",
+    "| A | B |",
+    "| --- | --- |",
+    "| 1 | 2 |",
+  ].join("\n")
+
+  let blocks = slack_markdown_blocks(md)
+  debug_assert(blocks.length() == 3, "3 blocks: intro markdown, table, tail markdown")
+  smd_assert_json_eq(blocks[0], "{\"type\":\"markdown\",\"text\":\"Summary:\"}", "intro markdown")
+  smd_assert_json_eq(
+    blocks[1],
+    "{\"type\":\"table\",\"column_settings\":[{\"align\":\"left\",\"is_wrapped\":true},{\"align\":\"center\",\"is_wrapped\":true},{\"align\":\"right\",\"is_wrapped\":true}],\"rows\":[" +
+    "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Name\",\"style\":{\"bold\":true}}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Link\",\"style\":{\"bold\":true}}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Count\",\"style\":{\"bold\":true}}]}]}]," +
+    "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Alpha\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"v1\",\"style\":{\"code\":true}}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"link\",\"url\":\"https://example.com/a\",\"text\":\"docs\"}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"10\"}]}]}]," +
+    "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Beta | 2\"}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"link\",\"url\":\"https://example.com/b\",\"text\":\"ref\"}]}]},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\" \"}]}]}]" +
+    "]}",
+    "first GFM table compiles to native Slack table block",
+  )
+  smd_assert_json_eq(
+    blocks[2],
+    "{\"type\":\"markdown\",\"text\":\"Second table:\\n\\n| A | B |\\n| --- | --- |\\n| 1 | 2 |\"}",
+    "second table stays in markdown block",
+  )
+
+  let fenced = "```md\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```"
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(fenced)),
+    "[{\"type\":\"markdown\",\"text\":\"```md\\n| A | B |\\n| --- | --- |\\n| 1 | 2 |\\n```\"}]",
+    "fenced table stays markdown",
+  )
+}

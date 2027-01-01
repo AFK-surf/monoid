@@ -320,6 +320,7 @@
   "station.connect.pluginFailed": "メッセージを処理できませんでした。しばらくしてから再試行してください。",
   "station.connect.pluginAway": "ステーションに接続できません。復旧後にメッセージを再送してください。",
   "station.connect.pluginUpdate": "ワークスペースに新しい通知があります。",
+  "station.connect.cardAway": "このチャットが動作している station（{station}）に現在接続できないため、選択を届けられませんでした。オンラインに戻ってからもう一度押してください。",
   "station.connect.stationAway": "このチャットが動作している station（{station}）に現在接続できないため、メッセージを届けられませんでした。オンラインに戻ってから再送してください。",
   "station.connect.stationGone": "このチャットが動作していた station（{station}）はこのワークスペースから削除されたため、このスレッドから退出し、以降のメッセージは転送しません。ここで新しく始めるには @メンションしてください（以前の会話は引き継がれません）。",
   "station.connect.threadWent": "送信時にこのチャットは別の station へ移動中だったため、メッセージを届けられませんでした。もう一度送信してください。",
@@ -991,6 +992,7 @@
   "station.notice.accountCapChoice": "⏳ 「{profile}」の同時実行数が上限に達したため待機中です（{active}/{cap}）。空きができ次第、自動で再開します。追加のメッセージも一緒に待機します。「再試行」を押すと元のアカウントで優先して開始できます。アカウントを切り替えるとモデルのセッションは新しくなり、チャット履歴は残ります。",
   "station.notice.accountCapProtectionChoice": "⏳ 「{profile}」の新規アカウント保護により待機中です（{active}/{cap}）。空きができ次第、自動で再開します。追加のメッセージも一緒に待機します。「再試行」を押すと元のアカウントで優先して開始できます。アカウントを切り替えるとモデルのセッションは新しくなり、チャット履歴は残ります。",
   "station.notice.accountCapChoiceUnavailable": "今は引き継げるアカウントがないため、元のアカウントで引き続き待機します。空きができ次第、自動で再開します。",
+  "station.notice.accountChosen": "アカウントを切り替えました：{was} → {now}",
   "station.notice.accountRateCapPaused": "RATE_CAP_REACHED：「{profile}」は直近 60 分の計上済み呼び出しが上限（{active}/{cap}）に達しました。自動切り替えは行わず、元のアカウントで待機します。返信すると 1 回だけ再試行できます。",
   "station.notice.accountRateCapStopped": "RATE_CAP_REACHED：「{profile}」は直近 60 分の計上済み呼び出しが上限（{active}/{cap}）に達したため、実行中のターンを停止しました。自動切り替えや再送は行いません。返信すると 1 回だけ再試行できます。",
   "station.notice.accountRateCapUnavailable": "RATE_CAP_PROTECTION_UNAVAILABLE：「{profile}」の直近 60 分の呼び出し数を確認できません（{why}）。カウントが復旧するまで自動切り替えせず待機します。",
@@ -1006,6 +1008,7 @@
   "station.failure.other": "不明なエラー",
   "station.context.tooShort": "チャットの内容がまだ少なすぎます",
   "station.share.notLent": "このサブスクリプションにサインインしている station から貸し出せませんでした。オフラインの可能性があります",
+  "station.share.loginExpired": "このチャットで使用している共有アカウントは提供元の station でサインアウトされており、続行できません。管理者に連絡するか、チャット設定で別のアカウントまたは station を選択してください",
   "station.share.notRenewed": "このサブスクリプションにサインインしている station はオンラインですが、そこでのサインインがまもなく期限切れになり、今は自動更新できませんでした。しばらくしてからもう一度お試しください。続く場合は、その station のネットワークを確認するか、このアカウントにもう一度サインインしてください",
   "station.share.stationsUnknown": "所属ワークスペース内の station 一覧をまだ取得できていません。しばらくしてからもう一度お試しください",
   "station.claudeAuth.machineRunsOut": "この station の Claude サインインの有効期限が間もなく切れます。再度サインインしてください",
@@ -1550,5 +1553,7 @@
   "station.questions.recommended": "推奨",
   "station.questions.replyHint": "1件のメッセージに番号付きでまとめて返信してください（例：1. 選択肢A / 2. 選択肢B、選択肢C）。",
   "station.move.vaultOldDest": "移行先の station が古すぎるため安全なシークレット移行に対応していません。先に更新してから再試行してください",
-  "station.move.vaultLegacyKept": "{count} 件のシークレットはアップグレード前に移行され移行元を判定できないため、移行先に残しました。削除する場合はもう一度戻す（または再移行してから戻す）必要があります。別の station から移行されたチャットがこれらを使用している場合、削除後にアクセスできなくなります。"
+  "station.move.vaultLegacyKept": "{count} 件のシークレットはアップグレード前に移行され移行元を判定できないため、移行先に残しました。削除する場合はもう一度戻す（または再移行してから戻す）必要があります。別の station から移行されたチャットがこれらを使用している場合、削除後にアクセスできなくなります。",
+  "station.questions.allowText": "メモ可",
+  "station.questions.optional": "任意"
 }

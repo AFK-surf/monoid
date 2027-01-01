@@ -914,18 +914,20 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10258, "out1 byte length must match TS 10258, got " + len1.to_string())
+  expect(len1 == 10546, "out1 byte length must match updated instructions 10546, got " + len1.to_string())
+  expect(station_common::str_contains(out1, "After a long report, multiple images, or across turns"), "out1 mentions long-report title/context/quote guidance")
+  expect(station_common::str_contains(out1, "use a questions card with one item per decision"), "out1 mentions questions card for multi-item decisions")
   expect(
-    sha1 == "9104a6f003f52551b29b1500de075a5b63c6f64c9829b37ef8453326959d2701",
-    "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
+    sha1 == "1066e82cfafb562128ae94a989720d98556c505c8be798812043e5d7cd60b08f",
+    "out1 sha256 mismatch, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9794, "out2 byte length must match TS 9794, got " + len2.to_string())
+  expect(len2 == 10082, "out2 byte length must match updated instructions 10082, got " + len2.to_string())
   expect(
-    sha2 == "a5ff25d8f9804f8731570a717f64c262237be44a16ff6873aa4043fe062c3565",
-    "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
+    sha2 == "2c65ea4adbdd3c029dd9c69510c7ff782f59f5399463c47b2abc331c9b21d910",
+    "out2 sha256 mismatch, got " + sha2,
   )
 
   // Comma memory overlay: layers <comma-memory> after read-only host <memory>, omits four-layer write rules and PROJECTS_BLOCK,
@@ -953,10 +955,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8856, "out_cm byte length must match TS 8856, got " + len_cm.to_string())
+  expect(len_cm == 9144, "out_cm byte length must match updated instructions 9144, got " + len_cm.to_string())
   expect(
-    sha_cm == "3ca527492f7212aa43aeb7a1f3d362bf24fa184cefafcd1ce29f456b2d87a813",
-    "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
+    sha_cm == "bb997ab5dff93f3bef963784fb87ab9717013fcca53caf64a7759a591f0c6c20",
+    "out_cm sha256 mismatch, got " + sha_cm,
   )
 
   let out_cm_empty = session_instructions(
@@ -977,10 +979,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8806, "out_cm_empty byte length must match TS 8806, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 9094, "out_cm_empty byte length must match updated instructions 9094, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "17b3d887549d199dae72074815f83861c7f071a2825c2a4aff327eb7ad33cf36",
-    "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
+    sha_cm_empty == "6892c1e0f1df174640c2e9392549d3fd4d385f029285302ed1e661eb3e8d437d",
+    "out_cm_empty sha256 mismatch, got " + sha_cm_empty,
   )
 
   let out_norm = session_instructions(
@@ -998,10 +1000,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10183, "out_norm byte length must match TS 10183, got " + len_norm.to_string())
+  expect(len_norm == 10471, "out_norm byte length must match updated instructions 10471, got " + len_norm.to_string())
   expect(
-    sha_norm == "9893885d8ec9d44f5a431d0201997c5b5060060bd2ddaea06efb714faff0fbeb",
-    "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
+    sha_norm == "9e83897e726f37358d3df54a08786e5a182f2561603f7b8a5f12e3cd67e10c80",
+    "out_norm sha256 mismatch, got " + sha_norm,
   )
 
   // P2-2: build_hermes_launch wires session_hermes_home on resume
@@ -1493,7 +1495,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000"), balance_num: None, overage: false }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1508,7 +1510,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300"), balance_num: None, overage: false }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1521,7 +1523,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       windows: [full_win],
       scoped: [],
       credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("0 / 300"), balance_num: None, overage: true }),
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: 100L,
     }),
@@ -1722,7 +1724,7 @@ test "quota_has_headroom and spent_cleared_by_quota guard near-exhausted 96-99% 
       windows: ws,
       scoped: [],
       credits: credits,
-      extra_usage: None,
+      extra_usage: None, pool_expiries: [], non_recurring: false,
       detail: None,
       checked_at: checked_at,
     })
@@ -1800,7 +1802,7 @@ test "pick_profile prefers reachable host over host_unreachable and falls back w
 
   let h_up_unavail = ProfileHealth::{
     check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
-    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
+    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], credits: None, extra_usage: None, pool_expiries: [], non_recurring: false, detail: None, checked_at: 0L }),
     spent: false,
     host_unreachable: false,
   }
@@ -2302,4 +2304,81 @@ test "instructions: waiting rule directs ending the turn instead of sleeping eve
     station_common::str_contains(inst, "When waiting on such work, even in persistent mode, end the turn with waiting instead of holding it open with sleep or clock.sleep."),
     "session_instructions must explicitly reinforce waiting over sleep/clock.sleep in persistent mode",
   )
+}
+
+test "keep_local and drivers always keep loopback out of OS system proxies even without proxy env vars" {
+  // 1. POSIX: no HTTP_PROXY/HTTPS_PROXY/ALL_PROXY still injects NO_PROXY and no_proxy.
+  let plain = keep_local([("PATH", "/usr/bin")])
+  expect(opt_str_eq(env_get(plain, "NO_PROXY"), Some("localhost,127.0.0.1,::1")), "posix NO_PROXY set without proxy env")
+  expect(opt_str_eq(env_get(plain, "no_proxy"), Some("localhost,127.0.0.1,::1")), "posix no_proxy set without proxy env")
+
+  // 2. Existing NO_PROXY without proxy env vars preserves user entries and appends loopback.
+  let merged = keep_local([("no_proxy", "corp.example,localhost")])
+  expect(opt_str_eq(env_get(merged, "NO_PROXY"), Some("corp.example,localhost,127.0.0.1,::1")), "merged NO_PROXY without proxy env")
+  expect(opt_str_eq(env_get(merged, "no_proxy"), Some("corp.example,localhost,127.0.0.1,::1")), "merged no_proxy without proxy env")
+
+  // 3. Wildcard NO_PROXY=* stays untouched.
+  let wild = keep_local([("NO_PROXY", "*")])
+  expect(opt_str_eq(env_get(wild, "NO_PROXY"), Some("*")), "wildcard NO_PROXY preserved")
+
+  // 4. Windows (case_insensitive=true): emits a single NO_PROXY entry replacing any lowercase no_proxy.
+  let win_plain = keep_local([("Path", "C:\\Windows"), ("no_proxy", "corp.example")], case_insensitive=true)
+  expect(opt_str_eq(env_get(win_plain, "NO_PROXY"), Some("corp.example,localhost,127.0.0.1,::1")), "win32 NO_PROXY merged")
+  expect(env_get(win_plain, "no_proxy").is_none(), "win32 omits case-duplicate no_proxy")
+
+  // 5. Codex, Agy, and Claude launches inject loopback NO_PROXY when no proxy env var is present.
+  let p_cx = make_profile("p-cx-np", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let o_cx = test_opts("chat:cx-np", p_cx, "/ws/1", "http://127.0.0.1:4750/mcp", "tok-1")
+  let s_cx_posix = match build_codex_launch(o_cx) { Ok(s) => s; Err(e) => panic(e) }
+  expect(opt_str_eq(s_cx_posix.env_var("NO_PROXY"), Some("localhost,127.0.0.1,::1")), "codex posix NO_PROXY")
+  expect(opt_str_eq(s_cx_posix.env_var("no_proxy"), Some("localhost,127.0.0.1,::1")), "codex posix no_proxy")
+  let s_cx_win = match build_codex_launch(OpenOptions::{ ..o_cx, os_name: "win32", sep: "\\" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(opt_str_eq(s_cx_win.env_var("NO_PROXY"), Some("localhost,127.0.0.1,::1")), "codex win32 NO_PROXY")
+  expect(s_cx_win.env_var("no_proxy").is_none(), "codex win32 single NO_PROXY")
+
+  let p_agy = Profile::default("p-agy-np", Some(RuntimeKind::Agy), "/homes/agy")
+  let s_agy = match build_agy_launch(OpenOptions::{ ..test_opts("chat:agy-np", p_agy, "/ws/1", "http://127.0.0.1:4750/mcp", "tok-1"), os_name: "win32", sep: "\\" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(opt_str_eq(s_agy.env_var("NO_PROXY"), Some("localhost,127.0.0.1,::1")), "agy win32 NO_PROXY")
+  expect(s_agy.env_var("no_proxy").is_none(), "agy win32 single NO_PROXY")
+
+  let p_cl = make_profile("p-cl-np", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let s_cl = match build_claude_launch(test_opts("chat:cl-np", p_cl, "/ws/1", "http://127.0.0.1:4750/mcp", "tok-1")) { Ok(s) => s; Err(e) => panic(e) }
+  expect(opt_str_eq(s_cl.env_var("NO_PROXY"), Some("localhost,127.0.0.1,::1")), "claude posix NO_PROXY")
+}
+
+test "Kiro poolExpiries drive overage notice epoch, refill ETA, and partial-expiry headroom" {
+  // Overage notice fires when cached pool expires before monthly reset with matching monthly epoch key.
+  let cached_ov = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":73,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 1500\",\"overage\":true},\"checkedAt\":1798700000000}")
+  expect(overage_window_since_ms(cached_ov, 1798740000000L) is None, "no overage notice before pool expiry")
+  match overage_window_since_ms(cached_ov, 1798750000000L) {
+    Some((ek, since, _)) => {
+      expect(ek == "1798900000000", "cached overage epoch key matches monthly resetsAt")
+      expect(since == 1798900000000L - 43200L * 60000L, "since_ms matches monthly window start")
+    }
+    None => panic("expected overage notice once cached supplemental pool expires")
+  }
+  // Zero-base trial with overage uses stable label:none epoch key across cached and refreshed expired snapshots.
+  let trial_ov = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":20,\"resetsAt\":1798750000000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 500\",\"overage\":true},\"checkedAt\":1798700000000}")
+  match overage_window_since_ms(trial_ov, 1798750000000L) {
+    Some((ek, _, _)) => expect(ek == "试用:none", "non-recurring overage epoch key matches refreshed snapshot")
+    None => panic("expected overage notice for expired trial with overage")
+  }
+  // Refill ETA uses monthly reset on expired cached pool instead of 5-minute fallback,
+  // and does not treat non-recurring trial expiry as a refill time.
+  let monthly_exp = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"},\"checkedAt\":1798700000000}")
+  let h_monthly = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: monthly_exp, spent: false, host_unreachable: false }
+  let monthly_eta = refill_of_profile(h_monthly, Some("claude-opus-5.5"), 1798750000000L, 1798750000000L, None)
+  expect(monthly_eta == 1798900000000L, "expired monthly pool refill ETA points to monthly reset")
+
+  let trial_spent = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":1798750000000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"},\"checkedAt\":1798700000000}")
+  let h_trial = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: trial_spent, spent: false, host_unreachable: false }
+  let trial_eta = refill_of_profile(h_trial, Some("claude-opus-5.5"), 1798749940000L, 1798749940000L, None)
+  expect(trial_eta != 1798750000000L, "exhausted non-recurring trial must not report expiry as refill ETA")
+
+  // Partial expiry leaving 1% base denies cap-move room and return-to-paid headroom while staying usable.
+  let partial_q = parse_stored_profile_quota("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":99}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":1798900000000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"1010 / 2000\"},\"checkedAt\":1798700000000}")
+  let h_partial = ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 1798700000000L }), quota: partial_q, spent: false, host_unreachable: false }
+  expect(profile_usable(h_partial, 1798750000000L), "1% remaining base stays usable")
+  expect(quota_used_max(partial_q, 1798750000000L) == 99, "partial expiry reports 99% used")
+  expect(!quota_has_headroom(partial_q, 1798750000000L), "99% used after partial expiry has no headroom")
 }

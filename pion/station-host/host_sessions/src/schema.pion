@@ -105,7 +105,17 @@ pub struct CardOption {
 pub struct CardQuestion {
   pub question : String
   // @json(omit_none = true)
+  pub context : Option[String]
+  // @json(omit_none = true)
+  pub quote : Option[CardQuote]
+  // @json(omit_none = true)
   pub multiple : Option[Bool]
+  // @json(omit_none = true)
+  pub optional : Option[Bool]
+  // @json(rename = "allowText", omit_none = true)
+  pub allow_text : Option[Bool]
+  // @json(omit_none = true)
+  pub placeholder : Option[String]
   pub options : Array[CardOption]
 }
 

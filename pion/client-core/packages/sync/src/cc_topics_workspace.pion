@@ -162,14 +162,14 @@ fn ClientCore::scoped_stations_topic(self : ClientCore, id : Int64, topic : prot
   }
   let ws = topic.param_str("scope").unwrap_or(self.workspace)
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || (ws.length() > 0 && !self.can_read_workspace(ws)) {
-    return Some(protocol::CoreEvent::Value(id, base_codec::json_arr([]), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Stations(core_bus::Rows::of([]))))
   }
   if ws.length() > 0 && !self.can_read_confirmed_key(ws, "stations:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   // (no scope: every workspace's of this account, each as its own says them)
   let scopes = if ws.length() > 0 { [ws] } else { self.membership.known_workspaces() }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedStationRow] = []
   for one in scopes {
     if ws.length() == 0 && (!self.can_read_workspace(one) || !self.can_read_confirmed_key(one, "stations:" + one)) { continue }
     let listed = self.station_rows_of(one, host)
@@ -180,12 +180,12 @@ fn ClientCore::scoped_stations_topic(self : ClientCore, id : Int64, topic : prot
       rows.push(x)
     }
   }
-  Some(protocol::CoreEvent::Value(id, base_codec::json_arr(rows), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Stations(core_bus::Rows::of(rows))))
 }
 
 /// One workspace's stations as their rows show them (`None`: its view not here): each row kept as last made, made
 /// again only where what it is made of moved (`cc_station_rows_memo.pion`).
-fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost) -> Option[Array[base_codec::Json]] {
+fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost) -> Option[Array[core_bus::TypedStationRow]] {
   let stations = match self.station_infos(ws, is_online=host.is_online) {
     Some(s) => s
     None => return None
@@ -248,7 +248,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     }
   }
   let homes = if joined { self.station_homes_cached(ws) } else { Map::new() }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedStationRow] = []
   let ws_prefix = ws + "\u{1}"
   self.preload_hosts(stations)
   // (what each row is made of now, then what the rows neither kept nor held read of the stations' tables, at once)
@@ -289,7 +289,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     let host_shaped = ask.host_shaped
     let host_none = host_shaped.is_none()
     // (made: of what is kept beside its overview, as the station's row reads it; `held`: what it read of it before)
-    let make = fn(use_batch : Bool, held : Option[StationRowDb]) -> (base_codec::Json, Bool, Bool, Bool, StationRowDb) {
+    let make = fn(use_batch : Bool, held : Option[StationRowDb]) -> (core_bus::TypedStationRow, Bool, Bool, Bool, StationRowDb) {
       self.overview_cache.station_rows_made += 1
       let mut read_err = false
       let db_in = match held {
@@ -367,7 +367,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
       (made, silent_unreadable, silent, read_err, db_in)
     }
     // (a row kept, or made of what it read of the stations' tables, is held to it made again of them)
-    let checked = fn(kept : base_codec::Json) -> Option[base_codec::Json] {
+    let checked = fn(kept : core_bus::TypedStationRow) -> Option[core_bus::TypedStationRow] {
       let do_sample = sample_idx >= 0 && ask.idx >= sample_idx
       if memo.shadow || do_sample {
         if do_sample {
@@ -380,10 +380,11 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
       }
       None
     }
+    let listable = present::station_version_listable(Some(s.version))
     match kept {
       Some(m) => {
         memo.reused += 1
-        rows.push(checked(m.row).unwrap_or(m.row))
+        if listable { rows.push(checked(m.row).unwrap_or(m.row)) }
       }
       None => {
         memo.made += 1
@@ -394,7 +395,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         if held.is_some() {
           match checked(made) {
             Some(again) => {
-              rows.push(again)
+              if listable { rows.push(again) }
               continue
             }
             None => ()
@@ -420,7 +421,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
             row: made,
           })
         }
-        rows.push(made)
+        if listable { rows.push(made) }
       }
     }
   }
@@ -449,13 +450,13 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
 }
 
 /// The `accounts` topic.
-fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.auth_store.accounts.length() > 0 {
-    return Some(protocol::CoreEvent::Value(id, views::project_accounts_topic(self.auth_store), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Accounts(views::project_accounts_topic(self.auth_store))))
   }
   match views::project_accounts(self.db) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Ok(rows) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Accounts(rows)))
+    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 

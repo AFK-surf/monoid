@@ -98,5 +98,8 @@
 // Brought down 2026-12-24: `TypedView::Station` strips `automaticDecisions` and `station_node.pion` /
 // `station_move_node.pion` read per-slice `signals::computed` values, so `station/modelToggle` (85 rows: 17/9/8 to 0)
 // and `station/decided` (16 rows: 1/2/3 to 0) no longer wake unrelated bindings; those 101 zeroed rows are removed.
+// Brought down 2026-12-31: a row of 待处理's panel no longer asks the whole list for the room over it, so a change of the
+// chats' marks runs only what shows them (`wide home-shared-bell workspaceMarks/thing` and `/message` 23 to 5, `/card` 51
+// to 33).
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known

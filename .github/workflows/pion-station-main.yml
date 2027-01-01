@@ -657,7 +657,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -1005,7 +1005,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1340,7 +1340,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -1428,7 +1428,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit-mesh] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
@@ -1646,7 +1646,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -3706,7 +3706,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -3804,7 +3804,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
@@ -3852,7 +3852,7 @@ jobs:
           for path in sys.argv[1:]:
               d = json.load(open(path))
               assert isinstance(d, dict), f"not object: {path}"
-              assert d.get("format") == "reach-snap-v1", f"bad format in {path}: {d.get('format')!r}"
+              assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format in {path}: {d.get('format')!r}"
               assert d.get("verified") is True, f"not verified in {path}: {d.get('verified')!r}"
               pkgs = d.get("packages")
               assert isinstance(pkgs, list) and len(pkgs) > 0, f"empty packages in {path}"
@@ -4171,7 +4171,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -4260,7 +4260,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
@@ -4339,7 +4339,7 @@ jobs:
           for path in sys.argv[1:]:
               d = json.load(open(path))
               assert isinstance(d, dict), f"not object: {path}"
-              assert d.get("format") == "reach-snap-v1", f"bad format in {path}: {d.get('format')!r}"
+              assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format in {path}: {d.get('format')!r}"
               assert d.get("verified") is True, f"not verified in {path}: {d.get('verified')!r}"
               pkgs = d.get("packages")
               assert isinstance(pkgs, list) and len(pkgs) > 0, f"empty packages in {path}"

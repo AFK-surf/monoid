@@ -80,6 +80,69 @@ test("the test host ignores other Wasm modules and refuses a second profile writ
   await assert.rejects(host.WebAssembly.instantiate(writer, {}), /Unexpected instrumented/);
 });
 
+async function captureWake(onWake: (...args: bigint[]) => Promise<bigint>) {
+  const writer = { __write_profile() {}, pion_core_runtime_on_wake: onWake };
+  function promising(this: unknown, fn: typeof onWake): typeof onWake {
+    assert.equal(this, host.WebAssembly);
+    return fn;
+  }
+  const host = {
+    btoa,
+    WebAssembly: { promising, instantiate: async (exports: object, _imports: object) => ({ exports }) },
+    read: () => profile(1),
+  };
+  const take = runInNewContext(`(${observeWasm})("capture", read); takeProfile`, host) as () => string | undefined;
+  await host.WebAssembly.instantiate(writer, { pion_rt: {} });
+  const other = async () => 0n;
+  assert.equal(host.WebAssembly.promising(other), other);
+  const wake = host.WebAssembly.promising(writer.pion_core_runtime_on_wake);
+  assert.equal(host.WebAssembly.promising, promising);
+  return { wake, take };
+}
+
+test("capture includes the work between immediate core wakes and stops at the next timer", async () => {
+  const next = Promise.withResolvers<bigint>();
+  let step = () => next.promise;
+  const { wake, take } = await captureWake(() => step());
+  const first = wake();
+  assert.equal(take(), undefined);
+  next.resolve(0n);
+  assert.equal(await first, 0n);
+  assert.equal(take(), undefined);
+  for (const delay of [0n, 100n, 0n, -1n]) {
+    step = async () => delay;
+    assert.equal(await wake(), delay);
+    if (delay === 0n) assert.equal(take(), undefined);
+    else assert.deepEqual(Buffer.from(take()!, "base64"), profile(1));
+  }
+});
+
+test("capture passes through a rejected wake and can read the profile again", async () => {
+  const error = Error("core trapped");
+  const { wake, take } = await captureWake(async (...args) => {
+    assert.deepEqual(args, [1n, 2n]);
+    throw error;
+  });
+  const pending = wake(1n, 2n);
+  assert.equal(take(), undefined);
+  await assert.rejects(pending, reason => reason === error);
+  assert.deepEqual(Buffer.from(take()!, "base64"), profile(1));
+});
+
+test("calibration leaves WebAssembly.promising alone even when the modules export a wake", async () => {
+  const wake = async () => 0n;
+  const promising = (fn: typeof wake) => fn;
+  const host = {
+    WebAssembly: { promising, Suspending: class {}, instantiate: async (exports: object, _imports: object) => ({ exports }) },
+  };
+  runInNewContext(`(${observeWasm})("calibrate")`, host);
+  const primary = { pion_core_runtime_on_wake: wake };
+  await host.WebAssembly.instantiate(primary, { "deferred.deferred": {} });
+  assert.equal(host.WebAssembly.promising, promising);
+  await host.WebAssembly.instantiate({ __write_profile() {}, pion_core_runtime_on_wake: wake }, { primary });
+  assert.equal(host.WebAssembly.promising, promising);
+});
+
 test("a module ID alone, no hits and a short write cannot pass", () => {
   for (const size of [0, 8, 17]) {
     assert.throws(() => readProfile({ __write_profile: () => size }, {}), /size/);
@@ -180,7 +243,8 @@ test("only a stack closure constructor gives its second argument a table slot", 
     return smallBranches(wat, new Set([0, 1]), [2000, 60, 512, 1536, 120, 1537]);
   }
   assert.deepEqual(added(helper.replace("844450699935745", "0")), []);
-  assert.deepEqual(added(helper.replace("(local.get $1)", "(local.get $2)")), []);
+  // When the payload comes from $2 instead of $1, only $2 (slot 12, $4) is kept.
+  assert.deepEqual(added(helper.replace("(local.get $1)", "(local.get $2)")), [4]);
   assert.deepEqual(added(helper), [2, 3]);
 });
 
@@ -276,6 +340,91 @@ test("a function that a visit ran keeps the small closures it makes, an added on
   assert.deepEqual(scan(new Set([0, 1])), [2, 6, 7, 9]);
   // The calibration adds $2 to the functions a visit ran. The same scan then takes its small closures too.
   assert.deepEqual(scan(new Set([0, 1, 2])), [5, 6, 7, 9]);
+});
+
+test("inline stack closures follow the ran and added closure budgets and reject non-closures", () => {
+  const inlineI32 = (hdr: string, slot: number, base16 = "$7", base24 = "$7", offset = 24, tee = true, zero = "0") => {
+    const add = `(i64.extend_i32_u(i32.add(local.get ${base24})(i32.const ${offset})))`;
+    const ptr = tee ? `(local.tee $15${add})` : add;
+    return `(i64.store offset=8 align=4(local.get $7)(i64.const ${hdr}))` +
+      `(i64.store offset=16 align=4(local.get ${base16})(i64.const ${zero}))` +
+      `(i64.store(i32.wrap_i64${ptr})(i64.const ${slot}))`;
+  };
+  const inlineI64 = (hdr: string, slot: number, tee = true) => {
+    const add = "(i64.add(local.get $0)(i64.const 24))";
+    const ptr = tee ? `(local.tee $0${add})` : add;
+    return `(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.const ${hdr}))` +
+      `(i64.store offset=16(i32.wrap_i64(local.get $0))(i64.const 0))` +
+      `(i64.store(i32.wrap_i64${ptr})(i64.const ${slot}))`;
+  };
+  const okHdr = "844450699935745"; // 0x3000600000001
+  const negHdr = "-9222527586154840063"; // 0x8003000600000001
+  const badTag = "844446404968449"; // 0x3000500000001
+  const badRefcount = "844450699935746"; // 0x3000600000002
+  // Slots 10..14: valid forms from measured $0. Slots 15..20: invalid forms.
+  // Slot 21: oversized (513) from measured $0.
+  const ran =
+    inlineI32(okHdr, 10) +
+    inlineI32(okHdr, 11, "$7", "$7", 24, false) +
+    inlineI64(okHdr, 12) +
+    inlineI64(okHdr, 13, false) +
+    inlineI32(negHdr, 14) +
+    inlineI32(badTag, 15) +
+    inlineI32(badRefcount, 16) +
+    inlineI32(okHdr, 17, "$7", "$7", 24, true, "38654705664") +
+    inlineI32(okHdr, 18, "$8", "$7") +
+    inlineI32(okHdr, 19, "$7", "$8") +
+    inlineI32(okHdr, 20, "$7", "$7", 32) +
+    inlineI32(okHdr, 21);
+  // $1 is added because $0 allocates slot 10; $1 makes closures for slots 22 (128 B) and 23 (129 B).
+  const added = inlineI32(okHdr, 22) + inlineI32(okHdr, 23);
+  // Slots 10..23 map to funcs $1..$14.
+  const bodies = [ran, added, ...Array(13).fill("")];
+  const sizes = [
+    2000, // $0 measured
+    512,  // $1 slot 10 (i32 + tee, exact ran limit)
+    300,  // $2 slot 11 (i32, no tee)
+    300,  // $3 slot 12 (i64 + tee)
+    300,  // $4 slot 13 (i64, no tee)
+    300,  // $5 slot 14 (signed negative tag-6 header)
+    300,  // $6 slot 15 (bad tag)
+    300,  // $7 slot 16 (refcount != 1)
+    300,  // $8 slot 17 (non-zero offset=16)
+    300,  // $9 slot 18 (offset=16 base mismatch)
+    300,  // $10 slot 19 (+24 base mismatch)
+    300,  // $11 slot 20 (offset != 24)
+    513,  // $12 slot 21 (over ran limit)
+    128,  // $13 slot 22 (exact added limit)
+    129,  // $14 slot 23 (over added limit)
+  ];
+  const wat = "(elem $0 (i32.const 10) $1 $2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  const scan = branchScan(wat, sizes);
+  assert.deepEqual(scan(new Set([0])), [1, 2, 3, 4, 5, 13]);
+  assert.deepEqual(scan(new Set([0, 1])), [2, 3, 4, 5, 13, 14]);
+});
+
+test("a short helper storing a parameter in an inline stack closure forwards its table slot", () => {
+  const makeHelper = (hdr: string) =>
+    "(param $0 i64)(param $1 i64)(param $2 i64)" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.const 0))" +
+    "(i64.store offset=8 align=4(local.get $8)(i64.const " + hdr + "))" +
+    "(i64.store offset=16 align=4(local.get $8)(i64.const 0))" +
+    "(i64.store(i32.wrap_i64(local.tee $6(i64.extend_i32_u(i32.add(local.get $8)(i32.const 24)))))(local.get $1))" +
+    // An unrelated store of $2 must not mark $2 as a closure slot.
+    "(i64.store offset=8(i32.wrap_i64(local.get $6))(local.get $2))";
+  const forward = "(param $0 i32)(param $1 i64)(call $1(local.get $1)(local.get $1)(i64.const 0))";
+  const calls = "(call $1(local.get $0)(i64.const 10)(i64.const 11))" +
+    "(call $2(i32.const 1)(i64.const 12))" +
+    "(call $1(local.get $0)(i64.const 13)(i64.const 0))";
+  function added(hdr: string) {
+    const bodies = [calls, makeHelper(hdr), forward, "", "", "", ""];
+    const wat = "(elem $0 (i32.const 10) $3 $4 $5 $6)" +
+      bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1, 2]), [2000, 150, 40, 200, 200, 200, 1537]);
+  }
+  assert.deepEqual(added("844446404968449"), []);
+  assert.deepEqual(added("844450699935745"), [3, 5]);
 });
 
 test("a closure in the data segments belongs to the code that holds its address", () => {
@@ -380,15 +529,26 @@ test("cold counters use the matching primary allocator and imported memory only 
   assert.deepEqual(Buffer.from(take()!, "base64"), profile(0));
 });
 
-test("a cold call in flight as the profile is read finishes first, and one that never does fails", async () => {
+async function runSnapshot(mode: "capture" | "calibrate", web: unknown[], core: unknown[], requests: string[] = []) {
   // Each host gives its next answer, then keeps the last one.
   const host = (...answers: unknown[]) => ({ evaluate: async () => answers.length > 1 ? answers.shift() : answers[0] });
-  async function run(web: unknown[], core: unknown[], requests: string[]) {
-    let time = 0;
-    const delay = async (ms: number) => { time += ms; };
-    const reports = await snapshot([host(...web), host(...core)], requests, { now: () => time, delay, limit: 1000 });
-    return { reports, time };
-  }
+  let time = 0;
+  const delay = async (ms: number) => { time += ms; };
+  const reports = await snapshot([host(...web), host(...core)], requests, mode, { now: () => time, delay, limit: 1000 });
+  return { reports, time };
+}
+
+test("capture waits for either or both profiles and names the module that timed out", async () => {
+  const run = (web: unknown[], core: unknown[]) => runSnapshot("capture", web, core);
+  assert.deepEqual(await run(["web"], [undefined, undefined, "core"]), { reports: ["web", "core"], time: 500 });
+  assert.deepEqual(await run([undefined, "web"], ["core"]), { reports: ["web", "core"], time: 250 });
+  assert.deepEqual(await run([undefined, "web"], [undefined, "core"]), { reports: ["web", "core"], time: 500 });
+  await assert.rejects(run(["web"], [undefined]), /core wake sequence did not finish in 1 s/);
+  await assert.rejects(run([undefined], ["core"]), /stillfail_web profile did not finish in 1 s/);
+});
+
+test("a cold call in flight as the profile is read finishes first, and one that never does fails", async () => {
+  const run = (web: unknown[], core: unknown[], requests: string[]) => runSnapshot("calibrate", web, core, requests);
   assert.deepEqual(await run([null], ["core"], []), { reports: [null, "core"], time: 0 });
   // The page has made the call, or the server has its request. Then 250 ms pass after the return.
   assert.deepEqual(await run([undefined, undefined, "early", "web"], ["core"], []), { reports: ["web", "core"], time: 750 });

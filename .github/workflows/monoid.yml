@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: "deploy.py's parts (relay api web web-beta admin preview)"
+        description: "Public and enterprise parts (relay api web web-beta admin preview)"
         required: true
         default: "relay api web web-beta admin preview"
       relay_access:
@@ -113,6 +113,9 @@ jobs:
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}

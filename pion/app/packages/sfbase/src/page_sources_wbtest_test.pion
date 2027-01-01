@@ -9,7 +9,7 @@ test "overlapping views of one navigation entry retain each other's source in ei
     page_sources.clear()
     page_source_seen.v = 0
     let base = made_source()
-    let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "same-entry", title: "", station_name: "" }
+    let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "same-entry", title: "", station_name: "", chat_id: "" }
     let first : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
     let second : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
     let a = view::Tree::new(fn(v) {
@@ -42,7 +42,7 @@ test "a page leaving callback retains its source even if view cleanup has alread
   left_page_sources.clear()
   left_pages.clear()
   let base = made_source()
-  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "ordered-cleanup", title: "", station_name: "" }
+  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "ordered-cleanup", title: "", station_name: "", chat_id: "" }
   let owned : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) {
     let src = page_entry_source(base, v, 102)
@@ -63,7 +63,7 @@ test "equal chat entries associate leave sources by entry rather than page value
   left_page_sources.clear()
   left_pages.clear()
   let base = made_source()
-  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "equal-entries", title: "", station_name: "" }
+  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "equal-entries", title: "", station_name: "", chat_id: "" }
   let owned : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { owned.v = Some(page_entry_source(base, v, 202)) })
   page_entry_read(202, collections::opt_unwrap(owned.v), .Chat(r))
@@ -82,7 +82,7 @@ test "an undrawn replacement view does not hide the source which read the page" 
   left_page_sources.clear()
   left_pages.clear()
   let base = made_source()
-  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "undrawn-view", title: "", station_name: "" }
+  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "undrawn-view", title: "", station_name: "", chat_id: "" }
   let read : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let a = view::Tree::new(fn(v) { read.v = Some(page_entry_source(base, v, 303)) })
   page_entry_read(303, collections::opt_unwrap(read.v), .Chat(r))
@@ -100,7 +100,7 @@ test "a source that ends before its entry leaves keeps its last live chat projec
   left_page_sources.clear()
   left_pages.clear()
   let base = made_source()
-  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "disposed-projection", title: "", station_name: "" }
+  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "disposed-projection", title: "", station_name: "", chat_id: "" }
   let owned : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { owned.v = Some(page_entry_source(base, v, 404)) })
   let source = collections::opt_unwrap(owned.v)
@@ -120,8 +120,8 @@ test "waking a parked entry cancels its pending left_pages record without misali
   page_sources.clear()
   left_pages_clear()
   let base = made_source()
-  let r1 : ChatRef = ChatRef::{ station: "ws1/st1", session: "parked-wake", title: "", station_name: "" }
-  let r2 : ChatRef = ChatRef::{ station: "ws1/st1", session: "actually-left", title: "", station_name: "" }
+  let r1 : ChatRef = ChatRef::{ station: "ws1/st1", session: "parked-wake", title: "", station_name: "", chat_id: "" }
+  let r2 : ChatRef = ChatRef::{ station: "ws1/st1", session: "actually-left", title: "", station_name: "", chat_id: "" }
   let s1 : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let s2 : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let t1 = view::Tree::new(fn(v) { s1.v = Some(page_entry_source(base, v, 501)) })
@@ -147,7 +147,7 @@ test "a source owned by a node of a kept chat page reads the chat view its page 
   page_sources.clear()
   left_pages_clear()
   let base = made_source()
-  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "kept-panel", title: "", station_name: "" }
+  let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "kept-panel", title: "", station_name: "", chat_id: "" }
   let page_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let panel_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
   let tab_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)

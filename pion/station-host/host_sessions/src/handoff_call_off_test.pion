@@ -1,8 +1,10 @@
 // A chat moved without its files whose move ends half-way goes on here at once, whatever became of the other station, and
 // one that went stays gone. (Its stations are handoff_last_ran_test.pion's, its held chat borrow_parked_retry_test.pion's.)
 import "base_codec"
+import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -133,34 +135,152 @@ test "handoff_call_off: a chat its person stops while it moves by itself stays h
   }
 }
 
-/// The chat LR_KEY on its way from `a` to `b` by itself, as `why` says: its turn held for that, or ("pre_turn_exhausted") over
-/// before the next one began.
+struct HcoPool {
+  w : World
+  a_dir : String
+  b_dir : String
+  a_db : sql_db::Db
+  b_db : sql_db::Db
+  events : host_runtime::Mailbox[host_http::Publication]
+  engine : SessionEngine
+  handoff_pool : WaitPool
+  mut uses : Int
+}
+
+fn hco_mem_tpl_ready() -> Unit {
+  let key = "tpl:hco"
+  let need = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(key) })
+  if !need { return }
+  let built = csh_chat_build_tpl()
+  CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+    if !m.contains(key) { m.set(key, built) } else { built.close() }
+  })
+}
+
+fn hco_mem_restore(db : sql_db::Db) -> Unit {
+  let _ = db.stop_off()
+  db.set_query_observer(None)
+  db.set_timing_hook(None)
+  let _ = unsafe { db.lock_waits_most(0, None) }
+  let _ = db.set_busy_timeout_ms(5000)
+  let _ = db.exec("PRAGMA query_only=0")
+  cr_drop_temp_objects(db)
+  let ok = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get("tpl:hco") { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  debug_assert(ok, "hco restore template")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+}
+
+fn hco_pool_new(w : World, tag : String) -> HcoPool {
+  station_sys::set_world(w)
+  hco_mem_tpl_ready()
+  let a_dir = csh_chat_dir("hco-pool-" + tag + "-a")
+  let b_dir = csh_chat_dir("hco-pool-" + tag + "-b")
+  csh_write_config(a_dir, true)
+  csh_write_config(b_dir, true)
+  // `execute_native_chat_handoff_with` calls `handoff_came_ro`, which opens `a_dir/stillfail.db` by path.
+  let a_db = match sql_db::Db::create(a_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let b_db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  hco_mem_restore(a_db)
+  hco_mem_restore(b_db)
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match test_mem_attach(a_dir, events, a_db) { Ok(e) => e; Err(e) => panic(e) }
+  HcoPool::{ w, a_dir, b_dir, a_db, b_db, events, engine, handoff_pool: WaitPool::new(1, 16), uses: 0 }
+}
+
+fn hco_pool_close(pool : HcoPool) -> Unit {
+  pool.engine.close()
+  pool.a_db.close()
+  pool.b_db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool.a_dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool.b_dir)
+}
+
+/// The chat LR_KEY, led by p, which is at work, on its way from `a` to `b` by itself, as `why` says: its turn held for that, its
+/// account at its limit ("rate_limit") or signed out ("auth"), or over before the next one began ("pre_turn_exhausted"), or that
+/// one over too, which its wait was over for ("its wait").
 struct HcoOnItsWay {
   w : World
   a : LrStation
   b : LrStation
   owner : TurnOwner
   engine : SessionEngine
+  remote : Remoting
   out : NativeChatHandoffOutcome
+  pool : Option[HcoPool]
+}
+
+fn hco_seed_on_its_way(w : World, a : LrStation, b : LrStation, owner : TurnOwner, engine : SessionEngine, why : String, pool : Option[HcoPool]) -> HcoOnItsWay {
+  let over = why == "pre_turn_exhausted" || why == "its wait"
+  lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-1',?1,'message',9000)")
+  if over { lr_run(a, "UPDATE turns SET ended_at=9001,outcome='" + (if why == "its wait" { "aborted',detail='" + GOES_ELSEWHERE } else { "completed',detail='" }) + "' WHERE session_key=?1") }
+  let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, reason=if over { "pre_turn_exhausted" } else { why }), token: 7L, turn: if why == "pre_turn_exhausted" { "" } else { "t-1" } }
+  owner.failover.handoff_in_flight.set(LR_KEY, 7L)
+  owner.failover.handoff_active_jobs.set(LR_KEY, true)
+  owner.failover.handoff_cancels.set(LR_KEY, (7L, host_runtime::CancelToken::new()))
+  if why == "rate_limit" || why == "auth" { owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ token: 7L, run: r2_make_run("prof-1", "t-1", ["prof-1"]), leaving_id: "", tried: [], on_start: None }) }
+  owner.failover.owed = engine.owed
+  let _ = csh_chat_seed_native(a.db, a.dir, "p", "ws-1", 0)
+  owner.active.set("p", r2_make_run("prof-1", "p-turn", ["prof-1"]))
+  lr_run(a, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('',?1,'','p',?1,'Led chat','',500,1)")
+  let remote = rk_remote(w, engine, a.db, owner)
+  owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
+  HcoOnItsWay::{ w, a, b, owner, engine, remote, out, pool }
 }
 
 fn hco_on_its_way(w : World, why : String) -> HcoOnItsWay {
   let a = lr_first("call-off-told")
   let b = lr_station("call-off-told", "station-b")
   let owner = hs_owner(a.dir)
-  let over = why == "pre_turn_exhausted"
-  lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-1',?1,'message',9000)")
-  if over { lr_run(a, "UPDATE turns SET ended_at=9001,outcome='completed',detail='' WHERE session_key=?1") }
-  let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, reason=why), token: 7L, turn: if over { "" } else { "t-1" } }
-  owner.failover.handoff_in_flight.set(LR_KEY, 7L)
-  owner.failover.handoff_active_jobs.set(LR_KEY, true)
-  owner.failover.handoff_cancels.set(LR_KEY, (7L, host_runtime::CancelToken::new()))
-  HcoOnItsWay::{ w, a, b, owner, engine: r2_test_engine(a.dir, owner.events), out }
+  let engine = hs_engine(a.dir)
+  hco_seed_on_its_way(w, a, b, owner, engine, why, None)
+}
+
+fn hco_pool_on_its_way(pool : HcoPool, why : String) -> HcoOnItsWay {
+  let w = pool.w
+  station_sys::set_world(w)
+  let n = pool.uses
+  pool.uses = n + 1
+  if n > 0 {
+    cr_reset_engine(pool.engine)
+    while true {
+      match pool.events.try_recv() { Ok(Some(_)) => (); _ => break }
+    }
+    while true {
+      match model_pool_take(pool.handoff_pool) { Some(_) => (); None => break }
+    }
+    hco_mem_restore(pool.a_db)
+    hco_mem_restore(pool.b_db)
+    for d in [pool.a_dir, pool.b_dir] {
+      for sub in ["/run", "/handoffs", "/mesh"] {
+        let p = d + sub
+        if station_sys::lstat_raw(p).is_some() { let _ = (station_jobs::sys_fs().remove_dir_all)(p) }
+      }
+      csh_write_config(d, true)
+    }
+  }
+  csh_chat_seed_profile_ok(pool.a_db)
+  csh_chat_seed_profile_ok(pool.b_db)
+  let owner = wt_test_owner(pool.a_dir)
+  owner.failover.handoff_pool = Some(pool.handoff_pool)
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  let a = LrStation::{ id: "station-a", dir: pool.a_dir, db: pool.a_db, owner: csh_chat_owner(pool.a_dir) }
+  let b = LrStation::{ id: "station-b", dir: pool.b_dir, db: pool.b_db, owner: csh_chat_owner(pool.b_dir) }
+  let _ = csh_chat_seed_native(a.db, a.dir, LR_KEY, "ws-1", 3)
+  lr_run(a, "UPDATE sessions SET runtime_session_id='rt-a', afresh=0 WHERE key=?1")
+  hco_seed_on_its_way(w, a, b, owner, pool.engine, why, Some(pool))
 }
 
 fn HcoOnItsWay::says(self : HcoOnItsWay, n : Int, text : String) -> Unit {
   ha_said(self.a, n)
   lr_run(self.a, "UPDATE entries SET text='" + text + "' WHERE thread=(SELECT id FROM threads WHERE home=?1) AND n=" + n.to_string())
+}
+
+/// The store of it takes no write `what`, as trigger `name`, till that is dropped.
+fn HcoOnItsWay::full(self : HcoOnItsWay, name : String, what : String) -> Unit {
+  jno_must_run(self.a.db, "CREATE TRIGGER " + name + " BEFORE " + what + " BEGIN SELECT RAISE(ABORT,'database or disk is full'); END", [])
 }
 
 /// It is stopped: said in its thread as message `n`, its button pressed (or so, but the store does not take the words that
@@ -174,70 +294,332 @@ fn HcoOnItsWay::stops(self : HcoOnItsWay, s : Scope, by : String, n : Int) -> Un
       cr_commands(self.w, s, self.engine, db, self.owner, self.a.dir)
     }
     "button" => debug_assert(stop_session(self.w, db, self.owner, LR_KEY, waiting_jobs(self.a.dir)).is_ok(), "stopped by its button")
-    "button, not said" => debug_assert(stop_session_at(db, self.owner, LR_KEY, waiting_jobs(self.a.dir), 10500L, fn() -> Result[Unit, (Int, String)] { Err((500, "disk full")) }).is_err(), "stopped, not said")
+    "button, not said" => {
+      // (who asked is told so where no turn is held: of one that is, it is said yet, as its end is written)
+      let waited = !self.owner.failover.handoff_rate_limit_runs.contains(LR_KEY) && (has_pending_delivery(db, LR_KEY) || self.out.reason == "pre_turn_exhausted")
+      self.full("not_said", "INSERT ON entries WHEN NEW.notice LIKE '%station.notice.stopped%'")
+      debug_assert(stop_session(self.w, db, self.owner, LR_KEY, waiting_jobs(self.a.dir)).is_err() == waited, "stopped, not said")
+      jno_must_run(db, "DROP TRIGGER not_said", [])
+    }
     _ => {
       let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: self.a.id, workspace_id: "ws-1", seq: n.to_int64(), msg_id: "stop " + n.to_string() }
-      debug_assert(stop_remote_connect_sessions(db, self.owner, waiting_jobs(self.a.dir), "chat", "CHAT", "t-" + LR_KEY, "ws-1", 10500L, fn(_ : String) -> Result[Unit, (Int, String)] { panic("said in the write") }, hub_inbox_key=Some(inbox)).is_ok(), "stopped from the hub")
+      debug_assert(stop_remote_connect_sessions(db, self.owner, waiting_jobs(self.a.dir), "chat", "CHAT", "t-" + LR_KEY, "ws-1", 10500L + n.to_int64(), fn(_ : String) -> Result[Unit, (Int, String)] { panic("said in the write") }, hub_inbox_key=Some(inbox)).is_ok(), "stopped from the hub")
     }
   }
   debug_assert(!has_pending_delivery(db, LR_KEY), "what waited is let go of, by " + by)
 }
 
-/// How often it was told that it stopped.
-fn HcoOnItsWay::told(self : HcoOnItsWay) -> Int {
-  int_column(ma_row(self.a.db, "SELECT count(*) n FROM entries WHERE thread=(SELECT id FROM threads WHERE home='" + LR_KEY + "') AND notice LIKE '%station.notice.stopped%'"), "n").to_int()
+/// Its button is pressed, which its store refuses: its turns cannot be read then.
+fn HcoOnItsWay::refused(self : HcoOnItsWay, at : String) -> Unit {
+  let db = self.a.db
+  jno_must_run(db, "ALTER TABLE turns RENAME TO not_there", [])
+  debug_assert(stop_session(self.w, db, self.owner, LR_KEY, waiting_jobs(self.a.dir)).is_err(), at + "refused")
+  jno_must_run(db, "ALTER TABLE not_there RENAME TO turns", [])
 }
 
-/// The hand-over is called off, and its turn, if held, ended as stopped with it: how often it was told by then.
-fn HcoOnItsWay::called_off(self : HcoOnItsWay, s : Scope, at : String) -> Int {
+/// How often it was told that it stopped, or `what` else.
+fn HcoOnItsWay::told(self : HcoOnItsWay, what~ : String = "station.notice.stopped") -> Int {
+  int_column(ma_row(self.a.db, "SELECT count(*) n FROM entries WHERE thread=(SELECT id FROM threads WHERE home='" + LR_KEY + "') AND notice LIKE '%" + what + "%'"), "n").to_int()
+}
+
+/// It is archived, by a person or by an agent.
+fn HcoOnItsWay::archived(self : HcoOnItsWay, by_agent : Bool) -> Unit {
+  jno_must_run(self.a.db, "CREATE INDEX IF NOT EXISTS sessions_conv ON sessions (conv, key)", [])
+  match archive_chat_at(self.a.db, waiting_jobs(self.a.dir), self.owner, None, LR_KEY, 10700L, by_agent~) { Ok(_) => (); Err(e) => panic("not archived: " + e.message) }
+  drain_archived(self.w, self.a.db, self.owner, self.remote, None, None)
+}
+
+/// How often its leader was, and of nothing else (`what`), by the actor's next round (`late`: one that every end owed is due by).
+fn HcoOnItsWay::heard(self : HcoOnItsWay, what~ : String = "was stopped by a person", late~ : Bool = false) -> Int {
+  settle_owed_ends(Some(self.w), self.engine, self.a.db, self.owner, self.owner.mono_ms(), all=late)
+  owed_look(self.remote, self.a.db, self.owner)
+  let heard = self.owner.notices.pending.get("p").unwrap_or([])
+  for n in heard { debug_assert(n.text.contains(what), "its leader hears " + n.text) }
+  heard.length()
+}
+
+/// How its turn ended, and when ("": it has not yet).
+fn HcoOnItsWay::ended(self : HcoOnItsWay) -> String { lr_one(self.a, "SELECT COALESCE(outcome || ', ' || detail || ', at ' || ended_at,'') AS v FROM turns WHERE session_key=?1") }
+
+fn HcoOnItsWay::closed(self : HcoOnItsWay, at : String) -> Unit {
+  let owner = self.owner
+  debug_assert(!owner.failover.turn_ends.stops_told.contains(LR_KEY) && !owner.failover.handoff_stopped_tokens.contains(LR_KEY) && self.engine.owed.by.keys().length() == 0 && self.engine.owed.telling.keys().length() == 0, at + "nothing left of it")
+  if self.pool is None {
+    self.engine.close()
+    self.a.db.close()
+    self.b.db.close()
+  }
+}
+
+/// The move ends as a platform's thread's does: no station has an account for it ("stays"), that one has not answered and its place
+/// there is kept ("kept"), or it went.
+fn HcoOnItsWay::moved(self : HcoOnItsWay, s : Scope, ends : String, token~ : Int64 = 7L, turn~ : String = "t-1") -> Unit {
+  handle_cross_station_handoff_done(self.w, s, self.engine, self.a.db, self.owner, self.a.dir, None, CrossStationHandoffOutcome::{
+    token, key: LR_KEY, ws: "ws-1", reason: self.out.reason, ok: ends == "went", retain_in_flight: ends == "kept", to: "station-b", to_name: "B", target_session: "sb", target_link: "",
+    handoff_id: self.out.handoff_id, choice: None, deferred: false, resolved_runtime: "", error: if ends == "went" { "" } else { "timeout" }, failure_reason: "", threads: ImmArray::from_array([]),
+    record: base_codec::json_stringify(csh_went(LR_KEY, self.out.handoff_id, "sb", "t-" + LR_KEY, [])),
+    turn, error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+  })
+}
+
+/// The store did not take the end of its last turn as it was over, and is asked for that no more till it is due (`end_written`).
+fn HcoOnItsWay::end_owed(self : HcoOnItsWay) -> Unit {
+  let db = self.a.db
+  lr_run(self.a, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL WHERE session_key=?1")
+  self.full("no_end", "UPDATE OF ended_at ON turns")
+  settle_waiting_turn(db, self.owner, LR_KEY, "t-1", "aborted", GOES_ELSEWHERE, 9001L)
+  jno_must_run(db, "DROP TRIGGER no_end", [])
+  self.engine.owed.by[LR_KEY].due_mono_ms = 1000000000000000L
+}
+
+fn HcoOnItsWay::end_written(self : HcoOnItsWay) -> Unit {
+  settle_owed_ends(Some(self.w), self.engine, self.a.db, self.owner, self.engine.owed.by[LR_KEY].due_mono_ms)
+  debug_assert(self.ended() != "" && !self.engine.owed.by.contains(LR_KEY), "its end is written")
+}
+
+/// The hand-over is called off, and a turn that is not over yet ends as stopped with it: how often it and its leader were told by then.
+fn HcoOnItsWay::called_off(self : HcoOnItsWay, s : Scope, at : String) -> (Int, Int) {
+  let was = self.ended()
+  let stopped = if self.out.reason == "pre_turn_exhausted" { "aborted, other: stopped while waiting, at " } else { "aborted, other: stopped, at " }
   handle_native_chat_handoff_prepared(self.w, s, self.engine, self.a.db, self.owner, self.a.dir, None, self.out)
-  let end = lr_one(self.a, "SELECT outcome || ', ' || detail AS v FROM turns WHERE session_key=?1")
-  debug_assert(end == (if self.out.turn == "" { "completed, " } else { "aborted, other: stopped" }), at + "its turn: " + end)
-  debug_assert(!moving_here(self.owner, LR_KEY) && !self.owner.failover.turn_ends.stops_told.contains(LR_KEY), at + "nothing left of it")
+  let heard = self.heard(late=true)
   let told = self.told()
-  self.engine.close()
-  self.a.db.close()
-  self.b.db.close()
-  told
+  debug_assert(if was == "" { self.ended().starts_with(stopped) } else { self.ended() == was }, at + "its turn: " + was + ", then " + self.ended())
+  debug_assert(!moving_here(self.owner, LR_KEY), at + "it is here")
+  self.closed(at)
+  (told, heard)
 }
 
-test "handoff_call_off: a chat stopped on its way to another station is told so once: at once where that let go of what waited, else as its turn ends" (w : World) {
+test "handoff_call_off: a chat stopped on its way to another station is told so once, and its leader, as it is stopped, not as that move ends" (w : World) {
   station_sys::set_world(w)
-  for why in ["rate_limit", "auth", "pre_turn_exhausted"] { for by in ["thread", "button", "hub"] { for said in ["", "and this, please", "-clear"] {
+  // (where the words that say it are not taken, what it waits for is over all the same, and its leader told so. The actor says them of a
+  // turn that is held, as it writes its end)
+  let pool = hco_pool_new(w, "told-once")
+  for why in ["rate_limit", "auth", "pre_turn_exhausted", "its wait"] { for by in ["thread", "button", "hub", "button, not said"] { for said in ["", "and this, please", "-clear"] {
+    let (held, not_said) = (why == "rate_limit" || why == "auth", by == "button, not said")
+    let ends = if said == "" && why == "pre_turn_exhausted" { 0 } else { 1 }
+    if not_said && (ends == 0 || said == "-clear") { continue }
     let at = why + ", by " + by + ", \"" + said + "\": "
-    let it = hco_on_its_way(w, why)
+    let it = hco_pool_on_its_way(pool, why)
     if said != "" { it.says(4, said) }
     scope(w, fn(s : Scope) -> Unit {
       it.stops(s, by, 5)
-      let now = it.told()
+      let now = (it.told(), it.heard())
+      debug_assert(it.ended() != "", at + "its turn is over at once")
       let all = it.called_off(s, at)
-      debug_assert(now == (if said == "" { 0 } else { 1 }) && all == (if said == "" && why == "pre_turn_exhausted" { 0 } else { 1 }), at + "told at once " + now.to_string() + ", in all " + all.to_string())
+      debug_assert(now == (if not_said { 0 } else { ends }, ends) && all == (if not_said && !held { 0 } else { ends }, ends), at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
   } } }
+  hco_pool_close(pool)
 }
 
-test "handoff_call_off: a chat stopped again on its way to another station is told of that too: at once where that let go of what came since, else as its turn ends" (w : World) {
+test "handoff_call_off: a chat stopped again on its way to another station is told of that too, and its leader, only where that let go of what came since" (w : World) {
   station_sys::set_world(w)
-  // (what came since is a notice, which only rests, or a message. The same message of the hub's come again stops nothing)
-  for why in ["rate_limit", "auth"] { for first in ["thread", "button", "hub"] { for said in ["", "and this, please"] { for since in ["a notice", "a message"] { for by in ["thread", "button", "button, not said", "hub", "the hub's come again"] {
+  // (what came since is a notice, which only rests, or a message. The same message of the hub's come again stops nothing. "auth": the
+  // actor has gone round once by then)
+  let pool = hco_pool_new(w, "told-again")
+  for why in ["rate_limit", "auth", "its wait"] { for first in ["thread", "button", "hub", "button, not said"] { for since in ["a notice", "a message"] { for by in ["thread", "button", "button, not said", "hub", "the hub's come again"] {
     let same = by == "the hub's come again"
-    let not_said = by == "button, not said"
-    if same && (first != "hub" || since == "a message") || not_said && since == "a notice" { continue }
-    let at = why + ", by " + first + ", \"" + said + "\", then " + since + ", by " + by + ": "
-    let it = hco_on_its_way(w, why)
-    if said != "" { it.says(4, said) }
+    let (held, unsaid_first, not_said) = (why != "its wait", first == "button, not said", by == "button, not said")
+    if same && (first != "hub" || since == "a message") || not_said && since == "a notice" || unsaid_first && since == "a message" { continue }
+    let at = why + ", by " + first + ", then " + since + ", by " + by + ": "
+    let it = hco_pool_on_its_way(pool, why)
     scope(w, fn(s : Scope) -> Unit {
       it.stops(s, first, 5)
+      if why == "auth" { let _ = it.heard() }
       if since == "a notice" { rwnp_add_notice(it.a.db, it.owner, LR_KEY, "the build", 10600L) } else { it.says(16, "wait") }
       it.stops(s, if same { "hub" } else { by }, if same { 5 } else { 17 })
-      let (at_first, since_then) = (if said == "" { 0 } else { 1 }, if since == "a message" && !not_said { 1 } else { 0 })
-      let now = it.told()
+      let heard = it.heard()
+      let now = (it.told(), heard)
       let all = it.called_off(s, at)
-      let last = if same { at_first } else { since_then }
-      debug_assert(now == at_first + since_then && all == now + 1 - last, at + "told at once " + now.to_string() + ", in all " + all.to_string())
+      let what = if since == "a message" { (if not_said { 1 } else { 2 }, 2) } else if unsaid_first && !held { (0, 1) } else { (1, 1) }
+      debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
-  } } } } }
+  } } } }
+  hco_pool_close(pool)
 }
+
+test "handoff_call_off: a chat stopped on its way to another station, which its store did not take then, is told so as that move ends, and its leader, but as the actor goes on where a turn is held for that; one whose person says more since keeps that" (w : World) {
+  station_sys::set_world(w)
+  // ("not read": its turns cannot be. One that is held is over all the same. None is for "pre_turn_exhausted", nor does anything wait
+  // there. What waits yet is over with what its person says since, so nobody is told that it was stopped. "owed": the store has yet
+  // to take that its turn is over)
+  let pool = hco_pool_new(w, "not-taken")
+  for why in ["rate_limit", "auth", "pre_turn_exhausted", "its wait", "its wait, owed"] { for how in ["thread", "button", "hub", "not read", "not read, more said"] {
+    let at = why + ", " + how + ": "
+    let waits = why.starts_with("its wait")
+    let it = hco_pool_on_its_way(pool, if waits { "its wait" } else { why })
+    if why.ends_with("owed") { it.end_owed() }
+    let (unread, more) = (how.starts_with("not read"), how != "not read")
+    scope(w, fn(s : Scope) -> Unit {
+      let ends = if why == "pre_turn_exhausted" || waits && unread && more { (0, 0) } else { (1, 1) }
+      if unread { it.refused(at) } else { it.stops(s, how, 5) }
+      if more { it.says(16, "go on") }
+      let heard = it.heard()
+      let now = (it.told(), heard)
+      debug_assert(now == (if unread && waits { (0, 0) } else { ends }), at + "told by then " + hco_both(now))
+      handle_native_chat_handoff_prepared(w, s, it.engine, it.a.db, it.owner, it.a.dir, None, it.out)
+      let all = (it.told(), it.heard())
+      debug_assert(all == ends && !moving_here(it.owner, LR_KEY), at + "in all " + hco_both(all))
+      debug_assert(has_pending_delivery(it.a.db, LR_KEY) == more, at + "what is said since waits")
+      if it.engine.owed.by.contains(LR_KEY) { it.end_written(); debug_assert((it.told(), it.heard()) == ends, at + "nor as that end is written") }
+    })
+    it.closed(at)
+  } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a chat archived on its way to another station stops there, and tells its leader so once, where a person did that; not again of one that was stopped, though its store refused that" (w : World) {
+  station_sys::set_world(w)
+  // ("not read": its turns could not be as it was stopped. One that is held was over all the same, and both told so. What it only
+  // waits for is not)
+  let pool = hco_pool_new(w, "archived")
+  for why in ["rate_limit", "auth", "its wait"] { for first in ["", "button", "hub", "button, not said", "not read"] { for by_agent in [false, true] {
+    let at = why + ", " + first + ", archived by " + (if by_agent { "an agent" } else { "a person" }) + ": "
+    let it = hco_pool_on_its_way(pool, why)
+    scope(w, fn(s : Scope) -> Unit {
+      if first == "not read" { it.refused(at) } else if first != "" { it.stops(s, first, 5) }
+      it.archived(by_agent)
+      let heard = it.heard()
+      let now = (it.told(), heard)
+      debug_assert(it.ended().starts_with("aborted, other: stopped"), at + "its turn: " + it.ended())
+      let all = it.called_off(s, at)
+      let untold = first == "" || first == "not read" && why == "its wait"
+      let what = (if untold || first == "button, not said" && why == "its wait" { 0 } else { 1 }, if !untold || !by_agent { 1 } else { 0 })
+      debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
+    })
+  } } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a chat at work that is archived as another station is asked for its new model is at work till its agent stops" (w : World) {
+  station_sys::set_world(w)
+  let pool = hco_pool_new(w, "model-change")
+  let it = hco_pool_on_its_way(pool, "model_change")
+  it.owner.active.set(LR_KEY, r2_make_run("prof-1", "t-1", ["prof-1"]))
+  scope(w, fn(s : Scope) -> Unit {
+    it.archived(false)
+    debug_assert(it.heard() == 1 && it.ended() == "" && it.owner.failover.handoff_stopped_tokens.get(LR_KEY) is None, "at work: " + it.ended())
+    let _ = actor_handle_ended_with(Some(w), Some(s), it.engine, it.a.db, it.owner, LR_KEY, "t-1", None, it.a.dir, 10800L, 100L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+      debug_assert(finish_stopped(w, it.engine, it.a.db, it.a.dir, LR_KEY, "t-1").is_ok(), "stopped")
+    })
+    debug_assert(it.heard() == 1 && it.ended().starts_with("aborted, other: stopped, at "), "over: " + it.ended())
+  })
+  it.closed("")
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a platform's thread stopped on its way to another station is told so, and its leader, as it is stopped, whether it stays, its place there is kept till that station answers, or it went" (w : World) {
+  station_sys::set_world(w)
+  // ("not read": its turns could not be as it was stopped, so of what it only waited for both are told as that move ends, unless it
+  // went all the same (`late`). One that was over by then, as it goes elsewhere, says so on where it did)
+  let pool = hco_pool_new(w, "platform")
+  for why in ["rate_limit", "auth", "its wait"] { for ends in ["stays", "kept", "went"] { for by in ["thread", "button", "hub", "not read"] {
+    let late = by == "not read" && why == "its wait"
+    let at = why + ", " + ends + ", by " + by + ": "
+    let it = hco_pool_on_its_way(pool, why)
+    scope(w, fn(s : Scope) -> Unit {
+      if by == "not read" { it.refused(at) } else { it.stops(s, by, 5) }
+      let heard = it.heard()
+      let now = (it.told(), heard)
+      let was = it.ended()
+      debug_assert(now == (if late { (0, 0) } else { (1, 1) }) && was != "", at + "told by then " + hco_both(now) + ", its turn " + was)
+      it.moved(s, ends)
+      let all = (it.told(), it.heard())
+      debug_assert(all == (if late && ends == "went" { (0, 0) } else { (1, 1) }) && (if late && ends != "went" { it.ended().starts_with("aborted, other: stopped") } else { it.ended() == was }) && moving_here(it.owner, LR_KEY) == (ends == "kept"), at + hco_both(all) + ", its turn " + was + ", then " + it.ended())
+    })
+    it.closed(at)
+  } } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a wait over that no other station goes on with was stopped by nobody, and there is nothing to stop after it, nor while one that has not answered may be at it" (w : World) {
+  station_sys::set_world(w)
+  // (`owed`: the store has yet to take that its turn is over)
+  let pool = hco_pool_new(w, "wait-over")
+  for ends in ["stays", "kept"] { for by in ["thread", "button", "hub"] { for owed in [false, true] {
+    let at = ends + ", by " + by + (if owed { ", its end owed: " } else { ": " })
+    let it = hco_pool_on_its_way(pool, "its wait")
+    if owed { it.end_owed() }
+    scope(w, fn(s : Scope) -> Unit {
+      it.moved(s, ends)
+      debug_assert((it.told(), it.heard()) == (0, 0) && moving_here(it.owner, LR_KEY) == (ends == "kept"), at + "its chat was told " + hcr_told(it.a.db))
+      it.stops(s, by, 25)
+      let now = (it.told(), it.heard())
+      debug_assert(now == (0, 0), at + "stopped then: " + hco_both(now))
+      if owed { it.end_written() }
+      debug_assert(it.ended() != "" && !it.ended().contains("stopped") && (it.told(), it.heard()) == (0, 0), at + "its turn: " + it.ended())
+    })
+  } } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a chat stopped or archived on its way to another station is told no more as that move ends, where its store has not taken yet that its turn is over" (w : World) {
+  station_sys::set_world(w)
+  // (`unkept`: nor what its leader is told of that, which is told from memory)
+  let pool = hco_pool_new(w, "unkept")
+  for why in ["rate_limit", "auth"] { for by in ["thread", "button", "hub", "a person", "an agent"] { for unkept in [false, true] {
+    let archives = by == "a person" || by == "an agent"
+    let at = why + ", by " + by + (if unkept { ", nothing kept: " } else { ": " })
+    let it = hco_pool_on_its_way(pool, why)
+    scope(w, fn(s : Scope) -> Unit {
+      it.full("no_end", "UPDATE OF ended_at ON turns")
+      if unkept { it.full("no_word", "INSERT ON opener_owed") }
+      if archives { it.archived(by == "an agent") } else { it.stops(s, by, 5) }
+      let now = (it.told(), it.heard())
+      let what = (if archives { 0 } else { 1 }, if by == "an agent" { 0 } else { 1 })
+      debug_assert(now == what && it.ended() == "", at + "told at once " + hco_both(now) + ", its turn " + it.ended())
+      jno_must_run(it.a.db, "DROP TRIGGER no_end", [])
+      if unkept { jno_must_run(it.a.db, "DROP TRIGGER no_word", []) }
+      let all = it.called_off(s, at)
+      debug_assert(all == what, at + "in all " + hco_both(all))
+    })
+  } } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a chat stopped or archived on its way to another station whose last turn is over, which its store has yet to take, is told so once, and its leader, whenever that is written" (w : World) {
+  station_sys::set_world(w)
+  // ("before" it is stopped, "since", or as that move has ended, "after" it)
+  let pool = hco_pool_new(w, "last-owed")
+  for by in ["thread", "button", "hub", "a person", "an agent"] { for beside in ["", "and this, please"] { for written in ["before", "since", "after"] {
+    let archives = by == "a person" || by == "an agent"
+    let at = "by " + by + ", \"" + beside + "\", written " + written + ": "
+    let it = hco_pool_on_its_way(pool, "its wait")
+    it.end_owed()
+    if written == "before" { it.end_written() }
+    if beside != "" { it.says(4, beside) }
+    scope(w, fn(s : Scope) -> Unit {
+      if archives { it.archived(by == "an agent") } else { it.stops(s, by, 5) }
+      let now = (it.told(), it.heard())
+      if written == "since" { it.end_written() }
+      let all = it.called_off(s, at)
+      let what = (if archives { 0 } else { 1 }, if by == "an agent" { 0 } else { 1 })
+      debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
+    })
+  } } }
+  hco_pool_close(pool)
+}
+
+test "handoff_call_off: a chat stopped on its way to another station whose turn had said that it was done is told its leader as that" (w : World) {
+  station_sys::set_world(w)
+  let pool = hco_pool_new(w, "declared-done")
+  for why in ["rate_limit", "auth"] { for by in ["thread", "button", "hub"] {
+    let at = why + ", by " + by + ": "
+    let it = hco_pool_on_its_way(pool, why)
+    lr_run(it.a, "UPDATE turns SET declared='all_done' WHERE session_key=?1")
+    scope(w, fn(s : Scope) -> Unit {
+      it.stops(s, by, 5)
+      debug_assert(it.told() == 1 && it.heard(what="ended its turn all_done") == 1, at + "at once")
+      it.moved(s, "stays")
+      debug_assert(it.told() == 1 && it.heard(what="ended its turn all_done") == 1, at + "in all")
+    })
+    it.closed(at)
+  } }
+  hco_pool_close(pool)
+}
+
+fn hco_both(told : (Int, Int)) -> String { told.0.to_string() + ", its leader " + told.1.to_string() }
 
 test "handoff_call_off: a move a restart cut short is called off as the station starts; one that went, or cannot be told, is held" (w : World) {
   station_sys::set_world(w)

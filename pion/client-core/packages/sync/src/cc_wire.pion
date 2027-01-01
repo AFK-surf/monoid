@@ -1,6 +1,7 @@
 // Wire protocol adapter: subscription refresh, outbound envelopes, auth boundaries, frame drain.
 
 import "base_codec"
+import "core_bus"
 import "outbox"
 import "protocol"
 
@@ -407,6 +408,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.etag_cache.clear()
       self.reconnect_bg_clear()
       self.puts_let_go(self.drop_project_lanes(None))
+      self.cancel_search_traces("cancelled")
       self.station_searches.clear()
       self.station_searches.workspace_docs.clear()
       self.archive_forget_where(fn(_station : String) -> Bool { true })
@@ -421,6 +423,11 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
       self.station_memory_forget_kept(None)
+      if !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() {
+        self.park_in_flight_reads_for_auth_bump(ws_filter=None)
+      } else {
+        self.drop_read_recovery_all()
+      }
     }
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       self.etag_cache.forget_workspace(ws)
@@ -458,7 +465,11 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.station_presets_forget(Some(ws))
       // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)
       self.station_memory_forget_kept(Some(ws))
-      self.drop_read_recovery_workspace(ws)
+      if self.membership.is_workspace_readable(ws) {
+        self.park_in_flight_reads_for_auth_bump(ws_filter=Some(ws))
+      } else {
+        self.drop_read_recovery_workspace(ws)
+      }
     }
     _ => ()
   }
@@ -574,6 +585,19 @@ fn proto_str(j : base_codec::Json, k : String) -> Option[String] {
 fn proto_int(j : base_codec::Json, k : String) -> Option[Int] {
   match base_codec::json_get(j, k) {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn proto_int64(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, repr)) => if repr != "" {
+      core_bus::parse_exact_json_i64(repr)
+    } else if n.is_finite() && n == n.floor() && n >= -9007199254740992.0 && n <= 9007199254740992.0 {
+      Some(n.to_int64())
+    } else {
+      None
+    }
     _ => None
   }
 }

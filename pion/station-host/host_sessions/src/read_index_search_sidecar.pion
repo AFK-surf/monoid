@@ -580,6 +580,14 @@ fn ReadIndexBuilder::step_search_sidecar(
           if is_busy_msg(msg) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
           }
+          if msg.contains("derived_pool_limit") || msg.contains("out of memory") || msg.contains("SQLITE_NOMEM") {
+            let skip_reason = if msg.contains("derived_pool_limit") { "derived_pool_limit" } else { "sqlite_nomem" }
+            state.close_db()
+            emit_sidecar_build_log(w_opt, log_fn, "skipped", skip_reason, 0L, 0, 0, 0L, 0L)
+            state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
+            state.logged_backoff_until = state.backoff_until_ms
+            return Ok(true)
+          }
           return Ok(state.rebuild(dir, now, true))
         }
       }

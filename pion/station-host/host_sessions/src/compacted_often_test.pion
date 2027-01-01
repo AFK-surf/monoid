@@ -87,14 +87,16 @@ fn co_leaves(db : sql_db::Db, owner : TurnOwner) -> Bool {
 }
 
 // The one read, or write, of `db` that comes after one that starts with `before` fails: it is in what is given back once it did.
-fn co_fails_after(db : sql_db::Db, before : String) -> Array[String] {
+fn co_fails_after(db : sql_db::Db, before : String, nth~ : Int = 1) -> Array[String] {
   let word = sql_db::stop_word()
   unsafe { sql_db::stop_word_say(word) }
   let failed : Array[String] = []
   let mut armed = false
+  let mut left = nth
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
-    if rows < 0 { failed.push(sql); let _ = db.stop_off() }
-    if !armed && sql.starts_with(before) { armed = true; cac_check(unsafe { db.stop_on(word) }, "the next one fails") }
+    if rows < 0 && armed && failed.length() == 0 { failed.push(sql); let _ = db.stop_off() }
+    if sql.starts_with(before) { left -= 1 }
+    if !armed && left == 0 { armed = true; cac_check(unsafe { db.stop_on(word) }, "the next one fails") }
   }))
   failed
 }

@@ -1,0 +1,783 @@
+// TCC-safe macOS Spotlight fallback: case-folded APFS Data alias checks, segment-by-segment
+// nofollow reader verification, depth-1 app discovery, and shared walk entrypoint.
+
+import "fs"
+import "host_runtime"
+import "ioerr"
+import "station_common"
+import "station_sys"
+
+fn spotlight_path_segments(path : String) -> Array[String] {
+  let segs : Array[String] = []
+  for part in path.split("/") {
+    if part == "" || part == "." { continue }
+    segs.push(part)
+  }
+  segs
+}
+
+fn is_darwin_firmlink_segs_ci(segs : Array[String], start : Int) -> Bool {
+  if start >= segs.length() { return false }
+  let first = station_common::ascii_lower(segs[start])
+  if first == "users" ||
+  first == "applications" ||
+  first == "library" ||
+  first == "opt" ||
+  first == "private" ||
+  first == "cores" {
+    return true
+  }
+  first == "usr" && start + 1 < segs.length() && station_common::ascii_lower(segs[start + 1]) == "local"
+}
+
+fn strip_apfs_data_segs_ci(segs : Array[String]) -> Array[String] {
+  if segs.length() >= 4 &&
+  station_common::ascii_lower(segs[0]) == "system" &&
+  station_common::ascii_lower(segs[1]) == "volumes" &&
+  station_common::ascii_lower(segs[2]) == "data" &&
+  is_darwin_firmlink_segs_ci(segs, 3) {
+    let tail : Array[String] = []
+    for i in 3..<segs.length() { tail.push(segs[i]) }
+    return tail
+  }
+  segs
+}
+
+let DARWIN_TCC_WALK_TOP : Array[String] = ["Documents", "Desktop", "Downloads", "Movies", "Library"]
+let DARWIN_TCC_BUNDLE_SUFFIXES : Array[String] = [
+  ".photoslibrary", ".photolibrary", ".migratedphotolibrary",
+  ".musiclibrary", ".tvlibrary", ".aplibrary",
+]
+
+fn is_darwin_tcc_top_name(name : String) -> Bool {
+  let lc = station_common::ascii_lower(name)
+  lc == "documents" || lc == "desktop" || lc == "downloads" || lc == "movies" || lc == "library"
+}
+
+fn is_darwin_tcc_bundle_name(name : String) -> Bool {
+  let lc = station_common::ascii_lower(name)
+  for sfx in DARWIN_TCC_BUNDLE_SUFFIXES {
+    if lc.ends_with(sfx) { return true }
+  }
+  false
+}
+
+fn stat_raw_dir_id(path : String) -> Option[(String, String)] {
+  match station_sys::stat_raw_err(path) {
+    Ok(s) => {
+      let parts = s.split("|")
+      if parts.length() >= 6 && parts[0] == "dir" {
+        Some((parts[4], parts[5]))
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+fn spotlight_segs_under_tcc(path_segs : Array[String], home_segs : Array[String]) -> Bool {
+  if home_segs.length() == 0 || path_segs.length() <= home_segs.length() {
+    return false
+  }
+  for i in 0..<home_segs.length() {
+    if station_common::ascii_lower(path_segs[i]) != station_common::ascii_lower(home_segs[i]) {
+      return false
+    }
+  }
+  is_darwin_tcc_top_name(path_segs[home_segs.length()])
+}
+
+/// Pure string check (never calls `real()`) for whether `path` falls under macOS TCC-protected
+/// top dirs (`Documents`, `Desktop`, `Downloads`, `Movies`, `Library`) or contains an Apple media
+/// library bundle segment, folding `/System/Volumes/Data` firmlink aliases. Rejects `..`.
+fn file_search_is_tcc_protected_path(path : String, user_home : String, resolved_user_home : String) -> Bool {
+  if path == "" || !path.starts_with("/") { return false }
+  let raw_segs = spotlight_path_segments(path)
+  for seg in raw_segs {
+    if seg == ".." || is_darwin_tcc_bundle_name(seg) { return true }
+  }
+  let p_segs = strip_apfs_data_segs_ci(raw_segs)
+  if user_home != "" && user_home.starts_with("/") {
+    let h_segs = strip_apfs_data_segs_ci(spotlight_path_segments(user_home))
+    if spotlight_segs_under_tcc(p_segs, h_segs) { return true }
+  }
+  if resolved_user_home != "" && resolved_user_home.starts_with("/") && resolved_user_home != user_home {
+    let rh_segs = strip_apfs_data_segs_ci(spotlight_path_segments(resolved_user_home))
+    if spotlight_segs_under_tcc(p_segs, rh_segs) { return true }
+  }
+  false
+}
+
+/// Extends `protect` with `DARWIN_TCC_WALK_TOP` and `FILE_SEARCH_PERSONAL` under both
+/// `user_home` and `resolved_user_home`, including APFS Data aliases, without calling `real()`.
+fn file_search_darwin_walk_protect(
+  user_home : String,
+  resolved_user_home : String,
+  protect : Array[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(p : String) -> Unit {
+    if p != "" && !out.contains(p) { out.push(p) }
+  }
+  for p in protect { add(p) }
+  let add_home = fn(h : String) -> Unit {
+    let ch = normalize_mount_path(h)
+    if ch == "" { return }
+    let stripped_h = strip_apfs_data_prefix(ch)
+    let add_rel = fn(rel : String) -> Unit {
+      let full = ch + "/" + rel
+      add(full)
+      if is_darwin_data_firmlink(full) {
+        add("/System/Volumes/Data" + full)
+      }
+      if stripped_h != ch {
+        add(stripped_h + "/" + rel)
+      }
+    }
+    for top in DARWIN_TCC_WALK_TOP { add_rel(top) }
+    for rel in FILE_SEARCH_PERSONAL { add_rel(rel) }
+  }
+  add_home(user_home)
+  add_home(resolved_user_home)
+  out
+}
+
+enum ReaderRootCheck {
+  Safe(VerifiedRoot)
+  Protected
+  Unsafe
+  Aborted
+}
+
+fn segs_after_exact_prefix(path_segs : Array[String], prefix_segs : Array[String]) -> Option[Array[String]] {
+  if prefix_segs.length() == 0 || path_segs.length() < prefix_segs.length() {
+    return None
+  }
+  for i in 0..<prefix_segs.length() {
+    if path_segs[i] != prefix_segs[i] {
+      return None
+    }
+  }
+  let rest : Array[String] = []
+  for i in prefix_segs.length()..<path_segs.length() {
+    rest.push(path_segs[i])
+  }
+  Some(rest)
+}
+
+fn is_darwin_system_top_alias(seg : String, target : String) -> Bool {
+  if seg != "tmp" && seg != "var" && seg != "etc" { return false }
+  let expected_rel = "private/" + seg
+  let expected_abs = "/private/" + seg
+  let mut norm = target
+  while norm.length() > 1 && norm.ends_with("/") {
+    norm = norm.slice(0, norm.length() - 1)
+  }
+  norm == expected_rel || norm == expected_abs
+}
+
+/// Verifies a reader `pinned` root segment-by-segment using `open_verified_dir_nofollow` and
+/// `fs::dir_metadata` without calling `real(root)` or entering any symlink or TCC-protected directory.
+/// Matches `priv_home` / `resolved_priv` case-sensitively so case-sensitive volumes never alias.
+fn verify_safe_reader_root(
+  w : World,
+  root : String,
+  priv_home : String,
+  resolved_priv : String,
+  home_base_segs : Array[String],
+  home_id : (Int64, Int64),
+  home_alias_links : Array[TrustedAliasLink],
+  is_cut : () -> Bool,
+) -> ReaderRootCheck {
+  if is_cut() { return ReaderRootCheck::Aborted }
+  if root == "" || !root.starts_with("/") { return ReaderRootCheck::Unsafe }
+  if file_search_is_tcc_protected_path(root, priv_home, resolved_priv) {
+    return ReaderRootCheck::Protected
+  }
+  let orig = normalize_mount_path(root)
+  let canon_root = strip_apfs_data_prefix(orig)
+  let canon_priv = strip_apfs_data_prefix(normalize_mount_path(priv_home))
+  let canon_rpriv = strip_apfs_data_prefix(normalize_mount_path(resolved_priv))
+  let root_segs = spotlight_path_segments(canon_root)
+  let rel_opt : Option[(Array[String], Bool)] = match segs_after_exact_prefix(root_segs, spotlight_path_segments(canon_priv)) {
+    Some(r) => Some((r, true))
+    None => match segs_after_exact_prefix(root_segs, spotlight_path_segments(canon_rpriv)) {
+      Some(r) => Some((r, false))
+      None => None
+    }
+  }
+  let mut base_segs : Array[String] = []
+  let mut base_id_opt : Option[(Int64, Int64)] = None
+  let mut alias_links : Array[TrustedAliasLink] = []
+  let mut walk_segs = root_segs
+  match rel_opt {
+    Some((rel, matched_alias)) => {
+      base_segs = home_base_segs
+      base_id_opt = Some(home_id)
+      alias_links = if matched_alias { home_alias_links } else { [] }
+      walk_segs = rel
+    }
+    None => {
+      if root_segs.length() > 0 {
+        let first = root_segs[0]
+        if first == "tmp" || first == "var" || first == "etc" {
+          if is_cut() { return ReaderRootCheck::Aborted }
+          let root_d = match fs::open_dir(w, "/") {
+            Ok(d) => d
+            Err(_) => return if is_cut() { ReaderRootCheck::Aborted } else { ReaderRootCheck::Unsafe }
+          }
+          if is_cut() {
+            let _ = fs::dir_close(w, root_d)
+            return ReaderRootCheck::Aborted
+          }
+          let root_id : (Int64, Int64) = match fs::dir_metadata(w, root_d) {
+            Ok(m) if m.kind is fs::FileKind::Dir => (m.dev, m.ino)
+            _ => {
+              let _ = fs::dir_close(w, root_d)
+              return if is_cut() { ReaderRootCheck::Aborted } else { ReaderRootCheck::Unsafe }
+            }
+          }
+          if is_cut() {
+            let _ = fs::dir_close(w, root_d)
+            return ReaderRootCheck::Aborted
+          }
+          let first_meta = fs::dir_try_symlink_metadata_at(w, root_d, first)
+          let _ = fs::dir_close(w, root_d)
+          if is_cut() { return ReaderRootCheck::Aborted }
+          match first_meta {
+            Ok(Some(m)) if m.kind is fs::FileKind::Symlink => {
+              if is_cut() { return ReaderRootCheck::Aborted }
+              let target_opt = station_sys::readlink("/" + first)
+              if is_cut() { return ReaderRootCheck::Aborted }
+              match target_opt {
+                Some(t) if is_darwin_system_top_alias(first, t) => {
+                  alias_links = [TrustedAliasLink::{ parent_segs: [], parent_id: root_id, name: first, expected_target: t }]
+                  base_segs = ["private", first]
+                  let tail : Array[String] = []
+                  for i in 1..<root_segs.length() { tail.push(root_segs[i]) }
+                  walk_segs = tail
+                }
+                _ => return ReaderRootCheck::Unsafe
+              }
+            }
+            Ok(Some(m)) if m.kind is fs::FileKind::Dir => ()
+            _ => return ReaderRootCheck::Unsafe
+          }
+        }
+      }
+    }
+  }
+  let resolved_base_id : (Int64, Int64) = match base_id_opt {
+    Some(bid) => bid
+    None => match open_dir_chain_from_root(w, base_segs, false, priv_home, resolved_priv, home_id, is_cut) {
+      OpenVerifiedDir::Opened(bd, bid) => {
+        let _ = fs::dir_close(w, bd)
+        bid
+      }
+      OpenVerifiedDir::SkipProtected => return ReaderRootCheck::Protected
+      OpenVerifiedDir::Changed => return ReaderRootCheck::Unsafe
+      OpenVerifiedDir::Aborted => return ReaderRootCheck::Aborted
+    }
+  }
+  match open_verified_dir_nofollow(w, base_segs, Some(resolved_base_id), alias_links, walk_segs, None, priv_home, resolved_priv, home_id, is_cut) {
+    OpenVerifiedDir::Opened(d, dir_id) => {
+      let _ = fs::dir_close(w, d)
+      let mut canon = vw_join_segs(base_segs)
+      for seg in walk_segs { canon = vw_join_child(canon, seg) }
+      ReaderRootCheck::Safe(VerifiedRoot::{
+        orig: if orig == "" { root } else { orig },
+        canon,
+        base_segs,
+        base_id: resolved_base_id,
+        alias_links,
+        rel_segs: walk_segs,
+        dir_id,
+      })
+    }
+    OpenVerifiedDir::SkipProtected => ReaderRootCheck::Protected
+    OpenVerifiedDir::Changed => ReaderRootCheck::Unsafe
+    OpenVerifiedDir::Aborted => ReaderRootCheck::Aborted
+  }
+}
+
+struct DarwinAppsWalkResult {
+  paths : Array[String]
+  hits : Array[VerifiedFileHit]
+  left : Bool
+  cut : Bool
+  read_err : Bool
+  visited : Int
+  roots_entered : Int
+}
+
+fn app_dir_is_missing(path : String, world : Option[World]) -> Bool {
+  match world {
+    Some(w) => match fs::lstat(w, path) {
+      Err(e) => ioerr::is_kind(e, ioerr::ErrorKind::NotFound)
+      Ok(_) => false
+    }
+    None => match station_sys::lstat_raw_err(path) {
+      Err(-2) => true
+      _ => false
+    }
+  }
+}
+
+/// Scans `apps_dirs` at depth 1 only (never recurses into subdirectories or `.app` bundles).
+/// Skips symlinks and special entries without `real()` on children, checks `is_cut()` before
+/// reading and every 64 entries during copy, and marks `read_err` on dangling links or I/O errors.
+fn walk_darwin_apps(
+  words : Array[String],
+  walk_protect : Array[String],
+  user_home : String,
+  resolved_user_home : String,
+  listable : (String) -> Bool,
+  apps_dirs : Array[String],
+  max_hits : Int,
+  is_cut : () -> Bool,
+  world~ : Option[World] = None,
+  tcc_home_id~ : Option[(Int64, Int64)] = None,
+  listable_verified~ : Option[(String, String) -> Bool] = None,
+) -> DarwinAppsWalkResult {
+  let paths : Array[String] = []
+  let hits : Array[VerifiedFileHit] = []
+  if max_hits <= 0 {
+    return DarwinAppsWalkResult::{ paths, hits, left: false, cut: false, read_err: false, visited: 0, roots_entered: 0 }
+  }
+  if is_cut() {
+    return DarwinAppsWalkResult::{ paths, hits, left: true, cut: true, read_err: false, visited: 0, roots_entered: 0 }
+  }
+  let mut left = false
+  let mut cut = false
+  let mut read_err = false
+  let mut visited = 0
+  let mut roots_entered = 0
+  for raw_dir in apps_dirs {
+    if paths.length() >= max_hits {
+      left = true
+      break
+    }
+    if is_cut() {
+      left = true
+      cut = true
+      break
+    }
+    let clean_dir = normalize_mount_path(raw_dir)
+    if clean_dir == "" { continue }
+    if file_search_is_tcc_protected_path(clean_dir, user_home, resolved_user_home) ||
+    under_protected_root(clean_dir, walk_protect) {
+      continue
+    }
+    if is_cut() {
+      left = true
+      cut = true
+      break
+    }
+    let target = match real(clean_dir) {
+      Some(p) => p
+      None => {
+        if is_cut() {
+          left = true
+          cut = true
+          break
+        }
+        if !app_dir_is_missing(clean_dir, world) {
+          left = true
+          read_err = true
+        }
+        if is_cut() {
+          left = true
+          cut = true
+          break
+        }
+        continue
+      }
+    }
+    if file_search_is_tcc_protected_path(target, user_home, resolved_user_home) ||
+    under_protected_root(target, walk_protect) {
+      continue
+    }
+    if is_cut() {
+      left = true
+      cut = true
+      break
+    }
+    let mut in_tcc_home = false
+    let mut app_dir_id : (Int64, Int64) = (0L, 0L)
+    let mut dir_failed = false
+    let mut dir_cut = false
+    let mut open_app_d : Option[fs::Dir] = None
+    let entries : Array[(String, Bool)] = match world {
+      Some(w) => match fs::open_dir(w, target) {
+        Ok(d) => {
+          let mut id_ok = true
+          if is_cut() {
+            dir_cut = true
+          } else {
+            match fs::dir_metadata(w, d) {
+              Ok(m) if m.kind is fs::FileKind::Dir => {
+                app_dir_id = (m.dev, m.ino)
+                match tcc_home_id {
+                  Some(hid) => in_tcc_home = m.dev == hid.0 && m.ino == hid.1
+                  None => ()
+                }
+              }
+              _ => {
+                dir_failed = true
+                id_ok = false
+              }
+            }
+          }
+          let listed : Array[(String, Bool)] = if dir_cut || !id_ok || is_cut() {
+            if !dir_cut && id_ok { dir_cut = true }
+            []
+          } else {
+            match fs::dir_read_dir_meta(w, d) {
+              Ok(xs) => {
+                let out : Array[(String, Bool)] = []
+                let mut idx = 0
+                for x in xs {
+                  if idx > 0 && idx % 64 == 0 && is_cut() {
+                    dir_cut = true
+                    break
+                  }
+                  idx += 1
+                  let is_plain = match x.kind {
+                    fs::FileKind::Dir => true
+                    fs::FileKind::File => true
+                    _ => false
+                  }
+                  out.push((x.name, is_plain))
+                }
+                out
+              }
+              Err(_) => {
+                dir_failed = true
+                []
+              }
+            }
+          }
+          if dir_cut || dir_failed {
+            let _ = fs::dir_close(w, d)
+          } else {
+            open_app_d = Some(d)
+          }
+          listed
+        }
+        Err(_) => {
+          dir_failed = true
+          []
+        }
+      }
+      None => {
+        let mut id_ok = true
+        match tcc_home_id {
+          Some(hid) => match stat_raw_dir_id(target) {
+            Some(id) => in_tcc_home = id == (hid.0.to_uint64().to_string(), hid.1.to_uint64().to_string())
+            None => {
+              dir_failed = true
+              id_ok = false
+            }
+          }
+          None => ()
+        }
+        if !id_ok || is_cut() {
+          if id_ok { dir_cut = true }
+          []
+        } else {
+          match station_sys::read_dir_under_nofollow(target, "") {
+            Some(xs) => {
+              let out : Array[(String, Bool)] = []
+              let mut idx = 0
+              for x in xs {
+                if idx > 0 && idx % 64 == 0 && is_cut() {
+                  dir_cut = true
+                  break
+                }
+                idx += 1
+                out.push((x.0, x.1 == "dir" || x.1 == "file"))
+              }
+              out
+            }
+            None => {
+              dir_failed = true
+              []
+            }
+          }
+        }
+      }
+    }
+    if dir_cut {
+      left = true
+      cut = true
+      break
+    }
+    if dir_failed {
+      left = true
+      read_err = true
+      if is_cut() {
+        cut = true
+        break
+      }
+      continue
+    }
+    roots_entered += 1
+    if is_cut() {
+      match (world, open_app_d) { (Some(w), Some(d)) => { let _ = fs::dir_close(w, d) }; _ => () }
+      left = true
+      cut = true
+      break
+    }
+    for pair in entries {
+      if paths.length() >= max_hits {
+        left = true
+        break
+      }
+      if is_cut() {
+        left = true
+        cut = true
+        break
+      }
+      visited += 1
+      let entry = pair.0
+      let is_plain = pair.1
+      if !is_plain || entry == "" || entry.starts_with(".") { continue }
+      if (in_tcc_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
+      let path = clean_dir + "/" + entry
+      let canonical = target + "/" + entry
+      if file_search_is_tcc_protected_path(path, user_home, resolved_user_home) ||
+      under_protected_root(path, walk_protect) ||
+      (canonical != path && (
+        file_search_is_tcc_protected_path(canonical, user_home, resolved_user_home) ||
+        under_protected_root(canonical, walk_protect)
+      )) {
+        continue
+      }
+      let allowed = match listable_verified {
+        Some(lv) => lv(path, canonical)
+        None => listable(path)
+      }
+      if contains_all_words(station_common::ascii_lower(entry), words) && allowed {
+        match (world, open_app_d) {
+          (Some(w), Some(d)) => {
+            let meta_res = fs::dir_try_symlink_metadata_at(w, d, entry)
+            if is_cut() {
+              left = true
+              cut = true
+              break
+            }
+            match meta_res {
+              Ok(Some(m)) if m.kind is fs::FileKind::Dir || m.kind is fs::FileKind::File => {
+                let is_dir = m.kind is fs::FileKind::Dir
+                paths.push(path)
+                hits.push(VerifiedFileHit::{
+                  path, canon: canonical, dir: is_dir,
+                  size: if is_dir { 0L } else { m.size }, at: m.mtime_ms,
+                  parent_id: app_dir_id, entry,
+                })
+              }
+              Ok(None) => ()
+              _ => {
+                read_err = true
+                left = true
+              }
+            }
+          }
+          _ => {
+            paths.push(path)
+            hits.push(VerifiedFileHit::{ path, canon: canonical, dir: false, size: 0L, at: 0L, parent_id: app_dir_id, entry })
+          }
+        }
+      }
+    }
+    match (world, open_app_d) { (Some(w), Some(d)) => { let _ = fs::dir_close(w, d) }; _ => () }
+    if cut { break }
+  }
+  if !cut && is_cut() {
+    left = true
+    cut = true
+  }
+  DarwinAppsWalkResult::{ paths, hits, left, cut, read_err, visited, roots_entered }
+}
+
+struct FileSearchWalkOutcome {
+  paths : Array[String]
+  hits : Array[VerifiedFileHit]
+  left : Bool
+  cut : Bool
+  read_err : Bool
+  visited : Int
+  max_depth : Int
+  read_bytes : Int64
+  searched : Bool
+  hit_visit_cap : Bool
+  content_skipped : Bool
+}
+
+/// Shared bounded walk path for both preflight and serial file search.
+/// On macOS Spotlight fallback, skips TCC-protected dirs, scans app roots at depth 1 for writers
+/// (never short-circuiting `home` on app-dir `read_err`), and delegates directory walking to the
+/// handle-based zero-`real()` `walk_verified_roots_nofollow`.
+fn file_search_dedup_roots(home : String, pinned : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let push_root = fn(raw : String) -> Unit {
+    let s = file_search_clean_root(raw)
+    if s != "" && !out.contains(s) { out.push(s) }
+  }
+  push_root(home)
+  for r in pinned { push_root(r) }
+  out
+}
+
+fn file_search_walk_fallback(
+  home : String,
+  protect : Array[String],
+  pinned : Array[String],
+  words : Array[String],
+  limit : Int,
+  writer : Bool,
+  listable : (String) -> Bool,
+  walk_left : () -> Int64,
+  now_fn : () -> Int64,
+  eff_tok : host_runtime::CancelToken,
+  mode : SpotModeDecision,
+  spot_deps : Option[SpotProbeDeps],
+  world~ : Option[World] = None,
+  listable_verified~ : Option[(String, String) -> Bool] = None,
+) -> FileSearchWalkOutcome {
+  if !mode.darwin_spot_fallback {
+    let tops = if writer { file_search_dedup_roots(home, pinned) } else { file_search_dedup_roots("", pinned) }
+    let walked = walk_files(
+      tops, words, protect, 1000, walk_left(), now_fn, eff_tok,
+      enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
+      kept=Some(listable),
+      skip_content_if_named=if limit > 0 { Some(limit + 1) } else { None },
+    )
+    return FileSearchWalkOutcome::{
+      paths: walked.paths,
+      hits: [],
+      left: walked.left,
+      cut: walked.cut,
+      read_err: false,
+      visited: walked.visited,
+      max_depth: walked.max_depth,
+      read_bytes: walked.read_bytes,
+      searched: walked.roots_entered > 0,
+      hit_visit_cap: walked.hit_visit_cap,
+      content_skipped: walked.content_skipped,
+    }
+  }
+  let (w, home_id) = match (world, mode.privacy_home_id) {
+    (Some(wv), Some(hid)) => (wv, hid)
+    _ => return FileSearchWalkOutcome::{
+      paths: [], hits: [], left: true, cut: false, read_err: true, visited: 0, max_depth: 0,
+      read_bytes: 0L, searched: false, hit_visit_cap: false, content_skipped: false,
+    }
+  }
+  let user_home = mode.privacy_home
+  let resolved_user_home = mode.resolved_privacy_home
+  let walk_protect = file_search_darwin_walk_protect(user_home, resolved_user_home, protect)
+  let eff_lv : (String, String) -> Bool = match listable_verified {
+    Some(f) => f
+    None => fn(p : String, c : String) -> Bool {
+      !under_protected_root(p, walk_protect) && !under_protected_root(c, walk_protect) && listable(p)
+    }
+  }
+  let init_left = walk_left()
+  let walk_deadline = now_fn() + (if init_left > 0L { init_left } else { 0L })
+  let is_cut = fn() -> Bool { host_runtime::cancelled(eff_tok) || walk_left() <= 0L || now_fn() >= walk_deadline }
+  if writer {
+    let eff_apps = match spot_deps {
+      Some(d) => match d.apps_dirs {
+        Some(xs) => xs
+        None => FILE_SEARCH_APPS.to_array()
+      }
+      None => FILE_SEARCH_APPS.to_array()
+    }
+    let apps = walk_darwin_apps(
+      words, walk_protect, user_home, resolved_user_home, listable, eff_apps, 50, is_cut,
+      world=Some(w), tcc_home_id=Some(home_id), listable_verified=Some(eff_lv),
+    )
+    let apps_depth = if apps.roots_entered > 0 { 1 } else { 0 }
+    if apps.cut {
+      return FileSearchWalkOutcome::{
+        paths: apps.paths,
+        hits: apps.hits,
+        left: true,
+        cut: true,
+        read_err: apps.read_err,
+        visited: apps.visited,
+        max_depth: apps_depth,
+        read_bytes: 0L,
+        searched: apps.roots_entered > 0,
+        hit_visit_cap: false,
+        content_skipped: false,
+      }
+    }
+    let home_orig = normalize_mount_path(home)
+    let home_root = VerifiedRoot::{
+      orig: if home_orig == "" { home } else { home_orig },
+      canon: resolved_user_home,
+      base_segs: mode.privacy_home_base_segs,
+      base_id: home_id,
+      alias_links: mode.privacy_home_alias_links,
+      rel_segs: [],
+      dir_id: home_id,
+    }
+    let walked = walk_verified_roots_nofollow(
+      w, [home_root], words, walk_protect, 1000,
+      Some(limit + 1), eff_lv,
+      if limit > 0 { Some(limit + 1) } else { None },
+      user_home, resolved_user_home, home_id, is_cut,
+    )
+    let merged : Array[String] = []
+    for p in apps.paths { merged.push(p) }
+    for p in walked.paths { merged.push(p) }
+    let merged_hits : Array[VerifiedFileHit] = []
+    for h in apps.hits { merged_hits.push(h) }
+    for h in walked.hits { merged_hits.push(h) }
+    let any_read_err = apps.read_err || walked.read_err
+    FileSearchWalkOutcome::{
+      paths: merged,
+      hits: merged_hits,
+      left: apps.left || walked.left || any_read_err,
+      cut: apps.cut || walked.cut,
+      read_err: any_read_err,
+      visited: apps.visited + walked.visited,
+      max_depth: if walked.max_depth > apps_depth { walked.max_depth } else { apps_depth },
+      read_bytes: walked.read_bytes,
+      searched: apps.roots_entered > 0 || walked.searched,
+      hit_visit_cap: walked.hit_visit_cap,
+      content_skipped: walked.content_skipped,
+    }
+  } else {
+    let vroots = mode.safe_open_pinned
+    if vroots.length() == 0 {
+      return FileSearchWalkOutcome::{
+        paths: [], hits: [], left: false, cut: false, read_err: false, visited: 0, max_depth: 0,
+        read_bytes: 0L, searched: false, hit_visit_cap: false, content_skipped: false,
+      }
+    }
+    let walked = walk_verified_roots_nofollow(
+      w, vroots, words, walk_protect, 1000,
+      if vroots.length() == 1 { Some(limit + 1) } else { None },
+      eff_lv,
+      if limit > 0 { Some(limit + 1) } else { None },
+      user_home, resolved_user_home, home_id, is_cut,
+    )
+    FileSearchWalkOutcome::{
+      paths: walked.paths,
+      hits: walked.hits,
+      left: walked.left || walked.read_err,
+      cut: walked.cut,
+      read_err: walked.read_err,
+      visited: walked.visited,
+      max_depth: walked.max_depth,
+      read_bytes: walked.read_bytes,
+      searched: walked.searched,
+      hit_visit_cap: walked.hit_visit_cap,
+      content_skipped: walked.content_skipped,
+    }
+  }
+}

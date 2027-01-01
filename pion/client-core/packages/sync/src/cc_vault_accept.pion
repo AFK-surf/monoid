@@ -144,7 +144,7 @@ fn ClientCore::tofu_slot(self : ClientCore) -> Option[PreRegKept] {
 /// `vaultsView`'s `tofuCandidate` (`tofuCandidate`): where this device stands outside the person's lock and its
 /// pre-registration is on a lock heard, the latest such lock and its code, whether every station answered and whether
 /// there are more.
-fn ClientCore::tofu_candidate_json(self : ClientCore) -> Option[base_codec::Json] {
+fn ClientCore::tofu_candidate(self : ClientCore) -> Option[core_bus::TypedVaultTofuCandidate] {
   if self.personal_standing() != "outside" {
     return None
   }
@@ -157,16 +157,16 @@ fn ClientCore::tofu_candidate_json(self : ClientCore) -> Option[base_codec::Json
     return None
   }
   let c = cs[0]
-  Some(base_codec::json_obj([
-    ("genesis", base_codec::json_str(c.genesis)),
-    ("head", base_codec::json_str(c.head)),
-    ("initiatorBase", base_codec::json_str(c.base)),
-    ("initiatorLabel", base_codec::json_str(c.label)),
-    ("lockCode", base_codec::json_str(c.code)),
-    ("lockCodeDigest", base_codec::json_str(c.digest)),
-    ("allStationsAnswered", base_codec::json_bool(self.lock_writes.personal.read.fresh_answered)),
-    ("multipleCandidates", base_codec::json_bool(cs.length() > 1)),
-  ]))
+  Some(core_bus::TypedVaultTofuCandidate::{
+    genesis: c.genesis,
+    head: c.head,
+    initiator_base: c.base,
+    initiator_label: c.label,
+    lock_code: c.code,
+    lock_code_digest: c.digest,
+    all_stations_answered: self.lock_writes.personal.read.fresh_answered,
+    multiple_candidates: cs.length() > 1,
+  })
 }
 
 /// The code of this device's own pre-registration shown for another to check (`thisDeviceTofuCode`), where the person

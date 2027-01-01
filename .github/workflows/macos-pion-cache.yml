@@ -571,7 +571,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -622,7 +622,7 @@ jobs:
           # 37 s more a job).
           compile_tests() {
             rm -f "$RUNNER_TEMP/tests-built.json"
-            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 2 \
               --write-reach "$RUNNER_TEMP/tests-built.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           }
@@ -827,7 +827,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1092,7 +1092,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -1139,11 +1139,12 @@ jobs:
           }
           compile_tests() {
             rm -f "$RUNNER_TEMP/tests-built-macos.json"
-            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 2 \
               --write-reach "$RUNNER_TEMP/tests-built-macos.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           }
           pack_and_check_budget() {
+            local used_since="${1:-}"
             if [ "${CAS_HIT:-}" = "true" ]; then
               echo "save_ok=false" >> "$GITHUB_OUTPUT"
               return 0
@@ -1156,7 +1157,11 @@ jobs:
             fi
             local pack_no_git="$RUNNER_TEMP/pion-pack-ci-no-git"
             mkdir -p "$pack_no_git"
-            "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" || true
+            local used_args=()
+            if [ -n "$used_since" ]; then
+              used_args=(--used-since "$used_since")
+            fi
+            "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" ${used_args[@]+"${used_args[@]}"} || true
             rm -rf "$pack_no_git" "$HOME/.cache/pion/cas/pins" "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
             left=$(( JOB_END - $(date +%s) ))
             if [ "$left" -lt 20 ] || [ -z "$(find "$HOME/.cache/pion/cas" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
@@ -1214,11 +1219,12 @@ jobs:
             if [ "${CAS_HIT:-}" != "true" ] || [ "${GIT_HIT:-}" != "true" ] || [ "${TC_HIT:-}" != "true" ]; then
               echo "reach mode: queue-exact-compile (station-host-macos, sha=$head_sha)"
               python3 scripts/macos-pion-cache-cas-merge.py snapshot-manifest "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-macos.json"
+              slot_start_epoch=$(date +%s)
               compile_tests --exclude host_sessions
               if [ "$NEED_SESSIONS" = "true" ] || [ "$NEED_BUILD" = "true" ]; then
                 python3 scripts/macos-pion-cache-cas-merge.py extract-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-macos.json" "$RUNNER_TEMP/cas-delta-macos"
               fi
-              pack_and_check_budget
+              pack_and_check_budget "$slot_start_epoch"
             else
               echo "reach mode: queue-exact-skip (station-host-macos, sha=$head_sha)"
               echo "save_ok=false" >> "$GITHUB_OUTPUT"
@@ -1238,6 +1244,10 @@ jobs:
             fi
           fi
           python3 scripts/macos-pion-cache-cas-merge.py snapshot-manifest "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-macos.json"
+          slot_start_epoch=""
+          if [ "${#reach_args[@]}" -eq 0 ]; then
+            slot_start_epoch=$(date +%s)
+          fi
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
           test_pid=
@@ -1259,7 +1269,7 @@ jobs:
           if [ "$NEED_SESSIONS" = "true" ] || [ "$NEED_BUILD" = "true" ]; then
             python3 scripts/macos-pion-cache-cas-merge.py extract-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-macos.json" "$RUNNER_TEMP/cas-delta-macos"
           fi
-          pack_and_check_budget
+          pack_and_check_budget "$slot_start_epoch"
       - name: Save macos Pion CAS (combined)
         if: "!cancelled() && needs.check.outputs.need_macos == 'true' && steps.warm-macos.outcome == 'success' && steps.warm-macos.outputs.save_ok == 'true' && steps.restore-cas-macos.outputs.cache-hit != 'true'"
         uses: actions/cache/save@v6
@@ -1291,7 +1301,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1325,7 +1335,7 @@ jobs:
           set -euo pipefail
           rm -rf "$HOME/.cache/pion/cas"
           mv "$RUNNER_TEMP/cas-seed-sessions" "$HOME/.cache/pion/cas"
-          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-macos"
+          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-macos" --stamp-ts 1
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
@@ -1337,8 +1347,9 @@ jobs:
           if [ "$NEED_BUILD" = "true" ]; then
             python3 scripts/macos-pion-cache-cas-merge.py snapshot-manifest "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-sessions.json"
           fi
+          slot_start_epoch=$(date +%s)
           rm -f "$RUNNER_TEMP/tests-built-sessions.json"
-          PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 8 \
+          PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 2 \
             --write-reach "$RUNNER_TEMP/tests-built-sessions.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
             { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           if [ "$NEED_BUILD" = "true" ]; then
@@ -1356,7 +1367,7 @@ jobs:
           fi
           pack_no_git="$RUNNER_TEMP/pion-pack-ci-no-git"
           mkdir -p "$pack_no_git"
-          "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" || true
+          "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" --used-since "$slot_start_epoch" || true
           rm -rf "$pack_no_git" "$HOME/.cache/pion/cas/pins" "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 20 ] || [ -z "$(find "$HOME/.cache/pion/cas" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
@@ -1384,8 +1395,8 @@ jobs:
           set -euo pipefail
           rm -rf "$HOME/.cache/pion/cas"
           mv "$RUNNER_TEMP/cas-seed-build" "$HOME/.cache/pion/cas"
-          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-macos"
-          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-sessions"
+          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-macos" --stamp-ts 1
+          python3 scripts/macos-pion-cache-cas-merge.py overlay-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-delta-sessions" --stamp-ts 1
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
@@ -1393,6 +1404,7 @@ jobs:
           fi
           compiler="$PION_HOST_PIONC"
           export PATH="$(dirname "$compiler"):$PATH"
+          slot_start_epoch=$(date +%s)
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           rt_bin="$RUNNER_TEMP/station-host-runtime-darwin-arm64"
           st_bin="$RUNNER_TEMP/station-host-streams-darwin-arm64"
@@ -1438,7 +1450,7 @@ jobs:
           fi
           pack_no_git="$RUNNER_TEMP/pion-pack-ci-no-git"
           mkdir -p "$pack_no_git"
-          "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" || true
+          "$compiler" cache pack-ci --cache-dir "$HOME/.cache/pion/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "$pack_no_git" --used-since "$slot_start_epoch" || true
           rm -rf "$pack_no_git" "$HOME/.cache/pion/cas/pins" "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 20 ] || [ -z "$(find "$HOME/.cache/pion/cas" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then

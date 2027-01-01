@@ -25,25 +25,60 @@ pub fn PlaneInbox::remove_presence(self : PlaneInbox, fs : station_cloud::CloudF
 }
 
 // What the presence client says of the station written to `presence.json` as it changes, not after a handover.
-fn Plane::publish_presence(self : Plane, fs : station_cloud::CloudFs, path : String) -> Result[Bool, String] {
+fn Plane::publish_presence(self : Plane, fs : station_cloud::CloudFs, path : String, now : Int64 = 0L) -> Result[Bool, String] {
+  if self.inbox.presence_handed_over() { return Ok(false) }
   let status = self.client.last_presence_json
-  if status == "" || status == self.last || self.inbox.presence_handed_over() { return Ok(false) }
-  (fs.write_private_text)(path, status)?
-  self.last = status
-  Ok(true)
+  match self.disk_writer {
+    Some(dw) => {
+      if dw.take_presence_failed() {
+        self.last = ""
+        if dw.note_presence_failure(now) {
+          self.said.push("failed to write presence.json: async write failed")
+        }
+      }
+      if status == "" || status == self.last { return Ok(false) }
+      if !dw.should_submit_presence(status, now) { return Ok(false) }
+      dw.submit_presence(path, status)
+      self.last = status
+      Ok(true)
+    }
+    None => {
+      if status == "" || status == self.last { return Ok(false) }
+      (fs.write_private_text)(path, status)?
+      self.last = status
+      Ok(true)
+    }
+  }
 }
 
 // Whether the socket is retired: closed now if open, an open under way cancelled (closed as it completes). The plane's
 // loop then waits on its inbox as long as it may, never on a deadline already past (a wait of 1 ms, a busy loop).
+fn Plane::retire_reason(self : Plane) -> String {
+  if self.inbox.presence_handed_over() { "station handing over" } else { "station stopping" }
+}
+
 fn Plane::retire_tick(self : Plane, now : Int64, secs : Int64) -> Bool {
   if !self.inbox.presence_retired() { return false }
+  let reason = self.retire_reason()
   if self.client.ws_handle.is_some() {
-    self.disconnect(None, if self.inbox.presence_handed_over() { "station handing over" } else { "station stopping" }, now, secs)
+    self.disconnect(None, reason, now, secs)
   } else if self.opening != 0L && !self.stale_open {
     self.stale_open = true
     cancel_cloud_call(self.opening)
   }
   if self.opening == 0L { self.next = now + station_cloud::BACKOFF_MAX_MS }
+  if self.hub.opening != 0L {
+    self.hub.stale_open = true
+    cancel_cloud_call(self.hub.opening)
+  }
+  if self.hub.obtaining != 0L {
+    cancel_cloud_call(self.hub.obtaining)
+    self.hub.obtaining = 0L
+  }
+  if self.hub.handle.is_some() {
+    self.hub_disconnect(now, secs, reason)
+  }
+  if self.hub.opening == 0L { self.hub.retry = now + station_cloud::BACKOFF_MAX_MS }
   true
 }
 

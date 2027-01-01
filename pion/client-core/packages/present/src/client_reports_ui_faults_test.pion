@@ -70,13 +70,13 @@ test "a chat open's stage timings pass among a metric's attributes and an unknow
 }
 
 ///|
-test "all 22 drag effect attributes pass through client metrics" {
+test "drag effect attributes pass through client metrics" {
   let attrs = base_codec::json_obj([
     ("drag_fx_ms", base_codec::json_int(9)), ("drag_fx_cpu_ms", base_codec::json_int(4)),
     ("drag_fx_vcsw", base_codec::json_int(1)), ("drag_fx_icsw", base_codec::json_int(2)),
     ("drag_fx_majf", base_codec::json_int(0)), ("drag_fx_kind", base_codec::json_str("slice")),
     ("drag_fx_subs", base_codec::json_int(2)), ("drag_fx_items", base_codec::json_int(5)),
-    ("drag_fx_topic", base_codec::json_str("chats")),
+    ("drag_fx_topic", base_codec::json_str("chats")), ("drag_fx_page", base_codec::json_str("Home")),
     ("drag_fx_wd_ms", base_codec::json_int(1)), ("drag_fx_wb_ms", base_codec::json_int(2)),
     ("drag_fx_ed_ms", base_codec::json_int(3)), ("drag_fx_eb_ms", base_codec::json_int(4)),
     ("drag_fx_af_ms", base_codec::json_int(5)), ("drag_fx_ts_ms", base_codec::json_int(6)),
@@ -86,6 +86,23 @@ test "all 22 drag effect attributes pass through client metrics" {
     ("drag_fx_max_kind", base_codec::json_str("effect_body")),
   ])
   uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
+}
+
+///|
+test "moved over 8 ms dominant and cpu attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("mo8_dom_tree", base_codec::json_int(1)),
+    ("mo8_dom_glyph", base_codec::json_int(2)),
+    ("mo8_dom_paint", base_codec::json_int(3)),
+    ("mo8_dom_msgs", base_codec::json_int(4)),
+    ("mo8_dom_other", base_codec::json_int(5)),
+    ("mo8_cpu_over_8", base_codec::json_int(2)),
+    ("mo8_cpu_measured", base_codec::json_int(6)),
+    ("mo8_dom_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  let want = "{\"mo8_dom_tree\":1,\"mo8_dom_glyph\":2,\"mo8_dom_paint\":3,\"mo8_dom_msgs\":4,\"mo8_dom_other\":5,\"mo8_cpu_over_8\":2,\"mo8_cpu_measured\":6}"
+  uft_must(got == want, "mo8 allowlist mismatch: " + got)
 }
 
 ///|
@@ -158,4 +175,139 @@ test "max_cause passes allowlist and unknown keys remain dropped" {
   ])
   let got = base_codec::json_stringify(client_metric_attrs(attrs))
   uft_must(got == "{\"max_cause\":\"frame\"}", "max_cause allowlist mismatch: " + got)
+}
+
+///|
+test "externally supplied app_run is always dropped from client metrics" {
+  for v in [
+    base_codec::json_str("0123456789abcdef"),
+    base_codec::json_str("DEADBEEF"),
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_str(""),
+    base_codec::json_int(1234),
+    base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+  ] {
+    let attrs = base_codec::json_obj([("app_run", v)])
+    uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == "{}", "external app_run must be dropped")
+  }
+}
+
+///|
+test "non-frame and tree structures attribution attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("nf_over_200", base_codec::json_int(2)),
+    ("nf_kind", base_codec::json_str("messages")),
+    ("nf_ms", base_codec::json_num(235.26)),
+    ("nf_cpu_ms", base_codec::json_num(30.0)),
+    ("nf_wait_ms", base_codec::json_num(205.26)),
+    ("nf_note", base_codec::json_str("host/haptic")),
+    ("nf_note_ms", base_codec::json_num(210.0)),
+    ("nf_parts", base_codec::json_str("host/haptic=210,event/afters=25.26")),
+    ("ts_site", base_codec::json_str("show stillfail/src/reports.pion:10")),
+    ("ts_ms", base_codec::json_num(12.5)),
+    ("ts_made", base_codec::json_int(1)),
+    ("ts_let_go", base_codec::json_int(2)),
+    ("ts_changes", base_codec::json_int(3)),
+    ("nf_secret", base_codec::json_str("drop")),
+    ("ts_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  let want = "{\"nf_over_200\":2,\"nf_kind\":\"messages\",\"nf_ms\":235.26,\"nf_cpu_ms\":30,\"nf_wait_ms\":205.26,\"nf_note\":\"host/haptic\",\"nf_note_ms\":210,\"nf_parts\":\"host/haptic=210,event/afters=25.26\",\"ts_site\":\"show stillfail/src/reports.pion:10\",\"ts_ms\":12.5,\"ts_made\":1,\"ts_let_go\":2,\"ts_changes\":3}"
+  uft_must(got == want, "nf/ts allowlist mismatch: " + got)
+}
+
+///|
+test "nf_parts and ts_site allow up to 128 code points while other strings cap at 64" {
+  let parts_90 = "host/haptic=210.5,event/afters=25.3,event/app_afters=18.25,core/apply_topic_value=12.45"
+  let site_95 = "each_of app/packages/stillfail/src/very_long_nested_directory/component_panel_view_node.pion:42"
+  uft_must(parts_90.length() >= 80 && parts_90.length() <= 110, "parts_90 len=" + parts_90.length().to_string())
+  uft_must(site_95.length() >= 80 && site_95.length() <= 110, "site_95 len=" + site_95.length().to_string())
+  let kept = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(parts_90)),
+    ("ts_site", base_codec::json_str(site_95)),
+  ])))
+  uft_must(
+    kept == "{\"nf_parts\":\"" + parts_90 + "\",\"ts_site\":\"" + site_95 + "\"}",
+    "80-110 char nf_parts/ts_site must stay intact: " + kept,
+  )
+
+  let long_140 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m123456789n123456789"
+  let first_128 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m1234567"
+  let first_64 = "a123456789b123456789c123456789d123456789e123456789f123456789g123"
+  let cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(long_140)),
+    ("ts_site", base_codec::json_str(long_140)),
+    ("nf_kind", base_codec::json_str(long_140)),
+    ("worst_note", base_codec::json_str(long_140)),
+  ])))
+  let want_cut = "{\"nf_parts\":\"" + first_128 + "\",\"ts_site\":\"" + first_128 + "\",\"nf_kind\":\"" + first_64 + "\",\"worst_note\":\"" + first_64 + "\"}"
+  uft_must(cut == want_cut, "cap mismatch: " + cut)
+}
+
+///|
+test "client metrics drop NaN and Infinity numbers and cut multi-byte UTF-8 at exact code point limits" {
+  let bad = base_codec::json_obj([
+    ("nf_ms", base_codec::json_num(0.0 / 0.0)),
+    ("nf_cpu_ms", base_codec::json_num(1.0 / 0.0)),
+    ("nf_wait_ms", base_codec::json_num(-1.0 / 0.0)),
+    ("ts_ms", base_codec::json_num(0.0 / 0.0)),
+    ("gpu_max_ms", base_codec::json_num(1.0 / 0.0)),
+    ("worst_gpu_sync_ms", base_codec::json_num(-1.0 / 0.0)),
+    ("nf_over_200", base_codec::json_int(2)),
+    ("nf_note_ms", base_codec::json_num(205.5)),
+    ("gpu_main_ms", base_codec::json_num(0.0)),
+    ("gpu_other_ms", base_codec::json_num(-0.0)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(bad))
+  uft_must(got == "{\"nf_over_200\":2,\"nf_note_ms\":205.5,\"gpu_main_ms\":0,\"gpu_other_ms\":-0}" || got == "{\"nf_over_200\":2,\"nf_note_ms\":205.5,\"gpu_main_ms\":0,\"gpu_other_ms\":0}", "non-finite numbers must be dropped and finite zeros kept: " + got)
+
+  // Mix ASCII, 2-byte (`é`), 3-byte (`中`), and 4-byte (`🚀`) code points: 33 * 4 = 132 code points (> 128).
+  let unit = "aé中🚀"
+  let sb = StringBuilder::new()
+  let mut want_128 = ""
+  let mut want_64 = ""
+  for i in 0..<33 {
+    sb.write_string(unit)
+    if i == 15 { want_64 = sb.to_string() }
+    if i == 31 { want_128 = sb.to_string() }
+  }
+  let raw = sb.to_string()
+  let out = client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(raw)),
+    ("ts_site", base_codec::json_str(raw)),
+    ("nf_kind", base_codec::json_str(raw)),
+  ]))
+  let out_str = base_codec::json_stringify(out)
+  let want_str = "{\"nf_parts\":\"" + want_128 + "\",\"ts_site\":\"" + want_128 + "\",\"nf_kind\":\"" + want_64 + "\"}"
+  uft_must(out_str == want_str, "UTF-8 truncation mismatch: " + out_str)
+}
+
+///|
+test "worst_parts passes allowlist and caps at 128 code points" {
+  let parts_90 = "shape/raster=14.5,text/layout=12.25,paint/glass=11.1,tree/update=9.8,gpu/upload=7.4,misc=1.2"
+  uft_must(parts_90.length() > 64 && parts_90.length() < 128, "parts_90 len=" + parts_90.length().to_string())
+  let kept = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(parts_90)),
+    ("worst_parts_secret", base_codec::json_str("drop")),
+  ])))
+  uft_must(kept == "{\"worst_parts\":\"" + parts_90 + "\"}", "worst_parts allowlist/>64 mismatch: " + kept)
+
+  let long_140 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m123456789n123456789"
+  let first_128 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m1234567"
+  let cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(long_140)),
+  ])))
+  uft_must(cut == "{\"worst_parts\":\"" + first_128 + "\"}", "worst_parts 128 ASCII cap mismatch: " + cut)
+
+  let unit = "aé中🚀"
+  let sb = StringBuilder::new()
+  let mut want_128 = ""
+  for i in 0..<33 {
+    sb.write_string(unit)
+    if i == 31 { want_128 = sb.to_string() }
+  }
+  let utf8_cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(sb.to_string())),
+  ])))
+  uft_must(utf8_cut == "{\"worst_parts\":\"" + want_128 + "\"}", "worst_parts 128 UTF-8 cap mismatch: " + utf8_cut)
 }

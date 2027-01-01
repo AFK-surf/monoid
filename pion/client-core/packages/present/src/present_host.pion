@@ -539,10 +539,8 @@ pub fn host_row_of_typed(shaped : Option[core_bus::TypedHost]) -> base_codec::Js
 /// `present.ts` `rigHostRow`: a rig's machine as its card shows it (`RigRow.host`, a `HostRow` as a station's row's), of
 /// what the rig last said of how busy it is (`Load`: its CPUs busy as `{ share }`, its run queue as `loadAvg`, its memory
 /// as `availableBytes`) or a host reading: none where it says nothing of the machine.
-pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> base_codec::Json {
-  if !cj_is_obj(load) {
-    return base_codec::Json::Null
-  }
+fn rig_load_typed_host(load : base_codec::Json, lang : String, name : String) -> Option[core_bus::TypedHost] {
+  if !cj_is_obj(load) { return None }
   let mem = cj_at(load, "memory")
   let disk = cj_at(load, "disk")
   let cpus = cj_num(load, "cpus")
@@ -551,9 +549,7 @@ pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> ba
   let os = match cj_string(load, "os") { Some(s) => s; None => "" }
   let cpu_model = match cj_string(load, "cpuModel") { Some(s) => s; None => "" }
   let known = fn(n : Option[Double]) -> Bool { match n { Some(d) => d > 0.0; None => false } }
-  if os.length() == 0 && cpu_model.length() == 0 && !known(cpus) && !known(mem_total) && !known(disk_total) {
-    return base_codec::Json::Null
-  }
+  if os.length() == 0 && cpu_model.length() == 0 && !known(cpus) && !known(mem_total) && !known(disk_total) { return None }
   let busy = match cj_num(load, "cpuBusy") { Some(b) => Some(b); None => cj_num(cj_at(load, "cpuBusy"), "share") }
   let avg = match cj_get(load, "loadAvg") {
     Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => match xs[0] { base_codec::Json::Num(n, _) => Some(n); _ => None }
@@ -561,33 +557,33 @@ pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> ba
   }
   let per_core = match cj_num(load, "load") {
     Some(n) => Some(n)
-    None => match (avg, cpus) {
-      (Some(a), Some(c)) if c > 0.0 => Some(a / c)
-      _ => None
-    }
+    None => match (avg, cpus) { (Some(a), Some(c)) => if c > 0.0 { Some(a / c) } else { None }; _ => None }
   }
   let mem_used = match cj_num(mem, "usedBytes") {
     Some(u) => Some(u)
-    None => match (mem_total, cj_num(mem, "availableBytes")) {
-      (Some(t), Some(a)) => Some(t - a)
-      _ => None
-    }
+    None => match (mem_total, cj_num(mem, "availableBytes")) { (Some(t), Some(a)) => Some(t - a); _ => None }
   }
   let or0 = fn(n : Option[Double]) -> base_codec::Json { base_codec::json_num(match n { Some(d) => d; None => 0.0 }) }
   let fields : Array[(String, base_codec::Json)] = [
-    ("os", base_codec::json_str(os)),
-    ("arch", base_codec::json_str(match cj_string(load, "arch") { Some(s) => s; None => "" })),
-    ("cpus", or0(cpus)),
-    ("cpuModel", base_codec::json_str(cpu_model)),
+    ("os", base_codec::json_str(os)), ("arch", base_codec::json_str(match cj_string(load, "arch") { Some(s) => s; None => "" })),
+    ("cpus", or0(cpus)), ("cpuModel", base_codec::json_str(cpu_model)),
   ]
-  match busy {
-    Some(b) => fields.push(("cpuBusy", base_codec::json_num(b)))
-    None => ()
-  }
+  match busy { Some(b) => fields.push(("cpuBusy", base_codec::json_num(b))); None => () }
   fields.push(("load", or0(per_core)))
   fields.push(("memory", base_codec::json_obj([("totalBytes", or0(mem_total)), ("usedBytes", or0(mem_used))])))
   fields.push(("disk", base_codec::json_obj([("totalBytes", or0(disk_total)), ("freeBytes", or0(cj_num(disk, "freeBytes")))])))
-  host_row_of_typed(ph_build_typed_host(base_codec::json_obj(fields), lang, name, false))
+  ph_build_typed_host(base_codec::json_obj(fields), lang, name, false)
+}
+
+pub fn rig_host_row_typed(load : base_codec::Json, lang : String, name : String) -> Option[core_bus::TypedHostRow] {
+  match rig_load_typed_host(load, lang, name) {
+    Some(h) => Some(core_bus::TypedHostRow::{ identity: h.identity, os: h.os, meters: h.meters, egress_text: h.egress_text })
+    None => None
+  }
+}
+
+pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> base_codec::Json {
+  host_row_of_typed(rig_load_typed_host(load, lang, name))
 }
 
 /// `looks.ts` `stationLine`: a station's line, its chip where its machine says one.

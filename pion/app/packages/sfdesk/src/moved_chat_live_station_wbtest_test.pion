@@ -54,7 +54,7 @@ test "moved chat: Files-tab drop onto chat_body_nodes targets live destination s
   sf::set_words(sfbase::fill)
   ftab.let_go = Option::None
   tdrag.item.set(Option::None)
-  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Moved Chat", station_name: "Alpha" }
+  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Moved Chat", station_name: "Alpha", chat_id: "" }
   let chat_val = moved_chat_json("Moved Chat", "chat-b-21", 21.0, "ws1/stB")
   let add_calls : Array[codec::Json] = []
   let src = sfbase::made_source(topic=fn(name, _params) {
@@ -122,7 +122,7 @@ test "moved chat: wide_bar_title matches destination rename doing/failure and ig
   sf::presenters_reset()
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Original Title", station_name: "Alpha" }
+  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Original Title", station_name: "Alpha", chat_id: "" }
   let chat_val = moved_chat_json("Original Title", "chat-b-21", 21.0, "ws1/stB")
   let doing_entries : signals::Signal[Array[codec::Json]] = signals::signal([])
   let base = sfbase::made_source()
@@ -213,7 +213,7 @@ test "moved chat: Chat Info PR hover preview subscribes linkPreview on live dest
   sf::presenters_reset()
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Moved Chat", station_name: "Alpha" }
+  let r = sfbase::ChatRef::{ station: "ws1/stA", session: "s-orig", title: "Moved Chat", station_name: "Alpha", chat_id: "" }
   let chat_val = moved_chat_json("Moved Chat", "chat-b-21", 21.0, "ws1/stB")
   let preview_stations : Array[String] = []
   let base = sfbase::made_source()

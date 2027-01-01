@@ -449,7 +449,22 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     }
     return "sidecar_corrupt"
   }
-  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") || reason.contains("not a database") {
+  if reason.starts_with("cold_seg_corrupt:") || reason == "cold_seg_corrupt" {
+    return "cold_seg_corrupt"
+  }
+  if reason == "derived_pool_limit" || reason.contains("derived_pool_limit") {
+    return "derived_pool_limit"
+  }
+  if reason == "out of memory" || reason.contains("out of memory") || reason == "sqlite_nomem" || reason.contains("sqlite_nomem") {
+    return "sqlite_nomem"
+  }
+  if reason == "seal_checkpoint_busy" || reason.contains("seal_checkpoint_busy") {
+    return "seal_checkpoint_busy"
+  }
+  if reason.starts_with("sql_retryable:") || reason == "sql_retryable" || reason.contains("sql_retryable:") {
+    return "sql_retryable"
+  }
+  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") || history_is_sqlite_corrupt_msg(reason) {
     return "sidecar_corrupt"
   }
   if reason.starts_with("sidecar_error:") {
@@ -489,6 +504,7 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "parser_tag_changed"
     | "bid_ceiling_reached"
     | "candidate_budget_exceeded"
+    | "reread_budget_exceeded"
     | "deadline_exceeded"
     | "cancelled"
     | "file_not_indexed"
@@ -510,11 +526,17 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "foreign_seal"
     | "seal_checkpoint_not_wal"
     | "post_seal_checkpoint_not_wal"
+    | "seal_checkpoint_busy"
+    | "seg_create_failed"
+    | "seg_id_conflict"
+    | "seg_id_exhausted"
+    | "manifest_hot_mismatch"
     | "load_sessions_error"
     | "scan_read_error"
     | "startup_unsealed"
     | "config_read_error"
     | "config_parse_error"
+    | "manifest_corrupt"
     | "mkdir_failed"
     | "backoff"
     | "empty"
@@ -529,6 +551,22 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "recoverable_drop"
     | "scan" => reason
     _ => "other"
+  }
+}
+
+/// Whether a writer/segment error represents resource exhaustion or transient write-side pressure
+/// that should immediately enter worker backoff instead of per-file `racy_retry` loops.
+pub fn is_history_writer_resource_err(e : String) -> Bool {
+  match history_sidecar_reason_code(e) {
+    "derived_pool_limit"
+    | "sqlite_nomem"
+    | "sql_retryable"
+    | "seg_create_failed"
+    | "seg_id_conflict"
+    | "seg_id_exhausted"
+    | "seal_checkpoint_busy"
+    | "manifest_hot_mismatch" => true
+    _ => false
   }
 }
 

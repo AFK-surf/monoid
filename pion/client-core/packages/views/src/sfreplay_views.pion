@@ -172,7 +172,7 @@ pub fn project_chat_row_of_record(
   archive_hint : Option[String] = None,
   fails_gone : Array[String] = [],
   places : Option[Array[(String, Option[String])]] = None,
-  changing : Option[(Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay])] = None,
+  changing : Option[(Map[String, ChatChangeOverlay], Map[Int64, ChatChangeOverlay])] = None,
   has_draft : Option[Bool] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
 ) -> sql::SqlResult[(Option[core_bus::TypedChatItem], base_codec::Json)] {
@@ -203,7 +203,7 @@ pub fn project_chat_row_of_record(
       None => ()
     }
   }
-  let thread_opt = j_opt_int(raw, "thread")
+  let thread_opt = j_opt_int64(raw, "thread")
   match thread_opt {
     Some(th) => match cth_map.get(th) {
       Some(ov) => { overlay = merge_overlays(overlay, ov) }
@@ -239,6 +239,10 @@ pub fn project_chat_row_of_record(
   let _ = has_draft
   let db_pinned = j_opt_int64(raw, "pinned")
   let db_last = match j_opt_int64(raw, "lastActive") { Some(v) => v; None => now_ms }
+  let marks = match (db_unread, thread_opt) {
+    (None, Some(th)) => match marks_with_missing_reads(db, marks, [(cur_st, th)]) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(_) => marks }
+    _ => marks
+  }
   let (row_j, _, _, eff_archived, _) = build_listed_chat(
     brief,
     briefs.length() > 1,
@@ -407,17 +411,7 @@ pub fn project_chat_row_of_record(
   }
   // What waits on the viewer, card or need, by its post (`views.ts` `#chatRow` whole's `askSeq`, `forViewer`): its
   // menu's 忽略待处理 (a need has no `decision` to say it); what the viewer let go of from here laid over it first.
-  let mut asked_of = raw
-  for key in ["card", "decision", "need"] {
-    match base_codec::json_get(raw, key) {
-      Some(c) => match j_opt_int(c, "seq") {
-        Some(n) if key != "need" && overlay.closed_cards.contains(n) => asked_of = nv_set(asked_of, key, base_codec::json_null())
-        Some(n) if overlay.dismissed.contains(n) => asked_of = nv_set(asked_of, key, nv_set(c, "dismissed", base_codec::json_bool(true)))
-        _ => ()
-      }
-      None => ()
-    }
-  }
+  let asked_of = apply_card_overlay(raw, overlay)
   let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
   let ask_seq = match decision_for_viewer(asked_of, me_json) {
     Some(d) => match j_opt_int64(d, "seq") { Some(n) => Some(n); None => row_j.ask_seq }
@@ -930,6 +924,16 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
       _ => ()
     }
     return base_codec::json_obj(fs)
+  }
+  // the AI colleague's onboarding, of the workspace in view or the one named
+  if s.length() == 1 && s[0] == "onboarding" {
+    return base_codec::json_obj([("opens", base_codec::json_str("onboarding"))])
+  }
+  if s.length() == 3 && s[0] == "w" && s[2] == "onboarding" && s[1].length() > 0 {
+    return base_codec::json_obj([
+      ("opens", base_codec::json_str("onboarding")),
+      ("workspace", base_codec::json_str(s[1])),
+    ])
   }
   if s.length() == 4 && s[0] == "w" && s[2] == "s" {
     return base_codec::json_obj([

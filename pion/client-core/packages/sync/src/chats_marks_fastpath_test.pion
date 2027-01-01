@@ -70,8 +70,8 @@ fn cm_case(force : Bool) -> String {
   for pass in 0..<5 {
     cm_stage(ev, rows)
     if pass == 0 {
-      ev.woke.reads_confirmed.set(12, 5)
-      ev.woke.reads_asked.set(13, 2)
+      ev.woke.reads_confirmed.set(12L, 5L)
+      ev.woke.reads_asked.set(13L, 2L)
       ev.shared_events.set("c-18", Some(cm_row(18, true)))
     }
     if pass == 1 { ev.shared_lang = "en" }
@@ -103,7 +103,9 @@ test "chats marks digest guards and indexed metadata" {
   let _ = cm_answer(ev, cm_marks(0, 0, 0))
   let viewer = match ev.shared_viewer { Some(v) => v; None => panic("no viewer") }
   let check = fn(rows : Array[base_codec::Json], sessions : Array[String], threads : Array[Int], n : Int) -> Unit {
-    let skip = ev.listing_skip(viewer, MarkTargets::{ sessions, threads })
+    let ths : Array[Int64] = []
+    for t in threads { ths.push(t.to_int64()) }
+    let skip = ev.listing_skip(viewer, MarkTargets::{ sessions, threads: ths })
     let dirty = cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] { ev.dirty_listing(b, rows, skip, []) })
     cue_must(dirty.length() == n, "dirty rows " + base_codec::json_stringify(base_codec::json_arr(rows)))
   }
@@ -120,11 +122,12 @@ test "chats marks digest guards and indexed metadata" {
     j_set_field(row, "archived", base_codec::json_bool(true)), j_set_field(row, "archived", cue_json("{}")),
     j_set_field(row, "archived", base_codec::json_int(1)), cue_json("{\"id\":\"c-1\"}"),
   ] { check([item], [], [], 1) }
-  ev.woke.reads_asked.set(1, 1)
+  ev.woke.reads_asked.set(1L, 1L)
   check([row], [], [], 1)
   ev.woke.reads_asked.clear()
-  ev.woke.reads_confirmed.set(1, 1)
-  check([row], [], [], 1)
+  // Confirmed reads are durable in `shared_mark` and changed threads arrive in `targets.threads`, so unchanged rows stay skipped.
+  ev.woke.reads_confirmed.set(1L, 1L)
+  check([row], [], [], 0)
   ev.woke.reads_confirmed.clear()
   ev.shared_events.set("c-1", Some(row))
   check([row], [], [], 1)
@@ -175,12 +178,14 @@ test "chats marks whole batches agree with single writes and repeated thread rea
     for key in wanted.keys() {
       let change = match wanted.get(key) { Some(v) => v; None => panic("mark") }
       pcb_ok(upsert_shared_mark_in_burst(burst, TS_ST, change.kind, change.key, change.value))
-      if base_codec::parse_int64_str(change.key) is Some(id) {
+      if change.kind == "pin" || change.kind == "pinFolder" {
+        let _ = pcb_ok(full.events.patch_chats_for_pin_in_burst(burst, [change.key], only_unshared=true))
+      } else if base_codec::parse_int64_str(change.key) is Some(id) {
         if change.kind == "read" {
           let n = base_codec::parse_int64_str(change.value.unwrap_or("")).unwrap_or(0L)
           let _ = pcb_ok(full.events.set_read_in_burst(burst, TS_ST, id.to_int(), n.to_int()))
         } else if change.kind == "hidden" || change.kind == "muted" {
-          let _ = pcb_ok(full.events.patch_chats_for_thread_bool_in_burst(burst, id.to_int(), change.kind, true, only_unshared=true))
+          let _ = pcb_ok(full.events.patch_chats_for_thread_bool_in_burst(burst, id, change.kind, true, only_unshared=true))
         }
       }
     }

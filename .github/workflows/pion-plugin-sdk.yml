@@ -18,6 +18,14 @@ on:
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_telegram.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_slack.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_feishu.wasm"
+      - "pion/station-host/host_connects/src/builtin_telegram_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_weixin_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_slack_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_feishu_wasm.pion"
+      - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -39,6 +47,14 @@ on:
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_telegram.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_slack.wasm"
+      - "pion/station-host/host_plugins/testdata/connect_feishu.wasm"
+      - "pion/station-host/host_connects/src/builtin_telegram_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_weixin_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_slack_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_feishu_wasm.pion"
+      - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -73,11 +89,23 @@ jobs:
             pion/client-core/packages/core_runtime/src
             pion/wasm_vm/tests/plugin_examples
             pion/station-host/host_plugins/testdata
+            pion/station-host/host_connects/src/builtin_telegram_wasm.pion
+            pion/station-host/host_connects/src/builtin_weixin_wasm.pion
+            pion/station-host/host_connects/src/builtin_slack_wasm.pion
+            station/test/fixtures
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
 
       - name: Cache pinned Pion toolchain
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore pinned Pion toolchain
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}

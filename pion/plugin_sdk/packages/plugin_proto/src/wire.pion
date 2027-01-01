@@ -37,12 +37,19 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
 /// - `policy`: `{"mineOnly": Bool, "canWrite": Bool}`
 /// - `page`: `{"total": Int, "truncated": Bool, "cursor": String?}`
 /// - `stations`: `[{"id": String, "name": String, "emoji"?: String, "icon"?: String}]`
-/// - `people`: `[{"id": String, "name": String}]`
+/// - `people`: `[{"id": String, "name": String, "me"?: Bool}]` (`me: true` only on the viewer entry; omitted otherwise)
 /// - `tags`: `[String]`
 /// - `folders`: `[{"id": String, "name": String}]`
-/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"working"|"waiting"|"watching"|"done",
+/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"watching"|"waiting"|"working"|"done",
 ///   "p": [Int], "t": [Int], "ca": Int64, "at": Int64, "parent": String?, "u": Bool, "m": Bool,
 ///   "pin": Bool, "f": String?, "title": String? (only with `workspaceRead: ["chats.title"]`, <=48B)}`
+///
+/// Unified five-state `st` semantics (`views::chat_status_of`, folding to `board_stage_of`):
+/// - `"need_human"` (`"wait"`): unsent send, open card/need for viewer, or viewer's undismissed failure
+/// - `"watching"` (`"watch"`): any agent holds an active watch
+/// - `"waiting"` (`"run"`): open ask for another person, waiting on sub-chat, or waiting on async/background work
+/// - `"working"` (`"run"`): local pending, no agents yet, or any agent actively running/queued
+/// - `"done"` (`"done"`): everything else
 pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
 pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 16384
 pub let CHAT_LIST_MAX_COLUMNS : Int = 16
@@ -81,6 +88,8 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, [], optional=["instanceId", "locale", "mode", "requireMention"]),
     wire(OP_CONNECT_STOP, "connect", connect([]), [], optional=["instanceId", "reason"]),
+    // `v1alpha1` accepts `null`/`{}` (returns none). `v1alpha2` returns `{"messageId"?: String, "id"?: String, "threadId"?: String}`
+    // (checked loosely via `check_connect_post_result` so `v1alpha1` stays backward compatible).
     wire(OP_CONNECT_POST, "connect", connect(["message"]), [], optional=["instanceId"]),
     wire(OP_CONNECT_CARD, "connect", connect(["card"]), [], optional=["instanceId"]),
     // (`binary` defaults to `false`; when `true`, `frame` is standard Base64 bytes; `v1alpha1` sends unchanged)
@@ -90,7 +99,10 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_CONNECT_EDIT, "connect", connect(["message"]), [], optional=["instanceId"]),
     wire(OP_CONNECT_DELETE, "connect", connect(["message"]), [], optional=["instanceId"]),
     wire(OP_CONNECT_TYPING, "connect", connect(["channel", "threadId", "status"]), [], optional=["instanceId", "messageId"]),
+    // `v1alpha2` returns `{"ok": Bool, "botId"?: String, "botName"?: String, "team"?: String, "fingerprint"?: String,
+    // "detail"?: String, "code"?: String}` (legacy fallback: `account.{id,name}`, `message`; fails closed if `ok` is not Bool).
     wire(OP_CONNECT_VERIFY, "connect", ["config", "locale", "nowMs", "hostApi", "capabilities"], []),
+    // `v1alpha2` returns `{"mediaHandle": String (non-empty), "size": Int (0..maxBytes), "sha256"?: String, "contentType"?: String}`.
     wire(OP_CONNECT_MEDIA_DOWNLOAD, "connect", connect(["file", "maxBytes"]), [], optional=["instanceId"]),
     wire(OP_HOOK_EVENT, "hooks", ["event", "body", "nowMs", "config", "hostApi", "capabilities"], []),
     wire(OP_CRED_REQUEST, "provider.credentials", ["key", "host", "workspace", "plugin", "nowMs", "config", "hostApi", "capabilities"], ["value"]),
@@ -352,6 +364,71 @@ pub fn handshake_fields_for_slot(
 /// the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
 pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> Array[(String, Json)] {
   handshake_fields_for_slot(m, op, "", supported, allow_alpha)
+}
+
+fn opt_str_field(v : Json, key : String) -> Bool {
+  match jget(v, key) {
+    None | Some(Json::Null) | Some(Json::Str(_)) => true
+    Some(_) => false
+  }
+}
+
+/// Validates a `OP_CONNECT_POST` `done` payload (`v1alpha1` `null`/`{}` and `v1alpha2` `{messageId?, id?, threadId?}`).
+pub fn check_connect_post_result(v : Json) -> Result[(String, String), String] {
+  match v {
+    Json::Null => Ok(("", ""))
+    Json::Obj(_) => {
+      if !opt_str_field(v, "messageId") || !opt_str_field(v, "id") || !opt_str_field(v, "threadId") {
+        return Err("bad_result: connect post string field expected")
+      }
+      Ok((jstr_or(v, "messageId", jstr_or(v, "id", "")), jstr_or(v, "threadId", "")))
+    }
+    _ => Err("bad_result: connect post result must be an object or null")
+  }
+}
+
+/// Validates an `OP_CONNECT_VERIFY` `done` payload (`ok` must be a boolean; optional identity/detail fields must be strings).
+pub fn check_connect_verify_result(v : Json) -> Result[Bool, String] {
+  match v {
+    Json::Obj(_) => {
+      let ok = match jget(v, "ok") {
+        Some(Json::Bool(b)) => b
+        _ => return Err("verify response missing boolean ok field")
+      }
+      for k in ["botId", "botName", "team", "fingerprint", "detail", "code"] {
+        if !opt_str_field(v, k) {
+          return Err("bad_result: verify field `" + k + "` must be a string")
+        }
+      }
+      Ok(ok)
+    }
+    _ => Err("verify response must be an object")
+  }
+}
+
+/// Validates an `OP_CONNECT_MEDIA_DOWNLOAD` `done` payload (`mediaHandle` non-empty, `size` in `0..max_bytes`).
+pub fn check_connect_media_result(v : Json, max_bytes : Int64) -> Result[(String, Int64, String, String), String] {
+  match v {
+    Json::Obj(_) => {
+      let media_handle = jstr_or(v, "mediaHandle", "")
+      if media_handle == "" {
+        return Err("bad_result: media_download missing mediaHandle")
+      }
+      let size = match jget(v, "size") {
+        None | Some(Json::Null) => 0L
+        Some(Json::Int(n)) => n
+        Some(_) => return Err("bad_result: media_download size must be an integer")
+      }
+      if size < 0L || size > max_bytes {
+        return Err("bad_result: media_download size out of range")
+      }
+      if !opt_str_field(v, "sha256") || !opt_str_field(v, "contentType") {
+        return Err("bad_result: media_download string field expected")
+      }
+      Ok((media_handle, size, jstr_or(v, "sha256", ""), jstr_or(v, "contentType", "application/octet-stream")))
+    }
+    _ => Err("bad_result: media_download result must be an object")
+  }
 }
 
 /// Whether an `OP_RUNTIME_STEER` `Done` payload strictly confirms acceptance of the steer input.

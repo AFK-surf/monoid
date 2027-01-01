@@ -57,7 +57,7 @@ fn w169_event(name : String) -> wire::Event {
 
 fn w169_ask(c : ClientCore) -> Unit {
   let st = pcs_address(1)
-  ikb_must(c.show_read_asked(st, 2, 100) is sql::SqlResult::Ok(true), "read asked")
+  ikb_must(c.show_read_asked(st, 2L, 100L) is sql::SqlResult::Ok(true), "read asked")
   c.read_recovery.asked.set(rr_thread_key(st, 2), true)
   c.workspace_marks.changed(st, ["live2"])
 }
@@ -83,6 +83,9 @@ test "w169 detach retains marks until forget and a detached optimistic read rest
   w169_ask(c)
   let shown = kio_marks(c)
   c.detach_station_transport(pcs_address(1))
+  let kept = kio_marks(c)
+  ikb_must(kept == shown, "detach retains optimistic read marks")
+  c.drop_read_recovery_workspace(OPS_WS)
   w169_dirty(c, [ikb_key(1, "live2")])
   let at = s.ran.length()
   let restored = kio_marks(c)

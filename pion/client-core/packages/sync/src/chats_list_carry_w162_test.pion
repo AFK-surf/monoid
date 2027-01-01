@@ -85,7 +85,7 @@ fn carry_list_read(c : ClientCore, memo : views::RowsMemo, mode : String) -> Str
 }
 
 fn carry_focus(c : ClientCore) -> Unit {
-  match c.show_read_asked_ids(pa_station(0), 1, 10) {
+  match c.show_read_asked_ids(pa_station(0), 1L, 10L) {
     sql::SqlResult::Ok((true, ids)) => gp_must(ids == ["s0c0"], "one cleared row")
     _ => panic("no optimistic read")
   }
@@ -172,7 +172,7 @@ test "chats_list_carry_w162 undo, legacy and viewer marks" {
   let before = carry_list_read(c, c.rows_memo, "flat")
   carry_focus(c)
   let read = carry_compare(c, s, "flat", reads=1)
-  gp_must(c.undo_read_asked_if(fn(_ : String, _ : Int) -> Bool { true }).length() == 1, "rollback")
+  gp_must(match c.undo_read_asked_if_i64(fn(_ : String, _ : Int64) -> Bool { true }) { sql::SqlResult::Ok(xs) => xs.length() == 1; sql::SqlResult::Err(_) => false }, "rollback")
   gp_must(before == carry_compare(c, s, "flat") && read != before, "unread restored")
   mt_run(c.db, "UPDATE chat SET json=json_set(json,'$.unread',json('true')) WHERE id='s0c0'")
   let _ = carry_list_read(c, c.rows_memo, "flat")

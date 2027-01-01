@@ -229,7 +229,7 @@ fn live_inventory_verified(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, init_sweep_retire_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let saved_limit = snap.cat.loaded_limit
   snap.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
@@ -250,10 +250,9 @@ fn live_inventory_verified(
     step_stats=step_stats, allow_inv_yield=allow_inv_yield,
     can_seed_step=can_seed_step, seed_existing=seed_existing,
     seed_reused_absent=seed_reused_absent, seed_init_pages=seed_init_pages,
-    init_mod_seq=init_mod_seq,
+    init_mod_seq=init_mod_seq, init_sweep_retire_seq=init_sweep_retire_seq,
   )
   snap.cat.loaded_limit = saved_limit
-  snap.cat.ensure_warm_loaded_capacity()
   res
 }
 
@@ -263,10 +262,14 @@ fn live_inventory_verified_inner(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, init_sweep_retire_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
-  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  let eff_retire_seq = if init_sweep_retire_seq >= 0 { init_sweep_retire_seq } else { catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) }
+  let accum_retired : Map[String, Bool] = Map::new()
+  let (ret_hit0, s_ret0) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, eff_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired)
+  let mut seen_retire_seq = s_ret0
+  if ret_hit0 { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if wanted.length() == 0 { return Ok(st) }
   let mut packs_added = 0
   let start_mod_seq = snap.mod_seq
@@ -347,6 +350,7 @@ fn live_inventory_verified_inner(
   objects.clear(); keys.clear(); c_seq.clear()
   let packs = live_objects_sink(snap.cat.sink, bundle_prefix, distinct_packs)?
   let groups : Map[String, Array[String]] = Map::new()
+  let missing_locs : Array[String] = []
   for locator in raw_loc_groups.keys() {
     let hashes = raw_loc_groups[locator]
     let pack_hash = locator.slice(0, 64)
@@ -354,15 +358,18 @@ fn live_inventory_verified_inner(
       groups.set(locator, hashes)
       for hash in hashes { st.inv.present.set(hash, true) }
     } else {
-      if let Some(vp) = verified_packs { vp.remove(locator) }
-      for hash in hashes {
-        if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-          live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
-          last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
-        } else {
-          st.confirmed_broken_locators.set(hash, locator)
-          st.inv.broken.set(hash, true)
-        }
+      missing_locs.push(locator)
+    }
+  }
+  if missing_locs.length() > 0 { if let Some(vp) = verified_packs { vp.remove_many(missing_locs) } }
+  for locator in missing_locs {
+    for hash in raw_loc_groups[locator] {
+      if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
+        live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+      } else {
+        st.confirmed_broken_locators.set(hash, locator)
+        st.inv.broken.set(hash, true)
       }
     }
   }
@@ -373,7 +380,9 @@ fn live_inventory_verified_inner(
   let mut last_flush_mono_ms = now_mono_ms()
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
-    if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    let (ret_hit, next_ret_seq) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, seen_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired, extra_bundle_path=live_locator_bundle_path(snap.cat.base, locator))
+    seen_retire_seq = next_ret_seq
+    if ret_hit { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
       if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
@@ -384,7 +393,7 @@ fn live_inventory_verified_inner(
       return Err(LIVE_STEP_YIELDED)
     }
     let hashes = groups[locator]
-    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
+    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, now_mono_ms) {
       Ok(added) => {
         packs_added += added
         if added > 0 {
@@ -415,7 +424,18 @@ fn live_inventory_verified_inner(
     }
   }
   groups.clear(); b_seq.clear()
-  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  let (ret_hit_end, end_ret_seq) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, seen_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired)
+  seen_retire_seq = end_ret_seq
+  if ret_hit_end { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if accum_retired.length() > 0 {
+    for h in st.verified_cas.keys() { if accum_retired.contains(st.verified_cas[h]) { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) } }
+    for h in st.verified_small.keys() {
+      match live_locator_bundle_path(snap.cat.base, st.verified_small[h]) {
+        Some(bp) => if accum_retired.contains(bp) { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+        None => return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL)
+      }
+    }
+  }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
     if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
@@ -593,6 +613,7 @@ fn live_update_step_reuse(
   obj_swept : Bool,
   keep : Bool,
   now_mono_ms : () -> Int64,
+  base_pages : Option[Map[String, String]] = None,
 ) -> Unit {
   let vp = match verified_packs { Some(v) => v; None => return }
   if !keep || obj_swept || cat.replayed || plan.legacy.length() > 0 ||
@@ -605,11 +626,12 @@ fn live_update_step_reuse(
     return
   }
   let absent_keep : Map[String, Bool] = Map::new()
+  let cmp_pages = match base_pages { Some(bp) => bp; None => cat.pages }
   for h in plan.inv_absent {
     if inv_present.contains(h) || plan.inv.broken.contains(h) { continue }
     if !contended && !plan.inv_refreshed {
       absent_keep.set(h, true)
-    } else if live_same_page(cat, "c:" + h, plan.verified_c_pages, h) {
+    } else if live_same_page_in(cat, cmp_pages, "c:" + h, plan.verified_c_pages, h) {
       absent_keep.set(h, true)
     }
   }

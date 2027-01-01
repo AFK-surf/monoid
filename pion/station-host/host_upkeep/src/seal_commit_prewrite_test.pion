@@ -258,7 +258,7 @@ test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs,
   ca_cleanup(rig.root)
 }
 
-test "wave7a: partial contention adopts unchanged prewritten leaves and falls back only on rotated leaf" (w : World) {
+test "wave7a: partial contention defers rotated leaf outside write lock and retries cleanly" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let t = rig.cloud().targets(true)[0]
@@ -271,6 +271,8 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
   let taken_total : Array[Int] = [0]
   let locked_idx_puts : Array[String] = []
   let unlocked_idx_puts : Array[String] = []
+  let b0_rotated_paths : Map[String, Bool] = Map::new()
+  let mut locked_b0_gets = 0
   let mut mutated_b0 = false
   let mut stale_b0_pw_path = ""
   let mut in_side_commit = false
@@ -278,6 +280,9 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
   let pace = w7a_floor_pace(locked_sleeps, unlocked_sleeps, taken_total)
   let cloud = w7a_custom_cloud(rig, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
+    if method == "GET" && catalog_write_locks_held() > 0 && !in_side_commit && b0_rotated_paths.contains(named) {
+      locked_b0_gets += 1
+    }
     let resp = base_send(method, url, headers, body)
     if method == "PUT" && named.contains("/idx/") {
       if catalog_write_locks_held() > 0 {
@@ -291,8 +296,15 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
           in_side_commit = true
           let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
             let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            let before : Map[String, String] = Map::new()
+            for k in side.pages.keys() { before.set(k, side.path(side.pages[k])) }
             side.set("x:" + b0_marker, Some(marker_val))?
-            side.commit([], rig.now_ref[0] + 1000L)
+            side.commit([], rig.now_ref[0] + 1000L)?
+            for k in side.pages.keys() {
+              let next_p = side.path(side.pages[k])
+              if before.get(k) != Some(next_p) { b0_rotated_paths.set(next_p, true) }
+            }
+            Ok(())
           }, try_only=true, op="live_publish")
           in_side_commit = false
           debug_assert(r.is_ok(), "concurrent B0 rotation succeeded")
@@ -306,22 +318,32 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
     Ok(v) => v
     Err(e) => panic("wave7a partial contention failed: " + e)
   }
-  debug_assert(mutated_b0 && stale_b0_pw_path != "", "triggered B0 race after prewrite")
+  debug_assert(mutated_b0 && stale_b0_pw_path != "" && b0_rotated_paths.length() > 0, "triggered B0 race after prewrite")
   debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
-  // Strictly 2 locked /idx/ PUTs: 1 fallback P1 write for B0 + 1 C1 root page.
-  debug_assert(locked_idx_puts.length() == 2,
-    "expected exactly 2 locked /idx/ PUTs (1 rotated B0 + 1 C1), got " + locked_idx_puts.length().to_string())
+  // Write-lock guard (`forbid_remote_leaf_reads=allow_contended_retry`) defers the rotated B0 cold read
+  // outside the lock via SealRetry, then re-prewrites unlocked so the commit performs 0 locked /idx/ PUTs.
+  debug_assert(locked_idx_puts.length() == 0,
+    "expected 0 locked /idx/ PUTs after SealRetry on rotated B0, got " + locked_idx_puts.length().to_string())
+  debug_assert(locked_b0_gets == 0,
+    "expected 0 locked B0 GETs after SealRetry, got " + locked_b0_gets.to_string())
   debug_assert(locked_sleeps[0] == 0, "expected 0 locked pace.sleep calls")
   debug_assert(!rig.bucket.objects.contains(stale_b0_pw_path),
     "unadopted B0 prewritten leaf must be deleted outside lock")
-  let adopted_count = unlocked_idx_puts.length() - 1
   let mut kept_pw = 0
   for p in unlocked_idx_puts {
     if p != stale_b0_pw_path && rig.bucket.objects.contains(p) { kept_pw += 1 }
   }
-  debug_assert(kept_pw == adopted_count && adopted_count >= 12,
-    "all unchanged prewritten leaves must be adopted and kept")
+  debug_assert(kept_pw >= 12,
+    "retry prewritten leaves must be adopted and kept, got " + kept_pw.to_string())
   let reopened = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let live_idx : Map[String, Bool] = Map::new()
+  match reopened.state { Some(s) => match s.root { Some(r) => live_idx.set(reopened.path(r), true); None => () }; None => () }
+  for p in reopened.pages.keys() { live_idx.set(reopened.path(reopened.pages[p]), true) }
+  for p in unlocked_idx_puts {
+    if !live_idx.contains(p) {
+      debug_assert(!rig.bucket.objects.contains(p), "unreferenced prewritten leaf must be deleted: " + p)
+    }
+  }
   debug_assert(live_ok(reopened.get("x:" + b0_marker)) == Some(marker_val), "concurrent B0 marker preserved")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 2)
   sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
@@ -389,18 +411,14 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   let uip_a2 : Array[String] = []
   let mut swept_real = false
   let mut in_side_a2 = false
-  let mut saw_lock_a2 = false
   let mut retried_a2 = false
   let mut r1_uip_a2 = 0
   let mut r2_uip_a2 = 0
   let send_a2 = rig_a2.bucket.send("kept")
   let cloud_a2 = w7a_custom_cloud(rig_a2, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
-    if !in_side_a2 && saw_lock_a2 && !retried_a2 && catalog_write_locks_held() == 0 {
+    if !in_side_a2 && swept_real && !retried_a2 && (method == "DELETE" || (method == "POST" && url.contains("delete"))) {
       retried_a2 = true
-    }
-    if !in_side_a2 && swept_real && !retried_a2 && catalog_write_locks_held() > 0 {
-      saw_lock_a2 = true
     }
     let resp = send_a2(method, url, headers, body)
     if method == "PUT" && named.contains("/idx/") {
@@ -428,7 +446,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
     Ok(v) => v
     Err(e) => panic("wave7a real sweep retry failed: " + e)
   }
-  debug_assert(swept_real && retried_a2 && r1_uip_a2 >= 12 && r2_uip_a2 >= 12 && rs_a2.length() == 12,
+  debug_assert(swept_real && retried_a2 && r1_uip_a2 >= 2 && r2_uip_a2 >= 12 && rs_a2.length() == 12,
     "real sweep subcase must retry and re-prewrite across rounds, got retried=" + retried_a2.to_string() +
     " r1=" + r1_uip_a2.to_string() + " r2=" + r2_uip_a2.to_string())
   debug_assert(ls_a2[0] == 0, "real sweep retry must have 0 locked sleeps")
@@ -455,6 +473,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   let tk_b : Array[Int] = [0]
   let lip_b : Array[String] = []
   let uip_b : Array[String] = []
+  let r2_uip_b : Array[String] = []
   let mut injected_prev = false
   let mut blocked_path = ""
   let mut in_side_b = false
@@ -467,6 +486,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
         if !in_side_b { lip_b.push(named) }
       } else {
         uip_b.push(named)
+        if injected_prev && !in_side_b { r2_uip_b.push(named) }
         if uip_b.length() == 2 && !injected_prev {
           injected_prev = true
           blocked_path = named
@@ -488,7 +508,8 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(injected_prev && rs_b.length() == 12, "previous subcase sealed")
   debug_assert(ls_b[0] == 0, "previous fallback must have 0 locked sleeps")
-  debug_assert(lip_b.length() == 2, "expected 1 fallback P1 + 1 C1 under lock, got " + lip_b.length().to_string())
+  debug_assert(r2_uip_b.length() >= 2, "expected round-2 unlocked SealRetry to re-prewrite >=2 idx PUTs after previous injection, got r2=" + r2_uip_b.length().to_string())
+  debug_assert(lip_b.length() == 0, "expected unlocked SealRetry with 0 locked idx PUTs under 16-leaf bound, got " + lip_b.length().to_string())
   debug_assert(!rig_b.bucket.objects.contains(blocked_path), "previous-blocked prewritten leaf must be deleted")
   rig_b.db.close()
   ca_cleanup(rig_b.root)

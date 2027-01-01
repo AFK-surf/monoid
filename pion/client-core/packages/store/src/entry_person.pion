@@ -36,6 +36,7 @@ fn entry_person_spec() -> EntryCompanionSpec {
     ready_key: ENTRY_PERSON_READY,
     fill_key: ENTRY_PERSON_FILL_KEY,
     defs: entry_person_defs(),
+    compat_triggers: [],
     pred: ENTRY_PERSON_PRED,
     insert_cols: "(station, thread, n, at, author, from_bot)",
     select_cols: "station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot')",

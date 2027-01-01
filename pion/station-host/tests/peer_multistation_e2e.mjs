@@ -42,10 +42,62 @@ async function until(check, ms = 12000) {
   throw reason;
 }
 
+function bindPort(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onErr = (err) => {
+      server.removeListener("listening", onOk);
+      reject(err);
+    };
+    const onOk = () => {
+      server.removeListener("error", onErr);
+      resolve(server.address().port);
+    };
+    server.once("error", onErr);
+    server.once("listening", onOk);
+    server.listen({ port, host, exclusive: true });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function canBind(port, host) {
+  return new Promise((resolve, reject) => {
+    const probe = createTcpServer();
+    const onErr = (err) => {
+      probe.removeListener("listening", onOk);
+      if (err?.code === "EADDRINUSE") resolve(false);
+      else reject(err);
+    };
+    const onOk = () => {
+      probe.removeListener("error", onErr);
+      probe.close((closeErr) => (closeErr ? reject(closeErr) : resolve(true)));
+    };
+    probe.once("error", onErr);
+    probe.once("listening", onOk);
+    probe.listen({ port, host, exclusive: true });
+  });
+}
+
 async function listen(server, host = "127.0.0.1") {
-  server.listen(0, host);
-  await once(server, "listening");
-  return server.address().port;
+  if (host !== "::1") return bindPort(server, 0, host);
+  // forward_plane.pion dials 127.0.0.1 before ::1; avoid ports already bound on 127.0.0.1.
+  for (let i = 0; i < 32; i++) {
+    const p = await bindPort(server, 0, "::1");
+    if (await canBind(p, "127.0.0.1")) return p;
+    await closeServer(server);
+  }
+  throw new Error("could not find a ::1 port free on 127.0.0.1 after 32 attempts");
+}
+
+async function freeUnusedPort(v6) {
+  if (!v6) return freePort();
+  for (let i = 0; i < 32; i++) {
+    const p = await freePort();
+    if (await canBind(p, "::1")) return p;
+  }
+  throw new Error("could not find a port free on both 127.0.0.1 and ::1 after 32 attempts");
 }
 
 async function hasV6() {
@@ -500,7 +552,7 @@ test("peer-forward E2E: 16 MiB bidirectional backpressure, HTTP/WS passthrough, 
     }
 
     // 4. Unused remote port + offline station detection (explicit local_port avoids same-machine 127.0.0.1:unused self-loop).
-    const unused = await freePort();
+    const unused = await freeUnusedPort(v6);
     const uWant = await freePort();
     const uf = JSON.parse((await fwd({ station: "beta", port: unused, local_port: uWant })).text);
     const uLocal = Number(uf.local.split(":")[1]);

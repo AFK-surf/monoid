@@ -260,9 +260,24 @@ fn noted_prompt(prompt : String, note : String) -> String {
 // (`clear_after_stopped`). `readBack`: to go on afresh, never a stop (sessions_actors `actor_run_afresh.pion`): between
 // turns its context is rotated at once, what it waits on kept; a turn under way is stopped quietly (`stop_for_afresh`)
 // and rotated as it ends, going on in the new conversation (`afresh_ended`).
-fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String, lang : String, stop : () -> Result[Unit,(Int,String)]) -> Result[Unit,(Int,String)] {
+fn clear_body_flags(body : String) -> (Bool, Bool) {
+  match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+    Ok(j) => (prop(j, "readBack") is Bool(true), prop(j, "continue") is Bool(true))
+    Err(_) => (false, false)
+  }
+}
+
+fn clear_session(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  body : String,
+  lang : String,
+  stop : () -> Result[Unit,(Int,String)],
+) -> Result[Unit,(Int,String)] {
   let words = host_upkeep::config_lang(w,owner.data).in_lang(lang)
-  let read_back = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(j) => prop(j,"readBack") is Bool(true); Err(_) => false }
+  let (read_back, _) = clear_body_flags(body)
   let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
   let said = host_upkeep::config_lang(w,owner.data).tr(notice,[])
   clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop)
@@ -298,20 +313,24 @@ fn clear_session_at(
     Ok(None) => return Err((404,"unknown session " + key))
     Err(e) => return Err((500,e.message))
   }
-  if owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.failover.held_runners.contains(key) { return Err((409,busy)) }
+  if owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.failover.held_runners.contains(key) || owner.failover.staged_afresh.contains(key) { return Err((409,busy)) }
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Err((409,empty)) }
   match owner.active.get(key) {
     Some(_) if read_back => {
       // (a turn under way, at work or said to wait: stopped quietly, rotated as it ends, `afresh_ended`)
       if owner.clearing.contains(key) || !stop_for_afresh(db, owner, key) { return Err((409,busy)) }
+      owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
       return Ok(())
     }
     Some(run) => {
       if !turn_waits(db,key,run.turn) { return Err((409,busy)) }
       owner.clearing.set(key,(run.turn,read_back))
       match stop() {
-        Ok(_) => return Ok(())
+        Ok(_) => {
+          owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+          return Ok(())
+        }
         Err(e) => {
           let _ = owner.clearing.remove(key)
           return Err(e)
@@ -322,7 +341,240 @@ fn clear_session_at(
   }
   // (afresh between turns: what it waits on kept for the new conversation)
   let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
-  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)
+  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)?
+  owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+  Ok(())
+}
+
+// Staged context rotation for flows that must launch a continuation turn (`afreshContinue` or automatic
+// context-overflow afresh) before committing the rotation: clears `runtime_session_id` and marks `read_back`
+// so the launch starts fresh, without touching `compactions`, `written_ids`, `ran_in`, or posting a notice
+// until launch actually begins. If the launch is queued/borrowed/login-held, the staged entry stays in
+// `owner.failover.staged_afresh` and commits when the runner launches or rolls back cleanly on refusal/cancel.
+struct StagedWrittenId {
+  turn : String
+  uuid : String
+  sid : String
+  at : Int64
+  kind : Int64
+  thread : Int64
+  n : Int64
+}
+
+struct StagedAfresh {
+  left : String
+  had_read_back_db : Bool
+  had_read_back_mem : Bool
+  prev_warm_stamp : Option[String]
+  prev_nudging : Option[Nudging]
+  prev_held_said : Option[String]
+  prev_handed_unread : String
+  prev_written_ids : Array[StagedWrittenId]
+  notice : String
+  said : String
+  is_auto : Bool
+  auto_turn : String
+  auto_error_msg : String
+  auto_has_prompt : Bool
+}
+
+fn has_pending_launch_hold(owner : TurnOwner, key : String) -> Bool {
+  owner.failover.login_starts.contains(key) ||
+  owner.failover.login_holds.contains(key) ||
+  owner.failover.deferred_runner_launches.contains(key) ||
+  owner.failover.pending_borrowed_failover.contains(key)
+}
+
+fn has_pending_afresh_launch(owner : TurnOwner, key : String) -> Bool {
+  has_pending_launch_hold(owner, key) ||
+  has_suspended_turn(owner, key) ||
+  begins_by_itself(owner, key) ||
+  owner.borrow.has_parked(key) ||
+  owner.retries.borrow_queue_contains(BorrowQueueKind::AutoResume, key) ||
+  owner.failover.handoff_in_flight.contains(key)
+}
+
+fn stage_afresh_context(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  left : String,
+  empty : String,
+  notice~ : String = "station.notice.afreshContinuing",
+  said~ : String = "",
+  is_auto~ : Bool = false,
+  auto_turn~ : String = "",
+  auto_error_msg~ : String = "",
+  auto_has_prompt~ : Bool = false,
+) -> Result[StagedAfresh, (Int, String)] {
+  let k = base_codec::json_str(key)
+  let id = base_codec::json_str(left)
+  let mut had_read_back_db = false
+  let mut prev_handed_unread = ""
+  let prev_written_ids : Array[StagedWrittenId] = []
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    had_read_back_db = match t.first("SELECT 1 FROM session_read_back WHERE session=?1", [k])? {
+      Some(_) => true
+      None => false
+    }
+    prev_handed_unread = handed_unread(t, key)?
+    if written_ids_kept(t)? {
+      for r in t.all("SELECT turn,uuid,sid,at,kind,thread,n FROM written_ids WHERE session=?1", [k])? {
+        prev_written_ids.push(StagedWrittenId::{
+          turn: text_column(r, "turn"),
+          uuid: text_column(r, "uuid"),
+          sid: text_column(r, "sid"),
+          at: int_column(r, "at"),
+          kind: int_column(r, "kind"),
+          thread: int_column(r, "thread"),
+          n: int_column(r, "n"),
+        })
+      }
+    }
+    let changed = t.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2", [k, id])?
+    if changed == 0 { return Ok(false) }
+    let _ = t.run("INSERT OR IGNORE INTO session_read_back (session) VALUES (?1)", [k])?
+    Ok(true)
+  }) {
+    Ok(true) => {
+      let had_read_back_mem = owner.read_back.contains(key)
+      let prev_warm_stamp = match owner.warm.get(key) { Some(r) => Some(r.stamp); None => None }
+      let prev_nudging = owner.nudging.get(key)
+      let prev_held_said = owner.failover.held_said.get(key)
+      owner.read_back.set(key, true)
+      Ok(StagedAfresh::{
+        left,
+        had_read_back_db,
+        had_read_back_mem,
+        prev_warm_stamp,
+        prev_nudging,
+        prev_held_said,
+        prev_handed_unread,
+        prev_written_ids,
+        notice,
+        said,
+        is_auto,
+        auto_turn,
+        auto_error_msg,
+        auto_has_prompt,
+      })
+    }
+    Ok(false) => Err((409, empty))
+    Err(e) => Err((500, e.message))
+  }
+}
+
+fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, notice : String, said : String, now_ms : Int64, keep_turn~ : Option[String] = None) -> Result[Unit, String] {
+  let keep_turn = match keep_turn {
+    Some(t) => Some(t)
+    None => match owner.active.get(key) { Some(r) => Some(r.turn); None => None }
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let k = base_codec::json_str(key)
+    let _ = t.run("UPDATE sessions SET compactions=NULL WHERE key=?1", [k])?
+    let _ = t.run("DELETE FROM session_compactions WHERE session=?1", [k])?
+    written_ids_forget_except(t, key, keep_turn)?
+    let _ = station_store::ran_in(t, key, staged.left, None, now_ms)?
+    let _ = post_session_notice_in_tx(t, said, key, notice, false, now_ms)?
+    Ok(())
+  }) {
+    Err(e) => return Err(e.message)
+    Ok(()) => ()
+  }
+  let _ = owner.failover.staged_afresh.remove(key)
+  cancel_model_switch(owner, key)
+  let _ = owner.nudging.remove(key)
+  match (staged.prev_warm_stamp, owner.warm.get(key)) {
+    (Some(prev), Some(r)) if r.stamp == prev => host_runtime::cancel(r.stop)
+    _ => ()
+  }
+  let _ = owner.afresh_pending.remove(key)
+  if staged.is_auto {
+    owner.retries.set_count(RetryCountKind::ContextAfresh, key, 1)
+    requeue_steered_on_switch(db, owner, key, staged.auto_turn, staged.auto_error_msg, staged.auto_has_prompt)
+  } else {
+    owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+  }
+  Ok(())
+}
+
+fn rollback_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh) -> Result[Unit, String] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let k = base_codec::json_str(key)
+    let _ = t.run("UPDATE sessions SET runtime_session_id=?2 WHERE key=?1 AND runtime_session_id IS NULL", [k, base_codec::json_str(staged.left)])?
+    if !staged.had_read_back_db {
+      let _ = t.run("DELETE FROM session_read_back WHERE session=?1", [k])?
+    }
+    if staged.prev_handed_unread != "" {
+      if !t.has_schema("table", "handed_unread")? { t.exec(HANDED_UNREAD_DDL)? }
+      let _ = t.run("INSERT OR REPLACE INTO handed_unread (session, marks) VALUES (?1, ?2)", [k, base_codec::json_str(staged.prev_handed_unread)])?
+    } else if t.has_schema("table", "handed_unread")? {
+      let _ = t.run("DELETE FROM handed_unread WHERE session=?1", [k])?
+    }
+    if written_ids_kept(t)? {
+      let _ = t.run("DELETE FROM written_ids WHERE session=?1", [k])?
+    } else if staged.prev_written_ids.length() > 0 {
+      t.exec(WRITTEN_IDS_DDL)?
+    }
+    if staged.prev_written_ids.length() > 0 {
+      for r in staged.prev_written_ids {
+        let _ = t.run(
+          "INSERT OR IGNORE INTO written_ids (session, turn, uuid, sid, at, kind, thread, n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+          [k, base_codec::json_str(r.turn), base_codec::json_str(r.uuid), base_codec::json_str(r.sid), sql_db::int64_to_json(r.at), sql_db::int64_to_json(r.kind), sql_db::int64_to_json(r.thread), sql_db::int64_to_json(r.n)],
+        )?
+      }
+    }
+    Ok(())
+  }) {
+    Err(e) => return Err(e.message)
+    Ok(()) => ()
+  }
+  let _ = owner.failover.staged_afresh.remove(key)
+  if !staged.had_read_back_mem {
+    let _ = owner.read_back.remove(key)
+  }
+  match staged.prev_nudging {
+    Some(n) => owner.nudging.set(key, n)
+    None => { let _ = owner.nudging.remove(key) }
+  }
+  match staged.prev_held_said {
+    Some(h) => owner.failover.held_said.set(key, h)
+    None => { let _ = owner.failover.held_said.remove(key) }
+  }
+  Ok(())
+}
+
+fn commit_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, w_opt~ : Option[World] = None, keep_turn~ : Option[String] = None) -> Result[Bool, String] {
+  match owner.failover.staged_afresh.get(key) {
+    Some(staged) => match commit_afresh_context(db, owner, key, staged, staged.notice, staged.said, now_ms, keep_turn~) {
+      Ok(()) => Ok(true)
+      Err(e) => {
+        match w_opt { Some(w) => io_eprintln(w, "commit_afresh_context " + key + ": " + e); None => () }
+        Err(e)
+      }
+    }
+    None => Ok(false)
+  }
+}
+
+fn rollback_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[Bool, String] {
+  match owner.failover.staged_afresh.get(key) {
+    Some(staged) => match rollback_afresh_context(db, owner, key, staged) {
+      Ok(()) => Ok(true)
+      Err(e) => {
+        match w_opt { Some(w) => io_eprintln(w, "rollback_afresh_context " + key + ": " + e); None => () }
+        Err(e)
+      }
+    }
+    None => Ok(false)
+  }
+}
+
+fn rollback_staged_afresh_if_idle(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[Bool, String] {
+  if !owner.failover.staged_afresh.contains(key) || owner.active.contains(key) || has_pending_afresh_launch(owner, key) {
+    return Ok(false)
+  }
+  rollback_staged_afresh_if_any(db, owner, key, w_opt~)
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).
@@ -341,21 +593,26 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
   // (what waited for the station's own try goes into the new conversation now)
   if !read_back { hold_now(db,owner,key) }
   let (theirs, gives) = if read_back { (false, false) } else { held_as_wait_ends(db,owner,key) }
+  let way = on_its_way(owner,key)
   let mut stopped = false
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let cleared = clear_context_in_tx(t,key,left,notice,said,now_ms,read_back=read_back)?
     if cleared && !read_back {
-      stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None })?
+      stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None },way~)?
       tools_retry_over(t,owner,key)?
     }
     Ok(cleared)
   }) {
     Ok(true) => {
       if !read_back {
+        owner.failover.turn_ends.bump_stop_gen(key)
         if stopped { wait_stopped(owner,key,held=theirs) }
-        let _ = waits_let_go(owner,key)
-        if owner.failover.tools.cancel_retry(key) { told_session(owner,key) }
+        let waited = waits_let_go(owner,key,way~) || stopped
+        let tools = owner.failover.tools.cancel_retry(key)
+        if tools { told_session(owner,key) }
         if gives { clear_failed_input(owner,key) }
+        // (a turn that it ended told its leader as it ended)
+        if waited || tools { idle_stop_told(owner,key,now_ms) }
       }
       context_cleared(owner,key,read_back)
       Ok(())

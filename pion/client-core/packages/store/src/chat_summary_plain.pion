@@ -1,0 +1,81 @@
+// Primary-key check of the legacy `summary_plain` predicate on a small cold batch of active child rows.
+// Called only when `chat_opened_summary_active` returns raw JSON on a `chat_summary_plain` miss and the caller's
+// fast row-tone parser returns `None`, so `led=0`/NULL rows satisfying legacy `summary_plain` never leak
+// top-level `tone` or force `patch_summary` to rebuild the whole summary.
+
+import "base_codec"
+import "sql"
+
+/// Whether nothing in a record can affect its summary, `@` standing for the alias of `chat`. `chat_summary_plain`
+/// holds the led rows it is true of: a change here is a change of that index.
+let SUMMARY_PLAIN : String = "@state IS NULL AND @made IN (8,-8) AND substr(ltrim(@json, ' \t\r\n'),1,1)='{' AND NOT instr(@json,'\\u') AND (NOT (instr(@json,'\"card\"') OR instr(@json,'\"decision\"') OR instr(@json,'\"need\"')) OR (NOT instr(@json,'\"statusLead\"') AND json_valid(@json) AND json_extract(@json,'$.card','$.decision','$.need') = '[null,null,null]'))"
+
+pub fn summary_plain(alias : String) -> String { SUMMARY_PLAIN.replace("@", alias) }
+
+/// The listed led chats whose record a parent's summary need not read. The cheap columns stand first, so writing an
+/// ordinary or a running chat scans no JSON.
+pub fn chat_summary_plain_ddl() -> String {
+  "CREATE INDEX IF NOT EXISTS chat_summary_plain ON chat (station, id) WHERE archived = 0 AND led = 1 AND " + summary_plain("")
+}
+
+fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
+}
+
+/// A child's record, or NULL where its summary needs none. With `chat_summary_plain` ready, skip `summary_plain(c.)`
+/// on index misses so SQLite never reads `c.made` (after `c.json`) through pager cache then re-reads `c.json` directly.
+fn summary_record_sql(db : sql::Sql) -> String {
+  if chat_summary_plain_ready(db) {
+    return "CASE WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL ELSE c.json END"
+  }
+  "CASE WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
+}
+
+/// Statement counts collected by `chat_opened_summary_active` for telemetry breakdowns.
+pub struct SummaryQueryStats {
+  mut probe_sql : Int
+  mut scan_sql : Int
+  mut point_sql : Int
+}
+
+pub fn SummaryQueryStats::new() -> SummaryQueryStats {
+  SummaryQueryStats::{ probe_sql: 0, scan_sql: 0, point_sql: 0 }
+}
+
+/// SQL used by `chat_summary_plain_match_ids`. Uses `CROSS JOIN` so `json_each` drives `chat`'s primary key
+/// `(station, archived, id)` instead of SQLite flipping the join onto `chat_recent (archived=?)`.
+pub fn chat_summary_plain_sql() -> String {
+  "SELECT c.station, c.id FROM json_each(?1) AS k " +
+  "CROSS JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1 " +
+  "WHERE " + summary_plain("c.")
+}
+
+/// Active `(station, id)` rows in `pairs` that satisfy `summary_plain("c.")`, keyed by `listed_target_key(st, id)`.
+/// Deduplicates `pairs` and looks up each row by `chat`'s primary key `(station, archived, id)` with zero DDL.
+pub fn chat_summary_plain_match_ids(
+  db : sql::Sql,
+  pairs : Array[(String, String)],
+) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let uniq : Array[base_codec::Json] = []
+  for pair in pairs {
+    let key = listed_target_key(pair.0, pair.1)
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    uniq.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+  }
+  if uniq.length() == 0 { return sql::SqlResult::Ok(out) }
+  let stmt = chat_summary_plain_sql()
+  match db.query_each(
+    stmt,
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(uniq)))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(listed_target_key(r.col_text(0), r.col_text(1)), true)
+      true
+    },
+  ) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

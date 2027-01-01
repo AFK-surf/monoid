@@ -43,14 +43,6 @@ pub fn entry_span_fill_defs() -> Array[(String, String)] {
   [("entry_span_fill", ENTRY_SPAN_FILL_TABLE), ("entry_span_fill_was", ENTRY_SPAN_FILL_WAS), ("entry_span_fill_put", ENTRY_SPAN_FILL_PUT), ("entry_span_fill_set", ENTRY_SPAN_FILL_SET), ("entry_span_fill_drop", ENTRY_SPAN_FILL_DROP)]
 }
 
-/// Every name either state makes (what an open reads of `sqlite_master`).
-pub fn entry_span_names() -> Array[String] {
-  let out : Array[String] = []
-  for d in entry_span_defs() { out.push(d.0) }
-  for d in entry_span_fill_defs() { out.push(d.0) }
-  out
-}
-
 /// The whole state's four triggers' statements (what the fill's last step and `cache.clearAll` make).
 pub fn entry_span_triggers() -> Array[String] {
   [ENTRY_SPAN_WAS, ENTRY_SPAN_PUT, ENTRY_SPAN_SET, ENTRY_SPAN_DROP]

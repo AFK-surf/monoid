@@ -25,7 +25,7 @@
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
-  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  left it to automatic assignment or to several stations (or a member later updated it via `POST /sessions/:key/stations`), and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
   (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
   several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
@@ -55,16 +55,7 @@
   or MAR). Only a locked workspace with current owner approval can trust a channel (`connect.workspace`). Its
   `@workspace` thread never shares history with external or claimed threads. Check the grant locally on every
   station and stop revoked chats as for claims. Keep model binds in `pluginBinds[workspace][connect_id]`.
-  Connect plugins run from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
-  station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
-  turns are settled. One no station claimed yet is claimed only by the leader of the full stations that answered they
-  could run it (`plugin_connect_leader`), and started only once a fence begun after the claim was written went through
-  with every full station that answers anything and the claim is still this station's (`plugin_connect_first.pion`):
-  never two dialing out while they reach each other. A station that answers but not the fence holds the start back,
-  across a restart too; a leader that has not claimed it in `PLUGIN_CLAIM_DEFER_MS` is left out of the next choice. One
-  whose claim another station's takes from here is drained before that station is answered (`yield_plugin_connects`).
-  Each wait is one deadline on the monotonic clock, never a look on a timer, and the mesh is asked with nothing held
-  that a pause waits for.
+  Connect plugins run from `plugin_connects.pion` (singleton `origin: "plugin"` or explicit `config.json` `kind: "plugin"`, which suppresses the singleton for `(ws, plugin_id)` and isolates `config`/KV/`media_dir`/status by `cfg.id`). Singletons run once fenced and held in the directory; one let go is drained before another starts, and all before a hand-over's turns settle. Unclaimed ones are claimed only by `plugin_connect_leader`, and started only once a fence begun after the claim passes every answering full station (`plugin_connect_first.pion`): never two dialing out while reachable. A station answering without the fence holds the start back across restarts; a silent leader is skipped after `PLUGIN_CLAIM_DEFER_MS`. A claim taken elsewhere is drained first (`yield_plugin_connects`). Waits are monotonic deadlines, never timers, and mesh calls hold no pause lock.
 - The one external user who is a member is one a member claimed as themselves through a plugin granted to
   (`identityMode: "claimed"`, station_store `plugin_identity.pion`): judged anew at every message and every thing given a
   session, by the one `external_plugin_session` the vault asks too, and external whenever any of it is missing. Only a
@@ -121,20 +112,21 @@
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
   written straight to the store never reached people's Slack or Feishu thread.
-- A connect message is told taken to its platform's reader (`ack`) only once kept: written here, or answered by the
-  station its thread is with (any answer, whatever its `delivered` says, but `THREAD_WENT`: it goes after its thread).
-  One with no settled route is left untold: it comes again, kept once by its ts. A thread's first station is pinned and
-  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that station
-  takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never because a
-  station went quiet.
-- A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
-  refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
-  it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
-  a handover, a full or open-circuit station, a refused route or account, a stop: `tg_failure_transient`), fewer than 5
-  of the connect's messages were passed in the hour, and a real write to the store goes through (a table made and dropped
-  with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
-  free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
-  (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
+- A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
+  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
+  and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station
+  before handover; the mark clears only when taken, refused outright, or tidy sees its pin changed, station gone, or
+  too old—never on silence.
+- A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
+  passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
+  (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
+- Plugin `v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
+  `<data>/replica/plugin-inbox/` (`plugin_inbound_spool.pion`: 16 FIFO lanes, backoff, 64/512 caps, adjacent-text
+  edit dedup for `v1->v2->v1`) before `on_event` returns `Ok(())`. Unreadable/corrupt spools fail closed untouched;
+  dequeue pops only after disk write/unlink succeeds; move refuses non-empty/unreadable spools; delete unlinks.
+  Sync `card.answered` (e.g. Discord) waits 2.5s (`PLUGIN_CARD_SYNC_ACK_WAIT_MS`). The actor releases `ev.ack`
+  (`Dropped` for `plugin-card`, else `Taken`) before `station_display_name`/notice enqueue under the same
+  refusal/`telegram_pass_settled`/`finish_plugin_undelivered` rules.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown

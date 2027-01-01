@@ -294,7 +294,7 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     return hub_move_feishu_threads_page_answer(job.data,id,hub_id,kind,input)
   }
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
-    if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+    if job.box.send(Request::ConnectsResume(hub_pause_op_id(id, field(entry,"hubAbortToken")))) { wake() }
     hub_move_tell_peers(plane,ws,here,id,here)
     return Ok(hub_move_answer(hub_id,local_id=id))
   }
@@ -308,10 +308,14 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     let restored = with_key(with_key(without_key(entry,"hubTransfer"),"enabled",prop(pending,"enabled")),"hubAbortToken",prop(pending,"token"))
     hub_move_update(w,job.data,id,Some(entry),Some(restored))?
   } else { return Err(refusal(404,"Unknown connector move operation")) }
-  if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+  if job.box.send(Request::ConnectsResume(hub_pause_op_id(id, token))) { wake() }
   if stage == "finish" { hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id) }
   else { hub_move_tell_peers(plane,ws,here,id,here) }
   Ok(hub_move_answer(hub_id,local_id=id))
+}
+
+fn hub_pause_op_id(id : String, token : String) -> String {
+  if token != "" { "hub:" + id + ":" + token } else { "hub:" + id }
 }
 
 fn hub_move_prepare(
@@ -350,17 +354,18 @@ fn hub_move_prepare(
       match host_upkeep::feishu_threads_snapshot(data,id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
     }
   }
+  let pause_op = hub_pause_op_id(id, field(transfer, "token"))
   let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
   hub_move_update(w,data,id,Some(entry),Some(paused))?
   let rollback_prepare = fn() -> Unit {
     if token == "" {
       let _ = remote_hub_forget(data,id)
       let _ = hub_move_update(w,data,id,Some(paused),Some(entry))
-      if box.send(Request::ConnectsResumeOne(id)) { wake() }
+      if box.send(Request::ConnectsResume(pause_op)) { wake() }
     }
   }
   let reply : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(id,reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
+  if !box.send(Request::ConnectsPause(pause_op,[id].to_imm(),reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
   wake()
   if reply.recv_timeout(30000L) != Ok(Some(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
   match remote_connect_learn(data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
@@ -485,6 +490,7 @@ fn hub_move_description(entry : base_codec::Json, ws : String, kind : String) ->
     ("cards",base_codec::json_bool(kind == "slack")), ("loginCards",base_codec::json_bool(kind == "slack")),
     ("link",base_codec::json_null()), ("mention",mention), ("has",base_codec::json_arr([]))]
   if kind == "slack" && bot_name != "" { fs.push(("botNameSaid",base_codec::json_str(bot_name))) }
+  if mode == "single-session" && prop(entry,"ambientTriage") is Bool(true) { fs.push(("ambientTriage",base_codec::json_bool(true))) }
   base_codec::json_obj(fs)
 }
 
@@ -519,10 +525,12 @@ fn hub_move_export(entry : base_codec::Json, here : String, kind : String) -> ba
     (base_codec::json_obj([("appId",base_codec::json_str(hub_raw_nonempty(own,"appId"))),("appSecret",base_codec::json_str(hub_raw_nonempty(own,"appSecret")))]), base_codec::json_obj(sf))
   }
   let allow = base_codec::json_arr(hub_normalize_allowlist(prop(entry,"stations"),field(entry,"station"),here))
-  base_codec::json_obj([("kind",base_codec::json_str(if is_lark { "lark" } else { kind })),
+  let export_fields : Array[(String, base_codec::Json)] = [("kind",base_codec::json_str(if is_lark { "lark" } else { kind })),
     ("enabled",base_codec::json_bool(false)), ("credentials",credentials), ("settings",settings), ("bind",hub_normalize_bind(prop(entry,"bind"))),
     ("mode",base_codec::json_str(mode)), ("allowlist",allow),
-    ("autoStation",base_codec::json_bool(prop(entry,"autoStation") is Bool(true))), ("requireMention",base_codec::json_bool(require_mention))])
+    ("autoStation",base_codec::json_bool(prop(entry,"autoStation") is Bool(true))), ("requireMention",base_codec::json_bool(require_mention))]
+  if mode == "single-session" && prop(entry,"ambientTriage") is Bool(true) { export_fields.push(("ambientTriage",base_codec::json_bool(true))) }
+  base_codec::json_obj(export_fields)
 }
 
 fn hub_import_own(kind : String, platform : String, raw_cred : base_codec::Json, settings : base_codec::Json) -> base_codec::Json {
@@ -609,6 +617,7 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
         ("mode",base_codec::json_str(mode)), ("requireMention",base_codec::json_bool(require_mention)),
         ("bind",base_codec::json_obj(bind_fields)),
       ]
+      if mode == "single-session" && prop(raw,"ambientTriage") is Bool(true) { entry_fields.push(("ambientTriage",base_codec::json_bool(true))) }
       if auto_station { entry_fields.push(("autoStation",base_codec::json_bool(true))) }
       else if allow.length() > 0 { entry_fields.push(("stations",base_codec::json_arr(allow))) }
       hub_move_update(w,job.data,local,None,Some(base_codec::json_obj(entry_fields)))?
@@ -863,6 +872,7 @@ fn remote_hub_alias_for_thread(
   channel : String,
   thread_ts : String,
   relayed~ : Bool = false,
+  origin_session~ : String = "",
 ) -> Result[Option[String], sql_db::SqlError] {
   let aliases = remote_hub_aliases(data, ws, connect)
   if aliases.length() == 0 {
@@ -887,9 +897,27 @@ fn remote_hub_alias_for_thread(
       base_codec::json_str(home_ws),
       base_codec::json_str(ws),
     ]
-    let relay_only = if relayed { " AND m.left_at IS NULL AND h.session IS NULL" } else { "" }
+    if origin_session != "" { args.push(base_codec::json_str(origin_session)) }
+    let has_hi = db.has_schema("table", "handed_in")?
+    let ws_match = if relayed {
+      "(COALESCE(s.ws,?4)=?5 OR s.ws='coming:' || ?5)"
+    } else {
+      "COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))"
+    }
+    let left_or_went = if has_hi {
+      "(m.left_at IS NULL OR EXISTS (SELECT 1 FROM handed_in w WHERE w.handoff='connect_went:' || m.thread || ':' || m.session AND w.state='connect_went'))"
+    } else {
+      "m.left_at IS NULL"
+    }
+    let relay_only = if relayed { " AND ((h.session IS NULL AND m.left_at IS NULL) OR (h.session IS NOT NULL AND " + left_or_went + "))" } else { "" }
+    let orig_pref = if origin_session != "" { "(m.session<>?6), " } else { "" }
+    let order_by = if relayed {
+      " ORDER BY " + orig_pref + "(h.session IS NOT NULL), (m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1"
+    } else {
+      " ORDER BY " + orig_pref + "(m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1"
+    }
     match db.first(
-      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))) OR (h.session IS NOT NULL AND m.left_at IS NULL AND COALESCE(h.ws,?4)=?5) OR (h.session IS NULL AND m.left_at IS NOT NULL AND s.ws='handed:' || ?5))" + relay_only + " ORDER BY (m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1",
+      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND " + ws_match + ") OR (h.session IS NOT NULL AND " + left_or_went + " AND COALESCE(h.ws,?4)=?5) OR (h.session IS NULL AND m.left_at IS NOT NULL AND s.ws='handed:' || ?5))" + relay_only + order_by,
       args,
     ) {
       Ok(Some(row)) => {

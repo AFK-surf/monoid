@@ -1,0 +1,1097 @@
+// Pure float-free Weixin (iLink) protocol helpers for `connect_weixin` (`v1alpha2`).
+// Mirrors `station_connects/src/weixin.pion` and `host_connects/src/weixin_live.pion`.
+
+import "plugin_proto" as proto
+
+pub let WX_DEFAULT_BASE_URL : String = "https://ilinkai.weixin.qq.com"
+pub let WX_DEFAULT_CDN_URL : String = "https://novac2c.cdn.weixin.qq.com/c2c"
+pub let WX_APP_ID : String = "bot"
+pub let WX_CLIENT_VERSION : String = "196608"
+pub let WX_CHANNEL_VERSION : String = "3.0.0/stillfail"
+pub let WX_BOT_AGENT : String = "still.fail"
+pub let WX_CDN_SCHEME : String = "weixin-cdn://"
+pub let WX_CHUNK_LIMIT : Int = 3800
+pub let WX_MAX_POLL_TIMEOUT_MS : Int64 = 85000L
+pub let WX_SESSION_PAUSE_MS : Int64 = 60000L
+pub let WX_SESSION_EXPIRED : Int64 = -14L
+pub let WX_MAX_FILENAME_BYTES : Int = 256
+pub let WX_MAX_SEEN : Int = 1000
+pub let WX_MAX_CTX : Int = 500
+pub let WX_ITEM_TEXT : Int64 = 1L
+pub let WX_ITEM_IMAGE : Int64 = 2L
+pub let WX_ITEM_VOICE : Int64 = 3L
+pub let WX_ITEM_FILE : Int64 = 4L
+pub let WX_ITEM_VIDEO : Int64 = 5L
+pub let WX_MSG_USER : Int64 = 1L
+
+pub struct WxState {
+  pub cursor : String
+  pub seen_ids : Array[String]
+  pub context_tokens : Array[(String, String)]
+  pub threads : Array[(String, String)]
+}
+
+pub fn wx_empty_state() -> WxState {
+  WxState::{ cursor: "", seen_ids: [], context_tokens: [], threads: [] }
+}
+
+pub fn wx_has_seen(st : WxState, msg_id : String) -> Bool {
+  for s in st.seen_ids {
+    if s == msg_id {
+      return true
+    }
+  }
+  false
+}
+
+pub fn wx_context_of(st : WxState, uid : String) -> String {
+  for p in st.context_tokens {
+    if p.0 == uid {
+      return p.1
+    }
+  }
+  ""
+}
+
+pub fn wx_thread_of(st : WxState, uid : String, fallback : String) -> String {
+  for p in st.threads {
+    if p.0 == uid {
+      return p.1
+    }
+  }
+  fallback
+}
+
+pub fn wx_with_seen(st : WxState, msg_id : String) -> WxState {
+  if msg_id == "" || wx_has_seen(st, msg_id) {
+    return st
+  }
+  let next : Array[String] = []
+  let start = if st.seen_ids.length() >= WX_MAX_SEEN { st.seen_ids.length() - WX_MAX_SEEN + 1 } else { 0 }
+  let mut i = start
+  while i < st.seen_ids.length() {
+    next.push(st.seen_ids[i])
+    i = i + 1
+  }
+  next.push(msg_id)
+  WxState::{ ..st, seen_ids: next }
+}
+
+pub fn wx_with_context(st : WxState, uid : String, tok : String) -> WxState {
+  if uid == "" || tok == "" {
+    return st
+  }
+  let next : Array[(String, String)] = []
+  for p in st.context_tokens {
+    if p.0 != uid {
+      next.push(p)
+    }
+  }
+  next.push((uid, tok))
+  let out : Array[(String, String)] = []
+  let start = if next.length() > WX_MAX_CTX { next.length() - WX_MAX_CTX } else { 0 }
+  let mut i = start
+  while i < next.length() {
+    out.push(next[i])
+    i = i + 1
+  }
+  WxState::{ ..st, context_tokens: out }
+}
+
+pub fn wx_encode_state(st : WxState) -> String {
+  let seen : Array[proto::Json] = []
+  for s in st.seen_ids {
+    seen.push(proto::js(s))
+  }
+  let ctx : Array[(String, proto::Json)] = []
+  for p in st.context_tokens {
+    ctx.push((p.0, proto::js(p.1)))
+  }
+  let thr : Array[(String, proto::Json)] = []
+  for p in st.threads {
+    thr.push((p.0, proto::js(p.1)))
+  }
+  proto::json_text(proto::obj([
+    ("cursor", proto::js(st.cursor)),
+    ("contextTokens", proto::obj(ctx)),
+    ("threads", proto::obj(thr)),
+    ("seenIds", proto::Json::Arr(seen)),
+  ]))
+}
+
+pub fn wx_decode_state(raw : String) -> WxState {
+  let j = match proto::parse_json_limited(raw, proto::JSON_MAX_NODES) {
+    Ok(v) if v is proto::Json::Obj(_) => v
+    _ => return wx_empty_state()
+  }
+  let cursor = proto::jstr_or(j, "cursor", "")
+  let seen_all : Array[String] = []
+  for x in proto::jarr(j, "seenIds") {
+    match x {
+      proto::Json::Str(s) if s != "" => seen_all.push(s)
+      _ => ()
+    }
+  }
+  let seen : Array[String] = []
+  let mut i = if seen_all.length() > WX_MAX_SEEN { seen_all.length() - WX_MAX_SEEN } else { 0 }
+  while i < seen_all.length() {
+    seen.push(seen_all[i])
+    i = i + 1
+  }
+  let ctx : Array[(String, String)] = []
+  match proto::jget(j, "contextTokens") {
+    Some(proto::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 {
+          proto::Json::Str(v) if f.0 != "" && v != "" => ctx.push((f.0, v))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let thr : Array[(String, String)] = []
+  match proto::jget(j, "threads") {
+    Some(proto::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 {
+          proto::Json::Str(v) if f.0 != "" && v != "" => thr.push((f.0, v))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  WxState::{ cursor, seen_ids: seen, context_tokens: ctx, threads: thr }
+}
+
+pub fn wx_trim(s : String) -> String {
+  let n = s.length()
+  let mut a = 0
+  while a < n {
+    let c = s.code_unit_at(a) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      a = a + 1
+    } else {
+      break
+    }
+  }
+  let mut b = n
+  while b > a {
+    let c = s.code_unit_at(b - 1) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      b = b - 1
+    } else {
+      break
+    }
+  }
+  s.slice(a, b)
+}
+
+fn wx_is_lower_label_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c == 45
+}
+
+pub fn wx_is_trusted_ilink_host(host : String) -> Bool {
+  let h = proto::ascii_lower(wx_trim(host))
+  if h == "" {
+    return false
+  }
+  if h == "ilinkai.weixin.qq.com" || h.ends_with(".ilinkai.weixin.qq.com") || h == "ilink.weixin.qq.com" || h.ends_with(".ilink.weixin.qq.com") {
+    return true
+  }
+  let suffix = ".weixin.qq.com"
+  if !h.ends_with(suffix) {
+    return false
+  }
+  let plen = h.length() - suffix.length()
+  if plen <= 0 {
+    return false
+  }
+  let prefix = h.slice(0, plen)
+  if !prefix.contains("ilink") {
+    return false
+  }
+  for i in 0..<prefix.length() {
+    if !wx_is_lower_label_char(prefix.code_unit_at(i) & 0xFF) {
+      return false
+    }
+  }
+  true
+}
+
+pub fn wx_is_trusted_cdn_host(host : String) -> Bool {
+  let h = proto::ascii_lower(wx_trim(host))
+  if wx_is_trusted_ilink_host(h) {
+    return true
+  }
+  h == "novac2c.cdn.weixin.qq.com" || h.ends_with(".cdn.weixin.qq.com") || h == "qpic.cn" || h.ends_with(".qpic.cn")
+}
+
+fn wx_strip_slashes(s : String) -> String {
+  let mut e = s.length()
+  while e > 0 && (s.code_unit_at(e - 1) & 0xFF) == 47 {
+    e = e - 1
+  }
+  s.slice(0, e)
+}
+
+fn wx_parse_https_host(raw : String, label : String) -> Result[(String, String), String] {
+  let t = wx_trim(raw)
+  if t.length() < 8 || proto::ascii_lower(t.slice(0, 8)) != "https://" {
+    return Err("invalid " + label + ": must use HTTPS")
+  }
+  let mut auth_end = t.length()
+  for i in 8..<t.length() {
+    let c = t.code_unit_at(i) & 0xFF
+    if c == 47 || c == 63 || c == 35 {
+      auth_end = i
+      break
+    }
+    if c <= 32 || c == 92 {
+      return Err("invalid " + label + ": unexpected whitespace or backslash")
+    }
+  }
+  let auth = t.slice(8, auth_end)
+  if auth == "" || auth.contains("@") {
+    return Err("invalid " + label + ": invalid authority")
+  }
+  let colon = auth.index_of(":")
+  let host = if colon >= 0 {
+    let port = auth.slice(colon + 1, auth.length())
+    if port != "443" {
+      return Err("invalid " + label + ": custom port is not allowed")
+    }
+    auth.slice(0, colon)
+  } else {
+    auth
+  }
+  let lh = proto::ascii_lower(host)
+  if lh == "" {
+    return Err("invalid " + label + ": missing host")
+  }
+  Ok((lh, wx_strip_slashes("https://" + lh + t.slice(auth_end, t.length()))))
+}
+
+pub fn wx_validate_base_url(raw : String) -> Result[String, String] {
+  let cand = if wx_trim(raw) == "" { WX_DEFAULT_BASE_URL } else { wx_trim(raw) }
+  match wx_parse_https_host(cand, "baseUrl") {
+    Err(e) => Err(e)
+    Ok((h, norm)) => if wx_is_trusted_ilink_host(h) { Ok(norm) } else { Err("untrusted baseUrl host: " + h) }
+  }
+}
+
+pub fn wx_validate_cdn_url(raw : String) -> Result[String, String] {
+  let cand = if wx_trim(raw) == "" { WX_DEFAULT_CDN_URL } else { wx_trim(raw) }
+  match wx_parse_https_host(cand, "cdnUrl") {
+    Err(e) => Err(e)
+    Ok((h, norm)) => if wx_is_trusted_cdn_host(h) { Ok(norm) } else { Err("untrusted cdnUrl host: " + h) }
+  }
+}
+
+pub fn wx_url_encode(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte((hex.code_unit_at((b >> 4) & 15) & 0xFF) as Byte)
+      sb.write_byte((hex.code_unit_at(b & 15) & 0xFF) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+pub fn wx_api_url(base_url : String, path : String, route_tag : String) -> String {
+  let rt = wx_trim(route_tag)
+  if rt != "" {
+    base_url + path + "?_cradle_hostname=" + wx_url_encode("g" + rt)
+  } else {
+    base_url + path
+  }
+}
+
+/// Per-request base64-encoded unsigned 32-bit decimal UIN derived purely with integer mixing.
+pub fn wx_wechat_uin(now_ms : Int64, seq : Int64) -> String {
+  let mut x = (now_ms ^ (seq * 2654435761L)) & 0xFFFFFFFFL
+  x = ((x ^ (x >> 16L)) * 0x45D9F3BL) & 0xFFFFFFFFL
+  x = ((x ^ (x >> 16L)) * 0x45D9F3BL) & 0xFFFFFFFFL
+  x = (x ^ (x >> 16L)) & 0xFFFFFFFFL
+  proto::b64_encode(x.to_string())
+}
+
+pub fn wx_base_info() -> proto::Json {
+  proto::obj([
+    ("channel_version", proto::js(WX_CHANNEL_VERSION)),
+    ("bot_agent", proto::js(WX_BOT_AGENT)),
+  ])
+}
+
+/// Builds request headers WITHOUT `Authorization` (the host injects `Authorization: Bearer {{secret:bot_token}}`).
+pub fn wx_headers(route_tag : String, now_ms : Int64, seq : Int64) -> Array[proto::Header] {
+  let hs : Array[proto::Header] = [
+    proto::Header::{ name: "Content-Type", value: "application/json" },
+    proto::Header::{ name: "AuthorizationType", value: "ilink_bot_token" },
+    proto::Header::{ name: "X-WECHAT-UIN", value: wx_wechat_uin(now_ms, seq) },
+    proto::Header::{ name: "iLink-App-Id", value: WX_APP_ID },
+    proto::Header::{ name: "iLink-App-ClientVersion", value: WX_CLIENT_VERSION },
+  ]
+  let rt = wx_trim(route_tag)
+  if rt != "" {
+    hs.push(proto::Header::{ name: "SKRouteTag", value: rt })
+  }
+  hs
+}
+
+pub fn wx_getupdates_body(cursor : String) -> String {
+  proto::json_text(proto::obj([
+    ("get_updates_buf", proto::js(cursor)),
+    ("base_info", wx_base_info()),
+  ]))
+}
+
+pub fn wx_from_bound_user(msg : proto::Json, bot_id : String, allowed_user_id : String) -> Bool {
+  let msg_type = proto::jint_or(msg, "message_type", 0L)
+  if msg_type != 0L && msg_type != WX_MSG_USER {
+    return false
+  }
+  let from_user = wx_trim(proto::jstr_or(msg, "from_user_id", ""))
+  let to_user = wx_trim(proto::jstr_or(msg, "to_user_id", ""))
+  let bound = wx_trim(allowed_user_id)
+  if from_user == "" || bound == "" || from_user != bound || (bot_id != "" && from_user == bot_id) {
+    return false
+  }
+  to_user == "" || bot_id == "" || to_user == bot_id
+}
+
+fn wx_b64url_char(v : Int) -> Int {
+  if v < 26 {
+    v + 65
+  } else if v < 52 {
+    v + 71
+  } else if v < 62 {
+    v - 4
+  } else if v == 62 {
+    45
+  } else {
+    95
+  }
+}
+
+fn wx_b64_any_val(c : Int) -> Int {
+  if c >= 65 && c <= 90 {
+    c - 65
+  } else if c >= 97 && c <= 122 {
+    c - 71
+  } else if c >= 48 && c <= 57 {
+    c + 4
+  } else if c == 43 || c == 45 {
+    62
+  } else if c == 47 || c == 95 {
+    63
+  } else {
+    -1
+  }
+}
+
+/// Unpadded base64url encoder matching `station_connects::encode_weixin_cdn_descriptor`.
+pub fn wx_b64url_encode(bytes : String) -> String {
+  let sb = StringBuilder::new()
+  let n = bytes.length()
+  let mut i = 0
+  while i + 2 < n {
+    let x = ((bytes.code_unit_at(i) & 0xFF) << 16) | ((bytes.code_unit_at(i + 1) & 0xFF) << 8) | (bytes.code_unit_at(i + 2) & 0xFF)
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 6) & 63) as Byte)
+    sb.write_byte(wx_b64url_char(x & 63) as Byte)
+    i = i + 3
+  }
+  let left = n - i
+  if left == 1 {
+    let x = (bytes.code_unit_at(i) & 0xFF) << 16
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+  } else if left == 2 {
+    let x = ((bytes.code_unit_at(i) & 0xFF) << 16) | ((bytes.code_unit_at(i + 1) & 0xFF) << 8)
+    sb.write_byte(wx_b64url_char((x >> 18) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 12) & 63) as Byte)
+    sb.write_byte(wx_b64url_char((x >> 6) & 63) as Byte)
+  }
+  sb.to_string()
+}
+
+/// Accepts both unpadded/padded base64url and standard RFC 4648 base64.
+pub fn wx_b64_decode_any(raw : String) -> Option[String] {
+  let mut n = raw.length()
+  while n > 0 && (raw.code_unit_at(n - 1) & 0xFF) == 61 {
+    n = n - 1
+  }
+  let rem = n % 4
+  if rem == 1 {
+    return None
+  }
+  for i in 0..<n {
+    if wx_b64_any_val(raw.code_unit_at(i) & 0xFF) < 0 {
+      return None
+    }
+  }
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i + 3 < n {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    let c = wx_b64_any_val(raw.code_unit_at(i + 2) & 0xFF)
+    let d = wx_b64_any_val(raw.code_unit_at(i + 3) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+    sb.write_byte((((b & 15) << 4) | (c >> 2)) as Byte)
+    sb.write_byte((((c & 3) << 6) | d) as Byte)
+    i = i + 4
+  }
+  if rem == 2 {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+  } else if rem == 3 {
+    let a = wx_b64_any_val(raw.code_unit_at(i) & 0xFF)
+    let b = wx_b64_any_val(raw.code_unit_at(i + 1) & 0xFF)
+    let c = wx_b64_any_val(raw.code_unit_at(i + 2) & 0xFF)
+    sb.write_byte(((a << 2) | (b >> 4)) as Byte)
+    sb.write_byte((((b & 15) << 4) | (c >> 2)) as Byte)
+  }
+  Some(sb.to_string())
+}
+
+/// Sanitizes an inbound attachment filename (strips `/`, `\`, control chars) and
+/// truncates on UTF-8 character boundaries to <= 256 bytes while preserving extension.
+pub fn wx_sanitize_filename(raw : String, fallback : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let b = raw.code_unit_at(i) & 0xFF
+    if b == 47 || b == 92 || b < 32 || b == 127 {
+      sb.write_byte(95 as Byte)
+    } else {
+      sb.write_byte(b as Byte)
+    }
+  }
+  let cleaned = wx_trim(sb.to_string())
+  if cleaned == "" || cleaned == "." || cleaned == ".." {
+    return fallback
+  }
+  if cleaned.length() <= WX_MAX_FILENAME_BYTES {
+    return cleaned
+  }
+  let mut dot = -1
+  let min_dot = if cleaned.length() > 64 { cleaned.length() - 64 } else { 1 }
+  let mut k = cleaned.length() - 1
+  while k >= min_dot {
+    if (cleaned.code_unit_at(k) & 0xFF) == 46 {
+      dot = k
+      break
+    }
+    k = k - 1
+  }
+  let ext = if dot > 0 && dot < cleaned.length() - 1 { cleaned.slice(dot, cleaned.length()) } else { "" }
+  let max_stem = WX_MAX_FILENAME_BYTES - ext.length()
+  if max_stem <= 0 {
+    let mut end = WX_MAX_FILENAME_BYTES
+    while end > 0 && (cleaned.code_unit_at(end) & 0xC0) == 0x80 {
+      end = end - 1
+    }
+    let cut = cleaned.slice(0, end)
+    return if cut == "" || cut == "." || cut == ".." { fallback } else { cut }
+  }
+  let mut stem_end = max_stem
+  while stem_end > 0 && (cleaned.code_unit_at(stem_end) & 0xC0) == 0x80 {
+    stem_end = stem_end - 1
+  }
+  let stem = wx_trim(cleaned.slice(0, stem_end))
+  let out = stem + ext
+  if out == "" || out == "." || out == ".." { fallback } else { out }
+}
+
+pub fn wx_build_cdn_url(full_url : String, eqp : String, aes_b64 : String, aes_hex : String) -> String {
+  let parts : Array[(String, proto::Json)] = []
+  let fu = wx_trim(full_url)
+  let ep = wx_trim(eqp)
+  let ab = wx_trim(aes_b64)
+  let ah = wx_trim(aes_hex)
+  if fu != "" {
+    parts.push(("fullUrl", proto::js(fu)))
+  }
+  if ep != "" {
+    parts.push(("encryptQueryParam", proto::js(ep)))
+  }
+  if ab != "" {
+    parts.push(("aesKeyBase64", proto::js(ab)))
+  }
+  if ah != "" {
+    parts.push(("aesKeyHex", proto::js(ah)))
+  }
+  WX_CDN_SCHEME + wx_b64url_encode(proto::json_text(proto::obj(parts)))
+}
+
+pub fn wx_validate_cdn_descriptor(desc : String) -> Result[String, String] {
+  let d = wx_trim(desc)
+  if !d.starts_with(WX_CDN_SCHEME) {
+    return wx_validate_cdn_url(d)
+  }
+  let raw_b64 = d.slice(WX_CDN_SCHEME.length(), d.length())
+  let decoded = match wx_b64_decode_any(raw_b64) {
+    Some(s) => s
+    None => return Err("invalid weixin-cdn descriptor base64")
+  }
+  let j = match proto::parse_json_limited(decoded, 64) {
+    Ok(v) if v is proto::Json::Obj(_) => v
+    _ => return Err("invalid weixin-cdn descriptor json")
+  }
+  let fu = wx_trim(proto::jstr_or(j, "fullUrl", ""))
+  let ep = wx_trim(proto::jstr_or(j, "encryptQueryParam", ""))
+  if fu != "" {
+    wx_validate_cdn_url(fu)
+  } else if ep != "" {
+    Ok(WX_DEFAULT_CDN_URL + "/download?encrypted_query_param=" + wx_url_encode(ep))
+  } else {
+    Err("weixin-cdn descriptor has neither fullUrl nor encryptQueryParam")
+  }
+}
+
+pub struct WxParsedMsg {
+  pub ts : String
+  pub user : String
+  pub text : String
+  pub context_token : String
+  pub attachments : Array[proto::Json]
+}
+
+fn wx_media_att(id : String, name : String, size : Int64, desc : String) -> proto::Json {
+  let safe_name = wx_sanitize_filename(name, "file.bin")
+  proto::obj([
+    ("id", proto::js(id)),
+    ("name", proto::js(safe_name)),
+    ("size", proto::ji(if size > 0L { size } else { 0L })),
+    ("ref", proto::js(desc)),
+  ])
+}
+
+pub fn wx_parse_inbound(msg : proto::Json, bot_id : String, allowed_user_id : String) -> Option[WxParsedMsg] {
+  if !wx_from_bound_user(msg, bot_id, allowed_user_id) {
+    return None
+  }
+  let from_user = wx_trim(proto::jstr_or(msg, "from_user_id", ""))
+  let msg_id_str = proto::jstr_or(msg, "message_id", "")
+  let msg_id_num = proto::jint_or(msg, "message_id", 0L)
+  let ts = if msg_id_str != "" {
+    msg_id_str
+  } else if msg_id_num > 0L {
+    msg_id_num.to_string()
+  } else {
+    let cm = proto::jint_or(msg, "create_time_ms", 0L)
+    if cm > 0L { cm.to_string() } else { "0" }
+  }
+  let texts : Array[String] = []
+  let atts : Array[proto::Json] = []
+  let items = proto::jarr(msg, "item_list")
+  let mut i = 0
+  while i < items.length() {
+    let it = items[i]
+    let ty = proto::jint_or(it, "type", 0L)
+    if ty == WX_ITEM_TEXT {
+      let body = match proto::jget(it, "text_item") {
+        Some(ti) => proto::jstr_or(ti, "text", "")
+        None => ""
+      }
+      let quote = match proto::jget(it, "ref_msg") {
+        Some(rm) => {
+          let rtitle = wx_trim(proto::jstr_or(rm, "title", ""))
+          let rbody = match proto::jget(rm, "message_item") {
+            Some(mi) => match proto::jget(mi, "text_item") {
+              Some(rti) => wx_trim(proto::jstr_or(rti, "text", ""))
+              None => ""
+            }
+            None => ""
+          }
+          if rbody != "" { rbody } else { rtitle }
+        }
+        None => ""
+      }
+      if quote != "" {
+        texts.push("[Quote: " + quote + "]" + (if body != "" { "\n" + body } else { "" }))
+      } else if body != "" {
+        texts.push(body)
+      }
+    } else if ty == WX_ITEM_IMAGE {
+      match proto::jget(it, "image_item") {
+        Some(ii) => {
+          let media = match proto::jget(ii, "media") {
+            Some(m) if m is proto::Json::Obj(_) => Some(m)
+            _ => match proto::jget(ii, "thumb_media") {
+              Some(m) if m is proto::Json::Obj(_) => Some(m)
+              _ => None
+            }
+          }
+          match media {
+            Some(m) => {
+              let fu = proto::jstr_or(m, "full_url", "")
+              let ep = proto::jstr_or(m, "encrypt_query_param", "")
+              if fu != "" || ep != "" {
+                let sz = match proto::jget(ii, "hd_size") {
+                  Some(proto::Json::Int(n)) => n
+                  _ => proto::jint_or(ii, "mid_size", 0L)
+                }
+                let desc = wx_build_cdn_url(fu, ep, proto::jstr_or(m, "aes_key", ""), proto::jstr_or(ii, "aeskey", ""))
+                atts.push(wx_media_att(ts + "-img-" + i.to_string(), "image-" + ts + ".jpg", sz, desc))
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    } else if ty == WX_ITEM_VOICE {
+      match proto::jget(it, "voice_item") {
+        Some(vi) => {
+          let vt = proto::jstr_or(vi, "text", "")
+          if vt != "" {
+            texts.push(vt)
+          } else {
+            match proto::jget(vi, "media") {
+              Some(m) => {
+                let fu = proto::jstr_or(m, "full_url", "")
+                let ep = proto::jstr_or(m, "encrypt_query_param", "")
+                if fu != "" || ep != "" {
+                  let desc = wx_build_cdn_url(fu, ep, proto::jstr_or(m, "aes_key", ""), "")
+                  atts.push(wx_media_att(ts + "-voice-" + i.to_string(), "voice-" + ts + ".silk", 0L, desc))
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+    } else if ty == WX_ITEM_FILE {
+      match proto::jget(it, "file_item") {
+        Some(fi) => {
+          let fname = {
+            let n = proto::jstr_or(fi, "file_name", "")
+            if n != "" { n } else { "file-" + ts }
+          }
+          match proto::jget(fi, "media") {
+            Some(m) => {
+              let fu = proto::jstr_or(m, "full_url", "")
+              let ep = proto::jstr_or(m, "encrypt_query_param", "")
+              if fu != "" || ep != "" {
+                let desc = wx_build_cdn_url(fu, ep, proto::jstr_or(m, "aes_key", ""), "")
+                atts.push(wx_media_att(ts + "-file-" + i.to_string(), fname, proto::jint_or(fi, "len", 0L), desc))
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    } else if ty == WX_ITEM_VIDEO {
+      match proto::jget(it, "video_item") {
+        Some(vi) => match proto::jget(vi, "media") {
+          Some(m) => {
+            let fu = proto::jstr_or(m, "full_url", "")
+            let ep = proto::jstr_or(m, "encrypt_query_param", "")
+            if fu != "" || ep != "" {
+              let desc = wx_build_cdn_url(fu, ep, proto::jstr_or(m, "aes_key", ""), "")
+              atts.push(wx_media_att(ts + "-video-" + i.to_string(), "video-" + ts + ".mp4", proto::jint_or(vi, "video_size", 0L), desc))
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  let sb = StringBuilder::new()
+  for k, t in texts {
+    if k > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string(t)
+  }
+  let text = sb.to_string()
+  if text == "" && atts.length() == 0 {
+    return None
+  }
+  Some(WxParsedMsg::{
+    ts,
+    user: from_user,
+    text,
+    context_token: wx_trim(proto::jstr_or(msg, "context_token", "")),
+    attachments: atts,
+  })
+}
+
+pub enum WxApiResp {
+  Ok(proto::Json)
+  SessionExpired(String)
+  Err(String)
+}
+
+pub fn wx_validate_200(op : String, status : Int, body : String) -> WxApiResp {
+  let j = match proto::parse_json_limited(body, proto::JSON_MAX_NODES) {
+    Ok(v) if v is proto::Json::Obj(_) => v
+    _ => return WxApiResp::Err("unconfirmed weixin response: " + op + " returned non-JSON HTTP " + status.to_string())
+  }
+  let ret = proto::jint_or(j, "ret", 0L)
+  let errcode = proto::jint_or(j, "errcode", 0L)
+  let code = if errcode != 0L { errcode } else { ret }
+  if code == WX_SESSION_EXPIRED {
+    return WxApiResp::SessionExpired("weixin " + op + " failed (HTTP " + status.to_string() + ", code -14)")
+  }
+  if code != 0L {
+    return WxApiResp::Err("weixin " + op + " failed (HTTP " + status.to_string() + ", code " + code.to_string() + ")")
+  }
+  WxApiResp::Ok(j)
+}
+
+pub enum WxPollAction {
+  PauseExpired(String, Int64)
+  Backoff(Int64)
+}
+
+pub fn wx_poll_backoff_ms(attempt : Int) -> Int64 {
+  let a = if attempt < 1 { 1 } else if attempt > 6 { 6 } else { attempt }
+  let mut ms = 1000L
+  let mut i = 1
+  while i < a {
+    ms = ms * 2L
+    i = i + 1
+  }
+  if ms > 30000L { 30000L } else { ms }
+}
+
+pub fn wx_poll_error_action(err : String, attempt : Int) -> WxPollAction {
+  if err.contains("code -14") {
+    WxPollAction::PauseExpired(err, WX_SESSION_PAUSE_MS)
+  } else {
+    WxPollAction::Backoff(wx_poll_backoff_ms(attempt))
+  }
+}
+
+fn wx_strip_h5_h6(line : String) -> String {
+  let t = wx_trim(line)
+  if t.starts_with("###### ") {
+    t.slice(7, t.length())
+  } else if t.starts_with("##### ") {
+    t.slice(6, t.length())
+  } else {
+    line
+  }
+}
+
+fn wx_strip_inline_images(line : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let n = line.length()
+  while i < n {
+    if i + 1 < n && (line.code_unit_at(i) & 0xFF) == 33 && (line.code_unit_at(i + 1) & 0xFF) == 91 {
+      let rest = line.slice(i + 2, n)
+      let rel_mid = rest.index_of("](")
+      if rel_mid >= 0 {
+        let after = rest.slice(rel_mid + 2, rest.length())
+        let rel_close = after.index_of(")")
+        if rel_close >= 0 {
+          sb.write_string(rest.slice(0, rel_mid))
+          i = i + 2 + rel_mid + 2 + rel_close + 1
+          continue
+        }
+      }
+    }
+    sb.write_byte((line.code_unit_at(i) & 0xFF) as Byte)
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+struct WxFenceInfo {
+  ch : Int
+  len : Int
+  rest : String
+}
+
+fn wx_parse_fence(line : String) -> Option[WxFenceInfo] {
+  let raw = line.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  let mut spaces = 0
+  while i < n && (raw[i].to_int() & 0xFF) == 32 && spaces < 4 {
+    i = i + 1
+    spaces = spaces + 1
+  }
+  if spaces > 3 || i >= n {
+    return None
+  }
+  let ch = raw[i].to_int() & 0xFF
+  if ch != 96 && ch != 126 {
+    return None
+  }
+  let mut len = 0
+  while i + len < n && (raw[i + len].to_int() & 0xFF) == ch {
+    len = len + 1
+  }
+  if len < 3 {
+    return None
+  }
+  let sb = StringBuilder::new()
+  let mut k = i + len
+  while k < n {
+    sb.write_byte(raw[k])
+    k = k + 1
+  }
+  Some(WxFenceInfo::{ ch, len, rest: sb.to_string() })
+}
+
+fn wx_has_cjk(s : String) -> Bool {
+  let raw = s.to_bytes()
+  let mut i = 0
+  while i + 2 < raw.length() {
+    let b0 = raw[i].to_int() & 0xFF
+    if (b0 & 0xF0) == 0xE0 {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+          return true
+        }
+        i = i + 3
+        continue
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn wx_slice_bytes(raw : Bytes, start : Int, end : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = start
+  while i < end {
+    sb.write_byte(raw[i])
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn wx_unwrap_triple_and_cjk_stars(line : String) -> String {
+  // First unwrap `***...***` -> `...`.
+  let b3 = line.to_bytes()
+  let sb3 = StringBuilder::new()
+  let mut i = 0
+  while i < b3.length() {
+    if i + 2 < b3.length() &&
+    (b3[i].to_int() & 0xFF) == 42 &&
+    (b3[i + 1].to_int() & 0xFF) == 42 &&
+    (b3[i + 2].to_int() & 0xFF) == 42 {
+      let mut j = i + 3
+      let mut found = -1
+      while j + 2 < b3.length() {
+        if (b3[j].to_int() & 0xFF) == 42 {
+          if (b3[j + 1].to_int() & 0xFF) == 42 && (b3[j + 2].to_int() & 0xFF) == 42 && j > i + 3 {
+            found = j
+          }
+          break
+        }
+        j = j + 1
+      }
+      if found > 0 {
+        sb3.write_string(wx_slice_bytes(b3, i + 3, found))
+        i = found + 3
+        continue
+      }
+    }
+    sb3.write_byte(b3[i])
+    i = i + 1
+  }
+  // Then unwrap single `*...*` when inner starts non-space and contains CJK.
+  let b1 = sb3.to_string().to_bytes()
+  let sb1 = StringBuilder::new()
+  let mut k = 0
+  while k < b1.length() {
+    let c = b1[k].to_int() & 0xFF
+    let prev_star = k > 0 && (b1[k - 1].to_int() & 0xFF) == 42
+    let next_star = k + 1 < b1.length() && (b1[k + 1].to_int() & 0xFF) == 42
+    if c == 42 && !prev_star && !next_star && k + 1 < b1.length() {
+      let first_inner = b1[k + 1].to_int() & 0xFF
+      if first_inner != 32 && first_inner != 9 && first_inner != 42 {
+        let mut end = k + 1
+        while end < b1.length() && (b1[end].to_int() & 0xFF) != 42 {
+          end = end + 1
+        }
+        let end_double = end + 1 < b1.length() && (b1[end + 1].to_int() & 0xFF) == 42
+        if end < b1.length() && !end_double {
+          let inner = wx_slice_bytes(b1, k + 1, end)
+          if wx_has_cjk(inner) {
+            sb1.write_string(inner)
+            k = end + 1
+            continue
+          }
+        }
+      }
+    }
+    sb1.write_byte(b1[k])
+    k = k + 1
+  }
+  sb1.to_string()
+}
+
+/// Apply WeChat's plain-text substitutions only outside fenced code. Matches
+/// `station_connects::filter_weixin_markdown` including variable-length fences
+/// (``````, `~~~`) and `***...***` / `*中文*` emphasis unwrapping.
+pub fn wx_filter_markdown(text : String) -> String {
+  let lines = text.split("\n")
+  let out : Array[String] = []
+  let mut fence : Option[WxFenceInfo] = None
+  for raw in lines {
+    let marker = wx_parse_fence(wx_trim(raw))
+    match (fence, marker) {
+      (None, Some(f)) if f.ch != 96 || !f.rest.contains("`") => fence = marker
+      (Some(open), Some(f)) if f.ch == open.ch && f.len >= open.len && f.rest == "" => fence = None
+      (None, None) => {
+        let line = wx_unwrap_triple_and_cjk_stars(wx_strip_inline_images(wx_strip_h5_h6(raw)))
+        if line != "" || out.length() == 0 || out[out.length() - 1] != "" {
+          out.push(line)
+        }
+        continue
+      }
+      _ => ()
+    }
+    out.push(raw)
+  }
+  wx_trim(out.join("\n"))
+}
+
+/// Splits already-filtered WeChat text into chunks within `WX_CHUNK_LIMIT` (3800 Unicode code points),
+/// preferring paragraph (`\n\n`), then line (`\n`), then hard code-point boundary.
+pub fn wx_split_filtered_text(filtered : String) -> Array[String] {
+  let n = filtered.length()
+  let starts : Array[Int] = []
+  let mut idx = 0
+  while idx < n {
+    let b = filtered.code_unit_at(idx) & 0xFF
+    if (b & 0xC0) != 0x80 {
+      starts.push(idx)
+    }
+    idx = idx + 1
+  }
+  let total = starts.length()
+  if total <= WX_CHUNK_LIMIT {
+    return [filtered]
+  }
+  let out : Array[String] = []
+  let mut pos = 0
+  while total - pos > WX_CHUNK_LIMIT {
+    let win_end = if pos + WX_CHUNK_LIMIT < total { pos + WX_CHUNK_LIMIT + 1 } else { total }
+    let mut cut = 0
+    let mut i = win_end - 2
+    while i >= pos {
+      let b0 = filtered.code_unit_at(starts[i]) & 0xFF
+      let b1 = filtered.code_unit_at(starts[i + 1]) & 0xFF
+      if b0 == 10 && b1 == 10 {
+        cut = i - pos
+        break
+      }
+      i = i - 1
+    }
+    if cut < WX_CHUNK_LIMIT / 2 {
+      cut = 0
+      let mut j = win_end - 1
+      while j >= pos {
+        if (filtered.code_unit_at(starts[j]) & 0xFF) == 10 {
+          cut = j - pos
+          break
+        }
+        j = j - 1
+      }
+    }
+    if cut < WX_CHUNK_LIMIT / 2 {
+      cut = WX_CHUNK_LIMIT
+    }
+    let slice_start = starts[pos]
+    let slice_end = if pos + cut < total { starts[pos + cut] } else { n }
+    out.push(filtered.slice(slice_start, slice_end))
+    let mut next = pos + cut
+    while next < total && (filtered.code_unit_at(starts[next]) & 0xFF) == 10 {
+      next = next + 1
+    }
+    pos = next
+  }
+  if pos < total || out.length() == 0 {
+    let slice_start = if pos < total { starts[pos] } else { n }
+    out.push(filtered.slice(slice_start, n))
+  }
+  out
+}
+
+/// Filters WeChat Markdown (variable-length fences + `***...***` / `*中文*`) and splits into chunks
+/// within `WX_CHUNK_LIMIT` (3800 Unicode code points). Matches `station_connects::weixin_split_text`.
+pub fn wx_split_text(text : String) -> Array[String] {
+  wx_split_filtered_text(wx_filter_markdown(text))
+}
+
+pub fn wx_format_card(message : String, card : proto::Json, multi_hint : String = "", rec_tag : String = "recommended", login_app : String = "Complete sign-in in the still.fail app.") -> String {
+  let ct = proto::jstr_or(card, "type", "")
+  if ct == "" {
+    return message
+  }
+  let parts : Array[String] = []
+  let m = wx_trim(message)
+  if m != "" {
+    parts.push(m)
+  }
+  if ct == "options" {
+    let opts = proto::jarr(card, "options")
+    if opts.length() > 0 {
+      let lines : Array[String] = []
+      for i, opt in opts {
+        let label = proto::jstr_or(opt, "label", "")
+        let rec = if proto::jbool(opt, "recommended") == Some(true) { " (" + rec_tag + ")" } else { "" }
+        let detail = wx_trim(proto::jstr_or(opt, "detail", ""))
+        let dpart = if detail != "" { " — " + detail } else { "" }
+        lines.push((i + 1).to_string() + ". " + label + rec + dpart)
+      }
+      parts.push(lines.join("\n"))
+      if proto::jbool(card, "multiple") == Some(true) && wx_trim(multi_hint) != "" {
+        parts.push(wx_trim(multi_hint))
+      }
+    }
+  } else if ct == "text" {
+    let prompt = wx_trim(proto::jstr_or(card, "prompt", ""))
+    let ph = wx_trim(proto::jstr_or(card, "placeholder", ""))
+    if prompt != "" {
+      parts.push(prompt)
+    }
+    if ph != "" {
+      parts.push(ph)
+    }
+  } else if ct == "login" {
+    let cmd = wx_trim(proto::jstr_or(card, "command", ""))
+    let url = wx_trim(proto::jstr_or(card, "url", ""))
+    let code = wx_trim(proto::jstr_or(card, "code", ""))
+    if cmd != "" {
+      parts.push(cmd)
+    }
+    if url != "" {
+      parts.push(url)
+    }
+    if code != "" {
+      parts.push(code)
+    }
+    if login_app != "" {
+      parts.push(login_app)
+    }
+  }
+  parts.join("\n\n")
+}

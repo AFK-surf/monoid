@@ -1,4 +1,5 @@
 import "base_codec"
+import "person_match"
 import "sql"
 import "store"
 
@@ -34,9 +35,9 @@ fn quick_same(a : Option[Quick], b : Option[Quick]) -> Bool {
 fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
   MarkedRow::{
     id: r.id, session: r.session, change_thread: r.change_thread, title: r.title,
-    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread,
+    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread, thread_i64: r.thread_i64,
     ask_key: r.ask_key, decision_seq: r.decision_seq, login: r.login, quick: r.quick,
-    last_seq: r.last_seq, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
+    last_seq: r.last_seq, last_seq_i64: r.last_seq_i64, said_seq_i64: r.said_seq_i64, said_seq_checked: r.said_seq_checked, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
     unread: r.unread, by_person: r.by_person, tone: r.tone, fallback_tone: r.fallback_tone,
     failure: r.failure, what: r.what, said_raw: r.said_raw, said_parsed: r.said_parsed,
     block: r.block, muted: r.muted,
@@ -47,8 +48,8 @@ fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
 fn marked_row_same(old : MarkedRow, next : MarkedRow, lang : String) -> Bool {
   if old.id != next.id || old.session != next.session || old.change_thread != next.change_thread ||
   old.title != next.title || old.at != next.at || old.wait_at != next.wait_at || old.alert_at != next.alert_at ||
-  old.thread != next.thread || old.ask_key != next.ask_key || old.decision_seq != next.decision_seq ||
-  old.login != next.login || old.last_seq != next.last_seq || old.waits != next.waits || old.system != next.system ||
+  old.thread != next.thread || old.thread_i64 != next.thread_i64 || old.ask_key != next.ask_key || old.decision_seq != next.decision_seq ||
+  old.login != next.login || old.last_seq != next.last_seq || old.last_seq_i64 != next.last_seq_i64 || old.said_seq_i64 != next.said_seq_i64 || old.waits != next.waits || old.system != next.system ||
   old.mine != next.mine || old.watch != next.watch || old.unread != next.unread || old.by_person != next.by_person ||
   old.tone != next.tone || old.fallback_tone != next.fallback_tone || old.failure != next.failure ||
   old.block != next.block || old.muted != next.muted || !quick_same(old.quick, next.quick) {
@@ -62,6 +63,79 @@ fn marked_row_same(old : MarkedRow, next : MarkedRow, lang : String) -> Bool {
 }
 
 /// Read all replacements before changing any index. An unrelated chat edit keeps the ordered rows and their revision.
+/// Shared unread sequence for a modern shared row's `said` summary (`shared_sidecar.said`).
+/// Viewer-authored messages (`authorKind == "person"` matching `viewer_email` case-insensitively,
+/// exact `viewer_id`, or `person_match::viewer_matches_person`) read `said.other`; all others read `said.n`.
+/// Only strictly positive sequences (`> 0L`) count; otherwise `0L`.
+pub fn shared_said_unread_seq(
+  said : base_codec::Json,
+  viewer_email : String,
+  viewer_id : String,
+  selves : Array[String],
+) -> Int64 {
+  let author = j_str(said, "author")
+  let ak = j_str(said, "authorKind")
+  let by_me = ak == "person" && (
+    (viewer_email.length() > 0 && ascii_lower(author) == ascii_lower(viewer_email)) ||
+    (viewer_id.length() > 0 && author == viewer_id) ||
+    person_match::viewer_matches_person(
+      viewer_email,
+      selves,
+      base_codec::json_obj([("id", base_codec::json_str(author)), ("email", base_codec::json_str(author))]),
+    )
+  )
+  match j_opt_int64(said, if by_me { "other" } else { "n" }) {
+    Some(s) if s > 0L => s
+    _ => 0L
+  }
+}
+
+/// Batch-resolve `shared_sidecar.said` sequence for `done` rows missing a positive `last.seq` (1 SQL per batch, 0 if none).
+fn batch_fill_shared_said_seq(
+  db : sql::Sql,
+  station : String,
+  rows : Array[MarkedRow],
+  viewer_email : String,
+  viewer_id : String,
+  selves : Array[String],
+) -> Unit {
+  if db.is_closed() || rows.length() == 0 { return }
+  let need : Array[MarkedRow] = []
+  let ids : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for row in rows {
+    if row.tone == Some("done") && row.last_seq_i64.is_none() && !row.said_seq_checked {
+      need.push(row)
+      if !seen.contains(row.id) {
+        seen.set(row.id, true)
+        ids.push(base_codec::json_str(row.id))
+      }
+    }
+  }
+  if ids.length() == 0 { return }
+  match store::rows_typed(
+    db,
+    "SELECT id, said FROM shared_sidecar WHERE station = ?1 AND id IN (SELECT value FROM json_each(?2))",
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))],
+    fn(r : sql::SqlRow) -> (String, Option[String]) { (r.col_text(0), r.col_opt_text(1)) },
+  ) {
+    sql::SqlResult::Ok(rs) => {
+      let found : Map[String, Int64] = Map::new()
+      for pair in rs {
+        if let Some(said_s) = pair.1 {
+          let seq = shared_said_unread_seq(parse_json_or_null(said_s), viewer_email, viewer_id, selves)
+          if seq > 0L { found.set(pair.0, seq) }
+        }
+      }
+      for row in need {
+        row.said_seq_i64 = found.get(row.id)
+        row.said_seq_checked = true
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
 fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : String,
   me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
   self.sync_rollback_losses(db)
@@ -91,22 +165,29 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
   let next_rows : Map[String, MarkedRow] = Map::new()
   let next_waits : Map[String, Bool] = Map::new()
   let read : Array[(MarkedRow, ColdMarkRow)] = []
+  let disk_marks = cold_read_marks_batch(db, held, viewer_marks=self.viewer_marks)
   for r in held {
-    match cold_marked_row(r, me, lang, need_ordered) {
+    match cold_marked_row(r, me, lang, need_ordered, viewer_read=cold_read_mark_for(db, r, viewer_marks=self.viewer_marks, disk_marks=Some(disk_marks))) {
       Some(row) => read.push((row, r))
       None => ()
     }
   }
   // (what they ask answered, read together: `answered_here.pion`)
   self.marked_ahead(db, station, read)
+  let batch_said : Array[MarkedRow] = []
   for pair in read {
     let (row, r) = pair
     if row.waits { next_waits.set(r.id, true) }
-    match self.cold_marked_answered(db, r, row, me, lang, need_ordered) {
-      Some(row) => next_rows.set(row.id, row)
+    match self.cold_marked_answered(db, r, row, me, lang, need_ordered, disk_marks=Some(disk_marks)) {
+      Some(row) => {
+        batch_said.push(row)
+        next_rows.set(row.id, row)
+      }
       None => ()
     }
   }
+  let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }
+  batch_fill_shared_said_seq(db, station, batch_said, self.email, self.viewer, selves)
   let mut changed = false
   for key in dirty {
     if st.sum_snapshot.is_none() {

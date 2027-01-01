@@ -29,9 +29,30 @@ fn described_strs(lists : Array[Array[String]]) -> base_codec::Json {
 }
 
 /// The parts of `entry`'s kind. `surface_team`: what its thread's surface says after the colon.
-pub fn described_parts_of(entry : host_connects::LiveConnectConfig, bot_user_id : String, surface_team : String) -> DescribedParts {
+pub fn described_parts_of(entry : host_connects::LiveConnectConfig, bot_user_id : String, surface_team : String, plugin_caps~ : Array[String] = []) -> DescribedParts {
   let fields = ["cardEnded", "download", "userName", "working"]
   let reach = ["channelName", "places", "peopleIn", "begin", "edit", "history", "findNoticeInHistory", "findNoticeInHistoryV2"]
+  if entry.kind == "plugin" {
+    let has_list : Array[String] = []
+    if plugin_caps.contains("cards.options") || plugin_caps.contains("cards.text") || plugin_caps.contains("cards.close") {
+      has_list.push("cardEnded")
+    }
+    if plugin_caps.contains("attachments_in") { has_list.push("download") }
+    if plugin_caps.contains("typing") { has_list.push("working") }
+    if plugin_caps.contains("edit") { has_list.push("edit") }
+    if plugin_caps.contains("delete") { has_list.push("delete") }
+    let bot_name = if entry.plugin_bot_name != "" { entry.plugin_bot_name } else { entry.name }
+    return DescribedParts::{
+      mention: base_codec::json_arr([base_codec::json_str("@"), base_codec::json_str("")]),
+      link: base_codec::json_null(),
+      has: described_strs([has_list]),
+      begin_post: false,
+      identity: base_codec::json_null(),
+      team: if entry.plugin_id != "" { entry.plugin_id } else { surface_team },
+      bot_name,
+      bot_id: entry.plugin_bot_id,
+    }
+  }
   if entry.kind == "feishu" {
     return DescribedParts::{
       mention: base_codec::json_arr([base_codec::json_str("<at user_id=\""), base_codec::json_str("\"></at>")]),

@@ -3,15 +3,16 @@
 // said it went, there), by `chat`'s key and `chat_session`/`chat_thread`, never a station's chats read whole.
 
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "sql"
 import "store"
 
 /// The message covered by an inbox action on a failure or card, from the same row that made the mark.
-pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int64] {
   match self.stations.get(station) {
     Some(st) => match st.rows.get(id) {
-      Some(row) => row.last_seq
+      Some(row) => row.last_seq_i64
       None => None
     }
     None => None
@@ -78,6 +79,22 @@ fn marks_kept_row(db : sql::Sql, station : String, id : String, thread : Option[
   }
 }
 
+fn marks_kept_resolve_moved(db : sql::Sql, address : String, named : String, thread_of : Option[Int]) -> sql::SqlResult[Option[store::ChatLocation]] {
+  match thread_of {
+    Some(th) => store::resolve_chat_now_by_thread(db, address, th)
+    None => store::resolve_chat_now(db, address, named)
+  }
+}
+
+fn marks_kept_parse_ws_key(key : String, head : String, ws : String) -> Option[(String, String, Option[Int])] {
+  if !key.starts_with(head) { return None }
+  let rest = key.slice(head.length(), key.length())
+  let slash = rest.index_of("/")
+  if slash <= 0 || slash == rest.length() - 1 { return None }
+  let named = rest.slice(slash + 1, rest.length())
+  Some((ws + "/" + rest.slice(0, slash), named, marks_kept_thread_of(named)))
+}
+
 /// The chat `key` names as 待处理 lists it (`inbox-state.ts` `#chatOf`): `chat:<station>/<id>` of its row by thread, id
 /// or session, where its stations said it went if not here; else `key`.
 pub fn marks_kept_chat_of(db : sql::Sql, key : String) -> String {
@@ -96,11 +113,7 @@ pub fn marks_kept_chat_of(db : sql::Sql, key : String) -> String {
     sql::SqlResult::Err(_) => return key
   }
   if rec is None {
-    let moved = match thread_of {
-      Some(th) => store::resolve_chat_now_by_thread(db, address, th)
-      None => store::resolve_chat_now(db, address, named)
-    }
-    match moved {
+    match marks_kept_resolve_moved(db, address, named, thread_of) {
       sql::SqlResult::Ok(Some(now)) => {
         address = now.station
         rec = match marks_kept_row(db, address, now.session, now.thread) {
@@ -131,15 +144,11 @@ pub fn marks_kept_read_item(
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
-  let head = "chat:" + ws + "/"
-  if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
-  let rest = key.slice(head.length(), key.length())
-  let slash = rest.index_of("/")
-  if slash <= 0 || slash == rest.length() - 1 { return sql::SqlResult::Ok(None) }
-  let address = ws + "/" + rest.slice(0, slash)
-  let named = rest.slice(slash + 1, rest.length())
-  let thread_of = marks_kept_thread_of(named)
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
+  let (address, named, thread_of) = match marks_kept_parse_ws_key(key, "chat:" + ws + "/", ws) {
+    Some(p) => p
+    None => return sql::SqlResult::Ok(None)
+  }
   match marks_kept_row(db, address, named, thread_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(r)) => marks_kept_build_item(db, memo, ws, address, r, entry_at, entry_seq, lang, me~, assigned~)
@@ -154,11 +163,7 @@ pub fn marks_kept_read_item(
 /// The row of a chat found nowhere on `address` by `named`, where its stations said it went (`resolve_chat_now`,
 /// by thread or session) and its station there; none where it went nowhere or is not there.
 fn marks_kept_moved(db : sql::Sql, address : String, named : String, thread_of : Option[Int]) -> sql::SqlResult[Option[(String, store::ChatRecord)]] {
-  let moved = match thread_of {
-    Some(th) => store::resolve_chat_now_by_thread(db, address, th)
-    None => store::resolve_chat_now(db, address, named)
-  }
-  match moved {
+  match marks_kept_resolve_moved(db, address, named, thread_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
     sql::SqlResult::Ok(Some(now)) => match marks_kept_row(db, now.station, now.session, now.thread) {
@@ -182,7 +187,7 @@ fn marks_kept_build_item(
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   if memo.kept_station_name(ws, address) is None { return sql::SqlResult::Ok(None) }
   marks_kept_item_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq, me~, assigned~)
 }
@@ -199,7 +204,7 @@ struct MarksKeptState {
   /// what a change asked from here names it by (`MarksChanging::being_archived`)
   session : String
   thread : Option[Int]
-  change_thread : Option[Int]
+  change_thread : Option[Int64]
   title : String
   what : String
   /// its last message's, where one is said
@@ -236,10 +241,7 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
     Some(v) => v != 0
     None => j_bool(raw, "unread")
   }
-  let held = match base_codec::json_get(raw, "unread") {
-    Some(base_codec::Json::Bool(b)) if b == unread => raw
-    _ => nv_set(raw, "unread", base_codec::json_bool(unread))
-  }
+  let held = marks_with_unread(raw, unread)
   let what = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   MarksKeptState::{
@@ -248,7 +250,7 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
     deciders,
     session: j_opt_str(raw, "session").unwrap_or(id),
     thread,
-    change_thread: marks_change_thread(raw, thread),
+    change_thread: marks_change_thread(raw, match thread { Some(t) => Some(t.to_int64()); None => None }),
     title: given_title_of(raw).unwrap_or(""),
     what,
     seq: match j_opt_int64(last, "seq") {
@@ -280,7 +282,7 @@ fn MarksKeptState::text(self : MarksKeptState, lang : String) -> String {
   }
   head.push(("s", base_codec::json_str(self.session)))
   head.push(("th", mks_opt_int(self.thread)))
-  head.push(("ct", mks_opt_int(self.change_thread)))
+  head.push(("ct", mks_opt_int64(self.change_thread)))
   head.push(("t", base_codec::json_str(self.title)))
   head.push(("w", base_codec::json_str(self.what)))
   head.push(("q", mks_opt_int64(self.seq)))
@@ -354,7 +356,7 @@ fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState]
   }
   let session = match mks_text(j, "s") { Some(s) => s; None => return None }
   let thread = match mks_small(j, "th") { Some(t) => t; None => return None }
-  let change_thread = match mks_small(j, "ct") { Some(t) => t; None => return None }
+  let change_thread = match mks_int(j, "ct") { Some(t) => t; None => return None }
   let title = match mks_text(j, "t") { Some(t) => t; None => return None }
   let what = match mks_text(j, "w") { Some(w) => w; None => return None }
   let seq = match mks_int(j, "q") {
@@ -414,7 +416,7 @@ fn marks_kept_item_of(
   entry_seq : Option[Int64],
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   let station_name = match memo.kept_station_name(ws, address) {
     Some(n) => n
     None => return sql::SqlResult::Ok(None)
@@ -447,29 +449,33 @@ fn marks_kept_item_of(
       None => entry_at
     }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("kind", base_codec::json_str("done")),
-    ("workspace", base_codec::json_str(ws)),
-    ("station", base_codec::json_str(address)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("session", base_codec::json_str(id)),
-  ]
-  match k.thread {
-    Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
-    _ => ()
+  let thread : Option[Int64] = match k.thread {
+    Some(th) => if th >= 0 { Some(th.to_int64()) } else { None }
+    None => None
   }
-  fields.push(("title", base_codec::json_str(k.title)))
-  fields.push(("what", base_codec::json_str(k.what)))
-  match seq {
-    Some(s) => fields.push(("seq", base_codec::json_int64(s)))
-    None => ()
-  }
-  // (the chat it is now, whatever key kept it: where it went, its key there)
-  fields.push(("dismissKey", base_codec::json_str("chat:" + address + "/" + id)))
-  fields.push(("at", base_codec::json_int64(at)))
-  // (after `at`, as MarkItem says its fields: its last)
-  fields.push(("read", base_codec::json_bool(true)))
-  sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
+  sql::SqlResult::Ok(Some(core_bus::TypedMarkItem::{
+    kind: "done",
+    workspace: ws,
+    station: address,
+    station_name,
+    session: Some(id),
+    thread,
+    title: k.title,
+    what: k.what,
+    seq,
+    failure: None,
+    login: None,
+    login_ends: None,
+    options: None,
+    option_details: None,
+    source: None,
+    dismiss_key: Some("chat:" + address + "/" + id),
+    snoozed_until: None,
+    target: None,
+    at,
+    read: Some(true),
+    last_seq: None,
+  }))
 }
 
 struct MarksKeptAsk {
@@ -493,7 +499,7 @@ pub fn marks_kept_read_items(
   entries : Array[(String, Int64, Option[Int64])],
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
-) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
+) -> sql::SqlResult[Array[(String, core_bus::TypedMarkItem)]] {
   match marks_kept_read_items_with_meta(db, memo, ws, entries, lang, me~) {
     sql::SqlResult::Ok(batch) => sql::SqlResult::Ok(batch.items)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -502,7 +508,7 @@ pub fn marks_kept_read_items(
 
 /// Keep the lookup even when an archive overlay hides its result.
 pub struct MarksKeptBatchMeta {
-  pub items : Array[(String, base_codec::Json)]
+  pub items : Array[(String, core_bus::TypedMarkItem)]
   pub any_moved : Option[Bool]
   pub resolved_moves : Map[String, Option[(String, String, Option[Int])]]
   pub archive_deps : Map[String, (String, String, String, Option[Int])]
@@ -520,13 +526,10 @@ pub fn marks_kept_read_items_with_meta(
   let head = "chat:" + ws + "/"
   let asks : Array[MarksKeptAsk] = []
   for e in entries {
-    let key = e.0
-    if !key.starts_with(head) { continue }
-    let rest = key.slice(head.length(), key.length())
-    let slash = rest.index_of("/")
-    if slash <= 0 || slash == rest.length() - 1 { continue }
-    let named = rest.slice(slash + 1, rest.length())
-    asks.push(MarksKeptAsk::{ key, address: ws + "/" + rest.slice(0, slash), named, thread_of: marks_kept_thread_of(named), at: e.1, seq: e.2 })
+    match marks_kept_parse_ws_key(e.0, head, ws) {
+      Some((address, named, thread_of)) => asks.push(MarksKeptAsk::{ key: e.0, address, named, thread_of, at: e.1, seq: e.2 })
+      None => ()
+    }
   }
   let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
   let mut moved : Option[Bool] = None
@@ -613,7 +616,7 @@ pub fn marks_kept_read_items_with_meta(
     match found[i] {
       Some(f) => {
         let a = asks[i]
-        batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, f.state.change_thread))
+        batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, match f.state.change_thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }))
         let assigned = match assigned_keys {
           Some(m) => m.get(a.key).unwrap_or(false)
           None => false
@@ -640,6 +643,16 @@ struct MarksKeptFound {
 /// The prefix a kept row of language `lang` is keyed under (`chat_row.key`): listed rows' and those of chats kept read.
 fn marks_kept_prefix(lang : String) -> String {
   store::LISTED_CHAT_KEY_PREFIX + lang + "/"
+}
+
+/// Stage 1 of `marks_kept_rows`: probe `chat_row` only (zero `chat` B-tree open on hits).
+pub fn sql_marks_kept_by_keys_state() -> String {
+  "SELECT j.key, r.state FROM json_each(?1) AS j CROSS JOIN chat_row AS r ON r.station IS (j.value->>0) AND r.id IS (j.value->>1) WHERE instr(r.key, ?2) = 1 AND r.state IS NOT NULL"
+}
+
+/// Stage 2 of `marks_kept_rows`: probe `chat` only for keys absent from `chat_row` (or missing `r.state`).
+pub fn sql_marks_kept_by_keys_miss() -> String {
+  "SELECT j.key, c.json, c.unread FROM json_each(?1) AS j CROSS JOIN chat AS c ON c.station IS (j.value->>0) AND c.archived = 0 AND c.id IS (j.value->>1)"
 }
 
 /// `marks_kept_rows`' statement by id where `chat_row` stands, `?1` the keys `[[station, id], …]`, `?2` the language's
@@ -786,14 +799,40 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
   }
   let by_key : Map[String, MarksKeptFound] = Map::new()
   if key_arr.length() > 0 {
+    let hit_state : Array[Bool] = []
+    for _ in 0..<key_arr.length() { hit_state.push(false) }
     let rows : Array[(Int, Option[String], Option[String], Option[Int], Bool)] = []
-    match db.query_each(sql_marks_kept_by_keys(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(key_arr))), sql::SqlParam::Text(prefix)], fn(r : sql::SqlRow) -> Bool {
-      let unread = match r.col_opt_int64(3) { Some(n) => Some(n.to_int()); None => None }
-      rows.push((r.col_int(0), r.col_opt_text(1), r.col_opt_text(2), unread, !r.col_is_null(4)))
+    match db.query_each(sql_marks_kept_by_keys_state(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(key_arr))), sql::SqlParam::Text(prefix)], fn(r : sql::SqlRow) -> Bool {
+      let at = r.col_int(0)
+      if at >= 0 && at < hit_state.length() {
+        hit_state[at] = true
+        rows.push((at, r.col_opt_text(1), None, None, false))
+      }
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
+    }
+    let miss_arr : Array[base_codec::Json] = []
+    let miss_slots : Array[Int] = []
+    for i in 0..<key_arr.length() {
+      if !hit_state[i] {
+        miss_arr.push(key_arr[i])
+        miss_slots.push(i)
+      }
+    }
+    if miss_arr.length() > 0 {
+      match db.query_each(sql_marks_kept_by_keys_miss(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(miss_arr)))], fn(r : sql::SqlRow) -> Bool {
+        let mi = r.col_int(0)
+        if mi >= 0 && mi < miss_slots.length() {
+          let unread = match r.col_opt_int64(2) { Some(n) => Some(n.to_int()); None => None }
+          rows.push((miss_slots[mi], None, r.col_opt_text(1), unread, true))
+        }
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
     }
     for row in rows {
       let (at, kept, json, unread, has) = row
@@ -832,12 +871,15 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
-  for tk in by_thread.keys() {
-    match by_thread.get(tk) {
-      Some(c) => mks_collect_kept(c, once, fallback_seen, fallback_keys, lang)
-      None => ()
+  let collect_kept = fn(m : Map[String, MarksKeptCand]) {
+    for k in m.keys() {
+      match m.get(k) {
+        Some(c) => mks_collect_kept(c, once, fallback_seen, fallback_keys, lang)
+        None => ()
+      }
     }
   }
+  collect_kept(by_thread)
   let session_pairs : Array[(String, base_codec::Json)] = []
   for a in asks {
     if a.thread_of is None && !by_key.contains(a.address + "\u{1}" + a.named) { session_pairs.push((a.address, base_codec::json_str(a.named))) }
@@ -846,12 +888,7 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
-  for sk in by_session.keys() {
-    match by_session.get(sk) {
-      Some(c) => mks_collect_kept(c, once, fallback_seen, fallback_keys, lang)
-      None => ()
-    }
-  }
+  collect_kept(by_session)
   if fallback_keys.length() > 0 {
     let recs = match store::get_chats_by_keys(db, fallback_keys) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

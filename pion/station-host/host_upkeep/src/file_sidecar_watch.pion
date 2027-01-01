@@ -1,0 +1,799 @@
+// Single-fd multi-wd Linux inotify wrapper, live readiness/rebuild state, generation path helpers,
+// and root-confinement / live content verification helpers for `file_sidecar_worker.pion`.
+// Reuses `host_upkeep/native/memory_watch.c` (`hu_file_watch_*`, `hu_probe_*`).
+
+import "base_codec"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "jscase"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn hu_file_watch_open() -> Int
+extern "C" fn hu_file_watch_max_watches() -> Int
+extern "C" fn hu_file_watch_add(fd : Int, path : Ptr) -> Int
+extern "C" fn hu_file_watch_rm(fd : Int, wd : Int) -> Unit
+extern "C" fn hu_file_watch_drain(fd : Int, out_wds : Ptr, out_flags : Ptr, max_wds : Int, out_overflow : Ptr, data_wd : Int) -> Int
+extern "C" fn hu_file_watch_close(fd : Int) -> Unit
+extern "C" fn hu_file_watch_wake_open() -> Int
+extern "C" fn hu_file_watch_wake_signal(fd : Int) -> Unit
+extern "C" fn hu_file_watch_wake_drain(fd : Int) -> Unit
+extern "C" fn hu_probe_dir_err(path : Ptr) -> Int
+extern "C" fn hu_probe_file_read_err(dir : Ptr, name : Ptr) -> Int
+extern "C" fn hu_path_is_remote_fs(path : Ptr) -> Int
+
+let FILE_SIDECAR_DRAIN_CAP : Int = 4096
+let FILE_SIDECAR_ERR_ENOENT : Int = -2
+let FILE_SIDECAR_ERR_ENOTDIR : Int = -20
+let FILE_SIDECAR_ERR_EACCES : Int = -13
+let FILE_SIDECAR_ERR_EPERM : Int = -1
+let FILE_SIDECAR_FLAG_DIRTY : Int = 1
+let FILE_SIDECAR_FLAG_IGNORED : Int = 2
+
+struct FileSidecarLiveCell {
+  mut ready : Bool
+  mut watch_overflow : Bool
+  mut watch_capped : Bool
+  mut watch_cap_gen : Int
+  mut rebuild_requested : Bool
+  mut wake_fd : Int
+}
+
+pub struct FileSidecarLiveState {
+  cell : Mutex[FileSidecarLiveCell]
+}
+
+pub fn FileSidecarLiveState::new() -> FileSidecarLiveState {
+  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1 }) }
+}
+
+pub fn FileSidecarLiveState::set(self : FileSidecarLiveState, ready : Bool, watch_overflow : Bool, watch_capped~ : Bool = false) -> Unit {
+  self.cell.with_lock(fn(c) {
+    c.ready = ready
+    c.watch_overflow = watch_overflow
+    if c.watch_capped != watch_capped {
+      c.watch_capped = watch_capped
+      c.watch_cap_gen = c.watch_cap_gen + 1
+    }
+  })
+}
+
+pub fn FileSidecarLiveState::is_ready(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.ready })
+}
+
+pub fn FileSidecarLiveState::has_watch_overflow(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.watch_overflow })
+}
+
+pub fn FileSidecarLiveState::has_watch_capped(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.watch_capped })
+}
+
+pub fn FileSidecarLiveState::watch_cap_gen(self : FileSidecarLiveState) -> Int {
+  self.cell.with_lock(fn(c) { c.watch_cap_gen })
+}
+
+pub fn FileSidecarLiveState::cap_snapshot(self : FileSidecarLiveState) -> (Bool, Int) {
+  self.cell.with_lock(fn(c) { (c.watch_capped, c.watch_cap_gen) })
+}
+
+pub fn FileSidecarLiveState::attach_wake(self : FileSidecarLiveState, fd : Int) -> Unit {
+  self.cell.with_lock(fn(c) { c.wake_fd = fd })
+}
+
+pub fn FileSidecarLiveState::detach_wake(self : FileSidecarLiveState) -> Unit {
+  self.cell.with_lock(fn(c) { c.wake_fd = -1 })
+}
+
+pub fn FileSidecarLiveState::has_rebuild_requested(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.rebuild_requested })
+}
+
+pub fn FileSidecarLiveState::request_rebuild(self : FileSidecarLiveState) -> Unit {
+  self.cell.with_lock(fn(c) {
+    c.rebuild_requested = true
+    c.watch_overflow = true
+    if c.wake_fd >= 0 { unsafe { hu_file_watch_wake_signal(c.wake_fd) } }
+  })
+}
+
+pub fn FileSidecarLiveState::signal_wake(self : FileSidecarLiveState) -> Unit {
+  self.cell.with_lock(fn(c) {
+    if c.wake_fd >= 0 { unsafe { hu_file_watch_wake_signal(c.wake_fd) } }
+  })
+}
+
+pub fn FileSidecarLiveState::take_rebuild_requested(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) {
+    let was = c.rebuild_requested
+    c.rebuild_requested = false
+    was
+  })
+}
+
+pub let GLOBAL_FILE_SIDECAR_LIVE : FileSidecarLiveState = FileSidecarLiveState::new()
+
+pub enum EnsureWatch {
+  WatchedExisting
+  WatchedNew
+  Missing
+  Unreadable
+  Capped
+}
+
+pub struct FileSidecarWatchSet {
+  pub fd : Int
+  pub max_watches : Int
+  wd_to_path : Map[Int, String]
+  wd_extra_paths : Map[Int, Array[String]]
+  path_to_wd : Map[String, Int]
+  pub mut data_wd : Int
+  pub mut capped : Bool
+  pub mut last_err : Int
+}
+
+pub fn FileSidecarWatchSet::open(max_override~ : Int = 0) -> FileSidecarWatchSet {
+  let fd = unsafe { hu_file_watch_open() }
+  let raw_max = if max_override > 0 { max_override } else { unsafe { hu_file_watch_max_watches() } }
+  let max_w = if raw_max > 0 { raw_max } else { 1 }
+  FileSidecarWatchSet::{
+    fd,
+    max_watches: max_w,
+    wd_to_path: Map::new(),
+    wd_extra_paths: Map::new(),
+    path_to_wd: Map::new(),
+    data_wd: -1,
+    capped: fd < 0,
+    last_err: 0,
+  }
+}
+
+pub fn FileSidecarWatchSet::count(self : FileSidecarWatchSet) -> Int {
+  self.wd_to_path.length()
+}
+
+pub fn FileSidecarWatchSet::is_watching(self : FileSidecarWatchSet, path : String) -> Bool {
+  self.path_to_wd.contains(path)
+}
+
+fn fsw_remove_str(xs : Array[String], target : String) -> Array[String] {
+  let out : Array[String] = []
+  for x in xs {
+    if x != target { out.push(x) }
+  }
+  out
+}
+
+fn fsw_unlink_wd_path(self : FileSidecarWatchSet, path : String, wd : Int) -> Bool {
+  match self.wd_to_path.get(wd) {
+    None => true
+    Some(first) if first == path => {
+      match self.wd_extra_paths.get(wd) {
+        Some(xs) if xs.length() > 0 => {
+          let promoted = xs[0]
+          let rest = fsw_remove_str(xs, promoted)
+          self.wd_to_path.set(wd, promoted)
+          if rest.length() == 0 {
+            let _ = self.wd_extra_paths.remove(wd)
+          } else {
+            self.wd_extra_paths.set(wd, rest)
+          }
+          false
+        }
+        _ => {
+          let _ = self.wd_to_path.remove(wd)
+          let _ = self.wd_extra_paths.remove(wd)
+          if self.data_wd == wd { self.data_wd = -1 }
+          true
+        }
+      }
+    }
+    Some(_) => {
+      match self.wd_extra_paths.get(wd) {
+        Some(xs) => {
+          let rest = fsw_remove_str(xs, path)
+          if rest.length() == 0 {
+            let _ = self.wd_extra_paths.remove(wd)
+          } else {
+            self.wd_extra_paths.set(wd, rest)
+          }
+        }
+        None => ()
+      }
+      false
+    }
+  }
+}
+
+/// Ensure a watch is registered for `path` and verify its kernel `wd` matches the current inode.
+/// Multiple symlink-alias display paths may share one kernel `wd`; `Missing` (`ENOENT`/`ENOTDIR`)
+/// and `Unreadable` (`EACCES`/`EPERM`) never set `capped`. When `path` is replaced with a new
+/// inode (`old_wd != wd`), old directory and descendant watches are purged before registering `wd`.
+pub fn FileSidecarWatchSet::ensure(self : FileSidecarWatchSet, path : String, is_data~ : Bool = false) -> EnsureWatch {
+  if self.fd < 0 {
+    self.capped = true
+    return EnsureWatch::Capped
+  }
+  if path == "" {
+    return EnsureWatch::Missing
+  }
+  let old_wd_opt = self.path_to_wd.get(path)
+  if !is_data && old_wd_opt.is_none() && self.wd_to_path.length() >= self.max_watches {
+    self.capped = true
+    return EnsureWatch::Capped
+  }
+  let wd = unsafe { hu_file_watch_add(self.fd, path.as_cstr()) }
+  let _ = path.length()
+  if wd < 0 {
+    if wd == FILE_SIDECAR_ERR_ENOENT || wd == FILE_SIDECAR_ERR_ENOTDIR {
+      return EnsureWatch::Missing
+    }
+    if wd == FILE_SIDECAR_ERR_EACCES || wd == FILE_SIDECAR_ERR_EPERM {
+      return EnsureWatch::Unreadable
+    }
+    self.capped = true
+    self.last_err = wd
+    return EnsureWatch::Capped
+  }
+  match old_wd_opt {
+    Some(old_wd) if old_wd == wd => {
+      if is_data { self.data_wd = wd }
+      return EnsureWatch::WatchedExisting
+    }
+    Some(_) => self.rm_dir_prefix_except_wd(path, wd)
+    None => ()
+  }
+  match self.wd_to_path.get(wd) {
+    None => self.wd_to_path.set(wd, path)
+    Some(first) if first == path => ()
+    Some(_) => match self.wd_extra_paths.get(wd) {
+      Some(xs) => if !xs.contains(path) { xs.push(path) }
+      None => self.wd_extra_paths.set(wd, [path])
+    }
+  }
+  self.path_to_wd.set(path, wd)
+  if is_data { self.data_wd = wd }
+  EnsureWatch::WatchedNew
+}
+
+fn FileSidecarWatchSet::rm_dir_except_wd(self : FileSidecarWatchSet, path : String, skip_wd : Int) -> Unit {
+  if self.fd < 0 { return }
+  match self.path_to_wd.get(path) {
+    Some(wd) => {
+      let _ = self.path_to_wd.remove(path)
+      if fsw_unlink_wd_path(self, path, wd) && wd != skip_wd {
+        unsafe { hu_file_watch_rm(self.fd, wd) }
+      }
+    }
+    None => ()
+  }
+}
+
+fn FileSidecarWatchSet::rm_dir_prefix_except_wd(self : FileSidecarWatchSet, prefix : String, skip_wd : Int) -> Unit {
+  if self.fd < 0 || prefix == "" { return }
+  let slash = if prefix == "/" { "/" } else { prefix + "/" }
+  let drop : Array[String] = []
+  for p in self.path_to_wd.keys() {
+    if p == prefix || p.starts_with(slash) { drop.push(p) }
+  }
+  for p in drop { self.rm_dir_except_wd(p, skip_wd) }
+}
+
+pub fn FileSidecarWatchSet::rm_dir(self : FileSidecarWatchSet, path : String) -> Unit {
+  self.rm_dir_except_wd(path, -1)
+}
+
+pub fn FileSidecarWatchSet::rm_dir_prefix(self : FileSidecarWatchSet, prefix : String) -> Unit {
+  self.rm_dir_prefix_except_wd(prefix, -1)
+}
+
+/// Diff-sync watched paths: remove obsolete paths, add missing ones, never churn healthy watches.
+pub fn FileSidecarWatchSet::sync_diff(self : FileSidecarWatchSet, desired_paths : Array[String], data_path : String) -> Unit {
+  let keep : Map[String, Bool] = Map::new()
+  for p in desired_paths {
+    if p != "" { keep.set(p, true) }
+  }
+  if data_path != "" { keep.set(data_path, true) }
+  let drop : Array[String] = []
+  for p in self.path_to_wd.keys() {
+    if !keep.contains(p) { drop.push(p) }
+  }
+  for p in drop { self.rm_dir(p) }
+  if self.fd < 0 {
+    self.capped = true
+    return
+  }
+  let mut any_capped = false
+  if data_path != "" {
+    match self.ensure(data_path, is_data=true) {
+      EnsureWatch::Capped => any_capped = true
+      _ => ()
+    }
+  }
+  for p in desired_paths {
+    if p == "" { continue }
+    match self.ensure(p) {
+      EnsureWatch::Capped => any_capped = true
+      _ => ()
+    }
+  }
+  self.capped = any_capped
+}
+
+fn fsw_read_i32_le(buf : Bytes, off : Int) -> Int {
+  let b0 = buf[off].to_int() & 0xFF
+  let b1 = buf[off + 1].to_int() & 0xFF
+  let b2 = buf[off + 2].to_int() & 0xFF
+  let b3 = buf[off + 3].to_int() & 0xFF
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+/// Drain pending inotify events. Returns `(dirty_paths, config_dirty, queue_overflow, fatal)`.
+/// `IN_IGNORED` cleans only mappings whose `path_to_wd[p] == wd` and never triggers overflow.
+pub fn FileSidecarWatchSet::drain(self : FileSidecarWatchSet) -> (Array[String], Bool, Bool, Bool) {
+  let dirty : Array[String] = []
+  if self.fd < 0 { return (dirty, false, false, true) }
+  let wds_buf = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
+  let flags_buf = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
+  let ov_buf = Bytes::new(4)
+  let n = unsafe { hu_file_watch_drain(self.fd, bytes_data_ptr(wds_buf), bytes_data_ptr(flags_buf), FILE_SIDECAR_DRAIN_CAP, bytes_data_ptr(ov_buf), self.data_wd) }
+  if n < 0 { return (dirty, false, false, true) }
+  let q_ov = fsw_read_i32_le(ov_buf, 0) != 0
+  let mut cfg_dirty = false
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<n {
+    let wd = fsw_read_i32_le(wds_buf, i * 4)
+    let flag = fsw_read_i32_le(flags_buf, i * 4)
+    if flag == FILE_SIDECAR_FLAG_IGNORED {
+      match self.wd_to_path.get(wd) {
+        Some(p) => {
+          if self.path_to_wd.get(p) == Some(wd) { let _ = self.path_to_wd.remove(p) }
+          let _ = self.wd_to_path.remove(wd)
+        }
+        None => ()
+      }
+      match self.wd_extra_paths.get(wd) {
+        Some(xs) => {
+          for p in xs {
+            if self.path_to_wd.get(p) == Some(wd) { let _ = self.path_to_wd.remove(p) }
+          }
+          let _ = self.wd_extra_paths.remove(wd)
+        }
+        None => ()
+      }
+      if self.data_wd == wd { self.data_wd = -1 }
+    } else if flag == FILE_SIDECAR_FLAG_DIRTY {
+      if self.data_wd >= 0 && wd == self.data_wd {
+        cfg_dirty = true
+      }
+      match self.wd_to_path.get(wd) {
+        Some(p) => if !seen.contains(p) { seen.set(p, true); dirty.push(p) }
+        None => ()
+      }
+      match self.wd_extra_paths.get(wd) {
+        Some(xs) => {
+          for p in xs {
+            if !seen.contains(p) { seen.set(p, true); dirty.push(p) }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  (dirty, cfg_dirty, q_ov, false)
+}
+
+pub fn FileSidecarWatchSet::close(self : FileSidecarWatchSet) -> Unit {
+  if self.fd >= 0 { unsafe { hu_file_watch_close(self.fd) } }
+  self.wd_to_path.clear()
+  self.wd_extra_paths.clear()
+  self.path_to_wd.clear()
+  self.data_wd = -1
+}
+
+struct FileSidecarRootPair {
+  orig : String
+  real : String
+  dev : Int64
+  ino : Int64
+}
+
+fn file_sidecar_has_non_ascii(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() { if (b[i].to_int() & 0xFF) >= 0x80 { return true } }
+  false
+}
+
+fn file_sidecar_probe_dir_errno(path : String) -> Int {
+  let rc = unsafe { hu_probe_dir_err(path.as_cstr()) }
+  let _ = path.length()
+  rc
+}
+
+fn file_sidecar_probe_file_errno(dir : String, name : String) -> Int {
+  let rc = unsafe { hu_probe_file_read_err(dir.as_cstr(), name.as_cstr()) }
+  let _ = dir.length()
+  let _ = name.length()
+  rc
+}
+
+fn file_sidecar_path_is_remote(path : String) -> Bool {
+  let rc = unsafe { hu_path_is_remote_fs(path.as_cstr()) }
+  let _ = path.length()
+  rc != 0
+}
+
+fn file_sidecar_dedup_paths(paths : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths {
+    if p != "" && !seen.contains(p) {
+      seen.set(p, true)
+      out.push(p)
+    }
+  }
+  out
+}
+
+fn file_sidecar_root_covered(path : String, roots : Array[String]) -> Bool {
+  for r in roots {
+    if r == "/" || path == r || path.starts_with(r + "/") { return true }
+  }
+  false
+}
+
+fn file_sidecar_backoff_next(cur : Int64) -> Int64 {
+  if cur <= 0L { FILE_SIDECAR_RETRY_BASE_MS } else if cur * 2L > FILE_SIDECAR_RETRY_MAX_MS { FILE_SIDECAR_RETRY_MAX_MS } else { cur * 2L }
+}
+
+fn file_sidecar_open_ws_retry(w : World, stop : host_runtime::CancelToken, max_override : Int) -> Option[FileSidecarWatchSet] {
+  let mut retry = 0L
+  let mut logged = false
+  while !host_runtime::cancelled(stop) {
+    let ws = FileSidecarWatchSet::open(max_override=max_override)
+    if ws.fd >= 0 { return Some(ws) }
+    if !logged {
+      io_eprintln(w, "file_sidecar: inotify unavailable, backing off")
+      logged = true
+    }
+    retry = file_sidecar_backoff_next(retry)
+    stop.wait_ms(retry)
+  }
+  None
+}
+
+fn file_sidecar_open_reactor_retry(w : World, stop : host_runtime::CancelToken) -> Option[host_runtime::Reactor[Int]] {
+  let mut retry = 0L
+  let mut logged = false
+  while !host_runtime::cancelled(stop) {
+    match host_runtime::Reactor::open(w, stop) {
+      Ok(rx) => return Some(rx)
+      Err(_) => {
+        if !logged { io_eprintln(w, "file_sidecar: reactor unavailable, backing off"); logged = true }
+        retry = file_sidecar_backoff_next(retry)
+        stop.wait_ms(retry)
+      }
+    }
+  }
+  None
+}
+
+fn file_sidecar_track_recent(recent : Map[String, Int], paths : Array[String]) -> Unit {
+  for p in paths {
+    if p == "" { continue }
+    if recent.contains(p) {
+      recent.set(p, 0)
+    } else if recent.length() < FILE_SIDECAR_RECENT_CAP {
+      recent.set(p, 0)
+    } else {
+      let mut drop_k = ""
+      let mut drop_v = -1
+      for k in recent.keys() {
+        let v = recent[k]
+        if v > drop_v { drop_v = v; drop_k = k }
+      }
+      if drop_k != "" { let _ = recent.remove(drop_k) }
+      recent.set(p, 0)
+    }
+  }
+}
+
+fn file_sidecar_unlink_db_family(db_path : String) -> Unit {
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+}
+
+fn file_sidecar_active_gen(data : String) -> Int64 {
+  match builders_search::file_sidecar_active_path(data) {
+    Some(p) => builders_search::file_sidecar_parse_gen_name(file_search_basename(p)).unwrap_or(0L)
+    None => 0L
+  }
+}
+
+fn file_sidecar_next_gen(data : String) -> Int64 {
+  let mut hi = file_sidecar_active_gen(data)
+  match station_sys::read_dir(builders_search::file_sidecar_dir(data)) {
+    Some(names) => {
+      for nm in names {
+        match builders_search::file_sidecar_parse_gen_name(nm) {
+          Some(g) if g > hi => hi = g
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  hi + 1L
+}
+
+fn file_sidecar_cleanup_old_gens(data : String, keep_a : Int64, keep_b : Int64) -> Unit {
+  let dir = builders_search::file_sidecar_dir(data)
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for nm in names {
+        let base_nm = if nm.ends_with("-wal") || nm.ends_with("-shm") { nm.slice(0, nm.length() - 4) } else { nm }
+        match builders_search::file_sidecar_parse_gen_name(base_nm) {
+          Some(g) if g != keep_a && g != keep_b => {
+            if nm == base_nm {
+              file_sidecar_unlink_db_family(dir + "/" + nm)
+            } else {
+              let _ = station_sys::unlink(dir + "/" + nm)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn file_sidecar_cleanup_all(data : String) -> Unit {
+  let _ = station_sys::unlink(builders_search::file_sidecar_current_pointer(data))
+  file_sidecar_cleanup_old_gens(data, -1L, -1L)
+}
+
+fn file_sidecar_push_json_roots(jval : base_codec::Json, out : Array[String]) -> Unit {
+  match jval {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(p) if station_sys::is_abs_path(p) => out.push(p)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn file_sidecar_str_arr_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+/// Read configured roots and protected dirs; returns `None` if an existing `config.json` fails
+/// to read or parse so the worker preserves its last valid config instead of triggering a rebuild.
+fn file_sidecar_cfg_roots_checked(data : String, home_override~ : Option[String] = None) -> Option[(Array[String], Array[String])] {
+  let cfg_path = data + "/config.json"
+  let cfg_text = match host_shim::world() {
+    Some(w) => match host_native::station_text(w, cfg_path) {
+      Ok(t) => Some(t)
+      Err(_) => match station_sys::lstat_raw_err(cfg_path) {
+        Err(rc) if rc == FILE_SIDECAR_ERR_ENOENT || rc == FILE_SIDECAR_ERR_ENOTDIR => None
+        _ => return None
+      }
+    }
+    None => None
+  }
+  let parsed_opt = match cfg_text {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(cfg) => Some(cfg)
+      Err(_) => return None
+    }
+    None => None
+  }
+  let home = match home_override {
+    Some(h) => h
+    None => station_sys::homedir()
+  }
+  let protect = protected_search_dirs_from(data, cfg_text)
+  let raw : Array[String] = []
+  if home != "" { raw.push(home) }
+  match parsed_opt {
+    Some(cfg) => match base_codec::json_get(cfg, "drive") {
+      Some(drv) => {
+        match base_codec::json_get(drv, "roots") {
+          Some(v) => file_sidecar_push_json_roots(v, raw)
+          None => ()
+        }
+        match base_codec::json_get(drv, "workspaces") {
+          Some(Obj(entries)) => {
+            for pair in entries { file_sidecar_push_json_roots(pair.1, raw) }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  Some((builders_search::file_sidecar_normalize_roots(raw), protect))
+}
+
+/// Stream `dirs` shallow-first into `ws` without materializing all paths or a full `keep` map.
+fn file_sidecar_sync_watches_from_db(
+  ws : FileSidecarWatchSet,
+  db_path : String,
+  data_path : String,
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> Int {
+  let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) {
+    Ok(d) => d
+    Err(_) => return 0
+  }
+  if ws.path_to_wd.length() > 0 {
+    let seen : Map[String, Bool] = Map::new()
+    let _ = db.each_row_args("SELECT path FROM dirs", [], fn(cur : sql_db::RowCursor) -> Unit {
+      let p = cur.raw_str(0)
+      if p != "" && ws.path_to_wd.contains(p) { seen.set(p, true) }
+    })
+    let drop : Array[String] = []
+    for p in ws.path_to_wd.keys() {
+      if p != data_path && !seen.contains(p) { drop.push(p) }
+    }
+    for p in drop { ws.rm_dir(p) }
+  }
+  if ws.fd < 0 {
+    db.close()
+    ws.capped = true
+    return 0
+  }
+  let mut any_capped = false
+  if data_path != "" {
+    match ws.ensure(data_path, is_data=true) {
+      EnsureWatch::Capped => any_capped = true
+      _ => ()
+    }
+  }
+  let mut total = 0
+  let _ = db.each_row_args("SELECT path FROM dirs ORDER BY depth, dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
+    total = total + 1
+    if !any_capped {
+      let p = cur.raw_str(0)
+      if p != "" {
+        match ws.ensure(p) {
+          EnsureWatch::Capped => any_capped = true
+          _ => ()
+        }
+      }
+    }
+  })
+  db.close()
+  ws.capped = any_capped
+  total
+}
+
+fn file_sidecar_probe_active(
+  db_path : String,
+  cfg_roots : Array[String],
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> (Bool, Int) {
+  let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) {
+    Ok(d) => d
+    Err(e) => return (!e.contains("derived_pool_limit") && !builders_search::file_sidecar_is_nomem(e), 0)
+  }
+  let meta = match builders_search::file_sidecar_read_meta(db) {
+    Ok(m) => m
+    Err(e) => { db.close(); return (!builders_search::file_sidecar_is_nomem(e), 0) }
+  }
+  let mut dir_count = 0
+  let _ = db.each_row_args("SELECT COUNT(*) FROM dirs", [], fn(cur : sql_db::RowCursor) -> Unit {
+    dir_count = cur.raw_i64(0).to_int()
+  })
+  db.close()
+  let ver_ok = meta.get("format_version") == Some(builders_search::FILE_SIDECAR_FORMAT_VERSION)
+  let ready_ok = meta.get("ready") == Some("1")
+  let enc_cfg = builders_search::file_sidecar_encode_roots(cfg_roots)
+  let covered = meta.get("config_roots") == Some(enc_cfg)
+  (!ver_ok || !ready_ok || !covered, dir_count)
+}
+
+/// Resolve configured roots into display-path-deduplicated pairs (keeping symlink alias roots).
+/// When `skip_remote` is true, remote/FUSE roots are omitted so inotify never watches them.
+fn file_sidecar_resolve_root_pairs(
+  w : World,
+  raw_roots : Array[String],
+  skip_remote~ : Bool = false,
+  is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+) -> Array[FileSidecarRootPair] {
+  let out : Array[FileSidecarRootPair] = []
+  let seen : Map[String, Bool] = Map::new()
+  for raw in builders_search::file_sidecar_normalize_roots(raw_roots) {
+    if seen.contains(raw) { continue }
+    match station_sys::realpath(raw) {
+      Some(real) if real != "" => match fs::lstat(w, real) {
+        Ok(m) if m.kind is fs::FileKind::Dir => {
+          if skip_remote && (is_remote(raw) || is_remote(real)) { continue }
+          seen.set(raw, true)
+          out.push(FileSidecarRootPair::{ orig: raw, real, dev: m.dev.to_int64(), ino: m.ino.to_int64() })
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn file_sidecar_match_root(path : String, pairs : Array[FileSidecarRootPair]) -> Option[(FileSidecarRootPair, String)] {
+  let mut best : Option[(FileSidecarRootPair, String)] = None
+  let mut best_len = -1
+  for rp in pairs {
+    let matches = if rp.orig == "/" { path.starts_with("/") } else { path == rp.orig || path.starts_with(rp.orig + "/") }
+    if matches && rp.orig.length() > best_len {
+      let rel = if path.length() == rp.orig.length() {
+        ""
+      } else if rp.orig == "/" {
+        path.slice(1, path.length())
+      } else {
+        path.slice(rp.orig.length() + 1, path.length())
+      }
+      best_len = rp.orig.length()
+      best = Some((rp, rel))
+    }
+  }
+  best
+}
+
+fn file_sidecar_expected_real(rp : FileSidecarRootPair, rel : String) -> String {
+  if rel == "" { rp.real } else if rp.real == "/" { "/" + rel } else { rp.real + "/" + rel }
+}
+
+fn file_sidecar_verify_content_in_dir(dir : String, path : String, lower_words : Array[String]) -> Bool {
+  let name = file_search_basename(path)
+  if name == "" || name == "." || name == ".." { return false }
+  let lower_name = jscase::lower(name)
+  if contains_all_words(lower_name, lower_words) { return true }
+  let dh = match station_sys::open_dir_nofollow(dir) { Some(d) => d; None => return false }
+  let bytes_opt = dh.read_file_if_le(name, builders_search::FILE_SIDECAR_MAX_CONTENT_BYTES)
+  dh.close()
+  match bytes_opt {
+    Some(bytes) => {
+      for w in lower_words {
+        if file_sidecar_has_non_ascii(w) {
+          return contains_all_words(lower_name + "\n" + jscase::lower(bytes.to_string()), lower_words)
+        }
+      }
+      file_search_matches_entry_and_bytes(lower_name, bytes, lower_words)
+    }
+    None => false
+  }
+}
+
+pub fn file_sidecar_verify_content(path : String, lower_words : Array[String]) -> Bool {
+  file_sidecar_verify_content_in_dir(file_search_dirname(path), path, lower_words)
+}
+
+/// Verify parent resolves to its root's canonical path (allowing symlinked configured roots while
+/// blocking interior/ancestor symlink escapes), then verify content with `O_NOFOLLOW`.
+fn file_sidecar_verify_confined(pairs : Array[FileSidecarRootPair], path : String, lower_words : Array[String]) -> Bool {
+  let dir = file_search_dirname(path)
+  match file_sidecar_match_root(dir, pairs) {
+    Some((rp, rel)) => {
+      let exp_real = file_sidecar_expected_real(rp, rel)
+      match station_sys::realpath(dir) {
+        Some(got) if got == exp_real => file_sidecar_verify_content_in_dir(exp_real, path, lower_words)
+        _ => false
+      }
+    }
+    None => false
+  }
+}

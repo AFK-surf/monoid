@@ -551,42 +551,65 @@ fn copies_stop_plan(handover : Bool) -> (Bool, Int64) {
   if handover { (false, 200L) } else { (true, 2000L) }
 }
 
-// When the station's stop began: how long the sessions actor may still wait is counted from it (`STOP_LOCKS_MS`). The
-// first to say it stands.
-fn mark_stop_began(cell : Mutex[Int64], began : Int64) -> Unit {
-  let was = cell.lock()
-  if was == 0L { cell.set(began) }
-  cell.unlock()
+// When the station's stop began (µs), said on a stop word of its own (its id): how long the sessions actor may still wait
+// is counted from it (`STOP_LOCKS_MS`). The first to say it stands; the station's main thread alone says it.
+fn mark_stop_began(word : Int64, began : Int64) -> Unit {
+  let w = sql_db::stop_word_from_id(word)
+  if !unsafe { sql_db::stop_word_said(w) } { unsafe { sql_db::stop_word_say(w, at=began) } }
 }
 
 // The sessions actor told to stop, a write it waits with as it starts too. The one way to: a stop before the station
 // served (no `service_loop`) has said nowhere else when it began.
-fn tell_sessions_stop(began : Mutex[Int64], stop : host_runtime::CancelToken, startup_db_stop : Int64) -> Unit {
+fn tell_sessions_stop(began : Int64, stop : host_runtime::CancelToken, startup_db_stop : Int64) -> Unit {
   mark_stop_began(began, clock_monotonic_us())
   host_runtime::cancel(stop)
   host_sessions::wake()
   unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(startup_db_stop)) }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began_us : Option[Mutex[Int64]] = None) -> Result[Unit,String] {
-  let state = state_file(w,data + "/mesh/cloud.json")?
-  exporter.enabled.store(1)
-  let pid = exporter.pid
-  let cmds = exporter.cmds
-  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"]
-  let mut result : Result[Unit,String] = Ok(())
-  let mut stop_res : Result[Unit,String] = Ok(())
-  let ended : Channel[Result[Unit, String]] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    let stopping = exporter.stopping
-    let close_grace_ms = exporter.close_grace_ms
-    // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
-    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
-    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
+fn exporter_argv(w : World, data : String, reader : String) -> Result[Array[String], String] {
+  let state = state_file(w, data + "/mesh/cloud.json")?
+  Ok([reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"])
+}
+
+fn signal_exporter_stop(exporter : ExporterHandle, grace_ms : Int64, now_us : Int64) -> Int64 {
+  let grace = if grace_ms > 0L { grace_ms } else { 0L }
+  exporter.close_grace_ms.store(grace.to_int())
+  exporter.stopping.store(1)
+  exporter.cmds.close()
+  now_us + grace * 1000L
+}
+
+fn remaining_exporter_grace_ms(deadline_us : Int64, now_us : Int64) -> Int64 {
+  if deadline_us <= now_us { 0L } else { (deadline_us - now_us + 999L) / 1000L }
+}
+
+fn finish_exporter_shutdown(
+  ended : Channel[Result[Unit, String]],
+  pid : AtomicInt,
+  stopped : Bool,
+  deadline_us : Int64,
+  now_us : Int64,
+  kill_poll_ms : Int64,
+  max_kill_attempts : Int,
+  kill_fn : (Int) -> Unit,
+  warn_fn : (String) -> Unit,
+) -> Result[Unit, String] {
+  let rem_grace = remaining_exporter_grace_ms(deadline_us, now_us)
+  let mut stop_res = stop_exporter_shutdown(ended, pid, stopped, rem_grace, kill_poll_ms, max_kill_attempts, kill_fn, warn_fn)
+  if stop_res.is_err() {
+    let late = match ended.try_recv() { Ok(v) => v; Err(_) => None }
+    stop_res = reconcile_exporter_shutdown(stop_res, late, stopped, warn_fn)
+  }
+  stop_res
+}
+
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None, exporter_async_dl : Option[Array[Int64]] = None) -> Result[Unit,String] {
+  let begin_stop = fn() -> (Int64, Int64) {
     // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
     let began = clock_monotonic_us()
     if stop_began.length() > 0 { stop_began[0] = began }
-    if let Some(cell) = shutdown_began_us { mark_stop_began(cell, began) }
+    if let Some(word) = shutdown_began { mark_stop_began(word, began) }
     // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
     // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
     // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)
@@ -608,15 +631,39 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     let exporter_grace = grace_ms - (clock_monotonic_us() - drain_began + 999L) / 1000L
     copies.stop(handover=handover)
     host_runtime::cancel(token)
-    let grace = if exporter_grace > 0L { exporter_grace } else { 0L }
-    exporter.close_grace_ms.store(grace.to_int())
-    exporter.stopping.store(1)
-    exporter.cmds.close()
+    (began, if exporter_grace > 0L { exporter_grace } else { 0L })
+  }
+  match exporter_async_dl {
+    Some(dl) => {
+      let result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
+      let (began, grace) = begin_stop()
+      dl[0] = signal_exporter_stop(exporter, grace, clock_monotonic_us())
+      let copied = host_upkeep::stop_step(w, "copies", began)
+      if stop_began.length() > 1 { stop_began[1] = copied }
+      return result
+    }
+    None => ()
+  }
+  let argv = exporter_argv(w, data, reader)?
+  exporter.enabled.store(1)
+  let pid = exporter.pid
+  let cmds = exporter.cmds
+  let mut result : Result[Unit,String] = Ok(())
+  let mut stop_res : Result[Unit,String] = Ok(())
+  let ended : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let stopping = exporter.stopping
+    let close_grace_ms = exporter.close_grace_ms
+    // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
+    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
+    let (began, grace) = begin_stop()
+    let dl = signal_exporter_stop(exporter, grace, clock_monotonic_us())
     stop_res = stop_exporter_shutdown(
       ended,
       exporter.pid,
       host_runtime::cancelled(token),
-      grace,
+      remaining_exporter_grace_ms(dl, clock_monotonic_us()),
       200L,
       25,
       fn(p : Int) -> Unit {

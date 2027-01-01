@@ -1,0 +1,1356 @@
+// Shared local-first read helpers: single-source `confirmed_reads` sync, shared-list settled probe,
+// legacy-row unread masking (`reads_confirmed` / `reads_asked` / `local_only_sigs`), rate-limit wakeup
+// timer re-arming, mount-time alignment (preserving active backoff timers & draining ready reads),
+// and deferred terminal-state flushing (`revoked_*`, `pending_undo_threads`, `local_persist_fibers`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn ClientCore::set_confirmed_read_i64(self : ClientCore, st : String, thread : Int64, rn : Int64) -> Unit {
+  let mk = rr_mark_key_i64(st, thread)
+  self.read_recovery.confirmed_reads.set(mk, rn)
+  self.read_recovery.confirmed_reads_checked_absent.remove(mk)
+  match self.station_events(st) {
+    Some(ev) => ev.woke.reads_confirmed.set(thread, rn)
+    None => ()
+  }
+}
+
+/// Keep `read_recovery.confirmed_reads` and `ev.woke.reads_confirmed` strictly identical (P1-5).
+fn ClientCore::set_confirmed_read(self : ClientCore, st : String, thread : Int64, rn : Int64) -> Unit {
+  self.set_confirmed_read_i64(st, thread, rn)
+}
+
+fn ClientCore::clear_confirmed_read(self : ClientCore, st : String, thread : Int64) -> Unit {
+  let mk = rr_mark_key_i64(st, thread)
+  self.read_recovery.confirmed_reads.remove(mk)
+  self.read_recovery.confirmed_reads_checked_absent.remove(mk)
+  match self.station_events(st) {
+    Some(ev) => ev.woke.reads_confirmed.remove(thread)
+    None => ()
+  }
+}
+
+fn ClientCore::read_station_reachable(self : ClientCore, st : String) -> Bool {
+  self.station_transport_of(st).is_some() &&
+  !self.read_offline_now() &&
+  !self.station_down(st) &&
+  !self.station_confirm_pending(st) &&
+  self.can_read_station(st) &&
+  self.write_refused(st).is_none()
+}
+
+fn ClientCore::rr_station_auth_allowed(self : ClientCore, st : String, ws : String) -> Bool {
+  !self.membership.is_unauthenticated() &&
+  !self.membership.is_session_invalidated() &&
+  self.membership.is_workspace_readable(ws) &&
+  self.can_read_station(st) &&
+  (self.station_confirm_pending(st) || self.write_refused(st).is_none())
+}
+
+/// Whether the station's shared chat list has completed at least one committed pass with no read, slice,
+/// staged delta/snapshot, refetch, or pending marks in flight (P1-1). Never falls back to `shared_meta`
+/// (which standalone marks also write) or `shared_watermark`.
+fn ClientCore::station_shared_list_settled(self : ClientCore, st : String) -> Bool {
+  let ev = match self.station_events(st) { Some(e) => e; None => return false }
+  !ev.has_staged_shared() &&
+  !ev.shared_list_read &&
+  ev.woke.shared_slice_touched.is_none() &&
+  !ev.woke.shared_slice_draining &&
+  !ev.shared_refetch &&
+  !ev.marks_pending &&
+  ev.woke.shared_list_committed
+}
+
+/// Shared unread sequence for a modern shared row's `said` summary (SSOT: `views::shared_said_unread_seq`).
+fn shared_said_unread_seq(said : base_codec::Json, email : String, selves : Array[String], viewer_id : String = "") -> Int64 {
+  views::shared_said_unread_seq(said, email, viewer_id, selves)
+}
+
+/// Unified confirmed read floor inside burst `b`: `max(mem_conf, shared_mark('read', thread))` (P1-4).
+fn confirmed_read_floor_in_burst(b : sql::Burst, st : String, thread : Int64, mem_conf : Int64) -> sql::SqlResult[Int64] {
+  match read_shared_mark_i64_in_burst(b, st, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(dm)) => sql::SqlResult::Ok(if dm > mem_conf { dm } else { mem_conf })
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(mem_conf)
+  }
+}
+
+fn has_shared_sidecar_table(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.verified_tables.contains("shared_sidecar") { return sql::SqlResult::Ok(true) }
+  match store::row_typed(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shared_sidecar'", [], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(_)) => {
+      db.verified_tables.set("shared_sidecar", true)
+      sql::SqlResult::Ok(true)
+    }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(false)
+  }
+}
+
+fn has_shared_sidecar_table_in_burst(b : sql::Burst) -> sql::SqlResult[Bool] {
+  has_shared_sidecar_table(b.db)
+}
+
+fn legacy_sig_hash_hex(s : String) -> String {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L // 0xcbf29ce484222325
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * 1099511628211L
+  }
+  let digits = "0123456789abcdef"
+  let mut out = ""
+  for shift in [60, 56, 52, 48, 44, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4, 0] {
+    let idx = ((h >> shift) & 15L).to_int()
+    out += digits.slice(idx, idx + 1)
+  }
+  out
+}
+
+fn canonical_sig_json(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let keys : Array[String] = []
+      for p in fs { keys.push(p.0) }
+      for i in 1..<keys.length() {
+        let k = keys[i]
+        let mut idx = i
+        while idx > 0 && keys[idx - 1] > k {
+          keys[idx] = keys[idx - 1]
+          idx -= 1
+        }
+        keys[idx] = k
+      }
+      let out : Array[String] = []
+      for k in keys {
+        if let Some(v) = base_codec::json_get(j, k) {
+          out.push(base_codec::json_stringify(base_codec::json_str(k)) + ":" + canonical_sig_json(v))
+        }
+      }
+      "{" + out.join(",") + "}"
+    }
+    base_codec::Json::Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs { out.push(canonical_sig_json(x)) }
+      "[" + out.join(",") + "]"
+    }
+    _ => base_codec::json_stringify(j)
+  }
+}
+
+fn canonical_sig_last_json(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let keys : Array[String] = []
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if k == "seq" {
+          match v {
+            base_codec::Json::Null => continue
+            base_codec::Json::Num(nv, _) if nv <= 0.0 => continue
+            _ => ()
+          }
+        }
+        if !keys.contains(k) { keys.push(k) }
+      }
+      keys.sort()
+      let out : Array[String] = []
+      for k in keys {
+        if let Some(v) = base_codec::json_get(j, k) {
+          out.push(base_codec::json_stringify(base_codec::json_str(k)) + ":" + canonical_sig_json(v))
+        }
+      }
+      "{" + out.join(",") + "}"
+    }
+    _ => canonical_sig_json(j)
+  }
+}
+
+/// Deterministic key-order-independent per-row activity fingerprint for NULL-seq legacy rows (P1-5 / P2-5):
+/// prefers stable message IDs (`last.id`/`last.clientKey`/`last.idem`), else hashes canonical sorted JSON.
+fn legacy_row_activity_sig(row_json : base_codec::Json, ord_i64 : Int64) -> String {
+  let la = match j_opt_int64(row_json, "lastActiveAt") {
+    Some(v) => v
+    None => j_int64(row_json, "lastActive")
+  }
+  let last_s = match base_codec::json_get(row_json, "last") {
+    Some(lj) => match j_opt_str(lj, "id") {
+      Some(s) if s.length() > 0 => "id:" + s
+      _ => match j_opt_str(lj, "clientKey") {
+        Some(s) if s.length() > 0 => "ck:" + s
+        _ => match j_opt_str(lj, "idem") {
+          Some(s) if s.length() > 0 => "idem:" + s
+          _ => canonical_sig_last_json(lj)
+        }
+      }
+    }
+    None => ""
+  }
+  ord_i64.to_string() + ":" + la.to_string() + ":" + last_s.length().to_string() + ":" + legacy_sig_hash_hex(last_s)
+}
+
+fn ClientCore::shared_viewer_identity_in_burst(self : ClientCore, b : sql::Burst, st : String) -> sql::SqlResult[(String, String, Array[String])] {
+  let vid = self.viewer_marks.sub
+  match shared_rows_viewer(b.db, st) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => sql::SqlResult::Ok((v.me, vid, v.selves))
+    sql::SqlResult::Ok(None) => match self.station_events(st) {
+      Some(ev) => match ev.shared_viewer {
+        Some(v) => sql::SqlResult::Ok((v.me, vid, v.selves))
+        None => sql::SqlResult::Ok((ev.answered_as(), vid, []))
+      }
+      None => sql::SqlResult::Ok((self.events.viewer_email, vid, []))
+    }
+  }
+}
+
+let SHARED_THREAD_ROWS_SQL : String =
+"SELECT s.id, s.said, c.json, c.unread, c.tone FROM chat AS c CROSS JOIN shared_sidecar AS s ON s.station = c.station AND s.id = c.id WHERE c.station = ?1 AND c.thread = ?2 AND c.thread IS NOT NULL AND c.archived = 0"
+
+fn row_is_unread_for_read(unread_col : Option[Int64], row_json : base_codec::Json, viewer_read~ : Option[Int64] = None) -> Bool {
+  match unread_col {
+    Some(v) => v != 0L
+    None => match viewer_read {
+      Some(rm) if rm >= 0L => positive_last_seq(row_json).unwrap_or(0L) > rm
+      _ => match base_codec::json_get(row_json, "unread") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+    }
+  }
+}
+
+fn positive_last_seq(row_json : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(row_json, "last") {
+    Some(last_j) => match j_opt_int64(last_j, "seq") {
+      Some(s) if s > 0L => Some(s)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Raw NULL-seq unread predicate (no `json_valid` wrapper): a malformed `json` row with `unread != 0` raises
+/// a SQL error so read rollback/replay aborts and retries instead of silently dropping pending state.
+let NULL_SEQ_RAW_UNREAD_PRED : String = store::SQL_CHAT_UNREAD_PRED + " AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
+
+/// R13 P1-5 / R21 P1-2: targeted probe checking whether a focused `sess` row is currently an active non-shared unread NULL-seq row.
+/// Uses the same merged row-identity predicate as `resolve_target_chat_row_id_db` (`session` or `json.session`, else `id` when unsessioned).
+fn ClientCore::session_is_unread_null_seq(self : ClientCore, st : String, thread : Int64, sess : Option[String], row_target : Option[ReadRowTarget] = None) -> Bool {
+  let rt = match row_target {
+    Some(ReadRowTarget::ExplicitId(id)) if id.length() > 0 => ReadRowTarget::ExplicitId(id)
+    Some(ReadRowTarget::UniqueSession(s)) if s.length() > 0 => ReadRowTarget::UniqueSession(s)
+    Some(_) => return false
+    None => match sess { Some(s) if s.length() > 0 => ReadRowTarget::UniqueSession(s); _ => return false }
+  }
+  if self.db.is_closed() { return false }
+  let matched = match resolve_target_chat_row_id_db(self.db, st, thread, rt) {
+    sql::SqlResult::Ok(Some(id)) => id
+    _ => return false
+  }
+  let sql_sc = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id) LIMIT 1"
+  let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(matched)]
+  match store::row_typed(self.db, sql_sc, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(Some(_)) => true
+    sql::SqlResult::Ok(None) => false
+    sql::SqlResult::Err(e) => {
+      if !e.to_string().contains("no such table") { return false }
+      let sql_plain = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " LIMIT 1"
+      store::row_typed(self.db, sql_plain, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) is sql::SqlResult::Ok(Some(_))
+    }
+  }
+}
+
+/// R13 P1-8: clear active unread non-shared NULL-seq rows matching `sigs` inside an existing burst tx.
+fn clear_replayed_null_seq_rows_matching_sigs_in_burst(
+  b : sql::Burst,
+  st : String,
+  thread : Int64,
+  sigs : Map[String, Map[String, Bool]],
+) -> sql::SqlResult[Array[String]] {
+  if !sig_set_non_empty(sigs) { return sql::SqlResult::Ok([]) }
+  let sql_sc = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)]
+  let cands = match store::rows_typed(b.db, sql_sc, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => {
+      if !e.to_string().contains("no such table") { return sql::SqlResult::Err(e) }
+      let sql_plain = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED
+      match store::rows_typed(b.db, sql_plain, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
+        sql::SqlResult::Ok(xs) => xs
+        sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
+      }
+    }
+  }
+  let match_ids : Array[String] = []
+  for c in cands {
+    let sig = legacy_row_activity_sig(shared_object_of_text(c.1), c.2)
+    if sig_set_contains(sigs, c.0, sig) && !match_ids.contains(c.0) { match_ids.push(c.0) }
+  }
+  if match_ids.length() == 0 { return sql::SqlResult::Ok([]) }
+  match clear_selected_chat_ids_in_burst(b, st, thread, match_ids) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(match_ids)
+  }
+}
+
+/// R13 P1-8 / P2-3: cold-start batch sweep across all tracked threads per station (1 SELECT + 1 clear tx per station).
+fn ClientCore::batch_sweep_replayed_null_seq_rows(
+  self : ClientCore,
+  db0 : sql::Sql,
+  sweep_by_station : Map[String, Map[Int64, Map[String, Map[String, Bool]]]],
+) -> sql::SqlResult[Unit] {
+  if sweep_by_station.length() == 0 || db0.is_read_only() || db0.is_closed() { return sql::SqlResult::Ok(()) }
+  let sql_sc = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let sql_plain = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED
+  for st in sweep_by_station.keys() {
+    let by_th = match sweep_by_station.get(st) { Some(m) => m; None => continue }
+    let th_js : Array[base_codec::Json] = []
+    for th in by_th.keys() { th_js.push(base_codec::json_int64(th)) }
+    if th_js.length() == 0 { continue }
+    let arr_s = base_codec::json_stringify(base_codec::json_arr(th_js))
+    let params = [sql::SqlParam::Text(st), sql::SqlParam::Text(arr_s)]
+    let cands = match store::rows_typed(db0, sql_sc, params, fn(r : sql::SqlRow) -> (Int64, String, String, Int64) { (r.col_int64(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3).unwrap_or(0L)) }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => {
+        if !e.to_string().contains("no such table") { return sql::SqlResult::Err(e) }
+        match store::rows_typed(db0, sql_plain, params, fn(r : sql::SqlRow) -> (Int64, String, String, Int64) { (r.col_int64(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3).unwrap_or(0L)) }) {
+          sql::SqlResult::Ok(xs) => xs
+          sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
+        }
+      }
+    }
+    let matched_by_th : Map[Int64, Map[String, Bool]] = Map::new()
+    let all_ids_set : Map[String, Bool] = Map::new()
+    for c in cands {
+      let sigs = match by_th.get(c.0) { Some(m) => m; None => continue }
+      let sig = legacy_row_activity_sig(shared_object_of_text(c.2), c.3)
+      if sig_set_contains(sigs, c.1, sig) {
+        let sm = match matched_by_th.get(c.0) { Some(m) => m; None => { let m : Map[String, Bool] = Map::new(); matched_by_th.set(c.0, m); m } }
+        sm.set(c.1, true)
+        all_ids_set.set(c.1, true)
+      }
+    }
+    if all_ids_set.length() == 0 { continue }
+    let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for th in matched_by_th.keys() {
+        let ids : Array[String] = []
+        if let Some(sm) = matched_by_th.get(th) { for id in sm.keys() { ids.push(id) } }
+        if let sql::SqlResult::Err(e) = clear_selected_chat_ids_in_burst(b, st, th, ids) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(())
+    })
+    if let sql::SqlResult::Err(e) = tx_res { return sql::SqlResult::Err(e) }
+    let m_th_js : Array[base_codec::Json] = []
+    for th in matched_by_th.keys() { m_th_js.push(base_codec::json_int64(th)) }
+    let th_reads : Map[Int64, (Int, Int)] = Map::new()
+    if m_th_js.length() > 0 {
+      let m_arr_s = base_codec::json_stringify(base_codec::json_arr(m_th_js))
+      if let sql::SqlResult::Ok(trs) = store::rows_typed(
+        db0,
+        "SELECT id, read, unread FROM thread WHERE station = ?1 AND id IN (SELECT value FROM json_each(?2))",
+        [sql::SqlParam::Text(st), sql::SqlParam::Text(m_arr_s)],
+        fn(r : sql::SqlRow) -> (Int64, Int, Int) { (r.col_int64(0), rr_clamp_i32(r.col_opt_int64(1).unwrap_or(0L)), rr_clamp_i32(r.col_opt_int64(2).unwrap_or(0L))) },
+      ) {
+        for tr in trs { th_reads.set(tr.0, (tr.1, tr.2)) }
+      }
+    }
+    let all_ids : Array[String] = []
+    for id in all_ids_set.keys() { all_ids.push(id) }
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    for id in all_ids { self.mark_row_dirty(st, id) }
+    for th in matched_by_th.keys() {
+      let (rd, un) = th_reads.get(th).unwrap_or((0, 0))
+      if th >= -2147483648L && th <= 2147483647L {
+        self.outbox.tell(CoreEvent::ThreadReadChanged(st, th.to_int(), rd, un))
+      }
+    }
+    self.push_read_affected_subs(st, ws, known_ids=Some(all_ids))
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Thin wrapper delegating to `collect_covered_unread_in_burst` + `clear_covered_plan_in_burst` (unified Round 10).
+fn ClientCore::clear_thread_chat_covered_in_burst(self : ClientCore, b : sql::Burst, st : String, thread : Int64, n : Int64, strict_null : Bool = false, local_pending : Int64 = 0L) -> sql::SqlResult[store::ChatUnreadCleared] {
+  match self.station_events(st) {
+    Some(ev) => ev.clear_thread_chat_covered_in_burst(b, st, thread, n, strict_null=strict_null, local_pending=local_pending)
+    None => {
+      let (me, vid, selves) = match self.shared_viewer_identity_in_burst(b, st) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(triple) => triple
+      }
+      let rk = rr_thread_key_i64(st, thread)
+      let plan = match collect_covered_unread_in_burst(
+        b, st, thread, n, ReadCoverageMode::ConfirmOrEvent, me, selves, viewer_id=vid,
+        clicked_sigs=self.read_recovery.clicked_sigs.get(rk),
+        local_only_sigs=self.read_recovery.local_only_sigs.get(rk),
+        confirmed_null_sigs=self.read_recovery.confirmed_null_sigs.get(rk),
+        scoped_up_to=self.read_recovery.null_scoped_up_to.get(rk),
+        strict_null=strict_null,
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(p) => p
+      }
+      clear_covered_plan_in_burst(b, st, thread, n, plan)
+    }
+  }
+}
+
+fn ClientCore::clear_thread_unread_with_shared_in_burst(self : ClientCore, b : sql::Burst, st : String, thread : Int64, n : Int64) -> sql::SqlResult[store::ChatUnreadCleared] {
+  self.clear_thread_chat_covered_in_burst(b, st, thread, n)
+}
+
+/// Flush pending `Retry-After` wall deadlines (meta-only) before switching accounts/stopping (R14 P2-4).
+fn ClientCore::flush_pending_read_rate_limits(self : ClientCore) -> Unit {
+  if self.read_recovery.pending_rl_persist.length() == 0 || self.db.is_read_only() || self.db.is_closed() { return }
+  let flushed : Array[String] = []
+  let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for rk in self.read_recovery.pending_rl_persist.keys() {
+      let rl_w = match self.read_recovery.pending_rl_persist.get(rk) { Some(v) => v; None => continue }
+      let sep = rk.index_of("\u{01}")
+      if sep <= 0 { continue }
+      let st = rk.slice(0, sep)
+      let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => continue }
+      let entry = match read_asked_get_in_burst(b, st, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+        sql::SqlResult::Ok(_) => { flushed.push(rk); continue }
+      }
+      if entry.pending.is_none() { flushed.push(rk); continue }
+      entry.rate_limit_until_wall_ms = match entry.rate_limit_until_wall_ms { Some(prev) if prev >= rl_w => Some(prev); _ => Some(rl_w) }
+      if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, st, th, entry) { return sql::SqlResult::Err(e) }
+      flushed.push(rk)
+    }
+    sql::SqlResult::Ok(())
+  })
+  if tx_res is sql::SqlResult::Ok(()) {
+    for rk in flushed { self.read_recovery.pending_rl_persist.remove(rk) }
+  }
+}
+
+/// Flush pending terminal writes for the outgoing account DB before switching accounts;
+/// if any remain unwritten (e.g. DB temporarily read-only/failing), stash them by old `sub` (P2-3 / R14 P2-4).
+fn ClientCore::flush_and_stash_read_terminals_for_old_db(self : ClientCore) -> Unit {
+  if !self.has_pending_read_mem_work() {
+    if let Some(old_sub) = self.db_account_sub {
+      if old_sub.length() > 0 && self.deferred_read_terminals_by_sub.contains(old_sub) {
+        self.deferred_read_terminals_by_sub.remove(old_sub)
+      }
+    }
+    return
+  }
+  self.sync_stashed_read_terminals_cold(None)
+}
+
+fn ClientCore::restore_stashed_read_terminals_for_sub(self : ClientCore, sub : String) -> Unit {
+  if !self.deferred_read_terminals_by_sub.contains(sub) { return }
+  self.sync_stashed_read_terminals_cold(Some(sub))
+}
+
+/// Collect stale unread row IDs for self-heal: legacy SQL + modern shared rows covered by `shared_said_unread_seq <= heal_seq` (P1-2).
+fn ClientCore::stale_unread_ids_with_shared(self : ClientCore, st : String, thread : Int64, heal_seq : Int64) -> sql::SqlResult[(Array[String], Bool)] {
+  let probe_params = [base_codec::json_int64(heal_seq), base_codec::json_str(st), base_codec::json_int64(thread)]
+  let mut had_blank_id = false
+  let ids : Array[String] = match self.db.all(store::sql_chat_stale_unread_ids(), params=probe_params) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let xs : Array[String] = []
+      for r in rows {
+        let id = sql::col_text(r, 0)
+        if id.length() == 0 { had_blank_id = true } else if !xs.contains(id) { xs.push(id) }
+      }
+      xs
+    }
+  }
+  let has_sc = match has_shared_sidecar_table(self.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  if has_sc {
+    let (me, selves) = match shared_rows_viewer(self.db, st) {
+      sql::SqlResult::Ok(Some(v)) => (v.me, v.selves)
+      _ => match self.station_events(st) {
+        Some(ev) => match ev.shared_viewer { Some(v) => (v.me, v.selves); None => (ev.answered_as(), []) }
+        None => (self.events.viewer_email, [])
+      }
+    }
+    match store::rows_typed(
+      self.db,
+      SHARED_THREAD_ROWS_SQL,
+      [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)],
+      fn(r : sql::SqlRow) -> (String, String, String, Option[Int64]) { (r.col_text(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3)) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(srows) => {
+        for sr in srows {
+          let row_j = if sr.3.is_none() { shared_object_of_text(sr.2) } else { base_codec::json_obj([]) }
+          if row_is_unread_for_read(sr.3, row_j) && shared_said_unread_seq(shared_object_of_text(sr.1), me, selves, viewer_id=self.viewer_marks.sub) <= heal_seq.to_int64() {
+            if sr.0.length() == 0 { had_blank_id = true } else if !ids.contains(sr.0) { ids.push(sr.0) }
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok((ids, had_blank_id))
+}
+
+fn ClientCore::set_local_only_sigs(self : ClientCore, st : String, thread : Int64, sigs : Map[String, Map[String, Bool]]) -> Unit {
+  let rk = rr_thread_key_i64(st, thread)
+  if !sig_set_non_empty(sigs) {
+    self.read_recovery.local_only_sigs.remove(rk)
+  } else {
+    self.read_recovery.local_only_sigs.set(rk, sig_set_clone(sigs))
+  }
+  match self.station_events(st) {
+    Some(ev) => if !sig_set_non_empty(sigs) {
+      ev.woke.reads_local_only_sigs.remove(thread)
+    } else {
+      ev.woke.reads_local_only_sigs.set(thread, sig_set_clone(sigs))
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::clear_local_only_sigs(self : ClientCore, st : String, thread : Int64) -> Unit {
+  self.read_recovery.local_only_sigs.remove(rr_thread_key_i64(st, thread))
+  match self.station_events(st) {
+    Some(ev) => ev.woke.reads_local_only_sigs.remove(thread)
+    None => ()
+  }
+}
+
+fn build_local_only_sigs(entry : ReadAskedEntry, max_n : Int64) -> Map[String, Map[String, Bool]] {
+  let out : Map[String, Map[String, Bool]] = Map::new()
+  for v in entry.clicked_versions {
+    if v.2 <= max_n { sig_set_add(out, v.0, v.1) }
+  }
+  for r in entry.rows {
+    if r.last_seq.is_none() {
+      if let (Some(cn), Some(s)) = (r.cleared_n, r.sig) {
+        if cn <= max_n { sig_set_add(out, r.id, s) }
+      }
+    }
+  }
+  out
+}
+
+fn ClientCore::merge_clicked_sigs(self : ClientCore, st : String, thread : Int64, rows : Array[ReadAskedRow]) -> Unit {
+  self.merge_clicked_sigs_core(st, thread, rows)
+}
+
+fn ClientCore::clear_clicked_sigs(self : ClientCore, st : String, thread : Int64) -> Unit {
+  self.clear_clicked_sigs_core(st, thread)
+}
+
+/// Remove/restore un-promoted late NULL-seq rows (`cleared_n == None`) when settling HTTP `404` (P1-5 / Bug B).
+/// Returns IDs of rows actually restored to `unread = 1` so live views can be refreshed immediately.
+fn restore_unpromoted_null_seq_rows_in_burst(b : sql::Burst, st : String, thread : Int64, entry : ReadAskedEntry) -> sql::SqlResult[Array[String]] {
+  let keep : Array[ReadAskedRow] = []
+  let restored : Array[String] = []
+  for r in entry.rows {
+    if r.has_seq && r.last_seq.is_none() && r.cleared_n.is_none() {
+      if let Some(expected_sig) = r.sig {
+        match store::row_typed(b.db, "SELECT json, CAST(ord AS INTEGER) FROM chat WHERE station = ? AND archived = 0 AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(r.id)], fn(cr : sql::SqlRow) -> (String, Int64) { (cr.col_text(0), cr.col_opt_int64(1).unwrap_or(0L)) }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some((cj, co))) => if legacy_row_activity_sig(shared_object_of_text(cj), co) != expected_sig { continue }
+          sql::SqlResult::Ok(None) => continue
+        }
+      }
+      let tone_j = match r.tone { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+      let ord_j = match r.ord_opt { Some(o) => base_codec::json_int64(o); None => base_codec::json_null() }
+      let bf_j = match r.base_floor { Some(bf) => base_codec::json_int64(bf); None => base_codec::json_null() }
+      match b.run(store::sql_chat_row_unread_again(), params=[tone_j, base_codec::json_str(st), base_codec::json_str(r.id), base_codec::json_int64(0L), base_codec::json_int64(thread), base_codec::json_null(), ord_j, bf_j, base_codec::json_int(r.prev_unread), base_codec::json_int(if r.prev_unread_is_null { 1 } else { 0 })]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => if n > 0 { restored.push(r.id) }
+      }
+    } else {
+      keep.push(r)
+    }
+  }
+  if keep.length() != entry.rows.length() {
+    entry.rows.clear()
+    for r in keep { entry.rows.push(r) }
+  }
+  sql::SqlResult::Ok(restored)
+}
+
+fn ClientCore::notify_restored_null_seq_rows(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  restored_ids : Array[String],
+  pre_chat : store::DbGuard,
+  observed : Int64,
+  writes : Int64,
+) -> Unit {
+  if restored_ids.length() == 0 { return }
+  let restored_map : Map[String, Map[String, Bool]] = Map::new()
+  let ids_m : Map[String, Bool] = Map::new()
+  let undone_rows : Array[(String, String, Int64)] = []
+  for id in restored_ids { ids_m.set(id, true); undone_rows.push((st, id, thread)) }
+  restored_map.set(st, ids_m)
+  let post_chat = store::DbGuard::new(["chat"], require_trusted=false)
+  if pre_chat.same_epoch(self.db) && post_chat.settle(self.db) != store::DbSettle::Unusable && post_chat.is_valid() {
+    self.opened_over_undo_unread(restored_map, undone_rows, pre_chat.gen_at(0), post_chat.gen_at(0), observed, writes)
+  } else {
+    self.opened_over_undo_unread(restored_map, undone_rows, -1L, -1L, observed, writes)
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  self.mark_thread_rows_dirty_i64(st, thread)
+  self.tell_rows_read(st, thread)
+  self.push_read_affected_subs(st, ws, thread=thread, known_ids=Some(restored_ids))
+}
+
+/// Purge matching entries from any pre-migration legacy single-key `"read-asked"` row inside a deletion tx,
+/// keeping surviving elements verbatim so `seq`/`ord`/`target`/`mode` are never stripped (P2-2).
+fn read_asked_purge_legacy_in_burst(b : sql::Burst, drop : (String) -> Bool) -> sql::SqlResult[Unit] {
+  let raw = match b.all(store::sql_meta_get(), params=[base_codec::json_str(READ_ASKED_LEGACY_KEY)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(())
+  }
+  let items = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return sql::SqlResult::Ok(())
+  }
+  let rest : Array[base_codec::Json] = []
+  for item in items {
+    match item {
+      base_codec::Json::Arr(ps) if ps.length() >= 1 => match ps[0] {
+        base_codec::Json::Str(st) => if !drop(st) { rest.push(item) }
+        _ => rest.push(item)
+      }
+      _ => rest.push(item)
+    }
+  }
+  if rest.length() == items.length() { return sql::SqlResult::Ok(()) }
+  let res = if rest.length() == 0 {
+    b.run(store::sql_meta_delete(), params=[base_codec::json_str(READ_ASKED_LEGACY_KEY)])
+  } else {
+    b.run(store::sql_meta_put(), params=[base_codec::json_str(READ_ASKED_LEGACY_KEY), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rest)))])
+  }
+  match res { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()) }
+}
+
+/// Mask legacy viewer-shaped rows without `mineOf`/`said` inside burst `b`:
+/// 1) Confirmed reads (`max(mem_conf, shared_mark('read', th)) >= last.seq`) suppress stale `unread=1` with ZERO snapshot (P1-2 / P1-3).
+/// 2) NULL-seq rows under `local_only_sigs` or `clicked_sigs` suppress exact matching fingerprint with `keep_existing_snapshot = true` (Bug A).
+/// 3) Newer NULL-seq rows (different fingerprint vs `local_only_sigs`/`clicked_sigs`, or absent under pure `local_only`) stay `unread=1` while preserving existing snapshot (Bug B).
+/// 4) Returns `(unread, cleared_by_asked, keep_existing_snapshot, incoming_sig_opt, unified_base_floor_i64)`.
+fn mask_legacy_unread_in_burst(
+  b : sql::Burst,
+  station : String,
+  cid : String,
+  raw_unread : Option[Int64],
+  thread : Option[Int64],
+  merged : base_codec::Json,
+  ord_i64 : Int64,
+  reads_confirmed : Option[Map[Int64, Int64]],
+  reads_asked : Option[Map[Int64, Int64]],
+  reads_local_only : Option[Map[Int64, Int64]],
+  reads_local_only_sigs : Option[Map[Int64, Map[String, Map[String, Bool]]]],
+  reads_clicked_sigs : Option[Map[Int64, Map[String, Map[String, Int64]]]] = None,
+  confirmed_null_sig_match : Option[(Int64, String, String) -> Bool] = None,
+  mark_cache : Option[Map[Int64, Option[Int64]]] = None,
+) -> sql::SqlResult[(Option[Int64], Bool, Bool, Option[String], Int64)] {
+  // P2-5: zero `shared_mark` SELECTs when caller already performed shared projection.
+  if reads_confirmed.is_none() && reads_asked.is_none() {
+    return sql::SqlResult::Ok((raw_unread, false, false, None, 0L))
+  }
+  let th64 = match (raw_unread, thread) {
+    (Some(u), Some(t)) if u != 0L => t
+    _ => return sql::SqlResult::Ok((raw_unread, false, false, None, 0L))
+  }
+  let last_seq_opt : Option[Int64] = positive_last_seq(merged)
+  let mem_conf = match reads_confirmed { Some(cm) => cm.get(th64).unwrap_or(0L); None => 0L }
+  let mut conf_floor = mem_conf
+  if let Some(ls) = last_seq_opt {
+    if ls > 0L {
+      if conf_floor >= ls {
+        return sql::SqlResult::Ok((Some(0L), false, false, None, conf_floor))
+      }
+      // P1-3 / P2-5: check durable `shared_mark('read', th)` once per thread per batch when memory missed.
+      let disk_conf : Option[Int64] = match mark_cache {
+        Some(mc) => match mc.get(th64) {
+          Some(cached) => cached
+          None => {
+            let loaded = match read_shared_mark_in_burst(b, station, "read", th64.to_string()) {
+              Some(ms) => base_codec::parse_int64_str(ms)
+              None => None
+            }
+            mc.set(th64, loaded)
+            loaded
+          }
+        }
+        None => match read_shared_mark_in_burst(b, station, "read", th64.to_string()) {
+          Some(ms) => base_codec::parse_int64_str(ms)
+          None => None
+        }
+      }
+      if let Some(dm) = disk_conf {
+        if dm > conf_floor {
+          conf_floor = dm
+          if let Some(cm) = reads_confirmed { cm.set(th64, conf_floor) }
+        }
+      }
+      if conf_floor >= ls {
+        return sql::SqlResult::Ok((Some(0L), false, false, None, conf_floor))
+      }
+    }
+  }
+  if last_seq_opt.is_none() {
+    if let Some(matcher) = confirmed_null_sig_match {
+      let sig_c = legacy_row_activity_sig(merged, ord_i64)
+      if matcher(th64, cid, sig_c) {
+        return sql::SqlResult::Ok((Some(0L), false, true, None, 0L))
+      }
+    }
+  }
+  let asked_n = match reads_asked {
+    Some(m) => match m.get(th64) { Some(n) => n; None => return sql::SqlResult::Ok((raw_unread, false, false, None, 0L)) }
+    None => return sql::SqlResult::Ok((raw_unread, false, false, None, 0L))
+  }
+  let lo_floor = match reads_local_only { Some(lm) => lm.get(th64).unwrap_or(0L); None => 0L }
+  match last_seq_opt {
+    Some(ls) => if ls <= asked_n {
+      let eff_cf = match confirmed_read_floor_in_burst(b, station, th64, conf_floor) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => c
+      }
+      let bf = if lo_floor > eff_cf { lo_floor } else { eff_cf }
+      sql::SqlResult::Ok((Some(0L), true, false, None, bf))
+    } else {
+      sql::SqlResult::Ok((raw_unread, false, false, None, 0L))
+    }
+    None => {
+      if asked_n < 0L { return sql::SqlResult::Ok((raw_unread, false, false, None, 0L)) }
+      let sig = legacy_row_activity_sig(merged, ord_i64)
+      let click_map = match reads_clicked_sigs { Some(sm) => sm.get(th64); None => None }
+      let lo_map = match reads_local_only_sigs { Some(sm) => sm.get(th64); None => None }
+      let hit_click = match click_map { Some(m) => click_sig_allows(m, cid, sig, asked_n); None => false }
+      let hit_lo = match lo_map { Some(m) => sig_set_contains(m, cid, sig); None => false }
+      if hit_click || hit_lo {
+        return sql::SqlResult::Ok((Some(0L), false, true, None, 0L))
+      }
+      // P1-3: never suppress an unclicked unknown NULL-seq row while another read/row is in flight or local-only.
+      let has_any = (match click_map { Some(m) => click_sig_has_id(m, cid); None => false }) ||
+      (match lo_map { Some(m) => sig_set_has_id(m, cid); None => false })
+      sql::SqlResult::Ok((raw_unread, false, has_any, None, 0L))
+    }
+  }
+}
+
+/// Schedule a single backoff/rate-limit wakeup timer for `delay_ms` using the CURRENT `auth_gen`
+/// without incrementing `backoff_attempts` (used by `ensure_read_rate_limit_timer` and mount re-arming).
+fn ClientCore::schedule_read_timer_ms(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  rk : String,
+  delay_ms : Int,
+  is_rate_limit : Bool = false,
+) -> Unit {
+  let clamped = if delay_ms < 1 { 1 } else if delay_ms > READ_BACKOFF_MAX_MS { READ_BACKOFF_MAX_MS } else { delay_ms }
+  self.cancel_read_backoff(rk)
+  let my_bgen = self.read_recovery.next_backoff_gen
+  self.read_recovery.next_backoff_gen = my_bgen + 1L
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(ws)
+  let _ = is_rate_limit
+  let fib = self.rt.fork_quiet_named("chat-read-backoff:" + st + ":" + thread.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(clamped, fn(sex : effect::Exit[Unit]) -> Unit {
+      match self.read_recovery.backoff_fibers.get(rk) {
+        Some((g, _)) if g == my_bgen => {
+          self.read_recovery.backoff_fibers.remove(rk)
+          let now = self.rt.now()
+          if let Some(u) = self.read_recovery.rate_limit_until_ms.get(rk) { if now >= u { self.read_recovery.rate_limit_until_ms.remove(rk) } }
+          if let Some(u) = self.read_recovery.net_backoff_until_ms.get(rk) { if now >= u { self.read_recovery.net_backoff_until_ms.remove(rk) } }
+        }
+        _ => { fk(effect::Exit::Succeeded(())); return }
+      }
+      if sex is effect::Exit::Interrupted { fk(effect::Exit::Interrupted); return }
+      if self.account_epoch != epoch0 || self.run_epoch != run_epoch0 {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if self.auth.workspace_auth_gen(ws) != auth_gen0 {
+        if self.read_recovery.parked.get(rk).is_some() || self.read_recovery.queued_target.get(rk).is_some() {
+          self.cancel_read_backoff(rk)
+          self.read_recovery.backoff_attempts.remove(rk)
+          self.read_recovery.parked.remove(rk)
+          self.read_recovery.queued_target.remove(rk)
+          self.read_recovery.persisted_pending.remove(rk)
+          let ready = self.take_read_waiters_up_to(rk, 9223372036854775807L)
+          self.finish_denied_undo(st, ws, thread, rk)
+          self.sync_thread_read_overlay(st, thread)
+          deliver_read_waiters(ready, Err(protocol::CoreError::{ code: "auth_stale", message: "auth_stale" }), waiting=false)
+        }
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if self.read_recovery.parked.get(rk).is_none() || self.read_recovery.in_flight.get(rk).is_some() {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if self.read_backoff_active(rk, self.rt.now()) {
+        self.ensure_read_rate_limit_timer(st, thread, rk)
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      let confirm_pending = self.station_confirm_pending(st)
+      let denied = !self.can_read_station(st) || (!confirm_pending && self.write_refused(st).is_some())
+      if denied {
+        self.read_recovery.backoff_attempts.remove(rk)
+        self.read_recovery.parked.remove(rk)
+        self.read_recovery.queued_target.remove(rk)
+        self.read_recovery.persisted_pending.remove(rk)
+        let ready = self.take_read_waiters_up_to(rk, 9223372036854775807L)
+        self.finish_denied_undo(st, ws, thread, rk)
+        self.sync_thread_read_overlay(st, thread)
+        let err = if !self.can_read_station(st) { self.gate_err() } else { self.write_refused(st).unwrap_or(self.gate_err()) }
+        deliver_read_waiters(ready, Err(err), waiting=false)
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if self.station_transport_of(st).is_none() || self.read_offline_now() || self.station_down(st) || confirm_pending {
+        match self.rr_redirect_if_moved(st, thread) {
+          MoveRedirect::Redirected | MoveRedirect::RetryPending => ()
+          MoveRedirect::NotMoved => ()
+        }
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      self.rr_enqueue_ready(st, thread)
+      self.drain_station_reads(st)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  self.read_recovery.backoff_fibers.set(rk, (my_bgen, fib))
+}
+
+/// Ensure a live wakeup timer exists whenever `rate_limit_until_ms[rk]` (or `net_backoff_until_ms[rk]`)
+/// is still in the future on a reachable station (P1-3).
+fn ClientCore::ensure_read_rate_limit_timer(self : ClientCore, st : String, thread : Int64, rk : String) -> Unit {
+  if self.read_recovery.backoff_fibers.get(rk).is_some() { return }
+  if self.read_recovery.parked.get(rk).is_none() { return }
+  if !self.read_station_reachable(st) { return }
+  let now = self.rt.now()
+  let rl = self.read_recovery.rate_limit_until_ms.get(rk).unwrap_or(0L)
+  let nb = self.read_recovery.net_backoff_until_ms.get(rk).unwrap_or(0L)
+  let until = if rl > nb { rl } else { nb }
+  if until > now {
+    self.schedule_read_timer_ms(st, thread, rk, (until - now).to_int(), is_rate_limit=(rl >= nb && rl > now))
+  }
+}
+
+/// Shared denied-undo helper that registers `pending_undo_threads` if even `x=1` mark fails (P1-8).
+fn ClientCore::finish_denied_undo(self : ClientCore, st : String, ws : String, thread : Int64, rk : String, push_subs : Bool = true) -> Unit {
+  match self.undo_read_asked(only=Some((st, thread))) {
+    sql::SqlResult::Ok(undone) => {
+      self.cancel_undo_retry(rk)
+      self.read_recovery.pending_undo_threads.remove(rk)
+      self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)), push_subs=push_subs)
+    }
+    sql::SqlResult::Err(_) => {
+      if self.read_recovery.asked.get(rk).is_some() { let _ = self.mark_read_asked_refused_undo(st, thread, level=1) }
+      self.read_recovery.pending_undo_threads.set(rk, true)
+      self.schedule_pending_undo_retry(st, ws, thread, rk, true)
+      self.rollback_viewer_mark_read(st, ws, thread, checked_shared=false, push_subs=push_subs)
+    }
+  }
+}
+
+fn ClientCore::cancel_undo_retry(self : ClientCore, rk : String) -> Unit {
+  match self.read_recovery.undo_retry_fibers.get(rk) {
+    Some((_, fib)) => {
+      self.read_recovery.undo_retry_fibers.remove(rk)
+      fib.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::schedule_pending_undo_retry(self : ClientCore, st : String, ws : String, thread : Int64, rk : String, keep_lo : Bool, attempt : Int = 0) -> Unit {
+  if attempt >= READ_LOCAL_PERSIST_RETRY_MS.length() { return }
+  self.cancel_undo_retry(rk)
+  let delay_ms = READ_LOCAL_PERSIST_RETRY_MS[attempt]
+  let my_gen = self.read_recovery.next_backoff_gen
+  self.read_recovery.next_backoff_gen = my_gen + 1L
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let st_gen0 = self.read_recovery.station_gen.get(st).unwrap_or(0L)
+  let fib = self.rt.fork_quiet_named("chat-read-undo-retry:" + st + ":" + thread.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+      match self.read_recovery.undo_retry_fibers.get(rk) {
+        Some((g, _)) if g == my_gen => self.read_recovery.undo_retry_fibers.remove(rk)
+        _ => { fk(effect::Exit::Succeeded(())); return }
+      }
+      if sex is effect::Exit::Interrupted || self.account_epoch != epoch0 || self.run_epoch != run_epoch0 || self.read_recovery.station_gen.get(st).unwrap_or(0L) != st_gen0 {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if !self.read_recovery.pending_undo_threads.contains(rk) {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      match self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { s == st && t == thread }, only=Some((st, thread)), preserve_local_only=keep_lo) {
+        sql::SqlResult::Ok(undone) => {
+          self.read_recovery.pending_undo_threads.remove(rk)
+          self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)), preserve_local_only=keep_lo)
+          self.sync_thread_read_overlay(st, thread)
+        }
+        sql::SqlResult::Err(_) => self.schedule_pending_undo_retry(st, ws, thread, rk, keep_lo, attempt + 1)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  self.read_recovery.undo_retry_fibers.set(rk, (my_gen, fib))
+}
+
+fn ClientCore::read_thread_blocked_by_terminal(self : ClientCore, st : String, rk : String) -> Bool {
+  if self.read_recovery.revoked_all_pending { return true }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  if self.read_recovery.revoked_ws_pending.contains(ws) { return true }
+  self.read_recovery.pending_undo_threads.contains(rk)
+}
+
+/// Unified flush of all deferred terminal states (`revoked_all_pending`, `revoked_ws_pending`,
+/// `pending_undo_threads`, and unpersisted `local_persist_fibers`) before close/read/restore (P1-8).
+fn ClientCore::flush_pending_read_terminals(self : ClientCore) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() { return }
+  if self.read_recovery.revoked_all_pending {
+    if self.undo_read_asked(preserve_local_only=false) is sql::SqlResult::Ok(_) {
+      self.read_recovery.revoked_all_pending = false
+      self.read_recovery.revoked_ws_pending.clear()
+    } else {
+      return
+    }
+  }
+  for ws in self.read_recovery.revoked_ws_pending.keys() {
+    let res = self.undo_read_asked_if(
+      fn(s : String, _t : Int64) -> Bool { self.membership.station_workspace(s, fallback_ws=self.workspace) == ws },
+      preserve_local_only=false,
+    )
+    if res is sql::SqlResult::Ok(_) { self.read_recovery.revoked_ws_pending.remove(ws) }
+  }
+  for rk in self.read_recovery.pending_undo_threads.keys() {
+    let keep_lo = self.read_recovery.pending_undo_threads.get(rk).unwrap_or(true)
+    let sep = rk.index_of("\u{01}")
+    if sep <= 0 { self.read_recovery.pending_undo_threads.remove(rk); continue }
+    let st = rk.slice(0, sep)
+    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => { self.read_recovery.pending_undo_threads.remove(rk); continue } }
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    match self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { s == st && t == th }, only=Some((st, th)), preserve_local_only=keep_lo) {
+      sql::SqlResult::Ok(undone) => {
+        self.cancel_undo_retry(rk)
+        self.read_recovery.pending_undo_threads.remove(rk)
+        self.rollback_viewer_mark_read(st, ws, th, checked_shared=undone.contains((st, th)), preserve_local_only=keep_lo)
+        self.sync_thread_read_overlay(st, th)
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  for rk in self.read_recovery.pending_local_only_persist.keys() {
+    let sep = rk.index_of("\u{01}")
+    if sep <= 0 { self.read_recovery.pending_local_only_persist.remove(rk); continue }
+    let st = rk.slice(0, sep)
+    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => { self.read_recovery.pending_local_only_persist.remove(rk); continue } }
+    if self.read_thread_blocked_by_terminal(st, rk) { continue }
+    match self.read_recovery.local_only_reads.get(rk) {
+      Some(want) => {
+        if self.persist_read_asked_local_only(st, th, want) is sql::SqlResult::Ok(_) {
+          self.cancel_local_persist_retry(rk)
+          self.read_recovery.pending_local_only_persist.remove(rk)
+          self.read_recovery.asked.set(rk, true)
+          rr_track_thread(self.read_recovery, st, th)
+        }
+      }
+      None => {
+        self.cancel_local_persist_retry(rk)
+        self.read_recovery.pending_local_only_persist.remove(rk)
+      }
+    }
+  }
+}
+
+/// Permission-based `authGen` bump handler (Global or Workspace):
+/// - for Global (`ws_filter=None`), drops only workspaces where `!is_workspace_readable(ws)`;
+/// - parks matching `in_flight` reads (skipping unchanged `persisted_pending`);
+/// - re-arms surviving matching `backoff_fibers` with the NEW `auth_gen` (preserving remaining time);
+/// - enqueues immediately-due reads on reachable stations and calls `drain_station_reads(st)`.
+fn ClientCore::park_in_flight_reads_for_auth_bump(self : ClientCore, ws_filter : Option[String] = None) -> Unit {
+  let has_read_state = self.read_recovery.summary_due.length() > 0 ||
+  self.read_recovery.in_flight.length() > 0 ||
+  self.read_recovery.parked.length() > 0 ||
+  self.read_recovery.held_reads.length() > 0 ||
+  self.read_recovery.local_only_reads.length() > 0 ||
+  self.read_recovery.asked.length() > 0 ||
+  self.read_recovery.backoff_fibers.length() > 0 ||
+  self.read_recovery.threads_by_station.length() > 0 ||
+  self.read_recovery.station_queues.length() > 0
+  if !has_read_state {
+    if ws_filter.is_some() { return }
+    let mut any_bad = false
+    for st in self.station_event_keys() {
+      let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+      if !self.membership.is_workspace_readable(ws) { any_bad = true; break }
+    }
+    if !any_bad { return }
+  }
+  self.park_in_flight_reads_for_auth_bump_cold(ws_filter)
+}
+
+/// Handle a synchronous `auth_gen` change detected during `read_thread_reconciled` before sending PUT:
+/// - if account/db/run_epoch are intact and the station still has read/write permission, persist (if needed),
+///   park, settle `wid` with `Ok(waiting=true)`, and enqueue/drain if reachable;
+/// - otherwise: remove & settle `wid` with `Err(auth_stale)` so callers never hang.
+fn ClientCore::rr_handle_sync_reentry_auth(
+  self : ClientCore,
+  st : String,
+  ws : String,
+  thread : Int64,
+  rk : String,
+  read_seq : Int64,
+  wid : Int64,
+  epoch0 : Int64,
+  db0 : sql::Sql,
+  run_epoch0 : Int64,
+  mb0 : Int,
+  nm0 : Int,
+  known_thread : Option[Option[store::ThreadRecord]],
+  already_persisted : Bool,
+  from_attend : Bool = false,
+  null_scope : NullRowScope = NullRowScope::AllThread,
+) -> Unit {
+  let _ = (mb0, nm0)
+  let still_allowed = self.account_epoch == epoch0 &&
+  physical_equal(db0, self.db) &&
+  self.run_epoch == run_epoch0 &&
+  self.rr_station_auth_allowed(st, ws)
+  if !still_allowed {
+    if let Some(w) = self.rr_take_waiter(rk, wid) {
+      let cb = w.done
+      cb(Err(protocol::CoreError::{ code: "auth_stale", message: "auth_stale" }), false)
+    }
+    return
+  }
+  let mut pushed_ids : Array[String] = []
+  if !already_persisted {
+    match self.show_read_asked_ids(st, thread, read_seq, known_thread=known_thread, persist_target=true, null_scope=null_scope) {
+      sql::SqlResult::Ok((true, ids)) => {
+        self.read_recovery.asked.set(rk, true)
+        pushed_ids = ids
+      }
+      sql::SqlResult::Ok((false, _)) => ()
+      sql::SqlResult::Err(sql_e) => {
+        if let Some(w) = self.rr_take_waiter(rk, wid) {
+          let cb = w.done
+          cb(Err(protocol::CoreError::{ code: "sql_error", message: sql_e.to_string() }), false)
+        }
+        return
+      }
+    }
+  }
+  self.read_recovery.parked.set(rk, thread)
+  match self.read_recovery.queued_target.get(rk) {
+    Some(q) if q >= read_seq => ()
+    _ => self.read_recovery.queued_target.set(rk, read_seq)
+  }
+  if from_attend {
+    let prev_as = self.read_recovery.attend_sent.get(rk).unwrap_or(0L)
+    if read_seq > prev_as { self.read_recovery.attend_sent.set(rk, read_seq) }
+  }
+  if pushed_ids.length() > 0 { self.mark_thread_rows_dirty_i64(st, thread) }
+  self.sync_thread_read_overlay(st, thread)
+  if let Some(w) = self.rr_take_waiter(rk, wid) {
+    let cb = w.done
+    cb(Ok(read_seq), true)
+  }
+  if pushed_ids.length() > 0 && self.account_epoch == epoch0 && physical_equal(db0, self.db) && self.run_epoch == run_epoch0 {
+    self.push_read_affected_subs(st, ws, thread=thread, known_ids=Some(pushed_ids))
+    if self.account_epoch != epoch0 || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+      return
+    }
+  }
+  if self.read_station_reachable(st) {
+    self.rr_enqueue_ready(st, thread, priority=true)
+    self.drain_station_reads(st)
+  }
+}
+
+fn ClientCore::rr_take_waiter(self : ClientCore, rk : String, wid : Int64) -> Option[ReadCallWaiter] {
+  match self.read_recovery.waiters.get(rk) {
+    Some(ws) => {
+      let keep : Array[ReadCallWaiter] = []
+      let mut found : Option[ReadCallWaiter] = None
+      for w in ws {
+        if w.id == wid { found = Some(w) } else { keep.push(w) }
+      }
+      if keep.length() == 0 { self.read_recovery.waiters.remove(rk) } else { self.read_recovery.waiters.set(rk, keep) }
+      found
+    }
+    None => None
+  }
+}
+
+/// Collect modern `shared_sidecar` unread row IDs covered by `n` (`shared_said_unread_seq <= n`) for `2xx` atomic clear (P1-2).
+fn ClientCore::shared_unread_ids_covered(self : ClientCore, st : String, thread : Int64, n : Int64) -> Array[String] {
+  if self.db.is_closed() { return [] }
+  let has_sc = match has_shared_sidecar_table(self.db) {
+    sql::SqlResult::Ok(v) => v
+    _ => false
+  }
+  if !has_sc { return [] }
+  let (me, selves) = match shared_rows_viewer(self.db, st) {
+    sql::SqlResult::Ok(Some(v)) => (v.me, v.selves)
+    _ => match self.station_events(st) {
+      Some(ev) => match ev.shared_viewer { Some(v) => (v.me, v.selves); None => (ev.answered_as(), []) }
+      None => (self.events.viewer_email, [])
+    }
+  }
+  let legacy_covered : Map[String, Bool] = Map::new()
+  if let sql::SqlResult::Ok(lrows) = self.db.all(store::sql_chat_stale_unread_ids(), params=[base_codec::json_int64(n), base_codec::json_str(st), base_codec::json_int64(thread)]) {
+    for r in lrows { legacy_covered.set(sql::col_text(r, 0), true) }
+  }
+  match store::rows_typed(
+    self.db,
+    SHARED_THREAD_ROWS_SQL,
+    [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)],
+    fn(r : sql::SqlRow) -> (String, String, String, Option[Int64]) { (r.col_text(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3)) },
+  ) {
+    sql::SqlResult::Ok(srows) => {
+      let out : Array[String] = []
+      for sr in srows {
+        let row_j = if sr.3.is_none() { shared_object_of_text(sr.2) } else { base_codec::json_obj([]) }
+        if row_is_unread_for_read(sr.3, row_j) && !legacy_covered.contains(sr.0) && shared_said_unread_seq(shared_object_of_text(sr.1), me, selves, viewer_id=self.viewer_marks.sub) <= n { out.push(sr.0) }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+/// R13 P1-1: persist NULL-seq rows covered during `short_circuit_pos` self-heal inside the SAME tx as clearing `chat`.
+fn record_heal_null_seq_in_burst(
+  b : sql::Burst,
+  st : String,
+  thread : Int64,
+  pos : Int64,
+  lo_only : Bool,
+  null_rows : Array[ReadAskedRow],
+) -> sql::SqlResult[(Map[String, Map[String, Bool]], Map[String, Map[String, Bool]])] {
+  let saved_conf : Map[String, Map[String, Bool]] = Map::new()
+  let saved_lo : Map[String, Map[String, Bool]] = Map::new()
+  if null_rows.length() == 0 { return sql::SqlResult::Ok((saved_conf, saved_lo)) }
+  let entry = match read_asked_get_in_burst(b, st, thread) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+    sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+    sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+  }
+  if lo_only {
+    for r in null_rows {
+      let _ = entry.push_row_unique(r)
+      if let Some(s) = r.sig { let _ = entry.push_clicked_version(r.id, s, pos) }
+    }
+    entry.local_only = match entry.local_only { Some(old) if old >= pos => Some(old); _ => Some(pos) }
+    entry.masked = true
+    let lo_m = build_local_only_sigs(entry, entry.local_only.unwrap_or(pos))
+    merge_confirmed_sigs_into(saved_lo, lo_m)
+  } else {
+    let conf_map = confirmed_sigs_to_map(entry.confirmed_sigs)
+    for r in null_rows {
+      if let Some(s) = r.sig { sig_set_add(conf_map, r.id, s) }
+    }
+    entry.confirmed_sigs = map_to_confirmed_sigs(conf_map)
+    merge_confirmed_sigs_into(saved_conf, conf_map)
+  }
+  match read_asked_put_in_burst(b, st, thread, entry) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((saved_conf, saved_lo))
+  }
+}
+
+let RESOLVE_CHAT_ID_EXACT_SQL : String = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND id = ?3 LIMIT 1"
+let RESOLVE_CHAT_ID_MERGED_SQL : String = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3) OR ((session IS NULL OR session = '') AND (NOT json_valid(json) OR json_extract(json, '$.session') IS NULL OR json_extract(json, '$.session') = '') AND id = ?3)) LIMIT 2"
+
+/// R16 P1-2 / R20 P1-1 / R21 P1-2: resolve a `ReadRowTarget` strictly (`ExplicitId` matches `chat.id` only;
+/// `UniqueSession` runs a single `LIMIT 2` query matching `session`, `json.session`, or unsessioned `id`, returning `None` on ambiguity).
+fn resolve_target_chat_row_id_db(db : sql::Sql, st : String, thread : Int64, target : ReadRowTarget) -> sql::SqlResult[Option[String]] {
+  if db.is_closed() { return sql::SqlResult::Ok(None) }
+  match target {
+    ReadRowTarget::ThreadOnly => sql::SqlResult::Ok(None)
+    ReadRowTarget::ExplicitId(rid) => {
+      if rid.length() == 0 { return sql::SqlResult::Ok(None) }
+      store::row_typed(db, RESOLVE_CHAT_ID_EXACT_SQL, [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(rid)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
+    }
+    ReadRowTarget::UniqueSession(sess) => {
+      if sess.length() == 0 { return sql::SqlResult::Ok(None) }
+      match store::rows_typed(db, RESOLVE_CHAT_ID_MERGED_SQL, [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) if xs.length() == 1 => sql::SqlResult::Ok(Some(xs[0]))
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+/// R14 P2-5: cancel and schedule bounded automatic retry when `restore_persisted_reads_on_start` exits with `all_ok == false`.
+fn ClientCore::cancel_hydrate_retry(self : ClientCore) -> Unit {
+  match self.read_recovery.hydrate_retry_fiber {
+    Some((_, fib)) => {
+      self.read_recovery.hydrate_retry_fiber = None
+      fib.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::schedule_hydrate_retry(self : ClientCore, attempt : Int = 0) -> Unit {
+  if attempt >= READ_LOCAL_PERSIST_RETRY_MS.length() { return }
+  self.cancel_hydrate_retry()
+  let delay_ms = READ_LOCAL_PERSIST_RETRY_MS[attempt]
+  let my_gen = self.read_recovery.next_backoff_gen
+  self.read_recovery.next_backoff_gen = my_gen + 1L
+  let epoch0 = self.account_epoch
+  let db0 = self.db
+  let run_epoch0 = self.run_epoch
+  let fib = self.rt.fork_quiet_named("chat-read-hydrate-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+      match self.read_recovery.hydrate_retry_fiber {
+        Some((g, _)) if g == my_gen => self.read_recovery.hydrate_retry_fiber = None
+        _ => { fk(effect::Exit::Succeeded(())); return }
+      }
+      if sex is effect::Exit::Interrupted || self.account_epoch != epoch0 || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || self.db.is_closed() {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      self.restore_persisted_reads_on_start(attempt=attempt + 1)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  self.read_recovery.hydrate_retry_fiber = Some((my_gen, fib))
+}
+
+/// R16 P1-9 / P1-10: compute highest pending read target strictly above `acc_n` across memory and disk.
+fn ClientCore::effective_higher_pending_for(
+  self : ClientCore,
+  rk : String,
+  acc_n : Int64,
+  disk_entry : Option[ReadAskedEntry],
+) -> Option[Int64] {
+  let mut best : Option[Int64] = None
+  let consider = fn(v : Int64) -> Unit {
+    if v > acc_n && v > best.unwrap_or(-1L) { best = Some(v) }
+  }
+  if let Some(q) = self.read_recovery.queued_target.get(rk) { consider(q) }
+  if let Some((_, inf)) = self.read_recovery.in_flight.get(rk) { consider(inf) }
+  if let Some(h) = self.read_recovery.held_reads.get(rk) { consider(h) }
+  if let Some(de) = disk_entry {
+    if de.refused_undo == 0 {
+      if let Some(p) = de.pending { consider(p) }
+    }
+  }
+  best
+}
+
+/// R14 P1-5 / R15b / R16 P1-9, P1-10, P2-2: retry local SQLite commit for a `station_accepted` `2xx` target without re-sending PUT.
+fn ClientCore::rr_retry_accepted_local_commit(self : ClientCore, st : String, thread : Int64, rk : String, acc_n : Int64, quiet_teardown : Bool = false, quiet_on_fail : Bool = false) -> Bool {
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let higher_q_opt = self.effective_higher_pending_for(rk, acc_n, None)
+  let (meta_write, promoted_conf_sigs, eff_higher_rem) = match self.read_asked_2xx_meta_write_ex(st, thread, acc_n, higher_q_opt) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => {
+      if !quiet_teardown && !quiet_on_fail && self.read_station_reachable(st) { self.schedule_read_backoff(st, thread, rk, [], is_rate_limit=false) }
+      return true
+    }
+  }
+  let clear_cb = fn(b : sql::Burst, mv : Int64) -> sql::SqlResult[store::ChatUnreadCleared] {
+    self.clear_thread_chat_covered_in_burst(b, st, thread, mv, strict_null=true, local_pending=self.local_pending_read_i64(st, thread))
+  }
+  match self.commit_thread_read_i64_seq_ex(st, thread, acc_n, 0, meta_write=meta_write, clear_chat=Some(clear_cb)) {
+    sql::SqlResult::Err(_) => {
+      if let Some(ev) = self.station_events(st) { ev.discard_pending_confirmed_null_sigs() }
+      if !quiet_teardown && !quiet_on_fail && self.read_station_reachable(st) { self.schedule_read_backoff(st, thread, rk, [], is_rate_limit=false) }
+      true
+    }
+    sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
+      if let Some(ev) = self.station_events(st) {
+        ev.commit_pending_confirmed_null_sigs()
+        self.sync_confirmed_null_sigs_from_events(st, [thread])
+      }
+      if !quiet_teardown && needs_summary && thread >= -2147483648L && thread <= 2147483647L { self.schedule_read_summary(st, thread.to_int(), self.rt.now()) }
+      if sig_set_non_empty(promoted_conf_sigs) { self.merge_confirmed_null_sigs_core(st, thread, promoted_conf_sigs) }
+      let conf_now = if eff_read > acc_n { eff_read } else { acc_n }
+      self.read_recovery.station_accepted.remove(rk)
+      let eff_higher_after = match (self.effective_higher_pending_for(rk, conf_now, None), eff_higher_rem) {
+        (Some(a), Some(b)) if b > conf_now => Some(if a > b { a } else { b })
+        (Some(a), _) => Some(a)
+        (None, Some(b)) if b > conf_now => Some(b)
+        _ => None
+      }
+      let has_higher_q = eff_higher_after.is_some()
+      // P2-2: preserve rate-limit deadline and retry timers while a higher target remains pending!
+      if !has_higher_q {
+        self.cancel_read_backoff(rk)
+        self.read_recovery.backoff_attempts.remove(rk)
+        self.read_recovery.rate_limit_until_ms.remove(rk)
+        self.read_recovery.pending_rl_persist.remove(rk)
+        self.read_recovery.net_backoff_until_ms.remove(rk)
+      }
+      self.read_recovery.attend_failed.remove(rk)
+      self.set_confirmed_read(st, thread, conf_now)
+      match self.read_recovery.local_only_reads.get(rk) {
+        Some(l) if conf_now >= l => {
+          self.cancel_local_persist_retry(rk)
+          self.read_recovery.pending_local_only_persist.remove(rk)
+          self.read_recovery.local_only_reads.remove(rk)
+          self.clear_local_only_sigs(st, thread)
+        }
+        _ => ()
+      }
+      let ready = self.take_read_waiters_up_to(rk, conf_now)
+      match eff_higher_after {
+        Some(q) => {
+          self.read_recovery.parked.set(rk, thread)
+          self.read_recovery.queued_target.set(rk, q)
+          self.read_recovery.held_reads.set(rk, q)
+          self.read_recovery.heal_checked.remove(rk)
+          self.prune_clicked_sigs_up_to(st, thread, conf_now)
+        }
+        None => {
+          self.read_recovery.parked.remove(rk)
+          self.read_recovery.queued_target.remove(rk)
+          self.read_recovery.held_reads.remove(rk)
+          self.read_recovery.persisted_pending.remove(rk)
+          if self.read_recovery.local_only_reads.get(rk).is_none() { self.read_recovery.asked.remove(rk) }
+          let meta_cleared = match meta_write { Some((_, None)) | None => true; _ => false }
+          if meta_cleared && self.read_recovery.local_only_reads.get(rk).is_none() && self.read_recovery.confirmed_null_sigs.get(rk).is_none() { self.read_recovery.null_scoped_up_to.remove(rk) }
+          self.clear_clicked_sigs(st, thread)
+        }
+      }
+      self.sync_thread_read_overlay(st, thread)
+      self.mark_thread_rows_dirty_i64(st, thread)
+      match self.station_events(st) { Some(ev) => ev.woke.marks_dirty_gen += 1; None => () }
+      if !quiet_teardown {
+        if thread >= -2147483648L && thread <= 2147483647L {
+          self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread.to_int(), rr_clamp_i32(conf_now), eff_unread))
+        }
+        self.push_read_affected_subs(st, ws, thread=thread)
+      }
+      deliver_read_waiters(ready, Ok(conf_now), waiting=false)
+      if !quiet_teardown && has_higher_q && self.read_station_reachable(st) {
+        let now_ms = self.rt.now()
+        let rl_until = self.read_recovery.rate_limit_until_ms.get(rk).unwrap_or(0L)
+        if rl_until <= now_ms {
+          self.rr_enqueue_ready(st, thread, priority=true)
+        }
+      }
+      true
+    }
+  }
+}

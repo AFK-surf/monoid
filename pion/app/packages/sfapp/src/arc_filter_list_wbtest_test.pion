@@ -158,15 +158,16 @@ fn arc_filter_alignment(t : ui::Tester, title : String, value : String, clear~ :
   // Rightmost stroke on the 24-unit icon grid, including the round cap.
   let ink = d.x + d.w * (if clear { 18.5 } else { 17.172 }) / 24.0
   if (ink - edge).abs() > 1.0 { panic("trailing ink " + title) }
-  let right = if clear {
+  if clear {
+    // The clear target reaches the sheet's side, 16 past the words' line.
     let cross = t.get(.Button, label="清除" + title + "筛选").rect
     if cross.2 < 44.0 || cross.3 < 44.0 || (row.0 + row.2 - cross.0).abs() > 0.5 { panic("clear target") }
-    cross.0 + cross.2
+    if (cross.0 + cross.2 - edge - 16.0).abs() > 0.5 { panic("clear reach") }
   } else {
     if row.0 + row.2 < ink { panic("arrow outside picker") }
-    row.0 + row.2
+    if (row.0 * 2.0 + row.2 - t.size().0).abs() > 1.0 { panic("asymmetric press " + title) }
+    if (row.0 + row.2 - edge - 8.0).abs() > 0.5 { panic("ground at the side " + title) }
   }
-  if (row.0 + right - t.size().0).abs() > 1.0 { panic("asymmetric press " + title) }
   if value == "" { return }
   let word = fn(s : String) {
     collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) {
@@ -177,7 +178,7 @@ fn arc_filter_alignment(t : ui::Tester, title : String, value : String, clear~ :
   let primary = word(title)
   let secondary = word(value)
   if (secondary.2 - primary.2 - drop).abs() > 0.5 { panic("baseline " + title) }
-  if (secondary.1 + secondary.3 - (right - 44.0 - 8.0)).abs() > 0.5 { panic("value edge " + title) }
+  if (secondary.1 + secondary.3 - (edge - 36.0)).abs() > 0.5 { panic("value edge " + title) }
 }
 
 test "Arc filter values keep the full accessible name on a dark narrow phone at 1.3x" {

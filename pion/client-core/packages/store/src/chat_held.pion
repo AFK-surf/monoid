@@ -15,6 +15,10 @@ fn held_pairs(db : sql::Sql, q : String, params : Array[sql::SqlParam]) -> sql::
   rows_typed(db, q, params, fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) })
 }
 
+fn held_pairs_i64(db : sql::Sql, q : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Int64, String)]] {
+  rows_typed(db, q, params, fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) })
+}
+
 /// Whether `q` reads any row (no row past its first read).
 fn held_any(db : sql::Sql, q : String, params : Array[sql::SqlParam] = []) -> sql::SqlResult[Bool] {
   match row_typed(db, q, params, fn(_r : sql::SqlRow) -> Bool { true }) {
@@ -335,7 +339,31 @@ fn log_range_disk(db : sql::Sql, table : String, station : String, thread : Int,
   } else {
     "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
   }
-  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(from), sql::SqlParam::Int(to)])
+  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread.to_int64()), sql::SqlParam::Int(from), sql::SqlParam::Int(to)])
+}
+
+fn log_range_disk_i64(db : sql::Sql, table : String, station : String, thread : Int64, from : Int64, to : Int64) -> sql::SqlResult[Array[(Int64, String)]] {
+  let q = if table == "letter" {
+    "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
+  } else {
+    "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
+  }
+  held_pairs_i64(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int64(from), sql::SqlParam::Int64(to)])
+}
+
+/// Lossless `Int64` `entry` range read (`log_range` handles `letter` pending overlay).
+pub fn log_range_i64(db : sql::Sql, table : String, station : String, thread : Int64, from : Int64, to : Int64) -> sql::SqlResult[Array[(Int64, String)]] {
+  if table == "letter" && thread >= -2147483648L && thread <= 2147483647L && from >= -2147483648L && to <= 2147483647L {
+    match log_range(db, table, station, thread.to_int(), from.to_int(), to.to_int()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        let out : Array[(Int64, String)] = []
+        for r in rs { out.push((r.0.to_int64(), r.1)) }
+        return sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  log_range_disk_i64(db, table, station, thread, from, to)
 }
 
 /// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
@@ -591,6 +619,11 @@ fn log_params(st : String, th : Int, n : Int, raw : String) -> Array[sql::SqlPar
 }
 
 fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)], clear_pending : Bool) -> sql::SqlResult[Int] {
+  let wide : Array[(String, Int64, Int64, String)] = []
+  for r in rows { wide.push((r.0, r.1.to_int64(), r.2.to_int64(), r.3)) }
+  log_put_rows_raw_i64(b, table, wide, clear_pending)
+}
+fn log_put_rows_raw_i64(b : sql::Burst, table : String, rows : Array[(String, Int64, Int64, String)], clear_pending : Bool) -> sql::SqlResult[Int] {
   let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
   let mut at = 0
   let mut stmts = 0
@@ -599,14 +632,10 @@ fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, I
       let params : Array[sql::SqlParam] = []
       for i in at..<(at + c.0) {
         let (st, th, n, raw) = rows[i]
-        params.push(sql::SqlParam::Text(st))
-        params.push(sql::SqlParam::Int(th))
-        params.push(sql::SqlParam::Int(n))
-        params.push(sql::SqlParam::Text(raw))
+        params.push(sql::SqlParam::Text(st)); params.push(sql::SqlParam::Int64(th)); params.push(sql::SqlParam::Int64(n)); params.push(sql::SqlParam::Text(raw))
       }
       if b.run_typed(c.1, params=params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      at += c.0
-      stmts += 1
+      at += c.0; stmts += 1
     }
     if at == rows.length() { break }
   }
@@ -617,40 +646,31 @@ fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, I
   if clear_pending && table == "letter" {
     if let Some(m) = pending_map(b.db, LETTER_PENDING) {
       for r in rows {
-        let k = letter_pending_key(r.0, r.1, r.2)
-        if m.contains(k) { letter_pending_edit(b.db, m, k, None) }
+        if r.1 >= -2147483648L && r.1 <= 2147483647L && r.2 >= -2147483648L && r.2 <= 2147483647L {
+          let k = letter_pending_key(r.0, r.1.to_int(), r.2.to_int())
+          if m.contains(k) { letter_pending_edit(b.db, m, k, None) }
+        }
       }
     }
   }
   sql::SqlResult::Ok(stmts)
 }
-
-/// The caller has compared these rows under the write lock. Each statement advances the table generation once.
-pub fn log_put_rows_in_burst(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Int] {
-  log_put_rows_raw(b, table, rows, true)
-}
-
-fn log_held_disk(b : sql::Burst, table : String, st : String, th : Int, ns : Array[Int]) -> sql::SqlResult[Map[Int, String]] {
-  let held : Map[Int, String] = Map::new()
+pub fn log_put_rows_in_burst(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Int] { log_put_rows_raw(b, table, rows, true) }
+pub fn log_put_rows_in_burst_i64(b : sql::Burst, table : String, rows : Array[(String, Int64, Int64, String)]) -> sql::SqlResult[Int] { log_put_rows_raw_i64(b, table, rows, true) }
+fn log_held_disk_i64(b : sql::Burst, table : String, st : String, th : Int64, ns : Array[Int64]) -> sql::SqlResult[Map[Int64, String]] {
+  let held : Map[Int64, String] = Map::new()
   if ns.length() == 0 { return sql::SqlResult::Ok(held) }
   if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let mut lo = ns[0]
   let mut hi = lo
-  for n in ns {
-    if n < lo { lo = n }
-    if n > hi { hi = n }
-  }
-  let result = if hi.to_int64() - lo.to_int64() <= ns.length().to_int64() * 4L {
-    log_range_disk(b.db, table, st, th, lo, hi)
+  for n in ns { if n < lo { lo = n }; if n > hi { hi = n } }
+  let result = if hi - lo <= ns.length().to_int64() * 4L {
+    log_range_disk_i64(b.db, table, st, th, lo, hi)
   } else {
-    let q = if table == "letter" {
-      "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
-    } else {
-      "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
-    }
+    let q = if table == "letter" { "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" } else { "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" }
     let ids : Array[String] = []
     for n in ns { ids.push(n.to_string()) }
-    held_pairs(b.db, q, [sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Text("[" + ids.join(",") + "]")])
+    held_pairs_i64(b.db, q, [sql::SqlParam::Text(st), sql::SqlParam::Int64(th), sql::SqlParam::Text("[" + ids.join(",") + "]")])
   }
   match result {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -658,18 +678,33 @@ fn log_held_disk(b : sql::Burst, table : String, st : String, th : Int, ns : Arr
   }
   sql::SqlResult::Ok(held)
 }
-
-/// Read one bounded range for a page, or only the requested keys for a sparse batch.
 pub fn log_held(b : sql::Burst, table : String, st : String, th : Int, ns : Array[Int]) -> sql::SqlResult[Map[Int, String]] {
-  let held = match log_held_disk(b, table, st, th, ns) {
+  let ns64 : Array[Int64] = []
+  for n in ns { ns64.push(n.to_int64()) }
+  match log_held_i64(b, table, st, th.to_int64(), ns64) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(h64) => {
+      let out : Map[Int, String] = Map::new()
+      for k in h64.keys() { if k >= -2147483648L && k <= 2147483647L { if let Some(v) = h64.get(k) { out.set(k.to_int(), v) } } }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Lossless `Int64` variant of `log_held`.
+pub fn log_held_i64(b : sql::Burst, table : String, st : String, th : Int64, ns : Array[Int64]) -> sql::SqlResult[Map[Int64, String]] {
+  let held = match log_held_disk_i64(b, table, st, th, ns) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(h) => h
   }
-  if table == "letter" {
+  if table == "letter" && th >= -2147483648L && th <= 2147483647L {
     if let Some(m) = pending_map(b.db, LETTER_PENDING) {
+      let th32 = th.to_int()
       for n in ns {
-        let k = letter_pending_key(st, th, n)
-        if let Some((_, raw)) = m.get(k) { held.set(n, raw) }
+        if n >= -2147483648L && n <= 2147483647L {
+          let k = letter_pending_key(st, th32, n.to_int())
+          if let Some((_, raw)) = m.get(k) { held.set(n, raw) }
+        }
       }
     }
   }
@@ -723,15 +758,15 @@ fn log_held_letters_disk(b : sql::Burst, rows : Array[(String, Int, Int, String)
 }
 
 fn log_put_many_disk(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
-  let ns : Array[Int] = []
-  for it in unique { ns.push(it.0) }
-  let held = match log_held_disk(b, table, station, thread, ns) {
+  let ns : Array[Int64] = []
+  for it in unique { ns.push(it.0.to_int64()) }
+  let held = match log_held_disk_i64(b, table, station, thread.to_int64(), ns) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(h) => h
   }
   let pending : Array[(String, Int, Int, String)] = []
   for it in unique {
-    if held.get(it.0) != Some(it.1) { pending.push((station, thread, it.0, it.1)) }
+    if held.get(it.0.to_int64()) != Some(it.1) { pending.push((station, thread, it.0, it.1)) }
   }
   if pending.length() == 0 { return sql::SqlResult::Ok(0) }
   log_put_rows_raw(b, table, pending, false)

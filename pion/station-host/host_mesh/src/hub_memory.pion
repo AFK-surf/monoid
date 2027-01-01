@@ -90,9 +90,17 @@ struct HubMemoryPutWait {
 }
 
 fn Plane::hub_sync_carried(self : Plane, secs : Int64) -> Bool {
+  let h = self.hub
   let out : Array[String] = []
-  for ws in self.hub.announced {
-    if self.hub.memory_loaded.contains(ws) && self.hub_carries(ws, secs) { out.push(ws) }
+  if h.settings.is_some() && h.reconfigure_by == 0L && h.machine.welcomed &&
+  h.memory_loaded.length() > 0 && h.announced.length() > 0 && h.workspaces.length() > 0 {
+    let ws_set : Map[String, Bool] = Map::new()
+    for ws in h.workspaces { ws_set.set(ws, true) }
+    for ws in h.announced {
+      if h.memory_loaded.contains(ws) && ws_set.contains(ws) && !self.hub_locked(ws, secs) {
+        out.push(ws)
+      }
+    }
   }
   let mut changed = false
   self.inbox.busy.memory.carried.update(fn(prev) {
@@ -253,14 +261,14 @@ pub fn HubPlaneDriver::new(id : String, ws : String, data : String) -> HubPlaneD
   store.reached = true
   let fl = FrontLink::new(data + "/run/front.sock", 99)
   let net = PeerTransport::{
-    endpoint: -1L, endpoint_gen: 0L, binding: 0L, bind_asked: 0L, bind_late: [], accepting: 0L, retry: 0L, bind_wait: 1000L,
+    endpoint: -1L, endpoint_gen: 0L, binding: 0L, bind_asked: 0L, bind_diag_asked: 0L, bind_late: [], accepting: 0L, retry: 0L, bind_wait: 1000L,
     active: Map::new(), waiting: Map::new(), sinks: [], spool_budget: SpoolBudget::new(),
     data: spool_root(data), rig_ips: Map::new(), relay_sample: RelaySample::new(), outside: None, bus: PeerBus::new(), storms: StormsState::new(), pool: PeerPool::new(), accept_loop: station_accept_loop(), lan: MemberLan::new(),
   }
   let seed = Bytes::new(32)
   let p = Plane::{
     hub: HubRuntime::new(data, data + "/config.json", "", store.fs, 0L, dscp_env=None, idle_ms=1000L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: net, front: Some(fl), forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(),
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed, id }),

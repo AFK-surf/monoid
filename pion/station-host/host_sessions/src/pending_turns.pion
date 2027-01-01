@@ -622,7 +622,9 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 // were handed in are bound to the turn `turn` took them (settled as it ends: job_runs). `after`: the notices through that
 // one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
 // (opener_owed.pion). `name`: what it was written under, "" not known. `read_at`: the number it was read with (turn_order.pion), 0 not known.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", read_at~ : Int64 = 0L) -> Result[Option[LeftToTake],sql_db::SqlError] {
+// `in_tx`: where it is notices alone too, those kept in the store, which are else taken in memory whatever it says: refused, or
+// yet to be put there, it is to be handed in again.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", read_at~ : Int64 = 0L, in_tx~ : Bool = false) -> Result[Option[LeftToTake],sql_db::SqlError] {
   let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
@@ -633,8 +635,9 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     if r.starts_with(REMOTE_RUN_PREFIX) { remote_runs.push(r) } else { local_runs.push(r) }
   }
   let owes = owes_through(notes)
+  if in_tx && lacks_rows(notes) { return Err(sql_db::sql_error(1, "the store has yet to take what it was told")) }
   let rows = kept_rows(notes)
-  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || remote_runs.length()>0 || (read && turn_said_state(db,key,turn))
+  let writes = (in_tx && rows.length()>0) || pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || remote_runs.length()>0 || (read && turn_said_state(db,key,turn))
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
@@ -654,7 +657,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     if read { ask_read_over(t, key, turn, read_at)? }
-    for o in owes { o.taken(t, turn, name, at)? }
+    for o in owes { o.taken(t, turn, name, at, again=notices.owed_told_again(o.id()))? }
     if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
@@ -1343,7 +1346,7 @@ fn deliver_pending_with(
       Some(r) if names_no_more(db, r.turn) is Err(_) => look_failed(owner)
       Some(r) => {
         cancel_waiting(owner, key)
-        let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
+        let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { r.queue.new_name() }
         let after = r.queue.notices_given()
         if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~, noted=pending.notices_upto > after) } else { "" }, id=uuid) {
           owner.failover.spans.sends.given(key, r.turn, running_runtime(owner, key, rt), batch.deliveries, true)

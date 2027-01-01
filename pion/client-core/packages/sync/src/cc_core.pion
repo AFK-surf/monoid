@@ -38,7 +38,7 @@ struct MarksWanted {
   mut whole : Bool
   mut whole_retry_attempt : Int
   sessions : Array[String]
-  threads : Array[Int]
+  threads : Array[Int64]
 }
 
 struct PendingWireEvent {
@@ -236,6 +236,7 @@ pub struct ClientCore {
   history : HistoryState
   // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
   read_recovery : ReadRecoveryState
+  deferred_read_terminals_by_sub : Map[String, DeferredReadTerminals]
   // chat opening sync, visited-open jump/backfill, F2a boost, and live `said` motion (cc_chat_open_sync.pion)
   chat_open_sync : ChatOpenSyncState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
@@ -843,6 +844,7 @@ pub fn ClientCore::new(
     station_wants: None,
     history: HistoryState::new(),
     read_recovery: ReadRecoveryState::new(),
+    deferred_read_terminals_by_sub: Map::new(),
     chat_open_sync: ChatOpenSyncState::new(),
     releases_told: 0L,
     asks: AsksState::new(),
@@ -1203,6 +1205,7 @@ pub fn ClientCore::new(
   core.local_outbox.on_sent = fn() -> Unit { core.inbox_carry_resume() }
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
+  core.local_outbox.first_sends.station_hub_sleeping = fn(st : String) -> Bool { core.station_is_sleeping(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.local_outbox.upload_writer_of = fn(st : String) { core.station_upload_writer_of(st) }
   core.arm_pending_made_hook()
@@ -1212,6 +1215,7 @@ pub fn ClientCore::new(
   core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
+  core.restore_persisted_reads_on_start()
   core
 }
 

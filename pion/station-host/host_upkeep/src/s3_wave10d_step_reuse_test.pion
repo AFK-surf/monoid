@@ -16,7 +16,8 @@ fn w10d_seed_pure_cas_split(
   open_cat : () -> Catalog,
   cas_count : Int,
 ) -> (Map[String, Int64], Int) {
-  let cas_files = rig.parts("w10d-cas-", cas_count, small=false)
+  // These 60 fixed inputs cover 42 leaves without the random p: object paths.
+  let cas_files = rig.parts("w10d-split-leaf-", cas_count, small=false)
   let hd = lps_head(2L, cas_files, Map::new())
   debug_assert(live_ok(lpu_publish(level, rig, hd)) == 0, "seed pure CAS head")
   let cat = open_cat()
@@ -35,6 +36,11 @@ fn w10d_seed_pure_cas_split(
   live_ok(cat.commit([], 1700000000000L))
   let check = open_cat()
   debug_assert(check.pages.length() >= 40, "expected >=40 split pages, got " + check.pages.length().to_string())
+  let cas_leaves : Map[String, Bool] = Map::new()
+  for k in b_rows.keys() {
+    if k.starts_with("c:") { cas_leaves.set(check.bucket(k), true) }
+  }
+  debug_assert(cas_leaves.length() >= 40, "CAS keys alone must cover at least 40 leaves")
   (cas_files, check.pages.length())
 }
 
@@ -124,7 +130,7 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Step 1: cold scan + upload 1 new file + yield at step boundary (not mid-inventory).
   let ss1 = S3StepStats::new()
@@ -222,7 +228,7 @@ test "s3_wave10d: single-bucket pin change hits hit:partial and adopts newly rep
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -290,7 +296,7 @@ test "s3_wave10d: pure CAS sweep_seq change invalidates vp.step in prepare" (w :
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -339,7 +345,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let t0 = 1000L
 
   in_step = 1; saw_put = false
@@ -441,7 +447,7 @@ test "s3_wave10d: step.absent reuse skips leaf GET and P0-2 catches concurrent r
     resp
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -531,6 +537,7 @@ test "s3_wave10d: P2-2 catalog_is_write_locked prefetches cold z: leaf before mo
     cat: cat0, view: view0,
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(target, "w1", ORIGIN),
   }
   let plan0 = match live_ok(live_build_plan(
     plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },

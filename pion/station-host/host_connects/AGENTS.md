@@ -13,8 +13,8 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Fatal auth errors (`invalid_auth`, `token_revoked`, `account_inactive`,
   `not_authed`, Feishu auth codes) stop reconnect immediately (`StoppedAuth`)
   and fire the stop-reconnect callback rather than looping.
-- Telegram's bot token is in the URL path of every call, so no log line, error or status text carries a URL or the token
-  (`telegram_api.pion` scrubs it). Calls go only to `api.telegram.org` (`STILLFAIL_TELEGRAM_API_URL` moves it for tests, and only to a loopback address: `127.0.0.1`, `localhost` or `[::1]`, no userinfo; any other value is ignored).
+- Telegram defaults to embedded `connect_telegram.wasm` (`STILLFAIL_TELEGRAM_PLUGIN=0` uses native `telegram_live.pion`). The bot token is in every URL path, so no log, error or status carries a URL or token
+  (`telegram_api.pion` scrubs it). Calls go only to `api.telegram.org` (`STILLFAIL_TELEGRAM_API_URL` moves it to loopback only: `127.0.0.1`, `localhost` or `[::1]`, no userinfo).
   A 409 (another reader, or a webhook) or a 401 or 404 of a Bot API method (never a file's download, whose 404 is also a path gone), from the poll or from any call the connect makes, is a fatal auth stop with no retry (`AuthFailed`; a call's refusal only cancels its token's halt in `telegram_halts.pion` and the worker stops itself, so the status has one writer and the connect's run stop is untouched; the requests that make a connect or check a token pass `report=false`). A 429's wait is `parameters.retry_after`, else its `Retry-After` seconds. An offset is kept
   only after its update was durably taken, or passed by the sessions actor after repeated failures (`host_sessions`), in the file Node's station writes byte for byte (`telegram_state.pion`). The reader never counts failures or skips an update itself. A card a button answered and one that ended another way share one answered set (`telegram_answered.pion`), so neither changes or accepts the other's.
   A multi-select card's state is its own keyboard; the overlay beside the answered set (`telegram_answered.pion`) only lets presses quicker than Telegram's edits build on each other, so a restart or the other station reads the keyboard alone.
@@ -35,9 +35,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - A Feishu chat's reconnect position (`seen` in `feishu-threads.json`) moves only past what the sessions actor kept: a
   message holds it below itself until kept, a catch-up run where it began (`FeishuSeenTracker`). One not kept holds it
   for the worker's life, so a newer one kept first never moves it past; the next process reads it again.
-- Slack download requests only attach the bot Bearer token to verified HTTPS
-  Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
-  configured base origin.
+- Slack download requests only attach the bot Bearer token to verified HTTPS Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact configured base origin. Built-in Slack plugin mode (default off; `STILLFAIL_SLACK_PLUGIN=1` opts in; native `run_slack_worker` runs otherwise) delivers `events_api` before ACK (waiting `INBOUND_TAKEN_MS`, omitting ACK only on `delivery_failed`), passes `ack: None` for `slack-press`, runs Socket Mode 5s ping / 20s stale watchdog and `/sf`/`block_suggestion`/`view_submission`/oversized `block_actions` host bridges on the live WS reader, syncs workspace identity and `people_names`/`conversations.info`/`files.info`, and skips/stops Hub-hosted connects via `connect_local_activation_blocked`.
 - The drive's routes and the transfers into it (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) check
   every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
@@ -51,20 +49,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   logins (no home) open a separate context of the station's Chrome, saving cookies and passkeys before it is disposed.
   Only the opening workspace can list or view a sign-in's page. Pool sign-ins stay off member screens and use a
   request guard from the first navigation until they close.
-- Zero-CDP X11 pool browsers (`pool_x11_browser.pion`, `pool_egress_proxy.pion`; Node `pool-x11-browser.ts`, `pool-egress-proxy.ts`)
-  launch Chromium inside an isolated netns via `sudo -n /usr/lib/monoid/pool-netns` with `--watch-stdin` (stdin EOF triggers
-  graceful shutdown), `--env KEY=VAL`, `--proxy-sock <egress.sock>`, `--proxy-server=@POOL_PROXY_URL@`, and `--no-policy` for
-  `openTab` via `SingletonSocket`. `PoolEgressProxy` supports both direct pinned-IP mode (resolves DNS once and pins `CONNECT`
-  to verified public IPs) and upstream `proxy_url` mode (zero local DNS, rejects non-public IP literals with `403`, forwards
-  `CONNECT` with Basic auth to the configured upstream proxy, and fails closed with `502` on upstream errors), while admitting
-  plaintext loopback callbacks only for the login's `callbackPort` with `Sec-Fetch-Dest: document` (blocking `/favicon.ico` and
-  subresources). In `auto` mode, X11 is enabled only for Chrome or Chromium binaries whose managed policy directory exists
-  (`/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`, where `pool-netns` mounts policies); unsupported
-  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies. Before launching Chromium,
-  X11 pool sign-in pre-writes `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP disabled,
-  `intl` languages when `egress_lang` is set), passes `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` plus optional
-  `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (with `en_US.UTF-8` → `C.UTF-8` locale fallback), cleans up the ephemeral profile
-  tree on exit, and when `egress_proxy_url` is set runs a fail-closed preflight (loopback blocked + Cloudflare trace IP check).
+- Zero-CDP X11 pool browsers (`pool_x11_browser.pion`, `pool_egress_proxy.pion`) launch Chromium in an isolated netns via `sudo -n /usr/lib/monoid/pool-netns` (`--watch-stdin`, `--env`, `--proxy-sock`, `--proxy-server=@POOL_PROXY_URL@`, `--no-policy` on `openTab` via `SingletonSocket`). `PoolEgressProxy` supports direct pinned-IP mode (resolves DNS once, pins public IPs) and upstream `proxy_url` mode (zero local DNS, rejects non-public literals `403`, forwards `CONNECT` with Basic auth, fails closed `502`), admitting plaintext loopback callbacks only on `callbackPort` with `Sec-Fetch-Dest: document`. In `auto` mode, X11 requires Chrome/Chromium with `/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`; otherwise fall back to CDP. Pre-write `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP off, optional `intl`), pass `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` and optional `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (`en_US.UTF-8` → `C.UTF-8`), remove the ephemeral profile on exit, and run fail-closed preflight (loopback blocked + Cloudflare trace IP) when `egress_proxy_url` is set.
 - Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host

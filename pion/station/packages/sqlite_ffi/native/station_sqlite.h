@@ -17,10 +17,21 @@ extern "C" {
 // only. Each SQLite connection handle and its prepared statement handles must be used
 // serially by a single owner thread (matching SQLITE_OPEN_NO_MUTEX).
 
+// Handle-table capacity and derived-index slot budget:
+// derived connections may hold at most STQ_MAX_DERIVED_DBS slots and may never
+// consume the last STQ_RESERVED_PRIMARY_DBS slots reserved for online reads/writes.
+#define STQ_MAX_DBS              256u
+#define STQ_RESERVED_PRIMARY_DBS 64u
+#define STQ_MAX_DERIVED_DBS      64u
+#define STQ_OPEN_DERIVED         0x40000000
+#define STQ_ERR_DERIVED_POOL_LIMIT 1007
+
 int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_file_stamp_handle(int64_t db, const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_sync_main(int64_t db);
+int64_t stq_main_file_size(int64_t db);
+int32_t stq_preheat_main_chunk(int64_t db, int64_t offset, int32_t len, void *buf);
 int32_t stq_disable_memstatus(void);
 int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
@@ -79,6 +90,14 @@ int64_t stq_budget_steps(int64_t db);
 // SQLITE_INTERRUPT and every wait for another's lock gives up, armed or not (`disarm`/`by` say 4). The word is read
 // atomically, written by any thread with `stq_word_store`, and lives as long as the connection.
 int32_t stq_stop_on(int64_t db, const int64_t *word);
+// How long (ms, 0: not at all) this connection waits for another's lock from now on (owner thread). No statement: a word
+// or a budget goes on looking at its waits, and it holds where the word was said.
+int32_t stq_set_busy_timeout(int64_t db, int32_t ms);
+// The most this connection waits for others' locks (`ms`, all its waits together) from when `word` is above 0 on, one
+// under way then too, whatever it waits for one: with nothing left a lock another holds is given up at once
+// (SQLITE_BUSY). Looked at as it waits, so whatever waits on it is held to it. Owner thread, no budget armed; NULL: no
+// such limit. The word is read and written as `stq_stop_on`'s, and lives as long.
+int32_t stq_waits_most(int64_t db, const int64_t *word, int32_t ms);
 void stq_word_store(int64_t *word, int64_t v);
 int64_t stq_word_load(const int64_t *word);
 // Where the process counts what waits for it (an aligned 64-bit word read atomically, alive while any budget is).
@@ -145,6 +164,8 @@ const void *stq_column_text_borrowed(int64_t stmt, int32_t index, int64_t *out_l
 const void *stq_column_blob_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 
 int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns);
+int32_t stq_file_stat_kind(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns);
+int32_t stq_create_exclusive_file(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_unlink_file(const char *path);
 int32_t stq_fsync_file(const char *path);
 int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap);

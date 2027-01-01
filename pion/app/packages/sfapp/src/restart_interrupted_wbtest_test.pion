@@ -72,22 +72,22 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     let summary_12 = "意外重启，12 个对话中断"
     if !(t.find(summary_12) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:83: " + at + ": initial summary missing") }
     if !(t.find("修复登录态失效续跑问题") is Option::None) { panic("assertion failed at restart_interrupted_wbtest.mbt:86: " + at + ": preview should start collapsed") }
-    if desk && t.query(.Button, label="全部拉起") is Some(_) { panic(at + ": the card over the lists, not its foot line's panel") }
+    if desk && t.query(.Button, label="全部继续") is Some(_) { panic(at + ": the card over the lists, not its foot line's panel") }
 
     // 2. Tap summary row to expand preview list
     let hdr = collections::opt_unwrap(t.find(summary_12))
     t.tap(hdr.0, hdr.1)
     t.run_for(ui::move_most_ms)
     if !(t.find("AFK-东京服务器") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:82: " + at + ": station name missing") }
-    if !(t.query(.Button, label="全部拉起") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + at + ": resumeAll missing") }
-    if !(t.query(.Button, label="全部忽略") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + at + ": dismiss missing") }
+    if !(t.query(.Button, label="全部继续") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + at + ": resumeAll missing") }
+    if !(t.query(.Button, label="都不继续") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + at + ": dismiss missing") }
     if !(t.find("修复登录态失效续跑问题") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:92: " + at + ": expanded chat 1 missing") }
     if !(t.find("检查 macOS 内存压力检测逻辑") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:93: " + at + ": expanded chat 2 missing") }
     if !(t.find("排查飞书长连接断连原因") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:94: " + at + ": expanded chat 3 missing") }
     if !(t.find("还有 9 个对话") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:95: " + at + ": more count 9 missing") }
     // (each with what it was doing, and taken up alone from its own line)
     if !(t.find("正在跑 pnpm test") is Some(_)) { panic(at + ": chat 1's last words missing") }
-    t.click(.Button, label="拉起「修复登录态失效续跑问题」")
+    t.click(.Button, label="继续「修复登录态失效续跑问题」")
     t.run_for(ui::move_most_ms)
     if !(collections::arr_iter(calls).any(fn(c) {
       c.name == "station.resumeInterrupted" &&
@@ -112,14 +112,14 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     t.run_for(ui::move_most_ms)
     if !(t.find("检查 macOS 内存压力检测逻辑") is Option::None) { panic("assertion failed at restart_interrupted_wbtest.mbt:117: " + at + ": preview should collapse") }
 
-    // 5. Click 全部拉起 -> dispatches station.resumeInterrupted and optimistically hides card (on a wide window opened
+    // 5. Click 全部继续 -> dispatches station.resumeInterrupted and optimistically hides card (on a wide window opened
     // again from its foot line first)
     if desk {
       let again = collections::opt_unwrap(t.find(summary_4))
       t.tap(again.0, again.1)
       t.run_for(ui::move_most_ms)
     }
-    t.click(.Button, label="全部拉起")
+    t.click(.Button, label="全部继续")
     // (it leaves by its way, drawn as it goes, not emptied at once: rows under it never jump up; the foot's line goes
     // with the panel at once, nothing under it to jump)
     t.run_for(ui::move_least_ms / 4.0)
@@ -139,13 +139,13 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     let summary_2 = "意外重启，2 个对话中断"
     if !(t.find(summary_2) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:146: " + at + ": card must reappear on second restart of same station") }
 
-    // 7. Click 全部忽略 -> dispatches station.dismissInterrupted and optimistically hides card
+    // 7. Click 都不继续 -> dispatches station.dismissInterrupted and optimistically hides card
     if desk {
       let again = collections::opt_unwrap(t.find(summary_2))
       t.tap(again.0, again.1)
       t.run_for(ui::move_most_ms)
     }
-    t.click(.Button, label="全部忽略")
+    t.click(.Button, label="都不继续")
     t.run_for(ui::move_least_ms / 4.0)
     if !desk && !(t.find(summary_2) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:151: " + at + ": card vanished at once instead of leaving by its way after dismiss") }
     t.run_for(ui::move_most_ms)
@@ -209,18 +209,18 @@ test "restart interrupted card: three taken up one by one as the station says ea
     t.tap(hdr3.0, hdr3.1)
     t.run_for(ui::move_most_ms)
     if !(t.find("第三个中断的对话") is Some(_)) { panic(at + ": opened, each shows") }
-    t.click(.Button, label="拉起「第一个中断的对话」")
+    t.click(.Button, label="继续「第一个中断的对话」")
     t.run_for(ui::move_most_ms)
     if !(t.find("意外重启，2 个对话中断") is Some(_)) { panic(at + ": two left said at once") }
     if t.find("还有") is Some(_) { panic(at + ": no more said while all left are shown") }
     // (the station says the first gone, then the second taken up here)
     push_interrupted(Some(restart_interrupted_json(2, [three[1], three[2]])))
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label="拉起「第二个中断的对话」")
+    t.click(.Button, label="继续「第二个中断的对话」")
     t.run_for(ui::move_most_ms)
     if !(t.find("第三个中断的对话") is Some(_)) { panic(at + ": the third hidden though still left") }
     if !(t.find("意外重启，1 个对话中断") is Some(_)) { panic(at + ": one left said") }
-    t.click(.Button, label="拉起「第三个中断的对话」")
+    t.click(.Button, label="继续「第三个中断的对话」")
     t.run_for(ui::move_most_ms)
     if t.find("意外重启") is Some(_) { panic(at + ": the card stays once none is left") }
   }
@@ -265,7 +265,7 @@ test "restart interrupted card: fifty cut off, all read as it opens, the 50th sc
     if t.find("还有") is Some(_) { panic(at + ": none left uncounted once all are read") }
     // (the 50th, under the 49 others: scrolled to inside the card)
     let title = "安卓冒烟测试 · 5"
-    let last = "拉起「" + title + "」"
+    let last = "继续「" + title + "」"
     let first = collections::opt_unwrap(t.find("修复登录态失效续跑问题"))
     let mut turns = 0
     while restart_row_button_at(t, title, last, h) is Option::None && turns < 40 {
@@ -281,8 +281,8 @@ test "restart interrupted card: fifty cut off, all read as it opens, the 50th sc
     }) { panic(at + ": the 50th not taken up alone: " + collections::arr_map(calls, fn(c) { c.name + " " + restart_keys(c.params).join(",") }).join(" | ")) }
     if !(t.find("意外重启，49 个对话中断") is Some(_)) { panic(at + ": 49 left said at once") }
     if t.query(.Button, label=last) is Some(_) { panic(at + ": the 50th gone from the list") }
-    if !(t.query(.Button, label="拉起「周报的模板 · 5」") is Some(_)) { panic(at + ": the 49th still there") }
-    if !(t.query(.Button, label="拉起「修复登录态失效续跑问题」") is Some(_)) { panic(at + ": the first still there") }
+    if !(t.query(.Button, label="继续「周报的模板 · 5」") is Some(_)) { panic(at + ": the 49th still there") }
+    if !(t.query(.Button, label="继续「修复登录态失效续跑问题」") is Some(_)) { panic(at + ": the first still there") }
   }
 }
 
@@ -344,17 +344,17 @@ test "restart interrupted card: one taken up, the station's count come before al
   if held.length() != 1 { panic("read as it opened: \{held.length()}") }
   (held[0])(Ok(restart_all_json(three)))
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="拉起「第一个中断的对话」")
+  t.click(.Button, label="继续「第一个中断的对话」")
   t.run_for(ui::move_most_ms)
   // (the station says two left; all of them read again, not answered yet)
   push(restart_interrupted_json(2, [three[1], three[2]]))
   t.run_for(ui::move_most_ms)
   if held.length() != 2 { panic("read again as the count changed: \{held.length()}") }
   if !(t.find("意外重启，2 个对话中断") is Some(_)) { panic("two left") }
-  t.click(.Button, label="拉起「第二个中断的对话」")
+  t.click(.Button, label="继续「第二个中断的对话」")
   t.run_for(ui::move_most_ms)
   if !(t.find("意外重启，1 个对话中断") is Some(_)) { panic("the card gone or miscounted with the third left") }
-  if !(t.query(.Button, label="拉起「第三个中断的对话」") is Some(_)) { panic("the third still there") }
+  if !(t.query(.Button, label="继续「第三个中断的对话」") is Some(_)) { panic("the third still there") }
 }
 
 ///|
@@ -371,7 +371,7 @@ test "restart interrupted card: one taken up and the card folded before the stat
   t.run_for(ui::move_most_ms)
   (held[0])(Ok(restart_all_json(three)))
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="拉起「第一个中断的对话」")
+  t.click(.Button, label="继续「第一个中断的对话」")
   t.run_for(ui::move_most_ms)
   let two = collections::opt_unwrap(t.find("意外重启，2 个对话中断"))
   // (folded, then the station's word: two left)

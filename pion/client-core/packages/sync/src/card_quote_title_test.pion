@@ -28,3 +28,88 @@ test "card_quote prefers card.title and falls back to message.text" {
     None => panic("expected quote")
   }
 }
+
+test "decision.answer validates notes with answers and rejects invalid notes combos" {
+  let (core, _, _) = w207s_open("q-notes-rpc")
+  let st = W207S_ST
+  let th = 42
+  let base_card = "{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Canary?\",\"allowText\":true,\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+  "{\"question\":\"Backfill?\",\"optional\":true,\"options\":[{\"label\":\"Now\"},{\"label\":\"Later\"}]}" +
+  "]}"
+  let call_ans = fn(id : Int64, params_json : String) -> Option[protocol::CoreEvent] {
+    let params = cqt_json(params_json)
+    core.call_decision_answer(protocol::CoreRequest::Call(id, "decision.answer", params, None), id, "decision.answer", params)
+  }
+  // notes with option -> bad_params
+  match call_ans(1L, "{\"station\":\"" + st + "\",\"thread\":42,\"seq\":1,\"option\":\"Go\",\"notes\":[\"x\"]}") {
+    Some(protocol::CoreEvent::Err(_, e)) => cqt_must(e.code == "invalid_params", "notes with option rejected: " + e.code)
+    _ => panic("expected bad_params for notes with option")
+  }
+  // notes with options -> bad_params
+  match call_ans(2L, "{\"station\":\"" + st + "\",\"thread\":42,\"seq\":1,\"options\":[\"Go\"],\"notes\":[\"x\"]}") {
+    Some(protocol::CoreEvent::Err(_, e)) => cqt_must(e.code == "invalid_params", "notes with options rejected: " + e.code)
+    _ => panic("expected bad_params for notes with options")
+  }
+  // notes length mismatch -> bad_params
+  match call_ans(3L, "{\"station\":\"" + st + "\",\"thread\":42,\"seq\":1,\"answers\":[[\"Go\"],[]],\"notes\":[\"only one\"]}") {
+    Some(protocol::CoreEvent::Err(_, e)) => cqt_must(e.code == "invalid_params", "notes length mismatch rejected: " + e.code)
+    _ => panic("expected bad_params for notes length mismatch")
+  }
+  // notes > 1000 chars -> bad_params
+  let sb = StringBuilder()
+  for _ in 0..<1001 { sb.write_string("x") }
+  match call_ans(4L, "{\"station\":\"" + st + "\",\"thread\":42,\"seq\":1,\"answers\":[[\"Go\"],[]],\"notes\":[\"" + sb.to_string() + "\",\"\"]}") {
+    Some(protocol::CoreEvent::Err(_, e)) => cqt_must(e.code == "invalid_params", "notes > 1000 chars rejected: " + e.code)
+    _ => panic("expected bad_params for note > 1000 chars")
+  }
+  // End-to-end: insert a pending rich `questions` card row into `core.db`, call `decision.answer` with
+  // `answers` + `notes`, assert queued outbox text & quote, and verify round-trip decode.
+  let row_json = cqt_json(
+    "{\"id\":\"q-e2e\",\"session\":\"q-e2e\",\"thread\":42,\"card\":{\"seq\":7,\"card\":" + base_card +
+    ",\"message\":{\"seq\":7,\"ts\":\"7.000007\",\"text\":\"Please decide\",\"authorName\":\"Agent\"},\"before\":[]}}",
+  )
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
+    upsert_chat_in_burst(b, st, row_json, core.station_searches)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert pending card failed: " + e.to_string())
+  }
+  match call_ans(5L, "{\"station\":\"" + st + "\",\"thread\":42,\"seq\":7,\"answers\":[[],[]],\"notes\":[\"Watch p99\",\"\"]}") {
+    Some(protocol::CoreEvent::Ok(_, res, _)) => {
+      cqt_must(base_codec::json_get(res, "queued") is Some(base_codec::Json::Bool(true)), "expected queued=true from decision.answer")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("expected Ok from decision.answer, got " + e.code + ": " + e.message)
+    _ => panic("expected CoreEvent::Ok for end-to-end decision.answer")
+  }
+  // Verify the queued outbox row holds the exact formatted reply & quote, and round-trips through views.
+  let outbox_row = match store::get_outbox(core.db, st, th) {
+    sql::SqlResult::Ok(Some(r)) => r
+    sql::SqlResult::Ok(None) => panic("expected queued outbox row")
+    sql::SqlResult::Err(e) => panic("get_outbox failed: " + e.to_string())
+  }
+  let ob_raw = cqt_json(outbox_row.json)
+  let ob = match ob_raw {
+    base_codec::Json::Arr(items) if items.length() > 0 => items[0]
+    other => other
+  }
+  let sent_text = proto_str(ob, "text").unwrap_or("")
+  cqt_must(sent_text.contains("> Watch p99"), "outbox text carries note: " + sent_text)
+  cqt_must(sent_text.contains("   — *"), "outbox text carries unambiguous skip marker: " + sent_text)
+  let ob_quotes = match base_codec::json_get(ob, "quotes") {
+    Some(base_codec::Json::Arr(qs)) => qs
+    _ => panic("expected quotes array in outbox row")
+  }
+  cqt_must(ob_quotes.length() == 1 && proto_str(ob_quotes[0], "ts") == Some("7.000007"), "outbox quotes card ts")
+  let (projected_card, _) = views::project_card(cqt_json(base_card), "en")
+  let typed_quotes : Array[core_bus::TypedQuote] = [core_bus::TypedQuote::{ author: "Agent", text: "Please decide", comment: "", role: Some("agent"), ts: Some("7.000007"), file: None }]
+  let dec = views::resolve_card_decision_fields(projected_card, "7.000007", true, "Lin", sent_text, core_bus::Rows::of(typed_quotes).items, "en")
+  match (dec.chosen_answers, dec.chosen_notes) {
+    (Some(ans), Some(ns)) => {
+      cqt_must(ans.items.length() == 2 && ans.items[0].items.length() == 0 && ans.items[1].items.length() == 0, "decoded empty option lists for note-only + skipped")
+      cqt_must(ns.items.length() == 2 && ns.items[0] == "Watch p99" && ns.items[1] == "", "decoded chosenNotes round-trip")
+    }
+    _ => panic("expected chosen_answers and chosen_notes after round-trip")
+  }
+  let _ = th
+}

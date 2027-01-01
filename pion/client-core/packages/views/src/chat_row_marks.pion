@@ -2,6 +2,7 @@ import "base_codec"
 
 pub struct ViewerMarks {
   pub me : String
+  pub sub : String
   pub selves : Array[String]
   pub slack_by_station : Map[String, Array[String]]
   /// `"<station>:<thread>"` -> furthest read seq
@@ -26,11 +27,148 @@ pub struct ViewerMarks {
   pub members_key : String
   /// Them found by e-mail (`Members`): made once of a workspace's record and kept with it where it is given so.
   pub member_index : Members
+  /// Exact unpersisted per-key marks keyed by `station + "\u{0}" + target` (collision-free across station IDs with `:`).
+  pub pending_reads : Map[String, Int]
+  pub pending_reads_i64 : Map[String, Int64]
+  pub pending_hidden : Map[String, Bool]
+  pub pending_pins : Map[String, Option[Int64]]
+  /// Per-station indexes over `pending_*` so `chatListPluginData` resolves pending marks in O(|pending of stations|).
+  pub pending_reads_by_st : Map[String, Map[String, Int]]
+  pub pending_reads_i64_by_st : Map[String, Map[String, Int64]]
+  pub pending_hidden_by_st : Map[String, Map[String, Bool]]
+  pub pending_pins_by_st : Map[String, Map[String, Option[Int64]]]
+  /// Last DB-confirmed values keyed by `station + "\u{0}" + target`.
+  pub db_reads : Map[String, Int]
+  pub db_reads_i64 : Map[String, Int64]
+  /// Mirror of `db_reads_i64` values written by `from_db=true` / `set_read_confirmed_i64` (already persisted in `shared_mark`).
+  pub db_reads_mirror : Map[String, Int64]
+  /// Read-only per-query overlay of persisted `shared_mark(kind='read')` values (`Int64`, collision-free).
+  pub extra_db_reads : Map[String, Int64]
+  pub db_hidden : Map[String, Bool]
+  pub db_pins : Map[String, Int64]
+  /// Per-station target sets so whole-sync of station `"a:b"` never wipes `"a:b:chat"`.
+  pub st_read_keys : Map[String, Map[String, Bool]]
+  pub st_hidden_keys : Map[String, Map[String, Bool]]
+  pub st_pin_keys : Map[String, Map[String, Bool]]
+  /// Mirrors of raw `reads`/`hidden`/`pins` keys written through `ViewerMarks` APIs,
+  /// used to detect direct external map mutations (including equal-length replacements).
+  pub raw_reads_mirror : Map[String, Int]
+  pub raw_hidden_mirror : Map[String, Bool]
+  pub raw_pins_mirror : Map[String, Int64]
+  /// Monotonic counter bumped on every read-mark mutation so `RowsMemo` invalidates empty/partial unread windows.
+  pub mut read_rev : Int64
+}
+
+pub fn viewer_mark_key(station : String, target : String) -> String {
+  station + "\u{0}" + target
+}
+
+fn vm_track_key(by_st : Map[String, Map[String, Bool]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.set(target, true)
+    None => {
+      let ks : Map[String, Bool] = Map::new()
+      ks.set(target, true)
+      by_st.set(station, ks)
+    }
+  }
+}
+
+fn vm_untrack_key(by_st : Map[String, Map[String, Bool]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.remove(target)
+    None => ()
+  }
+}
+
+fn vm_set_pend_int(by_st : Map[String, Map[String, Int]], station : String, target : String, v : Int) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.set(target, v)
+    None => {
+      let ks : Map[String, Int] = Map::new()
+      ks.set(target, v)
+      by_st.set(station, ks)
+    }
+  }
+}
+
+fn vm_rm_pend_int(by_st : Map[String, Map[String, Int]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => {
+      ks.remove(target)
+      if ks.length() == 0 { by_st.remove(station) }
+    }
+    None => ()
+  }
+}
+
+fn vm_set_pend_i64(by_st : Map[String, Map[String, Int64]], station : String, target : String, v : Int64) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.set(target, v)
+    None => {
+      let ks : Map[String, Int64] = Map::new()
+      ks.set(target, v)
+      by_st.set(station, ks)
+    }
+  }
+}
+
+fn vm_rm_pend_i64(by_st : Map[String, Map[String, Int64]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => {
+      ks.remove(target)
+      if ks.length() == 0 { by_st.remove(station) }
+    }
+    None => ()
+  }
+}
+
+fn vm_set_pend_bool(by_st : Map[String, Map[String, Bool]], station : String, target : String, v : Bool) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.set(target, v)
+    None => {
+      let ks : Map[String, Bool] = Map::new()
+      ks.set(target, v)
+      by_st.set(station, ks)
+    }
+  }
+}
+
+fn vm_rm_pend_bool(by_st : Map[String, Map[String, Bool]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => {
+      ks.remove(target)
+      if ks.length() == 0 { by_st.remove(station) }
+    }
+    None => ()
+  }
+}
+
+fn vm_set_pend_pin(by_st : Map[String, Map[String, Option[Int64]]], station : String, target : String, v : Option[Int64]) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => ks.set(target, v)
+    None => {
+      let ks : Map[String, Option[Int64]] = Map::new()
+      ks.set(target, v)
+      by_st.set(station, ks)
+    }
+  }
+}
+
+fn vm_rm_pend_pin(by_st : Map[String, Map[String, Option[Int64]]], station : String, target : String) -> Unit {
+  match by_st.get(station) {
+    Some(ks) => {
+      ks.remove(target)
+      if ks.length() == 0 { by_st.remove(station) }
+    }
+    None => ()
+  }
 }
 
 pub fn ViewerMarks::new(me : String) -> ViewerMarks {
   ViewerMarks::{
     me: me,
+    sub: "",
     selves: [],
     slack_by_station: Map::new(),
     reads: Map::new(),
@@ -44,7 +182,39 @@ pub fn ViewerMarks::new(me : String) -> ViewerMarks {
     members: [],
     members_key: "",
     member_index: Members::none(),
+    pending_reads: Map::new(),
+    pending_reads_i64: Map::new(),
+    pending_hidden: Map::new(),
+    pending_pins: Map::new(),
+    pending_reads_by_st: Map::new(),
+    pending_reads_i64_by_st: Map::new(),
+    pending_hidden_by_st: Map::new(),
+    pending_pins_by_st: Map::new(),
+    db_reads: Map::new(),
+    db_reads_i64: Map::new(),
+    db_reads_mirror: Map::new(),
+    extra_db_reads: Map::new(),
+    db_hidden: Map::new(),
+    db_pins: Map::new(),
+    st_read_keys: Map::new(),
+    st_hidden_keys: Map::new(),
+    st_pin_keys: Map::new(),
+    raw_reads_mirror: Map::new(),
+    raw_hidden_mirror: Map::new(),
+    raw_pins_mirror: Map::new(),
+    read_rev: 0L,
   }
+}
+
+pub fn ViewerMarks::with_sub(self : ViewerMarks, sub : String) -> ViewerMarks {
+  ViewerMarks::{ ..self, sub }
+}
+
+/// Unified viewer identity JSON shared across `chats` (`build_listed_chat`), `listed_chat_row_with_overlay`,
+/// and `chatListPluginData`: uses `sub` as `id` when present, else `me` (email).
+pub fn ViewerMarks::me_json(self : ViewerMarks) -> base_codec::Json {
+  let me_id = if self.sub.length() > 0 { self.sub } else { self.me }
+  base_codec::json_obj([("id", base_codec::json_str(me_id)), ("email", base_codec::json_str(self.me))])
 }
 
 /// The workspace's members the rows are named by, as kept with its record (`sync`'s `workspace_members`): their key
@@ -121,15 +291,171 @@ pub fn is_xshare_starter_person(creator : base_codec::Json, me : String, slack_u
   is_xshare_starter_id(j_str(creator, "id"), me, slack_users)
 }
 
+pub fn ViewerMarks::set_read_i64(self : ViewerMarks, station : String, thread : Int64, seq : Int, from_db~ : Bool = false) -> Unit {
+  self.set_read_i64_seq(station, thread, seq.to_int64(), from_db=from_db)
+}
+
+pub fn ViewerMarks::set_read_i64_seq(self : ViewerMarks, station : String, thread : Int64, seq : Int64, from_db~ : Bool = false) -> Unit {
+  let th_s = thread.to_string()
+  let raw_k = station + ":" + th_s
+  let mk = viewer_mark_key(station, th_s)
+  let next_seq = if from_db {
+    seq
+  } else {
+    let cur = match self.pending_reads_i64.get(mk) {
+      Some(prev) => Some(prev)
+      None => match self.pending_reads.get(mk) {
+        Some(prev) => Some(prev.to_int64())
+        None => match self.db_reads_i64.get(mk) {
+          Some(prev) => Some(prev)
+          None => match self.db_reads.get(mk) {
+            Some(prev) => Some(prev.to_int64())
+            None => match self.reads.get(raw_k) {
+              Some(prev) if !self.raw_reads_mirror.contains(raw_k) => Some(prev.to_int64())
+              _ => None
+            }
+          }
+        }
+      }
+    }
+    match cur {
+      Some(prev) => if seq > prev { seq } else { prev }
+      None => seq
+    }
+  }
+  let fits_i32 = next_seq >= -2147483648L && next_seq <= 2147483647L
+  if fits_i32 {
+    let seq32 = next_seq.to_int()
+    self.reads.set(raw_k, seq32)
+    self.raw_reads_mirror.set(raw_k, seq32)
+  } else {
+    self.reads.remove(raw_k)
+    self.raw_reads_mirror.remove(raw_k)
+  }
+  vm_track_key(self.st_read_keys, station, th_s)
+  if from_db {
+    self.db_reads_i64.set(mk, next_seq)
+    self.db_reads_mirror.set(mk, next_seq)
+    self.pending_reads_i64.remove(mk)
+    vm_rm_pend_i64(self.pending_reads_i64_by_st, station, th_s)
+    if fits_i32 {
+      self.db_reads.set(mk, next_seq.to_int())
+    } else {
+      self.db_reads.remove(mk)
+    }
+    self.pending_reads.remove(mk)
+    vm_rm_pend_int(self.pending_reads_by_st, station, th_s)
+  } else {
+    self.pending_reads_i64.set(mk, next_seq)
+    vm_set_pend_i64(self.pending_reads_i64_by_st, station, th_s, next_seq)
+    if fits_i32 {
+      let seq32 = next_seq.to_int()
+      self.pending_reads.set(mk, seq32)
+      vm_set_pend_int(self.pending_reads_by_st, station, th_s, seq32)
+    } else {
+      self.pending_reads.remove(mk)
+      vm_rm_pend_int(self.pending_reads_by_st, station, th_s)
+    }
+  }
+  self.read_rev += 1L
+}
+
+pub fn ViewerMarks::set_read_confirmed_i64(self : ViewerMarks, station : String, thread : Int64, seq : Option[Int64]) -> Unit {
+  let th_s = thread.to_string()
+  let raw_k = station + ":" + th_s
+  let mk = viewer_mark_key(station, th_s)
+  self.pending_reads.remove(mk)
+  vm_rm_pend_int(self.pending_reads_by_st, station, th_s)
+  self.pending_reads_i64.remove(mk)
+  vm_rm_pend_i64(self.pending_reads_i64_by_st, station, th_s)
+  match seq {
+    Some(s) => {
+      let fits_i32 = s >= -2147483648L && s <= 2147483647L
+      if fits_i32 {
+        let s32 = s.to_int()
+        self.reads.set(raw_k, s32)
+        self.raw_reads_mirror.set(raw_k, s32)
+        self.db_reads.set(mk, s32)
+      } else {
+        self.reads.remove(raw_k)
+        self.raw_reads_mirror.remove(raw_k)
+        self.db_reads.remove(mk)
+      }
+      self.db_reads_i64.set(mk, s)
+      self.db_reads_mirror.set(mk, s)
+      vm_track_key(self.st_read_keys, station, th_s)
+    }
+    None => {
+      self.reads.remove(raw_k)
+      self.raw_reads_mirror.remove(raw_k)
+      self.db_reads.remove(mk)
+      self.db_reads_i64.remove(mk)
+      self.db_reads_mirror.remove(mk)
+      vm_untrack_key(self.st_read_keys, station, th_s)
+    }
+  }
+  self.read_rev += 1L
+}
+
+/// Advance the confirmed DB read baseline to `rn` while preserving any higher local pending read
+/// (`pending_reads_i64`, `pending_reads`, or caller-supplied `min_pending` such as held/queued reads).
+pub fn ViewerMarks::confirm_read_preserving_pending_i64(self : ViewerMarks, station : String, thread : Int64, rn : Int64, min_pending~ : Int64 = -1L) -> Bool {
+  let th_s = thread.to_string()
+  let mk = viewer_mark_key(station, th_s)
+  let mut local_p = min_pending
+  if let Some(p) = self.pending_reads_i64.get(mk) {
+    if p > local_p { local_p = p }
+  }
+  if let Some(p) = self.pending_reads.get(mk) {
+    if p.to_int64() > local_p { local_p = p.to_int64() }
+  }
+  self.set_read_i64_seq(station, thread, rn, from_db=true)
+  if local_p > rn {
+    self.set_read_i64_seq(station, thread, local_p, from_db=false)
+    true
+  } else {
+    false
+  }
+}
+
 pub fn ViewerMarks::set_read(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
-  let k = station + ":" + thread.to_string()
-  match self.reads.get(k) {
-    Some(prev) => if seq > prev { self.reads.set(k, seq) }
-    None => self.reads.set(k, seq)
+  self.set_read_i64(station, thread.to_int64(), seq)
+}
+
+pub fn ViewerMarks::set_hidden_i64(self : ViewerMarks, station : String, thread : Int64, hidden : Bool, from_db~ : Bool = false) -> Unit {
+  let th_s = thread.to_string()
+  let raw_k = station + ":" + th_s
+  let mk = viewer_mark_key(station, th_s)
+  if hidden {
+    self.hidden.set(raw_k, true)
+    self.raw_hidden_mirror.set(raw_k, true)
+    vm_track_key(self.st_hidden_keys, station, th_s)
+  } else {
+    self.hidden.remove(raw_k)
+    self.raw_hidden_mirror.remove(raw_k)
+    if from_db {
+      vm_untrack_key(self.st_hidden_keys, station, th_s)
+    }
+  }
+  if from_db {
+    if hidden {
+      self.db_hidden.set(mk, true)
+    } else {
+      self.db_hidden.remove(mk)
+    }
+    self.pending_hidden.remove(mk)
+    vm_rm_pend_bool(self.pending_hidden_by_st, station, th_s)
+  } else {
+    self.pending_hidden.set(mk, hidden)
+    vm_set_pend_bool(self.pending_hidden_by_st, station, th_s, hidden)
   }
 }
 
 pub fn ViewerMarks::set_mentioned(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
+  self.set_mentioned_i64(station, thread.to_int64(), seq)
+}
+
+pub fn ViewerMarks::set_mentioned_i64(self : ViewerMarks, station : String, thread : Int64, seq : Int) -> Unit {
   let k = station + ":" + thread.to_string()
   match self.mentioned.get(k) {
     Some(prev) => if seq > prev { self.mentioned.set(k, seq) }
@@ -137,15 +463,342 @@ pub fn ViewerMarks::set_mentioned(self : ViewerMarks, station : String, thread :
   }
 }
 
-pub fn ViewerMarks::set_pin(self : ViewerMarks, station : String, id : String, pinned_at : Option[Int64]) -> Unit {
-  let k = station + ":" + id
+pub fn ViewerMarks::set_pin(self : ViewerMarks, station : String, id : String, pinned_at : Option[Int64], from_db~ : Bool = false) -> Unit {
+  let raw_k = station + ":" + id
+  let mk = viewer_mark_key(station, id)
   match pinned_at {
-    Some(at) => self.pins.set(k, at)
-    None => self.pins.remove(k)
+    Some(at) => {
+      self.pins.set(raw_k, at)
+      self.raw_pins_mirror.set(raw_k, at)
+      vm_track_key(self.st_pin_keys, station, id)
+      if from_db {
+        self.db_pins.set(mk, at)
+        self.pending_pins.remove(mk)
+        vm_rm_pend_pin(self.pending_pins_by_st, station, id)
+      } else {
+        self.pending_pins.set(mk, Some(at))
+        vm_set_pend_pin(self.pending_pins_by_st, station, id, Some(at))
+      }
+    }
+    None => {
+      self.pins.remove(raw_k)
+      self.raw_pins_mirror.remove(raw_k)
+      if from_db {
+        self.db_pins.remove(mk)
+        self.pending_pins.remove(mk)
+        vm_rm_pend_pin(self.pending_pins_by_st, station, id)
+        vm_untrack_key(self.st_pin_keys, station, id)
+      } else {
+        self.pending_pins.set(mk, None)
+        vm_set_pend_pin(self.pending_pins_by_st, station, id, None)
+        vm_track_key(self.st_pin_keys, station, id)
+      }
+    }
   }
 }
 
-pub fn ViewerMarks::set_quoted(self : ViewerMarks, station : String, thread : Int, quoted : Bool) -> Unit {
+/// Remove a pin key owned by `station` from its raw mirror & legacy map (used on whole/scoped DB clear).
+/// Does NOT touch `pending_pins` unless `clear_pending` is true.
+pub fn ViewerMarks::clear_pin_key(self : ViewerMarks, station : String, id : String, clear_pending~ : Bool = true) -> Unit {
+  let raw_k = station + ":" + id
+  let mk = viewer_mark_key(station, id)
+  let owned_val = self.db_pins.get(mk)
+  let pend_val = self.pending_pins.get(mk)
+  self.db_pins.remove(mk)
+  if clear_pending {
+    self.pending_pins.remove(mk)
+    vm_rm_pend_pin(self.pending_pins_by_st, station, id)
+  }
+  vm_untrack_key(self.st_pin_keys, station, id)
+  let raw_cur = self.pins.get(raw_k)
+  let matches_owned = match (owned_val, raw_cur) {
+    (Some(ov), Some(rv)) => ov == rv
+    _ => false
+  }
+  let matches_pend = match (pend_val, raw_cur) {
+    (Some(Some(pv)), Some(rv)) => pv == rv
+    (Some(None), None) => true
+    _ => false
+  }
+  if matches_owned || matches_pend || (owned_val.is_none() && pend_val.is_none()) {
+    self.pins.remove(raw_k)
+    self.raw_pins_mirror.remove(raw_k)
+  }
+}
+
+/// Clear a read key owned by `station` from its raw mirror & legacy map.
+pub fn ViewerMarks::clear_read_key(self : ViewerMarks, station : String, th_s : String, clear_pending~ : Bool = true) -> Unit {
+  let raw_k = station + ":" + th_s
+  let mk = viewer_mark_key(station, th_s)
+  let owned_val = self.db_reads.get(mk)
+  let pend_val = self.pending_reads.get(mk)
+  self.db_reads.remove(mk)
+  self.db_reads_i64.remove(mk)
+  self.db_reads_mirror.remove(mk)
+  if clear_pending {
+    self.pending_reads.remove(mk)
+    vm_rm_pend_int(self.pending_reads_by_st, station, th_s)
+    self.pending_reads_i64.remove(mk)
+    vm_rm_pend_i64(self.pending_reads_i64_by_st, station, th_s)
+  }
+  vm_untrack_key(self.st_read_keys, station, th_s)
+  let raw_cur = self.reads.get(raw_k)
+  let matches_owned = match (owned_val, raw_cur) {
+    (Some(ov), Some(rv)) => ov == rv
+    _ => false
+  }
+  let matches_pend = match (pend_val, raw_cur) {
+    (Some(pv), Some(rv)) => pv == rv
+    _ => false
+  }
+  if matches_owned || matches_pend || (owned_val.is_none() && pend_val.is_none()) {
+    self.reads.remove(raw_k)
+    self.raw_reads_mirror.remove(raw_k)
+  }
+  self.read_rev += 1L
+}
+
+/// Clear a hidden key owned by `station` from its raw mirror & legacy map.
+pub fn ViewerMarks::clear_hidden_key(self : ViewerMarks, station : String, th_s : String, clear_pending~ : Bool = true) -> Unit {
+  let raw_k = station + ":" + th_s
+  let mk = viewer_mark_key(station, th_s)
+  let had_db = self.db_hidden.contains(mk)
+  let had_pend = self.pending_hidden.contains(mk)
+  self.db_hidden.remove(mk)
+  if clear_pending {
+    self.pending_hidden.remove(mk)
+    vm_rm_pend_bool(self.pending_hidden_by_st, station, th_s)
+  }
+  vm_untrack_key(self.st_hidden_keys, station, th_s)
+  if had_db || had_pend {
+    self.hidden.remove(raw_k)
+    self.raw_hidden_mirror.remove(raw_k)
+  }
+}
+
+/// Clear all pending marks belonging to `station` using the per-station indexes.
+pub fn ViewerMarks::clear_pending_for_station(self : ViewerMarks, station : String) -> Unit {
+  if let Some(m) = self.pending_reads_by_st.get(station) {
+    for th_s in m.keys() { self.pending_reads.remove(viewer_mark_key(station, th_s)) }
+    self.pending_reads_by_st.remove(station)
+  }
+  if let Some(m) = self.pending_reads_i64_by_st.get(station) {
+    for th_s in m.keys() { self.pending_reads_i64.remove(viewer_mark_key(station, th_s)) }
+    self.pending_reads_i64_by_st.remove(station)
+  }
+  self.read_rev += 1L
+  if let Some(m) = self.pending_hidden_by_st.get(station) {
+    for th_s in m.keys() { self.pending_hidden.remove(viewer_mark_key(station, th_s)) }
+    self.pending_hidden_by_st.remove(station)
+  }
+  if let Some(m) = self.pending_pins_by_st.get(station) {
+    for target in m.keys() { self.pending_pins.remove(viewer_mark_key(station, target)) }
+    self.pending_pins_by_st.remove(station)
+  }
+}
+
+/// Remove and return any legacy raw pin entries prefixed by `station + ":"` that are not tracked in `raw_pins_mirror`.
+pub fn ViewerMarks::take_unmirrored_pins(self : ViewerMarks, station : String) -> Array[(String, Option[Int64])] {
+  let prefix = station + ":"
+  let taken : Array[(String, Option[Int64])] = []
+  for k in self.pins.keys() {
+    if k.starts_with(prefix) && !self.raw_pins_mirror.contains(k) {
+      let id = k.slice(prefix.length(), k.length())
+      taken.push((id, self.pins.get(k)))
+      self.pins.remove(k)
+    }
+  }
+  taken
+}
+
+fn vm_pin_state_single(marks : ViewerMarks, station : String, target : String) -> Option[Option[Int64]] {
+  let mk = viewer_mark_key(station, target)
+  match marks.pending_pins.get(mk) {
+    Some(opt_at) => return Some(opt_at)
+    None => ()
+  }
+  match marks.db_pins.get(mk) {
+    Some(at) => return Some(Some(at))
+    None => ()
+  }
+  let raw_k = station + ":" + target
+  match marks.pins.get(raw_k) {
+    Some(at) => if marks.raw_pins_mirror.get(raw_k) != Some(at) { Some(Some(at)) } else { None }
+    None => None
+  }
+}
+
+/// Three-state viewer pin resolution:
+/// - `Some(Some(at))`: explicitly pinned at `at` (`id` wins over `session`).
+/// - `Some(None)`: explicitly unpinned (must clear any persistent `raw.pinned` / `db_pinned_at`).
+/// - `None`: no viewer mark override; fall back to persistent row state.
+pub fn ViewerMarks::pin_state(self : ViewerMarks, station : String, id : String, session : String) -> Option[Option[Int64]] {
+  match vm_pin_state_single(self, station, id) {
+    Some(Some(at)) => Some(Some(at))
+    Some(None) => {
+      if session.length() > 0 && session != id {
+        match vm_pin_state_single(self, station, session) {
+          Some(Some(at)) => Some(Some(at))
+          Some(None) => Some(None)
+          None => Some(None)
+        }
+      } else {
+        Some(None)
+      }
+    }
+    None => if session.length() > 0 && session != id {
+      vm_pin_state_single(self, station, session)
+    } else {
+      None
+    }
+  }
+}
+
+/// Resolve a viewer pin mark by row `id`, falling back to `session` (since station overview payloads key `pins` by session).
+pub fn viewer_pin_of(marks : ViewerMarks, station : String, id : String, session : String) -> Option[Int64] {
+  match marks.pin_state(station, id, session) {
+    Some(Some(at)) => Some(at)
+    _ => None
+  }
+}
+
+pub fn ViewerMarks::with_persisted_reads_i64(self : ViewerMarks, extra : Map[String, Int64]) -> ViewerMarks {
+  if extra.length() == 0 { return self }
+  if self.extra_db_reads.length() == 0 {
+    return ViewerMarks::{ ..self, extra_db_reads: extra }
+  }
+  let merged : Map[String, Int64] = Map::new()
+  for k in self.extra_db_reads.keys() {
+    if let Some(v) = self.extra_db_reads.get(k) { merged.set(k, v) }
+  }
+  for k in extra.keys() {
+    if !merged.contains(k) {
+      if let Some(v) = extra.get(k) { merged.set(k, v) }
+    }
+  }
+  ViewerMarks::{ ..self, extra_db_reads: merged }
+}
+
+/// Strict canonical signed `Int64` `$.last.seq` parser matching SQLite
+/// `json_type(..., '$.last.seq') = 'integer' AND typeof(json_extract(..., '$.last.seq')) = 'integer'`.
+/// Returns `0L` for missing, fractional (`3.5`), real (`3.0`), scientific (`1e2`), or out-of-range (`> INT64_MAX`, `< INT64_MIN`) values.
+pub fn parse_strict_last_seq_i64(doc : base_codec::Json) -> Int64 {
+  match base_codec::json_get(doc, "last") {
+    Some(last_obj) => match base_codec::json_get(last_obj, "seq") {
+      Some(base_codec::Json::Num(n, repr)) => {
+        let s = if repr.length() > 0 { repr } else { base_codec::json_num_repr(n, "") }
+        store::parse_strict_signed_i64_str(s).unwrap_or(0L)
+      }
+      _ => 0L
+    }
+    None => 0L
+  }
+}
+
+/// Confirmed-only non-negative `Int64` read position (excludes unconfirmed optimistic `pending_reads*`).
+/// Used for NULL-seq rows with `unread IS NULL` so an optimistic thread read never hides an excluded row (R20 P1-2).
+pub fn viewer_confirmed_read_of_i64(marks : ViewerMarks, station : String, th_s : String) -> Option[Int64] {
+  let mk = viewer_mark_key(station, th_s)
+  match marks.db_reads_i64.get(mk) {
+    Some(seq) => return if seq >= 0L { Some(seq) } else { None }
+    None => ()
+  }
+  match marks.db_reads.get(mk) {
+    Some(seq) => return if seq >= 0 { Some(seq.to_int64()) } else { None }
+    None => ()
+  }
+  let raw_k = station + ":" + th_s
+  match marks.reads.get(raw_k) {
+    Some(seq) if marks.raw_reads_mirror.get(raw_k) != Some(seq) => return if seq >= 0 { Some(seq.to_int64()) } else { None }
+    _ => ()
+  }
+  match marks.extra_db_reads.get(mk) {
+    Some(seq) => if seq >= 0L { Some(seq) } else { None }
+    None => None
+  }
+}
+
+/// Exact non-negative `Int64` effective read position:
+/// `pending_reads_i64` -> `pending_reads` -> `db_reads_i64` -> `db_reads` -> `extra_db_reads` -> unmirrored `reads`.
+/// Negative values are ignored to stay aligned with SQL `CAST(sm_rd.v AS INTEGER) >= 0`.
+pub fn viewer_read_of_i64(marks : ViewerMarks, station : String, th_s : String) -> Option[Int64] {
+  let mk = viewer_mark_key(station, th_s)
+  match marks.pending_reads_i64.get(mk) {
+    Some(seq) => return if seq >= 0L { Some(seq) } else { None }
+    None => ()
+  }
+  match marks.pending_reads.get(mk) {
+    Some(seq) => return if seq >= 0 { Some(seq.to_int64()) } else { None }
+    None => ()
+  }
+  viewer_confirmed_read_of_i64(marks, station, th_s)
+}
+
+/// True when none of the confirmed DB, extra DB, or unmirrored read maps holds `(station, th_s)` (ignores `pending_reads*`).
+pub fn viewer_confirmed_read_uncovered(marks : ViewerMarks, station : String, th_s : String) -> Bool {
+  let mk = viewer_mark_key(station, th_s)
+  if marks.db_reads_i64.contains(mk) || marks.db_reads.contains(mk) || marks.extra_db_reads.contains(mk) {
+    return false
+  }
+  let raw_k = station + ":" + th_s
+  match marks.reads.get(raw_k) {
+    Some(seq) => marks.raw_reads_mirror.get(raw_k) == Some(seq)
+    None => true
+  }
+}
+
+/// True when none of the pending, confirmed DB, extra DB, or unmirrored read maps holds `(station, th_s)`.
+pub fn viewer_read_uncovered(marks : ViewerMarks, station : String, th_s : String) -> Bool {
+  let mk = viewer_mark_key(station, th_s)
+  if marks.pending_reads_i64.contains(mk) || marks.pending_reads.contains(mk) {
+    return false
+  }
+  viewer_confirmed_read_uncovered(marks, station, th_s)
+}
+
+pub fn viewer_read_of(marks : ViewerMarks, station : String, th_s : String) -> Option[Int] {
+  let mk = viewer_mark_key(station, th_s)
+  match marks.pending_reads_i64.get(mk) {
+    Some(seq) if seq >= -2147483648L && seq <= 2147483647L => return Some(seq.to_int())
+    _ => ()
+  }
+  match marks.pending_reads.get(mk) {
+    Some(seq) => return Some(seq)
+    None => ()
+  }
+  match marks.db_reads_i64.get(mk) {
+    Some(seq) if seq >= -2147483648L && seq <= 2147483647L => return Some(seq.to_int())
+    _ => ()
+  }
+  match marks.db_reads.get(mk) {
+    Some(seq) => return Some(seq)
+    None => ()
+  }
+  let raw_k = station + ":" + th_s
+  match marks.reads.get(raw_k) {
+    Some(seq) => if marks.raw_reads_mirror.get(raw_k) != Some(seq) { Some(seq) } else { None }
+    None => None
+  }
+}
+
+pub fn viewer_hidden_of(marks : ViewerMarks, station : String, th_s : String) -> Option[Bool] {
+  let mk = viewer_mark_key(station, th_s)
+  match marks.pending_hidden.get(mk) {
+    Some(b) => return Some(b)
+    None => ()
+  }
+  match marks.db_hidden.get(mk) {
+    Some(b) => return Some(b)
+    None => ()
+  }
+  let raw_k = station + ":" + th_s
+  match marks.hidden.get(raw_k) {
+    Some(b) => if marks.raw_hidden_mirror.get(raw_k) != Some(b) { Some(b) } else { None }
+    None => None
+  }
+}
+
+pub fn ViewerMarks::set_quoted_i64(self : ViewerMarks, station : String, thread : Int64, quoted : Bool) -> Unit {
   let k = station + ":" + thread.to_string()
   if quoted {
     self.quoted_threads.set(k, true)
@@ -154,11 +807,15 @@ pub fn ViewerMarks::set_quoted(self : ViewerMarks, station : String, thread : In
   }
 }
 
+pub fn ViewerMarks::set_quoted(self : ViewerMarks, station : String, thread : Int, quoted : Bool) -> Unit {
+  self.set_quoted_i64(station, thread.to_int64(), quoted)
+}
+
 pub fn ViewerMarks::set_dismissed(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
   self.dismissed.set(station + ":" + thread.to_string() + ":" + seq.to_string(), true)
 }
 
-fn visible_mentioned_seq(raw : base_codec::Json, station : String, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> Option[Int64] {
+fn visible_mentioned_seq(raw : base_codec::Json, station : String, thread : Option[Int64], marks : ViewerMarks, db_unread : Option[Int]) -> Option[Int64] {
   let mut mentioned_seq = j_opt_int64(raw, "mentionedSeq").unwrap_or(0L)
   let mut read_seq = j_opt_int64(raw, "readSeq").unwrap_or(0L)
   match thread {

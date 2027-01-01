@@ -1,0 +1,195 @@
+import "codec"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sf"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// The AI colleague's onboarding filmed (STILLFAIL_FIXTURE=team-onboarding-…), through the app's own tree and nothing beside
+// it: a workspace with a station up, a Hub its viewer may add to, and no connect but the ones said here. `-entry`: 连接
+// with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-again` the same
+// with one there already, `-bots` with two there and no shared app to be had, `-waiting` for Slack's page, `-connected` as
+// its connector comes (300 ms in, ticked till 1000 ms), `-b` its channels and the one it reports in, `-many` with more let in
+// there than a line holds, `-more` where there are more channels to be read, `-none` where there is none to pick, `-off`
+// reporting in one there is, its patrol off (`-turned` as that is turned off, 300 ms in). Then the page it comes out on,
+// its connector's: `-report` its first post there, `-report-pending` that still on its way, `-report-untaken` never taken by
+// its station, `-report-direct` reporting to one person, `-report-off` its patrol off.
+
+/// A Slack connector the Hub runs, as 连接 lists it.
+fn team_onboarding_film_row(id : String, name : String, state : String) -> codec::Json {
+  settings::obj([
+    ("station", settings::str("hub")),
+    ("stationName", settings::str("Monoid Hub")),
+    ("hubHosted", codec::Json::True),
+    ("sharedApp", if state == "" { codec::Json::False } else { codec::Json::True }),
+    ("lastOAuthState", settings::str(state)),
+    ("connect", settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str(name)),
+      ("kind", settings::str("slack")),
+      ("team", settings::str("Willow Lab")),
+      ("mode", settings::str("single-session")),
+      ("sessions", codec::Json::Number(0.0, Option::None)),
+      ("statusText", settings::str("Connected")),
+      ("presence", settings::str("online")),
+      ("modeText", settings::str("Single session")),
+      ("modeShort", settings::str("Single")),
+      ("runtimeText", settings::str("Gemini")),
+      ("placeText", settings::str("Monoid Hub")),
+    ])),
+  ])
+}
+
+/// What a core says in the app's language, said for it here.
+fn team_onboarding_film_said(zh : String, en : String, ja : String) -> String {
+  match sf::language() {
+    "zh" | "zh-TW" => zh
+    "ja" => ja
+    _ => en
+  }
+}
+
+/// The connector's page as the core says it, the work it was put to at `stage`.
+fn team_onboarding_film_connect(stage : String) -> codec::Json {
+  let said = team_onboarding_film_said
+  let num = fn(n : Double) { codec::Json::Number(n, Option::None) }
+  let direct = stage == "report-direct"
+  let pending = stage == "report-pending"
+  let taken = !pending && stage != "report-untaken"
+  let called = stage == "report-off"
+  let chat = fn(key : String, title : String, state : String, tone : String, ago : String) {
+    let waits = tone == "amber"
+    settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("key", settings::str(key)),
+      ("title", settings::str(title)),
+      ("titleText", settings::str(title)),
+      ("statusText", settings::str(state)),
+      ("statusLead", if waits { settings::str("wait") } else { codec::Json::Null }),
+      ("statusRest", if waits { settings::str(state) } else { codec::Json::Null }),
+      ("tone", settings::str(tone)),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str(ago))]))])),
+    ])
+  }
+  let main = chat("s-c1", said("入职简报和日常跟进", "First brief and follow-ups", "最初の報告と日々のフォロー"), said("进行中", "Running", "実行中"), "accent", said("刚刚", "just now", "たった今"))
+  let chats = [
+    main,
+    chat("s-c2", said("v2.4 发布窗口没人确认", "Nobody confirmed the v2.4 window", "v2.4 のリリース枠が未確認"), said("等你定下发布时间", "Waiting for you to set the release time", "リリース時刻の確定待ち"), "amber", said("2 小时前", "2 hours ago", "2 時間前")),
+    chat("s-c3", said("整理上周的客户反馈", "Last week's customer feedback", "先週の顧客の声をまとめる"), said("已完成", "Done", "完了"), "green", said("昨天 18:02", "yesterday 18:02", "昨日 18:02")),
+  ]
+  let page = [
+    ("station", settings::str("hub")),
+    ("stationName", settings::str("Monoid Hub")),
+    ("hubHosted", codec::Json::True),
+    ("hubCanManage", codec::Json::True),
+    ("canExportToStation", codec::Json::True),
+    ("revision", num(3.0)),
+    ("allowlist", codec::Json::Array([settings::str("st1"), settings::str("st2")])),
+    ("runtimeChanges", codec::Json::True),
+    ("changes", codec::Json::Array([])),
+    ("sessions", codec::Json::Array(if taken { chats } else { [] })),
+    ("onboarding", settings::obj([
+      ("reportId", settings::str("onb-1")),
+      ("status", settings::str(if taken { "delivered" } else if pending { "pending" } else { "retryable" })),
+      ("triggeredAt", num(0.0)),
+      ("mode", settings::str(if direct { "dm" } else { "public_channel" })),
+      ("reportChannelId", settings::str(if direct { "D01" } else { "C10" })),
+      ("reportChannelName", settings::str(if direct { "" } else { "amu" })),
+      ("reportThreadTs", settings::str(if taken { "1798740005.123456" } else { "" })),
+      ("invitedCount", num(if direct { 0.0 } else { 2.0 })),
+      ("signalChannels", codec::Json::Array([
+        settings::obj([("id", settings::str("C01")), ("name", settings::str("product"))]),
+        settings::obj([("id", settings::str("C02")), ("name", settings::str("eng-release"))]),
+        settings::obj([("id", settings::str("C03")), ("name", settings::str("support"))]),
+      ])),
+      ("restrictedChannelCount", num(if direct { 1.0 } else { 0.0 })),
+      ("proactiveLoop", if called { codec::Json::False } else { codec::Json::True }),
+    ])),
+    ("connect", settings::obj([
+      ("id", settings::str("hub-slack-1")),
+      ("name", settings::str("Amu")),
+      ("kind", settings::str("slack")),
+      ("team", settings::str("Willow Lab")),
+      ("placeText", settings::str("Willow Lab")),
+      ("enabled", codec::Json::True),
+      ("mode", settings::str("single-session")),
+      ("requireMention", if called { codec::Json::True } else { codec::Json::False }),
+      ("sessions", num(0.0)),
+      ("statusText", settings::str(said("在线", "Online", "オンライン"))),
+      ("presence", settings::str("online")),
+      ("modeText", settings::str(said("单会话", "Single session", "シングルセッション"))),
+      ("modeShort", settings::str(said("单会话", "Single session", "シングルセッション"))),
+      ("modeLabel", settings::str(sf::t("web-main.mode.single.label"))),
+      ("modeSentence", settings::str(sf::t("web-main.mode.single.description"))),
+      ("bind", settings::obj([("runtime", settings::str("agy")), ("model", settings::str("gemini-helium"))])),
+      ("runtimeText", settings::str("Antigravity CLI")),
+      ("modelName", settings::str("Gemini Helium")),
+      ("runText", settings::str("Gemini Helium")),
+    ])),
+  ]
+  if taken { page.push(("bound", main)) }
+  settings::obj(page)
+}
+
+/// Its model as its control shows it, over what a made-up core says of one: `kept`.
+fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] {
+  guard kept is Some(codec::Json::Object(o)) else { return kept }
+  let id = settings::str("gemini-helium")
+  let runs = codec::Json::Array([settings::str("agy")])
+  let model = settings::obj([
+    ("model", id),
+    ("name", settings::str("Gemini Helium")),
+    ("shortName", settings::str("Helium")),
+    ("family", settings::str("Gemini")),
+    ("maker", settings::obj([("id", settings::str("gemini"))])),
+    ("runtimes", runs),
+    ("ids", codec::Json::Array([id])),
+  ])
+  let now = settings::obj([("model", id), ("runtime", settings::str("agy"))])
+  let out = o.copy()
+  for field in [("options", codec::Json::Array([model])), ("value", now), ("valueOption", model), ("draft", now), ("option", id), ("runtimes", runs), ("efforts", codec::Json::Array([]))] {
+    out.set(field.0, field.1)
+  }
+  Some(codec::Json::Object(out))
+}
+
+/// The app of `src` in `root` as `fix` says.
+fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
+  let stage = fix.slice("team-onboarding-".length(), fix.length())
+  let page = stage.starts_with("report")
+  let there = signals::signal(page || !["entry", "a", "waiting", "connected"].contains(stage))
+  let rows = [team_onboarding_film_row("hub-slack-1", "Amu", if stage == "bots" { "" } else { "st-1" })]
+  if stage == "bots" { rows.push(team_onboarding_film_row("hub-slack-2", "Release helper", "")) }
+  let film_src = sfbase::Source::{
+    ..src,
+    topic_read: fn(name, params) {
+      let got = src.topic(name, params).get().snapshot()
+      if page && name == "connect" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(stage)), error: None } }
+      if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value) } }
+      if name != "connects" { return got }
+      sfbase::Topic::{
+        ..got,
+        value: Some(settings::obj([
+          ("items", codec::Json::Array(if there.get() { rows } else { [] })),
+          ("hubCanManage", codec::Json::True),
+          ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ])),
+        error: None,
+      }
+    },
+  }
+  if stage == "entry" {
+    sfbase::app.nav.replace(.Place("connects"))
+  } else if page {
+    sfbase::app.nav.push(.Setting(settings::Route::Connect("hub", "hub-slack-1")))
+  } else {
+    sfpages::team_onboarding_preview_seed("ws1", if stage == "connected" { "waiting" } else { stage })
+    sfbase::app.nav.push(sfbase::onboarding_page)
+    if stage == "connected" { ui::after(root, 300.0, fn() { there.set(true) }, later=true) |> ignore }
+    if stage == "turned" { ui::after(root, 300.0, fn() { sfpages::team_onboarding_preview_patrol("ws1", false) }, later=true) |> ignore }
+  }
+  (sfapp::app_tree(film_src))(root)
+}

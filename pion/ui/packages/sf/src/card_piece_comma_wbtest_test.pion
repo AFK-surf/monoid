@@ -128,7 +128,7 @@ test "panel card pieces clip a single rim and rule only the joins in Comma" {
         ui::set_view_app(fn(root) {
           set_comma_look(comma)
           set_dark(Some(dark))
-          panel_in_lend(root, .Narrow, sheet_panel_sides, sides=0.0)
+          panel_in_lend(root, .Narrow, sheet_panel_sides(), sides=0.0)
           card_piece_node(root, fn() { piece }, fn(row) {
             cp_fail(fails, row.lent(rows_ruled_lent).unwrap_or(false) == comma, at + " rule ownership")
             row.height(.Is(Some(48.0))) |> ignore

@@ -1685,7 +1685,7 @@ test "comma look: in a share's picture of the chat its time under a phone's or a
       sf::set_comma_look(true)
       ui::set_tree_theme(sf::ui_theme_now)
       let tips = sf::TipLayer::new(fn() { Some(root) })
-      let here = publish_here(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "发布", station_name: "Willow" }, fn() { w }, false, Some(tips))
+      let here = publish_here(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "发布", station_name: "Willow", chat_id: "" }, fn() { w }, false, Some(tips))
       let m = said_msg(mine=true)
       let hidden : collections::OrderedMap[Double, String] = collections::ordered_map_from_array([(m.seq, "已隐藏 1 处")])
       root.box(fn(f) {

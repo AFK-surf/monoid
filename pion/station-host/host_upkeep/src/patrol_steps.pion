@@ -98,6 +98,7 @@ fn reclaim_job_logs_under_pressure(
       return
     }
   }
+  if host_runtime::cancelled(t) { return }
   let cap = match cap_override {
     Some(c) => c
     None => if tier == "low" { station_jobs::JOB_LOGS_LOW_CAP } else { station_jobs::JOB_LOGS_SOFT_CAP }
@@ -105,6 +106,7 @@ fn reclaim_job_logs_under_pressure(
   let low_pressure = tier == "low"
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let lookup = fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    if host_runtime::cancelled(t) { return Err("stopped") }
     let out : Map[String, (String, Option[Int64])] = Map::new()
     if ids.length() == 0 { return Ok(out) }
     let arr : Array[base_codec::Json] = []
@@ -123,6 +125,7 @@ fn reclaim_job_logs_under_pressure(
       Err(e) => Err(e.message)
     }
   }
+  if host_runtime::cancelled(t) { return }
   station_jobs::with_job_logs_upkeep_lock(fn() -> Unit {
     let _ = station_jobs::upkeep_files_with_ends(
       station_jobs::sys_fs(sep=sep),
@@ -136,6 +139,7 @@ fn reclaim_job_logs_under_pressure(
       is_file_busy=station_sys::file_has_open_handles,
       on_busy_log=fn(path : String) -> Unit { on_error("upkeep: busy job log truncated in place: " + path) },
       logs_only=true,
+      stop=fn() -> Bool { host_runtime::cancelled(t) },
     )
   })
 }

@@ -44,8 +44,10 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.2", author: "U_BOT_A", text: posted_a,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let res_own = handle_connect_inbound_in_db(db, dir, Some("ws-1"), 25L, own_ev)
   debug_assert(res_own == Ok(false), "slack-own-notice returns Ok(false) (no wake)")
@@ -72,8 +74,10 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.3", author: "U_EVIL_BOT", text: posted_b,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 31L, evil_ev, own_bots=own_bots, cfg_json=cfg_active) == Ok(false), "evil bot ignored")
   debug_assert(is_sending(db, tid, "cross-b"), "another bot settles nothing")
@@ -83,8 +87,10 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.4", author: "U_BOT_A", text: posted_b,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 32L, cross_ev, own_bots=own_bots, cfg_json=cfg_active) == Ok(false), "cross-connect bot-notice returns Ok(false)")
   debug_assert(!is_sending(db, tid, "cross-b"), "this station's other bot settled it")
@@ -97,6 +103,7 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
   let entry_r = host_connects::LiveConnectConfig::{
     id: "sl-a", name: "sl-a", bot_name: "BotA", kind: "slack", workspace: "ws-1", enabled: true,
     hub_transfer_pending: false, mode: "threads", require_mention: true,
+    ambient_triage: false,
     bind_json: base_codec::json_null(), bind_runtime: "claude", bind_profile: "cc",
     slack_app_token: "", slack_bot_token: "", feishu_app_id: "", feishu_app_secret: "",
     feishu_domain: "", feishu_threads: false, feishu_direct_threads: false, feishu_shared: false, feishu_bot_open_id: "",
@@ -106,6 +113,7 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     weixin_bot_token: "", weixin_bot_id: "", weixin_user_id: "", weixin_base_url: "",
     weixin_cdn_base_url: "", weixin_route_tag: "", weixin_bot_name: "", weixin_binding_id: "",
     telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [],
+    plugin_id: "", plugin_config_json: "{}", plugin_bot_name: "", plugin_bot_id: "", plugin_secret_ref: "", plugin_secrets: Map::new(),
     owner_email: "", starts_on: None, starts_on_stations: None, starts_on_auto: false,
   }
   let routed_ev = host_connects::ConnectInboundEvent::{
@@ -113,8 +121,10 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.9", author: "U_BOT_A", text: posted_r,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let fwd_req = build_forward_connect_event("st-origin", "ws-1", entry_r, "U_BOT_A", routed_ev)
   debug_assert(field(prop(fwd_req, "event"), "type") == "ownNotice", "forwarded slack-own-notice must have event.type=ownNotice")

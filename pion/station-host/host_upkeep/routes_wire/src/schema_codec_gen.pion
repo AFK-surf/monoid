@@ -246,7 +246,7 @@ fn SearchResult::_from_json_at(v : base_codec::Json, path : String) -> Result[Se
   let f_groups = match base_codec::json_obj_get(_fs, "groups") {
     None => return Err(path + "." + "groups" + ": missing required field")
     Some(_raw) =>
-    match match codecgen_rt::as_arr(_raw, path + "." + "groups") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match Ok(_xs0[_i0]) { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
+    match match codecgen_rt::as_arr(_raw, path + "." + "groups") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match codecgen_rt::as_json(_xs0[_i0], path + "." + "groups" + "[" + _i0.to_string() + "]") { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

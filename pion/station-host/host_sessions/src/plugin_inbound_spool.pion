@@ -1,0 +1,719 @@
+// Store-first disk spool and per-conversation FIFO async lanes for `v1alpha2` connect plugin
+// inbound events (`message`, `message.edited`, and non-sync `card.answered` such as Telegram).
+//
+// State transition table:
+//   Event / Transition          | Disk (`mode=0600` JSONL)               | Memory / Driver Result
+//   ----------------------------|----------------------------------------|-------------------------------------------
+//   `open` (NotFound)           | none                                   | Ok(empty spool)
+//   `open` (valid JSONL)        | preserved                              | Ok(recovered entries in FIFO lane order)
+//   `open` (corrupt / IO err)   | NEVER overwritten or unlinked          | Err(why) -> fail-closed; driver refuses
+//   `enqueue` (`plugin` dup)    | untouched (same ch/thread/msg_ts)      | Ok(()) idempotent
+//   `enqueue` (`plugin-edit`)   | appended unless tail edit has same txt | Ok(()) preserves `v1 -> v2 -> v1` FIFO
+//   `enqueue` (lane>=64/tot>=512)| untouched                             | Err(("rate_limited", ...))
+//   `enqueue` (write fails)     | untouched (atomic write failed)        | Err(("delivery_failed", ...))
+//   `enqueue` (valid)           | atomic write `0600` BEFORE mem commit  | Ok(()) + wake dispatcher
+//   worker `Taken` / `Dropped`  | atomic write/unlink remaining FIRST;   | pop head + clear dedup ONLY if disk ok;
+//                               | if write/unlink fails, keep on disk    | else keep entry & backoff retry
+//   worker `Refused`/`Unsettled`| kept on disk                           | keep head, backoff, release worker slot
+//   `stop`                      | unconsumed entries kept on disk        | wake fibers, stop taking new work
+//   `move` (`spool_state`)      | read-only check                        | non-empty or unreadable -> refuse move
+//   `delete` (`spool_remove`)   | unlink spool file                      | ignore NotFound
+//
+// Why `card.answered` splits here instead of using a `host_plugins` async batch state machine:
+//   - Telegram (`kind == "telegram"` / `monoid.connect.telegram`) calls `answerCallbackQuery`
+//     immediately on button click, so routing its `card.answered` through this spool avoids
+//     blocking `getUpdates` without any async batch state machine in `host_plugins`.
+//   - Discord and other plugins needing a synchronous interaction callback stay on synchronous
+//     `inbound_wait` with a 2.5s window (`PLUGIN_CARD_SYNC_ACK_WAIT_MS`), preserving `ST.seq`
+//     order, zero async races, and zero 30s shutdown hangs.
+
+import "base_codec"
+import "crypto"
+import "fs"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "ioerr"
+import "station_sys"
+
+pub let PLUGIN_SPOOL_LANE_CAP : Int = 64
+pub let PLUGIN_SPOOL_TOTAL_CAP : Int = 512
+pub let PLUGIN_SPOOL_MAX_ACTIVE_LANES : Int = 16
+pub let PLUGIN_SPOOL_SLOW_LANE_CAP : Int = 14
+pub let PLUGIN_SPOOL_FAST_OVERFLOW : Int = 2
+let PLUGIN_SPOOL_ACK_WAIT_MS : Int64 = 30000L
+
+fn default_spool_retry_ms() -> Array[Int64] {
+  [2000L, 4000L, 8000L, 15000L, 30000L]
+}
+
+fn spool_clock_ms() -> Int64 {
+  clock_monotonic_us() / 1000L
+}
+
+fn spool_dir(data : String) -> String {
+  data + "/replica/plugin-inbox"
+}
+
+/// Deterministic spool file path for `(ws, connect_id)` under `<data>/replica/plugin-inbox/`.
+pub fn plugin_inbound_spool_path(data : String, ws : String, connect_id : String) -> String {
+  spool_dir(data) + "/" + crypto::sha256_hex((ws + "\n" + connect_id).to_bytes()).slice(0, 32) + ".jsonl"
+}
+
+fn spool_lane_key(channel : String, thread_ts : String) -> String {
+  channel + "\u{00}" + thread_ts
+}
+
+fn spool_dedup_key(ev : host_connects::ConnectInboundEvent) -> String {
+  if ev.kind == "plugin-card" {
+    ev.kind + "\u{00}" + ev.channel + "\u{00}" + ev.thread_ts + "\u{00}" + ev.message_ts + "\u{00}" + ev.author + "\u{00}" + ev.text
+  } else {
+    ev.kind + "\u{00}" + ev.channel + "\u{00}" + ev.thread_ts + "\u{00}" + ev.message_ts
+  }
+}
+
+struct SpoolEntry {
+  seq : Int64
+  lane_key : String
+  dedup_key : String
+  kind : String
+  message_ts : String
+  text : String
+  ev_json : String
+}
+
+struct SpoolLane {
+  items : Array[SpoolEntry]
+  mut running : Bool
+  mut attempts : Int
+  mut next_try_at : Int64
+}
+
+struct SpoolState {
+  entries : Array[SpoolEntry]
+  lanes : Map[String, SpoolLane]
+  lane_order : Array[String]
+  dedup_set : Map[String, Bool]
+  mut next_seq : Int64
+  mut active_fresh : Int
+  mut active_slow : Int
+  mut pick_retry_next : Bool
+  mut stopped : Bool
+}
+
+/// Disk-backed per-conversation FIFO inbound spool for one connect plugin instance.
+pub struct PluginInboundSpool {
+  data : String
+  path : String
+  ws : String
+  connect_id : String
+  inbound : Channel[host_connects::ConnectInboundEvent]
+  stop : host_runtime::CancelToken
+  global_stop : host_runtime::CancelToken
+  own_stop : host_runtime::CancelToken
+  ack_wait_ms : Int64
+  retry_ms : ImmArray[Int64]
+  state : Mutex[SpoolState]
+  wake : host_mesh::RosterLatch
+}
+
+fn encode_spool_event(ev : host_connects::ConnectInboundEvent) -> String {
+  let att = match ev.attachments {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  let choices : Array[base_codec::Json] = []
+  for c in ev.card_choices {
+    choices.push(base_codec::json_str(c))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str(ev.kind)),
+    ("connect_id", base_codec::json_str(ev.connect_id)),
+    ("workspace", base_codec::json_str(ev.workspace)),
+    ("surface", base_codec::json_str(ev.surface)),
+    ("channel", base_codec::json_str(ev.channel)),
+    ("thread_ts", base_codec::json_str(ev.thread_ts)),
+    ("message_ts", base_codec::json_str(ev.message_ts)),
+    ("author", base_codec::json_str(ev.author)),
+    ("text", base_codec::json_str(ev.text)),
+    ("attachments", att),
+    ("is_mention", base_codec::json_bool(ev.is_mention)),
+    ("bind_runtime", base_codec::json_str(ev.bind_runtime)),
+    ("bind_profile", base_codec::json_str(ev.bind_profile)),
+    ("explicit_runtime", base_codec::json_str(ev.explicit_runtime)),
+    ("explicit_model", base_codec::json_str(ev.explicit_model)),
+    ("files_json", base_codec::json_str(ev.files_json)),
+    ("quoted", base_codec::json_str(ev.quoted)),
+    ("from_bot", base_codec::json_bool(ev.from_bot)),
+    ("open_thread_id", base_codec::json_str(ev.open_thread_id)),
+    ("message_position", base_codec::json_str(ev.message_position)),
+    ("card_choices", base_codec::json_arr(choices)),
+  ]))
+}
+
+fn spool_jstr(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(Str(s)) => s
+    _ => ""
+  }
+}
+
+fn spool_jbool(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) {
+    Some(Bool(b)) => b
+    _ => false
+  }
+}
+
+fn decode_spool_event(line : String) -> Option[host_connects::ConnectInboundEvent] {
+  let j = match base_codec::json_parse(line) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return None
+  }
+  let kind = spool_jstr(j, "kind")
+  if kind != "plugin" && kind != "plugin-edit" && kind != "plugin-card" {
+    return None
+  }
+  let channel = spool_jstr(j, "channel")
+  let thread_ts = spool_jstr(j, "thread_ts")
+  let message_ts = spool_jstr(j, "message_ts")
+  if channel == "" || message_ts == "" {
+    return None
+  }
+  let attachments = match base_codec::json_get(j, "attachments") {
+    Some(Str(s)) => Some(s)
+    _ => None
+  }
+  let choices : Array[String] = []
+  match base_codec::json_get(j, "card_choices") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x {
+          Str(s) => choices.push(s)
+          _ => return None
+        }
+      }
+    }
+    None | Some(Null) => ()
+    _ => return None
+  }
+  Some(host_connects::ConnectInboundEvent::{
+    kind,
+    connect_id: spool_jstr(j, "connect_id"),
+    workspace: spool_jstr(j, "workspace"),
+    surface: spool_jstr(j, "surface"),
+    channel,
+    thread_ts,
+    message_ts,
+    author: spool_jstr(j, "author"),
+    text: spool_jstr(j, "text"),
+    attachments,
+    is_mention: spool_jbool(j, "is_mention"),
+    bind_runtime: spool_jstr(j, "bind_runtime"),
+    bind_profile: spool_jstr(j, "bind_profile"),
+    explicit_runtime: spool_jstr(j, "explicit_runtime"),
+    explicit_model: spool_jstr(j, "explicit_model"),
+    ack: None,
+    files_json: spool_jstr(j, "files_json"),
+    quoted: spool_jstr(j, "quoted"),
+    from_bot: spool_jbool(j, "from_bot"),
+    ext_shared: false,
+    open_thread_id: spool_jstr(j, "open_thread_id"),
+    message_position: spool_jstr(j, "message_position"),
+    card_choices: choices.to_imm(),
+  })
+}
+
+fn spool_write_entries(data : String, path : String, entries : Array[SpoolEntry]) -> Bool {
+  if entries.length() == 0 {
+    if station_sys::unlink(path) {
+      return true
+    }
+    // Fail-closed: only treat missing file as drained; read-only/permission errors keep the entry.
+    return match station_sys::read_file_strict(path) {
+      Err(NotFound) => true
+      _ => false
+    }
+  }
+  if !station_sys::mkdir_p(spool_dir(data)) {
+    return false
+  }
+  let lines : Array[String] = []
+  for e in entries {
+    lines.push(e.ev_json)
+  }
+  let body = lines.join("\n") + "\n"
+  station_sys::write_file_atomic(path, body.to_bytes(), mode=384)
+}
+
+/// Returns true when `lane` already ends its edit sequence for `message_ts` with the exact same `text`.
+/// Only adjacent identical edits are deduplicated so `v1 -> v2 -> v1` delivers all three in FIFO order.
+fn spool_lane_edit_dup(lane : Option[SpoolLane], message_ts : String, text : String) -> Bool {
+  match lane {
+    None => false
+    Some(l) => {
+      let mut i = l.items.length() - 1
+      while i >= 0 {
+        let e = l.items[i]
+        if e.kind == "plugin-edit" && e.message_ts == message_ts {
+          return e.text == text
+        }
+        i = i - 1
+      }
+      false
+    }
+  }
+}
+
+fn spool_push_mem(
+  st : SpoolState,
+  lane_key : String,
+  dedup_key : String,
+  kind : String,
+  message_ts : String,
+  text : String,
+  ev_json : String,
+) -> Unit {
+  let seq = st.next_seq
+  st.next_seq = st.next_seq + 1L
+  let entry = SpoolEntry::{ seq, lane_key, dedup_key, kind, message_ts, text, ev_json }
+  st.entries.push(entry)
+  if kind != "plugin-edit" {
+    st.dedup_set.set(dedup_key, true)
+  }
+  match st.lanes.get(lane_key) {
+    Some(lane) => lane.items.push(entry)
+    None => {
+      st.lanes.set(lane_key, SpoolLane::{ items: [entry], running: false, attempts: 0, next_try_at: 0L })
+      st.lane_order.push(lane_key)
+    }
+  }
+}
+
+fn spool_remove_lane_order(st : SpoolState, lane_key : String) -> Unit {
+  let next : Array[String] = []
+  for k in st.lane_order {
+    if k != lane_key { next.push(k) }
+  }
+  st.lane_order.clear()
+  for k in next { st.lane_order.push(k) }
+}
+
+fn spool_read_all_strict(path : String) -> Result[Array[host_connects::ConnectInboundEvent], String] {
+  match station_sys::read_file_strict(path) {
+    Err(NotFound) => Ok([])
+    Err(_) => Err("cannot read plugin inbound spool " + path)
+    Ok(b) => {
+      let out : Array[host_connects::ConnectInboundEvent] = []
+      for raw_line in b.to_string().split("\n") {
+        let line = raw_line.trim()
+        if line == "" { continue }
+        match decode_spool_event(line) {
+          Some(ev) => out.push(ev)
+          None => return Err("corrupt line in plugin inbound spool " + path)
+        }
+      }
+      Ok(out)
+    }
+  }
+}
+
+/// Inspects `(ws, connect_id)`'s spool without modifying it: returns pending count or `Err` if unreadable/corrupt.
+pub fn plugin_inbound_spool_state(data : String, ws : String, connect_id : String) -> Result[Int, String] {
+  match spool_read_all_strict(plugin_inbound_spool_path(data, ws, connect_id)) {
+    Ok(evs) => Ok(evs.length())
+    Err(e) => Err(e)
+  }
+}
+
+/// Removes `(ws, connect_id)`'s spool file when a connect is deleted.
+/// Treats `ENOENT` (`NotFound`) as success and returns `Err` on `ENOTDIR`, `EACCES`, or other real I/O failures.
+pub fn plugin_inbound_spool_remove(data : String, ws : String, connect_id : String) -> Result[Unit, String] {
+  if data == "" || ws == "" || connect_id == "" { return Ok(()) }
+  let name = crypto::sha256_hex((ws + "\n" + connect_id).to_bytes()).slice(0, 32) + ".jsonl"
+  let dir = spool_dir(data)
+  match host_shim::world() {
+    Some(w) => match fs::lstat(w, dir) {
+      Ok(m) => match m.kind {
+        fs::FileKind::Dir => ()
+        _ => return Err("plugin inbound spool dir is not a directory: " + dir)
+      }
+      Err(e) if e.kind is ioerr::ErrorKind::NotFound => return Ok(())
+      Err(e) => return Err("cannot stat plugin inbound spool dir " + dir + ": " + e.message)
+    }
+    None => ()
+  }
+  match station_sys::unlink_under_nofollow(dir, name) {
+    Ok(_) => Ok(())
+    Err(-2) => Ok(())
+    Err(code) => Err("cannot remove plugin inbound spool " + dir + "/" + name + " (errno=" + code.to_string() + ")")
+  }
+}
+
+/// Opens (or creates) a spool for `(ws, connect_id)` and reloads unconsumed JSONL entries strictly.
+/// Fails closed on unreadable or corrupt spool files without overwriting or removing them.
+pub fn PluginInboundSpool::open(
+  data : String,
+  ws : String,
+  connect_id : String,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  stop : host_runtime::CancelToken,
+  global_stop : host_runtime::CancelToken,
+  ack_wait_ms~ : Int64 = PLUGIN_SPOOL_ACK_WAIT_MS,
+  retry_ms~ : Array[Int64] = default_spool_retry_ms(),
+) -> Result[PluginInboundSpool, String] {
+  let path = plugin_inbound_spool_path(data, ws, connect_id)
+  let raw_events = spool_read_all_strict(path)?
+  let retries = if retry_ms.length() > 0 { retry_ms.to_imm() } else { default_spool_retry_ms().to_imm() }
+  let spool = PluginInboundSpool::{
+    data,
+    path,
+    ws,
+    connect_id,
+    inbound,
+    stop,
+    global_stop,
+    own_stop: host_runtime::CancelToken::new(),
+    ack_wait_ms,
+    retry_ms: retries,
+    state: Mutex::new(SpoolState::{
+      entries: [],
+      lanes: Map::new(),
+      lane_order: [],
+      dedup_set: Map::new(),
+      next_seq: 1L,
+      active_fresh: 0,
+      active_slow: 0,
+      pick_retry_next: false,
+      stopped: false,
+    }),
+    wake: host_mesh::RosterLatch::new(),
+  }
+  if raw_events.length() > 0 {
+    spool.state.with_lock(fn(st) {
+      for ev in raw_events {
+        let lk = spool_lane_key(ev.channel, ev.thread_ts)
+        let dk = spool_dedup_key(ev)
+        if ev.kind == "plugin-edit" {
+          if spool_lane_edit_dup(st.lanes.get(lk), ev.message_ts, ev.text) { continue }
+        } else {
+          if st.dedup_set.contains(dk) { continue }
+        }
+        spool_push_mem(st, lk, dk, ev.kind, ev.message_ts, ev.text, encode_spool_event(ev))
+      }
+    })
+  }
+  Ok(spool)
+}
+
+fn PluginInboundSpool::is_cancelled(self : PluginInboundSpool) -> Bool {
+  host_runtime::cancelled(self.own_stop) || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.global_stop)
+}
+
+fn PluginInboundSpool::backoff_delay(self : PluginInboundSpool, attempts : Int) -> Int64 {
+  let n = self.retry_ms.length()
+  if n == 0 { return 2000L }
+  let idx = if attempts <= 1 { 0 } else if attempts - 1 >= n { n - 1 } else { attempts - 1 }
+  self.retry_ms[idx]
+}
+
+/// Persists `ev` atomically (`mode=0600`) to disk FIRST, then commits it to the conversation's FIFO lane
+/// and wakes the dispatcher. Deduplicates `plugin` by `(channel, thread_ts, message_ts)`, `plugin-card`
+/// by `(channel, thread_ts, message_ts, author, text)`, and `plugin-edit` only against the last queued
+/// edit of the same `(channel, thread_ts, message_ts)` so `v1 -> v2 -> v1` arrives in full.
+pub fn PluginInboundSpool::enqueue(self : PluginInboundSpool, ev : host_connects::ConnectInboundEvent) -> Result[Unit, (String, String)] {
+  if self.is_cancelled() {
+    return Err(("delivery_failed", "plugin connect stopping"))
+  }
+  let lk = spool_lane_key(ev.channel, ev.thread_ts)
+  let dk = spool_dedup_key(ev)
+  let clean_ev = host_connects::ConnectInboundEvent::{ ..ev, ack: None, card_choices: ev.card_choices }
+  let encoded = encode_spool_event(clean_ev)
+  let mut should_wake = false
+  let res : Result[Unit, (String, String)] = self.state.with_lock(fn(st) {
+    if st.stopped {
+      return Err(("delivery_failed", "plugin connect stopping"))
+    }
+    if ev.kind == "plugin-edit" {
+      if spool_lane_edit_dup(st.lanes.get(lk), ev.message_ts, ev.text) {
+        return Ok(())
+      }
+    } else if st.dedup_set.contains(dk) {
+      return Ok(())
+    }
+    let lane_len = match st.lanes.get(lk) {
+      Some(lane) => lane.items.length()
+      None => 0
+    }
+    if lane_len >= PLUGIN_SPOOL_LANE_CAP {
+      return Err(("rate_limited", "conversation inbound spool full"))
+    }
+    if st.entries.length() >= PLUGIN_SPOOL_TOTAL_CAP {
+      // Total spool saturation affects healthy conversations too: fail delivery so plugins hold their cursor.
+      return Err(("delivery_failed", "connect inbound spool full"))
+    }
+    // Store-first: write disk atomically before mutating in-memory queues.
+    let tmp_entry = SpoolEntry::{ seq: st.next_seq, lane_key: lk, dedup_key: dk, kind: ev.kind, message_ts: ev.message_ts, text: ev.text, ev_json: encoded }
+    let next_entries = st.entries.copy()
+    next_entries.push(tmp_entry)
+    if !spool_write_entries(self.data, self.path, next_entries) {
+      return Err(("delivery_failed", "cannot write plugin inbound spool"))
+    }
+    spool_push_mem(st, lk, dk, ev.kind, ev.message_ts, ev.text, encoded)
+    should_wake = true
+    Ok(())
+  })
+  if should_wake {
+    self.wake.notify()
+  }
+  res
+}
+
+/// Stops dispatching and wakes all waiting fibers immediately, leaving unconsumed entries on disk.
+pub fn PluginInboundSpool::stop(self : PluginInboundSpool) -> Unit {
+  self.state.with_lock(fn(st) { st.stopped = true })
+  host_runtime::cancel(self.own_stop)
+  self.wake.close()
+}
+
+fn spool_pick_lane(st : SpoolState, now : Int64, allow_fresh : Bool, allow_slow : Bool) -> Option[(String, Bool)] {
+  let mut picked_lk : Option[String] = None
+  let mut picked_slow = false
+  let pick_first = fn(want_slow : Bool) -> Option[String] {
+    for lk in st.lane_order {
+      match st.lanes.get(lk) {
+        Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now => {
+          let is_slow = lane.attempts > 0
+          if is_slow == want_slow {
+            return Some(lk)
+          }
+        }
+        _ => ()
+      }
+    }
+    None
+  }
+  if allow_fresh && allow_slow {
+    if st.pick_retry_next {
+      match pick_first(true) {
+        Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+        None => match pick_first(false) {
+          Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+          None => ()
+        }
+      }
+    } else {
+      match pick_first(false) {
+        Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+        None => match pick_first(true) {
+          Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+          None => ()
+        }
+      }
+    }
+    if picked_lk.is_some() {
+      st.pick_retry_next = !st.pick_retry_next
+    }
+  } else if allow_fresh {
+    match pick_first(false) {
+      Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+      None => ()
+    }
+  } else if allow_slow {
+    match pick_first(true) {
+      Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+      None => ()
+    }
+  }
+  match picked_lk {
+    Some(lk) => {
+      // Round-robin fairness: move claimed lane to the tail of `lane_order`.
+      spool_remove_lane_order(st, lk)
+      st.lane_order.push(lk)
+      match st.lanes.get(lk) {
+        Some(lane) => lane.running = true
+        None => ()
+      }
+      Some((lk, picked_slow))
+    }
+    None => None
+  }
+}
+
+fn spool_earliest_retry_ms(st : SpoolState, now : Int64) -> Int64 {
+  let mut earliest = -1L
+  for lk in st.lane_order {
+    match st.lanes.get(lk) {
+      Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at > now => {
+        if earliest < 0L || lane.next_try_at < earliest {
+          earliest = lane.next_try_at
+        }
+      }
+      _ => ()
+    }
+  }
+  if earliest < 0L {
+    -1L
+  } else {
+    let diff = earliest - now
+    if diff > 0L { diff } else { 0L }
+  }
+}
+
+fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane : String, initial_is_slow : Bool) -> Unit {
+  let mut cur_lane = initial_lane
+  let mut cur_is_slow = initial_is_slow
+  let combined_stop = host_runtime::CancelToken::any(self.own_stop, host_runtime::CancelToken::any(self.stop, self.global_stop))
+  while !self.is_cancelled() {
+    let head = self.state.with_lock(fn(st) {
+      match st.lanes.get(cur_lane) {
+        Some(lane) if lane.items.length() > 0 => Some(lane.items[0])
+        _ => None
+      }
+    })
+    let settled = match head {
+      None => true
+      Some(entry) =>
+      match decode_spool_event(entry.ev_json) {
+        None => false
+        Some(ev) => {
+          match host_connects::inbound_wait(self.inbound, ev, combined_stop, wait_ms=self.ack_wait_ms) {
+            host_connects::InboundWait::Taken => true
+            host_connects::InboundWait::Refused | host_connects::InboundWait::Unsettled => false
+          }
+        }
+      }
+    }
+    let next_lane : Option[(String, Bool)] = self.state.with_lock(fn(st) {
+      match (head, st.lanes.get(cur_lane)) {
+        (Some(entry), Some(lane)) => {
+          if settled {
+            // Fail-closed dequeue: persist remaining entries FIRST; on disk error retain entry and back off.
+            let keep : Array[SpoolEntry] = []
+            for e in st.entries {
+              if e.seq != entry.seq { keep.push(e) }
+            }
+            if !spool_write_entries(self.data, self.path, keep) {
+              host_runtime::log_out("plugin-inbox: cannot persist dequeue for " + self.path + "; retaining entry\n")
+              lane.attempts = lane.attempts + 1
+              lane.next_try_at = spool_clock_ms() + self.backoff_delay(lane.attempts)
+              lane.running = false
+            } else {
+              if lane.items.length() > 0 && lane.items[0].seq == entry.seq {
+                let rest : Array[SpoolEntry] = []
+                for i in 1..<lane.items.length() { rest.push(lane.items[i]) }
+                lane.items.clear()
+                for x in rest { lane.items.push(x) }
+              }
+              if entry.kind != "plugin-edit" {
+                let _ = st.dedup_set.remove(entry.dedup_key)
+              }
+              st.entries.clear()
+              for e in keep { st.entries.push(e) }
+              lane.attempts = 0
+              lane.next_try_at = 0L
+              if lane.items.length() == 0 {
+                let _ = st.lanes.remove(cur_lane)
+                spool_remove_lane_order(st, cur_lane)
+              } else {
+                lane.running = false
+              }
+            }
+          } else {
+            lane.attempts = lane.attempts + 1
+            lane.next_try_at = spool_clock_ms() + self.backoff_delay(lane.attempts)
+            lane.running = false
+          }
+        }
+        (None, Some(_)) => {
+          let _ = st.lanes.remove(cur_lane)
+          spool_remove_lane_order(st, cur_lane)
+        }
+        _ => ()
+      }
+      if st.stopped || self.is_cancelled() {
+        if cur_is_slow {
+          st.active_slow = if st.active_slow > 0 { st.active_slow - 1 } else { 0 }
+        } else {
+          st.active_fresh = if st.active_fresh > 0 { st.active_fresh - 1 } else { 0 }
+        }
+        return None
+      }
+      // Track fresh (`attempts == 0`) and retried/slow (`attempts > 0`) workers separately:
+      // cap slow workers at `PLUGIN_SPOOL_SLOW_LANE_CAP` (14), reserve the 2 overflow slots
+      // strictly for fresh lanes when slow lanes are at cap, and allow a due retry to claim a
+      // slot even when 16 fresh lanes are active so continuous 17-lane fresh traffic never starves it.
+      let other_slow = if cur_is_slow { if st.active_slow > 0 { st.active_slow - 1 } else { 0 } } else { st.active_slow }
+      let other_fresh = if cur_is_slow { st.active_fresh } else { if st.active_fresh > 0 { st.active_fresh - 1 } else { 0 } }
+      let other_total = other_slow + other_fresh
+      let total_cap = PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+      let allow_slow = other_slow < PLUGIN_SPOOL_SLOW_LANE_CAP && other_total < total_cap
+      let allow_fresh = other_total < total_cap
+      match spool_pick_lane(st, spool_clock_ms(), allow_fresh, allow_slow) {
+        Some((lk, next_is_slow)) => {
+          st.active_slow = other_slow + (if next_is_slow { 1 } else { 0 })
+          st.active_fresh = other_fresh + (if next_is_slow { 0 } else { 1 })
+          Some((lk, next_is_slow))
+        }
+        None => {
+          st.active_slow = other_slow
+          st.active_fresh = other_fresh
+          None
+        }
+      }
+    })
+    match next_lane {
+      Some((lk, next_is_slow)) => {
+        cur_lane = lk
+        cur_is_slow = next_is_slow
+      }
+      None => break
+    }
+  }
+  self.wake.notify()
+}
+
+/// Starts the background dispatcher on `sc`. Immediately schedules any entries recovered on `open`.
+pub fn PluginInboundSpool::start(self : PluginInboundSpool, w : World, sc : Scope) -> Unit {
+  let spool = self
+  spawn(sc, fn() -> Unit { host_upkeep::sessions_thread(sc, "plugin_inbox_dispatch", fn(_s : Scope) -> Unit {
+    scope(w, fn(dsp_sc : Scope) -> Unit {
+      while !spool.is_cancelled() {
+        let now = spool_clock_ms()
+        let (to_spawn, wait_ms) = spool.state.with_lock(fn(st) {
+          if st.stopped { return ([], -2L) }
+          let picked : Array[(String, Bool)] = []
+          let total_cap = PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+          while st.active_fresh + st.active_slow < total_cap {
+            let allow_slow = st.active_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
+            match spool_pick_lane(st, now, true, allow_slow) {
+              Some((lk, is_slow)) => {
+                if is_slow { st.active_slow = st.active_slow + 1 } else { st.active_fresh = st.active_fresh + 1 }
+                picked.push((lk, is_slow))
+              }
+              None => break
+            }
+          }
+          (picked, spool_earliest_retry_ms(st, now))
+        })
+        if wait_ms == -2L { break }
+        for item in to_spawn {
+          let sp = spool
+          let (lane_id, is_slow) = item
+          spawn(dsp_sc, fn() -> Unit { host_upkeep::sessions_thread(dsp_sc, "plugin_inbox_lane", fn(_ls : Scope) -> Unit {
+            sp.run_lane_worker(lane_id, is_slow)
+          }) })
+        }
+        if spool.is_cancelled() { break }
+        if wait_ms < 0L {
+          if !spool.wake.wait() { break }
+        } else if wait_ms > 0L {
+          // timer: per-lane exponential backoff retry deadline
+          let _ = spool.wake.wait_timeout(wait_ms)
+        }
+      }
+    })
+  }) })
+}

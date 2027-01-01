@@ -91,7 +91,7 @@ test "desk 2560x1392: closing and reopening execution history parks passive subt
       (base.call)(name, params, reply)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -223,7 +223,7 @@ test "desk 2560x1392: closing side panel while + menu is open produces 0 parked-
       (base.call)(name, params, reply)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -300,7 +300,7 @@ test "desk 2560x1392: history.older reply arriving while parked produces 0 parke
       (base.call)(name, params, reply)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -483,7 +483,7 @@ test "desk 2560x1392: opening non-preview file from parked files tab menu produc
       (base.call)(name, params, reply)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -593,7 +593,7 @@ test "desk 2560x1392: sending file to chat from parked files tab menu produces 0
       (base.call)(name, params, reply)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
@@ -646,5 +646,446 @@ test "desk 2560x1392: sending file to chat from parked files tab menu produces 0
   }
   if !(t.corner_faults() == []) {
     panic("unexpected corner faults after sending file to chat from parked menu")
+  }
+}
+
+///|
+fn park_test_letters_with_file() -> codec::Json {
+  let base = sffixture::fix_letters()
+  guard base is codec::Json::Object(root) else { return base }
+  let root_o = root.copy()
+  let chats = settings::items(Some(base), "chats").copy()
+  guard chats.length() > 0 && chats[0] is codec::Json::Object(ch0) else { return base }
+  let ch0_o = ch0.copy()
+  let letters = settings::items(Some(chats[0]), "letters").copy()
+  guard letters.length() > 0 && letters[0] is codec::Json::Object(m0) else { return base }
+  let m0_o = m0.copy()
+  let att = codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("archive.zip")),
+    ("path", codec::Json::String("/w/uploads/archive.zip")),
+    ("size", codec::Json::Number(Double::from_bits(0x40A0000000000000UL.reinterpret_as_int64()), Option::None)),
+    ("owner", codec::Json::String("s-c1")),
+  ]))
+  m0_o.set("attachments", codec::Json::Array([att]))
+  letters[0] = codec::Json::Object(m0_o)
+  ch0_o.set("letters", codec::Json::Array(letters))
+  chats[0] = codec::Json::Object(ch0_o)
+  root_o.set("chats", codec::Json::Array(chats))
+  codec::Json::Object(root_o)
+}
+
+///|
+test "desk 2560x1392: downloading attachment from parked letters tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let letters_json = park_test_letters_with_file()
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let download_calls = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatLetters" {
+      sfbase::Topic::{ value: Some(letters_json), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "download.start" {
+      download_calls.v = download_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open side panel letters tab and enter the first peer chat thread containing `archive.zip`.
+  sfdesk::side_change(src, r, "open", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="接手监督 Pion")
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected archive.zip attachment visible in letters tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let dl_label = sf::t("web-main.preview.download")
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item visible before closing letters panel")
+  }
+
+  // Close the letters panel while the attachment menu stays open so `q_src` parks rather than destroys.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing letters panel while attachment menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item still visible after parking letters panel")
+  }
+
+  // Clicking Download routes through download_start -> dl_start -> downloads_listed; unpatched code raw-reads parked `downloads`.
+  t.click(.MenuItem, label=dl_label)
+  t.run_for(ui::move_most_ms)
+  if !(download_calls.v >= 1) {
+    panic("expected downloading archive.zip from parked letters menu to trigger download.start (calls=\{download_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after downloading attachment from parked letters menu")
+  }
+}
+
+///|
+fn park_test_letters_with_quoted_file() -> codec::Json {
+  let base = sffixture::fix_letters()
+  guard base is codec::Json::Object(root) else { return base }
+  let root_o = root.copy()
+  let chats = settings::items(Some(base), "chats").copy()
+  guard chats.length() > 0 && chats[0] is codec::Json::Object(ch0) else { return base }
+  let ch0_o = ch0.copy()
+  let letters = settings::items(Some(chats[0]), "letters").copy()
+  guard letters.length() > 0 && letters[0] is codec::Json::Object(m0) else { return base }
+  let m0_o = m0.copy()
+  let att = codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("archive.zip")),
+    ("path", codec::Json::String("/w/uploads/archive.zip")),
+    ("size", codec::Json::Number(Double::from_bits(0x40A0000000000000UL.reinterpret_as_int64()), Option::None)),
+    ("owner", codec::Json::String("s-c1")),
+  ]))
+  let q = codec::Json::Object(collections::ordered_map_from_array([
+    ("author", codec::Json::String("Ana")),
+    ("text", codec::Json::String("Quoted archive")),
+    ("comment", codec::Json::String("")),
+    ("ts", codec::Json::String("ts-q1")),
+    ("role", codec::Json::String("person")),
+    ("file", codec::Json::String("archive.zip")),
+  ]))
+  m0_o.set("attachments", codec::Json::Array([att]))
+  m0_o.set("quotes", codec::Json::Array([q]))
+  letters[0] = codec::Json::Object(m0_o)
+  ch0_o.set("letters", codec::Json::Array(letters))
+  chats[0] = codec::Json::Object(ch0_o)
+  root_o.set("chats", codec::Json::Array(chats))
+  codec::Json::Object(root_o)
+}
+
+///|
+fn park_test_letters_with_card_image() -> codec::Json {
+  let base = sffixture::fix_letters()
+  guard base is codec::Json::Object(root) else { return base }
+  let root_o = root.copy()
+  let chats = settings::items(Some(base), "chats").copy()
+  guard chats.length() > 0 && chats[0] is codec::Json::Object(ch0) else { return base }
+  let ch0_o = ch0.copy()
+  let letters = settings::items(Some(chats[0]), "letters").copy()
+  guard letters.length() > 0 && letters[0] is codec::Json::Object(m0) else { return base }
+  let m0_o = m0.copy()
+  let att = codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("archive.png")),
+    ("path", codec::Json::String("/w/uploads/archive.png")),
+    ("size", codec::Json::Number(Double::from_bits(0x40A0000000000000UL.reinterpret_as_int64()), Option::None)),
+    ("width", codec::Json::Number(200.0, Option::None)),
+    ("height", codec::Json::Number(150.0, Option::None)),
+    ("owner", codec::Json::String("s-c1")),
+  ]))
+  let card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("Confirm image")),
+    ("context", codec::Json::String("![CardPic](archive.png)")),
+    ("options", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Approve"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Reject"))])),
+    ])),
+  ]))
+  m0_o.set("attachments", codec::Json::Array([att]))
+  m0_o.set("card", card)
+  letters[0] = codec::Json::Object(m0_o)
+  ch0_o.set("letters", codec::Json::Array(letters))
+  chats[0] = codec::Json::Object(ch0_o)
+  root_o.set("chats", codec::Json::Array(chats))
+  codec::Json::Object(root_o)
+}
+
+///|
+test "desk 2560x1392: downloading quoted attachment from parked letters tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let letters_json = park_test_letters_with_quoted_file()
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let download_calls = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatLetters" {
+      sfbase::Topic::{ value: Some(letters_json), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "download.start" {
+      download_calls.v = download_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  sfdesk::side_change(src, r, "open", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="接手监督 Pion")
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected quoted archive.zip visible in letters tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let dl_label = sf::t("web-main.preview.download")
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item visible for quoted archive.zip")
+  }
+
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  let close_let_go = tree.work().let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing letters panel with quoted attachment menu open must park subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item still visible after parking letters panel")
+  }
+
+  t.click(.MenuItem, label=dl_label)
+  t.run_for(ui::move_most_ms)
+  if !(download_calls.v >= 1) {
+    panic("expected downloading quoted archive.zip from parked letters menu to trigger download.start (calls=\{download_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after downloading quoted attachment from parked letters menu")
+  }
+}
+
+///|
+test "desk 2560x1392: downloading decision card context image from parked letters tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let letters_json = park_test_letters_with_card_image()
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let download_calls = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatLetters" {
+      sfbase::Topic::{ value: Some(letters_json), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "download.start" {
+      download_calls.v = download_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  sfdesk::side_change(src, r, "open", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="接手监督 Pion")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("Confirm image") is Some(_)) {
+    panic("expected decision card title visible in letters tab")
+  }
+  guard t.find("CardPic") is Some((cx, cy)) else {
+    panic("expected decision card context image caption CardPic visible in letters tab")
+  }
+  t.right_click(cx, cy - 36.0)
+  t.run_for(ui::move_most_ms)
+  let dl_label = sf::t("web-main.preview.download")
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item visible for decision card context image")
+  }
+
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("letters"))
+  t.run_for(ui::move_most_ms)
+  let close_let_go = tree.work().let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing letters panel with card image menu open must park subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=dl_label) is Some(_)) {
+    panic("expected download menu item still visible after parking letters panel")
+  }
+
+  t.click(.MenuItem, label=dl_label)
+  t.run_for(ui::move_most_ms)
+  if !(download_calls.v >= 1) {
+    panic("expected downloading card context image from parked letters menu to trigger download.start (calls=\{download_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after downloading card context image from parked letters menu")
+  }
+}
+
+///|
+test "desk 2560x1392: history parked during initial layout retries history.older once on wake" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let hist_more = park_test_history_with_more(fling_history(3))
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal((["s-c1"], "s-c1", 1))
+  let older_calls = signals::ref_new(0)
+  let parked_once = signals::ref_new(false)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "history" {
+      sfbase::Topic::{ value: Some(hist_more), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "history.older" {
+      older_calls.v = older_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)]))))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (cur, _, v) = tabs_sig.untracked()
+        let next = cur.copy()
+        if !next.contains(tab) {
+          next.push(tab)
+        }
+        tabs_sig.set((next, tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.front" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (cur, _, v) = tabs_sig.untracked()
+        tabs_sig.set((cur, tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  sfbase::open_chat(r)
+  let base_tree = sfapp::app_tree(src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=fn(root) {
+    base_tree(root)
+    root.reacts(fn() { root.laid_size_told() }, fn(sz) {
+      if !parked_once.v && sz is Some(_) {
+        parked_once.v = true
+        sfdesk::side_change(src, r, "open", Some("jobs"))
+      }
+    })
+  }, w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !parked_once.v {
+    panic("expected first history layout to switch to jobs and park s-c1")
+  }
+  if older_calls.v != 0 {
+    panic("expected 0 history.older calls while s-c1 is parked on jobs (got \{older_calls.v})")
+  }
+
+  // Switch back to s-c1; wake must retry the deferred initial history.older request exactly once.
+  sfdesk::side_change(src, r, "front", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if older_calls.v != 1 {
+    panic("expected wake to retry exactly 1 history.older call (got \{older_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after waking history parked during initial layout")
   }
 }

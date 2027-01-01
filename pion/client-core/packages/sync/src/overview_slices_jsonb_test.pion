@@ -273,6 +273,9 @@ test "station_ultra_overview JSONB overlay, edge cases and EQP" {
   osj_set_ov(db, "updates", 1.5, Some("[]"))
   let at = sh.ran.length()
   osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}", "fractional present ignored")
-  osj_eqp_ok(db, sh.ran[at], [base_codec::json_str(OR_ST)], "station_ultra_overview")
+  osj_must(sh.ran.length() - at == 2, "miss runs head lookup then raw fallback, got " + (sh.ran.length() - at).to_string())
+  osj_must(sh.ran[at].contains("FROM station_model_head"), "first statement must check station_model_head, got " + sh.ran[at])
+  osj_must(sh.ran[at + 1].starts_with("WITH raw AS MATERIALIZED"), "second statement must be raw fallback, got " + sh.ran[at + 1])
+  osj_eqp_ok(db, sh.ran[at + 1], [base_codec::json_str(OR_ST)], "station_ultra_overview")
   sh.dispose()
 }

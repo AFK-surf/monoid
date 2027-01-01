@@ -200,9 +200,6 @@ planTest("the web beta includes changes to the static build, the packer and its 
   // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
   checkPlan("cloud/src/web-assets.ts", {}, (flags) => assert.equal(flags.parts, "web-beta admin"));
   checkPlan("cloud/src/guests.ts", {}, (flags) => assert.equal(flags.parts, "web-beta admin"));
-  // (the console's Worker: its own, which the API's deploy does not carry)
-  checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.parts, "admin"));
-  checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.api, "false"));
   // (the privacy policy goes out with the API: cloud/src/privacy.ts)
   for (const f of ["web/public/privacy.html", "web/public/en/privacy.html", "shared/legal.ts"]) checkPlan(f, {}, (flags) => assert.equal(flags.api, "true", f));
   checkPlan("web/public/terms.html", {}, (flags) => assert.equal(flags.api, "false"));
@@ -311,6 +308,7 @@ planTest("the console and the web app deploy only for what each is built from", 
   for (const f of ["web/src/ui.tsx", "web/ui/src/parts.tsx", "web/src/login/page.tsx", "web/src/styles/index.ts", "client/format.ts", "client/i18n/catalog/en/web-login.json", "web/public/favicon.svg", "web/vite.config.ts", "web/admin-build.ts"]) {
     checkPlan(f, {}, (flags) => assert.ok(parts(flags).includes("admin"), f));
   }
+  checkPlan("web/src/app/auth-hint.ts", {}, (flags) => assert.deepEqual(parts(flags), ["web-beta", "admin"]));
   // (vite.config.ts imports admin-build.ts in both builds)
   checkPlan("web/admin-build.ts", {}, (flags) => assert.ok(parts(flags).includes("web-beta")));
 });
@@ -359,7 +357,7 @@ planTest("a branch runs only the inline base guards when Linux runs and check-ba
     const empty = [file, "web/src/admin/console.ts", "pion/app/android/app/src/main/AndroidManifest.xml",
       ".github/workflows/rules.yml\npion/rules/protocol/check.sh"];
     const nonempty = [
-      "cloud/src/index.ts", "test/admin-words.ts", "web/src/admin/views/new.ts", "station/side/example.test.ts",
+      "cloud/src/index.ts", "station/side/example.test.ts",
       "station/test/example.test.ts", "scripts/reader-skips.ts", "test/reader-skips.test.ts",
       "pion/rules/packages/lock/src/lock.pion", "pion/cli/scripts/test.sh", "scripts/check.sh",
       "cloud/AGENTS.md", "station/CLAUDE.md", ".github/AGENTS.md", ".github/workflows/pipeline.yml",

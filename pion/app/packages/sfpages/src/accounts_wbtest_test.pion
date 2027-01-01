@@ -2360,7 +2360,7 @@ test "批量管理键盘焦点可分别激活左侧勾选框与右侧策略按�
 test "批量管理 R3 fixes: workspace None blocks confirm RPC, unchecked subscription refreshes quota, missing host unselectable, online null overview waits" {
   // 1. Astra M2: missing host in non-empty stations roster is unselectable.
   let row_missing : codec::Json = settings::obj([("key", settings::str("k-miss")), ("station", settings::str("ws1/gone-st")), ("batchShareWhy", settings::str(""))])
-  let roster : Array[codec::Json] = [settings::obj([("station", settings::str("ws1/st1")), ("online", codec::Json::True)])]
+  let roster : Array[ShareStation] = [share_station_of_row(settings::station_row_sample("ws1/st1", "st1", online=true))]
   if can_select_row(profile_row_of(row_missing), stations=roster) { panic("assertion failed at accounts_wbtest.mbt:2634: M2: host absent from roster must not be selectable") }
   // 2. Astra High: opening confirm then losing active workspace (workspace_in_view -> None) sends zero RPC.
   let ws_gone : signals::Signal[Bool] = signals::signal(false)
@@ -5348,7 +5348,7 @@ test "W102: quota check feedback only reports updated on state ok and never fake
   if empty_res.0 || empty_res.1.contains("已更新额度") { panic("W102: empty object must not toast updated: \{empty_res.1}") }
   let null_res = quota_check_feedback(codec::Json::Null)
   if null_res.0 || null_res.1.contains("已更新额度") { panic("W102: null must not toast updated: \{null_res.1}") }
-  // Interactive click on 重新查询额度 in settings-profile-quota-failed
+  // Interactive click on inline 查询额度 in settings-profile-quota-failed (calm quota card, no alarmist top trouble card)
   let reply : signals::Ref[codec::Json] = signals::ref_new(settings::obj([("state", settings::str("unavailable")), ("detail", settings::str("请求超时，已中止"))]))
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed", over=fn(s) {
     sfbase::Source::{ ..s, call: fn(name, params, done) {
@@ -5359,12 +5359,12 @@ test "W102: quota check feedback only reports updated on state ok and never fake
       }
     } }
   })
-  t.click(.Button, label="重新查询额度")
+  t.click(.Button, label="刷新")
   t.frame()
   let fail_said = sfbase::app.toast.get().words
   if fail_said.contains("已更新额度") || !fail_said.contains("请求超时，已中止") { panic("W102: click unavailable toasted: \{fail_said}") }
   reply.v = settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([]))])
-  t.click(.Button, label="重新查询额度")
+  t.click(.Button, label="刷新")
   t.frame()
   let ok_said = sfbase::app.toast.get().words
   if ok_said != "已更新额度" { panic("W102: click ok toasted: \{ok_said}") }
@@ -5372,17 +5372,25 @@ test "W102: quota check feedback only reports updated on state ok and never fake
 }
 
 ///|
-test "W102: quota failure trouble card suppresses duplicate quota error row and hides empty section" {
-  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed")
-  if !(t.find("额度查询失败") is Some(_)) { panic("W102: missing top trouble card") }
-  if !(t.find("无法获取额度") is Option::None) { panic("W102: duplicate 无法获取额度 card still rendered") }
-  let timeout_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "请求超时，已中止" }).length()
-  if timeout_hits != 1 { panic("W102: expected single timeout detail, got \{timeout_hits}") }
+test "W102: quota unavailable stays quiet inside quota card, while blocked trouble card suppresses duplicate quota row" {
+  // 1. Quota unavailable (L1): no top trouble card; calm inline row + 刷新 button inside 额度 card.
+  let t_unavail = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed")
+  if !(t_unavail.find("额度查询失败") is Option::None) { panic("W102: unavailable must not render alarmist top trouble card") }
+  if !(t_unavail.find("无法获取额度") is Some(_)) { panic("W102: missing inline 无法获取额度 row") }
+  if !(t_unavail.find("刷新") is Some(_)) { panic("W102: missing inline 刷新 button") }
+  if !(t_unavail.find("请求超时，已中止") is Some(_)) { panic("W102: missing timeout detail") }
+  if !(t_unavail.find("星火助手") is Some(_)) { panic("W102: connected user row missing") }
+  if !(t_unavail.audit() == []) { panic("W102: quota unavailable audit failed") }
+  // 2. Provider blocked (L3): top trouble card suppresses duplicate blocked row inside 额度 card and hides empty section.
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-blocked")
+  if !(t.find("服务商拒绝了这个账号") is Some(_)) { panic("W102: missing top blocked trouble card") }
+  let detail_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "本周额度已用完" }).length()
+  if detail_hits != 1 { panic("W102: expected single blocked detail, got \{detail_hits}") }
   if !(t.find("使用它的连接") is Some(_)) { panic("W102: expected heading switched to 使用它的连接") }
   if !(t.find("星火助手") is Some(_)) { panic("W102: connected user row missing") }
-  if !(t.audit() == []) { panic("W102: quota dedup audit failed") }
+  if !(t.audit() == []) { panic("W102: blocked dedup audit failed") }
   // Without usedBy, the entire section card is hidden instead of rendering empty.
-  let t_empty = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed", over_pages=fn(s) {
+  let t_empty = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-blocked", over_pages=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
       let r = (s.topic_read)(name, params)
       if name == "profileDetail" && r.value is Some(codec::Json::Object(page)) && page.get("profile") is Some(codec::Json::Object(profile)) {
@@ -5396,8 +5404,7 @@ test "W102: quota failure trouble card suppresses duplicate quota error row and 
       }
     } }
   })
-  if !(t_empty.find("额度查询失败") is Some(_)) { panic("W102: empty usedBy missing trouble card") }
-  if !(t_empty.find("无法获取额度") is Option::None) { panic("W102: empty usedBy showed duplicate error") }
+  if !(t_empty.find("服务商拒绝了这个账号") is Some(_)) { panic("W102: empty usedBy missing blocked trouble card") }
   if !(t_empty.find("使用它的连接") is Option::None) { panic("W102: empty usedBy rendered orphan section") }
   if collections::arr_filter(t_empty.words(), fn(w) { w.0 == "额度" }).length() > 0 { panic("W102: empty usedBy rendered orphan quota heading") }
   if !(t_empty.audit() == []) { panic("W102: empty usedBy audit failed") }

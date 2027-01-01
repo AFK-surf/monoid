@@ -333,7 +333,7 @@ fn cls_run_unfinished_rollout_notify(w : World, initial_n : Int, target_n : Int)
   debug_assert(requested >= 3, "codex_frame start/completed/sleep steps requested length refresh")
 
   // Drain off-actor reader queue and read real on-disk length via production `readops_local::session_transcript_length`.
-  let drained = lengths.reader.drain_pending(clear_wake=true)
+  let drained = lengths.reader.take_pending(clear_wake=true).0
   debug_assert(drained.length() == 1 && drained[0].0 == "chat:c-live-1", "coalesced refresh for chat:c-live-1")
   let client = builders_core::ShellClient::new()
   let rstate = readops_core::ReaderState::new(client, transcript_path_sep())

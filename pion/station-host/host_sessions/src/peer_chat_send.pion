@@ -134,6 +134,16 @@ fn letter_kept(call : StationTool, to : String, key : String, answer : base_code
   match call.box { Some(b) => if b.send(Request::LetterWent(base_codec::json_stringify(sent))) { wake() }; None => () }
 }
 
+/// Live `describe` check for a `stationLabels`-bound preset before sending remote `chat_create`.
+/// Requires BOTH `sessionStationLabels: true` capability and matching live `scheduling.labels`.
+fn peer_label_preset_check(p : base_codec::Json, station : String, desc : base_codec::Json) -> Option[String] {
+  if preset_labels_bound(p).length() == 0 { return None }
+  if !(prop(desc, HANDOFF_SESSION_LABELS_FLAG) is Bool(true)) {
+    return Some("station " + station + " does not support dynamic stationLabels presets yet")
+  }
+  preset_station_refusal(p, station, target_labels=prop(prop(desc, "scheduling"), "labels"))
+}
+
 fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
   let (opening,body) = peer_opening(
     call,
@@ -144,6 +154,16 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
     fn(preset : String) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) },
     clock_now_ms(w),
   )?
+  let copy = prop(body, "presetCopy")
+  if !(copy is Null) && preset_labels_bound(copy).length() > 0 {
+    let desc = match plane.ask_cancel_reply(call.stop, Some(ws), opening.station, build_connect_describe_request(ws), None).result {
+      Ok(ans) => ans.json()
+      Err(e) => return Err("could not verify stationLabels on station " + opening.station + ": " + e)
+    }
+    if peer_label_preset_check(copy, opening.station, desc) is Some(why) {
+      return Err(why)
+    }
+  }
   Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(ws),station:opening.station,request:base_codec::json_stringify(body),answer:AnswerOpened(opening)}))
 }
 
@@ -174,7 +194,12 @@ fn PeerOpening::told(self : PeerOpening, got : base_codec::Json, again~ : Bool =
 }
 
 fn PeerOpening::unsent(self : PeerOpening, got : base_codec::Json, why : String) -> String {
-  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but its first message was not sent: "+why+". Call chat_create again with the same key."
+  opened_but(got,"its first message was not sent: "+why,"the same key")
+}
+
+// `again`: what the next call names, to find that chat and open no other.
+fn opened_but(got : base_codec::Json, what : String, again : String) -> String {
+  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but "+what+". Call chat_create again with "+again+"."
 }
 
 // Checks what is asked, and gives what it is asked of the station with.
@@ -219,6 +244,7 @@ fn peer_opening(
     match preset_row {
       Some(p) => {
         if preset_station_refusal(p,station) is Some(why) { return Err(why) }
+        // Dynamic `stationLabels` are verified against live `describe` in `create_peer_chat` (never stale cache).
         preset_copy_for(p,field(cloud,"station"),station,fn(id : String) -> String { local_device_station_name(cloud,id) })
       }
       None => return Err("unknown preset: "+preset)
@@ -243,6 +269,13 @@ fn peer_opening(
     match created_context(args,model,Some(target),data=call.data) { Err(e) => return Err(e.message); Ok(_) => () }
   }
   let from = peer_sender_book(row,call.session,cloud,ws)
+  let explicit_single = match base_codec::json_get(args, "explicitStation") {
+    Some(Bool(b)) => b
+    _ => {
+      let s = field(args, "station").trim()
+      s != "" && station_common::ascii_lower(s) != "auto"
+    }
+  }
   let settings : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),
     ("key",base_codec::json_str(key)),("led",base_codec::json_bool(mode=="me")),
@@ -251,6 +284,7 @@ fn peer_opening(
     ("profile",prop(args,"profile")),
     ("createdBy",base_codec::json_str(opener_by)),("from",from),
   ]
+  if explicit_single { settings.push(("autoStation", base_codec::json_bool(false))) }
   for k in ["title","model","effort","speed","fast","context"] {
     match base_codec::json_get(args,k) { Some(v) => settings.push((k,v)); None => () }
   }
@@ -260,7 +294,8 @@ fn peer_opening(
   Ok((opening,base_codec::json_obj(settings)))
 }
 
-// Keeps the chat `got` says was opened, and tells its opener; whether it was not kept before.
+// Keeps the chat `got` says was opened, and tells its opener; whether it was not kept before. It is there all the same
+// where it cannot be kept: its opener is told so, and asks again with the key, or would open a second one.
 fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::Json) -> Result[Bool,String] {
   let args = tool_json(self.args)
   let (station,now_ms) = (self.station,self.now_ms)
@@ -269,7 +304,11 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   let child = field(got,"session")
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
-  let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // (with its station: where a chat asked for with none went is only in this process' memory until its record is kept)
+  let unkept = fn(e : sql_db::SqlError) -> Result[Bool,String] {
+    Err(opened_but(got,"it could not be recorded here: "+e.message,"the same key and station \""+station+"\""))
+  }
+  let local = match attach_host_db(call.data+"/stillfail.db") { Ok(d) => d; Err(e) => return unkept(e) }
   let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
@@ -277,9 +316,8 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   // (said once, with its record, for people in the opener's chat: a retry finds the record and says nothing again)
   if stored is Ok(n) && n > 0 {
     let words = host_upkeep::words_at(call.data)
-    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
-      Ok(Some((tid,n))) => {
-        thread_told(call.box,tid,[])
+    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64,Bool)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
+      Ok(Some((tid,n,_))) => {
         match call.box { Some(b) => if b.try_send(Request::StationSaid(tid,n,call.session)) { wake() }; None => () }
       }
       _ => ()
@@ -288,7 +326,7 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   local.close()
   let first_time = stored is Ok(n) && n > 0
   match stored {
-    Err(e) => return Err(e.message)
+    Err(e) => return unkept(e)
     // (the opener told of the chat it opened there, before its first message: store.ts `insertOpened`; one opened
     // before and asked again inserts nothing and tells nothing)
     Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms), comma_session_row(call.session)])
@@ -323,7 +361,7 @@ fn remember_peer_leader(call : StationTool, station : String, mode : String, ans
 fn remember_peer_leader_in_dir(data : String, session : String, station : String, mode : String, answer : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[Unit,String] {
   let child = field(answer,"target")
   if child=="" { return Err("that station is not updated yet: ownership cannot be changed there") }
-  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match attach_host_db(data+"/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
   let prev = match db.first("SELECT parent_station, parent FROM opened_chats WHERE child_station=?1 AND child=?2 LIMIT 1",id) {
     Ok(Some(r)) => Some((text_column(r,"parent_station"),text_column(r,"parent")))

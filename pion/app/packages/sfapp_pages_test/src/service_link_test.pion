@@ -361,18 +361,12 @@ fn check_marked_shot(place : String, png : (Int, Int), viewport_w : Double, box 
     Some(w) => {
 
       let qs = w.quotes.get()
-      if !(qs.length() == 1) { panic("assert_eq failed at service_link_test.mbt:317: " + codec::Json::Array(qs).stringify()) }
-      let of = fn(k : String) {
-        let at = settings::text(Some(qs[0]), k)
-        if at != "" {
-          at
-        } else {
-          settings::text(settings::field(Some(qs[0]), "quote"), k)
-        }
-      }
-      if !(of("author") == "网页 web 标注 1") { panic("assert_eq failed at service_link_test.mbt:326") }
-      if !(of("text").starts_with("按钮「构建」\n元素：button.go · 选择器：main > button\n页面：/（视口 390×600）")) { panic("assertion failed at service_link_test.mbt:327: " + of("text")) }
-      if !((codec::Json::Array(qs).stringify() + codec::Json::Array(w.files.get()).stringify()).contains("web-标注1-")) { panic("assertion failed at service_link_test.mbt:328: " + codec::Json::Array(qs).stringify()) }
+      if !(qs.length() == 1) { panic("assert_eq failed at service_link_test.mbt:317: " + qs.length().to_string()) }
+      let q0 = qs[0]
+      if !(q0.author == "网页 web 标注 1") { panic("assert_eq failed at service_link_test.mbt:326") }
+      if !(q0.text.starts_with("按钮「构建」\n元素：button.go · 选择器：main > button\n页面：/（视口 390×600）")) { panic("assertion failed at service_link_test.mbt:327: " + q0.text) }
+      let has_web = (match q0.own { Some(o) => o.name; Option::None => "" }).contains("web-标注1-") || collections::arr_iter(w.files.get()).any(fn(f) { f.name.contains("web-标注1-") })
+      if !has_web { panic("assertion failed at service_link_test.mbt:328: " + q0.author) }
       if !(t.find("点选页面上的元素") is Option::None) { panic("assertion failed at service_link_test.mbt:332: expected true") }
     }
     _ => { { panic("abort: fail at service_link_test.mbt:315: no draft") } }

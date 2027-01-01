@@ -1,0 +1,730 @@
+// Two-tier lazy SearchCorpusFile tests (`perf/search-corpus-live-tier`):
+// - exact meter fingerprint check (`0248ad0a979372fd`) for the legacy unfiltered corpus SQL
+// - EXPLAIN QUERY PLAN asserts live thread and member queries hit `threads_live`
+// - byte-for-byte oracle parity across archived_mode = 1, 2, 0 (incl. hidden_at IS NULL && home archived)
+// - cold live fill -> lazy hidden upgrade -> subsequent hits (0 redundant scans)
+// - incremental archive / unarchive while in live tier
+// - overflow safety during lazy upgrade (does not poison the standing live-tier cache)
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+let SCL_NOW : Int64 = 9000000L
+
+fn scl_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(rs) => rs
+    Err(e) => panic("EXPLAIN failed: " + e.message)
+  }
+  let sb = StringBuilder()
+  for i in 0..<rows.length() {
+    if i > 0 { sb.write_string(" | ") }
+    sb.write_string(text_column(rows[i], "detail"))
+  }
+  sb.to_string()
+}
+
+fn scl_args(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_str("ws-home")),
+    ("limit", base_codec::json_int(50)),
+    ("offset", base_codec::json_int(0)),
+    ("query", base_codec::json_str("")),
+  ]
+  for kv in extra {
+    base_codec::json_obj_set(fields, kv.0, kv.1)
+  }
+  base_codec::json_obj(fields)
+}
+
+fn scl_db(w : World, tag : String) -> (String, sql_db::Db) {
+  readops_chats::clear_search_chats_cache()
+  readops_chats::set_search_chats_cache_off(false)
+  let dir = lw_temp_dir(w, tag)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) {
+    Ok(d) => d
+    Err(e) => panic("create " + tag + ": " + e.message)
+  }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-live','chat','s-live','claude','cc','/w','tok-1',100,100,'ws-a','Live Session','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-arch','chat','s-arch','codex','cx','/w','tok-2',100,100,'ws-a','Archived Home Session','gpt-6-sol','sam@example.com',500)",
+      [],
+    )?
+    // 201: live thread, active home
+    // 202: hidden_at IS NULL, home session archived (must stay in live tier and be filtered in memory for mode=1)
+    // 203: hidden_at IS NOT NULL (skipped on live-tier cold fill, loaded on lazy upgrade)
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(201,'chat','CHAT','t-201','Live Deploy',NULL,'lin@example.com',1000,'s-live',NULL,'ops'),\n" +
+      "(202,'chat','CHAT','t-202','Home Archived Deploy',NULL,'sam@example.com',1001,'s-arch',NULL,'ops'),\n" +
+      "(203,'chat','CHAT','t-203','Hidden Deploy',NULL,'lin@example.com',1002,'s-live',2000,'ops')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(201,'s-live','chat',10),\n" +
+      "(202,'s-arch','chat',20),\n" +
+      "(203,'s-live','chat',30)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(201,1,'message','201.1','person','lin@example.com','deploy live alpha',1100),\n" +
+      "(202,1,'message','202.1','person','sam@example.com','deploy home-archived beta',1200),\n" +
+      "(203,1,'message','203.1','person','lin@example.com','deploy hidden gamma',1300)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed")
+  (path, db)
+}
+
+/// Runs `search_chat_list_at` against direct SQL oracle and returns
+/// `(live_thread_scans, hidden_thread_scans, all_thread_scans, refresh_scans)`.
+fn scl_check(db : sql_db::Db, args : base_codec::Json, now_ms : Int64, label : String) -> (Int, Int, Int, Int) {
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(label + " oracle err: " + readops_core::read_error_message(e))
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut live_scans = 0
+  let mut hidden_scans = 0
+  let mut all_scans = 0
+  let mut refresh_scans = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      refresh_scans += 1
+    } else if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      if sql.contains("WHERE t.hidden_at IS NULL") {
+        live_scans += 1
+      } else if sql.contains("WHERE t.hidden_at IS NOT NULL") {
+        hidden_scans += 1
+      } else {
+        all_scans += 1
+      }
+    }
+  }))
+  let got = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => {
+      db.set_query_observer(None)
+      panic(label + " cached err: " + readops_core::read_error_message(e))
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(got == want, label + " mismatch:\ngot:  " + got + "\nwant: " + want)
+  (live_scans, hidden_scans, all_scans, refresh_scans)
+}
+
+test "search_corpus_live_tier: EQP uses threads_live and matches legacy fingerprint 0248ad0a979372fd" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-eqp")
+  // Capture real SQL executed by production cold live fill and cold full fill.
+  let mut live_threads_sql = ""
+  let mut live_members_sql = ""
+  let mut full_threads_sql = ""
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") && sql.contains("WHERE t.hidden_at IS NULL") {
+      live_threads_sql = sql
+    } else if sql.contains("CROSS JOIN thread_sessions m ON m.thread = t.id WHERE t.hidden_at IS NULL") {
+      live_members_sql = sql
+    }
+  }))
+  let _ = match readops_chats::search_chat_list_at(db, scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]), SCL_NOW) {
+    Ok(v) => v
+    Err(e) => panic("cold live err: " + readops_core::read_error_message(e))
+  }
+  db.set_query_observer(None)
+  debug_assert(live_threads_sql != "", "captured live threads SQL")
+  debug_assert(live_members_sql != "", "captured live members SQL")
+
+  readops_chats::clear_search_chats_cache()
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") && !sql.contains("WHERE t.hidden_at") {
+      full_threads_sql = sql
+    }
+  }))
+  let _ = match readops_chats::search_chat_list_at(db, scl_args([("query", base_codec::json_str("deploy"))]), SCL_NOW + 1L) {
+    Ok(v) => v
+    Err(e) => panic("cold full err: " + readops_core::read_error_message(e))
+  }
+  db.set_query_observer(None)
+  debug_assert(full_threads_sql != "", "captured full threads SQL")
+
+  let fp = sqlite_ffi::print_of(full_threads_sql).fp
+  debug_assert(fp == "0248ad0a979372fd", "unexpected legacy fingerprint: " + fp)
+  // Verify the live thread SQL and live member SQL both hit `threads_live` (no `SCAN m`).
+  let live_threads_plan = scl_plan(db, live_threads_sql, [])
+  debug_assert(live_threads_plan.contains("USING INDEX threads_live"), "live threads plan must hit threads_live: " + live_threads_plan)
+  let live_members_plan = scl_plan(db, live_members_sql, [])
+  debug_assert(
+    (live_members_plan.contains("USING COVERING INDEX threads_live") || live_members_plan.contains("USING INDEX threads_live")) &&
+    !live_members_plan.contains("SCAN m") &&
+    live_members_plan.contains("SEARCH m USING"),
+    "live members plan must drive from threads_live and seek m: " + live_members_plan,
+  )
+  db.close()
+}
+
+test "search_corpus_live_tier: cold live fill, lazy hidden upgrade, and parity across archived modes" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-modes")
+  // 1) Cold fill with archived=false (archived_mode == 1): scans live tier only!
+  let (l1, h1, a1, r1) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "cold live",
+  )
+  debug_assert(l1 == 1 && h1 == 0 && a1 == 0 && r1 == 0, "cold live scans: l=" + l1.to_string() + " h=" + h1.to_string() + " a=" + a1.to_string() + " r=" + r1.to_string())
+  // 2) Repeat archived=false hits live cache with 0 scans.
+  let (l2, h2, a2, r2) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("alpha")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "repeat live",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0 && r2 == 0, "repeat live should hit cache")
+  // 3) First archived=true (archived_mode == 2) triggers lazy hidden-tier upgrade (0 full scans!).
+  let (l3, h3, a3, r3) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "lazy upgrade archived=true",
+  )
+  debug_assert(l3 == 0 && h3 == 1 && a3 == 0 && r3 == 0, "upgrade scans: l=" + l3.to_string() + " h=" + h3.to_string() + " a=" + a3.to_string() + " r=" + r3.to_string())
+  // 4) Subsequent mode=0, mode=1, mode=2 all hit upgraded cache with 0 scans.
+  let (l4, h4, a4, r4) = scl_check(db, scl_args([("query", base_codec::json_str("deploy"))]), SCL_NOW + 3L, "all after upgrade")
+  debug_assert(l4 == 0 && h4 == 0 && a4 == 0 && r4 == 0, "mode=0 after upgrade")
+  let (l5, h5, a5, r5) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 4L,
+    "live after upgrade",
+  )
+  debug_assert(l5 == 0 && h5 == 0 && a5 == 0 && r5 == 0, "mode=1 after upgrade")
+  let (l6, h6, a6, r6) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 5L,
+    "archived after upgrade",
+  )
+  debug_assert(l6 == 0 && h6 == 0 && a6 == 0 && r6 == 0, "mode=2 after upgrade")
+  db.close()
+}
+
+test "search_corpus_live_tier: incremental archive and unarchive on live tier stay exact" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-dirty")
+  // Warm live tier only.
+  let (l0, h0, a0, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live",
+  )
+  debug_assert(l0 == 1 && h0 == 0 && a0 == 0, "warm live")
+  // Archive thread 201 via run_outflow_thread -> incremental refresh evicts it from live tier!
+  match db.run_outflow_thread("UPDATE threads SET hidden_at = 3000 WHERE id = 201", [], 201L) {
+    Ok(_) => ()
+    Err(e) => panic("archive 201: " + e.message)
+  }
+  let (l1, h1, a1, r1) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "live after archive 201",
+  )
+  debug_assert(l1 == 0 && h1 == 0 && a1 == 0 && r1 == 1, "dirty refresh after archive: l=" + l1.to_string() + " h=" + h1.to_string() + " a=" + a1.to_string() + " r=" + r1.to_string())
+  // Unarchive thread 203 via run_outflow_thread -> incremental refresh adds it into live tier!
+  match db.run_outflow_thread("UPDATE threads SET hidden_at = NULL WHERE id = 203", [], 203L) {
+    Ok(_) => ()
+    Err(e) => panic("unarchive 203: " + e.message)
+  }
+  let (l2, h2, a2, r2) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "live after unarchive 203",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0 && r2 == 1, "dirty refresh after unarchive: l=" + l2.to_string() + " h=" + h2.to_string() + " a=" + a2.to_string() + " r=" + r2.to_string())
+  // Check archived=true after unarchive 203 / archive 201 triggers lazy upgrade and matches oracle.
+  let (l3, h3, a3, r3) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 3L,
+    "archived after dirty live",
+  )
+  debug_assert(l3 == 0 && h3 == 1 && a3 == 0 && r3 == 0, "lazy upgrade after dirty live")
+  db.close()
+}
+
+test "search_corpus_live_tier: overflow during lazy upgrade preserves healthy live-tier cache" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-overflow")
+  // Give hidden thread 203 a >16 MiB message so live tier fits while full upgrade overflows bytes.
+  let chunk = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  let sb = StringBuilder()
+  for _ in 0..<270000 { sb.write_string(chunk) }
+  let big = sb.to_string()
+  match db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(203,2,'message','203.2','agent','s-live',?1,2500)", [base_codec::json_str(big)]) {
+    Ok(_) => ()
+    Err(e) => panic("insert big hidden entry: " + e.message)
+  }
+  // 1) Warm live tier (fits cleanly).
+  let (l0, h0, a0, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live before big hidden",
+  )
+  debug_assert(l0 == 1 && h0 == 0 && a0 == 0, "live fits cleanly")
+  // 2) archived=true tries lazy upgrade, hits byte overflow, safely falls back to direct SQL!
+  let (l1, h1, a1, r1) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 1L,
+    "archived upgrade overflow fallback",
+  )
+  // `h == 1`: attempted hidden-tier upgrade and hit byte overflow; `a == 1`: direct SQL fallback.
+  debug_assert(l1 == 0 && h1 == 1 && a1 == 1 && r1 == 0, "attempted hidden upgrade and fell back: l=" + l1.to_string() + " h=" + h1.to_string() + " a=" + a1.to_string() + " r=" + r1.to_string())
+  // 3) Subsequent archived=false MUST still hit the unpoisoned live-tier cache (0 scans)!
+  let (l2, h2, a2, r2) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("alpha")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "live still healthy after upgrade overflow",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0 && r2 == 0, "live cache unpoisoned after upgrade overflow")
+  db.close()
+}
+
+test "search_corpus_live_tier: P1-1 first edit on hidden thread triggers rebuild instead of stale WORDS_DIRECT upgrade" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-p1-1")
+  // Warm live tier with zero edits in store (cached words_mode = WORDS_DIRECT).
+  let (l0, _, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live no edits",
+  )
+  debug_assert(l0 == 1, "warm live")
+  // Insert first-ever edit on hidden thread 203 replacing "gamma" with "nebula".
+  match db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(203,2,'edit','203.2','person','lin@example.com','deploy hidden nebula',1400,1)",
+    [],
+    203L,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("insert hidden edit: " + e.message)
+  }
+  // Active search consumes dirty refresh (skip_hidden=true; still WORDS_DIRECT on live tier).
+  let (l1, _, _, r1) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "live refresh skips hidden edit",
+  )
+  debug_assert(l1 == 0 && r1 == 1, "dirty refresh skipped hidden row")
+  // Searching archived & all must detect WORDS_DIRECT -> WORDS_OVER drift and rebuild cleanly!
+  let (_, _, a2, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("nebula")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "archived finds edited word nebula",
+  )
+  debug_assert(a2 == 1, "rebuilt full tier on words_mode drift")
+  let _ = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("gamma"))]),
+    SCL_NOW + 3L,
+    "old pre-edit word gamma absent",
+  )
+  db.close()
+}
+
+test "search_corpus_live_tier: P2-1 cold full overflow does not block live tier and external write drops stale live cache" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scl_db(w, "scl-p2-1-cold")
+  let chunk = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  let sb = StringBuilder()
+  for _ in 0..<270000 { sb.write_string(chunk) }
+  let big = sb.to_string()
+  match db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(203,2,'message','203.2','agent','s-live',?1,2500)", [base_codec::json_str(big)]) {
+    Ok(_) => ()
+    Err(e) => panic("insert big hidden entry: " + e.message)
+  }
+  // 1) Cold full search hits 16 MiB byte overflow.
+  let _ = scl_check(db, scl_args([("query", base_codec::json_str("deploy"))]), SCL_NOW, "cold full overflow")
+  // 2) Active search 1 fills live tier cleanly; active search 2 hits live cache with 0 scans!
+  let (l1, h1, a1, r1) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "live fills after cold full overflow",
+  )
+  debug_assert(l1 == 1 && h1 == 0 && a1 == 0 && r1 == 0, "live filled after full overflow")
+  let (l2, h2, a2, r2) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("alpha")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "second live hits cache",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0 && r2 == 0, "live hit cache after full overflow")
+  // 3) External write makes live cache stale; full search overflows past 15s -> stale live cache MUST be dropped!
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("open ext stale") }
+  debug_assert(ext.exec("UPDATE threads SET title = 'Live External Updated' WHERE id = 201").is_ok(), "ext update 201")
+  let _ = ext.close()
+  let _ = scl_check(db, scl_args([("query", base_codec::json_str("deploy"))]), SCL_NOW + 20000L, "full overflow after ext write")
+  let _ = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("external")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 20001L,
+    "active sees external update after stale live drop",
+  )
+  db.close()
+}
+
+test "search_corpus_live_tier: P2-1 session write plus overflowing full rebuild keeps healthy live-tier cache" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-p2-1")
+  let chunk = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  let sb = StringBuilder()
+  for _ in 0..<270000 { sb.write_string(chunk) }
+  let big = sb.to_string()
+  match db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(203,2,'message','203.2','agent','s-live',?1,2500)", [base_codec::json_str(big)]) {
+    Ok(_) => ()
+    Err(e) => panic("insert big hidden entry: " + e.message)
+  }
+  // 1) Warm live tier.
+  let (l0, _, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live before session write",
+  )
+  debug_assert(l0 == 1, "warm live")
+  // 2) Dirty session write via run_opened_view_session.
+  match db.run_opened_view_session("UPDATE sessions SET title = 'Live Renamed' WHERE key = 's-live'", [], "s-live", false) {
+    Ok(_) => ()
+    Err(e) => panic("session update: " + e.message)
+  }
+  // 3) archived=true hits dirty + need_archived -> full rebuild overflows bytes, must NOT poison live cache!
+  let _ = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 1L,
+    "archived dirty full rebuild overflows safely",
+  )
+  // 4) Active search still refreshes/serves from healthy live-tier cache (0 full scans, 0 live rebuilds)!
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("renamed")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "live cache unpoisoned after overflowing full rebuild",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "live cache survived full overflow: l=" + l2.to_string() + " h=" + h2.to_string() + " a=" + a2.to_string())
+  db.close()
+}
+
+test "search_corpus_live_tier: R4 P2-1 live overflow tombstone stops repeat live scans after full overflow" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-r4-p2-1")
+  // Insert 16,385 live threads (past SEARCH_CORPUS_MAX_THREADS = 16,384).
+  match db.exec("WITH RECURSIVE cnt(x) AS (SELECT 1000 UNION ALL SELECT x + 1 FROM cnt WHERE x < 17384) INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) SELECT x, 'chat', 'CHAT', 't-' || x, 'Live ' || x, NULL, 'lin@example.com', x, 's-live', NULL, 'ops' FROM cnt") {
+    Ok(_) => ()
+    Err(e) => panic("bulk insert live threads: " + e.message)
+  }
+  let all_args = scl_args([("query", base_codec::json_str("deploy"))])
+  let live_args = scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))])
+  // 1) Search all -> overflows and writes full-tier overflow tombstone.
+  let _ = scl_check(db, all_args, SCL_NOW, "full overflow")
+  // 2) First active search bypasses full tombstone, hits live overflow (1 corpus fill + 1 direct fallback).
+  let mut c1 = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("typeof(t.project)") && sql.contains("WHERE t.hidden_at IS NULL") {
+      c1 += 1
+    }
+  }))
+  let r1 = readops_chats::search_chat_list_at(db, live_args, SCL_NOW + 1L)
+  db.set_query_observer(None)
+  debug_assert(r1.is_ok(), "first active ok")
+  debug_assert(c1 == 1, "first active performs 1 live corpus fill attempt, got " + c1.to_string())
+  // 3) Second active search hits live-tier overflow tombstone -> 0 live corpus fill attempts!
+  let mut c2 = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("typeof(t.project)") && sql.contains("WHERE t.hidden_at IS NULL") {
+      c2 += 1
+    }
+  }))
+  let r2 = readops_chats::search_chat_list_at(db, live_args, SCL_NOW + 2L)
+  db.set_query_observer(None)
+  debug_assert(r2.is_ok(), "second active ok")
+  debug_assert(c2 == 0, "second active must hit live overflow tombstone with 0 corpus fills, got " + c2.to_string())
+  db.close()
+}
+
+test "search_corpus_live_tier: live cold fill skips full sessions scan and matches oracle" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-live-sessions-only")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-hidden-only','chat','s-hidden-only','claude','cc','/w','tok-h',100,100,'ws-h','Hidden Only Session','claude-opus-5','zoe@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run("UPDATE threads SET home = 's-hidden-only' WHERE id = 203", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = 's-hidden-only' WHERE thread = 203", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed hidden-only session: " + e.message)
+  }
+  let live_args = scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))])
+  readops_chats::set_search_chats_cache_off(true)
+  let want_live = match readops_chats::search_chat_list_at(db, live_args, SCL_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic("live oracle err: " + readops_core::read_error_message(e))
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut sessions_all = 0
+  let mut sessions_of = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "SELECT key, ws, title, model, created_by, archived_at FROM sessions" {
+      sessions_all += 1
+    } else if sql.contains("FROM json_each(?1) j") && sql.contains("JOIN sessions s ON s.key = j.value") {
+      sessions_of += 1
+    }
+  }))
+  let got_live = match readops_chats::search_chat_list_at(db, live_args, SCL_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic("live cached err: " + readops_core::read_error_message(e))
+  }
+  db.set_query_observer(None)
+  debug_assert(got_live == want_live, "live cached must match oracle")
+  debug_assert(sessions_all == 0, "live cold fill must not run SEARCH_CORPUS_SESSIONS_ALL_SQL, got " + sessions_all.to_string())
+  debug_assert(sessions_of == 1, "live cold fill must load referenced sessions via json_each, got " + sessions_of.to_string())
+  // Upgrade to archived=true must lazily load s-hidden-only without scanning all sessions.
+  let arch_args = scl_args([("query", base_codec::json_str("hidden only")), ("archived", base_codec::json_bool(true))])
+  let mut up_all = 0
+  let mut up_of = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "SELECT key, ws, title, model, created_by, archived_at FROM sessions" {
+      up_all += 1
+    } else if sql.contains("FROM json_each(?1) j") && sql.contains("JOIN sessions s ON s.key = j.value") {
+      up_of += 1
+    }
+  }))
+  let got_arch = match readops_chats::search_chat_list_at(db, arch_args, SCL_NOW + 1L) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic("upgrade cached err: " + readops_core::read_error_message(e))
+  }
+  db.set_query_observer(None)
+  debug_assert(got_arch.contains("t-203"), "upgrade must find thread 203 via lazily loaded s-hidden-only title: " + got_arch)
+  debug_assert(up_all == 0, "upgrade must not run SEARCH_CORPUS_SESSIONS_ALL_SQL, got " + up_all.to_string())
+  debug_assert(up_of == 1, "upgrade must lazily load missing hidden session via json_each, got " + up_of.to_string())
+  db.close()
+}
+
+test "search_corpus_live_tier: incremental unarchive and new home/member sessions auto-load into sessions_by_key" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-inc-sessions")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-unarch-home','chat','s-unarch-home','claude','cc','/w','tok-u',100,100,'ws-u','Unarchived Home Title','claude-unarch-model','pat@example.com',NULL),\n" +
+      "('s-new-member','chat','s-new-member','codex','cx','/w','tok-m',100,100,'ws-m','Fresh Member Title','gpt-fresh-model','dev@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run("UPDATE threads SET home = 's-unarch-home' WHERE id = 203", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = 's-unarch-home' WHERE thread = 203", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed inc sessions: " + e.message)
+  }
+  // 1) Warm live tier; neither s-unarch-home nor s-new-member is loaded yet.
+  let (l0, _, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live before inc session loads",
+  )
+  debug_assert(l0 == 1, "warm live")
+  // 2) Unarchive thread 203 (referencing s-unarch-home) and add new member s-new-member to thread 201.
+  match db.run_outflow_thread("UPDATE threads SET hidden_at = NULL WHERE id = 203", [], 203L) {
+    Ok(_) => ()
+    Err(e) => panic("unarchive 203: " + e.message)
+  }
+  match db.run_outflow_thread("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(201,'s-new-member','chat',40)", [], 201L) {
+    Ok(_) => ()
+    Err(e) => panic("add s-new-member to 201: " + e.message)
+  }
+  // 3) Active searches matching newly referenced home ws, session title, and member model all match oracle with 0 full scans.
+  let (l1, h1, a1, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-u")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "match unarchived home ws",
+  )
+  debug_assert(l1 == 0 && h1 == 0 && a1 == 0, "inc unarchive must not rebuild")
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("model", base_codec::json_str("gpt-fresh-model")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "match new member model",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "inc new member must not rebuild")
+  let (l3, h3, a3, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("fresh member title")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 3L,
+    "match new member title",
+  )
+  debug_assert(l3 == 0 && h3 == 0 && a3 == 0, "inc member title hit")
+  let (l4, h4, a4, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("unarchived home title")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 4L,
+    "match unarchived home title",
+  )
+  debug_assert(l4 == 0 && h4 == 0 && a4 == 0, "inc home title hit")
+  db.close()
+}
+
+test "search_corpus_live_tier: post-upgrade active search uses live index including filter_creator" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-post-upgrade-live-index")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(204,'chat','CHAT','t-204','Archived Creator',NULL,'sam@example.com',1003,'s-arch',3000,'ops')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(204,1,'message','204.1','person','sam@example.com','deploy archived creator',1400)",
+      [],
+    )?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed post-upgrade: " + e.message)
+  }
+  // 1) Warm live tier, then upgrade via archived=true so archived_loaded == true.
+  let (l0, _, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "warm live",
+  )
+  debug_assert(l0 == 1, "warm live")
+  let (_, h1, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 1L,
+    "upgrade archived",
+  )
+  debug_assert(h1 == 1, "upgrade ran hidden scan")
+  // 2) Active search and filter_creator search after upgrade match oracle with 0 scans.
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 2L,
+    "active after upgrade",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "post-upgrade active hits cache")
+  let (l3, h3, a3, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("lin@example.com")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 3L,
+    "active filter_creator after upgrade",
+  )
+  debug_assert(l3 == 0 && h3 == 0 && a3 == 0, "post-upgrade active creator hits cache")
+  // 3) Archive 201 incrementally after upgrade -> live_threads removes 201, archived_mode=1 drops 201 while archived_mode=true keeps 201.
+  match db.run_outflow_thread("UPDATE threads SET hidden_at = 5000 WHERE id = 201", [], 201L) {
+    Ok(_) => ()
+    Err(e) => panic("archive 201 after upgrade: " + e.message)
+  }
+  let (l4, h4, a4, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 4L,
+    "active after post-upgrade archive",
+  )
+  debug_assert(l4 == 0 && h4 == 0 && a4 == 0, "post-upgrade archive stays incremental")
+  let (l5, h5, a5, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 5L,
+    "archived after post-upgrade archive",
+  )
+  debug_assert(l5 == 0 && h5 == 0 && a5 == 0, "post-upgrade archived sees 201 incrementally")
+  db.close()
+}
+
+test "search_corpus_live_tier: PR D R3 swapped ambiguous thread and member creator parity across modes 1, 0, 2" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-prd-r3-member-begun")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO account_emails(ws, sub, email, first_at, last_at) VALUES\n" +
+      "('ws-a', 'sub-a', 'old@example.com', 100, 200),\n" +
+      "('ws-a', 'sub-a', 'now@example.com', 300, 400),\n" +
+      "('ws-a', 'sub-a', 'team@example.com', 50, 100),\n" +
+      "('ws-a', 'sub-b', 'team@example.com', 200, 600)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-shared','chat','s-shared','claude','cc','/w','tok-sh',500,500,'ws-a','Shared','claude-opus-5','old@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run("INSERT INTO session_creators(session_key, sub) VALUES('s-shared', 'sub-b')", [])?
+    let _ = t.run("UPDATE threads SET created_by = 'team@example.com', home = 's-shared' WHERE id = 201", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = 's-shared' WHERE thread = 201", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("r3 member begun seed: " + e.message)
+  }
+  let (l1, _, _, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "r3 member begun mode=1",
+  )
+  debug_assert(l1 == 1, "mode=1 cold filled live tier")
+  let (_, h0, _, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com"))]),
+    SCL_NOW + 1L,
+    "r3 member begun mode=0",
+  )
+  debug_assert(h0 == 1, "mode=0 upgraded hidden tier")
+  // Hide 201 and verify mode=2 archived creator parity matches direct SQL oracle.
+  match db.run_outflow_thread("UPDATE threads SET hidden_at = 5000 WHERE id = 201", [], 201L) {
+    Ok(_) => ()
+    Err(e) => panic("hide 201: " + e.message)
+  }
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "r3 member begun mode=2 after hiding 201",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "mode=2 stayed incremental")
+  db.close()
+}

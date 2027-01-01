@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core"
+import "core_bus"
 import "hostapi"
 import "signals"
 import "ui"
@@ -261,5 +262,79 @@ test "p4c2: sfcore::start wires core::on_stopped to invalidate queued core chann
   ignore(sub)
   core::serve_end()
   core::on_stopped.v = prev_stopped
+  t.dispose()
+}
+
+///|
+test "native bus TypedView::Accounts drives frame, take_account, web_sign_in_needed, and accounts_told dedup" {
+  let prev_on = on_accounts_told.v
+  let prev_signed = signed_in.v
+  let prev_auto = state.web_auto
+  let prev_used = web_auto_used.v
+  let prev_acct = state.account
+  let prev_busy = state.busy
+  let prev_failed = state.failed
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=4, loc="src/sfcore/signin_said_wbtest_test.pion:typed_accounts@stillfail")
+  let sent : Array[String] = []
+  let _ = core::serve(fn(json) { sent.push(json) }, bus=true)
+  let bus_gen = core_bus::active_gen()
+  let notified : Array[Array[String]] = []
+  on_accounts_told.v = fn(subs) { notified.push(subs) }
+  signed_in.v = Option::None
+  state.web_auto = true
+  web_auto_used.v = false
+  state.busy = false
+  state.failed = ""
+  let accounts = core::subscribe("accounts")
+  let send_accts = fn(rows : Array[core_bus::TypedWorkspaceAccountInfo]) {
+    let mark = core_bus::send(bus_gen, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(accounts.id.to_int64(), core_bus::TypedView::Accounts(core_bus::Rows::of(rows))),
+      conn: Some(1L),
+      auth_gen: Some(1),
+      vault_gen: None,
+    })
+    if !core::receive_said(mark, Option::None) { panic("typed accounts mark not accepted") }
+    frame(accounts)
+  }
+  let a1 = core_bus::TypedWorkspaceAccountInfo::{ sub: "u-a", email: "a@example.com", name: "Alice", picture: "" }
+  let a2 = core_bus::TypedWorkspaceAccountInfo::{ sub: "u-a", email: "a@example.com", name: "Alice Renamed", picture: "" }
+  let b1 = core_bus::TypedWorkspaceAccountInfo::{ sub: "u-b", email: "b@example.com", name: "Bob", picture: "" }
+  let b2 = core_bus::TypedWorkspaceAccountInfo::{ sub: "u-b", email: "b@example.com", name: "Bob Renamed", picture: "" }
+  // 1) Empty typed list triggers take_account (migrate), web_sign_in_needed (auth.begin), and on_accounts_told([]).
+  let turn0 = sso_turn.v
+  state.account = "{\"sub\":\"u-mig\",\"email\":\"m@example.com\"}"
+  send_accts([])
+  if !(collections::arr_iter(sent).any(fn(s) { s.contains("\"migrate\"") })) { panic("empty typed accounts must trigger take_account migrate") }
+  if !web_auto_used.v { panic("empty typed accounts must trigger web_sign_in_needed") }
+  if notified.length() != 1 || !notified[0].is_empty() || sso_turn.v != turn0 + 1 { panic("empty typed accounts must notify [] once") }
+  // 2) Second empty typed list with a fresh sentinel mark must NOT re-trigger cancel/notify.
+  send_accts([])
+  if notified.length() != 1 || sso_turn.v != turn0 + 1 { panic("repeated empty typed accounts must not re-notify or cancel") }
+  // 3) [a, b] notifies [u-a, u-b] and bumps sso_turn.
+  send_accts([a1, b1])
+  if notified.length() != 2 || notified[1] != ["u-a", "u-b"] || sso_turn.v != turn0 + 2 { panic("expected [u-a, u-b] notification") }
+  // 4) Same subs renamed with a fresh sentinel mark must NOT re-notify or cancel.
+  send_accts([a2, b2])
+  if notified.length() != 2 || sso_turn.v != turn0 + 2 { panic("renamed same subs must not re-notify or cancel") }
+  // 5) Partial sign-out to [b] notifies [u-b] and bumps sso_turn.
+  send_accts([b2])
+  if notified.length() != 3 || notified[2] != ["u-b"] || sso_turn.v != turn0 + 3 { panic("expected [u-b] notification") }
+  // 6) Final sign-out to [] notifies [] and bumps sso_turn; repeat [] is a no-op.
+  send_accts([])
+  if notified.length() != 4 || !notified[3].is_empty() || sso_turn.v != turn0 + 4 { panic("expected [] sign-out notification") }
+  send_accts([])
+  if notified.length() != 4 || sso_turn.v != turn0 + 4 { panic("repeated [] sign-out must not re-notify or cancel") }
+  // 7) Legacy JSON array replay still works identically.
+  let legacy_a = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u-legacy"))]))
+  accounts_told(codec::Json::Array([legacy_a]))
+  if notified.length() != 5 || notified[4] != ["u-legacy"] || sso_turn.v != turn0 + 5 { panic("legacy JSON array fallback broken") }
+  core::serve_end()
+  on_accounts_told.v = prev_on
+  signed_in.v = prev_signed
+  state.web_auto = prev_auto
+  web_auto_used.v = prev_used
+  state.account = prev_acct
+  state.busy = prev_busy
+  state.failed = prev_failed
   t.dispose()
 }

@@ -272,3 +272,171 @@ int hu_memory_watch(const char *path) { (void)path; return -1; }
 int hu_memory_clear(int fd) { (void)fd; return 0; }
 void hu_memory_unwatch(int fd) { (void)fd; }
 #endif
+
+// Single-fd multi-wd Linux inotify instance dedicated to the file search sidecar worker.
+// Multiplexes up to min(8192, max_user_watches / 4) directories on one fd.
+#if defined(__linux__)
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+int hu_file_watch_open(void) {
+  return inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+}
+
+int hu_file_watch_max_watches(void) {
+  int limit = 8192;
+  FILE *fp = fopen("/proc/sys/fs/inotify/max_user_watches", "r");
+  if (fp) {
+    long v = 0;
+    if (fscanf(fp, "%ld", &v) == 1 && v > 0) {
+      limit = v > 10000000L ? 10000000 : (int)v;
+    }
+    fclose(fp);
+  }
+  int budget = limit / 4;
+  if (budget > 8192) budget = 8192;
+  if (budget < 1) budget = 1;
+  return budget;
+}
+
+int hu_file_watch_add(int fd, const char *path) {
+  if (fd < 0 || !path || !path[0]) return -EINVAL;
+  uint32_t mask = IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
+  int wd = inotify_add_watch(fd, path, mask);
+  if (wd < 0) return -(errno ? errno : EIO);
+  return wd;
+}
+
+void hu_file_watch_rm(int fd, int wd) {
+  if (fd < 0 || wd < 0) return;
+  (void)inotify_rm_watch(fd, wd);
+}
+
+// `out_flags[i]`: 1 = dirty event, 2 = IN_IGNORED (watch removed; clean mapping only).
+// Stops before read() when fewer than 512 slots remain so events stay queued in the kernel.
+int hu_file_watch_drain(int fd, int *out_wds, int *out_flags, int max_wds, int *out_overflow, int data_wd) {
+  if (out_overflow) *out_overflow = 0;
+  if (fd < 0) return -1;
+  char buf[8192] __attribute__((aligned(8)));
+  int count = 0;
+  while (max_wds - count >= 512) {
+    ssize_t n = read(fd, buf, sizeof(buf));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+      return -1;
+    }
+    if (n == 0) break;
+    ssize_t off = 0;
+    while (off + (ssize_t)sizeof(struct inotify_event) <= n) {
+      const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+      int is_q_ov = (ev->mask & IN_Q_OVERFLOW) != 0;
+      if (is_q_ov && out_overflow) *out_overflow = 1;
+      if (ev->wd >= 0 && out_wds && out_flags && count < max_wds) {
+        if (ev->mask & IN_IGNORED) {
+          out_wds[count] = ev->wd;
+          out_flags[count] = 2;
+          count++;
+        } else {
+          int emit = 1;
+          if (data_wd >= 0 && ev->wd == data_wd && !is_q_ov && !(ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF))) {
+            emit = (ev->len > 0 && strcmp(ev->name, "config.json") == 0);
+          }
+          if (emit && !(count > 0 && out_wds[count - 1] == ev->wd && out_flags[count - 1] == 1)) {
+            out_wds[count] = ev->wd;
+            out_flags[count] = 1;
+            count++;
+          }
+        }
+      }
+      off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+    }
+  }
+  return count;
+}
+
+void hu_file_watch_close(int fd) {
+  if (fd >= 0) close(fd);
+}
+
+int hu_file_watch_wake_open(void) {
+  return eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+}
+
+void hu_file_watch_wake_signal(int fd) {
+  if (fd < 0) return;
+  uint64_t one = 1;
+  ssize_t _n = write(fd, &one, sizeof(one));
+  (void)_n;
+}
+
+void hu_file_watch_wake_drain(int fd) {
+  if (fd < 0) return;
+  uint64_t buf = 0;
+  while (read(fd, &buf, sizeof(buf)) == (ssize_t)sizeof(buf)) {}
+}
+
+int hu_probe_dir_err(const char *path) {
+  if (!path || !path[0]) return -EINVAL;
+  DIR *dp = opendir(path);
+  if (dp) { closedir(dp); return 0; }
+  return -(errno ? errno : EIO);
+}
+
+int hu_probe_file_read_err(const char *dir, const char *name) {
+  if (!dir || !name || !name[0]) return -EINVAL;
+  int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (dfd < 0) return -(errno ? errno : EIO);
+  int fd = openat(dfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  int err = fd < 0 ? -(errno ? errno : EIO) : 0;
+  if (fd >= 0) close(fd);
+  close(dfd);
+  return err;
+}
+
+// Fail-open check for remote or FUSE filesystems where inotify misses external mutations.
+int hu_path_is_remote_fs(const char *path) {
+  if (!path || !path[0]) return 0;
+  struct statfs st;
+  if (statfs(path, &st) != 0) return 0;
+  unsigned long t = (unsigned long)st.f_type;
+  return t == 0x6969UL ||      // NFS
+         t == 0x517BUL ||      // SMB
+         t == 0xFF534D42UL ||  // CIFS
+         t == 0xFE534D42UL ||  // SMB2
+         t == 0x65735546UL ||  // FUSE (sshfs, virtiofs, etc.)
+         t == 0x01021997UL ||  // 9P
+         t == 0x00C36400UL ||  // Ceph
+         t == 0x5346414FUL ||  // AFS
+         t == 0x47504653UL ||  // GPFS
+         t == 0x0BD00BD0UL ||  // Lustre
+         t == 0x19830326UL ||  // BeeGFS
+         t == 0x786F4256UL ||  // vboxsf
+         t == 0x564CUL ||      // NCP
+         t == 0xBACBACBCUL;    // vmhgfs
+}
+#else
+int hu_file_watch_open(void) { return -1; }
+int hu_file_watch_max_watches(void) { return 0; }
+int hu_file_watch_add(int fd, const char *path) { (void)fd; (void)path; return -1; }
+void hu_file_watch_rm(int fd, int wd) { (void)fd; (void)wd; }
+int hu_file_watch_drain(int fd, int *out_wds, int *out_flags, int max_wds, int *out_overflow, int data_wd) {
+  (void)fd; (void)out_wds; (void)out_flags; (void)max_wds; (void)data_wd;
+  if (out_overflow) *out_overflow = 0;
+  return 0;
+}
+void hu_file_watch_close(int fd) { (void)fd; }
+int hu_file_watch_wake_open(void) { return -1; }
+void hu_file_watch_wake_signal(int fd) { (void)fd; }
+void hu_file_watch_wake_drain(int fd) { (void)fd; }
+int hu_probe_dir_err(const char *path) { (void)path; return 0; }
+int hu_probe_file_read_err(const char *dir, const char *name) { (void)dir; (void)name; return 0; }
+int hu_path_is_remote_fs(const char *path) { (void)path; return 0; }
+#endif

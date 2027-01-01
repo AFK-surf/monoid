@@ -1,0 +1,394 @@
+// R3 regression tests covering all 10 P1 and 5 P2 findings from the PR #18809 independent review.
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r3_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn r3_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  r3_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  db
+}
+
+fn r3_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-r3-" + tag + "-" + clock_monotonic_us().to_string()
+  r3_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  r3_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed config")
+  dir
+}
+
+fn r3_count(db : sql_db::Db, q : String) -> Int64 {
+  match db.first(q, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+fn r3_text(db : sql_db::Db, q : String) -> String {
+  match db.first(q, []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => ""
+  }
+}
+
+test "R3 P1-01 & P2-03: cross-station explicit instance round-trip, edit kind, and capability-derived described" (w : World) {
+  station_sys::set_world(w)
+  let data_b = r3_mkdata("p101-b")
+  let raw_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1")),
+    ("kind", base_codec::json_str("plugin")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("enabled", base_codec::json_bool(true)),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.chat")),
+      ("botId", base_codec::json_str("b-1")),
+      ("botName", base_codec::json_str("Acme Bot")),
+      ("config", base_codec::json_obj([])),
+    ])),
+  ])
+  let entries = host_connects::connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([raw_entry]))]))
+  r3_ck(entries.length() == 1, "parsed plugin entry")
+  let entry = entries[0]
+
+  // P2-03: described_parts_of reflects plugin capabilities instead of Slack defaults
+  let parts_none = described_parts_of(entry, "b-1", "acme.chat", plugin_caps=[])
+  r3_ck(base_codec::json_stringify(parts_none.has) == "[]", "no capabilities -> empty has: " + base_codec::json_stringify(parts_none.has))
+  let parts_some = described_parts_of(entry, "b-1", "acme.chat", plugin_caps=["typing", "edit", "attachments_in", "cards.options"])
+  let has_str = base_codec::json_stringify(parts_some.has)
+  r3_ck(has_str.contains("working") && has_str.contains("edit") && has_str.contains("download") && has_str.contains("cardEnded") && !has_str.contains("standsAt"), "caps derived: " + has_str)
+  let desc = build_connect_described(entry, "ws_a", "b-1", "acme.chat")
+  r3_ck(field(desc, "pluginId") == "acme.chat" && field(desc, "kind") == "plugin", "described carries pluginId")
+  // Running driver absent -> cards must be false (not hardcoded true)
+  r3_ck(prop(desc, "cards") is Bool(false), "cards false without running caps")
+
+  // P1-01: station B learns aliased bot-1@st_a, preserves plugin surface and plugin-edit kind
+  let db_b = r3_db()
+  let req_learn = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("bot-1")), ("origin", base_codec::json_str("st_a"))])),
+    ("described", desc),
+  ])
+  let (local_b, surface_b) = match resolve_connect_event_surface(db_b, data_b, "ws_a", "st_b", "st_a", "ws_a", req_learn) {
+    Ok(x) => x
+    Err(e) => panic("learn failed: " + e)
+  }
+  r3_ck(local_b == "bot-1@st_a" && surface_b == "plugin:acme.chat", "station B alias & surface: " + local_b + " / " + surface_b)
+
+  let ev_changed = base_codec::json_obj([
+    ("type", base_codec::json_str("changed")),
+    ("channel", base_codec::json_str("ch-1")),
+    ("threadTs", base_codec::json_str("th-1")),
+    ("ts", base_codec::json_str("m-1")),
+    ("text", base_codec::json_str("edited text")),
+  ])
+  match remote_inbound(local_b, "ws_a", surface_b, "plugin", false, "", "", ev_changed) {
+    Ok(Some(ev)) => r3_ck(ev.kind == "plugin-edit" && ev.surface == "plugin:acme.chat", "remote changed yields plugin-edit")
+    _ => panic("expected plugin-edit")
+  }
+
+  // resolve_plugin_post_identity resolves aliased remote explicit instance back to (plugin_id, raw_alias, true)
+  match resolve_plugin_post_identity(data_b, "bot-1@st_a") {
+    Some((pid, iid, is_alias)) => r3_ck(pid == "acme.chat" && iid == "bot-1@st_a" && is_alias, "alias resolved")
+    None => panic("expected alias resolution")
+  }
+  // connect_known_of maps bot-1@st_a back to ("bot-1", "st_a") for connect.call
+  r3_ck(connect_known_of("bot-1@st_a", "st_b") == ("bot-1", "st_a"), "connect_known_of strips station alias")
+
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
+}
+
+test "R3 P1-02 & P1-04: move pause blocks restart until ended and drain timeout keeps pause active" (w : World) {
+  station_sys::set_world(w)
+  let data = r3_mkdata("p102")
+  let cfg_json = "{\"connects\":[{\"id\":\"mv-1\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.move\",\"config\":{}}}]}"
+  r3_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes(), 384), "write cfg")
+  let k = plugin_connect_key("ws_a", "acme.move", "sha1", instance_id="mv-1")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let r = PluginConnectRun::{
+    serial, ws: "ws_a", plugin_id: "acme.move", instance_id: "mv-1",
+    media_dir: plugin_media_dir(data, "ws_a", "mv-1"),
+    inbox: host_plugins::ConnectInbox::new(),
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_state_begin(serial)
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, r) })
+
+  // Move pause returns false while driver has not closed `ended`
+  let g1 = plugin_move_pause_register_sync("one:1", ["mv-1"].to_imm())
+  let gone_before = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:1", g1)
+  let ok_before = gone_before.length() == 0 || drained_in(gone_before, 20L)
+  r3_ck(!ok_before, "pause must not report drained before driver exits")
+  r3_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "move pause keeps restart blocked")
+
+  // Once driver ends, subsequent pause succeeds; resume re-allows restart
+  plugin_connect_ended(k, r)
+  let g2 = plugin_move_pause_register_sync("one:2", ["mv-1"].to_imm())
+  let gone_after = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:2", g2)
+  let ok_after = gone_after.length() == 0 || drained_in(gone_after, 50L)
+  r3_ck(ok_after, "pause reports drained once exited")
+  let _ = plugin_move_pause_release_op("one:1")
+  let _ = plugin_move_pause_release_op("one:2")
+  r3_ck(plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "resume clears move pause")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R3 P1-03: plugin fingerprint stable across alias without botId/secretRef" {
+  let e_a = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1")),
+    ("kind", base_codec::json_str("plugin")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.chat")),
+      ("config", base_codec::json_obj([("b", base_codec::json_int(2)), ("a", base_codec::json_int(1))])),
+    ])),
+  ])
+  let e_b = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1@st_a")),
+    ("kind", base_codec::json_str("plugin")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.chat")),
+      ("config", base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(2))])),
+    ])),
+  ])
+  let fp_a = host_upkeep::connect_entry_fingerprint(e_a)
+  let fp_b = host_upkeep::connect_entry_fingerprint(e_b)
+  r3_ck(fp_a != "" && fp_a == fp_b, "fingerprint stable across alias & key order: " + fp_a + " vs " + fp_b)
+  let req = base_codec::json_obj([("fingerprint", base_codec::json_str(fp_b))])
+  let cfg = base_codec::json_obj([("connects", base_codec::json_arr([e_a]))])
+  r3_ck(prop(connects_have(cfg, "ws_a", "ws_a", req), "has") is Bool(true), "connects_have matches plugin fingerprint")
+}
+
+test "R3 P1-05: startup barrier waits for Running metadata instead of falling back to v1" (w : World) {
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let r = PluginConnectRun::{
+    serial, ws: "ws_a", plugin_id: "acme.v2", instance_id: "i1",
+    media_dir: "", inbox: host_plugins::ConnectInbox::new(),
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_state_begin(serial)
+  // Timed out while Starting returns Err (never silently treated as v1)
+  r3_ck(plugin_connect_meta_wait(r, timeout_ms=10L) is Err(_), "Starting never falls back to v1")
+  let go_ch : Channel[Bool] = Channel::new(1)
+  let done_ch : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = go_ch.recv()
+      plugin_connect_meta_set(serial, true, ["cards.options", "attachments_out"])
+      let _ = done_ch.send(true)
+    })
+    let _ = go_ch.send(true)
+    match plugin_connect_meta_wait(r, timeout_ms=1000L) {
+      Ok((is_v2, caps)) => r3_ck(is_v2 && caps.contains("cards.options") && caps.contains("attachments_out"), "waited for v2 metadata")
+      Err(e) => panic("expected ready metadata, got: " + e)
+    }
+    let _ = done_ch.recv()
+  })
+  plugin_connect_meta_clear(serial)
+}
+
+test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multiple fallback, and cross-station cardAnswered" (w : World) {
+  station_sys::set_world(w)
+  let db = r3_db()
+  let now = 1700001000000L
+  r3_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-1','i1','s-1','plugin:acme.chat:u1','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
+  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-1','i1',0)", []) is Ok(_), "ts1")
+
+  // cards.multiple capability gate
+  let multi_card = plugin_card_out("{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}").unwrap_or("")
+  r3_ck(multi_card.contains("\"multiple\":true"), "plugin_card_out keeps multiple:true")
+  let (_, c_fb) = apply_plugin_card_fallback("Pick", Some(multi_card), true, ["cards.options"])
+  r3_ck(c_fb.is_none(), "multiple card degrades without cards.multiple")
+  let (_, c_ok) = apply_plugin_card_fallback("Pick", Some(multi_card), true, ["cards.options", "cards.multiple"])
+  r3_ck(c_ok.is_some(), "multiple card kept with cards.multiple")
+
+  // Ordinary single-select reply inserts person entry and deduplicates
+  let ord_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Continue\"},{\"label\":\"Stop\"}]}"
+  r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','c-ord','agent','s-1','go?',?1,?2)", [base_codec::json_str(ord_card), sql_db::int64_to_json(now)]) is Ok(_), "c-ord")
+  let ev_ord = host_connects::ConnectInboundEvent::{
+    kind: "plugin-card", connect_id: "i1", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "th-1", message_ts: "c-ord", author: "plugin:acme.chat:u1", text: "Continue",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
+    card_choices: [],
+  }
+  r3_ck(plugin_card_pressed(db, now + 1L, ev_ord, home_ws="ws_1"), "ordinary option wakes session")
+  r3_ck(!plugin_card_pressed(db, now + 2L, ev_ord, home_ws="ws_1"), "duplicate ordinary option ignored")
+  r3_ck(r3_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='person' AND text='Continue'") == 1L, "exactly one reply inserted")
+
+  // Text card answer
+  r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,3,'message','c-txt','agent','s-1','why?','{\"type\":\"text\",\"placeholder\":\"reason\"}',?1)", [sql_db::int64_to_json(now + 3L)]) is Ok(_), "c-txt")
+  let ev_txt = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-txt", text: "ship it", card_choices: [] }
+  r3_ck(plugin_card_pressed(db, now + 4L, ev_txt, home_ws="ws_1"), "text card answer inserted")
+  r3_ck(r3_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='person' AND text='ship it'") == 1L, "text answer persisted")
+
+  // Multi-select answer
+  r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,5,'message','c-mul','agent','s-1','pick many',?1,?2)", [base_codec::json_str(multi_card), sql_db::int64_to_json(now + 5L)]) is Ok(_), "c-mul")
+  let ev_mul_bad = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "", card_choices: ["A", "Nope"] }
+  r3_ck(!plugin_card_pressed(db, now + 6L, ev_mul_bad, home_ws="ws_1"), "invalid multi option refused")
+  let ev_mul_ok = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "A, B", card_choices: ["A", "B"] }
+  r3_ck(plugin_card_pressed(db, now + 7L, ev_mul_ok, home_ws="ws_1"), "multi-select answer accepted")
+
+  // Cross-station cardAnswered round-trip
+  r3_ck(is_chat_event_kind("plugin-card"), "plugin-card is chat event kind")
+  let wire = chat_event_of(ev_ord)
+  r3_ck(field(wire, "type") == "cardAnswered", "serializes as cardAnswered")
+  match plugin_remote_event("ws_1", "acme.chat", base_codec::json_obj([("event", wire)])) {
+    Ok(re) => r3_ck(re.kind == "plugin-card" && re.text == "Continue" && re.message_ts == "c-ord", "plugin_remote_event parses cardAnswered")
+    Err(e) => panic("cardAnswered failed: " + e)
+  }
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  db.close()
+}
+
+test "R3 P1-07: card locator captures instance/thread/message and deduplicates queued notifications" {
+  let db = r3_db()
+  let now = 1700002000000L
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]}"
+  r3_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','same-ch','th-a',?1),(2,'plugin:acme.chat','same-ch','th-b',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "threads")
+  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('sa','inst-a','sa','plugin:acme.chat:u','claude','cc','/w','ws_1','ta',0,0),('sb','inst-b','sb','plugin:acme.chat:u','claude','cc','/w','ws_1','tb',0,0)", []) is Ok(_), "sessions")
+  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sa','inst-a',0),(2,'sb','inst-b',0)", []) is Ok(_), "joins")
+  r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','m-a','agent','sa','q',?1,?2),(2,1,'message','m-b','agent','sb','q',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "cards")
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  plugin_card_answered(db, "ws_1", 1L, 1L, "Yes")
+  plugin_card_answered(db, "ws_1", 1L, 1L, "Yes")
+  plugin_card_ended(db, "ws_1", 2L, 1L, "superseded")
+  let snap = PLUGIN_CARDS.with_lock(fn(q) {
+    let out : Array[String] = []
+    for a in q { out.push(a.instance_id + "|" + a.thread_id + "|" + a.message_id + "|" + a.action + "|" + a.reason) }
+    q.clear()
+    out
+  })
+  r3_ck(snap.length() == 2, "deduplicated to 2 notifications, got " + snap.length().to_string())
+  r3_ck(snap[0] == "inst-a|th-a|m-a|answered|", "first locator: " + snap[0])
+  r3_ck(snap[1] == "inst-b|th-b|m-b|ended|superseded", "second locator: " + snap[1])
+  db.close()
+}
+
+test "R3 P1-08 & P1-09 & P1-10: outbound edit history, threadless normalization, media rollback & deferred refs" (w : World) {
+  station_sys::set_world(w)
+  let db = r3_db()
+  let now = 1700003000000L
+  // P1-08: plugin outbound edit persists kind='edit' (via persist_group_outbound_in_tx)
+  r3_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','ch-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  let orig = persist_group_outbound_in_tx(db, 1L, "s1", "Claude", "final", None, None, "p-100", "v1", now)
+  r3_ck(orig is Ok(_), "orig inserted")
+  let ed = persist_group_outbound_in_tx(db, 1L, "s1", "Claude", "", None, Some("p-100"), "p-100", "v2 edited", now + 10L)
+  r3_ck(ed is Ok(_), "edit persisted")
+  r3_ck(r3_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='edit'") == 1L, "kind='edit' written")
+  r3_ck(r3_text(db, "SELECT text AS v FROM entries WHERE kind='edit' LIMIT 1") == "v2 edited", "edited text saved")
+
+  // P1-09: threadless normalization
+  r3_ck(plugin_outbound_thread_id("room-1", "room-1", false) == "", "channel normalized to empty")
+  r3_ck(plugin_outbound_thread_id("room-1", station_store::WORKSPACE_THREAD, true) == "", "shared normalized to empty")
+  r3_ck(plugin_outbound_thread_id("room-1", "@9001/lin@example.com", false) == "", "claimed synthetic thread normalized to empty")
+  r3_ck(plugin_outbound_thread_id("room-1", "th-99", false) == "th-99", "real threadId kept")
+
+  // P1-10: partial multi-file failure rolls back first file; release cleans directory; deferred_files keeps ref/handle
+  let data = r3_mkdata("p110")
+  let f1 = data + "/ok.txt"
+  let f2 = data + "/missing.txt"
+  r3_ck(station_sys::write_file_atomic(f1, "hello".to_bytes(), 384), "write f1")
+  let mdir = plugin_media_dir(data, "ws_1", "inst-m")
+  r3_ck(stage_outbound_media_tracked(mdir, [f1, f2]) is Err(_), "second missing file fails batch")
+  let left = match (station_jobs::sys_fs().read_dir)(mdir) { Some(xs) => xs.length(); None => 0 }
+  r3_ck(left == 0, "first staged file rolled back on second failure, left=" + left.to_string())
+  let (_, handles) = match stage_outbound_media_tracked(mdir, [f1]) { Ok(x) => x; Err(e) => panic(e) }
+  release_staged_media_handles(mdir, handles)
+  let after_rel = match (station_jobs::sys_fs().read_dir)(mdir) { Some(xs) => xs.length(); None => 0 }
+  r3_ck(after_rel == 0, "released handle leaves directory empty")
+  r3_ck(stage_outbound_media_tracked(mdir, [f1], max_dir_bytes=2L) is Err(_), "dir byte quota enforced")
+
+  r3_ck(record_deferred_files_in_tx(db, 1L, 1L, "[{\"ref\":\"ref-xyz\",\"name\":\"doc.pdf\",\"size\":99}]") is Ok(_), "deferred ref saved")
+  r3_ck(r3_text(db, "SELECT url AS v FROM deferred_files WHERE file_id='ref-xyz' LIMIT 1") == "plugin-media:ref-xyz", "ref persisted as plugin-media URL")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R3 P2-01, P2-02 & P2-04: explicit runtime not hardcoded, status gen revocation, partial edit keeps string config" {
+  // P2-01: explicit instance leaves explicit_runtime empty; singleton keeps "claude"
+  let mk = fn(iid : String) {
+    host_plugins::ConnectEvent::{
+      plugin: "acme.chat", instance_id: iid, ws: "ws_1", event_type: "message", author: "plugin:acme.chat:u1",
+      payload: proto::obj([("type", proto::js("message")), ("channel", proto::js("r1")), ("messageId", proto::js("m1")), ("externalUid", proto::js("u1")), ("text", proto::js("hi"))]),
+      ts: "m1",
+    }
+  }
+  let ev_inst = match plugin_event_to_inbound(mk("bot-a"), now_ms=1L) { Some(e) => e; None => panic("inst") }
+  let ev_sing = match plugin_event_to_inbound(mk(""), now_ms=1L) { Some(e) => e; None => panic("sing") }
+  r3_ck(ev_inst.explicit_runtime == "" && ev_inst.bind_runtime == "", "explicit instance does not hardcode claude")
+  r3_ck(ev_sing.explicit_runtime == "claude" && ev_sing.bind_runtime == "claude", "singleton preserves claude default")
+
+  // P2-02: generation revocation & no stale singleton fallback on disabled entry
+  plugin_connect_status_set_gen("ws_g", "inst-g", 10, PluginConnectStatus::{ state: "reconnecting", bot_id: "", bot_name: "", detail: "old", updated_at: 1L })
+  plugin_connect_status_set_gen("ws_g", "inst-g", 11, PluginConnectStatus::{ state: "connected", bot_id: "", bot_name: "", detail: "new", updated_at: 2L })
+  plugin_connect_status_clear_gen("ws_g", "inst-g", 10)
+  r3_ck(plugin_connect_status_get("ws_g", "inst-g") is Some(s) && s.state == "connected", "old gen exit must not clear newer gen status")
+  plugin_connect_status_clear_gen("ws_g", "inst-g", 11)
+  r3_ck(plugin_connect_status_get("ws_g", "inst-g").is_none(), "matching gen exit clears status")
+
+  plugin_connect_status_set("ws_g", "acme.chat", PluginConnectStatus::{ state: "connected", bot_id: "", bot_name: "", detail: "", updated_at: 1L })
+  let fs_dis : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("inst-dis")), ("kind", base_codec::json_str("plugin")), ("enabled", base_codec::json_bool(false)), ("status", base_codec::json_str("disabled"))]
+  let ent_dis = base_codec::json_obj([("id", base_codec::json_str("inst-dis")), ("kind", base_codec::json_str("plugin")), ("enabled", base_codec::json_bool(false)), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.chat"))]))])
+  overlay_plugin_connect_status(fs_dis, ent_dis, "ws_g")
+  r3_ck(field(base_codec::json_obj(fs_dis), "status") == "disabled", "disabled entry never shows stale status")
+  let fs_exp : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("inst-exp")), ("kind", base_codec::json_str("plugin")), ("enabled", base_codec::json_bool(true)), ("status", base_codec::json_str("connecting"))]
+  let ent_exp = base_codec::json_obj([("id", base_codec::json_str("inst-exp")), ("kind", base_codec::json_str("plugin")), ("enabled", base_codec::json_bool(true)), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.chat"))]))])
+  overlay_plugin_connect_status(fs_exp, ent_exp, "ws_g")
+  r3_ck(field(base_codec::json_obj(fs_exp), "status") == "connecting", "explicit entry never falls back to singleton status")
+  plugin_connect_status_clear("ws_g", "acme.chat")
+
+  // P2-04: partial edit (name only) preserves string-encoded JSON config
+  let asker = asker_as("owner", "ws_a", "ws_a")
+  let cfg : Array[(String, base_codec::Json)] = [
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("str-1")),
+        ("kind", base_codec::json_str("plugin")),
+        ("name", base_codec::json_str("Old")),
+        ("workspace", base_codec::json_str("ws_a")),
+        ("plugin", base_codec::json_obj([
+          ("pluginId", base_codec::json_str("acme.chat")),
+          ("config", base_codec::json_str("{\"mode\":\"poll\",\"limit\":5}")),
+        ])),
+      ]),
+    ])),
+  ]
+  match put_connect_entry(cfg, asker, "str-1", base_codec::json_obj([("name", base_codec::json_str("New"))])) {
+    Ok(_) => ()
+    Err(r) => panic("partial edit failed: " + r.words)
+  }
+  let parsed = host_connects::connects_of_config(base_codec::json_obj(cfg))
+  r3_ck(parsed.length() == 1 && parsed[0].plugin_config_json.contains("\"mode\":\"poll\"") && parsed[0].plugin_config_json.contains("\"limit\":5"), "string-encoded config preserved: " + parsed[0].plugin_config_json)
+}
+
+test "R3 P2-05: plugin verify response fails closed when boolean ok is missing or non-boolean" {
+  let ok_res = normalize_plugin_verify_response(proto::obj([("ok", proto::Json::Bool(true)), ("botId", proto::js("b1")), ("botName", proto::js("Bot")), ("team", proto::js("T")), ("detail", proto::js(""))]))
+  r3_ck(prop(ok_res, "ok") is Bool(true) && field(ok_res, "botId") == "b1", "explicit ok:true passes")
+  let err_res = normalize_plugin_verify_response(proto::obj([("ok", proto::Json::Bool(false)), ("detail", proto::js("bad token"))]))
+  r3_ck(prop(err_res, "ok") is Bool(false) && field(err_res, "detail") == "bad token", "explicit ok:false fails")
+  let miss_res = normalize_plugin_verify_response(proto::obj([("botId", proto::js("b1"))]))
+  r3_ck(prop(miss_res, "ok") is Bool(false) && field(miss_res, "detail").contains("missing boolean ok"), "missing ok fails closed")
+  let str_res = normalize_plugin_verify_response(proto::obj([("ok", proto::js("true"))]))
+  r3_ck(prop(str_res, "ok") is Bool(false), "non-boolean ok fails closed")
+}

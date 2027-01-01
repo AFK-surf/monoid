@@ -388,19 +388,33 @@ test "p2b parallel: DB error and external cancel stop file worker and release sc
   // Closed DB forces scan_index_val to return Err while helper_after_db is set; helper must be skipped and slot released.
   let closed_db = spd_open_mem()
   closed_db.close()
-  let closed_res = run_local_search_with(
-    closed_db,
-    bad_dir,
-    host_runtime::CancelToken::new(),
-    viewer,
-    raw,
-    fn(_p : String) -> Result[String, String] { Err("enoent") },
-    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
-    fn(_m : String) -> Unit { () },
-    world=Some(w),
-    files_task=Some(SearchFilesTask::native(w, bad_dir, viewer, None, false)),
-    helper_after_db=Some(helper),
-  )
+  let closed_spot_ch : Channel[SpotAsk] = Channel::new(4)
+  let mut closed_res : Result[String, String] = Ok("")
+  scope(w, fn(cs : Scope) -> Unit {
+    spawn(cs, fn() -> Unit {
+      while true {
+        match closed_spot_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send(spot_outcome_empty()) }
+          None => break
+        }
+      }
+    })
+    closed_res = run_local_search_with(
+      closed_db,
+      bad_dir,
+      host_runtime::CancelToken::new(),
+      viewer,
+      raw,
+      fn(_p : String) -> Result[String, String] { Err("enoent") },
+      fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::native(w, bad_dir, viewer, None, false)),
+      helper_after_db=Some(helper),
+      preflight_spot=Some(SpotRunner::Mock(closed_spot_ch)),
+    )
+    closed_spot_ch.close()
+  })
   debug_assert(closed_res.is_err(), "closed db returns Err")
   debug_assert(helper_called[0] == 0, "helper must not run after DB failure")
   debug_assert(sp_slots_running(GLOBAL_FILE_SEARCH) == 0, "GLOBAL_FILE_SEARCH slot must not leak after DB failure")
@@ -672,7 +686,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
   let r2 = home + "/sub0/plan-1.txt"
   let listable = file_search_make_listable(home, [], [], [], false, true)
   let wl_calls = [0]
-  let (ranked_g, ranked_hit) = file_search_rank_group(
+  let (ranked_g, ranked_hit, _) = file_search_rank_group(
     home,
     [],
     ["plan"],
@@ -693,12 +707,13 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
   let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, "plan")
   let pre_hit = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid, turn_tok: ttok, key: "p2b-p1b-key", t_now: 1000L,
+    typing_held: true, turn_id: tid, turn_tok: ttok, key: "p2b-p1b-key", t_now: 1000L, req_seq: 0L,
     home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
-    raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false,
-    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
+    raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
   debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
@@ -988,12 +1003,13 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, key)
     FileSearchPreflight::{
       cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-      typing_held: true, turn_id: tid, turn_tok: ttok, key, t_now: 1000L,
+      typing_held: true, turn_id: tid, turn_tok: ttok, key, t_now: 1000L, req_seq: 0L,
       home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
       norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
-      raw_paths: ImmArray::from_array([r1, r2]), left, cut,
-      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false,
+      raw_paths: ImmArray::from_array([r1, r2]), left, cut, read_err: false,
+      darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
+      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
     }
   }
   let has_complete_key = fn(key : String) -> Bool {
@@ -1373,12 +1389,13 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
   let f_cut = home_cut + "/d0/" + cut_word + "-0.txt"
   let pre_cut = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid, turn_tok: ttok, key: k_pre_cut, t_now: 1000L,
+    typing_held: true, turn_id: tid, turn_tok: ttok, key: k_pre_cut, t_now: 1000L, req_seq: 0L,
     home: home_cut, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array([cut_word]), limit: 10,
-    raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true,
-    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
+    raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {

@@ -331,7 +331,7 @@ test "wide: rows pressed one after another, one chat open in place of the other;
     let calls : Array[Made] = []
     let t = lists_tester(calls, w, 0, false)
     for title in ["夜里的构建又失败了", "首页的列表改成按天分组", "整理发布清单"] {
-      sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "" }))
+      sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "", chat_id: "" }))
       sfbase::app.nav.pop() |> ignore
       t.draw()
       // (on the tape the rows are the sidebar's, pressed with it in use: the page the last one brought over sent back)
@@ -351,7 +351,7 @@ test "wide: rows pressed one after another, one chat open in place of the other;
 test "wide: a chat opened while settings are in view is opened in the chats; the chat open already, nothing changes" {
   let calls : Array[Made] = []
   let t = lists_tester(calls, 1280.0, 0, false)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.draw()
   if !(sfdesk::lit_place() == "settings") { panic("assert_eq failed at chats_list_wbtest.mbt:345") }
@@ -375,7 +375,7 @@ test "wide: a chat opened while settings are in view is opened in the chats; the
 test "wide: a chat under NewChat is not treated as open and clicking its row reopens it" {
   let calls : Array[Made] = []
   let t = lists_tester(calls, 1280.0, 0, false)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::app.nav.replace_above(1, [sfbase::Page::Chat(r), sfbase::Page::NewChat])
   t.draw()
   if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at chats_list_wbtest.mbt:369: expected true") }

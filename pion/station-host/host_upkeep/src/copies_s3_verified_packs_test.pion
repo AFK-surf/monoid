@@ -14,7 +14,7 @@ fn s3_verified_packs_path(real : String, ws : String, target_id : String, origin
 }
 
 fn vpt_write_config(rig : W8hRig) -> Unit {
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
 }
 
@@ -524,9 +524,9 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   st_sw.verified_packs.prepare(sw_now)
   debug_assert(st_sw.verified_packs.packs.length() == 2, "repeat prepare preserves")
   st_sw.verified_packs.prepare(sw_now + 1)
-  debug_assert(st_sw.verified_packs.packs.length() == 0 && st_sw.verified_packs.disk_dirty, "sweep_seq bump clears and marks dirty")
+  debug_assert(st_sw.verified_packs.packs.length() == 2 && !st_sw.verified_packs.disk_dirty && st_sw.verified_packs.sweep_seq == sw_now + 1, "sweep_seq bump retains packs without marking dirty")
   s3_verified_packs_after_sync(rig.root, "w1", target, ORIGIN, wall0 + 200L, 50L, st_sw)
-  debug_assert(station_sys::entry_info(path).kind == 0, "after_sync cleared disk after sweep_seq change")
+  debug_assert(station_sys::entry_info(path).kind == 1, "after_sync retains disk after sweep_seq change")
 
   // Clock rollback (wall_now < saved_at_wall_ms) drops everything and deletes disk file.
   vp_wm_reset(rig.root, rel)

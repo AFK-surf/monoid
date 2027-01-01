@@ -75,13 +75,10 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
 fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsRow] {
   let w = settings::workspace_view(core, here).value
-  let stations = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(a)
-    _ => Option::None
-  }
+  let stations = settings::stations_rows_of(core, here)
   let connects = sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value)
-  let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
-  let vaults = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
+  let lock = settings::lock_view_of(core, here.workspace)
+  let vaults = settings::vaults_of(core, here.workspace)
   let profiles = (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let rows : Array[SettingsRow] = []
   // who is signed in, the workspace in view
@@ -180,7 +177,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)
   let online = match stations {
-    Some(a) => collections::arr_filter(a, fn(x) { settings::flag(Some(x), "online") }).length()
+    Some(a) => collections::arr_filter(a.to_array(), fn(x) { x.online }).length()
     Option::None => 0
   }
   let short = sfbase::count(profiles, "attention")
@@ -219,7 +216,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let has_projects = match projects_on {
     Some(on) => on
     Option::None => match stations {
-      Some(a) => collections::arr_iter(a).any(fn(x) { settings::station_capability(Some(x), "projects") })
+      Some(a) => collections::arr_iter(a.to_array()).any(fn(x) { settings::station_row_has(x, "projects") })
       Option::None => false
     }
   }
@@ -246,66 +243,55 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let access : Array[SettingsRow] = []
   // (an org's workspace not locked has its safe mode kept by the org's console: no row of it here, security.pion's
   // page still saying so to a way in from before)
-  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
-  if !managed && (lock is None || settings::flag(lock, "available")) {
-    let attention = sfbase::count(lock, "attention")
-    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
+  let locked = lock is Some(l) && l.locked
+  let managed = security_org_name(w, here.workspace) != "" && !locked
+  if !managed && (lock is None || (lock is Some(l) && l.available)) {
+    let attention = match lock { Some(l) => l.attention; None => 0L }
+    let reverify = lock is Some(l) && l.locked && l.replaced_genesis.unwrap_or("") != ""
     let said = if managed {
       sf::t("web-pages.security.orgManaged")
     } else if lock is None {
       ""
-    } else if !settings::flag(lock, "locked") {
+    } else if !locked {
       sf::t("web-mobile.settings.securityOff")
     } else if reverify {
       // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
       // 已开启 beside a page that says it is to be verified again)
       sf::t("web-mobile.settings.securityVerify")
-    } else if attention > 0 {
+    } else if attention > 0L {
       sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
     } else {
       sf::t("web-mobile.settings.securityOn")
     }
-    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
+    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0L || reverify, words=settings_words_security))
   }
-  let all_vaults = settings::items(vaults, "vaults")
-  let personal_rows = collections::arr_filter(all_vaults, fn(x) { !vault_is_workspace(Some(x)) })
-  let ws_vault_rows = collections::arr_filter(all_vaults, fn(x) { vault_is_workspace(Some(x)) })
-  let ws_req_n = settings::items(vaults, "requests").length()
-  let personal_missing = collections::arr_fold(personal_rows, 0, fn(n, x) { n + sfbase::count(Some(x), "missing") })
-  let ws_missing = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + sfbase::count(Some(x), "missing") })
-  let ws_joins = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + settings::items(Some(x), "joinRequests").length() })
-  let plain = settings::flag(vaults, "plain")
-  let vault_state = settings::text(vaults, "state")
-  let personal_no_key = !plain && collections::arr_iter(personal_rows).any(fn(x) { !settings::flag(Some(x), "keyed") })
-  let personal_waits = collections::arr_iter(personal_rows).any(fn(x) { settings::text(Some(x), "waits") != "" })
-  let ws_no_key = !plain && collections::arr_iter(ws_vault_rows).any(fn(x) { !settings::flag(Some(x), "keyed") })
-  let ws_waits = collections::arr_iter(ws_vault_rows).any(fn(x) { settings::text(Some(x), "waits") != "" })
+  let all_vaults = if vaults is Some(v) { v.vaults.items.to_array() } else { [] }
+  let personal_rows = collections::arr_filter(all_vaults, fn(x) { !vault_is_workspace(x) })
+  let ws_vault_rows = collections::arr_filter(all_vaults, fn(x) { vault_is_workspace(x) })
+  let ws_req_n = if vaults is Some(v) { v.requests.items.length() } else { 0 }
+  let personal_missing = collections::arr_fold(personal_rows, 0, fn(n, x) { n + x.missing.to_int() })
+  let ws_missing = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + x.missing.to_int() })
+  let ws_joins = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + if x.join_requests is Some(jr) { jr.items.length() } else { 0 } })
+  let plain = vaults is Some(v) && v.plain == Some(true)
+  let vault_state = if vaults is Some(v) { v.state.unwrap_or("") } else { "" }
+  let personal_no_key = !plain && collections::arr_iter(personal_rows).any(fn(x) { !x.keyed })
+  let personal_waits = collections::arr_iter(personal_rows).any(fn(x) { x.waits.unwrap_or("") != "" })
+  let ws_no_key = !plain && collections::arr_iter(ws_vault_rows).any(fn(x) { !x.keyed })
+  let ws_waits = collections::arr_iter(ws_vault_rows).any(fn(x) { x.waits.unwrap_or("") != "" })
   let ws_attention = ws_req_n > 0 || ws_missing > 0 || ws_joins > 0
   let has_multi_ws = personal_vault_workspaces(core, here).length() > 1
-  let (personal_value, personal_bad) = if vaults is Option::None {
-    ("", false)
-  } else if !plain && personal_missing > 0 {
-    (sf::t("web-pages.vault.missing", args=[("n", personal_missing.to_string())]), true)
-  } else if personal_no_key {
-    (sf::t("android-settings.vault.noKey"), true)
-  } else if personal_waits {
-    (sf::t("web-pages.vault.waits.title"), true)
-  } else if !plain && vault_state == "orphaned" {
-    (sf::t("web-pages.vault.orphanedTitle"), true)
-  } else if !plain && vault_state == "resetting" {
-    (sf::t("web-pages.vault.resettingTitle"), true)
-  } else if !plain && vault_state == "partial" {
-    (sf::t("web-pages.vault.partialTitle"), true)
-  } else if ws_attention || ws_no_key || ws_waits {
-    // (当前 workspace 的共享库待处理与异常只显示在 Workspace › 密钥，不串到个人行)
-    ("", false)
-  } else if personal_rows.is_empty() && has_multi_ws && !settings::flag(vaults, "statusBad") {
-    ("", false)
-  } else if !ws_vault_rows.is_empty() {
-    // (无异常且存在共享库时，避免 client-core 混合计数的 statusText 把共享库算进个人行)
-    ("", false)
-  } else {
-    (settings::text(vaults, "statusText"), settings::flag(vaults, "statusBad"))
+  let (personal_value, personal_bad) = match vaults {
+    None => ("", false)
+    Some(vv) => if !plain && personal_missing > 0 {
+      (sf::t("web-pages.vault.missing", args=[("n", personal_missing.to_string())]), true)
+    } else if personal_no_key { (sf::t("android-settings.vault.noKey"), true)
+    } else if personal_waits { (sf::t("web-pages.vault.waits.title"), true)
+    } else if !plain && vault_state == "orphaned" { (sf::t("web-pages.vault.orphanedTitle"), true)
+    } else if !plain && vault_state == "resetting" { (sf::t("web-pages.vault.resettingTitle"), true)
+    } else if !plain && vault_state == "partial" { (sf::t("web-pages.vault.partialTitle"), true)
+    } else if ws_attention || ws_no_key || ws_waits || (personal_rows.is_empty() && has_multi_ws && !vv.status_bad) || !ws_vault_rows.is_empty() {
+      ("", false)
+    } else { (vv.status_text, vv.status_bad) }
   }
   let (ws_vault_value, ws_vault_bad) = if ws_req_n > 0 {
     (sf::t("android-settings.vault.waiting", args=[("n", ws_req_n.to_string())]), true)
@@ -403,9 +389,9 @@ fn settings_language_said(prefs : Option[codec::Json]) -> String {
 ///|
 /// Whether the workspace's Station row has the dot of one down (`stations`: its rows, none while not read): one of them
 /// down, but for one down for its update, which comes back by itself as its own row says (settings::station_updating).
-fn stations_down(stations : Option[Array[codec::Json]]) -> Bool {
+fn stations_down(stations : Option[ImmArray[core_bus::TypedStationRow]]) -> Bool {
   match stations {
-    Some(a) => collections::arr_iter(a).any(fn(x) { !settings::flag(Some(x), "online") && !settings::station_updating(Some(x)) })
+    Some(a) => collections::arr_iter(a.to_array()).any(fn(x) { !x.online && !settings::station_row_updating(x) })
     Option::None => false
   }
 }
@@ -687,8 +673,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       collections::arr_filter(a, fn(x) { match x.0 { "wsPlugins" => shown("plugins"), "wsTelegram" => shown("connects"), _ => true } })
     }
     "security" => {
-      let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
-      if settings::flag(lock, "locked") {
+      let lock = settings::lock_view_of(core, here.workspace)
+      if lock is Some(l) && l.locked {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
         // non-ui: settings search keywords
@@ -709,19 +695,17 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
       let addresses : Array[String] = []
-      match settings::stations_of(core, here).value {
-        Some(codec::Json::Array(list)) =>
+      match settings::stations_rows_of(core, here) {
+        Some(list) =>
         { for st in list {
-          let address = settings::text(Some(st), "station")
-          let name = settings::text(Some(st), "name")
-          if address != "" {
-            addresses.push(address)
+          if st.station != "" {
+            addresses.push(st.station)
           }
-          if address != "" && name != "" {
-            a.push(("st/" + address, name, .Station(address), "station 服务器 机器 " + address))
+          if st.station != "" && st.name != "" {
+            a.push(("st/" + st.station, st.name, .Station(st.station), "station 服务器 机器 " + st.station))
           }
         } }
-        _ => ()
+        None => ()
       }
       // (a setting each station has on its own page: that page where the workspace has one station; with several, the
       // list, saying it is set on each one's page)

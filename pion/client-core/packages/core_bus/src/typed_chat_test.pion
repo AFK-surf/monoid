@@ -84,6 +84,7 @@ fn tch_sample_chat(msgs : Array[TypedChatMessage]) -> TypedChatView {
     watch: None,
     pending: false,
     key: None,
+    chat_id: None,
     failed: None,
     connection: None,
     station_update: None,
@@ -97,6 +98,7 @@ fn tch_sample_chat(msgs : Array[TypedChatMessage]) -> TypedChatView {
     state_rest: None,
     ask_clear: None,
     state_ask: None,
+    ask_back: None,
     moving: None,
     move_failed: None,
     switch_station: None,
@@ -170,9 +172,9 @@ test "validate_chat_view rejects non-finite floats and out-of-range I54 integers
 /// A failure no agent stands at and nothing is offered of.
 let TCH_FACT : TypedNoticeShown = TypedNoticeShown::{
   failed: true, words: "w", note: None, then: None, said: None, said_md: None, standing: None, retry_session: None,
-  reassign_session: None, again_session: None, continue_session: None, compact_session: None, link_at: None,
+  reassign_session: None, again_session: None, continue_session: None, compact_session: None, afresh_session: None, link_at: None,
   profile_action: None, proxy_action: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
-  last_seq: Some(9L), opened_chat: None, job_action: None, job_id: None,
+  last_seq: Some(9L), opened_chat: None,
 }
 
 test "a notice's times stay whole numbers a reader keeps" {
@@ -206,12 +208,12 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     ("to try again", TypedNoticeShown::{ ..TCH_FACT, again_session: Some("s1") }),
     ("to go on", TypedNoticeShown::{ ..TCH_FACT, continue_session: Some("s1") }),
     ("to compact", TypedNoticeShown::{ ..TCH_FACT, compact_session: Some("s1") }),
+    ("to start afresh", TypedNoticeShown::{ ..TCH_FACT, afresh_session: Some("s1") }),
     ("another account", TypedNoticeShown::{ ..TCH_FACT, reassign_session: Some("s1") }),
     ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
-    ("a job check failed", TypedNoticeShown::{ ..TCH_FACT, job_action: Some("View job log") }),
   ]
   for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }
-  let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("Sign in again") }
+  let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("View profile") }
   tch_must(with_notice(action), "an action of no account is none")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, profile: Some("p1"), notice: Some(action) }), "an account's action keeps it whole")
   let empty_card = TypedMessageCard::{

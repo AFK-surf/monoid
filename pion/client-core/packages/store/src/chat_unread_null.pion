@@ -1,0 +1,141 @@
+// SQL-pushed `c.archived = 0 AND c.unread IS NULL` unread candidate window query.
+// Matches `cc_topics_chat_list_plugin_cursor.pion::clp_unread_sql_expr` bit-for-bit:
+// strict canonical signed Int64 `$.last.seq`, non-negative exact integer `shared_mark(kind='read')`,
+// `CASE WHEN json_valid(c.json)` guard against malformed JSON, and `noseq_false` fast-path.
+//
+// In-memory viewer read overrides (`mem_overrides`) are pushed directly via a `json_each` CTE + `LEFT JOIN`,
+// so even with 6,144 `db_reads` entries the query never loads 6,144 `c.json` payloads into Pion.
+// When `c.unread IS NULL` has 0 matching base rows, the query returns in exactly 1 SQL statement.
+
+import "base_codec"
+import "sql"
+
+fn null_unread_sql_pred(alias : String, has_mo : Bool = false) -> String {
+  let j = alias + ".json"
+  let json_unread = "(CASE WHEN json_valid(" + j + ") THEN (json_type(" + j + ", '$.unread') IS 'true') ELSE 0 END)"
+  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' AND CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) > 0 THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
+  let sm_fallback = "coalesce((SELECT " + last_seq + " > CAST(sm_rd.v AS INTEGER) FROM shared_mark AS sm_rd WHERE " + alias + ".thread IS NOT NULL AND sm_rd.station = " + alias + ".station AND sm_rd.kind = 'read' AND sm_rd.k = CAST(" + alias + ".thread AS TEXT) AND CAST(CAST(sm_rd.v AS INTEGER) AS TEXT) = sm_rd.v AND CAST(sm_rd.v AS INTEGER) >= 0), " + json_unread + ")"
+  // R21 P1-1: only positive `last.seq` compares against effective (pending or confirmed) read `mo.v`;
+  // missing/non-positive `last.seq` uses confirmed-only `mo.c` (`>= 0`: read; `-1`: no confirmed mem override -> `sm_fallback`; `-2`: masked -> `json_unread`).
+  let core = if has_mo {
+    "(CASE WHEN mo.v IS NOT NULL THEN (CASE WHEN " + last_seq + " > 0 THEN (CASE WHEN mo.v >= 0 THEN " + last_seq + " > mo.v ELSE " + json_unread + " END) ELSE (CASE WHEN mo.c >= 0 THEN 0 WHEN mo.c = -1 THEN " + sm_fallback + " ELSE " + json_unread + " END) END) ELSE " + sm_fallback + " END)"
+  } else {
+    sm_fallback
+  }
+  "(CASE WHEN instr(" + j + ", '\"last\"') = 0 AND instr(" + j + ", 'true') = 0 AND instr(" + j + ", char(92)) = 0 THEN 0 ELSE " + core + " END)"
+}
+
+/// SQL-pushed `c.archived = 0 AND c.unread IS NULL` unread query:
+/// returns `(sql_count, sql_window_rows, has_any_null_candidate)`.
+/// `mem_overrides` carries deduplicated `(station, thread, eff_read_seq, conf_read_seq)` tuples
+/// (`eff_read_seq = -1L` masks `shared_mark` to `json.unread`; `conf_read_seq`: `>= 0L` confirmed read,
+/// `-1L` no confirmed memory override -> fall back to `shared_mark`, `-2L` confirmed memory masked -> `json.unread`).
+pub fn query_chat_unread_null_window(
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  mem_overrides : Array[(String, Int64, Int64, Int64)],
+  limit : Int,
+) -> sql::SqlResult[(Int, Array[ChatWindowRow], Bool)] {
+  if q.stations.length() == 0 {
+    return sql::SqlResult::Ok((0, [], false))
+  }
+  let base_params : Array[sql::SqlParam] = [
+    sql::SqlParam::Text(in_order(q.stations)), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching),
+    sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project),
+    sql::SqlParam::Text(keyed_apart(q.apart_threads)), sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
+  ]
+  let mut tag_cond = ""
+  if let Some(tag) = f.tag {
+    base_params.push(sql::SqlParam::Text(tag))
+    tag_cond = " AND EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.station = c.station AND t.archived = 0 AND t.id = c.id AND t.tag = ?" + base_params.length().to_string() + ")"
+  }
+  let base_where = "c.archived = 0 AND c.unread IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  chat_common_filters + "\n" + project_terms_c + tag_cond
+  if mem_overrides.length() == 0 {
+    let pred = null_unread_sql_pred("c")
+    let agg_sql = "SELECT count(*), coalesce(sum(CASE WHEN " + pred + " THEN 1 ELSE 0 END), 0) FROM chat AS c WHERE " + base_where + " HAVING count(*) > 0"
+    let (total_null, sql_count) = match row_typed(db, agg_sql, base_params, fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(p)) => p
+      sql::SqlResult::Ok(None) => (0, 0)
+    }
+    if total_null == 0 || sql_count == 0 || limit == 0 {
+      return sql::SqlResult::Ok((sql_count, [], total_null > 0))
+    }
+    let win_params = base_params.copy()
+    let lim_sql = if limit > 0 {
+      win_params.push(sql::SqlParam::Int(limit))
+      "?" + win_params.length().to_string()
+    } else {
+      "-1"
+    }
+    let win_sql = "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c WHERE " +
+    base_where + " AND " + pred + " ORDER BY " + window_order("c", "?1", lim_sql)
+    let rows = match rows_typed(db, win_sql, win_params, fn(r : sql::SqlRow) -> ChatWindowRow {
+      ChatWindowRow::{
+        station: r.col_text(0),
+        archived: r.col_int(1),
+        id: r.col_text(2),
+        pinned_at: r.col_opt_int64(3),
+        last_active: r.col_int64(4),
+        ord: r.col_double(5),
+      }
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    return sql::SqlResult::Ok((sql_count, rows, true))
+  }
+  // Fast 1-statement exit when no `c.unread IS NULL` rows exist (skips `json_each` entirely).
+  let total_null = match row_typed(db, "SELECT count(*) FROM chat AS c WHERE " + base_where + " HAVING count(*) > 0", base_params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(n)) => n
+    sql::SqlResult::Ok(None) => 0
+  }
+  if total_null == 0 {
+    return sql::SqlResult::Ok((0, [], false))
+  }
+  let jarr : Array[base_codec::Json] = []
+  for mo in mem_overrides {
+    jarr.push(base_codec::json_arr([base_codec::json_str(mo.0), base_codec::json_int64(mo.1), base_codec::json_int64(mo.2), base_codec::json_int64(mo.3)]))
+  }
+  let mo_params = base_params.copy()
+  mo_params.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(jarr))))
+  let mo_idx = mo_params.length().to_string()
+  let cte = "WITH mo(st, th, v, c) AS MATERIALIZED (SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS st, CAST(json_extract(value, '$[1]') AS INTEGER) AS th, CAST(json_extract(value, '$[2]') AS INTEGER) AS v, CAST(json_extract(value, '$[3]') AS INTEGER) AS c FROM json_each(?" + mo_idx + ")) "
+  let from_mo = "chat AS c LEFT JOIN mo ON mo.st = c.station AND mo.th = c.thread"
+  let pred = null_unread_sql_pred("c", has_mo=true)
+  let count_sql = cte + "SELECT count(*) FROM " + from_mo + " WHERE " + base_where + " AND " + pred
+  let sql_count = match row_typed(db, count_sql, mo_params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(n)) => n
+    sql::SqlResult::Ok(None) => 0
+  }
+  if sql_count == 0 || limit == 0 {
+    return sql::SqlResult::Ok((sql_count, [], true))
+  }
+  let win_params = mo_params.copy()
+  let lim_sql = if limit > 0 {
+    win_params.push(sql::SqlParam::Int(limit))
+    "?" + win_params.length().to_string()
+  } else {
+    "-1"
+  }
+  let win_sql = cte + "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM " + from_mo +
+  " WHERE " + base_where + " AND " + pred + " ORDER BY " + window_order("c", "?1", lim_sql)
+  let rows = match rows_typed(db, win_sql, win_params, fn(r : sql::SqlRow) -> ChatWindowRow {
+    ChatWindowRow::{
+      station: r.col_text(0),
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      pinned_at: r.col_opt_int64(3),
+      last_active: r.col_int64(4),
+      ord: r.col_double(5),
+    }
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  sql::SqlResult::Ok((sql_count, rows, true))
+}

@@ -315,9 +315,18 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
     },
     unpack: fn(input : Bytes) -> Result[Bytes, String] { zstd_bytes(epoch, "zstd.unpack", "{\"most\":9223372036854775806}", input) },
     open: fn() -> Result[Int64, String] { id_in(zstd_call(epoch, "zstd.open", "{}", None)?.json) },
-    // What the next piece holds, `TEXT_PART` at most a call (`more`: there is more of it, asked with an empty piece).
-    push: fn(id : Int64, input : ImmBytes) -> Result[(ImmBytes, Bool), String] {
-      let d = zstd_call(epoch, "zstd.push", "{\"id\":" + id.to_string() + ",\"chunk\":" + station_fs_ops::TEXT_PART.to_string() + "}", Some(input.to_bytes()))?
+    // What the next piece holds, `TEXT_PART` (or `max_out` when `>= 0L`) at most a call (`more`: asked with empty piece).
+    push: fn(id : Int64, input : ImmBytes, max_out : Int64) -> Result[(ImmBytes, Bool), String] {
+      let args_json = if max_out < 0L {
+        "{\"id\":" + id.to_string() + ",\"chunk\":" + station_fs_ops::TEXT_PART.to_string() + "}"
+      } else if max_out == 0L {
+        "{\"id\":" + id.to_string() + ",\"most\":0,\"chunk\":1}"
+      } else {
+        let part = station_fs_ops::TEXT_PART.to_int64()
+        let chunk = if max_out < part { max_out } else { part }
+        "{\"id\":" + id.to_string() + ",\"most\":" + max_out.to_string() + ",\"chunk\":" + chunk.to_string() + "}"
+      }
+      let d = zstd_call(epoch, "zstd.push", args_json, Some(input.to_bytes()))?
       let more = match base_codec::json_parse(d.json) {
         base_codec::JsonParseResult::Ok(j) =>
         match base_codec::json_get(j, "more") {
@@ -452,6 +461,7 @@ fn text_open_local_with(
   path : String,
   lines : Bool,
   make_codec : (Epoch) -> station_fs_ops::Codec,
+  max_bytes~ : Int64 = -1L,
 ) -> Option[Result[Option[Int64], String]] {
   let w = match world() {
     Some(v) => v
@@ -462,7 +472,7 @@ fn text_open_local_with(
     None => return Some(Err(station_fs_ops::STOPPED))
   }
   let _ = LOCAL_TEXT_OPS.fetch_add(1)
-  let res = station_fs_ops::text_open(w, make_codec(epoch), path, lines)
+  let res = station_fs_ops::text_open(w, make_codec(epoch), path, lines, max_bytes=max_bytes)
   settle_local(epoch)
   Some(res)
 }
@@ -502,8 +512,13 @@ fn text_close_local_with(id : Int64, make_codec : (Epoch) -> station_fs_ops::Cod
 
 /// Open a transcript reader directly in-process when a `World` is set, bypassing JSON serialization round-trips.
 /// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.open", ...)`.
-pub fn text_open_local(path : String, lines : Bool) -> Option[Result[Option[Int64], String]] {
-  text_open_local_with(path, lines, codec)
+pub fn text_open_local(path : String, lines : Bool, max_bytes~ : Int64 = -1L) -> Option[Result[Option[Int64], String]] {
+  text_open_local_with(path, lines, codec, max_bytes=max_bytes)
+}
+
+/// In-process read-only query of plain bytes read or `.zst` bytes emitted by reader `id` so far.
+pub fn text_bytes_read_local(id : Int64) -> Option[Int64] {
+  station_fs_ops::text_bytes_read(id)
 }
 
 /// Read the next chunk from an in-process transcript reader when a `World` is set.

@@ -1,518 +1,32 @@
 // Dictionary-normalized `chatListPluginData` subscription topic for `views.chat_list` (`v1alpha1`).
-// Uses indexed queries over `chat` / `chat_tag` (`chat_recent`, `chat_mine`, `chat_watched`, `chat_unread`,
-// `chat_tag_window`, `chat_tag_unread`) and strictly enforces `chats_mine_only` before building any window.
+// Uses indexed keyset queries over `chat` / `chat_tag` (`chat_recent`, `chat_mine`, `chat_watched`,
+// `chat_tag_window`), strictly enforces `chats_mine_only`, shares unified `views::chat_status_of`,
+// `views::row_people_identities`, `views::listed_chat_row_with_overlay`, `views::answered_ahead`,
+// and `views::resolve_row_changing_overlay_in_order`.
 
 import "base_codec"
 import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
-import "session_state"
 import "sql"
 import "store"
+import "views"
 
-let CLP_DEFAULT_MAX_BYTES : Int = 15360
-let CLP_HARD_MAX_BYTES : Int = 16384
-let CLP_MIN_MAX_BYTES : Int = 256
-let CLP_DEFAULT_LIMIT : Int = 200
-let CLP_MAX_LIMIT : Int = 200
-let CLP_MAX_TAGS : Int = 16
-let CLP_TITLE_MAX_BYTES : Int = 48
-
-struct ClpQuery {
-  q_scope : String
-  tags : Array[String]
-  tag_all : Bool
-  unread : Bool
-  since_ms : Int64
-  until_ms : Int64
-  sort : String
-  limit : Int
-  cursor : Option[String]
-  key : String
-}
-
-struct ClpRow {
-  station : String
-  archived : Int
-  id : String
-  session : Option[String]
-  pinned_at : Option[Int64]
-  last_active : Int64
-  unread : Option[Int]
-  mine : Int
-  running : Int
-  tone : Option[String]
-  asks : Int
-  watched : Int
-  folder : Option[String]
-  json : String
-  thread : Option[Int64]
-  state : Option[String]
-  waiting : Int
-}
-
-fn clp_in_order(xs : Array[String]) -> String {
-  if xs.length() == 0 {
-    return ""
-  }
-  let sb = StringBuilder::new()
-  sb.write_char('\u{1}')
-  for x in xs {
-    sb.write_string(x)
-    sb.write_char('\u{1}')
-  }
-  sb.to_string()
-}
-
-fn clp_topic_is_archived(topic : protocol::Topic) -> Bool {
-  match topic.param("query") {
-    Some(base_codec::Json::Obj(fs)) =>
-    match base_codec::json_obj_get(fs, "scope") {
-      Some(base_codec::Json::Str(s)) => s == "archived"
-      _ => false
-    }
-    _ => false
-  }
-}
-
-fn clp_query_fingerprint(q : ClpQuery) -> String {
-  let sorted_tags = q.tags.copy()
-  let nt = sorted_tags.length()
-  for i in 1..<nt {
-    let cur = sorted_tags[i]
-    let mut j = i
-    while j > 0 && sorted_tags[j - 1] > cur {
-      sorted_tags[j] = sorted_tags[j - 1]
-      j -= 1
-    }
-    sorted_tags[j] = cur
-  }
-  let canon = q.q_scope + "|" + sorted_tags.join(",") + "|" + (if q.tag_all { "all" } else { "any" }) +
-  "|" + (if q.unread { "1" } else { "0" }) + "|" + q.since_ms.to_string() + "|" + q.until_ms.to_string() +
-  "|" + q.sort + (if q.key.length() > 0 { "|k=" + q.key } else { "" })
-  // FNV-1a 32-bit hash rendered as lowercase hex.
-  let mut h : Int64 = 2166136261L
-  let bs = canon.to_bytes()
-  for i in 0..<bs.length() {
-    h = (h ^ bs[i].to_int().to_int64()) * 16777619L
-    h = h & 4294967295L
-  }
-  let hex = "0123456789abcdef"
-  let sb = StringBuilder::new()
-  let mut shift = 28
-  while shift >= 0 {
-    let nib = ((h >> shift) & 15L).to_int()
-    sb.write_char(hex.code_unit_at(nib).unsafe_to_char())
-    shift -= 4
-  }
-  sb.to_string()
-}
-
-fn clp_make_cursor(qfp : String, snap_ver : Int64, offset : Int) -> String {
-  "c1:" + qfp + ":" + snap_ver.to_string() + ":" + offset.to_string()
-}
-
-fn clp_resolve_cursor(cursor : Option[String], qfp : String, snap_ver : Int64) -> (Int, Bool) {
-  guard cursor is Some(c) && c.length() > 0 else { return (0, false) }
-  let parts = c.split(":")
-  if parts.length() != 4 || parts[0] != "c1" || parts[1] != qfp {
-    return (0, true)
-  }
-  match base_codec::parse_int64_str(parts[2]) {
-    Some(sv) if sv == snap_ver => ()
-    _ => return (0, true)
-  }
-  match base_codec::parse_int64_str(parts[3]) {
-    Some(v) if v >= 0L && v < 2147483647L => (v.to_int(), false)
-    _ => (0, true)
-  }
-}
-
-fn clp_parse_query(topic : protocol::Topic) -> Result[ClpQuery, String] {
-  let mut q_scope = "all"
-  let tags : Array[String] = []
-  let mut tag_all = false
-  let mut unread = false
-  let mut since_ms = 0L
-  let mut has_since = false
-  let mut until_ms = 0L
-  let mut has_until = false
-  let mut sort = "active_desc"
-  let mut limit = CLP_DEFAULT_LIMIT
-  let mut cursor : Option[String] = None
-  let mut key = ""
-  match topic.param("query") {
-    Some(base_codec::Json::Obj(fs)) => {
-      match base_codec::json_obj_get(fs, "scope") {
-        Some(base_codec::Json::Str(s)) =>
-        if s == "all" || s == "mine" || s == "watching" || s == "archived" {
-          q_scope = s
-        } else {
-          return Err("invalid query.scope: " + s)
-        }
-        Some(_) => return Err("query.scope must be a string")
-        None => ()
-      }
-      match base_codec::json_obj_get(fs, "tags") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for x in xs {
-            if tags.length() >= CLP_MAX_TAGS {
-              break
-            }
-            match x {
-              base_codec::Json::Str(t) if t.length() > 0 && !tags.contains(t) => tags.push(t)
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "tagMode") {
-        Some(base_codec::Json::Str(m)) =>
-        if m == "all" {
-          tag_all = true
-        } else if m == "any" {
-          tag_all = false
-        } else {
-          return Err("invalid query.tagMode: " + m)
-        }
-        Some(_) => return Err("query.tagMode must be a string")
-        None => ()
-      }
-      match base_codec::json_obj_get(fs, "unread") {
-        Some(base_codec::Json::Bool(b)) => unread = b
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "sinceMs") {
-        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
-          since_ms = n.to_int64()
-          has_since = true
-        }
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "untilMs") {
-        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
-          until_ms = n.to_int64()
-          has_until = true
-        }
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "sort") {
-        Some(base_codec::Json::Str(s)) =>
-        if s == "active" || s == "active_desc" {
-          sort = "active_desc"
-        } else if s == "created" || s == "created_desc" {
-          sort = "created_desc"
-        } else if s == "created_asc" {
-          sort = "created_asc"
-        } else if s == "unread_first" {
-          sort = "unread_first"
-        } else {
-          return Err("invalid query.sort: " + s)
-        }
-        Some(_) => return Err("query.sort must be a string")
-        None => ()
-      }
-      match base_codec::json_obj_get(fs, "limit") {
-        Some(base_codec::Json::Num(n, _)) if n == n => {
-          let v = n.to_int()
-          limit = if v < 1 { 1 } else if v > CLP_MAX_LIMIT { CLP_MAX_LIMIT } else { v }
-        }
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "cursor") {
-        Some(base_codec::Json::Str(c)) if c.length() > 0 => cursor = Some(c)
-        _ => ()
-      }
-      match base_codec::json_obj_get(fs, "key") {
-        Some(base_codec::Json::Str(k)) if k.length() > 0 => key = k
-        Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) | None => ()
-        Some(_) => return Err("query.key must be a string")
-      }
-    }
-    Some(base_codec::Json::Null) | None => ()
-    _ => return Err("query must be an object")
-  }
-  if has_since && has_until && since_ms > until_ms {
-    return Err("query.sinceMs must be <= query.untilMs")
-  }
-  Ok(ClpQuery::{ q_scope, tags, tag_all, unread, since_ms, until_ms, sort, limit, cursor, key })
-}
-
-fn clp_max_bytes(topic : protocol::Topic) -> Int {
-  match topic.param_num("maxBytes") {
-    Some(n) => if n == n {
-      let v = n.to_int()
-      if v < CLP_MIN_MAX_BYTES { CLP_MIN_MAX_BYTES } else if v > CLP_HARD_MAX_BYTES { CLP_HARD_MAX_BYTES } else { v }
-    } else {
-      CLP_DEFAULT_MAX_BYTES
-    }
-    None => CLP_DEFAULT_MAX_BYTES
-  }
-}
-
-fn clp_row_status(doc : base_codec::Json, row : ClpRow) -> String {
-  let state_lead = j_str(doc, "stateLead")
-  if row.asks == 1 ||
-  row.tone == Some("ask") ||
-  row.tone == Some("alert") ||
-  row.tone == Some("failed") ||
-  row.state == Some("block") ||
-  row.state == Some("failed") ||
-  state_lead == "ask" {
-    return "need_human"
-  }
-  if row.running == 1 {
-    return "working"
-  }
-  let derived_waiting = if row.waiting == 0 && row.state is None && base_codec::json_get(doc, "agents").is_some() {
-    session_state::row_waiting(session_state::raw_sessions_of_row(doc))
-  } else {
-    false
-  }
-  if row.waiting == 1 || state_lead == "wait" || j_bool(doc, "waiting") || derived_waiting {
-    return "waiting"
-  }
-  if row.state == Some("run") || row.tone == Some("busy") || j_str(doc, "state") == "run" {
-    return "working"
-  }
-  if row.watched == 1 {
-    return "watching"
-  }
-  "done"
-}
-
-fn clp_row_tags(doc : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  for item in present::cj_arr(doc, "tags") {
-    match item {
-      base_codec::Json::Str(t) if t.length() > 0 && !out.contains(t) => out.push(t)
-      _ => ()
-    }
-  }
-  out
-}
-
-fn clp_row_created_at(doc : base_codec::Json, fallback : Int64) -> Int64 {
-  match present::pt_u64(base_codec::json_get(doc, "createdAt")) {
-    Some(n) if n > 0.0 => n.to_int64()
-    _ => fallback
-  }
-}
-
-fn clp_push_person_id(out : Array[String], item : base_codec::Json) -> Unit {
-  match item {
-    base_codec::Json::Str(s) if s.length() > 0 && !out.contains(s) => out.push(s)
-    base_codec::Json::Obj(fs) => {
-      let id = match base_codec::json_obj_get(fs, "id") {
-        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-        _ => match base_codec::json_obj_get(fs, "sub") {
-          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-          _ => match base_codec::json_obj_get(fs, "email") {
-            Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-            _ => ""
-          }
-        }
-      }
-      if id.length() > 0 && !out.contains(id) {
-        out.push(id)
-      }
-    }
-    _ => ()
-  }
-}
-
-fn clp_row_people(doc : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(doc, "creator") {
-    Some(c) => clp_push_person_id(out, c)
-    None => ()
-  }
-  for item in present::cj_arr(doc, "people") {
-    clp_push_person_id(out, item)
-  }
-  for item in present::cj_arr(doc, "participants") {
-    clp_push_person_id(out, item)
-  }
-  out
-}
-
-fn clp_row_parent(doc : base_codec::Json, row_station : String) -> Option[String] {
-  match base_codec::json_get(doc, "opener") {
-    Some(base_codec::Json::Obj(fs)) => {
-      let op_station = match base_codec::json_obj_get(fs, "station") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      let op_session = match base_codec::json_obj_get(fs, "session") {
-        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-        _ => match base_codec::json_obj_get(fs, "id") {
-          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-          _ => ""
-        }
-      }
-      if op_session.length() > 0 {
-        if op_station.length() > 0 {
-          let norm_station = if !op_station.contains("/") && row_station.contains("/") {
-            choose_scope_of(row_station) + "/" + op_station
-          } else {
-            op_station
-          }
-          return Some(norm_station + "/" + op_session)
-        }
-        if row_station.length() > 0 {
-          return Some(row_station + "/" + op_session)
-        }
-        return Some(op_session)
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(doc, "parent") {
-    Some(base_codec::Json::Str(p)) if p.length() > 0 => Some(p)
-    _ => None
-  }
-}
-
-fn clp_intern_station(
-  stations : Array[core_bus::TypedClpStation],
-  index : Map[String, Int],
-  addr : String,
-  briefs_by_addr : Map[String, core_bus::TypedClpStation],
-) -> Int {
-  match index.get(addr) {
-    Some(i) => i
-    None => match briefs_by_addr.get(addr) {
-      Some(st) => {
-        let idx = stations.length()
-        stations.push(st)
-        index.set(addr, idx)
-        idx
-      }
-      None => -1
-    }
-  }
-}
-
-fn clp_intern_folder(
-  folders : Array[core_bus::TypedClpFolder],
-  index : Map[String, Int],
-  fid : String,
-  names_by_id : Map[String, String],
-) -> Bool {
-  if index.contains(fid) {
-    return true
-  }
-  match names_by_id.get(fid) {
-    Some(name) => {
-      let idx = folders.length()
-      folders.push(core_bus::TypedClpFolder::{ id: fid, name })
-      index.set(fid, idx)
-      true
-    }
-    None => false
-  }
-}
-
-fn clp_intern_person(
-  people : Array[core_bus::TypedClpPerson],
-  index : Map[String, Int],
-  id : String,
-  name_of : (String) -> String,
-) -> Int {
-  match index.get(id) {
-    Some(i) => i
-    None => {
-      let idx = people.length()
-      let nm = name_of(id)
-      people.push(core_bus::TypedClpPerson::{ id, name: if nm.length() > 0 { nm } else { id } })
-      index.set(id, idx)
-      idx
-    }
-  }
-}
-
-fn clp_intern_tag(tags : Array[String], index : Map[String, Int], tag : String) -> Int {
-  match index.get(tag) {
-    Some(i) => i
-    None => {
-      let idx = tags.length()
-      tags.push(tag)
-      index.set(tag, idx)
-      idx
-    }
-  }
-}
-
-fn clp_split_key(key : String) -> Option[(String, String)] {
-  let parts = key.split("/")
-  if parts.length() < 2 {
-    return None
-  }
-  let target = parts[parts.length() - 1]
-  let mut st = parts[0]
-  for i in 1..<(parts.length() - 1) {
-    st = st + "/" + parts[i]
-  }
-  if st.length() == 0 || target.length() == 0 {
-    return None
-  }
-  Some((st, target))
-}
-
-fn clp_row_mapper(r : sql::SqlRow) -> ClpRow {
-  ClpRow::{
-    station: r.col_text(0),
-    archived: r.col_int(1),
-    id: r.col_text(2),
-    session: r.col_opt_text(3),
-    pinned_at: r.col_opt_int64(4),
-    last_active: r.col_int64(5),
-    unread: r.col_opt_int(6),
-    mine: r.col_int(7),
-    running: r.col_int(8),
-    tone: r.col_opt_text(9),
-    asks: r.col_int(10),
-    watched: r.col_int(11),
-    folder: r.col_opt_text(12),
-    json: r.col_text(13),
-    thread: r.col_opt_int64(14),
-    state: r.col_opt_text(15),
-    waiting: r.col_int(16),
-  }
-}
-
-fn clp_read_by_key(
-  db : sql::Sql,
-  station : String,
-  target : String,
-  mine_only_policy : Bool,
-) -> sql::SqlResult[Array[ClpRow]] {
-  let (folder_col, _) = store::personal_folder_columns(db)
-  let folder_expr = if folder_col == "pin_folder" {
-    "c.pin_folder"
-  } else {
-    store::chat_column_of("pin_folder", "c.json")
-  }
-  let cols = "SELECT c.station, c.archived, c.id, c.session, c.pinned_at, c.last_active, c.unread, c.mine, c.running, c.tone, coalesce(c.asks, 0), coalesce(c.watched, 0), " +
-  folder_expr + ", c.json, c.thread, c.state, coalesce(c.waiting, 0) "
-  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
-  let sess_idx = if db.indexes_later.contains("chat_session") { "" } else { " INDEXED BY chat_session" }
-  let sess_sql = cols + "FROM chat AS c" + sess_idx +
-  " WHERE c.station = ?1 AND c.session = ?2 AND c.archived IN (0, 1) AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0" +
-  mine_sql + " ORDER BY c.archived ASC LIMIT 1"
-  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(target)]
-  match store::rows_typed(db, sess_sql, args, clp_row_mapper) {
-    sql::SqlResult::Ok(xs) if xs.length() > 0 => return sql::SqlResult::Ok(xs)
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
-  let id_sql = cols + "FROM chat AS c" + id_idx +
-  " WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = ?2 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0" +
-  mine_sql + " ORDER BY c.archived ASC LIMIT 1"
-  store::rows_typed(db, id_sql, args, clp_row_mapper)
+struct ClpCandidate {
+  row : ClpRow
+  doc : base_codec::Json
+  rtags : Array[String]
+  ca : Int64
+  at : Int64
+  overlay : views::ChatChangeOverlay
+  eff_pin : Option[Int64]
+  eff_pin_is_null : Bool
+  eff_unread : Bool
+  eff_arch : Bool
+  eff_hidden : Bool
+  eff_folder : Option[String]
+  sort_key : ClpSortKey
 }
 
 fn clp_tag_exists_sql(
@@ -554,27 +68,33 @@ fn clp_query_parts(
   q : ClpQuery,
   mine_forced : Bool,
   extra_read_only~ : Bool = false,
-) -> (Bool, Bool, String, String, String, Array[sql::SqlParam]) {
+  reads_json~ : Option[String] = None,
+  hidden_json~ : Option[String] = None,
+  valid_json_only~ : Bool = false,
+) -> (Bool, Bool, String, String, String, String, Array[sql::SqlParam]) {
   let archived = if q.q_scope == "archived" { 1 } else { 0 }
   let in_st = clp_in_order(stations)
-  let use_tag_idx = archived == 0 && q.tags.length() == 1
+  let has_rd = reads_json.is_some()
+  let has_sm_rd = q.unread || extra_read_only || q.sort == "unread_first"
+  let has_hid = hidden_json.is_some()
+  // Avoid `chat_tag` count-only path when unread/hidden CTEs require `chat` columns.
+  let use_tag_idx = archived == 0 && q.tags.length() == 1 && !q.unread && !extra_read_only && !has_rd && !has_hid && !has_sm_rd && !valid_json_only
   if use_tag_idx {
-    let idx = if q.unread { "chat_tag_unread" } else { "chat_tag_window" }
-    let unread_sql = if q.unread { " AND t.unread = 1" } else if extra_read_only { " AND coalesce(t.unread, 0) = 0" } else { "" }
     let mine_sql = if mine_forced { " AND t.mine = 1" } else { "" }
     let watch_sql = if q.q_scope == "watching" { " AND t.watched = 1" } else { "" }
-    let from_sql = "FROM chat_tag AS t INDEXED BY " + idx
+    let from_sql = "FROM chat_tag AS t INDEXED BY chat_tag_window"
     let count_where = "WHERE t.archived = 0 AND t.tag = ?1 AND instr(?2, char(1) || t.station || char(1)) > 0" +
-    unread_sql + mine_sql + watch_sql +
+    mine_sql + watch_sql +
     " AND t.hidden = 0 AND t.led = 0" +
     " AND (?3 = 0 OR t.last_active >= ?3) AND (?4 = 0 OR t.last_active <= ?4)"
     let row_where = "WHERE t.archived = 0 AND t.tag = ?1 AND instr(?2, char(1) || t.station || char(1)) > 0" +
-    unread_sql + mine_sql + watch_sql +
+    mine_sql + watch_sql +
     " AND t.hidden = 0 AND coalesce(c.hidden, 0) = 0 AND t.led = 0" +
     " AND (?3 = 0 OR t.last_active >= ?3) AND (?4 = 0 OR t.last_active <= ?4)"
     (
       true,
       false,
+      "",
       from_sql,
       count_where,
       row_where,
@@ -587,10 +107,9 @@ fn clp_query_parts(
     )
   } else {
     let use_archive_top = archived == 1 && !db.indexes_later.contains("chat_archive_top")
+    // Do NOT use partial `chat_unread` (`WHERE unread = 1`), which drops `unread = 2` and `unread IS NULL` with JSON `unread: true`.
     let indexed_clause = if archived == 1 {
       if use_archive_top { " INDEXED BY chat_archive_top" } else { "" }
-    } else if q.unread {
-      " INDEXED BY chat_unread"
     } else if q.q_scope == "watching" {
       " INDEXED BY chat_watched"
     } else if mine_forced {
@@ -598,7 +117,14 @@ fn clp_query_parts(
     } else {
       " INDEXED BY chat_recent"
     }
-    let unread_sql = if q.unread { " AND c.unread = 1" } else if extra_read_only { " AND coalesce(c.unread, 0) = 0" } else { "" }
+    let unread_expr = clp_unread_sql_expr("c", has_rd=has_rd, has_sm_rd=has_sm_rd)
+    let unread_sql = if q.unread {
+      " AND " + unread_expr
+    } else if extra_read_only {
+      " AND NOT " + unread_expr
+    } else {
+      ""
+    }
     let mine_sql = if mine_forced { " AND c.mine = 1" } else { "" }
     let watch_sql = if q.q_scope == "watching" { " AND c.watched = 1" } else { "" }
     let arch_sql = if archived == 1 {
@@ -612,8 +138,26 @@ fn clp_query_parts(
       sql::SqlParam::Int64(q.until_ms),
     ]
     let tag_sql = clp_tag_exists_sql(db, q.tags, q.tag_all, params)
-    let from_sql = "FROM chat AS c" + indexed_clause
-    let where_sql = "WHERE " + arch_sql + " AND instr(?1, char(1) || c.station || char(1)) > 0" +
+    let ctes : Array[String] = []
+    let joins : StringBuilder = StringBuilder::new()
+    if reads_json is Some(rj) {
+      let ri = params.length() + 1
+      params.push(sql::SqlParam::Text(rj))
+      ctes.push("rd(k, seq, cseq) AS MATERIALIZED (SELECT CAST(key AS TEXT) AS k, CAST(json_extract(value, '$[0]') AS INTEGER) AS seq, CAST(json_extract(value, '$[1]') AS INTEGER) AS cseq FROM json_each(?" + ri.to_string() + "))")
+      joins.write_string(" LEFT JOIN rd ON c.unread IS NULL AND c.thread IS NOT NULL AND rd.k = (c.station || char(0) || c.thread)")
+    }
+    let mut hid_where = ""
+    if hidden_json is Some(hj) {
+      let hi = params.length() + 1
+      params.push(sql::SqlParam::Text(hj))
+      ctes.push("hid(k) AS MATERIALIZED (SELECT CAST(key AS TEXT) AS k FROM json_each(?" + hi.to_string() + "))")
+      joins.write_string(" LEFT JOIN hid ON c.thread IS NOT NULL AND hid.k = (c.station || char(0) || c.thread)")
+      hid_where = " AND hid.k IS NULL"
+    }
+    let cte_sql = if ctes.length() > 0 { "WITH " + ctes.join(", ") + " " } else { "" }
+    let from_sql = "FROM chat AS c" + indexed_clause + joins.to_string()
+    let valid_sql = if valid_json_only { " AND (CASE WHEN json_valid(c.json) THEN 1 ELSE 0 END) = 1" } else { "" }
+    let where_sql = "WHERE " + arch_sql + hid_where + valid_sql + " AND instr(?1, char(1) || c.station || char(1)) > 0" +
     unread_sql + mine_sql + watch_sql +
     " AND coalesce(c.led, 0) = 0" +
     " AND (?2 = 0 OR c.last_active >= ?2) AND (?3 = 0 OR c.last_active <= ?3)" +
@@ -621,6 +165,7 @@ fn clp_query_parts(
     (
       false,
       archived == 1,
+      cte_sql,
       from_sql,
       where_sql,
       where_sql,
@@ -634,9 +179,13 @@ fn clp_count_from_chat_counts(
   stations : Array[String],
   q : ClpQuery,
   mine_forced : Bool,
+  has_hid : Bool,
 ) -> sql::SqlResult[Option[Int]] {
+  // `chat_counts` buckets `unread = 1` vs everything else, and does not reflect unpersisted `marks.hidden` drift.
   if !db.verified_tables.contains("chat_counts") ||
   q.q_scope == "archived" ||
+  q.unread ||
+  has_hid ||
   q.tags.length() > 0 ||
   q.since_ms > 0L ||
   q.until_ms > 0L {
@@ -645,26 +194,35 @@ fn clp_count_from_chat_counts(
   let in_st = clp_in_order(stations)
   let mine_sql = if mine_forced { " AND mine = 1" } else { "" }
   let watch_sql = if q.q_scope == "watching" { " AND watched = 1" } else { "" }
-  let unread_sql = if q.unread { " AND unread = 1" } else { "" }
   let stmt = "SELECT coalesce(sum(n), 0) FROM chat_counts WHERE instr(?1, char(1) || station || char(1)) > 0 AND hidden = 0" +
-  mine_sql + watch_sql + unread_sql
+  mine_sql + watch_sql
   match store::rows_typed(db, stmt, [sql::SqlParam::Text(in_st)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(Some(if xs.length() > 0 { xs[0] } else { 0 }))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-fn clp_count_rows(db : sql::Sql, stations : Array[String], q : ClpQuery, mine_forced : Bool) -> sql::SqlResult[Int] {
+fn clp_count_rows(
+  db : sql::Sql,
+  stations : Array[String],
+  q : ClpQuery,
+  mine_forced : Bool,
+  reads_json~ : Option[String] = None,
+  hidden_json~ : Option[String] = None,
+  valid_json_only~ : Bool = false,
+) -> sql::SqlResult[Int] {
   if stations.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
-  match clp_count_from_chat_counts(db, stations, q, mine_forced) {
-    sql::SqlResult::Ok(Some(n)) => return sql::SqlResult::Ok(n)
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => ()
+  if !valid_json_only {
+    match clp_count_from_chat_counts(db, stations, q, mine_forced, hidden_json.is_some()) {
+      sql::SqlResult::Ok(Some(n)) => return sql::SqlResult::Ok(n)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => ()
+    }
   }
-  let (_, _, from_sql, count_where, _, params) = clp_query_parts(db, stations, q, mine_forced)
-  let stmt = "SELECT COUNT(*) " + from_sql + " " + count_where
+  let (_, _, cte_sql, from_sql, count_where, _, params) = clp_query_parts(db, stations, q, mine_forced, reads_json=reads_json, hidden_json=hidden_json, valid_json_only=valid_json_only)
+  let stmt = cte_sql + "SELECT COUNT(*) " + from_sql + " " + count_where
   match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(if xs.length() > 0 { xs[0] } else { 0 })
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -676,55 +234,62 @@ fn clp_read_rows_sql(
   stations : Array[String],
   q : ClpQuery,
   mine_forced : Bool,
-  window : Option[(Int, Int)],
+  limit : Option[Int],
+  cursor : Option[ClpCursor] = None,
   extra_read_only~ : Bool = false,
+  reads_json~ : Option[String] = None,
+  hidden_json~ : Option[String] = None,
+  pin_stage~ : Int = 0,
 ) -> (String, Array[sql::SqlParam]) {
-  let (folder_col, _) = store::personal_folder_columns(db)
-  let folder_expr = if folder_col == "pin_folder" {
-    "c.pin_folder"
-  } else {
-    store::chat_column_of("pin_folder", "c.json")
-  }
-  let (use_tag_idx, is_archived, from_sql, _, row_where, params) = clp_query_parts(db, stations, q, mine_forced, extra_read_only=extra_read_only)
+  let has_rd = reads_json.is_some()
+  let has_sm_rd = q.unread || extra_read_only || q.sort == "unread_first"
+  let (use_tag_idx, is_archived, cte_sql, from_sql, _, row_where, params) = clp_query_parts(db, stations, q, mine_forced, extra_read_only=extra_read_only, reads_json=reads_json, hidden_json=hidden_json)
   let base_params = params.copy()
-  let limit_sql = match window {
-    Some((lim, off)) => {
+  let cols = clp_select_cols(db)
+  let use_deferred = q.sort == "created_desc" || q.sort == "created_asc" || (is_archived && q.sort == "unread_first")
+  let ks_alias = if use_deferred { "c" } else if use_tag_idx { "t" } else { "c" }
+  let ks_sql = match cursor {
+    Some(cur) => clp_keyset_where_sql(cur, ks_alias, base_params, has_rd=has_rd, has_sm_rd=has_sm_rd, pin_stage=pin_stage)
+    None => if pin_stage == 15 { " AND " + ks_alias + ".pinned_at IS NULL" } else { "" }
+  }
+  let limit_sql = match limit {
+    Some(lim) => {
       let li = base_params.length() + 1
-      let oi = base_params.length() + 2
       base_params.push(sql::SqlParam::Int(lim))
-      base_params.push(sql::SqlParam::Int(off))
-      " LIMIT ?" + li.to_string() + " OFFSET ?" + oi.to_string()
+      " LIMIT ?" + li.to_string()
     }
     None => ""
   }
-  let cols = "SELECT c.station, c.archived, c.id, c.session, c.pinned_at, c.last_active, c.unread, c.mine, c.running, c.tone, coalesce(c.asks, 0), coalesce(c.watched, 0), " +
-  folder_expr + ", c.json, c.thread, c.state, coalesce(c.waiting, 0) "
-  let use_deferred = q.sort == "created_desc" || q.sort == "created_asc" || (is_archived && q.sort == "unread_first")
   let stmt = if use_deferred {
     let inner_order = if q.sort == "created_asc" {
       " ORDER BY coalesce(c.created_at, c.last_active) ASC, c.station ASC, c.ord ASC, c.id ASC"
     } else if q.sort == "created_desc" {
       " ORDER BY coalesce(c.created_at, c.last_active) DESC, c.station ASC, c.ord ASC, c.id ASC"
     } else {
-      " ORDER BY (coalesce(c.unread, 0) > 0) DESC, coalesce(c.archived_at, 0) DESC, c.station ASC, c.ord ASC, c.id ASC"
+      " ORDER BY " + clp_unread_sql_expr("c", has_rd=has_rd, has_sm_rd=has_sm_rd) + " DESC, coalesce(c.archived_at, 0) DESC, c.station ASC, c.ord ASC, c.id ASC"
     }
     let inner = if use_tag_idx {
       "SELECT c.station AS k_st, c.archived AS k_ar, c.id AS k_id " + from_sql +
       " JOIN chat AS c ON c.station = t.station AND c.archived = t.archived AND c.id = t.id " +
-      row_where + inner_order + limit_sql
+      row_where + ks_sql + inner_order + limit_sql
     } else {
       "SELECT c.station AS k_st, c.archived AS k_ar, c.id AS k_id " + from_sql + " " +
-      row_where + inner_order + limit_sql
+      row_where + ks_sql + inner_order + limit_sql
     }
-    cols + "FROM (" + inner + ") AS k JOIN chat AS c ON c.station = k.k_st AND c.archived = k.k_ar AND c.id = k.k_id" + inner_order
+    let outer_join = if has_rd {
+      " LEFT JOIN rd ON c.unread IS NULL AND c.thread IS NOT NULL AND rd.k = (c.station || char(0) || c.thread)"
+    } else {
+      ""
+    }
+    cte_sql + cols + "FROM (" + inner + ") AS k JOIN chat AS c ON c.station = k.k_st AND c.archived = k.k_ar AND c.id = k.k_id" + outer_join + inner_order
   } else if use_tag_idx {
-    cols + from_sql + " JOIN chat AS c ON c.station = t.station AND c.archived = t.archived AND c.id = t.id " +
-    row_where + " ORDER BY t.pinned_at DESC, t.last_active DESC, t.station ASC, t.ord ASC, t.id ASC" + limit_sql
+    cte_sql + cols + from_sql + " JOIN chat AS c ON c.station = t.station AND c.archived = t.archived AND c.id = t.id " +
+    row_where + ks_sql + " ORDER BY t.pinned_at DESC, t.last_active DESC, t.station ASC, t.ord ASC, t.id ASC" + limit_sql
   } else if is_archived {
-    cols + from_sql + " " + row_where +
+    cte_sql + cols + from_sql + " " + row_where + ks_sql +
     " ORDER BY coalesce(c.archived_at, 0) DESC, c.station ASC, c.ord ASC, c.id ASC" + limit_sql
   } else {
-    cols + from_sql + " " + row_where +
+    cte_sql + cols + from_sql + " " + row_where + ks_sql +
     " ORDER BY c.pinned_at DESC, c.last_active DESC, c.station ASC, c.ord ASC, c.id ASC" + limit_sql
   }
   (stmt, base_params)
@@ -735,46 +300,537 @@ fn clp_read_rows(
   stations : Array[String],
   q : ClpQuery,
   mine_forced : Bool,
-  window~ : Option[(Int, Int)] = None,
+  limit~ : Option[Int] = None,
+  cursor~ : Option[ClpCursor] = None,
   extra_read_only~ : Bool = false,
+  reads_json~ : Option[String] = None,
+  hidden_json~ : Option[String] = None,
 ) -> sql::SqlResult[Array[ClpRow]] {
   if stations.length() == 0 {
     return sql::SqlResult::Ok([])
   }
-  let (stmt, params) = clp_read_rows_sql(db, stations, q, mine_forced, window, extra_read_only=extra_read_only)
+  let stages : Array[Int] = match cursor {
+    Some(cur) if cur.sort_code == "a" || cur.sort_code == "u" => if !cur.pin_is_null {
+      [10, 11, 12, 13, 14, 15]
+    } else {
+      [20, 21, 22, 23]
+    }
+    _ => []
+  }
+  if stages.length() > 0 {
+    let out : Array[ClpRow] = []
+    for stg in stages {
+      let rem_opt : Option[Int] = match limit {
+        Some(lim) => {
+          if out.length() >= lim { return sql::SqlResult::Ok(out) }
+          Some(lim - out.length())
+        }
+        None => None
+      }
+      let cur_arg = if stg == 15 { None } else { cursor }
+      let (stmt, params) = clp_read_rows_sql(db, stations, q, mine_forced, rem_opt, cursor=cur_arg, extra_read_only=extra_read_only, reads_json=reads_json, hidden_json=hidden_json, pin_stage=stg)
+      match store::rows_typed(db, stmt, params, clp_row_mapper) {
+        sql::SqlResult::Ok(xs) => { for r in xs { out.push(r) } }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    return sql::SqlResult::Ok(out)
+  }
+  let (stmt, params) = clp_read_rows_sql(db, stations, q, mine_forced, limit, cursor=cursor, extra_read_only=extra_read_only, reads_json=reads_json, hidden_json=hidden_json)
   store::rows_typed(db, stmt, params, clp_row_mapper)
 }
 
-fn clp_decode_window_rows(
-  rs : Array[ClpRow],
+/// Stream A: read pure indexed rows in bounded batches, skipping `exclude` in O(1) and advancing a SQL-order cursor
+/// until `want` unexcluded rows are collected or the index stream is exhausted.
+fn clp_read_stream_a_partition(
+  db : sql::Sql,
+  stations : Array[String],
+  q : ClpQuery,
+  qfp : String,
+  sort_code : String,
+  unr_val : Int,
+  mine_forced : Bool,
+  want : Int,
+  start_cursor : Option[ClpCursor],
+  exclude : Map[String, Bool],
+  extra_read_only~ : Bool = false,
+  reads_json~ : Option[String] = None,
+  hidden_json~ : Option[String] = None,
+  damaged_seen~ : Option[Array[Int]] = None,
+) -> sql::SqlResult[Array[ClpRow]] {
+  let out : Array[ClpRow] = []
+  let mut cur = start_cursor
+  let mut first = true
+  let mut batch_cap = 32
+  while out.length() < want {
+    let rem = want - out.length()
+    let fetch_lim = if exclude.length() == 0 {
+      rem
+    } else if first && rem + exclude.length() <= 64 {
+      rem + exclude.length()
+    } else {
+      let n = if batch_cap > rem { batch_cap } else { rem }
+      if batch_cap < 200 { batch_cap = if batch_cap * 2 > 200 { 200 } else { batch_cap * 2 } }
+      n
+    }
+    first = false
+    let batch = match clp_read_rows(db, stations, q, mine_forced, limit=Some(fetch_lim), cursor=cur, extra_read_only=extra_read_only, reads_json=reads_json, hidden_json=hidden_json) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for r in batch {
+      if out.length() < want && !exclude.contains(clp_physical_key(r)) {
+        match base_codec::json_parse(r.json) {
+          base_codec::JsonParseResult::Ok(_) => out.push(r)
+          base_codec::JsonParseResult::Err(_) => if damaged_seen is Some(dc) { dc[0] += 1 }
+        }
+      }
+    }
+    if batch.length() < fetch_lim || out.length() >= want {
+      break
+    }
+    let last = batch[batch.length() - 1]
+    let last_sk = clp_sort_key_of(last, last.pinned_is_null, last.pinned_val, unr_val == 1, sort_code)
+    cur = Some(ClpCursor::{
+      qfp,
+      sort_code,
+      unr: last_sk.unr,
+      pin_is_null: last_sk.pin_is_null,
+      pin: last_sk.pin,
+      ts: last_sk.ts,
+      ord: last_sk.ord,
+      station: last_sk.station,
+      id: last_sk.id,
+    })
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn clp_marks_with_missing_reads(db : sql::Sql, rows : Array[ClpRow], mark_sql : ClpMarkSql, marks : views::ViewerMarks, strip_unverified~ : Bool = false, base_sm_out~ : Option[Map[String, Int64]] = None) -> sql::SqlResult[views::ViewerMarks] {
+  let pairs : Array[(String, Int64)] = []
+  let stripped = if strip_unverified {
+    let db_r : Map[String, Int] = Map::new()
+    let db_r64 : Map[String, Int64] = Map::new()
+    let raw_r : Map[String, Int] = Map::new()
+    let raw_m : Map[String, Int] = Map::new()
+    for r in rows {
+      if r.unread.is_none() {
+        if let Some(th) = r.thread {
+          let mk = views::viewer_mark_key(r.station, th.to_string())
+          let eff = views::viewer_read_of_i64(marks, r.station, th.to_string())
+          let synced = match eff { Some(v) if v >= 0L => marks.db_reads_mirror.get(mk) == Some(v); _ => false }
+          if synced {
+            if let Some(v) = marks.db_reads_i64.get(mk) { db_r64.set(mk, v) }
+            if let Some(v) = marks.db_reads.get(mk) { db_r.set(mk, v) }
+            let rk = r.station + ":" + th.to_string()
+            if let Some(v) = marks.reads.get(rk) { raw_r.set(rk, v) }
+            if let Some(v) = marks.raw_reads_mirror.get(rk) { raw_m.set(rk, v) }
+          }
+        }
+      }
+    }
+    views::ViewerMarks::{ ..marks, pending_reads: Map::new(), pending_reads_i64: Map::new(), db_reads: db_r, db_reads_i64: db_r64, extra_db_reads: Map::new(), reads: raw_r, raw_reads_mirror: raw_m }
+  } else {
+    views::ViewerMarks::{ ..marks, pending_reads: Map::new(), pending_reads_i64: Map::new() }
+  }
+  for r in rows {
+    if r.unread.is_none() {
+      if let Some(th) = r.thread {
+        let mk = views::viewer_mark_key(r.station, th.to_string())
+        if !(mark_sql.reads_json.is_some() && mark_sql.reads.contains(mk)) { pairs.push((r.station, th)) }
+      }
+    }
+  }
+  match views::marks_with_missing_reads(db, stripped, pairs) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(loaded) => { if let Some(bm) = base_sm_out { for k in loaded.extra_db_reads.keys() { if let Some(v) = loaded.extra_db_reads.get(k) { bm.set(k, v) } } }; sql::SqlResult::Ok(marks.with_persisted_reads_i64(loaded.extra_db_reads)) } }
+}
+
+fn clp_make_candidate(
+  row : ClpRow,
+  doc : base_codec::Json,
+  sort_code : String,
+  parsed_changing : Map[String, Array[(store::ChangingRow, base_codec::Json)]],
+  marks : views::ViewerMarks,
+  mark_sql : ClpMarkSql,
+  allow_pins~ : Bool = true,
+) -> ClpCandidate {
+  let session = match row.session {
+    Some(s) if s.length() > 0 => s
+    _ => row.id
+  }
+  let ch_th = clp_changing_thread_of(row, doc)
+  let (ov, _) = match parsed_changing.get(row.station) {
+    Some(items) if items.length() > 0 => views::resolve_row_changing_overlay_in_order(items, row.id, session, ch_th)
+    _ => (views::empty_change_overlay(), false)
+  }
+  let rtags = clp_row_tags(doc, ov)
+  let at = match present::pt_u64(base_codec::json_get(doc, "lastActiveAt")) {
+    Some(n) if n > 0.0 => n.to_int64()
+    _ => row.last_active
+  }
+  let ca = clp_row_created_at(doc, at)
+  let pending_pin : Option[Option[Int64]] = if allow_pins {
+    clp_eff_pending_pin(marks, mark_sql, row.station, row.id, session)
+  } else {
+    None
+  }
+  let (eff_pin_is_null, eff_pin_val) = clp_eff_sql_pin(row, pending_pin, ov)
+  let eff_pin : Option[Int64] = if allow_pins && !eff_pin_is_null {
+    match ov.pin_override {
+      Some(true) => Some(match ov.pinned_at_override { Some(v) => v; None => row.last_active })
+      Some(false) => None
+      None => match pending_pin {
+        Some(opt_at) => opt_at
+        None => row.pinned_at
+      }
+    }
+  } else {
+    None
+  }
+  let eff_unread = clp_eff_unread(row, doc, mark_sql.reads, marks.db_reads_i64, marks.db_reads, marks.extra_db_reads, conf_override=Some(mark_sql.reads_conf))
+  let eff_arch = match ov.archive_override {
+    Some(b) => b
+    None => row.archived == 1
+  }
+  let eff_hidden = clp_eff_hidden(row, doc, mark_sql.hidden, ov)
+  let eff_folder = if ov.pin_override.is_some() { ov.pin_folder } else { row.folder }
+  let sort_key = clp_sort_key_of(row, eff_pin_is_null, eff_pin_val, eff_unread, sort_code)
+  ClpCandidate::{ row, doc, rtags, ca, at, overlay: ov, eff_pin, eff_pin_is_null, eff_unread, eff_arch, eff_hidden, eff_folder, sort_key }
+}
+
+fn clp_load_overlays(
+  db : sql::Sql,
+  addresses : Array[String],
+) -> sql::SqlResult[Map[String, Array[(store::ChangingRow, base_codec::Json)]]] {
+  let parsed_by_st : Map[String, Array[(store::ChangingRow, base_codec::Json)]] = Map::new()
+  if addresses.length() == 0 {
+    return sql::SqlResult::Ok(parsed_by_st)
+  }
+  let by_st = match store::changing_for_chat_rows(db, addresses) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for addr in addresses {
+    match by_st.get(addr) {
+      Some(rows) if rows.length() > 0 => {
+        let items : Array[(store::ChangingRow, base_codec::Json)] = []
+        for r in rows {
+          match base_codec::json_parse(r.json) {
+            base_codec::JsonParseResult::Ok(j) => items.push((r, j))
+            base_codec::JsonParseResult::Err(_) => ()
+          }
+        }
+        if items.length() > 0 {
+          parsed_by_st.set(addr, items)
+        }
+      }
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(parsed_by_st)
+}
+
+fn clp_restore_row_of(addr : String, restore_raw : base_codec::Json, rid : String) -> ClpRow {
+  let r_sess = j_opt_str(restore_raw, "session").unwrap_or(rid)
+  let r_th = j_opt_int64(restore_raw, "thread")
+  let r_last_ts = match base_codec::json_get(restore_raw, "lastActiveAt") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => n
+    _ => 0.0
+  }
+  let r_created_ts = match base_codec::json_get(restore_raw, "createdAt") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => n
+    _ => r_last_ts
+  }
+  let (pin_is_null, pin_val) = match base_codec::json_get(restore_raw, "pinned") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => (false, n)
+    _ => (true, 0.0)
+  }
+  let mine_i = if j_bool(restore_raw, "mine") { 1 } else { 0 }
+  let watched_i = if session_state::has_active_watch(session_state::raw_sessions_of_row(restore_raw)) { 1 } else { 0 }
+  // P2-2: match native `chats_view.pion` (`db_unread=None`) so `marks.reads` applies identically to restored rows.
+  ClpRow::{
+    station: addr,
+    archived: 1,
+    archived_mark: 1,
+    id: rid,
+    ord: 0.0,
+    session: Some(r_sess),
+    pinned_is_null: pin_is_null,
+    pinned_val: pin_val,
+    pinned_at: if pin_is_null { None } else { Some(pin_val.to_int64()) },
+    last_active_ts: r_last_ts,
+    last_active: r_last_ts.to_int64(),
+    created_ts: r_created_ts,
+    created_at: r_created_ts.to_int64(),
+    archived_ts: 0.0,
+    archived_at: 0L,
+    unread: None,
+    mine: mine_i,
+    hidden_col: if j_bool(restore_raw, "hidden") { 1 } else { 0 },
+    watched_col: watched_i,
+    folder: j_opt_str(restore_raw, "pinFolder"),
+    json: base_codec::json_stringify(restore_raw),
+    thread: r_th,
+  }
+}
+
+fn clp_collect_overlaid_delta(
+  db : sql::Sql,
+  addresses : Array[String],
+  parsed_changing : Map[String, Array[(store::ChangingRow, base_codec::Json)]],
+  marks : views::ViewerMarks,
+  mark_sql : ClpMarkSql,
+  q : ClpQuery,
+  sort_code : String,
+  mine_forced : Bool,
   mine_only_policy : Bool,
   station_briefs_by_addr : Map[String, core_bus::TypedClpStation],
-) -> Array[(ClpRow, base_codec::Json, Array[String], Int64, Int64)] {
-  let out : Array[(ClpRow, base_codec::Json, Array[String], Int64, Int64)] = []
-  for row in rs {
-    if mine_only_policy && row.mine != 1 {
-      continue
+  ov_bad_out~ : Option[Array[Bool]] = None,
+) -> sql::SqlResult[(Int, Map[String, Bool], Array[ClpCandidate])] {
+  let mut total_delta = 0
+  let exclude : Map[String, Bool] = Map::new()
+  let extras : Array[ClpCandidate] = []
+  let seen_phys : Map[String, Bool] = Map::new()
+  let logical_order : Array[String] = []
+  let logical_groups : Map[String, Array[ClpRow]] = Map::new()
+  let expand_queue : Array[(String, String)] = []
+  let expand_seen : Map[String, Bool] = Map::new()
+  let add_row = fn(r : ClpRow) -> Unit {
+    let pk = clp_physical_key(r)
+    if !seen_phys.contains(pk) {
+      seen_phys.set(pk, true)
+      let lk = clp_logical_key(r.station, r.id)
+      match logical_groups.get(lk) {
+        Some(xs) => xs.push(r)
+        None => {
+          logical_order.push(lk)
+          logical_groups.set(lk, [r])
+        }
+      }
     }
-    if !station_briefs_by_addr.contains(row.station) {
-      continue
+    let lk = clp_logical_key(r.station, r.id)
+    if !expand_seen.contains(lk) {
+      expand_seen.set(lk, true)
+      expand_queue.push((r.station, r.id))
     }
-    let doc = match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => continue
-    }
-    let rtags = clp_row_tags(doc)
-    let at = match present::pt_u64(base_codec::json_get(doc, "lastActiveAt")) {
-      Some(n) if n > 0.0 => n.to_int64()
-      _ => row.last_active
-    }
-    let ca = clp_row_created_at(doc, at)
-    out.push((row, doc, rtags, ca, at))
   }
-  out
+  // Stream B: batch point-lookup rows affected by `changing` overlays AND pending marks of any size (O(M log N)).
+  let allow_pins = q.q_scope != "archived"
+  let need_pin_sort = allow_pins && (q.sort == "active_desc" || q.sort == "unread_first")
+  if need_pin_sort && mark_sql.pins_keys.length() > 0 {
+    let pins_by_st : Map[String, Array[String]] = Map::new()
+    for pk_item in mark_sql.pins_keys {
+      if !station_briefs_by_addr.contains(pk_item.0) { continue }
+      match pins_by_st.get(pk_item.0) {
+        Some(xs) => xs.push(pk_item.1)
+        None => pins_by_st.set(pk_item.0, [pk_item.1])
+      }
+    }
+    for st in pins_by_st.keys() {
+      let targets = match pins_by_st.get(st) { Some(xs) => xs; None => continue }
+      match clp_read_by_keys_batch(db, st, targets, mine_only_policy) {
+        sql::SqlResult::Ok(xs) => { for r in xs { add_row(r) } }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+  }
+  let threads_by_st : Map[String, Array[Int64]] = Map::new()
+  let add_thread_lookup = fn(st : String, th : Int64) -> Unit {
+    match threads_by_st.get(st) {
+      Some(xs) => xs.push(th)
+      None => threads_by_st.set(st, [th])
+    }
+  }
+  if mark_sql.reads_json.is_none() {
+    for rk_item in mark_sql.reads_keys {
+      if !station_briefs_by_addr.contains(rk_item.0) { continue }
+      add_thread_lookup(rk_item.0, rk_item.1)
+    }
+  }
+  if mark_sql.hidden_json.is_none() {
+    for hk_item in mark_sql.hidden_keys {
+      if !station_briefs_by_addr.contains(hk_item.0) { continue }
+      if let Some(th) = base_codec::parse_int64_str(hk_item.1) {
+        add_thread_lookup(hk_item.0, th)
+      }
+    }
+  }
+  let keys_by_st : Map[String, Array[String]] = Map::new()
+  for addr in addresses {
+    if !station_briefs_by_addr.contains(addr) { continue }
+    match parsed_changing.get(addr) {
+      Some(items) if items.length() > 0 => {
+        for item in items {
+          let cj = item.1
+          if let Some(th_i64) = j_opt_int64(cj, "thread") {
+            add_thread_lookup(addr, th_i64)
+          }
+          let mut target = j_str(cj, "session")
+          if target.length() == 0 { target = j_str(cj, "id") }
+          if target.length() == 0 {
+            let ct = j_str(cj, "chat")
+            if ct.length() > 0 && !ct.starts_with("thread:") { target = ct }
+          }
+          if target.length() > 0 {
+            match keys_by_st.get(addr) {
+              Some(xs) => xs.push(target)
+              None => keys_by_st.set(addr, [target])
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  for st in threads_by_st.keys() {
+    let ths = match threads_by_st.get(st) { Some(xs) => xs; None => continue }
+    match clp_read_by_threads_batch(db, st, ths, mine_only_policy) {
+      sql::SqlResult::Ok(xs) => { for r in xs { add_row(r) } }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  for st in keys_by_st.keys() {
+    let targets = match keys_by_st.get(st) { Some(xs) => xs; None => continue }
+    match clp_read_by_keys_batch(db, st, targets, mine_only_policy) {
+      sql::SqlResult::Ok(xs) => { for r in xs { add_row(r) } }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  // P1-2 & P1-3 (R4): batch-fetch ALL physical rows (`archived IN (0, 1)`) per station in O(1) SQL via `json_each`.
+  let expand_by_st : Map[String, Array[String]] = Map::new()
+  for pair in expand_queue {
+    match expand_by_st.get(pair.0) {
+      Some(xs) => xs.push(pair.1)
+      None => expand_by_st.set(pair.0, [pair.1])
+    }
+  }
+  for st in expand_by_st.keys() {
+    let ids = match expand_by_st.get(st) { Some(xs) => xs; None => continue }
+    match clp_read_by_ids_batch(db, st, ids, mine_only_policy) {
+      sql::SqlResult::Ok(xs) => {
+        for r in xs {
+          let pk = clp_physical_key(r)
+          if !seen_phys.contains(pk) {
+            seen_phys.set(pk, true)
+            let lk = clp_logical_key(r.station, r.id)
+            match logical_groups.get(lk) {
+              Some(gs) => gs.push(r)
+              None => {
+                logical_order.push(lk)
+                logical_groups.set(lk, [r])
+              }
+            }
+          }
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  let cte_reads : Map[String, Int64] = if mark_sql.reads_json.is_some() { mark_sql.reads } else { Map::new() }
+  let cte_conf : Option[Map[String, Int64]] = if mark_sql.reads_json.is_some() { Some(mark_sql.reads_conf) } else { None }
+  let cte_hidden : Map[String, Bool] = if mark_sql.hidden_json.is_some() { mark_sql.hidden } else { Map::new() }
+  let restore_plan : Array[(String, base_codec::Json, ClpRow)] = []
+  let restore_seen : Map[String, Bool] = Map::new()
+  let all_ov_rows : Array[ClpRow] = []
+  for lk in logical_order { if let Some(gs) = logical_groups.get(lk) { for r in gs { all_ov_rows.push(r) } } }
+  for addr in addresses {
+    if !station_briefs_by_addr.contains(addr) { continue }
+    if let Some(items) = parsed_changing.get(addr) {
+      let cand_restores : Array[(String, base_codec::Json)] = []
+      let cand_ids : Array[String] = []
+      for item in items {
+        let cj = item.1
+        let restore_raw = match base_codec::json_get(cj, "restore") { Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs); _ => continue }
+        let rid = match j_opt_str(restore_raw, "id") { Some(s) if s.length() > 0 => s; _ => match j_opt_str(cj, "session") { Some(s) if s.length() > 0 => s; _ => continue } }
+        let lk = clp_logical_key(addr, rid)
+        if logical_groups.contains(lk) || restore_seen.contains(lk) { continue }
+        restore_seen.set(lk, true)
+        cand_ids.push(rid)
+        cand_restores.push((rid, restore_raw))
+      }
+      if cand_ids.length() == 0 { continue }
+      let existing_ids = match clp_existing_physical_ids_batch(db, addr, cand_ids) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+      for pair in cand_restores {
+        if existing_ids.contains(pair.0) { continue }
+        let r_row = clp_restore_row_of(addr, pair.1, pair.0)
+        if mine_only_policy && r_row.mine != 1 { continue }
+        restore_plan.push((pair.0, pair.1, r_row))
+        all_ov_rows.push(r_row)
+      }
+    }
+  }
+  let base_sm : Map[String, Int64] = Map::new()
+  let marks = match clp_marks_with_missing_reads(db, all_ov_rows, mark_sql, marks, strip_unverified=mark_sql.reads_json.is_none(), base_sm_out=Some(base_sm)) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  let prefer_arch = q.q_scope == "archived"
+  for lk in logical_order {
+    let group = match logical_groups.get(lk) { Some(xs) => xs; None => continue }
+    let mut base_sql_matches = 0
+    let mut chosen = group[0]
+    for r in group {
+      exclude.set(clp_physical_key(r), true)
+      if prefer_arch { if chosen.archived == 0 && r.archived != 0 { chosen = r } } else { if chosen.archived != 0 && r.archived == 0 { chosen = r } }
+      let doc = match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => { if let Some(b) = ov_bad_out { b[0] = true }; continue } }
+      let base_tags = clp_row_tags(doc, views::empty_change_overlay())
+      let base_unread = clp_eff_unread(r, doc, cte_reads, marks.db_reads_mirror, Map::new(), base_sm, conf_override=cte_conf)
+      let base_hidden = r.hidden_col != 0 || match r.thread { Some(th) => cte_hidden.get(views::viewer_mark_key(r.station, th.to_string())) == Some(true); None => false }
+      if clp_matches_scope_filters(r, doc, base_tags, r.archived == 1, r.archived_mark, false, base_hidden, base_unread, r.watched_col == 1, q, mine_forced) { base_sql_matches += 1 }
+    }
+    let doc = match base_codec::json_parse(chosen.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => { if let Some(b) = ov_bad_out { b[0] = true }; total_delta -= base_sql_matches; continue } }
+    let cand = clp_make_candidate(chosen, doc, sort_code, parsed_changing, marks, mark_sql, allow_pins=allow_pins)
+    let arch_mark_eff = if cand.overlay.archive_override == Some(true) { 1 } else { chosen.archived_mark }
+    let eff_watched = chosen.watched_col == 1 || session_state::has_active_watch(session_state::raw_sessions_of_row(doc))
+    let eff_in = clp_matches_scope_filters(chosen, doc, cand.rtags, cand.eff_arch, arch_mark_eff, cand.overlay.deleted_override, cand.eff_hidden, cand.eff_unread, eff_watched, q, mine_forced)
+    total_delta += (if eff_in { 1 } else { 0 }) - base_sql_matches
+    if eff_in { extras.push(cand) }
+  }
+  for item in restore_plan {
+    let restore_raw = item.1
+    let r_row = item.2
+    let cand = clp_make_candidate(r_row, restore_raw, sort_code, parsed_changing, marks, mark_sql, allow_pins=allow_pins)
+    if cand.overlay.archive_override != Some(false) || cand.overlay.deleted_override { continue }
+    let eff_in = clp_matches_scope_filters(r_row, restore_raw, cand.rtags, false, 0, false, cand.eff_hidden, cand.eff_unread, r_row.watched_col == 1, q, mine_forced)
+    if eff_in { total_delta += 1; extras.push(cand) }
+  }
+  sql::SqlResult::Ok((total_delta, exclude, extras))
+}
+
+fn clp_sort_candidates(xs : Array[ClpCandidate], sort_code : String) -> Unit {
+  let n = xs.length()
+  for i in 1..<n {
+    let cur = xs[i]
+    let mut j = i
+    while j > 0 && clp_sort_key_before(cur.sort_key, xs[j - 1].sort_key, sort_code) {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = cur
+  }
 }
 
 fn clp_json_bytes(v : core_bus::TypedChatListPluginDataView) -> Int {
   core_bus::view_text(core_bus::TypedView::ChatListPluginData(v)).1.to_bytes().length()
+}
+
+fn clp_build_candidate(
+  row : ClpRow,
+  mine_only_policy : Bool,
+  station_briefs_by_addr : Map[String, core_bus::TypedClpStation],
+  sort_code : String,
+  parsed_changing : Map[String, Array[(store::ChangingRow, base_codec::Json)]],
+  marks : views::ViewerMarks,
+  mark_sql : ClpMarkSql,
+  allow_pins~ : Bool = true,
+) -> Option[ClpCandidate] {
+  if mine_only_policy && row.mine != 1 {
+    return None
+  }
+  if !station_briefs_by_addr.contains(row.station) {
+    return None
+  }
+  let doc = match base_codec::json_parse(row.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  Some(clp_make_candidate(row, doc, sort_code, parsed_changing, marks, mark_sql, allow_pins=allow_pins))
 }
 
 fn ClientCore::evaluate_chat_list_plugin_topic(
@@ -801,8 +857,8 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     }))
   }
   let qfp = clp_query_fingerprint(q)
-  let snap_ver = opened_chat_gen(self.db)
-  let (start_offset, cursor_reset) = clp_resolve_cursor(q.cursor, qfp, snap_ver)
+  let sort_code = clp_sort_code(q)
+  let (cursor_opt, cursor_reset) = clp_resolve_cursor(q.cursor, qfp, sort_code)
   let reset_opt : Option[Bool] = if cursor_reset { Some(true) } else { None }
   let include_meta = topic.param_bool("includeMeta").unwrap_or(false)
   let include_title = topic.param_bool("includeTitle").unwrap_or(false)
@@ -826,7 +882,7 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
       policy,
       hostRows: Some(core_bus::Rows::of([])),
       qfp: Some(qfp),
-      snapVer: Some(snap_ver),
+      rowCursors: Some(core_bus::Rows::of([])),
       startOffset: Some(0),
     }
     return Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(empty_view)))
@@ -834,16 +890,17 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
 
   let briefs = self.confirmed_station_briefs(ws, lang=Some(self.lang))
   let station_briefs_by_addr : Map[String, core_bus::TypedClpStation] = Map::new()
-  let station_names : Map[String, String] = Map::new()
+  let brief_by_addr : Map[String, views::StationBrief] = Map::new()
   let addresses : Array[String] = []
   for b in briefs {
     if !self.can_read_station(b.address) {
       continue
     }
     station_briefs_by_addr.set(b.address, core_bus::TypedClpStation::{ id: b.id, name: b.name, emoji: b.emoji, icon: b.icon })
-    station_names.set(b.address, b.name)
+    brief_by_addr.set(b.address, b)
     addresses.push(b.address)
   }
+  let multi_station = addresses.length() > 1
 
   let folder_names_by_id : Map[String, String] = Map::new()
   if include_folders {
@@ -858,111 +915,292 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     }
   }
 
-  let (total, start, window_rows) = if q.key.length() > 0 {
+  let members = self.live_members_index(ws)
+  let parts = self.chat_station_parts(briefs)
+  let row_parts : Array[(String, base_codec::Json)] = []
+  for b in briefs {
+    row_parts.push((b.address, parts.get(b.address).unwrap_or(base_codec::Json::Null)))
+  }
+  let base_marks = self.viewer_marks.with_station_slack_users(row_parts).with_member_index(members)
+  let marks = if self.viewer_sub.length() > 0 && base_marks.sub.length() == 0 {
+    base_marks.with_sub(self.viewer_sub)
+  } else {
+    base_marks
+  }
+
+  let allow_pins = q.q_scope != "archived"
+  let row_marks = if allow_pins {
+    marks
+  } else {
+    views::ViewerMarks::{ ..marks, pins: Map::new(), pending_pins: Map::new(), pending_pins_by_st: Map::new(), db_pins: Map::new(), raw_pins_mirror: Map::new() }
+  }
+  let mark_sql = if q.key.length() == 0 {
+    match clp_resolve_mark_sql(self.db, row_marks, addresses, q) {
+      sql::SqlResult::Ok(ms) => ms
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  } else {
+    match clp_split_key(q.key) {
+      Some((k_st, _)) if station_briefs_by_addr.contains(k_st) =>
+      match clp_resolve_mark_sql(self.db, row_marks, [k_st], q) {
+        sql::SqlResult::Ok(ms) => ms
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+      _ => clp_empty_mark_sql()
+    }
+  }
+  let parsed_changing = match clp_load_overlays(self.db, addresses) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+  let need_pin_sort = allow_pins && (q.sort == "active_desc" || q.sort == "unread_first")
+  let has_pending_delta = (need_pin_sort && mark_sql.pins_keys.length() > 0) ||
+  (mark_sql.reads_json.is_none() && mark_sql.reads_keys.length() > 0) ||
+  (mark_sql.hidden_json.is_none() && mark_sql.hidden_keys.length() > 0)
+  let ov_bad = [false]
+  let (ov_total_delta, ov_exclude, ov_extras) = if (parsed_changing.length() > 0 || has_pending_delta) && q.key.length() == 0 {
+    match clp_collect_overlaid_delta(self.db, addresses, parsed_changing, row_marks, mark_sql, q, sort_code, mine_forced, mine_only_policy, station_briefs_by_addr, ov_bad_out=Some(ov_bad)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  } else {
+    (0, Map::new(), [])
+  }
+
+  let (total, has_more_after, window_rows) = if q.key.length() > 0 {
     match clp_split_key(q.key) {
       Some((k_st, k_target)) if station_briefs_by_addr.contains(k_st) =>
       match clp_read_by_key(self.db, k_st, k_target, mine_only_policy) {
         sql::SqlResult::Ok(rs) => {
-          let rows = clp_decode_window_rows(rs, mine_only_policy, station_briefs_by_addr)
-          (rows.length(), 0, rows)
+          let rows : Array[ClpCandidate] = []
+          let by_logical : Map[String, ClpRow] = Map::new()
+          let order_lk : Array[String] = []
+          for r in rs {
+            let lk = clp_logical_key(r.station, r.id)
+            match by_logical.get(lk) {
+              Some(prev) => if prev.archived != 0 && r.archived == 0 { by_logical.set(lk, r) }
+              None => {
+                order_lk.push(lk)
+                by_logical.set(lk, r)
+              }
+            }
+          }
+          // P1-3: record physical existence BEFORE hidden/deleted/archived_mark filtering so restore never resurrects a hidden/marked row.
+          let had_physical = order_lk.length() > 0
+          let key_rows : Array[ClpRow] = []
+          for lk in order_lk { if let Some(r) = by_logical.get(lk) { key_rows.push(r) } }
+          let eff_row_marks = match clp_marks_with_missing_reads(self.db, key_rows, mark_sql, row_marks) {
+            sql::SqlResult::Ok(m) => m
+            sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+          for r in key_rows {
+            match clp_build_candidate(r, mine_only_policy, station_briefs_by_addr, sort_code, parsed_changing, eff_row_marks, mark_sql, allow_pins=allow_pins) {
+              Some(c) if !c.overlay.deleted_override && !c.eff_hidden && (!c.eff_arch || (if c.overlay.archive_override == Some(true) { 1 } else { r.archived_mark }) == 1) => rows.push(c)
+              _ => ()
+            }
+          }
+          if !had_physical {
+            if let Some(items) = parsed_changing.get(k_st) {
+              for item in items {
+                let cj = item.1
+                let restore_raw = match base_codec::json_get(cj, "restore") {
+                  Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+                  _ => continue
+                }
+                let rid = match j_opt_str(restore_raw, "id") {
+                  Some(s) if s.length() > 0 => s
+                  _ => match j_opt_str(cj, "session") {
+                    Some(s) if s.length() > 0 => s
+                    _ => continue
+                  }
+                }
+                let r_sess = j_opt_str(restore_raw, "session").unwrap_or(rid)
+                if rid != k_target && r_sess != k_target { continue }
+                // P1-1 (R5): check raw physical existence (`archived IN (0, 1)`, no `led`/`mine`/`hidden` filter).
+                match clp_existing_physical_ids_batch(self.db, k_st, [rid]) {
+                  sql::SqlResult::Ok(m) if m.contains(rid) => continue
+                  sql::SqlResult::Err(e) =>
+                  return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+                  sql::SqlResult::Ok(_) => ()
+                }
+                let r_row = clp_restore_row_of(k_st, restore_raw, rid)
+                if mine_only_policy && r_row.mine != 1 { continue }
+                let r_marks = match clp_marks_with_missing_reads(self.db, [r_row], mark_sql, row_marks) {
+                  sql::SqlResult::Ok(m) => m
+                  sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+                }
+                let cand = clp_make_candidate(r_row, restore_raw, sort_code, parsed_changing, r_marks, mark_sql, allow_pins=allow_pins)
+                if cand.overlay.archive_override == Some(false) && !cand.overlay.deleted_override && !cand.eff_hidden {
+                  rows.push(cand)
+                  break
+                }
+              }
+            }
+          }
+          (rows.length(), false, rows)
         }
         sql::SqlResult::Err(e) =>
         return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
-      _ => (0, 0, [])
-    }
-  } else if q.q_scope != "archived" && q.sort == "unread_first" && !q.unread {
-    let q_unr = ClpQuery::{ ..q, unread: true }
-    let n_unread = match clp_count_rows(self.db, addresses, q_unr, mine_forced) {
-      sql::SqlResult::Ok(n) => n
-      sql::SqlResult::Err(e) =>
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-    }
-    let cnt = match clp_count_rows(self.db, addresses, q, mine_forced) {
-      sql::SqlResult::Ok(n) => n
-      sql::SqlResult::Err(e) =>
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-    }
-    let st_off = if start_offset < cnt { start_offset } else { cnt }
-    if st_off >= cnt {
-      (cnt, st_off, [])
-    } else {
-      let picked : Array[ClpRow] = []
-      if st_off < n_unread {
-        let take_u = if q.limit < n_unread - st_off { q.limit } else { n_unread - st_off }
-        match clp_read_rows(self.db, addresses, q_unr, mine_forced, window=Some((take_u, st_off))) {
-          sql::SqlResult::Ok(xs) => { for x in xs { picked.push(x) } }
-          sql::SqlResult::Err(e) =>
-          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-        }
-      }
-      if picked.length() < q.limit && st_off + picked.length() < cnt {
-        let take_r = q.limit - picked.length()
-        let off_r = if st_off > n_unread { st_off - n_unread } else { 0 }
-        match clp_read_rows(self.db, addresses, q, mine_forced, window=Some((take_r, off_r)), extra_read_only=true) {
-          sql::SqlResult::Ok(xs) => { for x in xs { picked.push(x) } }
-          sql::SqlResult::Err(e) =>
-          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-        }
-      }
-      (cnt, st_off, clp_decode_window_rows(picked, mine_only_policy, station_briefs_by_addr))
+      _ => (0, false, [])
     }
   } else {
-    let cnt = match clp_count_rows(self.db, addresses, q, mine_forced) {
+    let raw_cnt = match clp_count_rows(self.db, addresses, q, mine_forced, reads_json=mark_sql.reads_json, hidden_json=mark_sql.hidden_json, valid_json_only=ov_bad[0]) {
       sql::SqlResult::Ok(n) => n
       sql::SqlResult::Err(e) =>
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
-    let st_off = if start_offset < cnt { start_offset } else { cnt }
-    if st_off >= cnt {
-      (cnt, st_off, [])
+    let cnt = if raw_cnt + ov_total_delta > 0 { raw_cnt + ov_total_delta } else { 0 }
+    if cnt == 0 && ov_extras.length() == 0 {
+      (0, false, [])
     } else {
-      let rs = match clp_read_rows(self.db, addresses, q, mine_forced, window=Some((q.limit, st_off))) {
-        sql::SqlResult::Ok(xs) => xs
-        sql::SqlResult::Err(e) =>
-        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      let want_a = q.limit + 1
+      let damaged_cnt = [0]
+      let picked : Array[ClpRow] = if q.sort == "unread_first" && !q.unread {
+        let q_unr = ClpQuery::{ ..q, unread: true }
+        let acc : Array[ClpRow] = []
+        let need_unread = match cursor_opt {
+          Some(cur) => cur.unr == 1
+          None => true
+        }
+        if need_unread {
+          match clp_read_stream_a_partition(self.db, addresses, q_unr, qfp, sort_code, 1, mine_forced, want_a, cursor_opt, ov_exclude, reads_json=mark_sql.reads_json, hidden_json=mark_sql.hidden_json, damaged_seen=Some(damaged_cnt)) {
+            sql::SqlResult::Ok(xs) => { for x in xs { acc.push(x) } }
+            sql::SqlResult::Err(e) =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
+        let read_cur = match cursor_opt {
+          Some(cur) if cur.unr == 0 => Some(cur)
+          _ => None
+        }
+        if acc.length() < want_a {
+          let rem = want_a - acc.length()
+          match clp_read_stream_a_partition(self.db, addresses, q, qfp, sort_code, 0, mine_forced, rem, read_cur, ov_exclude, extra_read_only=true, reads_json=mark_sql.reads_json, hidden_json=mark_sql.hidden_json, damaged_seen=Some(damaged_cnt)) {
+            sql::SqlResult::Ok(xs) => { for x in xs { acc.push(x) } }
+            sql::SqlResult::Err(e) =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
+        acc
+      } else {
+        let unr_val = if q.sort == "unread_first" && q.unread { 1 } else { 0 }
+        match clp_read_stream_a_partition(self.db, addresses, q, qfp, sort_code, unr_val, mine_forced, want_a, cursor_opt, ov_exclude, reads_json=mark_sql.reads_json, hidden_json=mark_sql.hidden_json, damaged_seen=Some(damaged_cnt)) {
+          sql::SqlResult::Ok(xs) => xs
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
       }
-      (cnt, st_off, clp_decode_window_rows(rs, mine_only_policy, station_briefs_by_addr))
+      let cnt = if !ov_bad[0] && damaged_cnt[0] > 0 {
+        match clp_count_rows(self.db, addresses, q, mine_forced, reads_json=mark_sql.reads_json, hidden_json=mark_sql.hidden_json, valid_json_only=true) {
+          sql::SqlResult::Ok(n) => if n + ov_total_delta > 0 { n + ov_total_delta } else { 0 }
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      } else { cnt }
+      let eff_row_marks = match clp_marks_with_missing_reads(self.db, picked, mark_sql, row_marks) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+      let stream_a : Array[ClpCandidate] = []
+      for r in picked {
+        if ov_exclude.contains(clp_physical_key(r)) { continue }
+        match clp_build_candidate(r, mine_only_policy, station_briefs_by_addr, sort_code, parsed_changing, eff_row_marks, mark_sql, allow_pins=allow_pins) {
+          Some(c) if !c.overlay.deleted_override && !c.eff_hidden => stream_a.push(c)
+          _ => ()
+        }
+      }
+      // Stream B: filter and sort overlay/pending candidates, then two-way merge with Stream A via `clp_sort_key_before`.
+      let stream_b : Array[ClpCandidate] = []
+      for ex in ov_extras {
+        let ok = match cursor_opt {
+          Some(cur) => clp_key_after_cursor(ex.sort_key, cur)
+          None => true
+        }
+        if ok {
+          stream_b.push(ex)
+        }
+      }
+      let merged : Array[ClpCandidate] = if stream_b.length() == 0 {
+        stream_a
+      } else {
+        clp_sort_candidates(stream_b, sort_code)
+        let out : Array[ClpCandidate] = []
+        let mut ia = 0
+        let mut ib = 0
+        let take_max = q.limit + 1
+        while out.length() < take_max && (ia < stream_a.length() || ib < stream_b.length()) {
+          if ia >= stream_a.length() {
+            out.push(stream_b[ib])
+            ib += 1
+          } else if ib >= stream_b.length() {
+            out.push(stream_a[ia])
+            ia += 1
+          } else if clp_sort_key_before(stream_b[ib].sort_key, stream_a[ia].sort_key, sort_code) {
+            out.push(stream_b[ib])
+            ib += 1
+          } else {
+            out.push(stream_a[ia])
+            ia += 1
+          }
+        }
+        out
+      }
+      let more = merged.length() > q.limit
+      if more {
+        while merged.length() > q.limit {
+          let _ = merged.pop()
+        }
+      }
+      (cnt, more, merged)
     }
   }
 
-  let member_names : Map[String, String] = Map::new()
-  if include_people {
-    let members = self.live_members_index(ws)
-    for m in members.list {
-      let nm = j_str(m, "name")
-      if nm.length() == 0 {
-        continue
-      }
-      let mid = j_str(m, "id")
-      if mid.length() > 0 { member_names.set(mid, nm) }
-      let sub = j_str(m, "sub")
-      if sub.length() > 0 { member_names.set(sub, nm) }
-      let email = j_str(m, "email")
-      if email.length() > 0 { member_names.set(email, nm) }
+  // P1-4: batch-preload answered state for the window rows (sending/accepted/echo/restart).
+  let win_rows_raw : Array[ClpRow] = []
+  let asked_cards : Array[(String, Int, Int)] = []
+  for cand in window_rows {
+    win_rows_raw.push(cand.row)
+    match (cand.row.thread, views::answerable_seq(cand.doc)) {
+      (Some(th), Some(seq)) if th >= -2147483648L && th <= 2147483647L => asked_cards.push((cand.row.station, th.to_int(), seq))
+      _ => ()
     }
   }
-  let name_of = fn(pid : String) -> String {
-    match member_names.get(pid) {
-      Some(nm) => nm
-      None => pid
-    }
+  let host_row_marks = match clp_marks_with_missing_reads(self.db, win_rows_raw, mark_sql, row_marks) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+  if asked_cards.length() > 0 {
+    views::answered_ahead(self.db, self.workspace_marks, asked_cards)
   }
 
-  let stations : Array[core_bus::TypedClpStation] = []
-  let station_idx : Map[String, Int] = Map::new()
-  let people : Array[core_bus::TypedClpPerson] = []
-  let people_idx : Map[String, Int] = Map::new()
+  let archive_hint = self.current_archive_hint()
+  let fails_gone_by_st = self.current_fails_gone_by_station(ws)
+  let failed_sends = self.local_outbox.failed_chat_sends()
+  let me_json = marks.me_json()
+
+  let mut stations : Array[core_bus::TypedClpStation] = []
+  let mut station_idx : Map[String, Int] = Map::new()
+  let mut people : Array[core_bus::TypedClpPerson] = []
+  let mut people_exp : Array[Bool] = []
+  let mut people_ident_idx : Map[String, Int] = Map::new()
+  let mut people_id_idx : Map[String, Int] = Map::new()
+  let mut people_alias_idx : Map[String, Int] = Map::new()
   let tags : Array[String] = []
   let tag_idx : Map[String, Int] = Map::new()
   let folders : Array[core_bus::TypedClpFolder] = []
   let folder_idx : Map[String, Int] = Map::new()
-  let chats : Array[core_bus::TypedClpChat] = []
-  let host_rows : Array[core_bus::TypedClpHostRow] = []
+  let mut chats : Array[core_bus::TypedClpChat] = []
+  let host_rows : Array[core_bus::TypedChatItem] = []
+  let row_cursors : Array[String] = []
   let mut truncated = false
   let mut next_cursor : Option[String] = None
 
-  // Precompute exact Wasm-bound envelope size (excluding host-only fields) in O(1) per row.
+  // Precompute exact Wasm-bound envelope size (excluding host-only fields).
   let empty_page = core_bus::TypedClpPage::{ total, truncated: false, cursor: None, reset: reset_opt }
   let wire_empty = core_bus::TypedChatListPluginDataView::{
     stations: core_bus::Rows::of([]),
@@ -974,19 +1212,31 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     policy,
     hostRows: None,
     qfp: None,
-    snapVer: None,
+    rowCursors: None,
     startOffset: None,
   }
-  let mut used_bytes = clp_json_bytes(wire_empty) - core_bus::clp_page_wire_bytes(empty_page)
+  let base_envelope_bytes = clp_json_bytes(wire_empty) - core_bus::clp_page_wire_bytes(empty_page)
+  let mut used_bytes = base_envelope_bytes
 
   let mut local_i = 0
   while local_i < window_rows.length() {
-    let i = start + local_i
-    let (row, doc, rtags, ca, at) = window_rows[local_i]
+    let cand = window_rows[local_i]
+    let row = cand.row
+    let eff_doc = match (row.thread, views::answerable_seq(cand.doc)) {
+      (Some(th), Some(seq)) if th >= -2147483648L && th <= 2147483647L && self.answered_here(row.station, th.to_int(), seq) => views::row_answered(cand.doc)
+      _ => cand.doc
+    }
     let stations_before = stations.length()
     let people_before = people.length()
     let tags_before = tags.length()
     let folders_before = folders.length()
+    let people_bytes_before = clp_people_wire_bytes_total(people)
+    let chats_bytes_before = clp_chats_wire_bytes_total(chats)
+    let added_ident : Array[String] = []
+    let added_id : Array[String] = []
+    let added_alias : Array[String] = []
+    let people_edits : Array[ClpPersonEdit] = []
+    let merge_snap : Array[ClpPeopleSnapshot] = []
     let mut stations_add = 0
     let st_ref = if include_stations {
       let before_n = stations.length()
@@ -998,21 +1248,36 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     } else {
       -1
     }
-    let mut people_add = 0
     let p_refs : Array[Int] = []
+    let mut row_merged = false
     if include_people {
-      for pid in clp_row_people(doc) {
-        let before_n = people.length()
-        let idx = clp_intern_person(people, people_idx, pid, name_of)
-        if people.length() > before_n {
-          people_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(people[idx])
+      let slack_users = marks.slack_by_station.get(row.station).unwrap_or([])
+      for pid in views::row_people_identities(eff_doc, me_json, slack_users, members, self.lang, selves=marks.selves) {
+        let (idx, did_merge) = clp_intern_person(
+          people,
+          people_exp,
+          people_ident_idx,
+          people_id_idx,
+          people_alias_idx,
+          pid,
+          people_before,
+          added_ident,
+          added_id,
+          added_alias,
+          people_edits,
+          chats,
+          p_refs,
+          merge_snap,
+        )
+        if did_merge { row_merged = true }
+        if !p_refs.contains(idx) {
+          p_refs.push(idx)
         }
-        p_refs.push(idx)
       }
     }
     let mut tags_add = 0
     let t_refs : Array[Int] = []
-    for tg in rtags {
+    for tg in cand.rtags {
       let before_n = tags.length()
       let idx = clp_intern_tag(tags, tag_idx, tg)
       if tags.length() > before_n {
@@ -1022,7 +1287,7 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     }
     let mut folders_add = 0
     let folder = if include_folders {
-      match row.folder {
+      match cand.eff_folder {
         Some(f) if f.length() > 0 => {
           let before_n = folders.length()
           if clp_intern_folder(folders, folder_idx, f, folder_names_by_id) {
@@ -1043,8 +1308,47 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
       Some(s) if s.length() > 0 => s
       _ => row.id
     }
-    let parent = clp_row_parent(doc, row.station)
-    let raw_title = j_str(doc, "title")
+    let st_brief = match brief_by_addr.get(row.station) {
+      Some(b) => b
+      None => {
+        local_i += 1
+        continue
+      }
+    }
+    let st_fails_gone = match fails_gone_by_st.get(row.station) {
+      Some(xs) => xs
+      None => []
+    }
+    let failed_send : Option[String] = match (failed_sends.get(row.station), row.thread) {
+      (Some(m), Some(th)) if th >= -2147483648L && th <= 2147483647L => m.get(th.to_int())
+      _ => None
+    }
+    let host_doc = if allow_pins { eff_doc } else { j_without_keys(eff_doc, ["pinned", "pinnedAt"]) }
+    let host_ov = if allow_pins { cand.overlay } else { views::ChatChangeOverlay::{ ..cand.overlay, pin_override: None, pinned_at_override: None } }
+    let host_pinned_at = if allow_pins { row.pinned_at } else { None }
+    let (host_row0, unified_status, _, _, _) = views::listed_chat_row_with_overlay(
+      st_brief,
+      multi_station,
+      row.id,
+      host_doc,
+      host_pinned_at,
+      row.last_active,
+      host_ov,
+      host_row_marks,
+      row.unread,
+      archive_hint,
+      self.lang,
+      fails_gone=st_fails_gone,
+      failed_send=failed_send,
+      viewer_sub=self.viewer_sub,
+    )
+    let host_row = if !allow_pins {
+      core_bus::TypedChatItem::{ ..host_row0, pinned: Some(false) }
+    } else {
+      host_row0
+    }
+    let parent = clp_row_parent(eff_doc, row.station)
+    let raw_title = host_row.title
     let title = if include_title {
       if raw_title.length() > 0 { Some(plugins_cut(raw_title, CLP_TITLE_MAX_BYTES)) } else { None }
     } else {
@@ -1053,40 +1357,74 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     let entry = core_bus::TypedClpChat::{
       k: row.station + "/" + key_id,
       s: st_ref,
-      st: clp_row_status(doc, row),
+      st: unified_status,
       p: core_bus::Rows::of(p_refs),
       t: core_bus::Rows::of(t_refs),
-      ca,
-      at,
+      ca: cand.ca,
+      at: cand.at,
       parent,
-      u: row.unread.unwrap_or(0) > 0,
+      u: host_row.unread,
       m: row.mine == 1,
-      pin: row.pinned_at.is_some(),
+      pin: allow_pins && !cand.eff_pin_is_null,
       f: folder,
       title,
     }
-    let chat_add = (if chats.length() > 0 { 1 } else { 0 }) + core_bus::clp_chat_wire_bytes(entry)
-    let probe_truncated = (i + 1) < total
-    let probe_cursor = if probe_truncated { Some(clp_make_cursor(qfp, snap_ver, i + 1)) } else { None }
-    let probe_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
+    let row_cur = clp_make_cursor(qfp, sort_code, cand.sort_key)
+    let people_delta = clp_people_wire_bytes_total(people) - people_bytes_before
+    let chats_delta = (if row_merged { clp_chats_wire_bytes_total(chats) - chats_bytes_before } else { 0 }) +
+    (if chats.length() > 0 { 1 } else { 0 }) + core_bus::clp_chat_wire_bytes(entry)
+    let probe_truncated = has_more_after || (local_i + 1) < window_rows.length()
+    let probe_cursor = if probe_truncated { Some(row_cur) } else { None }
+    let mut probe_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
       total,
       truncated: probe_truncated,
       cursor: probe_cursor,
       reset: reset_opt,
     })
-    if used_bytes + stations_add + people_add + tags_add + folders_add + chat_add + probe_page_bytes > max_bytes {
+    if row_cursors.length() > 0 {
+      let break_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
+        total,
+        truncated: true,
+        cursor: Some(row_cursors[row_cursors.length() - 1]),
+        reset: reset_opt,
+      })
+      if break_page_bytes > probe_page_bytes {
+        probe_page_bytes = break_page_bytes
+      }
+    }
+    if used_bytes + stations_add + people_delta + tags_add + folders_add + chats_delta + probe_page_bytes > max_bytes {
       while stations.length() > stations_before {
         match stations.pop() {
           Some(_) => station_idx.remove(row.station)
           None => ()
         }
       }
-      while people.length() > people_before {
-        match people.pop() {
-          Some(p) => people_idx.remove(p.id)
-          None => ()
-        }
+      if merge_snap.length() > 0 {
+        let sn = merge_snap[0]
+        people = sn.people
+        people_exp = sn.people_exp
+        people_ident_idx = sn.ident_idx
+        people_id_idx = sn.id_idx
+        people_alias_idx = sn.alias_idx
+        chats = sn.chats
       }
+      // P1-1: replay `people_edits` in reverse order BEFORE popping new `people` entries!
+      let mut ei = people_edits.length() - 1
+      while ei >= 0 {
+        let ed = people_edits[ei]
+        if ed.idx < people.length() {
+          people[ed.idx] = ed.prev
+          people_exp[ed.idx] = ed.prev_exp
+        }
+        ei -= 1
+      }
+      while people.length() > people_before {
+        let _ = people.pop()
+        let _ = people_exp.pop()
+      }
+      for k in added_ident { people_ident_idx.remove(k) }
+      for k in added_id { people_id_idx.remove(k) }
+      for k in added_alias { people_alias_idx.remove(k) }
       while tags.length() > tags_before {
         match tags.pop() {
           Some(tg) => tag_idx.remove(tg)
@@ -1106,72 +1444,18 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
         }))
       }
       truncated = true
-      next_cursor = Some(clp_make_cursor(qfp, snap_ver, i))
+      next_cursor = Some(row_cursors[row_cursors.length() - 1])
       break
     }
-    used_bytes += stations_add + people_add + tags_add + folders_add + chat_add
+    used_bytes += stations_add + people_delta + tags_add + folders_add + chats_delta
     chats.push(entry)
-    let doc_ago = match base_codec::json_get(doc, "time") {
-      Some(tm) =>
-      match base_codec::json_get(tm, "lastActiveAt") {
-        Some(la) => j_str(la, "ago")
-        None => ""
-      }
-      None => ""
-    }
-    let last_seq = match base_codec::json_get(doc, "last") {
-      Some(l) =>
-      match present::pt_u64(base_codec::json_get(l, "seq")) {
-        Some(n) => Some(n.to_int64())
-        None => None
-      }
-      None => None
-    }
-    let thread = match row.thread {
-      Some(th) => Some(th)
-      None =>
-      match present::pt_u64(base_codec::json_get(doc, "thread")) {
-        Some(n) => Some(n.to_int64())
-        None => None
-      }
-    }
-    let st_name = match station_names.get(row.station) {
-      Some(nm) => nm
-      None => ""
-    }
-    let row_tone = match row.tone {
-      Some(tn) if tn.length() > 0 => tn
-      _ => j_str(doc, "tone")
-    }
-    let row_state = match row.state {
-      Some(st_s) if st_s.length() > 0 => st_s
-      _ => j_str(doc, "state")
-    }
-    host_rows.push(core_bus::TypedClpHostRow::{
-      key: entry.k,
-      station: row.station,
-      stationName: st_name,
-      id: row.id,
-      session: key_id,
-      thread,
-      title: raw_title,
-      state: row_state,
-      stateLead: j_str(doc, "stateLead"),
-      tone: row_tone,
-      unread: entry.u,
-      pinned: entry.pin,
-      archived: row.archived == 1,
-      tags: core_bus::Rows::of(rtags),
-      peopleText: j_str(doc, "peopleText"),
-      ago: doc_ago,
-      lastActiveAt: at,
-      lastSeq: last_seq,
-    })
+    host_rows.push(host_row)
+    row_cursors.push(row_cur)
     local_i += 1
   }
-  if !truncated && (start + local_i) < total {
+  if !truncated && (has_more_after || local_i < window_rows.length()) && row_cursors.length() > 0 {
     truncated = true
-    next_cursor = Some(clp_make_cursor(qfp, snap_ver, start + local_i))
+    next_cursor = Some(row_cursors[row_cursors.length() - 1])
   }
 
   let page = core_bus::TypedClpPage::{ total, truncated, cursor: next_cursor, reset: reset_opt }
@@ -1185,7 +1469,7 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     policy,
     hostRows: None,
     qfp: None,
-    snapVer: None,
+    rowCursors: None,
     startOffset: None,
   }
   if clp_json_bytes(wire_check) > max_bytes {
@@ -1204,8 +1488,8 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     policy,
     hostRows: Some(core_bus::Rows::of(host_rows)),
     qfp: Some(qfp),
-    snapVer: Some(snap_ver),
-    startOffset: Some(start),
+    rowCursors: Some(core_bus::Rows::of(row_cursors)),
+    startOffset: Some(0),
   }
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(view)))
 }

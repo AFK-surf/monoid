@@ -362,7 +362,7 @@ fn main() -> Unit {
     // session at once (STILLFAIL_OPEN_SESSION=<workspace>/<station>|<session>)
     sfbase::open_titled.v = ui::env("STILLFAIL_OPEN_CHAT")
     match (collections::arr_map(ui::env("STILLFAIL_OPEN_SESSION").split("|"), fn(v) { v })) {
-      xs if (xs).length() == 2 && (match (xs[0], xs[1]) { (station, session) => true, _ => false }) => match (xs[0], xs[1]) { (station, session) => sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }), _ => panic("unreachable") }
+      xs if (xs).length() == 2 && (match (xs[0], xs[1]) { (station, session) => true, _ => false }) => match (xs[0], xs[1]) { (station, session) => sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }), _ => panic("unreachable") }
       _ => ()
     }
     // STILLFAIL_OPEN_PAGE=files: 文件 pushed over Home (scripted runs; the bottom bar's place until there is one)
@@ -442,8 +442,8 @@ fn main() -> Unit {
 /// matches `sfapp`'s `SignedOut | SignedIn` (`accounts` hydrated as a JSON array with no core `fatal`),
 /// excluding `Starting` (async worker still booting) and `Failed` (`mbc_start` or async worker reported fatal).
 fn is_boot_ready(accounts_value : Option[codec::Json], fatal : Option[String]) -> Bool {
-  match (accounts_value, fatal) {
-    (Some(Array(_)), None) => true
+  match (sfbase::accounts_view_of(accounts_value), fatal) {
+    (Some(_), None) => true
     _ => false
   }
 }

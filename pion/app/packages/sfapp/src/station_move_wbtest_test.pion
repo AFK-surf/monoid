@@ -883,7 +883,7 @@ test "a chat going to another station follows the copy, wait, disconnect and han
   let clock = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat-moving-film")
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let key = "ws1/st1:s-c1"
   let words = "还没发的草稿。"
@@ -1052,7 +1052,7 @@ test "a chat's move asked after another agent's account panel opened blocks chan
     calls.push(Made::{ name, params, done, bytes: None })
     if name != "move.start" { (base.call)(name, params, done) }
   } }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-primary", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-primary", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest_test.pion:agent@stillfail")
   open_mode("chat")
   open_agent(src, r, "s-c1")
@@ -1098,7 +1098,7 @@ fn check_remote_move(cold : Bool) -> Unit {
   let words = "还没发的草稿。"
   sfbase::writing_set_text(src, key, words)
   if cold { sffixture::fix_clock_set(clock, 9000.0) }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest.pion:remote@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -1152,7 +1152,7 @@ test "remote Cedar without local ask when the page holds its row after the compo
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("home-move-held")
   sffixture::fix_clock_set(clock, 9000.0)
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let held = sfbase::read_held_found(src)
   let params = sfbase::whole_params(r.station, r.session)
   let inputs : Array[(String, collections::OrderedMap[String, codec::Json])] = [("workspaces", collections::ordered_map_new()), ("prefs", collections::ordered_map_new()), sfbase::station_rows_ask("ws1"), ("chat", sfbase::chat_params(r))]
@@ -1281,7 +1281,7 @@ test "mobile agent sheet offers offline handoff row and fits narrow 320px 1.3x a
       let base = sffixture::fixture("chat-handoff-agent")
       let nt = ui::Tester::new(fn(c) { view(c, base) }, tree=fn(root) {
         new_run()
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
         open_fixture_over("chat-handoff-agent", base)
         app_tree(base)(root)
       }, w=320.0, h=568.0, platform=2, corners_held=!comma, env=env, loc="src/sfapp/station_move_wbtest.pion@stillfail")

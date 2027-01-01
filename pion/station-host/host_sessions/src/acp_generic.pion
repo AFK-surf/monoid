@@ -180,7 +180,7 @@ fn start_generic_transcript(kept : KeptTranscript, data : String, id : String, c
   }
   kept.sid = local
   kept.session.session = js_json::utf16_units(raw)
-  kept.session.opened(resumed=false)
+  kept.session.opened()
   Ok(())
 }
 
@@ -188,7 +188,7 @@ fn take_generic_transcript(kept : KeptTranscript, id : String, raw : String) -> 
   let parts = match locate::parse_acp_session_id(id) { Some(id) => id; None => return Err("invalid ACP session identity") }
   kept.sid = parts.local
   kept.session.session = js_json::utf16_units(raw)
-  kept.session.opened(resumed=false)
+  kept.session.opened()
   Ok(())
 }
 

@@ -239,32 +239,38 @@ fn cleanup_connect_upload_dirs(dirs : Array[String]) -> Unit {
 
 /// Atomically checks and records a thread route in `connect_threads` inside a single transaction,
 /// propagating any SQLite write error rather than silently succeeding.
-fn record_connect_call_route(
+fn record_connect_call_route_checked(
   data : String,
-  here : String,
+  _here : String,
   local : String,
   channel : String,
   thread_ts : String,
   peer : String,
   check_existing : Bool,
-) -> Result[Unit, String] {
+) -> Result[Bool, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err("could not persist connect route: " + e.message)
   }
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if check_existing {
-      if t.first(
+      match t.first(
         "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
         [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
-      )?.is_some() {
-        return Ok(())
+      )? {
+        Some(r) => {
+          let holder = text_column(r, "station").trim()
+          if holder != "" && holder != peer {
+            return Ok(false)
+          }
+        }
+        None => ()
       }
       if t.first(
-        "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 LIMIT 1",
+        "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
         [base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(local)],
       )?.is_some() {
-        return Ok(())
+        return Ok(false)
       }
     }
     let _ = t.run(
@@ -276,13 +282,71 @@ fn record_connect_call_route(
         base_codec::json_str(peer),
       ],
     )?
-    Ok(())
+    Ok(true)
   })
   db.close()
   match res {
-    Ok(_) => Ok(())
+    Ok(written) => Ok(written)
     Err(e) => Err("could not persist connect route: " + e.message)
   }
+}
+
+fn record_connect_call_route(
+  data : String,
+  here : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  peer : String,
+  check_existing : Bool,
+) -> Result[Unit, String] {
+  match record_connect_call_route_checked(data, here, local, channel, thread_ts, peer, check_existing) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+fn check_peer_slack_adopt_owner(
+  data : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  peer : String,
+) -> Result[String, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("could not check connect route: " + e.message)
+  }
+  let root_ts = resolve_slack_parent_thread_ts(db, channel, thread_ts)
+  let routed_other = match db.first(
+    "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+    [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(root_ts)],
+  ) {
+    Ok(Some(r)) => {
+      let st = text_column(r, "station").trim()
+      st != "" && st != peer
+    }
+    _ => false
+  }
+  let owned_locally = if !routed_other {
+    match db.first(
+      "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface LIKE 'slack:%' AND t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
+      [base_codec::json_str(channel), base_codec::json_str(root_ts), base_codec::json_str(local)],
+    ) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  } else {
+    false
+  }
+  db.close()
+  if routed_other {
+    return Err(channel + "/" + root_ts + " is routed to another station: this session cannot write there")
+  }
+  if owned_locally {
+    return Err(channel + "/" + root_ts + " is another session's conversation: this session cannot write there")
+  }
+  Ok(root_ts)
 }
 
 /// Executes `connect.call` off the sessions actor (on the 8-worker `connect_pool`), matching Node
@@ -312,11 +376,14 @@ fn execute_connect_call(
   let known = prop(request, "connect")
   let (id, origin) = (field(known, "id"), field(known, "origin"))
   if id == "" || origin == "" { return Err("that connect does not run on this station") }
-  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request) }
+  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request, home_ws=home_ws, caller_station=peer) }
   let local = connect_local_of(id, origin, here)
   let entry = match local_connect_entry(data, local) {
     Some(c) if c.enabled && connect_effective_ws(c, home_ws) == workspace => c
     _ => return Err("that connect does not run on this station")
+  }
+  if entry.kind == "plugin" {
+    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws, caller_station=peer)
   }
   let home_str = home_ws.unwrap_or("")
   let args = values(prop(request, "args"))
@@ -372,14 +439,25 @@ fn execute_connect_call(
       let card_opt = if args.length() > 3 && args[3] is Obj(_) { Some(args[3]) } else { None }
       let (kept, dirs) = claim_connect_upload_files(uploads, owner, files_json)?
       let channel = field(thread, "channel")
-      let thread_ts = field(thread, "threadTs")
+      let mut thread_ts = field(thread, "threadTs")
       let explicit_reply = field(thread, "replyTo")
+      let adopt_slack = entry.kind == "slack" && entry.mode != "single-session" && prop(thread, "adopt") is Bool(true) && channel != "" && thread_ts != ""
+      if adopt_slack {
+        thread_ts = match check_peer_slack_adopt_owner(data, local, channel, thread_ts, peer) {
+          Ok(root) => root
+          Err(e) => {
+            cleanup_connect_upload_dirs(dirs)
+            return Err(e)
+          }
+        }
+      }
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
       let mut post_open_thread_id = ""
       let mut post_message_position = ""
+      let slack_canon_tts : Array[String] = []
       let res = match (w_opt, entry.kind) {
-        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt) {
+        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt, out_thread_ts=Some(slack_canon_tts)) {
           Ok((first, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, channel, thread_ts, last_ts, last_text)
             Ok(if card_ts != "" { card_ts } else { first })
@@ -411,7 +489,29 @@ fn execute_connect_call(
       }
       cleanup_connect_upload_dirs(dirs)
       let ts = res?
+      let effective_slack_tts = if slack_canon_tts.length() > 0 && slack_canon_tts[0] != "" { slack_canon_tts[0] } else { thread_ts }
+      let mut peer_adopted = adopt_slack
+      if adopt_slack {
+        if effective_slack_tts != thread_ts {
+          match check_peer_slack_adopt_owner(data, local, channel, effective_slack_tts, peer) {
+            Ok(_) => ()
+            Err(_) => { peer_adopted = false }
+          }
+        }
+        if peer_adopted && peer != "self" && peer != here && effective_slack_tts != "" {
+          match record_connect_call_route_checked(data, here, local, channel, effective_slack_tts, peer, true) {
+            Ok(true) => ()
+            _ => { peer_adopted = false }
+          }
+        }
+      }
       let reply_fields : Array[(String, base_codec::Json)] = [("result", base_codec::json_str(ts))]
+      if adopt_slack {
+        reply_fields.push(("adopted", base_codec::json_bool(peer_adopted)))
+      }
+      if entry.kind == "slack" && effective_slack_tts != "" && effective_slack_tts != thread_ts {
+        reply_fields.push(("threadTs", base_codec::json_str(effective_slack_tts)))
+      }
       let links_patch = station_store::thread_links_patch_json(post_open_thread_id, post_message_position)
       if links_patch != "" {
         match base_codec::json_parse(links_patch) { Ok(lv) => reply_fields.push(("links", lv)); Err(_) => () }
@@ -507,7 +607,15 @@ fn execute_connect_call(
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_bool(ok))]), None))
         }
         (Some(w), "feishu") => {
-          let ok = host_connects::feishu_edit_message(w, data, local, workspace, home_str, ts, text)?
+          let ok = if host_connects::feishu_plugin_enabled() {
+            match builtin_fs_edit(local, field(thread, "channel"), ts, text, thread_id=field(thread, "threadTs")) {
+              Some(Ok(ok)) => ok
+              Some(Err(e)) => return Err(e)
+              None => host_connects::feishu_edit_message(w, data, local, workspace, home_str, ts, text)?
+            }
+          } else {
+            host_connects::feishu_edit_message(w, data, local, workspace, home_str, ts, text)?
+          }
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_bool(ok))]), None))
         }
         (Some(w), "group") => {

@@ -30,11 +30,13 @@ pub struct TimelineScan {
   mut threads_ref : Option[Array[base_codec::Json]]
   mut threads_agents : Option[HistNames]
   mut timeline_agents : HistNames
+  mut stations_snap : Array[(String, String)]
+  mut stations_names : Option[HistNames]
   pub mut entries_scanned : Int
 }
 
 pub fn TimelineScan::new() -> TimelineScan {
-  TimelineScan::{ entries: [], segment: None, carried: 0, lang: "", tasks: HistNames::new(), by_call: Map::new(), last_label: "", threads_ref: None, threads_agents: None, timeline_agents: HistNames::new(), entries_scanned: 0 }
+  TimelineScan::{ entries: [], segment: None, carried: 0, lang: "", tasks: HistNames::new(), by_call: Map::new(), last_label: "", threads_ref: None, threads_agents: None, timeline_agents: HistNames::new(), stations_snap: [], stations_names: None, entries_scanned: 0 }
 }
 
 pub fn TimelineScan::advance(self : TimelineScan, timeline : Array[base_codec::Json]) -> Unit {
@@ -64,6 +66,8 @@ fn TimelineScan::reset(self : TimelineScan) -> Unit {
   self.by_call = Map::new()
   self.last_label = ""
   self.timeline_agents = HistNames::new()
+  self.stations_snap = []
+  self.stations_names = None
 }
 
 fn TimelineScan::read_entry(self : TimelineScan, e : base_codec::Json, read_task : Bool = true) -> Unit {
@@ -146,7 +150,18 @@ fn TimelineScan::known(self : TimelineScan, stations : Array[(String, String)], 
     }
     self.threads_agents
   }
-  ActKnown::{ stations: hw_names(stations), tasks: self.tasks, agents: self.timeline_agents, fallback, agents_known: true, name_reads: None, chat_title }
+  let stations = match self.stations_names {
+    Some(cached) if hi_pairs_eq(self.stations_snap, stations) => cached
+    _ => {
+      // Snapshot privately because hw_names retains the array reference directly.
+      let snap = stations.copy()
+      let built = hw_names(snap)
+      self.stations_snap = snap
+      self.stations_names = Some(built)
+      built
+    }
+  }
+  ActKnown::{ stations, tasks: self.tasks, agents: self.timeline_agents, fallback, agents_known: true, name_reads: None, chat_title }
 }
 
 pub fn HistoryMemo::set_raw_md(self : HistoryMemo, raw : Bool) -> Unit {
@@ -162,7 +177,7 @@ pub fn HistoryMemo::set_raw_md(self : HistoryMemo, raw : Bool) -> Unit {
 pub struct HistoryMemo {
   mut raw_md : Bool
   mut prefix : Option[HistoryPrefix]
-  mut signature : base_codec::Json
+  mut signature : Option[HistorySig]
   mut items : Map[Int, HistoryShown]
   mut page : Option[HistoryPage]
   mut last_shown : Option[Array[core_bus::TypedHistoryItem]]
@@ -179,7 +194,7 @@ pub struct HistoryMemo {
 pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
   HistoryMemo::{
     raw_md: false, prefix: None,
-    signature: base_codec::Json::Null,
+    signature: None,
     items: Map::new(),
     held: None,
     from: 0,
@@ -193,30 +208,72 @@ pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
   }
 }
 
-fn hi_pairs(pairs : Array[(String, String)]) -> base_codec::Json {
-  let xs : Array[base_codec::Json] = []
-  for pair in pairs {
-    xs.push(base_codec::json_str(pair.0))
-    xs.push(base_codec::json_str(pair.1))
-  }
-  base_codec::json_arr(xs)
+struct HistorySig {
+  lang : String
+  brand : String
+  threads : Array[base_codec::Json]
+  members : Array[base_codec::Json]
+  slack_users : Array[String]
+  bot_user_id : Option[String]
+  bot_name : String
+  slack_names : Array[(String, String)]
+  offset_min : Int
+  workspaces : Array[(String, SlackWorkspace)]
+  stations : Array[(String, String)]
 }
 
-fn history_signature(cx : HistoryContext) -> base_codec::Json {
-  let ws : Array[base_codec::Json] = []
-  for pair in cx.workspaces {
-    ws.push(base_codec::json_str(pair.0))
-    ws.push(base_codec::json_str(pair.1.name))
-    ws.push(hi_opt(pair.1.url))
+fn hi_strings_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
   }
-  let users : Array[base_codec::Json] = []
-  for name in cx.slack_users { users.push(base_codec::json_str(name)) }
-  base_codec::json_arr([
-    base_codec::json_str(cx.lang), base_codec::json_str(cx.brand), base_codec::json_arr(cx.threads),
-    base_codec::json_arr(cx.members.list), base_codec::json_arr(users), hi_opt(cx.bot_user_id),
-    base_codec::json_str(cx.bot_name), hi_pairs(cx.slack_names), base_codec::json_int(cx.offset_min),
-    base_codec::json_arr(ws), hi_pairs(cx.stations),
-  ])
+  true
+}
+
+fn hi_pairs_eq(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+  }
+  true
+}
+
+fn hi_workspaces_eq(a : Array[(String, SlackWorkspace)], b : Array[(String, SlackWorkspace)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1.name != b[i].1.name || a[i].1.url != b[i].1.url { return false }
+  }
+  true
+}
+
+fn HistorySig::of(cx : HistoryContext) -> HistorySig {
+  HistorySig::{
+    lang: cx.lang,
+    brand: cx.brand,
+    threads: cx.threads,
+    members: cx.members.list,
+    slack_users: cx.slack_users.copy(),
+    bot_user_id: cx.bot_user_id,
+    bot_name: cx.bot_name,
+    slack_names: cx.slack_names.copy(),
+    offset_min: cx.offset_min,
+    workspaces: cx.workspaces.copy(),
+    stations: cx.stations.copy(),
+  }
+}
+
+fn HistorySig::matches(self : HistorySig, cx : HistoryContext) -> Bool {
+  self.offset_min == cx.offset_min &&
+  self.lang == cx.lang &&
+  self.brand == cx.brand &&
+  self.bot_name == cx.bot_name &&
+  self.bot_user_id == cx.bot_user_id &&
+  hi_inputs_equal(self.threads, cx.threads) &&
+  hi_inputs_equal(self.members, cx.members.list) &&
+  hi_strings_eq(self.slack_users, cx.slack_users) &&
+  hi_pairs_eq(self.slack_names, cx.slack_names) &&
+  hi_workspaces_eq(self.workspaces, cx.workspaces) &&
+  hi_pairs_eq(self.stations, cx.stations)
 }
 
 fn hi_input_name(source : Option[(String) -> Option[String]], key : String) -> Option[String] {
@@ -298,7 +355,6 @@ fn HistoryMemo::take_page(
   from : Int,
   cx : HistoryContext,
   log : Option[TimelineLog],
-  sig : base_codec::Json,
   sig_same : Bool,
 ) -> Option[HistoryPage] {
   let day = match cx.now { Some(ms) => Some(fmt_local_day(ms, cx.offset_min)); None => None }
@@ -320,7 +376,7 @@ fn HistoryMemo::take_page(
     if same { return self.page }
   }
   if self.day != day || self.from != from { self.prefix = None }
-  if !sig_same { self.signature = sig }
+  if !sig_same { self.signature = Some(HistorySig::of(cx)) }
   self.from = from
   self.day = day
   // The caller can grow its timeline array between calls.

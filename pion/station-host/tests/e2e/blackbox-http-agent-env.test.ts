@@ -484,7 +484,8 @@ test("blackbox: the runtime gets its variables over the station's own environmen
     const next = await s.runtimeEnv();
     assert.equal(next.AGENT_ENV_TEST_BOTH, "station's");
     assert.equal(next.HTTPS_PROXY, undefined);
-    assert.equal(next.NO_PROXY, undefined, "no proxy: no NO_PROXY of the station's making");
+    assert.equal(next.NO_PROXY, "localhost,127.0.0.1,::1", "no env proxy: loopback stays out of OS system proxies");
+    assert.equal(next.no_proxy, "localhost,127.0.0.1,::1");
     assert.equal(next.AGENT_ENV_TEST_OWN, "own");
     // The same variables again change nothing: the chat's process goes on (its next turn starts none), told nothing.
     assert.equal(await s.startedBy(), 0, "a turn with nothing changed goes on in the same process");
@@ -545,7 +546,8 @@ test("blackbox: a job the agent starts gets the variables too, this machine kept
     const next = await s.jobEnv();
     assert.equal(next.AGENT_ENV_TEST_BOTH, "station's");
     assert.equal(next.HTTPS_PROXY, undefined);
-    assert.equal(next.NO_PROXY, undefined);
+    assert.equal(next.NO_PROXY, "localhost,127.0.0.1,::1");
+    assert.equal(next.no_proxy, "localhost,127.0.0.1,::1");
   } finally {
     await s.close();
   }

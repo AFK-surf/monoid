@@ -45,10 +45,12 @@ fn dcu_seed_split_fixture(
   let t = seed_cloud.targets(true)[0]
   let seed_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
 
-  // Build one stored chunk per `B0..Bf` nibble (2 per nibble = 32 chunks) so unordered
-  // `live_roots` traversal thrashes the default 8-page leaf cache across all 16 `B*` pages.
+  // Keep two live chunks per B leaf. For a dirty bundle with a sweep, also release
+  // one item per leaf. Then bundle_matches reads all 16 bases before the snapshot,
+  // regardless of where the old and new bundle paths land.
   let hex_digits = "0123456789abcdef"
   let counts : Map[String, Int] = Map::new()
+  let released = [orphan_sha]
   let b_hashes : Array[String] = []
   let files_map : Map[String, Int64] = Map::new()
   let meta_map : Map[String, station_replica::FileMeta] = Map::new()
@@ -58,6 +60,12 @@ fn dcu_seed_split_fixture(
     idx += 1
     let h = crypto::sha256_hex(payload)
     let bp = catalog_route("c:" + h).slice(0, 2)
+    if with_dirty_bundle && with_sweep_orphan && !counts.contains(bp) {
+      counts.set(bp, 0)
+      live_ok(seed_cat.stage_small(h, payload.length(), "live-s", fn() { Ok(payload) }))
+      released.push(h)
+      continue
+    }
     let n = counts.get(bp).unwrap_or(0)
     if n >= 2 { continue }
     counts.set(bp, n + 1)
@@ -102,7 +110,7 @@ fn dcu_seed_split_fixture(
     live_ok(seed_cat.stage_small(shared_sha, shared_small.length(), "live-s", fn() { Ok(shared_small) }))
     live_ok(seed_cat.stage_small(orphan_sha, orphan_small.length(), "live-s", fn() { Ok(orphan_small) }))
     live_ok(seed_cat.set("f:" + shared_sha, Some("1")))
-    live_ok(seed_cat.set("f:" + orphan_sha, Some("1")))
+    for h in released { live_ok(seed_cat.set("f:" + h, Some("1"))) }
   }
 
   live_ok(seed_cat.commit([], 1000L))
@@ -130,9 +138,11 @@ fn dcu_seed_split_fixture(
     ca_round_must(shared_loc != "" && shared_loc == orphan_loc, "shared & orphan in one bundle")
     let fields = shared_loc.split(" ")
     old_pack_path = mark_cat.base + "/objects/bundle/" + fields[0] + ".enc"
-    // Release orphan_small and keep shared_small so bundle is marked dirty (`d:<id>`).
-    live_ok(mark_cat.set("f:" + orphan_sha, None))
-    live_ok(mark_cat.release_cas(orphan_sha))
+    // Keep shared_small so the bundle gets a dirty marker (`d:<id>`).
+    for h in released {
+      live_ok(mark_cat.set("f:" + h, None))
+      live_ok(mark_cat.release_cas(h))
+    }
     live_ok(mark_cat.commit([], 1000L + 2L * CLOUD_DAY_MS))
     // Backdate `d:<id>` past 20 hours (72000000 ms) so non-force compact treats it as due.
     let d_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
@@ -319,6 +329,8 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
   let mut side_log_path = ""
   let mut was_locked = false
   let mut lock_entries = 0
+  let mut unlocked_idx_lists = 0
+  let mut unlocked_obj_lists = 0
   let mut locked_idx_lists = 0
   let mut locked_obj_lists = 0
   let base_send = rig.bucket.send("kept")
@@ -328,9 +340,14 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
     let locked = catalog_write_locks_held() > 0
     if !in_side && locked && !was_locked { lock_entries += 1 }
     if !in_side { was_locked = locked }
-    if !in_side && locked && is_list {
-      if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
-      if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
+    if !in_side && is_list {
+      if locked {
+        if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
+        if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
+      } else {
+        if pfx.ends_with("/idx/") { unlocked_idx_lists += 1 }
+        if pfx.ends_with("/objects/") { unlocked_obj_lists += 1 }
+      }
     }
     let resp = base_send(method, url, headers, body)
     // Right after unlocked pre-LIST finishes objects/, inject a concurrent native live head + log commit.
@@ -376,8 +393,9 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
   ca_round_must(injected, "concurrent live_publish fired after pre-LIST")
-  ca_round_must(lock_entries == 2 && locked_idx_lists == 0 && locked_obj_lists == 0,
-    "stale pre-LIST must retry unlocked with 0 locked LISTs (entries=" + lock_entries.to_string() +
+  ca_round_must(lock_entries == 1 && unlocked_idx_lists >= 2 && unlocked_obj_lists >= 2 && locked_idx_lists == 0 && locked_obj_lists == 0,
+    "stale pre-LIST must abort before lock and retry unlocked with 0 locked LISTs (entries=" + lock_entries.to_string() +
+    ", u_idx=" + unlocked_idx_lists.to_string() + ", u_obj=" + unlocked_obj_lists.to_string() +
     ", idx=" + locked_idx_lists.to_string() + ", obj=" + locked_obj_lists.to_string() + ")")
   ca_round_must(rig.bucket.objects.contains(side_head_path), "side native head preserved")
   ca_round_must(rig.bucket.objects.contains(side_log_path), "side native log preserved")
@@ -610,28 +628,24 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
   let loc_a = live_ok(mark_cat.get("b:s:" + a_keep_sha)).unwrap_or("")
   let loc_b = live_ok(mark_cat.get("b:s:" + b_victim_sha)).unwrap_or("")
   ca_round_must(loc_a != "" && loc_b != "" && loc_a != loc_b, "two distinct bundles")
-  let d_key_b = "d:" + loc_b.split(" ")[1]
   live_ok(mark_cat.set("f:" + a_dead_sha, None))
   live_ok(mark_cat.release_cas(a_dead_sha))
   live_ok(mark_cat.set("f:" + b_dead_sha, None))
   live_ok(mark_cat.release_cas(b_dead_sha))
   live_ok(mark_cat.commit([], rig.now_ref[0]))
 
-  // Age both `d:` rows past 20h and remember which `entries("d:")` index belongs to Pack B.
+  // Age both `d:` rows past 20h.
   let d_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
   let d_rows = live_ok(d_cat.entries("d:"))
   ca_round_must(d_rows.length() == 2, "two dirty bundle markers")
-  let mut idx_b = -1
-  for i in 0..<d_rows.length() {
-    let dp = d_rows[i].1.split(" ")
-    live_ok(d_cat.set(d_rows[i].0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
-    if d_rows[i].0 == d_key_b { idx_b = i }
+  for row in d_rows {
+    let dp = row.1.split(" ")
+    live_ok(d_cat.set(row.0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
   }
-  ca_round_must(idx_b == 0 || idx_b == 1, "located dirty marker for Pack B")
   live_ok(d_cat.commit([], rig.now_ref[0]))
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
 
-  let staged_puts : Array[String] = []
+  let staged_puts : Array[(String, Bytes)] = []
   let mut injected = false
   let mut in_side = false
   let mut failed_fence_put = false
@@ -657,7 +671,7 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
     }
     let resp = base_send(method, url, headers, body)
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
-      staged_puts.push(key)
+      staged_puts.push((key, body.slice(0, body.length())))
     }
     resp
   }, fn() {})
@@ -666,8 +680,26 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
   ca_round_must(res.is_err(), "compact must fail when fence.commit returns offline")
   ca_round_must(injected && staged_puts.length() == 2, "both dirty packs pre-packed before lock")
   ca_round_must(failed_fence_put, "hook fired on locked PUT /fence.enc")
-  let adopted_key = staged_puts[1 - idx_b]
-  let unadopted_key = staged_puts[idx_b]
+  // Identify Pack A vs Pack B directly by bundle directory membership, independent of iteration/sort order.
+  let mut adopted_key = ""
+  let mut unadopted_key = ""
+  for sp in staged_puts {
+    let raw = sp.1
+    let ptr = raw.length() - 28
+    let toc_len = ((raw[ptr + 4].to_int() & 255) << 24) |
+    ((raw[ptr + 5].to_int() & 255) << 16) |
+    ((raw[ptr + 6].to_int() & 255) << 8) |
+    (raw[ptr + 7].to_int() & 255)
+    let toc_id = crypto::sha256_hex(raw.slice(ptr - toc_len, ptr))
+    let desc = station_replica::BundleRef::{ id: toc_id, size: raw.length(), toc_bytes: None }
+    let dir = live_ok(station_replica::open_bundle(d_cat.key, d_cat.ctx("bundles/v1"), desc, fn(off, len) { Ok(raw.slice(off, off + len)) }))
+    for e in dir.entries {
+      if e.hash == a_keep_sha { adopted_key = sp.0 }
+      if e.hash == b_victim_sha { unadopted_key = sp.0 }
+    }
+  }
+  ca_round_must(adopted_key != "" && unadopted_key != "" && adopted_key != unadopted_key,
+    "identified adopted Pack A and unadopted Pack B from bundle entries")
   ca_round_must(rig.bucket.objects.contains(adopted_key),
     "adopted pre-pack bundle must NOT be deleted on uncertain fence.commit: " + adopted_key)
   ca_round_must(!rig.bucket.objects.contains(unadopted_key),

@@ -1,0 +1,437 @@
+// End-to-end host tests driving the REAL compiled `connect_discord.wasm` and `connect_telegram.wasm`
+// modules (`testdata/`, matching their committed manifests) through `ConnectDriver` and
+// `PluginTools::connect_verify` with simulated HTTP and RFC 6455 WebSocket transports.
+
+import "crypto"
+import "host_runtime"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "station_sys"
+
+let E2E_DISCORD_ID : String = "monoid.connect.discord"
+let E2E_DISCORD_TOK : String = "disc-bot-8Kp2-supersecret"
+let E2E_TG_ID : String = "monoid.connect.telegram"
+let E2E_TG_TOK : String = "123456:TG-supersecret-9Xq4"
+
+fn e2e_wasm(name : String) -> Bytes {
+  first_file(["host_plugins/testdata/" + name + ".wasm", "testdata/" + name + ".wasm"])
+}
+
+fn e2e_manifest_text(dir : String) -> String {
+  first_file(["../plugin_sdk/examples/" + dir + "/manifest.json", "plugin_sdk/examples/" + dir + "/manifest.json"]).to_string()
+}
+
+fn e2e_manifest(dir : String) -> proto::Manifest {
+  match proto::parse_manifest(e2e_manifest_text(dir)) {
+    Ok(m) => m
+    Err(es) => panic(dir + " manifest invalid: " + es.length().to_string() + " issues")
+  }
+}
+
+fn e2e_secret(want_key : String, secret_val : String) -> (String, String, String) -> Result[Secret, proto::PolicyError] {
+  fn(_p, key, _host) {
+    if key == want_key {
+      Ok(Secret::{ value: secret_val, active: fn() { true } })
+    } else {
+      Err(proto::policy_err("secret_missing", key))
+    }
+  }
+}
+
+fn e2e_check_kv_empty(data : String, ws : String, _id : String) -> Bool {
+  let kv_dir = data + "/workspaces/" + ws + "/plugin-kv"
+  station_sys::read_dir(kv_dir).unwrap_or([]).length() == 0
+}
+
+// 1. Real `connect_discord.wasm`: HELLO -> IDENTIFY (secret injected by host only) -> READY ->
+//    heartbeat with zero KV writes -> MESSAGE_CREATE structured event -> POST returning messageId ->
+//    WS_CLOSED 4004 triggering stopped_auth with no reconnect -> stateless OP_CONNECT_VERIFY.
+test "connect e2e (discord): resident WS, zero KV heartbeat, MESSAGE_CREATE, POST, WS_CLOSED 4004, VERIFY" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_discord")
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = e2e_manifest_text("connect_discord")
+  let m = e2e_manifest("connect_discord")
+  ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm is stale: copy the example's build")
+  ck(proto::connect_v2(m), "connect_discord must be v1alpha2")
+  ck(!m.capabilities.kv.is_some(), "connect_discord manifest must not declare KV")
+
+  let wire = FakeWire::new()
+  let c = TestClock::{ now: 10000L }
+  let stop = host_runtime::CancelToken::new()
+  let events : Array[ConnectEvent] = []
+  let http_reqs : Array[String] = []
+  let http_auths : Array[String] = []
+  let net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      http_reqs.push(ask.method + " " + ask.url)
+      for h in ask.headers {
+        if proto::ascii_lower(h.name) == "authorization" {
+          http_auths.push(h.value)
+        }
+      }
+      if ask.method == "POST" && ask.url.ends_with("/channels/222333444/messages") {
+        let body = "{\"id\":\"999888777\",\"channel_id\":\"222333444\"}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + body.length().to_string() + "\r\n\r\n" + body], fn() { () }))
+      } else if ask.method == "GET" && ask.url.ends_with("/users/@me") {
+        let body = "{\"id\":\"111000111\",\"username\":\"monoid-bot\"}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + body.length().to_string() + "\r\n\r\n" + body], fn() { () }))
+      } else {
+        let body = "{}"
+        Ok(answer_of(["HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\n\r\n" + body], fn() { () }))
+      }
+    },
+  }
+  let data = temp_data("e2e-discord")
+  let sec = e2e_secret("bot_token", E2E_DISCORD_TOK)
+  let env = CallEnv::{ secret: sec, net, stop, now_ms: 10000L, clock: fn() { c.now } }
+  let d = ConnectDriver::new(
+    PluginTools::new(data, SyncBox::new()),
+    WS,
+    E2E_DISCORD_ID,
+    m,
+    sha,
+    wasm,
+    wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }),
+    env,
+    fn(_msg) { () },
+    on_event=Some(fn(ev) { events.push(ev); Ok(()) }),
+  )
+
+  match d.start() {
+    Ok(_) => ()
+    Err(e) => panic("discord start failed: " + e)
+  }
+  let conns = d.conns()
+  ck(conns.length() == 1, "expected 1 discord gateway ws conn")
+  let conn = conns[0]
+  // Upgrade request must not carry the bot token.
+  let sock0 = match wire.socks.get(conn) { Some(s) => s; None => panic("missing fake sock") }
+  ck(!sock0.head.contains(E2E_DISCORD_TOK), "token leaked into WS upgrade request")
+
+  // Gateway HELLO (op 10) -> IDENTIFY (op 2) with token injected by host only.
+  ck(d.frame(conn, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "HELLO handled")
+  ck(sock0.got.length() == 1, "expected IDENTIFY frame")
+  let ident = sock0.got[0]
+  ck(ident.contains("\"op\":2") && ident.contains(E2E_DISCORD_TOK), "IDENTIFY injected by host")
+  ck(!ident.contains(proto::WS_SECRET_PLACEHOLDER), "placeholder replaced before send")
+
+  // READY (op 0, s=7) -> resident state updated, status=connected emitted.
+  let ready = "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-1\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}"
+  ck(d.frame(conn, ready) is Ok(_), "READY handled")
+  ck(d.last_status == "connected", "discord status connected")
+
+  // Advance clock to heartbeat interval -> op 1 heartbeat carries seq 7 from resident memory, zero KV writes!
+  c.now = 14000L
+  d.fire_due()
+  ck(sock0.got.length() == 2, "expected heartbeat frame")
+  ck(sock0.got[1].contains("\"op\":1") && sock0.got[1].contains("\"d\":7"), "heartbeat carries resident seq 7: " + sock0.got[1])
+  ck(e2e_check_kv_empty(data, WS, E2E_DISCORD_ID), "zero KV files written by connect_discord")
+
+  // MESSAGE_CREATE -> structured `message` event with claimed author & channel.
+  let msg_create = "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":8,\"d\":{\"id\":\"555666777\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333444555\",\"bot\":false},\"content\":\"hi from discord\"}}"
+  ck(d.frame(conn, msg_create) is Ok(_), "MESSAGE_CREATE handled")
+  let mut saw_msg = false
+  for ev in events {
+    if ev.event_type == "message" && proto::jstr_or(ev.payload, "messageId", "") == "555666777" && proto::jstr_or(ev.payload, "text", "") == "hi from discord" {
+      saw_msg = true
+      ck(ev.author == "plugin:" + E2E_DISCORD_ID + ":333444555", "claimed author formatted")
+    }
+    ck(!proto::json_echoes_secret([E2E_DISCORD_TOK], ev.payload), "secret leaked into discord event")
+  }
+  ck(saw_msg, "structured MESSAGE_CREATE event emitted")
+
+  // OP_CONNECT_POST returns messageId and injects Authorization: Bot <token>.
+  match d.post_v2(ConnectPostReq::{ channel: "222333444", thread_id: "", reply_to: "", text: "pong", card: "", attachments: [].to_imm() }) {
+    Ok(res) => ck(res.message_id == "999888777", "discord POST returned messageId: " + res.message_id)
+    Err(e) => panic("discord POST failed: " + e)
+  }
+  ck(http_auths.contains("Bot " + E2E_DISCORD_TOK), "discord REST Authorization header injected")
+
+  // Resident instance reused across start, frames, timer, and post_v2.
+  ck(d.compile_count == 1 && d.init_count == 1, "single resident Wasm instance used")
+
+  // WS_CLOSED 4004 -> stopped_auth, no reconnect scheduled.
+  d.dropped(conn, code=4004, reason="Authentication failed.")
+  ck(d.auth_stopped && d.last_status == "stopped_auth", "4004 halted driver with stopped_auth")
+  ck(d.next_due() < 0L, "no reconnect after 4004")
+  c.now = 999999L
+  d.fire_due()
+  ck(d.conns().length() == 0, "still no reconnect after clock advance")
+
+  // Stateless OP_CONNECT_VERIFY via PluginTools::connect_verify.
+  set_station_alpha_for_test(Some(true))
+  let vdata = temp_data("e2e-discord-verify")
+  cv2_install_plugin(vdata, m_text, wasm)
+  let vtools = PluginTools::new(vdata, SyncBox::new())
+  match vtools.connect_verify(WS, reg::SafeModePolicy::Open, E2E_DISCORD_ID, proto::obj([]), "en", env) {
+    Ok(j) => {
+      ck(proto::jbool(j, "ok") == Some(true), "discord verify ok: " + proto::json_text(j))
+      ck(proto::jstr_or(j, "botId", "") == "111000111" && proto::jstr_or(j, "botName", "") == "monoid-bot" && proto::jstr_or(j, "fingerprint", "") == "discord:111000111", "discord verify canonical fields exact")
+      ck(!proto::json_echoes_secret([E2E_DISCORD_TOK], j), "secret leaked into verify output")
+    }
+    Err(e) => panic("discord connect_verify failed: " + e)
+  }
+  set_station_alpha_for_test(None)
+}
+
+// 2. Real `connect_telegram.wasm`: OP_CONNECT_VERIFY (`url_path` secret) -> OP_CONNECT_START (`getMe`
+//    + non-blocking `getUpdates` long-poll delivering message + callbackQuery + `answerCallbackQuery`
+//    + KV offset persistence) -> OP_CONNECT_POST (`bodyFile` multipart upload) ->
+//    OP_CONNECT_MEDIA_DOWNLOAD (`getFile` + `stage_media`).
+test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback, multipart POST, stage_media" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_telegram")
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = e2e_manifest_text("connect_telegram")
+  let m = e2e_manifest("connect_telegram")
+  ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm is stale: copy the example's build")
+  ck(proto::connect_v2(m), "connect_telegram must be v1alpha2")
+
+  let data = temp_data("e2e-telegram")
+  let hooks = disk_media_hooks(data)
+  let src_bytes = "FAKE-PNG-BYTES-123456".to_bytes()
+  ck(station_sys::write_file_atomic(data + "/out-photo", src_bytes, mode=384), "wrote source upload file")
+
+  let got_urls : Mutex[Array[String]] = Mutex::new([])
+  let got_bodies : Mutex[Array[String]] = Mutex::new([])
+  let got_cts : Mutex[Array[String]] = Mutex::new([])
+  let c = TestClock::{ now: 20000L }
+  let stop = host_runtime::CancelToken::new()
+  let sec = e2e_secret("bot_token", E2E_TG_TOK)
+  let net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+    send: fn(ask, _ms) {
+      got_urls.with_lock(fn(xs) { xs.push(ask.url) })
+      let body_s = match ask.body { Some(b) => b.to_string(), None => "" }
+      got_bodies.with_lock(fn(xs) { xs.push(body_s) })
+      let mut ct = ""
+      for h in ask.headers {
+        if proto::ascii_lower(h.name) == "content-type" {
+          ct = h.value
+        }
+      }
+      got_cts.with_lock(fn(xs) { xs.push(ct) })
+      if ask.url.ends_with("/getMe") {
+        let resp = "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      } else if ask.url.ends_with("/answerCallbackQuery") {
+        let resp = "{\"ok\":true,\"result\":true}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      } else if ask.url.ends_with("/sendPhoto") {
+        let resp = "{\"ok\":true,\"result\":{\"message_id\":77}}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      } else if ask.url.ends_with("/getFile") {
+        let resp = "{\"ok\":true,\"result\":{\"file_id\":\"F1\",\"file_path\":\"photos/file_7.png\"}}"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      } else if ask.url.contains("/file/bot" + E2E_TG_TOK + "/photos/file_7.png") {
+        let resp = "DOWNLOADED-IMAGE-DATA"
+        Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      } else {
+        let resp = "{\"ok\":true,\"result\":{}}"
+        Ok(answer_of(["HTTP/1.1 404 Not Found\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+      }
+    },
+  }
+  let env = CallEnv::{ secret: sec, net, stop, now_ms: 20000L, clock: fn() { c.now } }
+
+  // 2a. Stateless OP_CONNECT_VERIFY injects url_path secret and never echoes it.
+  set_station_alpha_for_test(Some(true))
+  let vdata = temp_data("e2e-tg-verify")
+  cv2_install_plugin(vdata, m_text, wasm)
+  let vtools = PluginTools::new(vdata, SyncBox::new())
+  match vtools.connect_verify(WS, reg::SafeModePolicy::Open, E2E_TG_ID, proto::obj([]), "en", env) {
+    Ok(j) => {
+      ck(proto::jbool(j, "ok") == Some(true), "telegram verify ok: " + proto::json_text(j))
+      ck(proto::jstr_or(j, "botId", "") == "4200" && proto::jstr_or(j, "botName", "") == "@monoid_tg_bot" && proto::jstr_or(j, "fingerprint", "") == "telegram:4200", "telegram verify canonical fields exact")
+      ck(!proto::json_echoes_secret([E2E_TG_TOK], j), "secret leaked into telegram verify output")
+    }
+    Err(e) => panic("telegram connect_verify failed: " + e)
+  }
+  let urls_after_v = got_urls.with_lock(fn(xs) { xs.to_imm().to_array() })
+  ck(urls_after_v.contains("https://api.telegram.org/bot" + E2E_TG_TOK + "/getMe"), "url_path secret injected for verify")
+  set_station_alpha_for_test(None)
+
+  // 2b. Full resident driver run: START -> getMe -> non-blocking getUpdates -> message + callbackQuery ->
+  //     POST multipart bodyFile (`sendPhoto`) -> MEDIA_DOWNLOAD (`getFile` + `stage_media`).
+  let async_ch : Channel[AsyncHttpJob] = Channel::new(8)
+  let inbox = ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let got_events : Mutex[Array[(String, String, String)]] = Mutex::new([])
+  let post_res_ch : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let media_res_ch : Channel[Result[ConnectMediaResult, String]] = Channel::new(1)
+  let wasm_imm = wasm.to_imm()
+  let m_text_imm = m_text
+  let data_s = data
+  let sha_s = sha
+
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let c_t = TestClock::{ now: 20000L }
+      let m_t = match proto::parse_manifest(m_text_imm) { Ok(v) => v; Err(_) => panic("manifest") }
+      let sec_t = e2e_secret("bot_token", E2E_TG_TOK)
+      let net_t = Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          got_urls.with_lock(fn(xs) { xs.push(ask.url) })
+          let body_s = match ask.body { Some(b) => b.to_string(), None => "" }
+          got_bodies.with_lock(fn(xs) { xs.push(body_s) })
+          let mut ct = ""
+          for h in ask.headers {
+            if proto::ascii_lower(h.name) == "content-type" { ct = h.value }
+          }
+          got_cts.with_lock(fn(xs) { xs.push(ct) })
+          if ask.url.ends_with("/getMe") {
+            let resp = "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"
+            Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+          } else if ask.url.ends_with("/answerCallbackQuery") {
+            let resp = "{\"ok\":true,\"result\":true}"
+            Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+          } else if ask.url.ends_with("/sendPhoto") {
+            let resp = "{\"ok\":true,\"result\":{\"message_id\":77}}"
+            Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+          } else if ask.url.ends_with("/getFile") {
+            let resp = "{\"ok\":true,\"result\":{\"file_id\":\"F1\",\"file_path\":\"photos/file_7.png\"}}"
+            Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+          } else if ask.url.contains("/file/bot" + E2E_TG_TOK + "/photos/file_7.png") {
+            let resp = "DOWNLOADED-IMAGE-DATA"
+            Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
+          } else {
+            Ok(answer_of(["HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\n\r\n{}"], fn() { () }))
+          }
+        },
+      }
+      let env_t = CallEnv::{ secret: sec_t, net: net_t, stop, now_ms: 20000L, clock: fn() { c_t.now } }
+      let d_t = ConnectDriver::new(
+        PluginTools::new(data_s, SyncBox::new()),
+        WS,
+        E2E_TG_ID,
+        m_t,
+        sha_s,
+        wasm_imm.to_bytes(),
+        FakeWire::new().wire(),
+        env_t,
+        fn(_msg) { () },
+        on_event=Some(fn(ev) {
+          ck(!proto::json_echoes_secret([E2E_TG_TOK], ev.payload), "secret leaked into telegram event")
+          got_events.with_lock(fn(xs) {
+            xs.push((ev.event_type, ev.author, proto::json_text(ev.payload)))
+          })
+          Ok(())
+        }),
+        media=Some(disk_media_hooks(data_s)),
+        async_transport=Some(async_ch),
+      )
+      d_t.run(inbox, stop, drained)
+    })
+
+    // First long-poll `getUpdates` is dispatched non-blockingly after `getMe`.
+    let job0 = match async_ch.recv() { Some(j) => j; None => panic("missing initial getUpdates poll") }
+    ck(job0.requests.length() == 1, "expected 1 long-poll request")
+    let poll_req = job0.requests[0]
+    ck(poll_req.url == "https://api.telegram.org/bot" + E2E_TG_TOK + "/getUpdates" && poll_req.is_url_path_secret && poll_req.timeout_ms == 60000L, "non-blocking getUpdates request shape")
+
+    // Deliver update 100 (message with inbound photo attachment) + update 101 (callback_query).
+    let updates = "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"hello tg\",\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}},{\"update_id\":101,\"callback_query\":{\"id\":\"cb-1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":55,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}},\"data\":\"sf:0\"}}]}"
+    finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(poll_req.id, 200, [], updates)], [].to_imm())
+
+    // Next long-poll carries persisted offset = 102!
+    let job1 = match async_ch.recv() { Some(j) => j; None => panic("missing second getUpdates poll") }
+    let body1 = match job1.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+    ck(job1.requests.length() == 1 && body1.contains("\"offset\":102"), "offset persisted to 102: " + body1)
+
+    // Extract the exact inbound attachment ref emitted by the plugin and feed it into media_download!
+    let emitted_ref = got_events.with_lock(fn(xs) {
+      let mut out = ""
+      for ev in xs {
+        if ev.0 == "message" {
+          match proto::parse_json(ev.2) {
+            Ok(j) => {
+              let atts = proto::jarr(j, "attachments")
+              if atts.length() > 0 {
+                out = proto::jstr_or(atts[0], "ref", "")
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      out
+    })
+    ck(emitted_ref == "tg-file:F1", "inbound attachment emitted tg-file:F1 ref: " + emitted_ref)
+
+    // While job1 is held open, OP_CONNECT_POST with `bodyFile` multipart upload completes immediately!
+    let att_json = "{\"fileId\":\"out-photo\",\"name\":\"photo.png\",\"contentType\":\"image/png\",\"size\":21}"
+    inbox.post_v2(
+      ConnectPostReq::{ channel: "-1001", thread_id: "", reply_to: "", text: "look!", card: "", attachments: [att_json].to_imm() },
+      post_res_ch,
+    )
+    match post_res_ch.recv() {
+      Some(Ok(r)) => ck(r.message_id == "77", "telegram multipart POST returned messageId 77: " + r.message_id)
+      Some(Err(e)) => panic("telegram multipart POST failed: " + e)
+      None => panic("missing POST response")
+    }
+
+    // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD consumes the exact emitted `tg-file:F1` ref!
+    inbox.media_download("{\"ref\":\"" + emitted_ref + "\"}", "1048576", media_res_ch)
+    match media_res_ch.recv() {
+      Some(Ok(mr)) => {
+        let want = "DOWNLOADED-IMAGE-DATA".to_bytes()
+        ck(mr.size == want.length().to_int64() && mr.sha256 == crypto::sha256_hex(want) && mr.content_type == "image/png", "media_download staged exact metadata")
+        match station_sys::read_file_strict_capped(data_s + "/" + mr.media_handle, 1024L) {
+          Ok(b) => ck(b.to_string() == "DOWNLOADED-IMAGE-DATA", "staged bytes on disk match")
+          Err(_) => panic("staged file missing on disk")
+        }
+      }
+      Some(Err(e)) => panic("telegram media_download failed: " + e)
+      None => panic("missing media_download response")
+    }
+
+    // Stop cleanly while job1 is blocked.
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    ck(drained.recv() == Some(E2E_TG_ID), "telegram driver drained cleanly")
+  })
+
+  // Verify KV offset was persisted to disk as 102.
+  let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(1L, "tg:offset")) is proto::AsyncResult::KvValue(1L, Some("102")), "KV tg:offset persisted as 102")
+
+  // Verify structured events and outbound requests.
+  let evs = got_events.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let mut saw_connected = false
+  let mut saw_msg = false
+  let mut saw_cb = false
+  for ev in evs {
+    if ev.0 == "status" && ev.2.contains("\"connected\"") { saw_connected = true }
+    if ev.0 == "message" && ev.2.contains("hello tg") {
+      saw_msg = true
+      ck(ev.1 == "plugin:" + E2E_TG_ID + ":9001", "tg message author exact")
+    }
+    if ev.0 == "card.answered" && ev.2.contains("\"cardId\":\"55\"") {
+      saw_cb = true
+      ck(ev.1 == "plugin:" + E2E_TG_ID + ":9001", "tg callback author exact")
+    }
+  }
+  ck(saw_connected && saw_msg && saw_cb, "expected connected + message + card.answered events")
+
+  let urls = got_urls.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let bodies = got_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let cts = got_cts.with_lock(fn(xs) { xs.to_imm().to_array() })
+  ck(urls.contains("https://api.telegram.org/bot" + E2E_TG_TOK + "/answerCallbackQuery"), "answerCallbackQuery called with url_path secret")
+  ck(urls.contains("https://api.telegram.org/bot" + E2E_TG_TOK + "/sendPhoto"), "sendPhoto called with url_path secret")
+  ck(urls.contains("https://api.telegram.org/bot" + E2E_TG_TOK + "/getFile"), "getFile called with url_path secret")
+  ck(urls.contains("https://api.telegram.org/file/bot" + E2E_TG_TOK + "/photos/file_7.png"), "stage_media downloaded with url_path secret")
+  let mut saw_mp = false
+  for i in 0..<cts.length() {
+    if cts[i].starts_with("multipart/form-data; boundary=----monoid-") && bodies[i].contains("FAKE-PNG-BYTES-123456") {
+      saw_mp = true
+    }
+  }
+  ck(saw_mp, "multipart bodyFile payload sent with CSPRNG boundary")
+  let _ = hooks
+}

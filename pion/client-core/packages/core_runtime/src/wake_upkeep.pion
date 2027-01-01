@@ -10,10 +10,12 @@ struct DeviceWake {
   mut slot_md_more : Bool
   mut more : Bool
   mut due : Option[Int64]
+  mut open_gave : Int
+  mut open_gave_from : Int64
 }
 
 fn DeviceWake::new() -> DeviceWake {
-  DeviceWake::{ started: -1L, draining: false, pending: false, opened: false, upkeep: 0, upkeep_slots: 0, slot_md_more: false, more: false, due: None }
+  DeviceWake::{ started: -1L, draining: false, pending: false, opened: false, upkeep: 0, upkeep_slots: 0, slot_md_more: false, more: false, due: None, open_gave: 0, open_gave_from: 0L }
 }
 
 // Only a time slice can suspend a pass. A message can cancel a walk or replace the slots

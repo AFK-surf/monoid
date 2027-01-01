@@ -1,0 +1,950 @@
+// Zero-copy media, loopback test network/WS adapters, and outbound bridges for the
+// built-in Slack plugin bridge (`builtin_slack.pion`).
+// Split from `builtin_slack.pion` to keep both files well under the 800-line guideline.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn slack_is_trusted_plugin_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "slack.com" || h.ends_with(".slack.com") || h.ends_with(".slack-edge.com")
+}
+
+fn builtin_slack_api_override() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_SLACK_API") {
+    Some(v) => host_connects::slack_api_override(v)
+    None => None
+  }
+}
+
+/// Resolves the Slack Web API base URL through the single validation boundary:
+/// unset/blank -> official `https://slack.com/api`; valid loopback -> normalized URL;
+/// invalid or non-loopback -> `Err(reason)` (never falls back to `host_connects::slack_base_url`).
+pub fn builtin_slack_api_base(_w : World) -> Result[String, String] {
+  host_connects::resolve_slack_api_base(station_sys::env_get("STILLFAIL_SLACK_API"))
+}
+
+fn builtin_slack_rewrite_url(url : String, target_base : String) -> String {
+  let api_prefix = "https://slack.com/api"
+  if url.starts_with(api_prefix) {
+    return target_base + url.slice(api_prefix.length(), url.length())
+  }
+  match proto::parse_url(url) {
+    Ok(u) => {
+      let origin_end = match proto::parse_url(target_base) {
+        Ok(tb) => {
+          let port_s = if (tb.scheme == "http" && tb.port == 80) || (tb.scheme == "https" && tb.port == 443) { "" } else { ":" + tb.port.to_string() }
+          tb.scheme + "://" + tb.host + port_s
+        }
+        Err(_) => target_base
+      }
+      let q = if u.query != "" { "?" + u.query } else { "" }
+      origin_end + u.path + q
+    }
+    Err(_) => url
+  }
+}
+
+fn slack_is_loopback_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "127.0.0.1" || h == "localhost" || h == "[::1]" || h == "::1"
+}
+
+fn slack_strip_brackets(host : String) -> String {
+  if host.starts_with("[") && host.ends_with("]") && host.length() > 2 {
+    host.slice(1, host.length() - 1)
+  } else {
+    host
+  }
+}
+
+let SLACK_LOOPBACK_WS_TARGETS : Mutex[Map[String, (String, String, Int)]] = Mutex::new(Map::new())
+
+fn slack_record_loopback_ws_target(key : String, scheme : String, host : String, port : Int) -> Unit {
+  SLACK_LOOPBACK_WS_TARGETS.with_lock(fn(mp) {
+    if mp.length() >= 64 { mp.clear() }
+    mp.set(key, (scheme, host, port))
+  })
+}
+
+fn slack_lookup_loopback_ws_target(key : String) -> Option[(String, String, Int)] {
+  SLACK_LOOPBACK_WS_TARGETS.with_lock(fn(mp) { mp.get(key) })
+}
+
+fn builtin_slack_tap_answer(
+  ans : host_plugins::HttpAnswer,
+  transform : (String, Int) -> Bytes,
+  on_head~ : (host_plugins::HttpHead) -> Unit = fn(_h) { () },
+) -> host_plugins::HttpAnswer {
+  let buf : Mutex[Array[String]] = Mutex::new([])
+  let status_seen = AtomicInt::new(0)
+  let total = AtomicInt::new(0)
+  let done = AtomicInt::new(0)
+  let overflow = AtomicInt::new(0)
+  let drain = fn(ms : Int, use_poll : Bool) -> Result[Option[Bytes], String] {
+    if done.load() != 0 { return Ok(None) }
+    while true {
+      let chunk = if use_poll { (ans.read_poll)(ms)? } else { (ans.read)(ms)? }
+      match chunk {
+        Some(b) => {
+          if overflow.load() != 0 { return Ok(Some(b)) }
+          let next_len = total.fetch_add(b.length()) + b.length()
+          if next_len > 65536 {
+            overflow.store(1)
+            let prev = buf.with_lock(fn(xs) {
+              let out = xs.join("")
+              xs.clear()
+              out
+            })
+            let pb = prev.to_bytes()
+            let merged = Bytes::new(pb.length() + b.length())
+            for i in 0..<pb.length() { merged[i] = pb[i] }
+            for i in 0..<b.length() { merged[pb.length() + i] = b[i] }
+            return Ok(Some(merged))
+          }
+          let s = b.to_string()
+          buf.with_lock(fn(xs) { xs.push(s) })
+        }
+        None => {
+          done.store(1)
+          if overflow.load() != 0 { return Ok(None) }
+          let whole = buf.with_lock(fn(xs) {
+            let out = xs.join("")
+            xs.clear()
+            out
+          })
+          return Ok(Some(transform(whole, status_seen.load())))
+        }
+      }
+    }
+    Ok(None)
+  }
+  host_plugins::HttpAnswer::{
+    head: fn(ms) {
+      let h = (ans.head)(ms)?
+      status_seen.store(h.status)
+      on_head(h)
+      Ok(h)
+    },
+    read: fn(ms) { drain(ms, false) },
+    read_poll: fn(ms) { drain(ms, true) },
+    close: ans.close,
+  }
+}
+
+fn builtin_slack_rewrite_open_answer(
+  ans : host_plugins::HttpAnswer,
+  _base_origin : String,
+  on_head~ : (host_plugins::HttpHead) -> Unit = fn(_h) { () },
+) -> host_plugins::HttpAnswer {
+  builtin_slack_tap_answer(ans, fn(raw : String, _status : Int) -> Bytes {
+    match base_codec::json_parse(raw) {
+      Ok(Obj(fields)) => {
+        let mut changed = false
+        let next : Array[(String, base_codec::Json)] = []
+        for pair in fields {
+          if pair.0 == "url" {
+            match pair.1 {
+              Str(s) =>
+              match proto::parse_url(s) {
+                Ok(u) if (u.scheme == "ws" || u.scheme == "wss") && slack_is_loopback_host(u.host) => {
+                  let q = if u.query != "" { "?" + u.query } else { "" }
+                  let key = u.path + q
+                  slack_record_loopback_ws_target(key, u.scheme, slack_strip_brackets(u.host), u.port)
+                  next.push(("url", base_codec::json_str("wss://wss-primary.slack.com" + key)))
+                  changed = true
+                }
+                _ => next.push(pair)
+              }
+              _ => next.push(pair)
+            }
+          } else {
+            next.push(pair)
+          }
+        }
+        if changed { base_codec::json_stringify(base_codec::json_obj(next)).to_bytes() } else { raw.to_bytes() }
+      }
+      _ => raw.to_bytes()
+    }
+  }, on_head=on_head)
+}
+
+/// Net adapter for built-in Slack: uses `host_plugins::system_net` in production, or rewrites
+/// trusted Slack requests to validated loopback `STILLFAIL_SLACK_API` in tests.
+/// Fails closed if `STILLFAIL_SLACK_API` is set to a non-loopback or invalid URL (never falls back
+/// to `host_connects::slack_base_url`). Records Slack HTTP `Date` headers for `slack-stop` clock
+/// offset tracking and invokes `on_auth_test` on 2xx `/auth.test` before `apps.connections.open`.
+pub fn builtin_slack_net(
+  wake : Int,
+  via : (String) -> String,
+  on_auth_test~ : (String) -> Unit = fn(_raw) { () },
+  connect_id~ : String = "",
+  clock~ : () -> Int64 = host_plugins::wall_clock,
+) -> Result[host_plugins::Net, String] {
+  let resolved = host_connects::resolve_slack_api_base(station_sys::env_get("STILLFAIL_SLACK_API"))?
+  let record_date = fn(h : host_plugins::HttpHead) -> Unit {
+    if connect_id != "" {
+      let d = slack_extract_http_date(h.headers)
+      if d != "" {
+        let _ = host_connects::slack_record_http_date(connect_id, d, clock())
+      }
+    }
+  }
+  if resolved == "https://slack.com/api" {
+    let base_net = host_plugins::system_net(wake, via)?
+    return Ok(host_plugins::Net::{
+      via: base_net.via,
+      resolve: base_net.resolve,
+      send: fn(ask, ms) {
+        let ans = (base_net.send)(ask, ms)?
+        if ask.url.ends_with("/auth.test") {
+          Ok(builtin_slack_tap_answer(ans, fn(raw, st) {
+            if st == 0 || (st >= 200 && st < 300) { on_auth_test(raw) }
+            raw.to_bytes()
+          }, on_head=record_date))
+        } else if connect_id != "" {
+          Ok(host_plugins::HttpAnswer::{
+            head: fn(hms) {
+              let h = (ans.head)(hms)?
+              record_date(h)
+              Ok(h)
+            },
+            read: ans.read,
+            read_poll: ans.read_poll,
+            close: ans.close,
+          })
+        } else {
+          Ok(ans)
+        }
+      },
+    })
+  }
+  let base_origin = resolved
+  if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
+  Ok(host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(host, _ms) {
+      if slack_is_trusted_plugin_host(host) {
+        Ok(["23.21.0.1"])
+      } else {
+        Err("builtin slack only connects to trusted slack hosts")
+      }
+    },
+    send: fn(ask, _ms) {
+      match proto::parse_url(ask.url) {
+        Ok(u) if slack_is_trusted_plugin_host(u.host) => {
+          let rewritten = builtin_slack_rewrite_url(ask.url, base_origin)
+          let ans = host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)?
+          if ask.url.ends_with("/apps.connections.open") {
+            Ok(builtin_slack_rewrite_open_answer(ans, base_origin, on_head=record_date))
+          } else if ask.url.ends_with("/auth.test") {
+            Ok(builtin_slack_tap_answer(ans, fn(raw, st) {
+              if st == 0 || (st >= 200 && st < 300) { on_auth_test(raw) }
+              raw.to_bytes()
+            }, on_head=record_date))
+          } else if connect_id != "" {
+            Ok(host_plugins::HttpAnswer::{
+              head: fn(hms) {
+                let h = (ans.head)(hms)?
+                record_date(h)
+                Ok(h)
+              },
+              read: ans.read,
+              read_poll: ans.read_poll,
+              close: ans.close,
+            })
+          } else {
+            Ok(ans)
+          }
+        }
+        _ => Err("builtin slack refused untrusted url")
+      }
+    },
+  })
+}
+
+let SLACK_LIVE_CONN_HANDLES : Mutex[Map[Int64, (Int64, Mutex[Bool])]] = Mutex::new(Map::new())
+let SLACK_LIVE_NEXT_CONN : AtomicInt = AtomicInt::new(1)
+
+struct SlackInt64Cell {
+  mut inner : Int64
+}
+
+pub struct SlackStrCell {
+  mut inner : String
+}
+
+pub struct SlackLiveHostCtx {
+  pub data : String
+  pub api_base : String
+  pub connect_id : String
+  pub workspace : String
+  pub ambient_triage : Bool
+  pub bind_runtime : String
+  pub bind_profile : String
+  pub bot_token : String
+  pub app_token : String
+  pub team_slot : Mutex[SlackStrCell]
+  pub inbound : Channel[host_connects::ConnectInboundEvent]
+}
+
+fn slack_host_ctx_cfg(ctx : SlackLiveHostCtx) -> host_connects::LiveConnectConfig {
+  host_connects::LiveConnectConfig::{
+    id: ctx.connect_id,
+    name: "",
+    bot_name: "",
+    kind: "slack",
+    workspace: ctx.workspace,
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "multi-session",
+    require_mention: false,
+    ambient_triage: ctx.ambient_triage,
+    bind_runtime: ctx.bind_runtime,
+    bind_profile: ctx.bind_profile,
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: ctx.app_token,
+    slack_bot_token: ctx.bot_token,
+    feishu_app_id: "",
+    feishu_app_secret: "",
+    feishu_domain: "",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_shared: false,
+    feishu_bot_open_id: "",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "",
+    weixin_bot_id: "",
+    weixin_base_url: "",
+    weixin_cdn_base_url: "",
+    weixin_user_id: "",
+    weixin_bot_name: "",
+    weixin_route_tag: "",
+    telegram_bot_token: "",
+    telegram_bot_id: "",
+    telegram_username: "",
+    telegram_bot_name: "",
+    telegram_users: [],
+    plugin_id: "",
+    plugin_config_json: "{}",
+    plugin_bot_name: "",
+    plugin_bot_id: "",
+    plugin_secret_ref: "",
+    plugin_secrets: Map::new(),
+    weixin_binding_id: "",
+    owner_email: "",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+fn slack_dispatch_host_frame(w : World, stop : host_runtime::CancelToken, ctx : SlackLiveHostCtx, raw : String, ack_ws : (String, Option[base_codec::Json]) -> Unit) -> Unit {
+  let tid = ctx.team_slot.with_lock(fn(c) { c.inner })
+  match base_codec::json_parse(raw) {
+    Ok(msg) => {
+      let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
+      let cfg = slack_host_ctx_cfg(ctx)
+      if mtype == "slash_commands" {
+        host_connects::slack_handle_slash_with_ack(w, stop, ack_ws, ctx.api_base, ctx.data, cfg, msg)
+      } else if mtype == "interactive" {
+        host_connects::slack_handle_interactive_with_ack(w, stop, ack_ws, ctx.api_base, ctx.data, cfg, tid, msg, ctx.inbound)
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+fn slack_masked_ctrl_frame(opcode : Int) -> Bytes {
+  let b = Bytes::new(6)
+  b[0] = (0x80 | (opcode & 0x0F)).to_byte()
+  b[1] = (0x80).to_byte()
+  let seed = clock_monotonic_us() ^ (opcode.to_int64() << 17)
+  b[2] = ((seed >> 0) & 0xFFL).to_int().to_byte()
+  b[3] = ((seed >> 8) & 0xFFL).to_int().to_byte()
+  b[4] = ((seed >> 16) & 0xFFL).to_int().to_byte()
+  b[5] = ((seed >> 24) & 0xFFL).to_int().to_byte()
+  b
+}
+
+pub fn builtin_slack_send_conn_text(conn : Int64, payload : String, wake : Int) -> Unit {
+  let pair = SLACK_LIVE_CONN_HANDLES.with_lock(fn(mp) { mp.get(conn) })
+  match pair {
+    Some((h, wmu)) =>
+    match host_plugins::payload_frame(payload, false) {
+      Ok(f) => { let _ = slack_ws_write_locked(h, wmu, f, wake, 5000) }
+      Err(_) => ()
+    }
+    None => ()
+  }
+}
+
+fn slack_ws_write_locked(h : Int64, mu : Mutex[Bool], frame : Bytes, wake : Int, ms : Int) -> Result[Unit, String] {
+  let _ = mu.lock()
+  let res = host_native::sock_write(h, frame, wake, ms)
+  mu.unlock()
+  res
+}
+
+fn slack_ws_ack_frame(h : Int64, mu : Mutex[Bool], wake : Int, eid : String, payload : Option[base_codec::Json]) -> Unit {
+  if eid == "" { return }
+  let fields : Array[(String, base_codec::Json)] = [("envelope_id", base_codec::json_str(eid))]
+  match payload {
+    Some(p) => fields.push(("payload", p))
+    None => ()
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj(fields))
+  match host_plugins::payload_frame(raw, false) {
+    Ok(f) => {
+      let _ = slack_ws_write_locked(h, mu, f, wake, 5000)
+    }
+    Err(_) => ()
+  }
+}
+
+fn slack_open_on_handle(h : Int64, wake : Int, req : String, key : String, left : () -> Result[Int, String]) -> Result[String, String] {
+  host_native::sock_write(h, req.to_bytes(), wake, left()?)?
+  let sb = StringBuilder::new()
+  while true {
+    let piece = host_native::sock_read(h, wake, left()?)?
+    if piece.length() == 0 {
+      return Err("the server ended the connection before upgrading it")
+    }
+    sb.write_string(piece.to_string())
+    let got = sb.to_string()
+    match host_plugins::upgrade_answered(got, key)? {
+      Some(at) => return Ok(got.slice(at, got.length()))
+      None => ()
+    }
+  }
+  Err("unreachable")
+}
+
+/// WebSocket wire adapter for built-in Slack that shares a per-connection `Mutex[Bool]`
+/// across `Wire.send`, `Wire.close`, keepalive Ping frames, and interactive ACK frames so
+/// concurrent writers never interleave bytes on the TLS socket.
+pub fn builtin_slack_live_wire(
+  wake : Int,
+  via : (String) -> String,
+  secret : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
+  clock : () -> Int64,
+  reader : (Int64, Int64, Mutex[Bool], String) -> Unit,
+  ack_gate~ : Option[SlackAckGate] = None,
+) -> host_plugins::Wire {
+  let (ov_override, eff_via, eff_resolve, eff_dial) = match builtin_slack_api_override() {
+    Some(base_origin) =>
+    match proto::parse_url(base_origin) {
+      Ok(u) => {
+        let (ov_scheme, ov_host, ov_port) = (if u.scheme == "https" { "wss" } else { "ws" }, slack_strip_brackets(u.host), u.port)
+        let ca = host_plugins::env_ca().unwrap_or("")
+        (
+          Some((ov_scheme, ov_host, ov_port)),
+          fn(_u : String) { "" },
+          fn(host : String, _ms : Int) -> Result[Array[String], String] {
+            if slack_is_trusted_plugin_host(host) { Ok(["23.21.0.1"]) } else { Err("builtin slack only dials slack hosts") }
+          },
+          fn(ip : String, port : Int, sni : String, _proxy : String, ms : Int) -> Result[Int64, String] {
+            if ip.starts_with("wss|") {
+              host_native::sock_tls_dial(ip.slice(4, ip.length()), port, sni, ca, wake, ms)
+            } else if ip.starts_with("ws|") {
+              host_native::sock_dial(ip.slice(3, ip.length()), port, wake, ms)
+            } else {
+              let target_port = if port == 443 { ov_port } else { port }
+              if ov_scheme == "wss" {
+                host_native::sock_tls_dial(ov_host, target_port, sni, ca, wake, ms)
+              } else {
+                host_native::sock_dial(ov_host, target_port, wake, ms)
+              }
+            }
+          },
+        )
+      }
+      Err(_) => {
+        let ca = host_plugins::env_ca().unwrap_or("")
+        (
+          None,
+          via,
+          fn(host : String, ms : Int) -> Result[Array[String], String] { host_native::lookup_all_timeout(host, ms) },
+          fn(ip : String, port : Int, sni : String, proxy : String, ms : Int) -> Result[Int64, String] {
+            host_native::sock_tls_dial(ip, port, sni, ca, wake, ms, proxy=proxy)
+          },
+        )
+      }
+    }
+    None => {
+      let ca = host_plugins::env_ca().unwrap_or("")
+      (
+        None,
+        via,
+        fn(host : String, ms : Int) -> Result[Array[String], String] { host_native::lookup_all_timeout(host, ms) },
+        fn(ip : String, port : Int, sni : String, proxy : String, ms : Int) -> Result[Int64, String] {
+          host_native::sock_tls_dial(ip, port, sni, ca, wake, ms, proxy=proxy)
+        },
+      )
+    }
+  }
+  host_plugins::Wire::{
+    open: fn(m, url, secret_ref, given, deadline) {
+      let t = host_plugins::ws_target(m, url, secret_ref, eff_via, eff_resolve, secret, given)?
+      let key = host_plugins::new_key()
+      let req = match host_plugins::upgrade_request(t, key) {
+        Ok(r) => r
+        Err(e) => return Err(proto::policy_err("ws_handshake", e))
+      }
+      let left = fn() -> Result[Int, String] {
+        let ms = deadline - clock()
+        if ms <= 0L { Err("the socket took too long to open") } else { Ok(ms.to_int()) }
+      }
+      let mut why = "cannot connect to " + t.url.host
+      let (dial_ips, dial_port) = match ov_override {
+        Some((ov_scheme, ov_host, ov_port)) => {
+          let q = if t.url.query != "" { "?" + t.url.query } else { "" }
+          let (ts, th, tp) = match slack_lookup_loopback_ws_target(t.url.path + q) {
+            Some(found) => found
+            None => (ov_scheme, ov_host, ov_port)
+          }
+          ([ts + "|" + th], tp)
+        }
+        None => (if t.proxy != "" { [t.url.host] } else { t.ips }, t.url.port)
+      }
+      for ip in dial_ips {
+        let ms = match left() {
+          Ok(ms) => ms
+          Err(e) => return Err(proto::policy_err("timeout", e))
+        }
+        let h = match eff_dial(ip, dial_port, t.url.host, t.proxy, ms) {
+          Ok(h) => h
+          Err(e) => {
+            why = e
+            continue
+          }
+        }
+        match slack_open_on_handle(h, wake, req, key, left) {
+          Ok(rest) => {
+            let conn = SLACK_LIVE_NEXT_CONN.fetch_add(1).to_int64()
+            let wmu : Mutex[Bool] = Mutex::new(true)
+            SLACK_LIVE_CONN_HANDLES.with_lock(fn(mp) { mp.set(conn, (h, wmu)) })
+            reader(conn, h, wmu, rest)
+            return Ok(conn)
+          }
+          Err(e) => {
+            host_native::sock_close(h)
+            return Err(proto::policy_err("ws_handshake", e))
+          }
+        }
+      }
+      Err(proto::policy_err("network", why))
+    },
+    send: fn(conn, payload, binary) {
+      if !binary {
+        match ack_gate {
+          Some(g) =>
+          match g.on_wasm_ack(conn, payload) {
+            SlackWasmAckOutcome::Held => return Ok(())
+            SlackWasmAckOutcome::DropNow => return Ok(())
+            SlackWasmAckOutcome::AllowNow | SlackWasmAckOutcome::NotDeferred => ()
+          }
+          None => ()
+        }
+      }
+      let pair = SLACK_LIVE_CONN_HANDLES.with_lock(fn(mp) { mp.get(conn) })
+      match pair {
+        Some((h, wmu)) => slack_ws_write_locked(h, wmu, host_plugins::payload_frame(payload, binary)?, wake, host_plugins::WS_OPEN_MS.to_int())
+        None => Err("no such connection")
+      }
+    },
+    close: fn(conn) {
+      let pair = SLACK_LIVE_CONN_HANDLES.with_lock(fn(mp) {
+        let got = mp.get(conn)
+        let _ = mp.remove(conn)
+        got
+      })
+      match pair {
+        Some((h, wmu)) => {
+          let _ = slack_ws_write_locked(h, wmu, slack_masked_ctrl_frame(8), wake, 1000)
+          host_native::sock_close(h)
+        }
+        None => ()
+      }
+    },
+  }
+}
+
+struct SlackOpenedLiveLink {
+  conn : Int64
+  h : Int64
+  wmu : Mutex[Bool]
+  first : String
+}
+
+fn slack_is_host_routed_frame(raw : String) -> Bool {
+  match base_codec::json_parse(raw) {
+    Ok(msg) => {
+      let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
+      if mtype == "slash_commands" { return true }
+      if mtype == "interactive" {
+        match base_codec::json_get(msg, "payload") {
+          Some(p) => {
+            let ptype = match base_codec::json_get(p, "type") { Some(Str(s)) => s; _ => "" }
+            if ptype == "block_suggestion" || ptype == "view_submission" { return true }
+            if ptype == "block_actions" && raw.length() > 40000 { return true }
+          }
+          None => ()
+        }
+      }
+      false
+    }
+    Err(_) => false
+  }
+}
+
+let SLACK_INTERACTIVE_QUEUE_CAP : Int = 32
+
+fn slack_enqueue_host_frame(
+  w : World,
+  iqueue : host_runtime::BoundedChan[String],
+  connect_id : String,
+  raw : String,
+) -> Bool {
+  if iqueue.try_send(raw) {
+    true
+  } else {
+    io_eprintln(w, "builtin slack " + connect_id + ": WARN interactive queue full (" + SLACK_INTERACTIVE_QUEUE_CAP.to_string() + "), dropped frame")
+    false
+  }
+}
+
+fn slack_read_live_link(
+  w : World,
+  sink : host_plugins::LinkSink,
+  conn : Int64,
+  conn_gen : Int64,
+  h : Int64,
+  wmu : Mutex[Bool],
+  wake : Int,
+  first : String,
+  stop : host_runtime::CancelToken,
+  host_ctx : SlackLiveHostCtx,
+  ping_ms : Int64,
+  stale_ms : Int64,
+  ack_gate : Option[SlackAckGate],
+) -> Unit {
+  let conn_stop = host_runtime::CancelToken::new()
+  let last_heard_ms : Mutex[SlackInt64Cell] = Mutex::new(SlackInt64Cell::{ inner: clock_monotonic_us() / 1000L })
+  let iqueue : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(SLACK_INTERACTIVE_QUEUE_CAP)
+  let ack_ws = fn(eid : String, payload : Option[base_codec::Json]) -> Unit {
+    slack_ws_ack_frame(h, wmu, wake, eid, payload)
+  }
+  match ack_gate {
+    Some(g) => g.set_live_conn(conn, conn_gen)
+    None => ()
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-keepalive", fn(_ks : Scope) -> Unit {
+      let live = host_connects::SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
+      while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+        let now = clock_monotonic_us() / 1000L
+        let heard = last_heard_ms.with_lock(fn(c) { c.inner })
+        live.on_heard(heard)
+        match live.step(now) {
+          host_connects::SlackLivenessAction::StaleDisconnect => {
+            host_native::sock_close(h)
+            return
+          }
+          host_connects::SlackLivenessAction::SendPing => {
+            match slack_ws_write_locked(h, wmu, slack_masked_ctrl_frame(9), wake, 5000) {
+              Ok(()) => ()
+              Err(_) => {
+                host_native::sock_close(h)
+                return
+              }
+            }
+          }
+          host_connects::SlackLivenessAction::Wait(ms) => {
+            builtin_connect_sleep_cancellable(conn_stop, stop, ms.to_int64())
+          }
+        }
+      }
+    }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-interactive", fn(_is : Scope) -> Unit {
+      while let Some(raw) = iqueue.recv() {
+        if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { return }
+        slack_dispatch_host_frame(w, stop, host_ctx, raw, ack_ws)
+      }
+    }) })
+    let r = host_plugins::LinkReader::new()
+    let mut chunk = first.to_bytes()
+    while true {
+      if chunk.length() > 0 {
+        let now = clock_monotonic_us() / 1000L
+        last_heard_ms.with_lock(fn(c) { c.inner = now })
+        for ev in r.feed(chunk) {
+          match ev {
+            host_plugins::LinkEvent::Text(txt) =>
+            if slack_is_host_routed_frame(txt) {
+              let _ = slack_enqueue_host_frame(w, iqueue, host_ctx.connect_id, txt)
+            } else {
+              let mut forward = true
+              match ack_gate {
+                Some(g) =>
+                if txt.contains("\"events_api\"") {
+                  match base_codec::json_parse(txt) {
+                    Ok(msg) => {
+                      let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
+                      if mtype == "events_api" {
+                        let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
+                        if eid != "" {
+                          match g.begin_inbound(conn, conn_gen, eid, txt) {
+                            SlackInboundGateAction::Dispatch => ()
+                            SlackInboundGateAction::AckDelivered => {
+                              ack_ws(eid, None)
+                              forward = false
+                            }
+                            SlackInboundGateAction::DropDuplicateInflight => {
+                              forward = false
+                            }
+                          }
+                        }
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                }
+                None => ()
+              }
+              if forward {
+                (sink.frame)(conn, txt, false)
+              }
+            }
+            host_plugins::LinkEvent::Binary(b) => (sink.frame)(conn, base_codec::base64_encode(b), true)
+            host_plugins::LinkEvent::Pong(b) => {
+              let _ = slack_ws_write_locked(h, wmu, b, wake, 5000)
+            }
+            host_plugins::LinkEvent::Ended(code, why) => {
+              match ack_gate { Some(g) => g.close_conn(conn, conn_gen); None => () }
+              (sink.dropped)(conn, code, why)
+              host_runtime::cancel(conn_stop)
+              iqueue.close()
+              return
+            }
+          }
+        }
+      }
+      chunk = match host_native::sock_read(h, wake, 0) {
+        Ok(b) => b
+        Err(e) => {
+          match ack_gate { Some(g) => g.close_conn(conn, conn_gen); None => () }
+          (sink.dropped)(conn, 0, e)
+          host_runtime::cancel(conn_stop)
+          iqueue.close()
+          return
+        }
+      }
+      if chunk.length() == 0 {
+        match ack_gate { Some(g) => g.close_conn(conn, conn_gen); None => () }
+        (sink.dropped)(conn, 0, "the server ended the connection")
+        host_runtime::cancel(conn_stop)
+        iqueue.close()
+        return
+      }
+    }
+  })
+}
+
+/// Runs `drive` with Slack Socket Mode live readers enforcing 5s ping / 20s stale disconnect
+/// (reusing `host_connects::SlackSocketLiveness`) and routing `/sf`, `block_suggestion`,
+/// `view_submission`, and oversized `block_actions` (>40 KB) through `SlackLiveHostCtx`.
+pub fn builtin_slack_with_live_readers(
+  w : World,
+  inbox : host_plugins::ConnectInbox,
+  wake : Int,
+  stop : host_runtime::CancelToken,
+  host_ctx : SlackLiveHostCtx,
+  drive : ((Int64, Int64, Mutex[Bool], String) -> Unit) -> Unit,
+  ping_ms~ : Int64 = host_connects::SLACK_PING_MS,
+  stale_ms~ : Int64 = host_connects::SLACK_STALE_MS,
+  ack_gate~ : Option[SlackAckGate] = None,
+) -> Unit {
+  let opened : host_runtime::BoundedChan[SlackOpenedLiveLink] = host_runtime::BoundedChan::new(16)
+  let next_gen = AtomicInt::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-links", fn(ls : Scope) -> Unit {
+      while let Some(link) = opened.recv() {
+        let (conn, h, wmu, first) = (link.conn, link.h, link.wmu, link.first)
+        let conn_gen = next_gen.fetch_add(1).to_int64()
+        spawn(ls, fn() -> Unit { host_upkeep::sessions_thread(ls, "connect:slack-reader", fn(_rs : Scope) -> Unit {
+          slack_read_live_link(w, inbox.connect_sink(), conn, conn_gen, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms, ack_gate)
+        }) })
+      }
+    }) })
+    let hand = fn(conn : Int64, h : Int64, wmu : Mutex[Bool], first : String) -> Unit {
+      if !opened.try_send(SlackOpenedLiveLink::{ conn, h, wmu, first }) {
+        host_native::sock_close(h)
+        (inbox.connect_sink().dropped)(conn, 0, "the station has no reader for the connection")
+      }
+    }
+    drive(hand)
+    opened.close()
+  })
+}
+
+/// Zero-copy host `media_hook` for built-in Slack inbound private file downloads (`stage_media`).
+/// Reuses `host_connects::slack_download_private_bounded` so all `slack.com`, `*.slack.com`,
+/// `*.slack-edge.com` hosts and loopback `STILLFAIL_SLACK_API` overrides are validated identically,
+/// and streams bytes directly into `media_hooks.begin_stage` outside Wasm linear memory.
+pub fn builtin_slack_media_hook(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  media_hooks : host_plugins::ConnectMediaHooks,
+) -> (Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult] {
+  fn(id : Int64, creq : proto::ConnectHttpReq, max_media_bytes : Int64, deadline : Int64, stop : host_runtime::CancelToken) -> Option[proto::AsyncResult] {
+    if creq.response_mode != "stage_media" {
+      return None
+    }
+    if host_runtime::cancelled(stop) {
+      return Some(proto::AsyncResult::Failed(id, "cancelled", "slack media download cancelled"))
+    }
+    let timeout_ms = if deadline > 0L {
+      let rem = deadline - (clock_monotonic_us() / 1000L)
+      if rem <= 0L {
+        return Some(proto::AsyncResult::Failed(id, "timeout", "slack media download deadline exceeded"))
+      }
+      if rem > 120000L { 120000 } else { rem.to_int() }
+    } else {
+      120000
+    }
+    let resolved_base = match host_connects::resolve_slack_api_base(station_sys::env_get("STILLFAIL_SLACK_API")) {
+      Ok(b) => b
+      Err(e) => return Some(proto::AsyncResult::Failed(id, "slack_download", e))
+    }
+    let raw_url = creq.url.trim()
+    let (dl_url, eff_base) = if resolved_base == "https://slack.com/api" {
+      (raw_url, resolved_base)
+    } else {
+      match host_connects::validate_slack_download_url(raw_url, "https://slack.com/api") {
+        Ok(safe) => (builtin_slack_rewrite_url(safe, resolved_base), resolved_base)
+        Err(e) => return Some(proto::AsyncResult::Failed(id, "slack_download", e))
+      }
+    }
+    let max_b = if max_media_bytes > 0L && max_media_bytes < host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64() {
+      max_media_bytes.to_int()
+    } else {
+      host_plugins::MAX_CONNECT_MEDIA_BYTES
+    }
+    let body = match host_connects::slack_download_private_bounded(
+      w,
+      data,
+      cfg.id,
+      cfg.workspace,
+      cfg.workspace,
+      dl_url,
+      eff_base,
+      max_b,
+      timeout_ms,
+    ) {
+      Ok(s) => s.to_bytes()
+      Err(e) => return Some(proto::AsyncResult::Failed(id, "slack_download", e))
+    }
+    let ct = "application/octet-stream"
+    let writer = match (media_hooks.begin_stage)(ct) {
+      Ok(wr) => wr
+      Err(pe) => return Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+    }
+    if let Err(pe) = (writer.write)(body) {
+      (writer.abort)()
+      return Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+    }
+    match (writer.finish)() {
+      Ok((handle, size, sha)) => Some(proto::AsyncResult::MediaStaged(id, 200, [], handle, size, sha, ct))
+      Err(pe) => {
+        (writer.abort)()
+        Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+      }
+    }
+  }
+}
+
+/// Outbound post bridge for built-in Slack (`text`, optional `thread_ts`, optional `card` JSON,
+/// and optional zero-copy staged files via `file_paths`: `(local_path, name)`).
+pub fn builtin_slack_post(
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+  text : String,
+  card_raw : Option[String],
+  files : Array[(String, String)],
+) -> Option[Result[String, String]] {
+  let (run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => match builtin_slack_run(connect_id) {
+      Some(_) => return Some(Err("slack connect is restarting"))
+      None => return None
+    }
+  }
+  let atts : Array[String] = []
+  let staged : Array[String] = []
+  for f in files {
+    let (path, name) = f
+    match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+      Ok(bytes) => {
+        let fid = "sl-" + crypto::sha256_hex((path + "\n" + clock_monotonic_us().to_string()).to_bytes()).slice(0, 24)
+        let _ = station_sys::mkdir_p(run.media_dir)
+        let dst = run.media_dir + "/" + fid
+        if !station_sys::write_file_atomic(dst, bytes, mode=384) {
+          host_plugins::release_staged_media(run.media_dir, staged.to_imm())
+          return Some(Err("cannot stage outbound slack file"))
+        }
+        staged.push(fid)
+        atts.push(base_codec::json_stringify(base_codec::json_obj([
+          ("fileId", base_codec::json_str(fid)),
+          ("name", base_codec::json_str(name)),
+          ("size", base_codec::json_int64(bytes.length().to_int64())),
+        ])))
+      }
+      Err(_) => {
+        host_plugins::release_staged_media(run.media_dir, staged.to_imm())
+        return Some(Err("slack outbound file unreadable: " + name))
+      }
+    }
+  }
+  let res = host_plugins::post_v2_owned(
+    cur_inbox,
+    host_plugins::ConnectPostReq::{
+      channel,
+      thread_id: thread_ts,
+      reply_to: "",
+      text,
+      card: card_raw.unwrap_or(""),
+      attachments: atts.to_imm(),
+    },
+    run.media_dir,
+    staged.to_imm(),
+    60000L,
+    stop=Some(run.stop),
+  )
+  Some(match res {
+    Ok(r) => Ok(r.message_id)
+    Err(e) => Err(e)
+  })
+}

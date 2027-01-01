@@ -21,7 +21,7 @@ test "parity(slack-clock): slack_api_call_with records HTTP Date header offset a
     },
   )
   debug_assert(r_no_date.is_ok(), "slack_api_call_with succeeds without Date header")
-  let ch1 : Channel[Bool] = Channel::new(1)
+  let ch1 : Channel[InboundAck] = Channel::new(1)
   let ev_no_date = match parse_slack_stop_envelope(msg, "sl-clk", "ws-1", "T1", "claude", "p1", ch1) {
     Some(e) => e
     None => panic("expected parsed stop envelope")
@@ -40,7 +40,7 @@ test "parity(slack-clock): slack_api_call_with records HTTP Date header offset a
     },
   )
   debug_assert(r_with_date.is_ok(), "slack_api_call_with succeeds with Date header")
-  let ch2 : Channel[Bool] = Channel::new(1)
+  let ch2 : Channel[InboundAck] = Channel::new(1)
   let ev_with_date = match parse_slack_stop_envelope(msg, "sl-clk", "ws-1", "T1", "claude", "p1", ch2) {
     Some(e) => e
     None => panic("expected parsed stop envelope with Date")
@@ -69,7 +69,7 @@ test "parity(slack-clock): slack_api_call_with records HTTP Date header offset a
   debug_assert(r_delayed.is_ok(), "delayed slack_api_call_with succeeds")
   let raw_boundary = "{\"type\":\"events_api\",\"envelope_id\":\"e2\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"agent_session_stopped\",\"channel\":\"C1\",\"thread_ts\":\"1700000000.000100\",\"event_ts\":\"1700000000.500000\",\"user\":\"U1\"}}}"
   let msg_boundary = match base_codec::json_parse(raw_boundary) { Ok(j) => j; Err(e) => panic(e) }
-  let ch3 : Channel[Bool] = Channel::new(1)
+  let ch3 : Channel[InboundAck] = Channel::new(1)
   let ev_boundary = match parse_slack_stop_envelope(msg_boundary, "sl-delay", "ws-1", "T1", "claude", "p1", ch3) {
     Some(e) => e
     None => panic("expected boundary stop envelope")

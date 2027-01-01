@@ -53,8 +53,8 @@ fn ws_records_ensure(db : sql_db::Db) -> Result[Unit, String] {
 /// The file, open (made where it is not yet).
 fn WsRecordsStore::open(self : WsRecordsStore) -> Result[sql_db::Db, String] {
   match self.db { Some(db) => return Ok(db); None => () }
-  let opened = match sql_db::Db::attach_isolated(self.path, wait_ms=1000) {
-    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(self.path, wait_ms=1000)
+  let opened = match sql_db::Db::attach_isolated(self.path, wait_ms=1000, derived=false) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(self.path, wait_ms=1000, derived=false)
     other => other
   }
   let db = match opened { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -125,19 +125,38 @@ fn WsRecordsStore::rev(self : WsRecordsStore, ws : String) -> Int64 {
   match self.open() { Ok(db) => wsr_rev(db, ws).unwrap_or(0L); Err(_) => 0L }
 }
 
-/// Rows another station gave, each kept where it wins, in one transaction: how many changed and the rev after.
-fn WsRecordsStore::merge(self : WsRecordsStore, ws : String, rows : Array[base_codec::Json]) -> Result[(Int, Int64), String] {
+/// Rows another station gave, each kept where it wins, in one transaction: how many changed, the rev after,
+/// and whether any incoming row was strictly older than what is already stored here.
+fn WsRecordsStore::merge_told(self : WsRecordsStore, ws : String, rows : Array[base_codec::Json]) -> Result[(Int, Int64, Bool), String] {
   let taken : Array[ws_records::WireRow] = []
   for raw in rows {
     if taken.length() >= ws_records::WS_RECORDS_READ_MOST { break }
     match ws_records::record_from_wire(raw) { Some(w) => taken.push(w); None => () }
   }
-  if taken.length() == 0 { return Ok((0, self.rev(ws))) }
+  if taken.length() == 0 { return Ok((0, self.rev(ws), false)) }
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
-  db.tx_err(fn(tx : sql_db::Db) -> Result[(Int, Int64), String] {
+  // Read-only precheck before entering BEGIN IMMEDIATE so already-level sync batches do zero write transactions or fsync.
+  let winners : Array[ws_records::WireRow] = []
+  let mut behind = false
+  for w in taken {
+    let cur = match wsr_get(db, ws, w.kind, w.realm, w.owner, w.id) { Ok(c) => c; Err(e) => return Err(e) }
+    let kept = match cur { Some(c) => Some((c.updated_at, c.updated_by)); None => None }
+    if ws_records::record_wins(w.updated_at, w.updated_by, kept) {
+      winners.push(w)
+      continue
+    }
+    match kept {
+      Some((a, b)) if ws_records::record_wins(a, b, Some((w.updated_at, w.updated_by))) => behind = true
+      _ => ()
+    }
+  }
+  if winners.length() == 0 {
+    return match wsr_rev(db, ws) { Ok(r) => Ok((0, r, behind)); Err(e) => Err(e) }
+  }
+  match db.tx_err(fn(tx : sql_db::Db) -> Result[(Int, Int64), String] {
     let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
     let mut changed = 0
-    for w in taken {
+    for w in winners {
       let cur = match wsr_get(tx, ws, w.kind, w.realm, w.owner, w.id) { Ok(c) => c; Err(e) => return Err(e) }
       let kept = match cur { Some(c) => Some((c.updated_at, c.updated_by)); None => None }
       if !ws_records::record_wins(w.updated_at, w.updated_by, kept) { continue }
@@ -146,7 +165,18 @@ fn WsRecordsStore::merge(self : WsRecordsStore, ws : String, rows : Array[base_c
       changed += 1
     }
     Ok((changed, rev))
-  }, wsr_err)
+  }, wsr_err) {
+    Ok((changed, rev)) => Ok((changed, rev, behind))
+    Err(e) => Err(e)
+  }
+}
+
+/// Rows another station gave, each kept where it wins, in one transaction: how many changed and the rev after.
+fn WsRecordsStore::merge(self : WsRecordsStore, ws : String, rows : Array[base_codec::Json]) -> Result[(Int, Int64), String] {
+  match self.merge_told(ws, rows) {
+    Ok((changed, rev, _)) => Ok((changed, rev))
+    Err(e) => Err(e)
+  }
 }
 
 /// A member's batch (`POST /ws-records/batch`), checked whole first, one transaction, each row the newest whatever the
@@ -267,13 +297,33 @@ fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kin
   Ok(base_codec::json_obj(out))
 }
 
-fn WsRecordsStore::get_row(self : WsRecordsStore, ws : String, kind : String, realm : String, owner : String, id : String) -> Result[Option[ws_records::WireRow], String] {
-  if !ws_records::record_allowed(kind, realm, owner) { return Ok(None) }
+/// Batch-reads rows of `ws` selected for Hub publication in one query, filtering disallowed records.
+fn WsRecordsStore::rows_for_publish(self : WsRecordsStore, ws : String, keys : Array[(String, String, String, String)]) -> Result[Array[ws_records::WireRow], String] {
+  if keys.length() == 0 { return Ok([]) }
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
-  match wsr_get(db, ws, kind, realm, owner, id) {
-    Ok(Some(r)) if ws_records::record_allowed(r.kind, r.realm, r.owner) => Ok(Some(r))
-    Ok(_) => Ok(None)
-    Err(e) => Err(e)
+  let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+  let tuples : Array[String] = []
+  for k in keys {
+    tuples.push("(?, ?, ?, ?)")
+    params.push(base_codec::json_str(k.0))
+    params.push(base_codec::json_str(k.1))
+    params.push(base_codec::json_str(k.2))
+    params.push(base_codec::json_str(k.3))
+  }
+  match db.all(
+    "SELECT " + WS_RECORDS_COLUMNS + " FROM ws_records WHERE ws = ? AND (kind, scope, owner, id) IN (VALUES " + tuples.join(", ") + ")",
+    params,
+  ) {
+    Ok(list) => {
+      let out : Array[ws_records::WireRow] = []
+      for raw in list {
+        let r = wsr_row(raw)
+        if !ws_records::record_allowed(r.kind, r.realm, r.owner) { continue }
+        out.push(r)
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
   }
 }
 

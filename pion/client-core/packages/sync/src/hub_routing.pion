@@ -60,6 +60,7 @@ pub struct TrustPort {
   pub hub_workspace : () -> String
   pub account_epoch : () -> Int64
   pub force_cross_workspace : () -> Bool
+  pub cred_epoch : () -> Int64
 }
 
 pub fn TrustPort::new(
@@ -70,6 +71,7 @@ pub fn TrustPort::new(
   hub_workspace : Option[() -> String] = None,
   account_epoch : Option[() -> Int64] = None,
   force_cross_workspace : Option[() -> Bool] = None,
+  cred_epoch : Option[() -> Int64] = None,
 ) -> TrustPort {
   TrustPort::{
     workspace,
@@ -87,6 +89,10 @@ pub fn TrustPort::new(
     force_cross_workspace: match force_cross_workspace {
       Some(f) => f
       None => fn() -> Bool { false }
+    },
+    cred_epoch: match cred_epoch {
+      Some(f) => f
+      None => fn() -> Int64 { 0L }
     },
   }
 }

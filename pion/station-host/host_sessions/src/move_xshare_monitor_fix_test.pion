@@ -221,7 +221,7 @@ test "B7 F-06: whole move migrates bound local account before non-routed connect
     spawn(s, fn() -> Unit {
       while true {
         match box3.recv_timeout(5000L) {
-          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => { let _ = ch.send(true) }
           Ok(Some(_)) => ()
           _ => break
         }
@@ -296,7 +296,7 @@ test "B7 F-06: whole move migrates bound local account before non-routed connect
     spawn(s, fn() -> Unit {
       while true {
         match box4.recv_timeout(5000L) {
-          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => { let _ = ch.send(true) }
           Ok(Some(_)) => ()
           _ => break
         }
@@ -503,7 +503,7 @@ test "B7 F-06: e2e Telegram connect moves before chat, pack_chat_connects_descri
     spawn(s, fn() -> Unit {
       while true {
         match box_retry.recv_timeout(5000L) {
-          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => { let _ = ch.send(true) }
           Ok(Some(_)) => ()
           _ => break
         }
@@ -919,13 +919,13 @@ test "B7 F-06: pause_connects sends ConnectsResume once and fails move when conn
     spawn(s, fn() -> Unit {
       while true {
         match box.recv_timeout(5000L) {
-          Ok(Some(Request::ConnectsPause(_, ch))) => {
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => {
             let _ = pauses.fetch_add(1)
             // Corrupt config.json before acknowledging pause so connect_fingerprint returns "".
             b7s_check(station_sys::write_file_atomic(dir + "/config.json", "{bad json".to_bytes()), "corrupt cfg")
             let _ = ch.send(true)
           }
-          Ok(Some(Request::ConnectsResume)) => {
+          Ok(Some(Request::ConnectsResume(_))) => {
             let _ = resumes.fetch_add(1)
           }
           Ok(Some(_)) => ()
@@ -934,7 +934,7 @@ test "B7 F-06: pause_connects sends ConnectsResume once and fails move when conn
       }
       while true {
         match box.try_recv() {
-          Ok(Some(Request::ConnectsResume)) => { let _ = resumes.fetch_add(1) }
+          Ok(Some(Request::ConnectsResume(_))) => { let _ = resumes.fetch_add(1) }
           Ok(Some(_)) => ()
           _ => break
         }

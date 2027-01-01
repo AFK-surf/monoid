@@ -14,7 +14,7 @@ printf 'not-real-host' > "$TMP/payload/SkydiveHost"
 printf 'not-real-host' > "$TMP/payload-notices/SkydiveHost"
 printf 'third-party-notices' > "$TMP/payload-notices/THIRD_PARTY_NOTICES"
 chmod 0755 "$TMP/payload-notices/THIRD_PARTY_NOTICES"
-tar -czf "$TMP/bad-src/skydive-v0.2.4-darwin-arm64.tar.gz" -C "$TMP/payload-notices" SkydiveHost THIRD_PARTY_NOTICES
+tar -czf "$TMP/bad-src/skydive-v0.2.7-darwin-arm64.tar.gz" -C "$TMP/payload-notices" SkydiveHost THIRD_PARTY_NOTICES
 
 if MONOID_SKYDIVE_DIR="$TMP/bad-src" SKYDIVE_SKIP_DOWNLOAD=1 bash "$FETCH" darwin-arm64 "$TMP/bad-dest" >"$TMP/err1" 2>&1; then
   echo "FAIL: expected SHA-256 mismatch to exit non-zero for darwin-arm64" >&2
@@ -31,7 +31,7 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as zf:
     zf.writestr("SkydiveHost.exe", b"tampered")
     zf.writestr("THIRD_PARTY_NOTICES", b"notices")
-' "$TMP/win-src/skydive-v0.2.4-windows-x64.zip"
+' "$TMP/win-src/skydive-v0.2.7-windows-x64.zip"
 if MONOID_SKYDIVE_DIR="$TMP/win-src" SKYDIVE_SKIP_DOWNLOAD=1 bash "$FETCH" windows-x64 "$TMP/win-dest" >"$TMP/err2" 2>&1; then
   echo "FAIL: expected SHA-256 mismatch to exit non-zero for windows-x64" >&2
   exit 1
@@ -252,7 +252,7 @@ finally:
 
 lock = threading.Lock()
 counts = {}
-tampered_archive = os.path.join(serve_dir, "skydive-v0.2.4-darwin-arm64.tar.gz")
+tampered_archive = os.path.join(serve_dir, "skydive-v0.2.7-darwin-arm64.tar.gz")
 with open(tampered_archive, "rb") as f:
     tampered_bytes = f.read()
 
@@ -264,7 +264,7 @@ class RetryHandler(http.server.BaseHTTPRequestHandler):
         with lock:
             counts[self.path] = counts.get(self.path, 0) + 1
             n = counts[self.path]
-        if self.path == "/skydive-v0.2.4-darwin-arm64.tar.gz":
+        if self.path == "/skydive-v0.2.7-darwin-arm64.tar.gz":
             if n <= 2:
                 self.send_response(503)
                 self.send_header("Content-Length", "0")
@@ -295,14 +295,14 @@ try:
     r3 = subprocess.run(["bash", fetch_sh, "darwin-arm64", dst], env=env, capture_output=True, text=True)
     assert r3.returncode != 0, "tampered download after 503 retries must fail closed"
     assert "SHA-256 mismatch" in r3.stderr, f"unexpected stderr: {r3.stderr}"
-    assert counts.get("/skydive-v0.2.4-darwin-arm64.tar.gz") == 3, (
+    assert counts.get("/skydive-v0.2.7-darwin-arm64.tar.gz") == 3, (
         f"expected exactly 3 requests for 503->503->200, got {counts}"
     )
 
     # b) 404 missing asset: fails immediately without retrying.
     r4 = subprocess.run(["bash", fetch_sh, "linux-x64", dst], env=env, capture_output=True, text=True)
     assert r4.returncode != 0, "missing 404 asset must fail closed"
-    assert counts.get("/skydive-v0.2.4-linux-x64.tar.gz") == 1, (
+    assert counts.get("/skydive-v0.2.7-linux-x64.tar.gz") == 1, (
         f"expected exactly 1 request for 404, got {counts}"
     )
 finally:

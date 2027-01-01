@@ -1,0 +1,420 @@
+// Real-SQLite regression tests for archive_restoring_count index selection and tag filtering:
+// - Unary + on archived_mark keeps partial archive indexes off the session point lookup so SQLite uses chat_session.
+// - EXISTS probes chat_tag's full primary key instead of materializing every row carrying a tag.
+// - Legacy v1 chat_session(station, session) stays fast, and missing chat_session degrades cleanly on read-only DBs.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ari_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("archive_restoring_index_test: " + msg)
+  }
+}
+
+fn ari_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("archive_restoring_index_test " + what + ": " + e.message)
+  }
+}
+
+fn ari_open(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  ari_ok(store::open_account_db(sh.sh, name), "open " + name).db
+}
+
+fn ari_query_only_shell(sh : sqlite_shell::SqliteShell) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match base_codec::json_get(info, "id") {
+          Some(base_codec::Json::Num(d, _)) => {
+            match sh.db_of(d.to_int()) {
+              Some(conn) => {
+                if conn.exec("PRAGMA query_only=ON") is Err(e) {
+                  panic("archive_restoring_index_test query_only: " + e.message)
+                }
+              }
+              None => panic("archive_restoring_index_test missing connection")
+            }
+          }
+          _ => panic("archive_restoring_index_test missing connection id")
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn ari_open_ro(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  let db = ari_ok(store::open_account_db(ari_query_only_shell(sh), name), "open ro " + name).db
+  ari_must(db.is_read_only(), "expected read-only handle for " + name)
+  db
+}
+
+fn ari_exec(db : sql::Sql, q : String) -> Unit {
+  ari_ok(db.exec(q), "exec " + q)
+}
+
+fn ari_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  let _ = ari_ok(db.run(q, params=params), "run " + q)
+}
+
+fn ari_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let rows = ari_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params), "eqp " + q)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn ari_seed_archived(db : sql::Sql, station : String, n_archived : Int, n_live : Int, tag_every : Int) -> Unit {
+  ari_exec(db, "BEGIN IMMEDIATE")
+  for i in 0..<n_archived {
+    let proj = "p" + (i % 4).to_string()
+    let tag = if i % tag_every == 0 { "t0" } else { "t" + (1 + (i % 4)).to_string() }
+    let led = if i % 5 == 0 { 1 } else { 0 }
+    let mine = if i % 2 == 0 { 1 } else { 0 }
+    let mark = if i % 10 != 0 { 1 } else { 0 }
+    let tid = 100 + i
+    let id = "a" + i.to_string()
+    let sess = "sess-" + i.to_string()
+    let at = 10000 + i
+    let json = "{\"tags\":[\"" + tag + "\"]}"
+    ari_run(
+      db,
+      "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?)",
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str(id),
+        base_codec::json_int(i),
+        base_codec::json_int(tid),
+        base_codec::json_str(sess),
+        base_codec::json_int(mine),
+        base_codec::json_int(led),
+        base_codec::json_str(proj),
+        base_codec::json_int(at),
+        base_codec::json_int(mark),
+        base_codec::json_str("Title " + i.to_string()),
+        base_codec::json_str(json),
+      ],
+    )
+  }
+  for i in 0..<n_live {
+    ari_run(
+      db,
+      "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES(?,?,0,?,?,?,1,0,'p0',NULL,0,?,'{}')",
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str("l" + i.to_string()),
+        base_codec::json_int(i),
+        base_codec::json_int(50000 + i),
+        base_codec::json_str("lsess-" + i.to_string()),
+        base_codec::json_str("Live " + i.to_string()),
+      ],
+    )
+  }
+  ari_exec(db, "COMMIT")
+}
+
+/// Inspect the captured SQL statements from `sh.ran[from..]` emitted by `archive_restoring_count`:
+/// returns `(session_steps_sum, session_eqps, tag_eqps)`.
+fn ari_inspect_ran(
+  sh : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  from : Int,
+) -> (Int64, Array[String], Array[String]) {
+  let end = sh.ran.length()
+  let mut session_steps = 0L
+  let session_eqps : Array[String] = []
+  let tag_eqps : Array[String] = []
+  for i in from..<end {
+    let q = sh.ran[i]
+    let p = sh.ran_params[i]
+    let steps = sh.ran_steps[i]
+    if q.contains("WHERE station = ? AND session = ? AND archived = 1") {
+      session_steps += steps
+      let plan = ari_plan(db, q, p)
+      session_eqps.push(plan)
+    }
+    if q.contains("chat_tag AS g") {
+      let plan = ari_plan(db, q, p)
+      tag_eqps.push(plan)
+    }
+  }
+  (session_steps, session_eqps, tag_eqps)
+}
+
+fn ari_assert_session_plan(plan : String, label : String, require_covering : Bool) -> Unit {
+  ari_must(plan.contains("chat_session"), label + " must use chat_session, got: " + plan)
+  ari_must(!plan.contains("chat_archived_at"), label + " must not use chat_archived_at, got: " + plan)
+  ari_must(!plan.contains("chat_station_archive"), label + " must not use chat_station_archive, got: " + plan)
+  if require_covering {
+    ari_must(plan.contains("COVERING INDEX chat_session"), label + " must use COVERING INDEX chat_session, got: " + plan)
+  }
+}
+
+fn ari_assert_tag_plan(plan : String, label : String) -> Unit {
+  ari_must(plan.contains("CORRELATED SCALAR SUBQUERY"), label + " tag filter must use correlated EXISTS, got: " + plan)
+  let exact_pk = plan.contains("SEARCH g USING PRIMARY KEY (tag=? AND archived=? AND station=? AND id=?)")
+  let exact_row = plan.contains("SEARCH g USING COVERING INDEX chat_tag_row (station=? AND archived=? AND id=? AND tag=?)")
+  ari_must(exact_pk || exact_row, label + " tag filter must probe all 4 chat_tag key columns, got: " + plan)
+  ari_must(!plan.contains("CREATE BLOOM FILTER"), label + " tag filter must not materialize a bloom filter, got: " + plan)
+}
+
+fn ari_measure_case(
+  sh : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  label : String,
+  sessions : Array[String],
+  include_subchats : Bool,
+  with_leaving : Bool,
+  mine : Bool,
+  project : Option[String],
+  tag : Option[String],
+  tag_changes : Array[TagChange],
+  want : Int,
+  check_plan : Bool,
+  require_covering : Bool,
+) -> Int64 {
+  let gp : Map[String, Int] = Map::new()
+  let gt : Map[String, Int] = Map::new()
+  let leaving : Option[(Map[String, Int], Map[String, Int])] = if with_leaving { Some((gp, gt)) } else { None }
+  let from = sh.ran.length()
+  let got = ari_ok(
+    archive_restoring_count(
+      db,
+      "s1",
+      ([], sessions),
+      project=project,
+      tag=tag,
+      include_subchats=include_subchats,
+      tag_changes=tag_changes,
+      leaving=leaving,
+      mine=mine,
+    ),
+    label,
+  )
+  ari_must(got == want, label + " count got=" + got.to_string() + " want=" + want.to_string())
+  let (steps, s_plans, t_plans) = ari_inspect_ran(sh, db, from)
+  ari_must(s_plans.length() == sessions.length(), label + " expected " + sessions.length().to_string() + " session queries, got " + s_plans.length().to_string())
+  if check_plan {
+    for p in s_plans {
+      ari_assert_session_plan(p, label, require_covering)
+    }
+    if tag.is_some() {
+      ari_must(t_plans.length() > 0, label + " expected tag query plan")
+      for tp in t_plans {
+        ari_assert_tag_plan(tp, label)
+      }
+    }
+  }
+  steps
+}
+
+test "archive_restoring_count uses chat_session across all filter combos and scales O(log N)" {
+  let sh_small = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let sh_big = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db_small = ari_open(sh_small, "arc-small")
+  let db_big = ari_open(sh_big, "arc-big")
+  // Tag every row with t0 so any full-tag materialization blows up linearly with N.
+  ari_seed_archived(db_small, "s1", 100, 20, 1)
+  ari_seed_archived(db_big, "s1", 2000, 200, 1)
+
+  // Pick index 42: 42%5=2 (led=0), 42%2=0 (mine=1), 42%10=2 (mark=1), project='p2', tag='t0'.
+  let one = ["sess-42"]
+  let five = ["sess-42", "sess-44", "sess-46", "sess-48", "sess-52"]
+  // Among five: 42(p2,led=0), 44(p0,led=0), 46(p2,led=0), 48(p0,led=0), 52(p0,led=0); all even -> mine=1, all mark=1.
+  let changes = [TagChange::{ station: "s1", from: "t-old", to: Some("t0") }]
+
+  // 1. include_subchats=false, leaving=None, mine=false
+  let s_top_100 = ari_measure_case(sh_small, db_small, "top_100", one, false, false, false, None, None, [], 1, true, false)
+  let s_top_2000 = ari_measure_case(sh_big, db_big, "top_2000", one, false, false, false, None, None, [], 1, true, false)
+  ari_must(s_top_2000 <= 120L && s_top_2000 <= s_top_100 + 20L, "top scaling: 100=" + s_top_100.to_string() + " 2000=" + s_top_2000.to_string())
+
+  // 2. include_subchats=true, leaving=None, mine=false (covering chat_session)
+  let s_all_100 = ari_measure_case(sh_small, db_small, "all_100", one, true, false, false, None, None, [], 1, true, true)
+  let s_all_2000 = ari_measure_case(sh_big, db_big, "all_2000", one, true, false, false, None, None, [], 1, true, true)
+  ari_must(s_all_2000 <= 120L && s_all_2000 <= s_all_100 + 20L, "all scaling: 100=" + s_all_100.to_string() + " 2000=" + s_all_2000.to_string())
+
+  // 3. include_subchats=false, leaving=Some, mine=false
+  let s_lv_top_100 = ari_measure_case(sh_small, db_small, "lv_top_100", one, false, true, false, None, None, [], 1, true, false)
+  let s_lv_top_2000 = ari_measure_case(sh_big, db_big, "lv_top_2000", one, false, true, false, None, None, [], 1, true, false)
+  ari_must(s_lv_top_2000 <= 120L && s_lv_top_2000 <= s_lv_top_100 + 20L, "lv_top scaling: 100=" + s_lv_top_100.to_string() + " 2000=" + s_lv_top_2000.to_string())
+
+  // 4. include_subchats=true, leaving=Some, mine=false
+  let s_lv_all_100 = ari_measure_case(sh_small, db_small, "lv_all_100", one, true, true, false, None, None, [], 1, true, false)
+  let s_lv_all_2000 = ari_measure_case(sh_big, db_big, "lv_all_2000", one, true, true, false, None, None, [], 1, true, false)
+  ari_must(s_lv_all_2000 <= 120L && s_lv_all_2000 <= s_lv_all_100 + 20L, "lv_all scaling: 100=" + s_lv_all_100.to_string() + " 2000=" + s_lv_all_2000.to_string())
+
+  // 5. include_subchats=false, leaving=None, mine=true
+  let s_mine_100 = ari_measure_case(sh_small, db_small, "mine_top_100", one, false, false, true, None, None, [], 1, true, false)
+  let s_mine_2000 = ari_measure_case(sh_big, db_big, "mine_top_2000", one, false, false, true, None, None, [], 1, true, false)
+  ari_must(s_mine_2000 <= 120L && s_mine_2000 <= s_mine_100 + 20L, "mine_top scaling: 100=" + s_mine_100.to_string() + " 2000=" + s_mine_2000.to_string())
+
+  // 6. include_subchats=false, leaving=Some, mine=true, project='p2', tag='t0' (single tag + merged tag_changes)
+  let s_pt_100 = ari_measure_case(sh_small, db_small, "lv_pt_100", one, false, true, true, Some("p2"), Some("t0"), [], 1, true, false)
+  let s_pt_2000 = ari_measure_case(sh_big, db_big, "lv_pt_2000", one, false, true, true, Some("p2"), Some("t0"), [], 1, true, false)
+  ari_must(s_pt_2000 <= 140L && s_pt_2000 <= s_pt_100 + 20L, "lv_pt scaling: 100=" + s_pt_100.to_string() + " 2000=" + s_pt_2000.to_string())
+
+  let s_ptm_100 = ari_measure_case(sh_small, db_small, "lv_pt_many_100", one, false, true, true, Some("p2"), Some("t0"), changes, 1, true, false)
+  let s_ptm_2000 = ari_measure_case(sh_big, db_big, "lv_pt_many_2000", one, false, true, true, Some("p2"), Some("t0"), changes, 1, true, false)
+  ari_must(s_ptm_2000 <= 180L && s_ptm_2000 <= s_ptm_100 + 20L, "lv_pt_many scaling: 100=" + s_ptm_100.to_string() + " 2000=" + s_ptm_2000.to_string())
+
+  // 5-session batch remains O(k * log N) under project+tag filter.
+  let s_five_100 = ari_measure_case(sh_small, db_small, "five_pt_100", five, false, true, false, Some("p2"), Some("t0"), [], 2, true, false)
+  let s_five_2000 = ari_measure_case(sh_big, db_big, "five_pt_2000", five, false, true, false, Some("p2"), Some("t0"), [], 2, true, false)
+  ari_must(s_five_2000 <= 600L && s_five_2000 <= s_five_100 + 100L, "five_pt scaling: 100=" + s_five_100.to_string() + " 2000=" + s_five_2000.to_string())
+
+  // Confirm thread= and id= lookups keep using chat_thread and the primary key.
+  let from_tid = sh_big.ran.length()
+  let tid_got = ari_ok(archive_restoring_count(db_big, "s1", ([142], ["a42"]), include_subchats=false), "thread+id dedup")
+  ari_must(tid_got == 1, "thread+id dedup count")
+  let mut saw_thread = false
+  let mut saw_id = false
+  for i in from_tid..<sh_big.ran.length() {
+    let q = sh_big.ran[i]
+    let p = sh_big.ran_params[i]
+    if q.contains("INDEXED BY chat_thread") {
+      saw_thread = true
+      let plan = ari_plan(db_big, q, p)
+      ari_must(plan.contains("chat_thread"), "thread lookup must use chat_thread: " + plan)
+    }
+    if q.contains("WHERE station = ? AND archived = 1 AND id = ?") {
+      saw_id = true
+      let plan = ari_plan(db_big, q, p)
+      ari_must(plan.contains("sqlite_autoindex_chat_1"), "id lookup must use primary key: " + plan)
+    }
+  }
+  ari_must(saw_thread && saw_id, "expected both thread and id statements")
+
+  db_small.close()
+  db_big.close()
+  sh_small.dispose()
+  sh_big.dispose()
+}
+
+test "archive_restoring_count handles legacy v1 chat_session and missing chat_session read-only fallback" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db_v1 = ari_open(sh, "arc-v1")
+  ari_seed_archived(db_v1, "s1", 1000, 100, 1)
+  ari_exec(db_v1, "DROP INDEX chat_session; CREATE INDEX chat_session ON chat (station, session);")
+  db_v1.close()
+
+  let ro_v1 = ari_open_ro(sh, "arc-v1")
+  let one = ["sess-42"]
+  let s_v1_all = ari_measure_case(sh, ro_v1, "v1_all", one, true, false, false, None, None, [], 1, true, false)
+  let s_v1_top = ari_measure_case(sh, ro_v1, "v1_top", one, false, false, false, None, None, [], 1, true, false)
+  let s_v1_lv = ari_measure_case(sh, ro_v1, "v1_lv", one, false, true, false, None, None, [], 1, true, false)
+  let s_v1_pt = ari_measure_case(sh, ro_v1, "v1_pt", one, false, true, true, Some("p2"), Some("t0"), [], 1, true, false)
+  ari_must(s_v1_all <= 120L && s_v1_top <= 120L && s_v1_lv <= 120L && s_v1_pt <= 140L, "v1 steps unexpected: " + s_v1_all.to_string() + "," + s_v1_top.to_string() + "," + s_v1_lv.to_string() + "," + s_v1_pt.to_string())
+  ro_v1.close()
+
+  let db_none = ari_open(sh, "arc-none")
+  ari_seed_archived(db_none, "s1", 200, 20, 1)
+  ari_exec(db_none, "DROP INDEX chat_session;")
+  db_none.close()
+
+  // Read-only reopen keeps chat_session absent; no `no such index` error may occur.
+  let ro_none = ari_open_ro(sh, "arc-none")
+  let _ = ari_measure_case(sh, ro_none, "none_all", one, true, false, false, None, None, [], 1, false, false)
+  let _ = ari_measure_case(sh, ro_none, "none_top", one, false, false, false, None, None, [], 1, false, false)
+  let _ = ari_measure_case(sh, ro_none, "none_lv", one, false, true, false, None, None, [], 1, false, false)
+  let _ = ari_measure_case(sh, ro_none, "none_pt", one, false, true, true, Some("p2"), Some("t0"), [], 1, false, false)
+  ro_none.close()
+  sh.dispose()
+}
+
+test "archive_restoring_count semantics: dedup, filters, tag changes, and leaving tallies" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ari_open(sh, "arc-sem")
+
+  // Row 1: id == session ("k1"), archived=1, mark=1, led=0, mine=1, project=NULL, tags=["old-a","keep"]
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','k1',1,1,10,'k1',1,0,NULL,1000,1,'K1','{\"tags\":[\"old-a\",\"keep\"]}')")
+
+  // Row 2: shares session "k1", led=1, mine=0, project="", tags=["new-a"]
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','k1-sub',1,2,11,'k1',0,1,'',1001,1,'K1S','{\"tags\":[\"new-a\"]}')")
+
+  // Excluded rows sharing session "k1": archived=0, archived_mark=0, and wrong station.
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','k1-live',0,3,12,'k1',1,0,NULL,NULL,0,'Live','{\"tags\":[\"keep\"]}')")
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','k1-nomark',1,4,13,'k1',1,0,NULL,1002,0,'NoMark','{\"tags\":[\"keep\"]}')")
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s2','k1-other',1,5,14,'k1',1,0,NULL,1003,1,'Other','{\"tags\":[\"keep\"]}')")
+
+  // Row 3: distinct row matched only by session key "k2", project="alpha".
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','r2',1,6,15,'k2',1,0,'alpha',1004,1,'R2','{\"tags\":[\"alpha\"]}')")
+
+  // Dedup across thread=10, id="k1", and session="k1".
+  let gp1 : Map[String, Int] = Map::new()
+  let gt1 : Map[String, Int] = Map::new()
+  let c1 = ari_ok(
+    archive_restoring_count(db, "s1", ([10], ["k1"]), include_subchats=false, leaving=Some((gp1, gt1))),
+    "dedup top leaving",
+  )
+  ari_must(c1 == 1, "top dedup expected 1, got " + c1.to_string())
+  ari_must(gp1.get("").unwrap_or(0) == 1, "NULL project counted under empty string")
+  ari_must(gt1.get("old-a").unwrap_or(0) == 1 && gt1.get("keep").unwrap_or(0) == 1, "leaving tags tallied once")
+
+  // include_subchats=true picks up k1-sub; mine=true drops k1-sub again.
+  let gp2 : Map[String, Int] = Map::new()
+  let gt2 : Map[String, Int] = Map::new()
+  let c2 = ari_ok(
+    archive_restoring_count(db, "s1", ([10], ["k1"]), include_subchats=true, leaving=Some((gp2, gt2))),
+    "all leaving",
+  )
+  ari_must(c2 == 2, "all expected 2, got " + c2.to_string())
+  ari_must(gp2.get("").unwrap_or(0) == 2, "NULL and empty project share empty bucket")
+  ari_must(gt2.get("old-a").unwrap_or(0) == 1 && gt2.get("new-a").unwrap_or(0) == 1 && gt2.get("keep").unwrap_or(0) == 1, "all leaving tags")
+
+  let c_mine = ari_ok(archive_restoring_count(db, "s1", ([], ["k1"]), include_subchats=true, mine=true), "all mine")
+  ari_must(c_mine == 1, "mine expected 1, got " + c_mine.to_string())
+
+  // project=Some("") matches both NULL and "".
+  let c_uncls = ari_ok(archive_restoring_count(db, "s1", ([], ["k1", "k2"]), project=Some(""), include_subchats=true), "unclassified")
+  ari_must(c_uncls == 2, "unclassified expected 2, got " + c_uncls.to_string())
+
+  // Merged tag_changes: "old-a" renamed to "new-a" matches both k1 and k1-sub under tag="new-a".
+  let changes = [TagChange::{ station: "s1", from: "old-a", to: Some("new-a") }]
+  let c_merged = ari_ok(
+    archive_restoring_count(db, "s1", ([], ["k1", "k2"]), project=Some(""), tag=Some("new-a"), include_subchats=true, tag_changes=changes),
+    "merged tag",
+  )
+  ari_must(c_merged == 2, "merged tag expected 2, got " + c_merged.to_string())
+
+  // Missing tag yields 0.
+  let c_miss = ari_ok(
+    archive_restoring_count(db, "s1", ([], ["k1", "k2"]), project=Some(""), tag=Some("missing"), include_subchats=true, tag_changes=changes),
+    "missing tag",
+  )
+  ari_must(c_miss == 0, "missing tag expected 0, got " + c_miss.to_string())
+
+  // project="alpha" + tag="alpha" matches r2 alone.
+  let c_alpha = ari_ok(
+    archive_restoring_count(db, "s1", ([], ["k1", "k2"]), project=Some("alpha"), tag=Some("alpha"), include_subchats=true),
+    "alpha filter",
+  )
+  ari_must(c_alpha == 1, "alpha expected 1, got " + c_alpha.to_string())
+
+  // Duplicate, empty, and non-text tags in JSON match chat_tag's deduplicated non-empty text rows (unmade row too).
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','dup1',1,7,16,'kdup',1,0,'alpha',1005,1,'Dup','{\"tags\":[\"dup\",\"dup\",\"\",123,\"ok\"]}')")
+  let gp_dup : Map[String, Int] = Map::new()
+  let gt_dup : Map[String, Int] = Map::new()
+  let c_dup = ari_ok(
+    archive_restoring_count(db, "s1", ([], ["kdup"]), include_subchats=true, leaving=Some((gp_dup, gt_dup))),
+    "dup leaving",
+  )
+  ari_must(c_dup == 1, "dup count expected 1, got " + c_dup.to_string())
+  ari_must(gt_dup.get("dup").unwrap_or(0) == 1 && gt_dup.get("ok").unwrap_or(0) == 1 && gt_dup.get("").unwrap_or(0) == 0, "dup tags deduplicated via chat_tag")
+  ari_must(ari_plan(db, "SELECT id, project, (SELECT json_group_array(tag) FROM chat_tag WHERE station = chat.station AND archived = 1 AND id = chat.id) FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", [base_codec::json_str("s1"), base_codec::json_str("dup1")]).contains("COVERING INDEX chat_tag_row"), "leaving tags subquery uses COVERING INDEX chat_tag_row")
+
+  db.close()
+  sh.dispose()
+}

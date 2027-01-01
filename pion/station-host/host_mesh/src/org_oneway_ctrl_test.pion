@@ -135,7 +135,7 @@ test "org-oneway-ctrl mesh: Plane::rosters emits inbound_controllers separately 
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: load_ways_store("/oc_rosters_test", "st_b", store_b, 1700000000L, store_b.fs),
     ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_rosters_test"), cloud_entry: CloudEntryWatch::new(""),
-    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
   }
   let r_live = p.rosters(1700000000L)
   let ic_json = base_codec::json_stringify(base_codec::json_get(r_live, "inbound_controllers").unwrap_or(base_codec::json_null()))
@@ -171,7 +171,7 @@ test "org-oneway-ctrl mesh: inbound controller preserves xshare.changed and OUTS
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: load_ways_store("/oc_outside_test", "st_b", store_b, 1700000000L, store_b.fs),
     ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_outside_test"), cloud_entry: CloudEntryWatch::new(""),
-    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
   }
   let q_share = PeerQueue::new()
   let q_out = PeerQueue::new()
@@ -280,7 +280,7 @@ fn oc_forward_plane(store_a : station_cloud::CloudStore) -> Plane {
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: load_ways_store("/oc_forward_test", "st_b", store_a, 1700000000L, store_a.fs),
     ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_forward_test"), cloud_entry: CloudEntryWatch::new(""),
-    hub: HubRuntime::new("", "", "", store_a.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    hub: HubRuntime::new("", "", "", store_a.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
   }
 }
 

@@ -29,9 +29,10 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
     let one = [target]
     let mut reader : Option[RuntimeSub] = None
     let mut ambiguous = false
+    let th64 = match thread { Some(t) => Some(t.to_int64()); None => None }
     for sub in readers {
       if !sess.core.chat_topic_matches_focus_targets(sub.topic, one) {
-        if sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) { ambiguous = true; break }
+        if sess.core.chat_sub_resolved_target_i64(sub.id) == Some((target.0, th64)) { ambiguous = true; break }
         continue
       }
       if reader.is_some() { ambiguous = true; break }
@@ -40,7 +41,7 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
     if !ambiguous && reader is Some(sub) && runtime_current(sess, sub) &&
     (!sub.unseen_change || (sub.unseen_focus_val.is_some() && sess.core.attend_shown())) &&
     sub.opening.is_none() && sub.last_err.is_none() && sub.last_view is Some(core_bus::TypedView::Chat(value)) &&
-    sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) &&
+    sess.core.chat_sub_resolved_target_i64(sub.id) == Some((target.0, th64)) &&
     runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) {
       let current = if sub.unseen_change { sub.unseen_focus_val.unwrap_or(value) } else { value }
       match sess.core.apply_focus_view((target.0, thread, target.2), sub.topic, current, now_ms=unsafe { pion_core_wall_now_ms() }) {
@@ -1149,11 +1150,24 @@ fn drain_slot_frame(
       if evs[i] is sync::CoreEvent::ThreadReadChanged(station, th, read, unread) {
         sess.core.focus_read_changed(station, th, read, unread)
         let canon = sess.core.membership.canonicalize(station, fallback_ws=sess.core.workspace)
+        let th64 = th.to_int64()
         for sub in sess.runtime_subs.named("chat") {
-          if sub.unseen_focus_val.is_some() && sess.core.chat_sub_resolved_target(sub.id) is Some((addr, Some(id))) &&
-          id == th && (addr == station || (canon != "" && sess.core.membership.canonicalize(addr, fallback_ws=sess.core.workspace) == canon)) {
+          if sub.unseen_focus_val.is_some() && sess.core.chat_sub_resolved_target_i64(sub.id) is Some((addr, Some(id64))) &&
+          id64 == th64 && (addr == station || (canon != "" && sess.core.membership.canonicalize(addr, fallback_ws=sess.core.workspace) == canon)) {
             sub.unseen_focus_val = None
             drop_chat_stamp(sess, sub.id)
+          }
+        }
+      } else if evs[i] is sync::CoreEvent::OverlayApplied(station, target, "read") {
+        let raw_th = if target.starts_with("thread:") { target.slice(7, target.length()) } else { target }
+        if let Some(th64) = base_codec::parse_int64_str(raw_th) {
+          let canon = sess.core.membership.canonicalize(station, fallback_ws=sess.core.workspace)
+          for sub in sess.runtime_subs.named("chat") {
+            if sub.unseen_focus_val.is_some() && sess.core.chat_sub_resolved_target_i64(sub.id) is Some((addr, Some(id64))) &&
+            id64 == th64 && (addr == station || (canon != "" && sess.core.membership.canonicalize(addr, fallback_ws=sess.core.workspace) == canon)) {
+              sub.unseen_focus_val = None
+              drop_chat_stamp(sess, sub.id)
+            }
           }
         }
       }

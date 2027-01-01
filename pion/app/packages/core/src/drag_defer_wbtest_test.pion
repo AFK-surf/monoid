@@ -66,6 +66,7 @@ fn dd_setup() -> (signals::Ref[Double], Array[(Int, () -> Unit)]) {
   decode_clock_override.v = Some(fn() { now.v })
   decode_fg_check.v = Option::None
   wire_moving_at.v = -1.0
+  scroll_gliding_reader.v = Option::None
   tracer.v = Option::None
   let timers : Array[(Int, () -> Unit)] = []
   set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
@@ -80,6 +81,7 @@ fn dd_teardown() -> Unit {
   decode_clock_override.v = Option::None
   decode_fg_check.v = Option::None
   wire_moving_at.v = -1.0
+  scroll_gliding_reader.v = Option::None
   tracer.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
@@ -978,9 +980,11 @@ test "drag defer: drag_fx_record forwards all profile fields and clamps negative
     max_item_kind: signals::FlushItemKind::EffectBody,
     max_item_ms: 4.4,
   }
+  set_drag_fx_page_reader(Some(fn() { "Home" }))
   drag_fx_record(9.0, 1.0, 3.0, false, full, 6.6, 8)
+  set_drag_fx_page_reader(Option::None)
   guard take_drag_fx_worst() is Some(w) else { panic("missing full profile") }
-  if w.wd_ms != 1.1 || w.wb_ms != 2.2 || w.ed_ms != 3.3 || w.eb_ms != 4.4 || w.af_ms != 5.5 ||
+  if w.page != "Home" || w.wd_ms != 1.1 || w.wb_ms != 2.2 || w.ed_ms != 3.3 || w.eb_ms != 4.4 || w.af_ms != 5.5 ||
   w.ts_ms != 6.6 || w.max_ms != 4.4 || w.wn != 2 || w.wcn != 3 || w.en != 5 || w.an != 7 ||
   w.ts_n != 8 || w.max_kind != "effect_body" {
     panic("profile fields mismatch")
@@ -1002,7 +1006,7 @@ test "drag defer: drag_fx_record forwards all profile fields and clamps negative
   }
   drag_fx_record(10.0, 0.0, 1.0, false, neg, -2.0, -3)
   guard take_drag_fx_worst() is Some(c) else { panic("missing clamped profile") }
-  if c.wd_ms != 0.0 || c.wb_ms != 0.0 || c.ed_ms != 0.0 || c.eb_ms != 0.0 || c.af_ms != 0.0 ||
+  if c.page != "" || c.wd_ms != 0.0 || c.wb_ms != 0.0 || c.ed_ms != 0.0 || c.eb_ms != 0.0 || c.af_ms != 0.0 ||
   c.ts_ms != 0.0 || c.max_ms != 0.0 || c.wn != 0 || c.wcn != 0 || c.en != 0 || c.an != 0 ||
   c.ts_n != 0 || c.max_kind != "" {
     panic("negative profile fields not clamped")
@@ -1118,4 +1122,123 @@ test "drag defer: live batch reads 4-slot minor faults and clears slot 3 sentine
     }
   }
   h.thread_rusage = prev_ru
+}
+
+///|
+test "drag defer: finger lift while fling glides does not flush at 0ms, flushes once glide stops" {
+  let (now, timers) = dd_setup()
+  let gliding = signals::ref_new(true)
+  set_scroll_gliding_reader(Some(fn() { gliding.v }))
+  let s = dd_sub("chat")
+  set_wire_moving()
+  if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred during drag") }
+  // Finger lifts into a 120Hz fling: clear_wire_moving clears wire_moving_at but must NOT replace the timer with 0ms.
+  let before_timers = timers.length()
+  clear_wire_moving()
+  if wire_moving_at.v != -1.0 { panic("expected wire_moving_at cleared on lift") }
+  if timers.length() != before_timers || timers[timers.length() - 1].0 == 0 {
+    panic("expected no 0ms flush timer while gliding, got \{timers.length()} timers")
+  }
+  // Advance past wire_moving_ms while still gliding: 0 flushes across multiple glide poll ticks.
+  for _ in 0..<5 {
+    now.v = now.v + 110.0
+    dd_run(timers)
+    if s.version != 1 || !has_drag_deferred() {
+      panic("flushed prematurely while fling was gliding at t=\{now.v}")
+    }
+    if timers.length() != 1 || timers[0].0 != drag_glide_poll_ms {
+      panic("expected rescheduled poll timer of \{drag_glide_poll_ms}ms while gliding, got \{timers.length()}")
+    }
+  }
+  // New message arriving mid-fling stays deferred in order.
+  if !dd_deliver(dd_delta(s.id, 2)) { panic("expected mid-fling message deferred") }
+  if s.version != 1 { panic("mid-fling message bypassed deferral") }
+  // Fling stops: next tick flushes both deltas in order in one batch.
+  gliding.v = false
+  now.v = now.v + drag_glide_poll_ms.to_double()
+  dd_run(timers)
+  if s.version != 3 || has_drag_deferred() {
+    panic("expected flush once glide stopped, version=\{s.version}")
+  }
+  if !dd_value(s).contains("\"n\":2") {
+    panic("expected value with n=2, got " + dd_value(s))
+  }
+  dd_teardown()
+}
+
+///|
+test "drag defer: stuck gliding reader still drains fail-open at drag_defer_cap_ms" {
+  let (now, timers) = dd_setup()
+  set_scroll_gliding_reader(Some(fn() { true }))
+  let s = dd_sub("chats")
+  set_wire_moving()
+  if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred") }
+  clear_wire_moving()
+  // Step until cap is reached: must never starve past drag_defer_cap_ms.
+  let mut steps = 0
+  while has_drag_deferred() && steps < 250 {
+    if timers.length() == 0 { panic("missing rescheduled timer while deferred") }
+    let wait = timers[0].0
+    now.v = now.v + wait.to_double()
+    dd_run(timers)
+    steps += 1
+  }
+  if has_drag_deferred() || s.version != 2 {
+    panic("expected fail-open drain at cap, deferred=\{has_drag_deferred()} version=\{s.version}")
+  }
+  if now.v - 1000.0 > drag_defer_cap_ms + 1.0 {
+    panic("exceeded drag_defer_cap_ms: elapsed=\{now.v - 1000.0}")
+  }
+  dd_teardown()
+}
+
+///|
+test "drag defer: desktop release without gliding still schedules 0ms flush" {
+  let (now, timers) = dd_setup()
+  set_scroll_gliding_reader(Some(fn() { false }))
+  let s = dd_sub("chat")
+  set_wire_moving()
+  if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred") }
+  timers.clear()
+  clear_wire_moving()
+  if timers.length() != 1 || timers[0].0 != 0 {
+    panic("expected immediate 0ms flush when not gliding, got \{timers.length()} timers")
+  }
+  let _ = now
+  dd_run(timers)
+  if s.version != 2 || has_drag_deferred() {
+    panic("expected flushed after 0ms turn")
+  }
+  dd_teardown()
+}
+
+///|
+test "drag defer: gliding pauses remaining subscriptions during slice drain until cap" {
+  let (now, timers) = dd_setup()
+  let gliding = signals::ref_new(false)
+  set_scroll_gliding_reader(Some(fn() { gliding.v }))
+  let s1 = dd_sub("chat")
+  let s2 = dd_sub("chats")
+  set_wire_moving()
+  if !dd_deliver(dd_delta(s1.id, 1)) { panic("s1 deferred") }
+  if !dd_deliver(dd_delta(s2.id, 2)) { panic("s2 deferred") }
+  // Start gliding during the first subscription's drain; the second must wait.
+  receive_hook.v = Some(fn() {
+    now.v = now.v + 5.0
+    gliding.v = true
+  })
+  clear_wire_moving()
+  dd_run(timers)
+  receive_hook.v = Option::None
+  if s1.version != 2 || s2.version != 1 || !has_drag_deferred() {
+    panic("expected s1 applied and s2 paused while gliding, s1=\{s1.version} s2=\{s2.version}")
+  }
+  // Once glide ends, s2 flushes.
+  gliding.v = false
+  now.v = now.v + drag_glide_poll_ms.to_double()
+  dd_run(timers)
+  if s2.version != 2 || has_drag_deferred() {
+    panic("expected s2 flushed after glide ended, s2=\{s2.version}")
+  }
+  dd_teardown()
 }

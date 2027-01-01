@@ -9,19 +9,22 @@ import "store"
 let CHAT_MOVES_PAGE : Int = 500
 
 struct ChatMoveRead {
-  rows : Map[String, Option[store::MovedTo]]
+  rows : Map[String, Option[store::MovedToI64]]
   newer : Map[String, Bool]
 }
 
+fn moved_thread_i64(value : base_codec::Json, field : String) -> Option[Int64] {
+  j_opt_int64(value, field)
+}
+
 fn moved_thread(value : base_codec::Json, field : String) -> Option[Int] {
-  match present::pt_u64(base_codec::json_get(value, field)) {
-    Some(n) => if n <= 2147483647.0 { Some(n.to_int()) } else { None }
-    None => None
+  match moved_thread_i64(value, field) {
+    Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int())
+    _ => None
   }
 }
 
-/// A route names its destination by station id within the source's workspace.
-fn chat_move_of(st : String, value : base_codec::Json) -> Option[(String, Option[store::MovedTo])] {
+fn chat_move_of_i64(st : String, value : base_codec::Json) -> Option[(String, Option[store::MovedToI64])] {
   let session = j_str(value, "session")
   if session.length() == 0 {
     return None
@@ -36,15 +39,30 @@ fn chat_move_of(st : String, value : base_codec::Json) -> Option[(String, Option
       if destination == st {
         return Some((session, None))
       }
-      Some((session, Some(store::MovedTo::{
+      Some((session, Some(store::MovedToI64::{
         station: destination,
-        thread: moved_thread(value, "thread"),
-        there: moved_thread(value, "there"),
+        thread: moved_thread_i64(value, "thread"),
+        there: moved_thread_i64(value, "there"),
         at: j_opt_u64(value, "at"),
         came: false,
       })))
     }
     _ => None
+  }
+}
+
+/// A route names its destination by station id within the source's workspace.
+fn chat_move_of(st : String, value : base_codec::Json) -> Option[(String, Option[store::MovedTo])] {
+  match chat_move_of_i64(st, value) {
+    None => None
+    Some((s, None)) => Some((s, None))
+    Some((s, Some(m))) => Some((s, Some(store::MovedTo::{
+      station: m.station,
+      thread: match m.thread { Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int()); _ => None },
+      there: match m.there { Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int()); _ => None },
+      at: m.at,
+      came: m.came,
+    })))
   }
 }
 
@@ -56,10 +74,25 @@ fn note_chat_move_read(reads : Map[String, ChatMoveRead], st : String, session :
 }
 
 fn ClientCore::chat_move_told(self : ClientCore, st : String, value : base_codec::Json) -> Unit {
-  match chat_move_of(st, value) {
+  match chat_move_of_i64(st, value) {
     Some((session, dest)) => {
       note_chat_move_read(self.chat_move_reads, st, session)
-      self.chat_move_changed(st, session, dest, moved_thread(value, "priorThread"))
+      let prior_i64 = moved_thread_i64(value, "priorThread")
+      let mut already_staged = false
+      let staged_move = match j_opt_str(value, "stageRmKey") {
+        Some(sk) if sk.length() > 0 => {
+          already_staged = true
+          let got = self.read_recovery.staged_moves.get(sk)
+          self.read_recovery.staged_moves.remove(sk)
+          got
+        }
+        Some(_) => {
+          already_staged = true
+          None
+        }
+        None => None
+      }
+      self.chat_move_changed_i64(st, session, dest, prior_i64, staged_move=staged_move, already_staged=already_staged)
       self.refresh_chat_moves(st, destinations=match dest { Some(to) => [to.station]; None => [] })
     }
     None => ()
@@ -103,7 +136,7 @@ fn ClientCore::read_chat_move_page(self : ClientCore, st : String, read : ChatMo
     }
     let mut last = after
     for entry in page {
-      match chat_move_of(st, entry) {
+      match chat_move_of_i64(st, entry) {
         Some((session, dest)) if session > last => {
           read.rows.set(session, dest)
           last = session
@@ -129,7 +162,7 @@ fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatM
   for session in read.rows.keys() {
     if !read.newer.contains(session) {
       let dest = read.rows.get(session).unwrap_or(None)
-      if self.keep_chat_move(st, session, dest) {
+      if self.keep_chat_move_i64(st, session, dest) {
         changed = true
         match dest { Some(to) => destinations.set(to.station, true); None => () }
       }
@@ -150,7 +183,7 @@ fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatM
       if read.rows.contains(session) || read.newer.contains(session) {
         continue
       }
-      match store::get_moved(self.db, st, session) {
+      match store::get_moved_i64(self.db, st, session) {
         // Local async-placed pending keys never appear in the origin station's `/moved` list.
         sql::SqlResult::Ok(Some(dest)) if dest.came && session.starts_with(PENDING_PREFIX) => continue
         // The receiving station still supplies this direction through its shared row.
@@ -159,7 +192,7 @@ fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatM
         sql::SqlResult::Err(_) => continue
         _ => ()
       }
-      changed = self.keep_chat_move(st, session, None) || changed
+      changed = self.keep_chat_move_i64(st, session, None) || changed
     }
   }
   if changed {
@@ -168,18 +201,17 @@ fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatM
 }
 
 fn ClientCore::keep_chat_move(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo]) -> Bool {
-  let prior = store::get_moved(self.db, st, session)
-  match store::put_moved(self.db, st, session, dest) {
-    sql::SqlResult::Ok(changed) => {
-      if changed {
-        self.rows_memo.invalidate_station(st, keep_row_span=true)
-        let thread = match prior { sql::SqlResult::Ok(Some(value)) => value.thread; _ => None }
-        self.chat_move_changed(st, session, dest, thread)
-      }
-      changed
-    }
-    sql::SqlResult::Err(_) => false
+  let dest_i64 : Option[store::MovedToI64] = match dest {
+    Some(m) => Some(store::MovedToI64::{
+      station: m.station,
+      thread: match m.thread { Some(n) => Some(n.to_int64()); None => None },
+      there: match m.there { Some(n) => Some(n.to_int64()); None => None },
+      at: m.at,
+      came: m.came,
+    })
+    None => None
   }
+  self.keep_chat_move_i64(st, session, dest_i64)
 }
 
 // The list and row consumers retain the old station-wide or named event.
@@ -240,7 +272,7 @@ fn ClientCore::made_chat_named(self : ClientCore, name : String, params : base_c
     "move.start" | "move.stop" => ["item"]
     "chat.dismissMoveFailed" | "chat.dismissSwitchStation" => ["session"]
     "session.stop" | "session.retry" | "session.cancelRetry" | "session.clear" | "session.compact" | "session.delete" | "session.deletePreview" |
-    "session.evict" | "session.handoff" | "session.reassign" | "session.settings" | "session.transcript" | "session.unlockAuto" | "session.warm" => ["session", "key"]
+    "session.evict" | "session.handoff" | "session.reassign" | "session.settings" | "session.stations" | "session.transcript" | "session.unlockAuto" | "session.warm" => ["session", "key"]
     _ => return params
   }
   let st = cj_string(params, "station").unwrap_or("")
@@ -274,19 +306,21 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
   if !self.can_read_station(st) {
     return params
   }
-  match moved_thread(params, "thread") {
+  match moved_thread_i64(params, "thread") {
     Some(th) => {
       let session = cj_string(params, "session")
       let key = if session.is_none() { self.moved_key_of(st, params) } else { None }
       let named = if key.is_some() { key } else { session }
-      let (where_now, there, _) = self.resolve_moved_chat_target(st, Some(th), named)
+      let (where_now, there, _) = self.resolve_moved_chat_target_i64(st, Some(th), named)
       if where_now == st {
         return match named {
           Some(s) if !s.starts_with("new:") => params
-          _ => match self.shown_moved_station(st, th) {
-            Some(shown) => j_set_field(params, "station", base_codec::json_str(shown))
-            None => params
-          }
+          _ => if th >= -2147483648L && th <= 2147483647L {
+            match self.shown_moved_station(st, th.to_int()) {
+              Some(shown) => j_set_field(params, "station", base_codec::json_str(shown))
+              None => params
+            }
+          } else { params }
         }
       }
       if !self.can_read_station(where_now) {
@@ -294,8 +328,8 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
       }
       let aimed = j_set_field(params, "station", base_codec::json_str(where_now))
       match there {
-        Some(n) => j_set_field(aimed, "thread", base_codec::json_int(n))
-        // (asked by its key: the thread it says is not what finds it there)
+        Some(n) => j_set_field(aimed, "thread", base_codec::json_int64(n))
+        // (asked by its key: the thread it says is not what finds it there; otherwise never rewrite station while leaving old thread)
         None => if key.is_some() { aimed } else { params }
       }
     }
@@ -308,7 +342,7 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
         if field == "key" && self.moved_key_of(st, params).is_none() {
           continue
         }
-        let (where_now, _, _) = self.resolve_moved_chat_target(st, None, Some(session))
+        let (where_now, _, _) = self.resolve_moved_chat_target_i64(st, None, Some(session))
         if where_now != st && self.can_read_station(where_now) {
           return j_set_field(params, "station", base_codec::json_str(where_now))
         }
@@ -372,6 +406,22 @@ fn ClientCore::aim_refused_call(self : ClientCore, st : String, reply : HttpRepl
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
+  let dest64 : Option[store::MovedToI64] = match dest {
+    Some(m) => Some(store::MovedToI64::{
+      station: m.station,
+      thread: match m.thread { Some(n) => Some(n.to_int64()); None => None },
+      there: match m.there { Some(n) => Some(n.to_int64()); None => None },
+      at: m.at,
+      came: m.came,
+    })
+    None => None
+  }
+  let prior64 : Option[Int64] = match prior_thread { Some(n) => Some(n.to_int64()); None => None }
+  self.chat_move_changed_i64(st, session, dest64, prior64, batch=batch)
+}
+
+fn ClientCore::chat_move_changed_i64(self : ClientCore, st : String, session : String, dest : Option[store::MovedToI64], prior_thread : Option[Int64], batch : Option[(String, Option[Int], Bool) -> Unit] = None, staged_move : Option[StagedReadMove] = None, already_staged : Bool = false) -> Unit {
+  let prior_i32 : Option[Int] = match prior_thread { Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int()); _ => None }
   if let Some(ev) = self.station_events(st) {
     ev.touch_shared_slice(session)
     // (moved away: nothing held of it is told here again)
@@ -379,25 +429,42 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
       if to.station != st { ev.forget_shared_events_for_session(session) }
     }
   }
-  self.page_move_changed(st, session, prior_thread, match dest { Some(to) => to.thread; None => None })
+  let dest_th_i32 : Option[Int] = match dest { Some(to) => match to.thread { Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int()); _ => None }; None => None }
+  self.page_move_changed(st, session, prior_i32, dest_th_i32)
   // All three sources (the stream, a move list and incoming rows) have committed the route.
   if dest.is_some() { self.move_asked_let_go(st, session) }
   // (asked for here and handed on before `st` listed it: its local row goes with the move, no row of `st` comes for it)
   if let Some(to) = dest {
-    if to.station != st { self.local_outbox.pending_moved_away(st, session) }
+    if to.station != st {
+      self.local_outbox.pending_moved_away(st, session)
+      match staged_move {
+        Some(sm) => self.rr_finish_staged_move(sm, drain_src=batch.is_none())
+        None if already_staged => ()
+        None => {
+          let eff_prior = match prior_thread { Some(p) => Some(p); None => to.thread }
+          if let Some(pth) = eff_prior {
+            if pth > 0L {
+              let _ = self.rr_stage_and_finish_move(st, pth, to.station, to.there, session, drain_src=batch.is_none())
+            }
+          }
+        }
+      }
+      // R24 P1-12: advance any persisted `rm:*` targeting the relay station `st` directly onto `to.station`.
+      let _ = self.replay_read_moved_for_station(st, trigger_session=Some(session))
+    }
   }
   match dest {
     Some(to) =>
     match store::resolve_chat_now(self.db, st, session) {
       sql::SqlResult::Ok(Some(target)) if self.station_read_open(target.station) => {
         self.page_move_changed(target.station, session, None, target.thread)
-        self.client_reports.send_moved(st, session, to.thread, target, self.rt.now())
+        self.client_reports.send_moved(st, session, dest_th_i32, target, self.rt.now())
         if self.write_refused(target.station).is_none() {
-          let _ = self.local_outbox.move_chat_work(self.rt, st, session, to.thread, target)
+          let _ = self.local_outbox.move_chat_work(self.rt, st, session, dest_th_i32, target)
         }
         let source_open = match to.thread {
-          Some(n) => self.has_open_chat_sub_for_thread(st, n)
-          None => false
+          Some(n) if n >= -2147483648L && n <= 2147483647L => self.has_open_chat_sub_for_thread(st, n.to_int())
+          _ => false
         }
         match batch {
           Some(came) => {
@@ -417,11 +484,13 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
       _ => ()
     }
     None => {
-      self.chat_back_at(st, session, prior_thread)
+      self.chat_back_at(st, session, prior_i32)
+      let _ = self.replay_read_moved_for_station("", trigger_session=Some(session))
       match self.station_sync(st) {
         Some(sy) => {
           sy.events.shared_refetch = true
           sy.events.woke.shared_watermark = None
+          sy.events.woke.shared_list_committed = false
           self.schedule_marks_read(st, sy, [], [], true, at_once=true)
         }
         None => ()
@@ -445,19 +514,33 @@ fn ClientCore::read_open_returned_chat(self : ClientCore, st : String, thread : 
 
 /// Apply the Station SSE move before advancing the same transaction's event cursor.
 fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload : base_codec::Json) -> sql::SqlResult[Option[base_codec::Json]] {
-  let (session, dest) = match chat_move_of(self.station, payload) {
+  let (session, dest) = match chat_move_of_i64(self.station, payload) {
     Some(moved) => moved
     None => return sql::SqlResult::Ok(None)
   }
-  let prior_thread = match store::get_moved(self.db, self.station, session) {
+  let prior_thread = match store::get_moved_i64(self.db, self.station, session) {
     sql::SqlResult::Ok(Some(value)) => value.thread
-    sql::SqlResult::Ok(None) => None
+    sql::SqlResult::Ok(None) => match store::chat_thread_for_move_i64(self.db, self.station, session) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  // R25 P1-4: single unified move staging callback inside the SAME SQL transaction BEFORE `put_moved_in_burst_chat_writes_i64` deletes source rows.
+  let mut stage_rm_key : Option[String] = None
+  if let (Some(pth), Some(dest_to)) = (prior_thread, dest) {
+    if pth > 0L && dest_to.station != self.station {
+      match (self.on_stage_read_move)(b, self.station, pth, dest_to.station, dest_to.there, session) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(sm)) => { stage_rm_key = Some(sm.rm_key) }
+        sql::SqlResult::Ok(None) => { stage_rm_key = Some("") }
+      }
+    }
   }
   let db0 = b.db
   let pre = store::DbGuard::new(["chat"], require_trusted=false)
   let pre_ok = pre.settle(db0) != store::DbSettle::Unusable && pre.is_valid()
-  match store::put_moved_in_burst_chat_writes(b, self.station, session, dest) {
+  match store::put_moved_in_burst_chat_writes_i64(b, self.station, session, dest) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((_, expected_chat_writes)) => {
       self.touch_shared_slice(session)
@@ -474,8 +557,9 @@ fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload
       }
       // On swap, rollback, unusable handle, or unexpected chat write count, pass 0L so the burst fails closed as untracked.
       self.note_untracked_chat_write(delta)
-      let thread = match prior_thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null }
-      sql::SqlResult::Ok(Some(j_set_field(payload, "priorThread", thread)))
+      let thread = match prior_thread { Some(th) => base_codec::json_int64(th); None => base_codec::Json::Null }
+      let ev_out = j_set_field(payload, "priorThread", thread)
+      sql::SqlResult::Ok(Some(match stage_rm_key { Some(k) => j_set_field(ev_out, "stageRmKey", base_codec::json_str(k)); None => ev_out }))
     }
   }
 }
@@ -536,7 +620,7 @@ fn ClientCore::chat_move_still_named(self : ClientCore, st : String, dest : Stri
   }
 }
 
-fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : String, there : Option[Int], from : String) -> sql::SqlResult[Option[(String, store::MovedTo)]] {
+fn ClientCore::incoming_chat_move_i64(self : ClientCore, dest : String, session : String, there : Option[Int64], from : String) -> sql::SqlResult[Option[(String, store::MovedToI64)]] {
   let workspace = choose_scope_of(dest)
   if workspace.length() == 0 || session.length() == 0 || from.length() == 0 || from.contains("/") {
     return sql::SqlResult::Ok(None)
@@ -545,7 +629,7 @@ fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : St
   if origin == dest || !self.station_read_open(origin) {
     return sql::SqlResult::Ok(None)
   }
-  let known_thread = match store::get_moved(self.db, origin, session) {
+  let known_thread = match store::get_moved_i64(self.db, origin, session) {
     sql::SqlResult::Ok(Some(known)) if known.came && known.station == dest && known.there.is_none() && there.is_some() => known.thread
     sql::SqlResult::Ok(Some(_)) => return sql::SqlResult::Ok(None)
     sql::SqlResult::Ok(None) => None
@@ -553,12 +637,12 @@ fn ClientCore::incoming_chat_move(self : ClientCore, dest : String, session : St
   }
   let thread = match known_thread {
     Some(_) => known_thread
-    None => match store::chat_thread_for_move(self.db, origin, session) {
+    None => match store::chat_thread_for_move_i64(self.db, origin, session) {
       sql::SqlResult::Ok(value) => value
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
-  sql::SqlResult::Ok(Some((origin, store::MovedTo::{ station: dest, thread, there, at: None, came: true })))
+  sql::SqlResult::Ok(Some((origin, store::MovedToI64::{ station: dest, thread, there, at: None, came: true })))
 }
 
 fn ClientCore::note_chat_move_came(self : ClientCore, origin : String, session : String) -> Unit {
@@ -569,10 +653,47 @@ fn ClientCore::note_chat_move_came(self : ClientCore, origin : String, session :
   }
 }
 
-fn ClientCore::chat_move_came(self : ClientCore, dest : String, session : String, there : Option[Int], from : String) -> Unit {
-  match self.incoming_chat_move(dest, session, there, from) {
+fn ClientCore::keep_chat_move_i64(self : ClientCore, st : String, session : String, to : Option[store::MovedToI64]) -> Bool {
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let prior_thread = match store::get_moved_i64(self.db, st, session) {
+    sql::SqlResult::Ok(Some(value)) => value.thread
+    sql::SqlResult::Ok(None) => match store::chat_thread_for_move_i64(self.db, st, session) { sql::SqlResult::Ok(v) => v; _ => None }
+    sql::SqlResult::Err(_) => return false
+  }
+  let staged_box : Array[Option[StagedReadMove]] = [None]
+  let saved = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    if let (Some(pth), Some(dest_to)) = (prior_thread, to) {
+      if pth > 0L && dest_to.station != st {
+        match self.rr_stage_move_in_burst(b, st, pth, dest_to.station, dest_to.there, session) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(opt) => { staged_box[0] = opt }
+        }
+      }
+    }
+    store::put_moved_in_burst_i64(b, st, session, to)
+  })
+  match saved {
+    sql::SqlResult::Ok(true) => {
+      if self.db.flush_soon() is sql::SqlResult::Err(_) {
+        return false
+      }
+      if !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.run_epoch != run_epoch0 {
+        return false
+      }
+      self.rows_memo.invalidate_station(st, keep_row_span=true)
+      self.chat_move_changed_i64(st, session, to, prior_thread, staged_move=staged_box[0], already_staged=true)
+      true
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::chat_move_came_i64(self : ClientCore, dest : String, session : String, there : Option[Int64], from : String) -> Unit {
+  match self.incoming_chat_move_i64(dest, session, there, from) {
     sql::SqlResult::Ok(Some((origin, to))) =>
-    if self.keep_chat_move(origin, session, Some(to)) {
+    if self.keep_chat_move_i64(origin, session, Some(to)) {
       self.note_chat_move_came(origin, session)
       self.refresh_chat_moves(origin, destinations=[to.station])
     }
@@ -581,32 +702,40 @@ fn ClientCore::chat_move_came(self : ClientCore, dest : String, session : String
 }
 
 fn ClientCore::chat_moves_rows(self : ClientCore, dest : String, rows : Array[RowTold]) -> Unit {
+  let sessions : Array[String] = []
   for change in rows {
     let row = match change.after { Some(value) => value; None => continue }
     let session = j_str(row, "session")
     if session.length() == 0 {
       continue
     }
-    let there = moved_thread(row, "thread")
+    if !sessions.contains(session) { sessions.push(session) }
+    let there = moved_thread_i64(row, "thread")
     let from = j_str(row, "from")
     if from.length() > 0 {
-      self.chat_move_came(dest, session, there, from)
+      self.chat_move_came_i64(dest, session, there, from)
     } else {
-      let old_thread = match change.before { Some(value) => moved_thread(value, "thread"); None => None }
+      let old_thread = match change.before { Some(value) => moved_thread_i64(value, "thread"); None => None }
       if change.before.is_none() || old_thread != there {
         match store::session_summary(self.db, dest, session) {
-          Some(summary) => self.chat_move_came(dest, session, there, j_str(summary, "from"))
+          Some(summary) => self.chat_move_came_i64(dest, session, there, j_str(summary, "from"))
           None => ()
         }
       }
     }
+  }
+  for sess in sessions {
+    let _ = self.replay_read_moved_for_station(dest, trigger_session=Some(sess))
   }
 }
 
 /// Keep the summaries, their incoming routes, and removal of the stale source rows together, in one savepoint of the
 /// account's deferred transaction; one that moved a chat commits it before the move is carried on.
 fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[base_codec::Json]) -> Bool {
-  let changes : Array[(String, String, store::MovedTo)] = []
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let changes : Array[(String, String, store::MovedToI64, Option[StagedReadMove])] = []
   let before = session_write_before(self.db)
   let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let marks = list_marks_before(b.db)
@@ -627,12 +756,22 @@ fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[
         base_codec::JsonParseResult::Ok(value) => value
         _ => continue
       }
-      match self.incoming_chat_move(dest, session, moved_thread(value, "thread"), j_str(value, "from", fallback=from)) {
-        sql::SqlResult::Ok(Some((origin, to))) =>
-        match store::put_moved_in_burst(b, origin, session, Some(to)) {
-          sql::SqlResult::Ok(true) => changes.push((origin, session, to))
-          sql::SqlResult::Ok(false) => ()
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      match self.incoming_chat_move_i64(dest, session, moved_thread_i64(value, "thread"), j_str(value, "from", fallback=from)) {
+        sql::SqlResult::Ok(Some((origin, to))) => {
+          let mut staged : Option[StagedReadMove] = None
+          if let Some(pth) = to.thread {
+            if pth > 0L && to.station != origin {
+              match self.rr_stage_move_in_burst(b, origin, pth, to.station, to.there, session) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(opt) => { staged = opt }
+              }
+            }
+          }
+          match store::put_moved_in_burst_i64(b, origin, session, Some(to)) {
+            sql::SqlResult::Ok(true) => changes.push((origin, session, to, staged))
+            sql::SqlResult::Ok(false) => ()
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
         }
         sql::SqlResult::Ok(None) => ()
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -647,11 +786,14 @@ fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[
   if changes.length() > 0 && self.db.flush_soon() is sql::SqlResult::Err(_) {
     return false
   }
+  if !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.run_epoch != run_epoch0 {
+    return false
+  }
   self.finish_incoming_chat_moves(changes)
   true
 }
 
-fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(String, String, store::MovedTo)]) -> Unit {
+fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(String, String, store::MovedToI64, Option[StagedReadMove])]) -> Unit {
   if changes.length() == 0 {
     return
   }
@@ -659,12 +801,12 @@ fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(St
   let peeks : Map[String, (Array[String], Array[Int])] = Map::new()
   let drafts : Map[String, String] = Map::new()
   for change in changes {
-    let (origin, session, to) = change
+    let (origin, session, to, staged) = change
     if !affected.contains(origin) {
       affected.set(origin, [])
     }
     self.note_chat_move_came(origin, session)
-    self.chat_move_changed(origin, session, Some(to), None, batch=Some(fn(target : String, thread : Option[Int], draft : Bool) -> Unit {
+    self.chat_move_changed_i64(origin, session, Some(to), None, staged_move=staged, already_staged=true, batch=Some(fn(target : String, thread : Option[Int], draft : Bool) -> Unit {
       if draft {
         drafts.set(origin, session)
       }
@@ -685,6 +827,7 @@ fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(St
     self.outbox.tell(CoreEvent::OverlayApplied(station, drafts.get(station).unwrap_or(""), "draft"))
   }
   for station in affected.keys() {
+    self.drain_station_reads(station)
     self.tell_chat_move(station, affected.get(station).unwrap_or([]))
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -698,7 +841,7 @@ fn ClientCore::chat_move_summary(self : ClientCore, dest : String, summary : bas
   match store::get_chat_by_session(self.db, dest, session) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(value) => self.chat_move_came(dest, session, moved_thread(value, "thread"), j_str(value, "from", fallback=j_str(summary, "from")))
+      base_codec::JsonParseResult::Ok(value) => self.chat_move_came_i64(dest, session, moved_thread_i64(value, "thread"), j_str(value, "from", fallback=j_str(summary, "from")))
       _ => ()
     }
     _ => ()

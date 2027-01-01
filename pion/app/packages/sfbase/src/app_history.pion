@@ -83,6 +83,13 @@ pub fn history_acts_ended() -> Int {
 }
 
 ///|
+/// Whether nobody has gone anywhere yet: the app is where it opened by itself, no entry before the one now or after it,
+/// and no link or notification given it (link_led). What only an app just opened brings by itself asks it.
+pub fn history_unmoved() -> Bool {
+  history_back.length() == 0 && history_forward.length() == 0 && !history_acting.v && !link_led.v
+}
+
+///|
 /// At most so many entries back, the oldest let go (a browser keeps its own).
 // moved to 00_init_order.pion: history_most
 
@@ -95,6 +102,7 @@ fn history_reset() -> Unit {
   history_from.v = Option::None
   history_acting.v = false
   history_dropped.v = 0
+  link_led.v = false
   web_place_forgotten()
   history_changed()
 }
@@ -382,6 +390,11 @@ pub fn history_apply_pages(target : Array[Page]) -> Unit {
   let mut k = 0
   while k < pages.length() && k < target.length() && spot_page(pages[k]) == spot_page(target[k]) {
     k = k + 1
+  }
+  // (the AI colleague's onboarding, which no stack draws: gone back from or on to, nothing slides)
+  if k > 0 && (pages.contains(onboarding_page) || target.contains(onboarding_page)) {
+    app.nav.replace_above(k, collections::arr_drop(target, k))
+    return
   }
   if k == 0 {
     // (the root differs: another place's, kept as the bar's switch keeps it: nav_root_kept)

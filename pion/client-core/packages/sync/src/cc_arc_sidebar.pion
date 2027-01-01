@@ -54,6 +54,7 @@ fn ClientCore::chats_project(
   arc_pins : Option[Array[core_bus::TypedChatItem]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
   arc_pre~ : Array[store::ArcApartRow] = [],
+  pre_pinned~ : Array[(store::ChatWindowRow, Option[Int64], Option[String])] = [],
   personal_collapsed~ : Bool = false,
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
   filed~ : Option[views::FiledAsk] = None,
@@ -104,6 +105,7 @@ fn ClientCore::chats_project(
     arc_pins~,
     arc_apart~,
     arc_prefetched=arc_pre,
+    pre_pinned~,
     moved_rows=Some(fn(db : sql::Sql, sts : Array[String]) -> Option[(Int64, Array[(String, String)])] { self.moved_rows_if_held(db, sts) }),
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
@@ -301,7 +303,7 @@ fn ClientCore::personal_arc_list(
     }
     if pins_ok {
       let loose_out : Array[views::PersonalLooseSummary] = []
-      match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,personal_collapsed=true,out_personal_loose=Some(loose_out),filed=ask) {
+      match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,pre_pinned=pinned_rows,personal_collapsed=true,out_personal_loose=Some(loose_out),filed=ask) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(body) => {
           let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }
@@ -483,7 +485,22 @@ fn ClientCore::arc_pinned(self : ClientCore, st : String, params : base_codec::J
   let pinned = base_codec::json_get(params, "pinned") is Some(base_codec::Json::Bool(true))
   let session = match base_codec::json_get(params, "session") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   let rec = match base_codec::json_get(params, "thread") {
-    Some(base_codec::Json::Num(n, _)) => store::get_chat_by_thread(self.db, st, n.to_int())
+    Some(base_codec::Json::Num(_, _)) => match proto_int64(params, "thread") {
+      Some(th) => {
+        if session.length() > 0 {
+          match store::get_chat_by_session(self.db, st, session) {
+            sql::SqlResult::Ok(Some(sr)) => match base_codec::json_parse(sr.json) {
+              base_codec::JsonParseResult::Ok(sj) if j_opt_int64(sj, "thread") == Some(th) => sql::SqlResult::Ok(Some(sr))
+              _ => store::get_chat_by_thread_i64(self.db, st, th)
+            }
+            _ => store::get_chat_by_thread_i64(self.db, st, th)
+          }
+        } else {
+          store::get_chat_by_thread_i64(self.db, st, th)
+        }
+      }
+      None => sql::SqlResult::Ok(None)
+    }
     _ => if session.length() > 0 { store::get_chat_by_session(self.db, st, session) } else { sql::SqlResult::Ok(None) }
   }
   let keys = match rec {
@@ -628,13 +645,12 @@ fn ClientCore::arc_overlay(self : ClientCore, station : String, row_id : String,
   }
 }
 
-/// A chat's change from here among its station's `rows` (`arc_overlay`'s): by its id, else its thread.
+/// A chat's change from here among its station's `rows` (`arc_overlay`'s), resolved in strict `changing.id` order.
 fn arc_overlay_of(rows : Array[store::ChangingRow], row_id : String, row : base_codec::Json) -> views::ChatChangeOverlay {
-  let (by_id, by_thread) = views::collect_changing_overlays(rows)
-  match by_id.get(row_id) {
-    Some(o) => o
-    None => match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => by_thread.get(n.to_int()).unwrap_or(views::empty_change_overlay()); _ => views::empty_change_overlay() }
-  }
+  let items = parse_changing_items(rows)
+  let session = j_opt_str(row, "session").unwrap_or("")
+  let thread = j_opt_int64(row, "thread")
+  arc_overlay_in(items, row_id, session, thread)
 }
 
 fn arc_unclassified(row : base_codec::Json, overlay : views::ChatChangeOverlay) -> Bool {
@@ -661,7 +677,7 @@ fn ClientCore::arc_key_live(self : ClientCore, ws : String) -> (String) -> Bool 
     let overlay = self.arc_overlay(station, row_id, row)
     if !arc_unclassified(row, overlay) { return false }
     let archived = match overlay.archive_override { Some(b) => b; None => views::json_is_archived(row) }
-    !archived && views::listed_pinned_at(row, db_pinned_at, db_last_active, self.viewer_marks.pins.get(station + ":" + row_id), overlay).is_some()
+    !archived && views::listed_pinned_at_state(row, db_pinned_at, db_last_active, self.viewer_marks.pin_state(station, row_id, j_opt_str(row, "session").unwrap_or(row_id)), overlay).is_some()
   }
 }
 
@@ -714,7 +730,7 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
       match store::changing_for_chat_rows(self.db, asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
     } else { None }
   }
-  let overlays : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] = Map::new()
+  let overlays : Map[String, Array[(store::ChangingRow, base_codec::Json)]] = Map::new()
   let mut taken = 0
   for h in hits {
     if taken >= window { break }
@@ -731,8 +747,8 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
         Some(m) => {
           let rows = m.get(st).unwrap_or([])
           if rows.length() == 0 { views::empty_change_overlay() } else {
-            if !overlays.contains(st) { overlays.set(st,views::collect_changing_overlays(rows)) }
-            match overlays.get(st) { Some((by_id,by_thread)) => arc_overlay_in(by_id,by_thread,h.rec.id,slim.thread); None => views::empty_change_overlay() }
+            if !overlays.contains(st) { overlays.set(st, parse_changing_items(rows)) }
+            match overlays.get(st) { Some(items) => arc_overlay_in(items, h.rec.id, slim.session, slim.thread); None => views::empty_change_overlay() }
           }
         }
         None => views::empty_change_overlay()
@@ -862,12 +878,9 @@ fn ClientCore::list_known(self : ClientCore, body : core_bus::TypedChatsView) ->
   (core_bus::TypedChatsView::{ ..body, days: days_known, groups: groups_known }, unknown)
 }
 
-/// `arc_overlay_of` of its station's overlays made already: by `id`, else its record's `thread`.
-fn arc_overlay_in(by_id : Map[String, views::ChatChangeOverlay], by_thread : Map[Int, views::ChatChangeOverlay], id : String, thread : Option[Int64]) -> views::ChatChangeOverlay {
-  match by_id.get(id) {
-    Some(o) => o
-    None => match thread { Some(n) => by_thread.get(n.to_int()).unwrap_or(views::empty_change_overlay()); None => views::empty_change_overlay() }
-  }
+/// `arc_overlay_of` of its station's parsed `changing` rows, resolved in strict `changing.id` order.
+fn arc_overlay_in(items : Array[(store::ChangingRow, base_codec::Json)], id : String, session : String, thread : Option[Int64]) -> views::ChatChangeOverlay {
+  views::resolve_row_changing_overlay_in_order(items, id, session, thread).0
 }
 
 /// `arc_classed` of what `slim` holds of a record: all `views::chat_row_matches` reads of it, its unread first (over a

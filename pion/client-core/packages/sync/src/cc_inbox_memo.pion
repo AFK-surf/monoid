@@ -20,6 +20,7 @@
 //   as they were, so a page's change walk (`delta.pion`) stops at its root.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -71,26 +72,26 @@ struct InboxShownHeld {
 }
 
 struct InboxMarkHeld {
-  in_mark : base_codec::Json
+  in_mark : core_bus::TypedWorkspaceMark
   state : InboxState
-  bk : Option[base_codec::Json]
+  bk : core_bus::TypedBadgeKinds
   lang : String
-  sys : Array[base_codec::Json]
+  sys : Array[core_bus::TypedMarkItem]
   /// The chats kept read as they were listed (`inbox_kept_items`): one archived, silenced, renamed or let go of since
   /// makes the mark again.
-  kept_items : Array[base_codec::Json]
+  kept_items : Array[core_bus::TypedMarkItem]
   /// The system items kept handled as they were listed (`inbox_handled_items`).
-  handled : Array[base_codec::Json]
+  handled : Array[core_bus::TypedMarkItem]
   made_at : Int64
   next_until : Option[Int64]
-  out : base_codec::Json
-  badge : Int
+  out : core_bus::TypedWorkspaceMark
+  badge : Int64
   muted : Bool
   /// The items of the full list given `dismissKey` as made (`inbox_item_with_dismiss_key`), in order: those they were
   /// made of and those made, each taken again while the input and effective time agree (none for a summary).
-  keyed_in : Array[base_codec::Json]
+  keyed_in : Array[core_bus::TypedMarkItem]
   keyed_at : Array[Int64]
-  keyed_out : Array[base_codec::Json]
+  keyed_out : Array[core_bus::TypedMarkItem]
 }
 
 /// A chat kept read as it was listed by its key (`item`, none where it lists nothing), for the entry it was read for.
@@ -98,7 +99,7 @@ struct InboxKeptOne {
   at : Int64
   seq : Option[Int64]
   assigned : Bool
-  item : Option[base_codec::Json]
+  item : Option[core_bus::TypedMarkItem]
   archive_dep : Option[(String, String, String, Option[Int])]
   moved_dep : Option[(String, String, Option[Int])]
 }
@@ -122,20 +123,22 @@ struct InboxKeptHeld {
   mut deps : Option[InboxKeptDeps]
   mut archive_targets : Map[String, (Map[String, Bool], Map[Int, Bool])]
   station_names : Option[Map[String, String]]
-  items : Array[base_codec::Json]
+  items : Array[core_bus::TypedMarkItem]
   /// Each key's item as read, so a state that keeps or lets go of a few chats reads only those again.
   per_key : Map[String, InboxKeptOne]
 }
 
 struct InboxRootHeld {
-  marks : Array[(String, base_codec::Json)]
-  badge : Int
-  rest : Array[(String, base_codec::Json)]
-  out : base_codec::Json
+  marks : Array[(String, core_bus::TypedWorkspaceMark)]
+  badge : Int64
+  badge_kinds : core_bus::TypedBadgeKinds
+  out : core_bus::TypedWorkspaceMarksView
 }
 
 struct InboxMemo {
   mut defer_marks_push : Bool
+  mut pending_marks_push : Bool
+  mut pending_failure_push : Bool
   records : store::DbKeyedCache[InboxRecordHeld]
   dismissed_keys : store::DbKeyedCache[Option[InboxDismissed]]
   shown : Map[String, InboxShownHeld]
@@ -143,7 +146,7 @@ struct InboxMemo {
   roots : Map[String, InboxRootHeld]
   kept : Map[String, InboxKeptHeld]
   /// Each workspace's system items as the overlay listed them last, by the account's handle (`inbox_sys_note`).
-  sys_seen : Map[String, (Int, Array[base_codec::Json])]
+  sys_seen : Map[String, (Int, Array[core_bus::TypedMarkItem])]
   /// Each workspace's system items kept handled, as read (`inbox_handled_entries`).
   handled : Map[String, InboxHandledHeld]
   /// The handled system items taken out here, by workspace and key, for their 撤销 (`inbox_handled_restore`).
@@ -156,19 +159,22 @@ struct InboxMemo {
   mut sys_joined : Array[String]
   mut sys_primary : String
   /// The system items a call is answering, by their identity, with their workspace (`inbox_sys_settle`).
-  sys_settling : Map[String, (String, base_codec::Json)]
+  sys_settling : Map[String, (String, core_bus::TypedMarkItem)]
   /// The account's handle what is handled, taken out, seen and answering here is of (`inbox_handled_bind`).
   mut handled_db : Int
   /// Assigned `!mine` kept keys removed locally, remembered in memory for undo (`inbox.keep { remove: false, undo: true }`).
   removed_assigned : Map[String, Bool]
   /// No item: shared, never written.
   no_ats : Array[Int64]
-  no_items : Array[base_codec::Json]
+  no_items : Array[core_bus::TypedMarkItem]
+  no_imm_items : ImmArray[core_bus::TypedMarkItem]
 }
 
 fn InboxMemo::new() -> InboxMemo {
   InboxMemo::{
     defer_marks_push: false,
+    pending_marks_push: false,
+    pending_failure_push: false,
     records: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
     dismissed_keys: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
     shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
@@ -177,6 +183,7 @@ fn InboxMemo::new() -> InboxMemo {
     removed_assigned: Map::new(),
     no_ats: [],
     no_items: [],
+    no_imm_items: ImmArray::new(),
   }
 }
 
@@ -215,6 +222,14 @@ fn inbox_opt_map_same(a : Option[Map[String, String]], b : Option[Map[String, St
     }
     _ => false
   }
+}
+
+fn inbox_mark_items_eq(a : Array[core_bus::TypedMarkItem], b : Array[core_bus::TypedMarkItem]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false }
+  }
+  true
 }
 
 fn inbox_jsons_eq(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
@@ -524,35 +539,25 @@ fn inbox_state_nonempty(st : InboxState) -> Bool {
   st.dismissed.length() > 0 || st.snoozed.length() > 0
 }
 
-/// The overlaid view held for `mode` where each of `marks`, the badge and the rest of `view_json` are as they went
+/// The overlaid view held for `mode` where each of `marks`, the badge and `badge_kinds` are as they went
 /// last; else `made`, held for the next.
 fn ClientCore::inbox_root_held(
   self : ClientCore,
   mode : String,
-  view_json : base_codec::Json,
-  marks : Array[(String, base_codec::Json)],
-  badge : Int,
-  made : () -> base_codec::Json,
-) -> base_codec::Json {
-  let rest : Array[(String, base_codec::Json)] = []
-  match view_json {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 != "workspaces" && f.0 != "badge" { rest.push(f) }
-      }
-    }
-    _ => return view_json
-  }
-  match self.inbox_memo.roots.get(mode) {
-    Some(h) if h.badge == badge && inbox_marks_same(h.marks, marks) && inbox_fields_eq(h.rest, rest) => return h.out
-    _ => ()
+  badge_kinds : core_bus::TypedBadgeKinds,
+  marks : Array[(String, core_bus::TypedWorkspaceMark)],
+  badge : Int64,
+  made : () -> core_bus::TypedWorkspaceMarksView,
+) -> core_bus::TypedWorkspaceMarksView {
+  if self.inbox_memo.roots.get(mode) is Some(h) && h.badge == badge && h.badge_kinds == badge_kinds && inbox_marks_same(h.marks, marks) {
+    return h.out
   }
   let out = made()
-  self.inbox_memo.roots.set(mode, InboxRootHeld::{ marks, badge, rest, out })
+  self.inbox_memo.roots.set(mode, InboxRootHeld::{ marks, badge, badge_kinds, out })
   out
 }
 
-fn inbox_marks_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
+fn inbox_marks_same(a : Array[(String, core_bus::TypedWorkspaceMark)], b : Array[(String, core_bus::TypedWorkspaceMark)]) -> Bool {
   if a.length() != b.length() { return false }
   for i in 0..<a.length() {
     if a[i].0 != b[i].0 || !physical_equal(a[i].1, b[i].1) { return false }
@@ -560,48 +565,19 @@ fn inbox_marks_same(a : Array[(String, base_codec::Json)], b : Array[(String, ba
   true
 }
 
-fn inbox_fields_eq(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i].0 != b[i].0 { return false }
-    if !physical_equal(a[i].1, b[i].1) && !base_codec::json_eq(a[i].1, b[i].1) { return false }
-  }
-  true
-}
-
-/// The overlay writes these fields after the fields it copies from the mark.
-fn inbox_overlay_field(k : String) -> Bool {
-  k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems"
-}
-
-fn inbox_other_field(k : String) -> Bool {
-  k == "others" || k == "othersLabel"
-}
-
 /// A sibling workspace changed its counts. Keep the lists only if this workspace still has the same inputs.
 /// Compare the items by reference alone. Their contents can span every station in the workspace.
-fn inbox_update_others(before : base_codec::Json, mark : base_codec::Json, out : base_codec::Json) -> Option[base_codec::Json] {
-  let old = match before { base_codec::Json::Obj(fs) => fs; _ => return None }
-  let next = match mark { base_codec::Json::Obj(fs) => fs; _ => return None }
-  let held = match out { base_codec::Json::Obj(fs) => fs; _ => return None }
-  let mut i = 0
-  for f in next {
-    if inbox_other_field(f.0) { continue }
-    while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
-    if i == old.length() || old[i].0 != f.0 { return None }
-    if !physical_equal(old[i].1, f.1) && (f.0 == "items" || !base_codec::json_eq(old[i].1, f.1)) { return None }
-    i += 1
-  }
-  while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
-  if i != old.length() { return None }
-  let fields : Array[(String, base_codec::Json)] = []
-  for f in next {
-    if !inbox_overlay_field(f.0) { fields.push(f) }
-  }
-  for f in held {
-    if inbox_overlay_field(f.0) { fields.push(f) }
-  }
-  Some(base_codec::json_obj(fields))
+fn inbox_update_others(
+  before : core_bus::TypedWorkspaceMark,
+  mark : core_bus::TypedWorkspaceMark,
+  out : core_bus::TypedWorkspaceMark,
+  empty_items : ImmArray[core_bus::TypedMarkItem],
+) -> Option[core_bus::TypedWorkspaceMark] {
+  if !physical_equal(before.items, mark.items) { return None }
+  let b = core_bus::TypedWorkspaceMark::{ ..before, others: mark.others, others_label: mark.others_label, items: empty_items }
+  let m = core_bus::TypedWorkspaceMark::{ ..mark, items: empty_items }
+  if b != m { return None }
+  Some(core_bus::TypedWorkspaceMark::{ ..out, others: mark.others, others_label: mark.others_label })
 }
 
 /// Whether a carry to station `key` (`ws/id`) asked last has not settled yet (`inbox_carry`).
@@ -691,9 +667,8 @@ fn InboxKeptHeld::remember_moves(self : InboxKeptHeld, db : sql::Sql, ws : Strin
   for e in entries {
     let key = e.0
     guard self.per_key.get(key) is Some(one) else { continue }
-    match one.item {
-      Some(item) if present::cj_string(item, "dismissKey").unwrap_or("") == key => continue
-      _ => ()
+    if one.item is Some(item) && item.dismiss_key.unwrap_or("") == key {
+      continue
     }
     if resolved.get(key) is Some(dest) {
       self.per_key.set(key, InboxKeptOne::{ ..one, moved_dep: dest })
@@ -760,9 +735,9 @@ fn InboxKeptHeld::dependencies(self : InboxKeptHeld, ws : String) -> InboxKeptDe
     deps.depend(key, ask.0, if ask.2 is None { ask.1 } else { "" }, ask.2)
     match one.item {
       Some(item) => {
-        let st = present::cj_string(item, "station").unwrap_or("")
-        let thread = cm_opt_int(item, "thread")
-        deps.depend(key, st, present::cj_string(item, "session").unwrap_or(""), thread)
+        let st = item.station
+        let thread : Option[Int] = match item.thread { Some(n) => Some(n.to_int()); None => None }
+        deps.depend(key, st, item.session.unwrap_or(""), thread)
         // Older JSON can omit the thread that the unread update selects by column.
         if thread is None { inbox_dep_add(deps.dep_threads, st + "\u{1}", key) }
       }

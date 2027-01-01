@@ -159,7 +159,7 @@ test "a chat's pictures that failed for want of its station asked again as the c
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("mesh")), ("message", codec::Json::String("unreachable"))]))))
     })
   }, images: images }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   // (tall enough for the whole chat, its pictures with it)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=6000.0, platform=2, loc="src/sfapp/chat_images_wbtest.mbt:173:11-173:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -172,7 +172,7 @@ test "a chat's pictures that failed for want of its station asked again as the c
   // left, and opened again: asked again
   t.back()
   t.run_for(ui::move_most_ms)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   if !(asked.v > first) { panic("assertion failed at chat_images_wbtest.mbt:186: asked \{asked.v} times, \{first} the first time") }
 }

@@ -12,8 +12,10 @@ fn crr_event(thread : String, rt : String, mention : Bool = true) -> host_connec
     thread_ts: thread, message_ts: thread, author: "u1", text: "hi", attachments: None,
     is_mention: mention, bind_runtime: rt, bind_profile: "", explicit_runtime: "", explicit_model: "",
     ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -70,9 +72,9 @@ test "a connect's messages for other stations hold no worker, handed to one or p
   let asked = fn(station : String) -> host_mesh::Reply {
     match plane.input.recv() { Some(host_mesh::PlaneMessage::Ask(_, to, _, _, _, reply)) if to == station => reply; _ => panic("not asked: " + station) }
   }
-  let handed = fn(thread : String) -> Channel[Bool] {
-    let ack : Channel[Bool] = Channel::new(2)
-    let ev = host_connects::ConnectInboundEvent::{ ..crr_event(thread, "claude"), ack: Some(ack) }
+  let handed = fn(thread : String) -> Channel[host_connects::InboundAck] {
+    let ack : Channel[host_connects::InboundAck] = Channel::new(2)
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event(thread, "claude"), ack: Some(ack), card_choices: [] }
     debug_assert(pool.submit(Job::PeerConnectRoute(crr_job(plane, box, dir, ev, "", ["station-a"], "claude", hand_to="station-a", attempt=1))), "taken " + thread)
     ack
   }
@@ -92,14 +94,14 @@ test "a connect's messages for other stations hold no worker, handed to one or p
     let (a_to, b_to) = (asked("station-a"), asked("station-b"))
     debug_assert(pool.forwards.waiting() == 4, "all out, none answered")
     second_to.tell(answer)
-    debug_assert(second.recv() == Some(true), "the second is taken")
+    debug_assert(second.recv() == Some(host_connects::InboundAck::Taken), "the second is taken")
     // (a station handing itself over is handed the message once more)
     let _ = first_to.queue.send(host_mesh::PeerReply::{ token: first_to.token, result: Err("stopping"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false })
     let first_to = asked("station-a")
     a_to.tell(Err("gone"))
     b_to.tell(match base_codec::json_parse("{\"sessions\":true,\"runtimes\":[\"claude\"],\"load\":{\"running\":{\"turns\":1}}}") { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
     first_to.tell(answer)
-    debug_assert(first.recv() == Some(true), "taken the second time")
+    debug_assert(first.recv() == Some(host_connects::InboundAck::Taken), "taken the second time")
     // (placed by the one worker before that)
     let mut chosen = ""
     while chosen == "" {
@@ -108,7 +110,7 @@ test "a connect's messages for other stations hold no worker, handed to one or p
     debug_assert(chosen == "station-b", "the one that answered: " + chosen)
     let _ = take_route_chosen_job(job.route_key)
     pool.stop()
-    debug_assert(left.recv() == Some(false), "one left as the station stops is not taken: it comes again")
+    debug_assert(left.recv() == Some(host_connects::InboundAck::Refused), "one left as the station stops is not taken: it comes again")
   })
   debug_assert(pool.forwards.waiting() == 0, "none kept")
 }
@@ -167,7 +169,7 @@ test "peer_connect_missing_runtime_refusal defaults empty runtime to claude, ski
   // Empty runtime defaults to "claude" (present -> allowed); codex is missing -> refused; slack-edit -> allowed.
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.1", ""), now) == "", "empty runtime defaults to claude")
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.2", "codex"), now) == "no profile to run on", "missing codex refused")
-  let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit" }
+  let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit", card_choices: [] }
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", edit_ev, now) == "", "slack-edit bypasses check")
 
   let req = match base_codec::json_parse("{\"connect\":{\"id\":\"gpt\",\"origin\":\"station-h\"},\"described\":{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"team\":\"\",\"requireMention\":true,\"bind\":{\"runtime\":\"codex\"}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"oc_1\",\"threadTs\":\"100.1\",\"ts\":\"100.1\",\"user\":\"u1\",\"text\":\"hi\",\"addressed\":true}}}") {
@@ -292,8 +294,8 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
 
     // (c1) Confirmed pin (unconfirmed: false) on station-a receiving CONNECT_REFUSED: keeps pin, does not ack, does not reroute.
     let box3 = mk_box()
-    let ack3 : Channel[Bool] = Channel::new(2)
-    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3) }
+    let ack3 : Channel[host_connects::InboundAck] = Channel::new(2)
+    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3), card_choices: [] }
     crr_run(w, crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false), cache)
     let rkey3 = thread_route_key("gpt", "oc_1", "600.3")
     match box3.try_recv() {
@@ -303,7 +305,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
       }
       _ => panic("expected ConnectRouteSettled preserving confirmed pin")
     }
-    debug_assert(ack3.try_recv() == Ok(Some(false)), "confirmed pin refusal must ack false")
+    debug_assert(ack3.try_recv() == Ok(Some(host_connects::InboundAck::Refused)), "confirmed pin refusal must ack false")
 
     // (c2) Unconfirmed pin (unconfirmed: true) on station-a receiving CONNECT_REFUSED: drops pin and reroutes to station-b.
     let box3b = mk_box()

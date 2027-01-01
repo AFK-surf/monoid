@@ -15,12 +15,16 @@ fn index_error(e : builders_core::StepError) -> String {
   match e { Sql(s) => s.message; App(message) => message; Fallback => "search index unavailable" }
 }
 
-fn is_text_ext(name : String) -> Bool {
-  let lower = station_common::ascii_lower(name)
+fn is_text_ext_lower(lower : String) -> Bool {
+  if !lower.contains(".") { return false }
   for ext in [".txt", ".md", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".pion", ".mbt", ".rs", ".py", ".go", ".c", ".h", ".cpp", ".hpp", ".sh", ".toml", ".yaml", ".yml", ".html", ".css", ".sql", ".log", ".csv", ".xml", ".ini", ".conf", ".cfg"] {
     if lower.ends_with(ext) { return true }
   }
   false
+}
+
+fn is_text_ext(name : String) -> Bool {
+  is_text_ext_lower(station_common::ascii_lower(name))
 }
 
 fn contains_all_words(haystack_lower : String, words : Array[String]) -> Bool {
@@ -132,6 +136,11 @@ fn search_files_group_with(
   helper : Option[FileSearchHelper] = None,
   world~ : Option[World] = None,
   spot_runner~ : Option[SpotRunner] = None,
+  auto_spotlight~ : Bool = false,
+  spot_deps~ : Option[SpotProbeDeps] = None,
+  probe_clock~ : Option[FileSearchClock] = None,
+  file_sidecar_db~ : Option[String] = None,
+  file_sidecar_live_ready~ : Option[Bool] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
@@ -154,6 +163,35 @@ fn search_files_group_with(
     typist: eff_typist,
     again: again,
   }
+  let eff_spot_deps : Option[SpotProbeDeps] = match spot_deps {
+    Some(d) if d.no_privacy_home || d.privacy_home.is_some() => Some(d)
+    Some(d) => Some(SpotProbeDeps::{
+      run_probe: d.run_probe,
+      os_name: d.os_name,
+      apps_dirs: d.apps_dirs,
+      privacy_home: home_env,
+      no_privacy_home: home_env.is_none(),
+    })
+    None => if auto_spotlight {
+      Some(SpotProbeDeps::{
+        run_probe: None,
+        os_name: None,
+        apps_dirs: None,
+        privacy_home: home_env,
+        no_privacy_home: home_env.is_none(),
+      })
+    } else {
+      None
+    }
+  }
+  let eff_sidecar_db = match file_sidecar_db {
+    Some(p) => p
+    None => if station_sys::os_name() == "linux" {
+      builders_search::file_sidecar_active_path(data).unwrap_or("")
+    } else {
+      ""
+    }
+  }
   Ok(file_search_query(
     state,
     home,
@@ -171,6 +209,11 @@ fn search_files_group_with(
     until_ms=Some(deadline),
     world~,
     spot_runner~,
+    auto_spotlight~,
+    spot_deps=eff_spot_deps,
+    probe_clock~,
+    file_sidecar_db=eff_sidecar_db,
+    file_sidecar_live_ready~,
   ))
 }
 
@@ -189,16 +232,11 @@ fn search_files_group_stats(
   again : Bool = false,
   file_helper : Option[FileSearchHelper] = None,
   spot_runner_override : Option[SpotRunner] = None,
+  spot_deps~ : Option[SpotProbeDeps] = None,
+  file_sidecar_db~ : Option[String] = None,
+  file_sidecar_live_ready~ : Option[Bool] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  let spot_runner : Option[SpotRunner] = match spot_runner_override {
-    Some(r) => Some(r)
-    None => if station_sys::os_name() == "darwin" {
-      Some(SpotRunner::Native(w, deadline))
-    } else {
-      None
-    }
-  }
   let home_env = match home_override {
     Some(h) if h != "" => Some(h)
     _ => match station_sys::env_homedir() { "" => None; h => Some(h) }
@@ -224,7 +262,12 @@ fn search_files_group_stats(
     again=again,
     helper=file_helper,
     world=Some(w),
-    spot_runner~,
+    spot_runner=spot_runner_override,
+    auto_spotlight=spot_runner_override.is_none(),
+    spot_deps~,
+    probe_clock=clock,
+    file_sidecar_db~,
+    file_sidecar_live_ready~,
   )
 }
 
@@ -331,6 +374,7 @@ fn try_enqueue_search_index(
   jobs_sidecar_pending~ : Bool = false,
   history_sidecar_pending~ : Bool = false,
   now_ms~ : Int64 = 0L,
+  env_get~ : (String) -> Option[String] = station_sys::env_get,
 ) -> Bool {
   if !scope_pending && !list_pending && !sidecar_pending && !jobs_sidecar_pending && !history_sidecar_pending { return false }
   let mut found : Option[SearchIndexTo] = None
@@ -366,7 +410,7 @@ fn try_enqueue_search_index(
           send_jobs_sidecar = false
         }
       }
-      let mut send_hist_sidecar = history_sidecar_pending
+      let mut send_hist_sidecar = history_sidecar_pending && history_sidecar_env_enabled(env_get=env_get)
       if send_hist_sidecar && now_ms > 0L {
         let mut allow = false
         HISTORY_SIDECAR_WAKE_MS.with_lock(fn(m) {
@@ -426,7 +470,7 @@ fn wake_history_sidecar_urgent(db : sql_db::Db) -> Bool {
 /// reconciliation and wakes the search index builder (bypasses the 1s search wake throttle and
 /// guarantees a builder wake even if `asks` is full; no-op if `path` or `runtime` is empty).
 pub fn notify_history_sidecar_archived(db : sql_db::Db, path : String, runtime : String) -> Unit {
-  if path == "" || runtime == "" { return }
+  if path == "" || runtime == "" || !history_sidecar_env_enabled() { return }
   builders_search::enqueue_history_sidecar_path(path, runtime=runtime)
   let _ = wake_history_sidecar_urgent(db)
 }
@@ -647,7 +691,7 @@ pub fn run_local_search_with(
   read_conn~ : Option[SearchReadConn] = None,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   sidecar_fallback_status~ : Option[String] = None,
   on_sidecar_invalidate~ : Option[() -> Unit] = None,
   world~ : Option[World] = None,
@@ -758,6 +802,7 @@ pub fn run_local_search_with(
     Some((_, tok)) => host_runtime::CancelToken::any(stop, tok)
     None => stop
   }
+  let post_cancelled = fn() -> Bool { host_runtime::cancelled(search_stop) || host_runtime::cancelled(stop) }
   let cloud = match read_file(data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
@@ -838,7 +883,9 @@ pub fn run_local_search_with(
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
     emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    if !post_cancelled() {
+      let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    }
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
   let effective_ask = if reused_threads || reused_job {
@@ -898,7 +945,7 @@ pub fn run_local_search_with(
     active_jobs_sidecar = jobs_sidecar_db
     acq_jobs_sidecar_status = "ok"
   }
-  let mut active_history_sidecar : Option[builders_search::HistorySidecarReader] = None
+  let mut active_history_sidecar : Option[builders_search::HistorySegmentReader] = None
   let mut acq_history_sidecar_status = "disabled"
   let mut acq_history_sidecar_needs_build = false
   if remaining_kinds.contains("history") && words.length() > 0 && file_backed && fid_ok {
@@ -1018,7 +1065,7 @@ pub fn run_local_search_with(
   }
   let eff_sidecar_needs_build = t_needs_build || acq_sidecar_needs_build
   let eff_jobs_sidecar_needs_build = jobs_t_needs_build || acq_jobs_sidecar_needs_build
-  let eff_hist_sidecar_needs_build = hist_t_needs_build || acq_history_sidecar_needs_build || (q_obs.hist_stats.is_some() && builders_search::history_sidecar_urgent_pending() > 0)
+  let eff_hist_sidecar_needs_build = history_sidecar_env_enabled() && (hist_t_needs_build || acq_history_sidecar_needs_build || (q_obs.hist_stats.is_some() && builders_search::history_sidecar_urgent_pending() > 0))
   let merged_groups : Array[base_codec::Json] = if reused_groups.length() == 0 {
     found.groups
   } else {
@@ -1058,15 +1105,23 @@ pub fn run_local_search_with(
       q_obs.file_stats,
     )
   }
-  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms) {
-    emit_final_summary()
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
-    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+  if pending != 0 {
+    if post_cancelled() {
+      emit_final_summary()
+      return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+    }
+    if try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms) {
+      emit_final_summary()
+      if !post_cancelled() {
+        let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+      }
+      return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+    }
   }
-  if eff_sidecar_needs_build || eff_jobs_sidecar_needs_build || eff_hist_sidecar_needs_build {
+  if !post_cancelled() && (eff_sidecar_needs_build || eff_jobs_sidecar_needs_build || eff_hist_sidecar_needs_build) {
     let _ = try_enqueue_search_index(db, false, false, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms)
   }
-  if can_cache && pending == 0 && !host_runtime::cancelled(search_stop) && !db.is_closed() && !db.preempted() && db.autocommit() {
+  if can_cache && pending == 0 && !post_cancelled() && !db.is_closed() && !db.preempted() && db.autocommit() {
     let post_stamp_ok = match ext0 {
       Some((fk, eg)) => db.external_unchanged(fk, eg)
       None =>
@@ -1130,19 +1185,27 @@ pub fn run_local_search_with(
           _ => ()
         }
       }
-      again_cache.store(cache_key, now_ms, threads_entry, job_entry)
+      if !post_cancelled() {
+        again_cache.store(cache_key, now_ms, threads_entry, job_entry)
+      }
     }
+  }
+  if post_cancelled() {
+    emit_final_summary()
+    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:pending != 0}.to_json())
   }
   if clock_ms() >= deadline {
     emit_final_summary()
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    if !post_cancelled() {
+      let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    }
     return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:pending != 0}.to_json())
   }
   let mut still_pending = false
   if (pending & 1) != 0 {
     let mut turn = 0
     for _ in 0..<64 {
-      if clock_ms() >= deadline { still_pending = true; break }
+      if post_cancelled() || clock_ms() >= deadline { still_pending = true; break }
       match builders_index::search_scope_step(db, turn) {
         Err(e) => { log_err("search index: "+index_error(e)); still_pending = true; break }
         Ok((done, next_turn)) => {
@@ -1154,20 +1217,26 @@ pub fn run_local_search_with(
     }
   }
   if (pending & 2) != 0 {
-    if clock_ms() >= deadline { still_pending = true } else {
+    if post_cancelled() || clock_ms() >= deadline { still_pending = true } else {
       match builders_index::session_list_step(db) {
         Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
-        Ok(true) => match builders_index::session_list_audit(db) {
-          Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
-          Ok(true) => ()
-          Ok(false) => { still_pending = true }
+        Ok(true) => if post_cancelled() || clock_ms() >= deadline {
+          still_pending = true
+        } else {
+          match builders_index::session_list_audit(db) {
+            Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
+            Ok(true) => ()
+            Ok(false) => { still_pending = true }
+          }
         }
         Ok(false) => { still_pending = true }
       }
     }
   }
   emit_final_summary()
-  let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+  if !post_cancelled() {
+    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+  }
   Ok(upkeep_routes_wire::SearchResult::{ groups: merged_groups, building: still_pending }.to_json())
 }
 

@@ -356,12 +356,23 @@ test "sending line: upload confirmation turns until the message is sent" {
 
 ///|
 test "composer: upload confirmation needs a known file size for a fraction" {
-  let zero = ("size", codec::Json::Number(0.0, None))
-  for bytes in [0.0, 42.0] {
-    let sent = ("sent", codec::Json::Number(bytes, None))
-    for fields in [[sent], [sent, zero]] {
-      if gone_up(Some(codec::Json::Object(collections::ordered_map_from_array(fields)))) != None { panic("unknown size gave a fraction") }
+  for bytes in [0L, 42L] {
+    let f = core_bus::TypedComposerFile::{
+      id: "f1",
+      name: "a.bin",
+      size: 0L,
+      width: Option::None,
+      height: Option::None,
+      sent: Some(bytes),
+      error: Option::None,
+      retryable: Option::None,
+      waits: Option::None,
+      done: Option::None,
+      file_ref: Option::None,
+      pasted: Option::None,
+      link: Option::None,
     }
+    if gone_up(Some(f)) != None { panic("unknown size gave a fraction") }
   }
 }
 

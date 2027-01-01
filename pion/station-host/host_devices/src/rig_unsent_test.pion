@@ -111,3 +111,16 @@ test "an end of a grant left queued by the process before is marked as the stati
   debug_assert(t.waits() && !t.store.rig_unsent.waits("ws", "r2"), "the revoke alone holds")
   t.store.close()
 }
+
+test "dispatch clears stale rig_unsent mark when rig_outbox is empty" {
+  let t = rig_unsent_rig()
+  t.store.rig_host_bridge = Some(Channel::new(1))
+  t.store.rig_unsent.mark("ws", "r")
+  rig_outbox_peer_mark(t.store, "ws", "r")
+  debug_assert(t.waits(), "precondition: stale mark set")
+  t.bring(1L)
+  debug_assert(!t.waits(), "stale rig_unsent mark cleared on empty outbox")
+  debug_assert(!t.store.rig_outbox_peers.with_lock(fn(m) { m.contains(rig_pair_key("ws", "r")) }), "peer mark cleared on empty outbox")
+  debug_assert(t.tried() == 1L && t.sent.length() == 0, "bring finishes immediately with nothing to send")
+  t.store.close()
+}

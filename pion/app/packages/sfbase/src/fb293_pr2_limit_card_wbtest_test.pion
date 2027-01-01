@@ -53,13 +53,22 @@ test "fb293 pr2: honest limit-hit quota card helpers keep 22% greyed, quota_is_n
     panic("stale subtext mismatch: " + quota_limit_subtext(q_stale))
   }
 
-  // Old payload without limitHitAt remains unaffected.
+  // Old payload without limitHitAt remains unaffected in quota_limit_compact_label, and calm in quota_row_subtext.
   let q_old = profile_quota_of(Some(fb293_parse_json(
     "{\"state\":\"unavailable\",\"windows\":[],\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}"
   )))
   if quota_is_limit_hit(q_old) { panic("old unavailable payload must not be limit-hit") }
   if quota_limit_compact_label(q_old) != "12 分钟前" {
     panic("old payload compact label must fall back to age")
+  }
+  if quota_row_subtext(q_old) != "无法获取额度 · 12 分钟前" {
+    panic("unavailable row subtext mismatch: " + quota_row_subtext(q_old))
+  }
+  let q_limited = profile_quota_of(Some(fb293_parse_json(
+    "{\"state\":\"limited\",\"windows\":[],\"detail\":\"已触及限额\",\"limitHitAt\":1700000720000,\"limitRefreshState\":\"stale\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}"
+  )))
+  if quota_is_now(q_limited) || !quota_is_limit_hit(q_limited) || quota_row_subtext(q_limited) != "已触及限额 · 12 分钟前" {
+    panic("state=limited payload must render as limit-hit")
   }
 
   // P2-7: Single-group Antigravity limit keeps healthy group live and appends limited group greyed (`old`).

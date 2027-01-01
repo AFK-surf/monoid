@@ -80,10 +80,10 @@ fn memory_edit_by_path(m : Option[codec::Json], path : String) -> Option[(String
 fn memory_writable(core : settings::Core, here : () -> settings::Here, address : String) -> Bool {
   let role = settings::text(settings::workspace_view(core, here()).value, "role")
   guard role != "" && role != "viewer" else { return false }
-  match settings::stations_of(core, here()).value {
-    Some(codec::Json::Array(rows)) =>
-    collections::arr_iter(rows).any(fn(r) { settings::text(Some(r), "station") == address && settings::flag(Some(r), "online") })
-    _ => false
+  match settings::stations_rows_of(core, here()) {
+    Some(rows) =>
+    collections::arr_iter(rows.to_array()).any(fn(r) { r.station == address && r.online })
+    None => false
   }
 }
 

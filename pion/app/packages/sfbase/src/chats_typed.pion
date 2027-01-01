@@ -61,6 +61,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     id: t.id,
     session: t.session,
     thread: opt_d(t.thread),
+    thread_i64: t.thread,
     title: t.title,
     unread: t.unread,
     station: t.station,
@@ -78,6 +79,9 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     decision_text: match t.decision { Some(d) => d.text; None => Option::None },
     last: match t.last { Some(l) => Some(l.preview); None => Option::None },
     last_seq: match t.last { Some(l) => Some(l.seq.to_double()); None => Option::None },
+    last_seq_i64: match t.last { Some(l) => Some(l.seq); None => Option::None },
+    last_ts: match t.last { Some(l) => l.ts.unwrap_or(""); None => "" },
+    last_client_key: match t.last { Some(l) => l.client_key.unwrap_or(""); None => "" },
     decision_seq: match t.ask_seq {
       Some(s) => Some(s.to_double())
       None => match t.decision { Some(d) if !d.dismissed.unwrap_or(false) => Some(d.seq.to_double()); _ => Option::None }
@@ -111,7 +115,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     mentioned_seq: match t.mentioned_seq { Some(n) if n > 0L => Some(n); _ => Option::None },
     client_key: t.client_key.unwrap_or(""),
     opener: match t.opener {
-      Some(o) => Some(Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) })
+      Some(o) => Some(Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "", chat_id: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) })
       Option::None => Option::None
     },
     may_share: t.may_share.unwrap_or(false),
@@ -294,6 +298,7 @@ fn chats_view_from_typed_memo(snap : core_bus::TypedChatsView, prev : Array[Type
     })
     None => []
   }
+  note_chat_list_sessions(days)
   let view = ChatsView::{
     stations: snap.stations.length(), days, leading: match snap.leading { Some(l) if l != "" => l; _ => "agents" },
     note: match snap.note { Some(n) => Some(ListNote::{ reading: n.reading, text: n.text, failing: collections::arr_map(n.failing.items.to_array(), fn(f) { f.text }), empty: n.empty }); Option::None => Option::None },
@@ -329,6 +334,13 @@ pub fn chats_folders_of(j : Option[codec::Json]) -> Bool {
   match chats_typed_opt(j) {
     Some(s) => s.folders.unwrap_or(false)
     None => settings::flag(j, "folders")
+  }
+}
+
+pub fn chats_syncing_of(j : Option[codec::Json]) -> Option[String] {
+  match chats_typed_opt(j) {
+    Some(s) => s.syncing
+    None => settings::opt_text(j, "syncing")
   }
 }
 

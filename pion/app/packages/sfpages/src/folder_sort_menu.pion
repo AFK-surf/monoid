@@ -104,7 +104,7 @@ fn folder_sort_sheet(src : sfbase::Source, from : sf::Anchor, along : view::Alon
       pv.box(fn(list) {
         list.row(.Is(false), loc="src/sfpages/folder_sort_menu.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
         // (a popover's column stands at its edge: the rows' ground out to there, not past it)
-        if sf::in_small_panel_node(pv) { list.padding(.Is((arc_filter_outset, 0.0, arc_filter_outset, 0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore }
+        if sf::in_small_panel_node(pv) { list.padding(.Is((arc_filter_outset(), 0.0, arc_filter_outset(), 0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore }
         let back = fn() { if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() } }
         arc_filter_row(list, fn() { "" }, fn() { sf::t("web-main.folders.sort_manual") }, fn() {
           folder_sort_choose(src, "")

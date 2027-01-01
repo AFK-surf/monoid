@@ -84,7 +84,7 @@ test "chat_move_watch leaves a failure to the card of the chat on screen, and sa
   let failed = fn(at : Double) {
     Some(cmw_row([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full")), ("at", codec::Json::Number(at, Option::None))])))]))
   }
-  app.nav.push(.Chat(ChatRef::{ station: "s1", session: "k1", title: "", station_name: "" }))
+  app.nav.push(.Chat(ChatRef::{ station: "s1", session: "k1", title: "", station_name: "", chat_id: "" }))
   held_build()
   row.set(failed(200.0))
   if toast_words() != "" { panic("a toast over the card: " + toast_words()) }

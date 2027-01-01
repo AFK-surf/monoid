@@ -16,6 +16,7 @@ pub struct SharedOfDone {
   pub seq : Int64
   pub is_baseline : Bool
   pub ok : Bool
+  pub status : Int
   pub body : String
 }
 
@@ -41,6 +42,7 @@ fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
       seq: done.seq,
       is_baseline: done.is_baseline,
       ok: done.ok,
+      status: done.status,
       body: own_str(done.body),
     },
   )
@@ -69,11 +71,11 @@ fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bri
   }
   let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
   let ok = rep.status == 200
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, status: rep.status, body: rep.body })
 }
 
-fn SharedOfJob::refuse(self : SharedOfJob) -> Unit {
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping" })
+fn SharedOfJob::refuse(self : SharedOfJob, why : host_http::Reply) -> Unit {
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, status: why.status, body: why.body })
 }
 
 struct PendingLocalOpen {
@@ -105,6 +107,12 @@ struct SharedEventsState {
   mut box : Option[host_runtime::Mailbox[Request]]
   mut inflight_done : Option[Channel[SharedOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
+  shared_retry : StoreAttachRetry
+  mut shared_retry_waiting : Bool
+  mut inflight_whole : Bool
+  inflight_sessions : Array[String]
+  inflight_threads : Array[Int64]
+  mut draining_handover : Bool
   names : Map[String, String]
   // The changed sessions whose summaries are told as `session` (member_events_sessions.pion): one read at a time.
   sessions : SessionEventsState
@@ -140,6 +148,12 @@ fn SharedEventsState::new() -> SharedEventsState {
     box: None,
     inflight_done: None,
     inflight_cancel: None,
+    shared_retry: StoreAttachRetry::new(),
+    shared_retry_waiting: false,
+    inflight_whole: false,
+    inflight_sessions: [],
+    inflight_threads: [],
+    draining_handover: false,
     names: Map::new(),
     sessions: SessionEventsState::new(),
     job_running: Map::new(),
@@ -288,7 +302,7 @@ fn shared_event_key(id : String, ws : base_codec::Json) -> String {
 }
 
 // Match station/src/api/events.ts. A different reader can change rows without a store write.
-let SHARED_ROW_VERSION : Int = 7
+let SHARED_ROW_VERSION : Int = 9
 
 fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Bool)] {
   let sh = match base_codec::json_get(handed, "shared") {
@@ -445,7 +459,10 @@ fn MemberEvents::drain_shared_for_handover(
   limit_ms : Int64 = 2000L,
 ) -> Unit {
   self.drain_pending_opens_503()
-  let deadline = events_now() + limit_ms
+  self.shared.draining_handover = true
+  self.shared.shared_retry_waiting = false
+  self.shared.sessions.retry_waiting = false
+  let deadline = event_retry_now() + limit_ms
   while true {
     if !self.shared.reading {
       if self.shared_has_work() {
@@ -459,7 +476,7 @@ fn MemberEvents::drain_shared_for_handover(
       Some(c) => c
       None => break
     }
-    let rem = deadline - events_now()
+    let rem = deadline - event_retry_now()
     if rem <= 0L {
       match self.shared.inflight_cancel {
         Some(c) => host_runtime::cancel(c)
@@ -483,7 +500,7 @@ fn MemberEvents::drain_shared_for_handover(
   // so `hand_over()` does not discard `run/events.json` because of an in-flight session summary read.
   while true {
     if !self.shared.sessions.reading {
-      if self.shared.sessions.pending.length() > 0 {
+      if self.shared.sessions.pending_at.length() > 0 {
         self.flush_sessions()
       }
       if !self.shared.sessions.reading {
@@ -494,7 +511,7 @@ fn MemberEvents::drain_shared_for_handover(
       Some(c) => c
       None => break
     }
-    let rem = deadline - events_now()
+    let rem = deadline - event_retry_now()
     if rem <= 0L {
       match self.shared.sessions.inflight_cancel {
         Some(c) => host_runtime::cancel(c)
@@ -513,6 +530,7 @@ fn MemberEvents::drain_shared_for_handover(
       }
     }
   }
+  self.shared.draining_handover = false
 }
 
 fn MemberEvents::drain_pending_opens_503(self : MemberEvents) -> Unit {
@@ -533,6 +551,7 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.shared.inflight_cancel = None
   self.shared.inflight_done = None
   self.shared.seq += 1L
+  reset_shared_retry_state(self.shared)
   self.clear_shared_pending()
   self.cancel_shared_waiters()
   self.shared.flushed_gen = self.shared.dirty_gen
@@ -553,14 +572,84 @@ fn MemberEvents::open_local_async(
   }
   self.shared.pending_local_opens.push(PendingLocalOpen::{ query, last_id, out, ch })
   if !self.shared.reading {
-    if !self.submit_shared_job([], [], true, true) {
-      let _ = self.shared.pending_local_opens.pop()
-      let _ = ch.send(0L)
+    match self.submit_shared_job([], [], true, true) {
+      LaneAccepted => ()
+      _ => {
+        let _ = self.shared.pending_local_opens.pop()
+        let _ = ch.send(0L)
+      }
     }
   }
 }
 
-fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") -> Unit {
+let FAIL_SHARED_DETAIL_MAX_BYTES : Int = 256
+
+fn truncate_fail_shared_detail(detail : String) -> String {
+  claude_auth_status_cut_bytes(cas_collapse_control_and_ws(detail), FAIL_SHARED_DETAIL_MAX_BYTES)
+}
+
+fn shared_bad_json_detail(body : String) -> String {
+  "bad_shared_json len=" + body.length().to_string()
+}
+
+fn fail_shared_stderr_line(
+  reason : String,
+  status : Int,
+  detail : String,
+  shared_reading : Bool,
+  shared_pending : Bool,
+  sessions_reading : Bool,
+  sessions_pending : Int,
+  clients : Int,
+  local_clients : Int,
+  listened : Int64,
+) -> String {
+  let clipped_detail = truncate_fail_shared_detail(detail)
+  let mut stderr_line = "events: fail_shared resetting event log reason=" + reason +
+  " status=" + status.to_string() +
+  " shared_reading=" + shared_reading.to_string() +
+  " shared_pending=" + shared_pending.to_string() +
+  " sessions_reading=" + sessions_reading.to_string() +
+  " sessions_pending=" + sessions_pending.to_string() +
+  " clients=" + clients.to_string() +
+  " local_clients=" + local_clients.to_string() +
+  " listened=" + listened.to_string()
+  if clipped_detail != "" {
+    stderr_line = stderr_line + " detail=" + clipped_detail
+  }
+  stderr_line
+}
+
+fn fail_shared_log_fields(
+  reason : String,
+  status : Int,
+  detail : String,
+  clients : Int,
+  local_clients : Int,
+  shared_reading : Bool,
+  sessions_reading : Bool,
+) -> Array[(String, base_codec::Json)] {
+  let clipped_detail = truncate_fail_shared_detail(detail)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("reason", base_codec::json_str(reason)),
+    ("status", base_codec::json_int(status)),
+    ("clients", base_codec::json_int(clients)),
+    ("local_clients", base_codec::json_int(local_clients)),
+    ("shared_reading", base_codec::json_bool(shared_reading)),
+    ("sessions_reading", base_codec::json_bool(sessions_reading)),
+  ]
+  if clipped_detail != "" {
+    fields.push(("detail", base_codec::json_str(clipped_detail)))
+  }
+  fields
+}
+
+fn MemberEvents::fail_shared(
+  self : MemberEvents,
+  reason~ : String = "unknown",
+  status~ : Int = 0,
+  detail~ : String = "",
+) -> Unit {
   let clients = self.clients.length()
   let local_clients = self.local_clients.length()
   let shared_reading = self.shared.reading
@@ -569,14 +658,18 @@ fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") 
   let sessions_pending = self.shared.sessions.pending.length()
   let listened = self.listened
   let _ = host_shim::write_stderr_line(
-    "events: fail_shared resetting event log reason=" + reason +
-    " shared_reading=" + shared_reading.to_string() +
-    " shared_pending=" + shared_pending.to_string() +
-    " sessions_reading=" + sessions_reading.to_string() +
-    " sessions_pending=" + sessions_pending.to_string() +
-    " clients=" + clients.to_string() +
-    " local_clients=" + local_clients.to_string() +
-    " listened=" + listened.to_string(),
+    fail_shared_stderr_line(
+      reason,
+      status,
+      detail,
+      shared_reading,
+      shared_pending,
+      sessions_reading,
+      sessions_pending,
+      clients,
+      local_clients,
+      listened,
+    ),
   )
   self.reset_shared()
   self.log.clear()
@@ -593,13 +686,7 @@ fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") 
     host_upkeep::LogLevel::Warn,
     "events",
     "fail_shared resetting event log",
-    [
-      ("reason", base_codec::json_str(reason)),
-      ("clients", base_codec::json_int(clients)),
-      ("local_clients", base_codec::json_int(local_clients)),
-      ("shared_reading", base_codec::json_bool(shared_reading)),
-      ("sessions_reading", base_codec::json_bool(sessions_reading)),
-    ],
+    fail_shared_log_fields(reason, status, detail, clients, local_clients, shared_reading, sessions_reading),
   )
 }
 
@@ -609,10 +696,10 @@ fn MemberEvents::submit_shared_job(
   threads : Array[Int64],
   whole : Bool,
   is_baseline : Bool,
-) -> Bool {
+) -> LaneSubmit {
   let (_, box) = match (self.shared.pool, self.shared.box) {
     (Some(p), Some(b)) => (p, b)
-    _ => return false
+    _ => return LaneSubmit::LaneStopped
   }
   self.shared.seq += 1L
   let seq = self.shared.seq
@@ -648,14 +735,23 @@ fn MemberEvents::submit_shared_job(
     cancel,
   }
 
-  let taken = match member_read_lane_for(self.data) { Some(l) => l.submit(LaneJob::SharedOf(job), quiet=true); None => false }
-  if taken {
-    self.shared.reading = true
-    self.shared.inflight_done = Some(reply)
-    self.shared.inflight_cancel = Some(cancel)
-    true
-  } else {
-    false
+  let submitted = match member_read_lane_for(self.data) {
+    Some(l) => l.try_submit(LaneJob::SharedOf(job), quiet=true)
+    None => LaneSubmit::LaneStopped
+  }
+  match submitted {
+    LaneAccepted => {
+      self.shared.reading = true
+      self.shared.inflight_done = Some(reply)
+      self.shared.inflight_cancel = Some(cancel)
+      if is_baseline {
+        clear_shared_inflight(self.shared)
+      } else {
+        record_shared_inflight(self.shared, sessions, threads, whole)
+      }
+      LaneSubmit::LaneAccepted
+    }
+    other => other
   }
 }
 
@@ -676,9 +772,15 @@ fn MemberEvents::flush_shared(self : MemberEvents) -> Unit {
     p_threads.push(t)
   }
   self.clear_shared_pending()
-  if !self.submit_shared_job(p_sessions, p_threads, p_whole, false) {
-    // Pool full or stopping: fail closed so no client misses a shared update.
-    self.fail_shared(reason="shared_submit")
+  match self.submit_shared_job(p_sessions, p_threads, p_whole, false) {
+    LaneAccepted => ()
+    LaneBusy => if !self.shared.draining_handover && self.shared_listening() {
+      record_shared_inflight(self.shared, p_sessions, p_threads, p_whole)
+      self.handle_shared_transient_503(event_retry_now(), 503, lane_busy().body)
+    } else {
+      self.fail_shared(reason="shared_submit")
+    }
+    LaneStopped => self.fail_shared(reason="shared_submit")
   }
 }
 
@@ -798,6 +900,17 @@ fn MemberEvents::shared_read_done(
   on_opened : (Int64) -> Unit,
   live_host : Option[station_sessions_host::LiveHost] = None,
 ) -> Unit {
+  self.shared_read_done_at(done, overview_of, on_opened, event_retry_now(), live_host=live_host)
+}
+
+fn MemberEvents::shared_read_done_at(
+  self : MemberEvents,
+  done : SharedOfDone,
+  overview_of : (host_mesh::Viewer) -> Option[String],
+  on_opened : (Int64) -> Unit,
+  now_mono : Int64,
+  live_host : Option[station_sessions_host::LiveHost] = None,
+) -> Unit {
   if done.seq != self.shared.seq {
     return
   }
@@ -805,16 +918,25 @@ fn MemberEvents::shared_read_done(
   self.shared.inflight_done = None
   self.shared.inflight_cancel = None
   if !done.ok {
-    self.fail_shared(reason="shared_read_failed")
+    if !done.is_baseline && !self.shared.draining_handover && self.shared_listening() && is_transient_read_503(done.status, done.body) {
+      self.handle_shared_transient_503(now_mono, done.status, done.body)
+      return
+    }
+    clear_shared_inflight(self.shared)
+    self.fail_shared(reason="shared_read_failed", status=done.status, detail=done.body)
     return
   }
   let read_json = match base_codec::json_parse(done.body) {
     Ok(j) => j
     Err(_) => {
-      self.fail_shared(reason="shared_bad_json")
+      clear_shared_inflight(self.shared)
+      self.fail_shared(reason="shared_bad_json", status=done.status, detail=shared_bad_json_detail(done.body))
       return
     }
   }
+  clear_shared_inflight(self.shared)
+  self.shared.shared_retry.record_success()
+  self.shared.shared_retry_waiting = false
   if done.is_baseline {
     let _ = self.apply_shared_baseline(read_json)
     let waiting : Array[host_mesh::MemberAsk] = []

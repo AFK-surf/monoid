@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "pixels"
@@ -26,8 +27,8 @@ pub struct Writing {
   pub key : String
   pub field : ui::Field
   pub text : signals::Computed[String]
-  pub quotes : signals::Computed[Array[codec::Json]]
-  pub files : signals::Computed[Array[codec::Json]]
+  pub quotes : signals::Computed[Array[core_bus::TypedComposerQuote]]
+  pub files : signals::Computed[Array[core_bus::TypedComposerFile]]
   pub focus : signals::Computed[String]
   pub starting : signals::Computed[Bool]
   pub error : signals::Computed[String]
@@ -36,7 +37,7 @@ pub struct Writing {
   pub pending : signals::Signal[Int]
   priv state : WritingState
   priv following : signals::Computed[Unit]
-  pub mut taken : Option[(String, Array[codec::Json], Array[codec::Json])]
+  pub mut taken : Option[(String, Array[core_bus::TypedComposerQuote], Array[core_bus::TypedComposerFile])]
 }
 
 ///|
@@ -56,8 +57,8 @@ enum CoreSync {
 struct WritingState {
   field : ui::Field
   text : signals::Signal[String]
-  quotes : signals::Signal[Array[codec::Json]]
-  files : signals::Signal[Array[codec::Json]]
+  quotes : signals::Signal[Array[core_bus::TypedComposerQuote]]
+  files : signals::Signal[Array[core_bus::TypedComposerFile]]
   focus : signals::Signal[String]
   starting : signals::Signal[Bool]
   error : signals::Signal[String]
@@ -166,33 +167,19 @@ fn writing_drop_local(id : String, gen : Int) -> Unit {
 fn writing_drop_optimistic_id(w : Writing, id : String, quote : String) -> Unit {
   if quote == "" {
     let files = w.state.files.untracked()
-    let mut found = false
-    for f in files {
-      if settings::text(Some(f), "id") == id {
-        found = true
-        break
-      }
-    }
-    if found {
-      w.state.files.set(collections::arr_filter(files, fn(f) { settings::text(Some(f), "id") != id }))
+    if collections::arr_iter(files).any(fn(f) { f.id == id }) {
+      w.state.files.set(collections::arr_filter(files, fn(f) { f.id != id }))
     }
   } else {
     let quotes = w.state.quotes.untracked()
     let mut changed = false
     let next = collections::arr_map(quotes, fn(q) {
-      match q {
-        .Object(m) if settings::text(Some(q), "id") == quote && settings::text(settings::field(Some(q), "own"), "id") == id => {
-          changed = true
-          let n = m.copy()
-          n.remove("own")
-          codec::Json::Object(n)
-        }
-        _ => q
-      }
+      if q.id == quote && (match q.own { Some(o) => o.id == id; Option::None => false }) {
+        changed = true
+        core_bus::TypedComposerQuote::{ ..q, own: Option::None }
+      } else { q }
     })
-    if changed {
-      w.state.quotes.set(next)
-    }
+    if changed { w.state.quotes.set(next) }
   }
 }
 
@@ -231,11 +218,9 @@ pub fn writing_still_node(v : view::View, id : String) -> () -> String {
       sent_picture_kept("upload\u{1}" + id, k)
       { let it = collections::ordered_map_iter_lazy(writings); while true { match (it.next)() { Some((_, w)) => {
         for f in writing_files(w) {
-          let o = Some(f)
-          if settings::text(o, "id") == id {
-            let path = settings::text(settings::field(o, "done"), "path")
-            if path != "" {
-              sent_picture_kept(sent_key(station, path), k)
+          if f.id == id {
+            if f.done is Some(d) && d.path != "" {
+              sent_picture_kept(sent_key(station, d.path), k)
             }
           }
         }
@@ -272,13 +257,9 @@ pub fn writing_put_here(id : String) -> Bool {
 ///|
 /// Whether draft `w` has the file `seed` names already (writing_seeds).
 fn writing_has(w : Writing, seed : String) -> Bool {
-  let files = w.state.files.get()
-  for i in 0..<files.length() {
-    if collections::ordered_map_get_mapkey(writing_seeds, settings::text(Some(files[i]), "id")) == Some(seed) {
-      return true
-    }
-  }
-  false
+  collections::arr_iter(w.state.files.get()).any(fn(f) {
+    collections::ordered_map_get_mapkey(writing_seeds, f.id) == Some(seed)
+  })
 }
 
 ///|
@@ -482,7 +463,6 @@ pub fn writing(src : Source, key : String) -> Writing {
 /// The core's value shown, unless the page has done something it has not answered yet; its own words (a new `rev`:
 /// read back, taken, put back, carried on) into the field.
 fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Option[String] {
-  let d_id = settings::text(v, "draftId")
   if w.generation != generation {
     // A restarting client keeps the old value visible until the new core answers. Do not count that old revision as
     // the new core's: its first value can have the same revision but different contents.
@@ -504,16 +484,17 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     // A fresh subscription has its own message count even within the same core lifetime.
     w.adopted = -1
   }
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  if w.core_sync != .Synced || w.pending.get() > 0 || settings::number(v, "version") < w.acked ||
-  (d_id != "" && d_id == w.acked_draft_id && settings::number(v, "contentRev") < w.acked_content_rev) ||
+  guard composer_view_of(v) is Some(cv) else { return Option::None }
+  let d_id = cv.draft_id.unwrap_or("")
+  if w.core_sync != .Synced || w.pending.get() > 0 || cv.version.to_double() < w.acked ||
+  (d_id != "" && d_id == w.acked_draft_id && cv.content_rev.unwrap_or(0L).to_double() < w.acked_content_rev) ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
     return Option::None
   }
   w.adopted = version
   signals::start_batch()
-  let q_new = settings::items(v, "quotes")
-  let f_new = settings::items(v, "files")
+  let q_new = cv.quotes.items.to_array()
+  let f_new = cv.files.items.to_array()
   let u_seq = collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0)
   let from_user_seq = u_seq != w.seen_user_seq
   if from_user_seq {
@@ -526,20 +507,20 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   w.files.set(collections::arr_map(f_new, with_kept_size))
   // a picture picked here (a quote's too: a mark's screenshot), up: its message drawn from it as picked, by the name
   // the station keeps it under (sent.mbt)
-  let files = collections::arr_concat(w.files.get(), collections::arr_filter_map(w.quotes.get(), fn(q) { settings::field(Some(q), "own") }))
+  let files = collections::arr_concat(w.files.get(), collections::arr_filter_map(w.quotes.get(), fn(q) { q.own }))
   for f in files {
-    let o = Some(f)
-    match (collections::ordered_map_get_mapkey(writing_pictures, settings::text(o, "id")), collections::ordered_map_get_mapkey(writing_stations, settings::text(o, "id")), settings::field(o, "done")) {
-      (Some(picture), Some(station), Some(done)) if settings::text(Some(done), "path") != "" =>
-      sent_picture_kept(sent_key(station, settings::text(Some(done), "path")), picture)
+    match (collections::ordered_map_get_mapkey(writing_pictures, f.id), collections::ordered_map_get_mapkey(writing_stations, f.id), f.done) {
+      (Some(picture), Some(station), Some(done)) => {
+        if done.path != "" { sent_picture_kept(sent_key(station, done.path), picture) }
+      }
       _ => ()
     }
   }
-  w.focus.set(settings::text(v, "focus"))
-  w.starting.set(settings::flag(v, "starting"))
-  w.error.set(settings::text(v, "error"))
-  w.ready.set(settings::flag(v, "ready"))
-  w.uploading.set(settings::flag(v, "uploading"))
+  w.focus.set(cv.focus.unwrap_or(""))
+  w.starting.set(cv.starting)
+  w.error.set(cv.error.unwrap_or(""))
+  w.ready.set(cv.ready)
+  w.uploading.set(cv.uploading)
   // (what the draft holds moved past what the page had of it: its words, as the core has them, into the field, though
   // its `rev` did not move (words written in another window move only its content). The page's own writes leave
   // nothing to move: each answer brought `draft_id` and `content_rev` up to what it left, writing_ack)
@@ -549,18 +530,17 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   if d_id != "" {
     w.draft_id = d_id
   }
-  match settings::field(v, "contentRev") {
-    Some(codec::Json::Number(cr, _)) => {
-      if cr != prev_cr {
-        content_moved = true
-      }
+  match cv.content_rev {
+    Some(cr_i) => {
+      let cr = cr_i.to_double()
+      if cr != prev_cr { content_moved = true }
       w.content_rev = cr
     }
-    _ => ()
+    Option::None => ()
   }
-  let rev = settings::number(v, "rev")
+  let rev = cv.rev.to_double()
   if rev != w.seen_rev || content_moved || (!composing && w.composing_base is Some(_)) {
-    let words = settings::text(v, "text")
+    let words = cv.text
     let field_ser = refs_serialized(key, w.field)
     if composing && field_ser != words {
       // Leave marked text alone. When it ends, a cancel adopts the latest core words; a committed edit keeps its own.
@@ -591,7 +571,7 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   let mut flush_words : Option[String] = Option::None
   if !composing && w.pending_before_adopt is Some(typed) {
     w.pending_before_adopt = Option::None
-    let base_words = settings::text(v, "text")
+    let base_words = cv.text
     let cur_ser = refs_serialized(key, w.field)
     let pending_now = if cur_ser != base_words && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
       cur_ser
@@ -839,7 +819,21 @@ pub fn writing_set_text(src : Source, key : String, words : String, caret? : Int
 /// (`composer.add`, its bytes beside the call): shown at once, a picture from its bytes, else the host's picture of it
 /// (`still`: where the host has it, @hostapi.Picked.src; a video's still); or the picture of the quote `quote` (a
 /// mark's screenshot), shown in its card.
-pub fn writing_add(src : Source, w : Writing, station : String, name : String, bytes : Bytes, pasted? : codec::Json, quote? : String, still? : String) -> Unit {
+fn pasted_to_json(p : core_bus::TypedPastedInfo) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("preview", codec::Json::String(p.preview)), ("characters", codec::Json::Number(p.characters.to_double(), Option::None))])
+  if p.text is Some(t) { m.set("text", codec::Json::String(t)) }
+  codec::Json::Object(m)
+}
+
+fn opt_str_key(j : codec::Json, k : String) -> Option[String] {
+  match settings::field(Some(j), k) { Some(codec::Json::String(s)) => Some(s); _ => Option::None }
+}
+
+fn opt_dims_i64(dims : Option[(Int, Int)]) -> (Option[Int64], Option[Int64]) {
+  match dims { Some((mw, mh)) => (Some(mw.to_int64()), Some(mh.to_int64())); Option::None => (Option::None, Option::None) }
+}
+
+pub fn writing_add(src : Source, w : Writing, station : String, name : String, bytes : Bytes, pasted? : core_bus::TypedPastedInfo, quote? : String, still? : String) -> Unit {
   let quote = match quote { Some(x) => x, None => "" }
   let still = match still { Some(x) => x, None => "" }
 
@@ -892,38 +886,25 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
     Option::None => ()
   }
   match pasted {
-    Some(p) => one.set("pasted", p)
+    Some(p) => one.set("pasted", pasted_to_json(p))
     Option::None => ()
   }
   if quote != "" {
     one.set("quote", codec::Json::String(quote))
   }
-  let shown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("size", codec::Json::Number(bytes.length().to_double(), Option::None))])
-  match media_dims {
-    Some((mw, mh)) => {
-      shown.set("width", codec::Json::Number(mw.to_double(), Option::None))
-      shown.set("height", codec::Json::Number(mh.to_double(), Option::None))
-    }
-    Option::None => ()
+  let (width, height) = opt_dims_i64(media_dims)
+  let shown = core_bus::TypedComposerFile::{
+    id, name, size: bytes.length().to_int64(), sent: Option::None, width, height,
+    done: Option::None, error: Option::None, retryable: Option::None,
+    waits: if shown_waiting(src, w, station) { Some(true) } else { Option::None },
+    pasted, file_ref: Option::None, link: Option::None,
   }
-  match pasted {
-    Some(p) => shown.set("pasted", p)
-    Option::None => ()
-  }
-  shown_waiting(src, w, station, shown)
   writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     if quote == "" {
-      w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)]))
+      w.state.files.set(collections::arr_concat(w.state.files.get(), [shown]))
     } else {
       w.state.quotes.set(collections::arr_map(w.state.quotes.get(), fn(q) {
-        match q {
-          .Object(m) if settings::text(Some(q), "id") == quote => {
-            let n = m.copy()
-            n.set("own", codec::Json::Object(shown))
-            codec::Json::Object(n)
-          }
-          _ => q
-        }
+        if q.id == quote { core_bus::TypedComposerQuote::{ ..q, own: Some(shown) } } else { q }
       }))
     }
   }, done=fn(r) {
@@ -969,25 +950,35 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
   }
   writing_stations.set(id, station)
   let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(f.name)), ("size", codec::Json::Number(f.size, Option::None)), ("blob", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("hostFile", codec::Json::Number(f.held.to_double(), Option::None)), ("size", codec::Json::Number(f.size, Option::None)), ("type", codec::Json::String(file_type(f.name)))]; collections::ordered_map_from_array(pairs) })))])
-  let shown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(f.name)), ("size", codec::Json::Number(f.size, Option::None))])
-  match held_dims {
-    Some((mw, mh)) => {
-      shown.set("width", codec::Json::Number(mw.to_double(), Option::None))
-      shown.set("height", codec::Json::Number(mh.to_double(), Option::None))
-    }
-    Option::None => ()
+  let (width, height) = opt_dims_i64(held_dims)
+  let shown = core_bus::TypedComposerFile::{
+    id, name: f.name, size: f.size.to_int64(), sent: Option::None, width, height,
+    done: Option::None, error: Option::None, retryable: Option::None,
+    waits: if shown_waiting(src, w, station) { Some(true) } else { Option::None },
+    pasted: Option::None, file_ref: Option::None, link: Option::None,
   }
-  shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, done=fn(r) {
-    if r is Err(e) {
-      writing_drop_optimistic_id(w, id, "")
-      writing_drop_local(id, gen)
-      let code = settings::text(Some(e), "code")
-      if code == "core_restarted" || code == "auth_stale" {
-        release_held_file(src, f.held, f.name, f.size)
+  let body = collections::ordered_map_from_array([
+    ("station", codec::Json::String(station)),
+    ("files", codec::Json::Array([codec::Json::Object(one)])),
+  ])
+  writing_act(
+    src,
+    w,
+    "add",
+    body,
+    show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [shown])) },
+    done=fn(r) {
+      if r is Err(e) {
+        writing_drop_optimistic_id(w, id, "")
+        writing_drop_local(id, gen)
+        let code = settings::text(Some(e), "code")
+        if code == "core_restarted" || code == "auth_stale" {
+          release_held_file(src, f.held, f.name, f.size)
+        }
       }
-    }
-  }, moves=true)
+    },
+    moves=true,
+  )
 }
 
 ///|
@@ -998,7 +989,7 @@ fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
   guard station != "" && key.starts_with(prefix) else { return false }
   let session = ({ let xs = key; utf16::slice(xs, utf16::len(prefix), utf16::len(xs)) })
   guard session != "" else { return false }
-  let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "" })
+  let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" })
   match collections::ordered_map_get_mapkey(chat_heads.kept, head_key) {
     Some(entries) => {
       for e in entries {
@@ -1015,10 +1006,8 @@ fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
 ///|
 /// A file as the page shows it until the core has it: a new chat's or a down station's waits locally, nothing going up
 /// yet (composer.ts `waits`).
-fn shown_waiting(src : Source, w : Writing, station : String, shown : collections::OrderedMap[String, codec::Json]) -> Unit {
-  if w.key.starts_with("new:") || draft_station_offline(src, w.key, station) {
-    shown.set("waits", codec::Json::True)
-  }
+fn shown_waiting(src : Source, w : Writing, station : String) -> Bool {
+  w.key.starts_with("new:") || draft_station_offline(src, w.key, station)
 }
 
 ///|
@@ -1090,24 +1079,38 @@ pub struct FolderPick {
 /// folder or not; `drive` where it is in that station's drive), named by their path unless this chat takes files
 /// dragged in as files (the core's `composer.add`, nothing of them going up yet).
 pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array[codec::Json], as_files : Bool) -> Unit {
-  let files = collections::arr_map(dropped, fn(x) {
+  let files : Array[codec::Json] = []
+  let shown_files : Array[core_bus::TypedComposerFile] = []
+  let dropped_ids : Array[String] = []
+  for x in dropped {
     writing_n.v += 1
     let v = Some(x)
     let r = match settings::field(v, "ref") {
       Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    r.set("mode", codec::Json::String(if as_files && !settings::flag(Some(codec::Json::Object(r)), "dir") { "file" } else { "path" }))
-    let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("f" + upload_id(d.key + "\u{1}" + settings::text(v, "name"), writing_n.v))), ("name", codec::Json::String(settings::text(v, "name"))), ("size", codec::Json::Number(settings::number(v, "size"), Option::None)), ("ref", codec::Json::Object(r))])
+    let ro = Some(codec::Json::Object(r))
+    let mode = if as_files && !settings::flag(ro, "dir") { "file" } else { "path" }
+    r.set("mode", codec::Json::String(mode))
+    let name = settings::text(v, "name")
+    let size = settings::number(v, "size")
+    let id = "f" + upload_id(d.key + "\u{1}" + name, writing_n.v)
+    let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None)), ("ref", codec::Json::Object(r))])
     match settings::field(v, "drive") {
       Option::Some(dr) if (match dr { .Object(_) => true, _ => false }) => one.set("drive", dr)
       _ => ()
     }
-    codec::Json::Object(one)
-  })
-  let dropped_ids = collections::arr_map(files, fn(f) { settings::text(Some(f), "id") })
+    files.push(codec::Json::Object(one))
+    dropped_ids.push(id)
+    shown_files.push(core_bus::TypedComposerFile::{
+      id, name, size: size.to_int64(), sent: Option::None, width: Option::None, height: Option::None,
+      done: Option::None, error: Option::None, retryable: Option::None, waits: Option::None, pasted: Option::None,
+      file_ref: Some(core_bus::TypedComposerRef::{ station: settings::text(ro, "station"), station_name: settings::text(ro, "stationName"), path: settings::text(ro, "path"), dir: settings::flag(ro, "dir"), mode }),
+      link: Option::None,
+    })
+  }
   writing_act(src, d, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array(files))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(d) {
-    d.state.files.set(collections::arr_concat(d.state.files.get(), files))
+    d.state.files.set(collections::arr_concat(d.state.files.get(), shown_files))
   }, done=fn(r) {
     if r is Err(_) {
       for fid in dropped_ids {
@@ -1132,7 +1135,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
   writing_seeds.remove(id)
   writing_sizes.remove(id)
   writing_act(src, w, "remove", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(w) {
-    w.state.files.set(collections::arr_filter(w.state.files.get(), fn(f) { settings::text(Some(f), "id") != id }))
+    w.state.files.set(collections::arr_filter(w.state.files.get(), fn(f) { f.id != id }))
   })
 }
 
@@ -1161,25 +1164,20 @@ pub fn writing_quote(src : Source, w : Writing, quote : codec::Json, file? : cod
   }
   // (shown at once as the core will have it (composer.ts `quote`, `quoteOf`): the quote, by its id, with what is said
   // of it)
-  let shown : collections::OrderedMap[String, codec::Json] = match quote {
-    codec::Json::Object(m) => m.copy()
-    _ => collections::ordered_map_new()
-  }
-  shown.set("id", codec::Json::String(id))
-  if !collections::ordered_map_contains_mapkey(shown, "comment") {
-    shown.set("comment", codec::Json::String(""))
+  let shown = core_bus::TypedComposerQuote::{
+    id,
+    author: settings::text(Some(quote), "author"),
+    text: settings::text(Some(quote), "text"),
+    comment: settings::text(Some(quote), "comment"),
+    ts: opt_str_key(quote, "ts"),
+    role: opt_str_key(quote, "role"),
+    mark: opt_str_key(quote, "mark"),
+    own: Option::None,
   }
   writing_act(src, w, "quote", p, moves=true, show=fn(w) {
     let quotes = w.state.quotes.get()
-    let mut had = false
-    for i in 0..<quotes.length() {
-      if settings::text(Some(quotes[i]), "id") == id {
-        had = true
-        break
-      }
-    }
-    if !had {
-      w.state.quotes.set(collections::arr_concat(quotes, [codec::Json::Object(shown)]))
+    if !collections::arr_iter(quotes).any(fn(q) { q.id == id }) {
+      w.state.quotes.set(collections::arr_concat(quotes, [shown]))
     }
     if ask {
       w.state.focus.set(id)
@@ -1194,8 +1192,8 @@ pub fn writing_quote(src : Source, w : Writing, quote : codec::Json, file? : cod
 ///|
 /// Its files and its quotes' own pictures (the core's composer keeps both among its files; its message has both among
 /// its own).
-pub fn writing_files(w : Writing) -> Array[codec::Json] {
-  collections::arr_concat(w.files.get(), collections::arr_filter_map(w.quotes.get(), fn(q) { settings::field(Some(q), "own") }))
+pub fn writing_files(w : Writing) -> Array[core_bus::TypedComposerFile] {
+  collections::arr_concat(w.files.get(), collections::arr_filter_map(w.quotes.get(), fn(q) { q.own }))
 }
 
 ///|
@@ -1203,14 +1201,7 @@ pub fn writing_files(w : Writing) -> Array[codec::Json] {
 pub fn writing_comment(src : Source, w : Writing, id : String, words : String) -> Unit {
   writing_act(src, w, "comment", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("comment", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     w.state.quotes.set(collections::arr_map(w.state.quotes.get(), fn(q) {
-      match q {
-        .Object(m) if settings::text(Some(q), "id") == id => {
-          let said = m.copy()
-          said.set("comment", codec::Json::String(words))
-          codec::Json::Object(said)
-        }
-        _ => q
-      }
+      if q.id == id { core_bus::TypedComposerQuote::{ ..q, comment: words } } else { q }
     }))
   })
 }
@@ -1218,24 +1209,17 @@ pub fn writing_comment(src : Source, w : Writing, id : String, words : String) -
 ///|
 /// A quote let go (`composer.unquote`), its picture with it.
 pub fn writing_unquote(src : Source, w : Writing, id : String) -> Unit {
-  let quotes = w.state.quotes.get()
-  let mut quote : Option[codec::Json] = Option::None
-  for i in 0..<quotes.length() {
-    if settings::text(Some(quotes[i]), "id") == id {
-      quote = Some(quotes[i])
+  for q in w.state.quotes.get() {
+    if q.id == id {
+      if q.own is Some(own) {
+        writing_picture_drop(own.id)
+        writing_went.remove(own.id)
+      }
       break
     }
   }
-  match quote {
-    Some(q) => {
-      let own = settings::text(settings::field(Some(q), "own"), "id")
-      writing_picture_drop(own)
-      writing_went.remove(own)
-    }
-    Option::None => ()
-  }
   writing_act(src, w, "unquote", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(w) {
-    w.state.quotes.set(collections::arr_filter(w.state.quotes.get(), fn(q) { settings::text(Some(q), "id") != id }))
+    w.state.quotes.set(collections::arr_filter(w.state.quotes.get(), fn(q) { q.id != id }))
     if w.state.focus.get() == id {
       w.state.focus.set("")
     }
@@ -1276,7 +1260,7 @@ pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
 /// Updates `core_sync` (and optionally `taken`) across `w` and every cached `Writing` handle for
 /// `w.key` across wrapped `Source` instances (e.g. a remounted `NewChat` page after `newChat.create`
 /// fails while `new_send_go` still holds the previous page's `Writing`).
-fn set_core_sync_for_key(w : Writing, next : CoreSync, kept? : (String, Array[codec::Json], Array[codec::Json]), clear_taken? : Bool) -> Unit {
+fn set_core_sync_for_key(w : Writing, next : CoreSync, kept? : (String, Array[core_bus::TypedComposerQuote], Array[core_bus::TypedComposerFile]), clear_taken? : Bool) -> Unit {
   let clear_taken = match clear_taken { Some(x) => x, None => false }
 
   let apply = fn(t : Writing) {
@@ -1309,7 +1293,7 @@ pub fn writing_is_empty(w : Writing) -> Bool {
 
 ///|
 /// Restore `kept` into `w` only if `w` is currently empty (without touching `w.taken`), and always toast `why`.
-pub fn writing_restore_if_empty(src : Source, w : Writing, kept : (String, Array[codec::Json], Array[codec::Json]), why : String) -> Unit {
+pub fn writing_restore_if_empty(src : Source, w : Writing, kept : (String, Array[core_bus::TypedComposerQuote], Array[core_bus::TypedComposerFile]), why : String) -> Unit {
   guard writing_is_empty(w) else {
     toast_later(why)
     return
@@ -1321,7 +1305,7 @@ pub fn writing_restore_if_empty(src : Source, w : Writing, kept : (String, Array
 
 ///|
 /// Restore the draft once sending fails or stops before reaching the core (`writing_back_or_said`).
-fn writing_restore_local(w : Writing, kept : Option[(String, Array[codec::Json], Array[codec::Json])]) -> Bool {
+fn writing_restore_local(w : Writing, kept : Option[(String, Array[core_bus::TypedComposerQuote], Array[core_bus::TypedComposerFile])]) -> Bool {
   guard kept is Some((words, quotes, files)) else { return false }
   let apply_if_empty = fn(t : Writing) -> Bool {
     guard words::js_space_trim(t.state.text.untracked()) == "" &&
@@ -1352,7 +1336,7 @@ fn writing_restore_local(w : Writing, kept : Option[(String, Array[codec::Json],
 ///|
 /// Marks `w` (and any cached `Writing` handle for `w.key`) as needing core resync after
 /// `composer.restore` failed, preserving `kept` on `taken`.
-fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Array[codec::Json])]) -> Unit {
+fn mark_core_desynced(w : Writing, kept : Option[(String, Array[core_bus::TypedComposerQuote], Array[core_bus::TypedComposerFile])]) -> Unit {
   let next = if !w.state.files.untracked().is_empty() || !w.state.quotes.untracked().is_empty() {
     NeedRestore
   } else if words::js_space_trim(w.state.text.untracked()) != "" {
@@ -1564,22 +1548,13 @@ pub fn writing_committed(w : Writing) -> Unit {
   guard w.taken is Some((_, quotes, files)) else { return }
   w.taken = Option::None
   writing_taken_kept.remove(w.key)
-  let ids = collections::arr_concat(collections::arr_map(files, fn(f) { settings::text(Some(f), "id") }), collections::arr_map(quotes, fn(q) { settings::text(settings::field(Some(q), "own"), "id") }))
+  let ids = collections::arr_concat(collections::arr_map(files, fn(f) { f.id }), collections::arr_filter_map(quotes, fn(q) { match q.own { Some(o) => Some(o.id); Option::None => Option::None } }))
 
   for id in ids {
     guard id != "" else { continue }
     // (a file of the draft as it is now, taken back in meanwhile, kept: what it shows is its own)
-    let now = collections::arr_concat(w.state.files.untracked(), collections::arr_filter_map(w.state.quotes.untracked(), fn(q) { settings::field(Some(q), "own") }))
-    let mut kept = false
-    for i in 0..<now.length() {
-      if settings::text(Some(now[i]), "id") == id {
-        kept = true
-        break
-      }
-    }
-    if kept {
-      continue
-    }
+    let now = collections::arr_concat(w.state.files.untracked(), collections::arr_filter_map(w.state.quotes.untracked(), fn(q) { q.own }))
+    if collections::arr_iter(now).any(fn(f) { f.id == id }) { continue }
     let picture = collections::ordered_map_get_mapkey(writing_pictures, id)
     writing_went.remove(id)
     writing_stations.remove(id)
@@ -1617,8 +1592,8 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
   writing_act(src, w, "restore", ({ let pairs : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) }), ("unlessWritten", (if unless_written { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     match kept {
       Some((_, quotes, files)) if words_kept => {
-        w.state.quotes.set(writing_joined(w.state.quotes.untracked(), quotes, fn(q) { settings::text(Some(q), "id") }))
-        w.state.files.set(writing_joined(w.state.files.untracked(), files, fn(f) { settings::text(Some(f), "id") }))
+        w.state.quotes.set(writing_joined(w.state.quotes.untracked(), quotes, fn(q) { q.id }))
+        w.state.files.set(writing_joined(w.state.files.untracked(), files, fn(f) { f.id }))
         w.state.ready.set(words::js_space_trim(w.state.text.untracked()) != "" ||
           !w.state.quotes.untracked().is_empty() ||
           !w.state.files.untracked().is_empty())
@@ -1809,63 +1784,35 @@ pub fn file_type(name : String) -> String {
 ///|
 /// Preserve locally measured dimensions (e.g. AVIF on Hermes or before core's async header probe
 /// finishes) when adopting a core `composer` snapshot whose file entry lacks `width`/`height`.
-fn with_kept_size(f : codec::Json) -> codec::Json {
-  let id = settings::text(Some(f), "id")
-  guard id != "" else { return f }
-  let dims = match collections::ordered_map_get_mapkey(writing_sizes, id) {
-    Some((mw, mh)) if mw > 0 && mh > 0 => Some((mw.to_double(), mh.to_double()))
-    _ => match collections::ordered_map_get_mapkey(writing_pictures, id) {
-      Some(pic) => picture_natural_dims(pic, settings::text(Some(f), "name"))
+fn with_kept_size(f : core_bus::TypedComposerFile) -> core_bus::TypedComposerFile {
+  guard f.id != "" else { return f }
+  let dims = match collections::ordered_map_get_mapkey(writing_sizes, f.id) {
+    Some((mw, mh)) => {
+      if mw > 0 && mh > 0 { Some((mw.to_int64(), mh.to_int64())) } else {
+        match collections::ordered_map_get_mapkey(writing_pictures, f.id) {
+          Some(pic) => match picture_natural_dims(pic, f.name) { Some((pw, ph)) => Some((pw.to_int64(), ph.to_int64())); Option::None => Option::None }
+          Option::None => Option::None
+        }
+      }
+    }
+    _ => match collections::ordered_map_get_mapkey(writing_pictures, f.id) {
+      Some(pic) => match picture_natural_dims(pic, f.name) { Some((mw, mh)) => Some((mw.to_int64(), mh.to_int64())); Option::None => Option::None }
       Option::None => Option::None
     }
   }
   guard dims is Some((mw, mh)) else { return f }
-  match f {
-    .Object(m) => {
-      let has_top = settings::number(Some(f), "width") > 0.0 && settings::number(Some(f), "height") > 0.0
-      let done = settings::field(Some(f), "done")
-      let done_needs = match done {
-        Some(.Object(_)) => !(settings::number(done, "width") > 0.0 && settings::number(done, "height") > 0.0)
-        _ => false
-      }
-      if has_top && !done_needs {
-        return f
-      }
-      let next = m.copy()
-      if !has_top {
-        next.set("width", codec::Json::Number(mw, Option::None))
-        next.set("height", codec::Json::Number(mh, Option::None))
-      }
-      if done_needs {
-        match done {
-          Some(.Object(dm)) => {
-            let dn = dm.copy()
-            dn.set("width", codec::Json::Number(mw, Option::None))
-            dn.set("height", codec::Json::Number(mh, Option::None))
-            next.set("done", codec::Json::Object(dn))
-          }
-          _ => ()
-        }
-      }
-      codec::Json::Object(next)
-    }
-    _ => f
+  let top_ok = match (f.width, f.height) { (Some(w), Some(h)) => w > 0L && h > 0L; _ => false }
+  let done = match f.done {
+    Some(d) => if d.width.unwrap_or(0L) > 0L && d.height.unwrap_or(0L) > 0L { Some(d) } else { Some(core_bus::TypedChatAttachment::{ ..d, width: Some(mw), height: Some(mh) }) }
+    Option::None => Option::None
+  }
+  if top_ok && done == f.done { f } else {
+    core_bus::TypedComposerFile::{ ..f, width: if top_ok { f.width } else { Some(mw) }, height: if top_ok { f.height } else { Some(mh) }, done }
   }
 }
 
-fn with_kept_quote_size(q : codec::Json) -> codec::Json {
-  match q {
-    .Object(m) => match collections::ordered_map_get_mapkey(m, "own") {
-      Some(own) => {
-        let kept = with_kept_size(own)
-        let next = m.copy()
-        next.set("own", kept)
-        codec::Json::Object(next)
-      }
-      Option::None => q
-    }
-    _ => q
-  }
+fn with_kept_quote_size(q : core_bus::TypedComposerQuote) -> core_bus::TypedComposerQuote {
+  match q.own { Some(own) => core_bus::TypedComposerQuote::{ ..q, own: Some(with_kept_size(own)) }; Option::None => q }
 }
 
 fn mp4_u8(b : Bytes, i : Int) -> Int {

@@ -78,7 +78,7 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
   }
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
-  self.inbox.busy.note_activity()
+  if !asked.passive { self.inbox.busy.note_activity() }
   match self.members.doors.get(asked.conn) {
     Some(door) => self.member_reply(door, asked.stream, status, kind, body, zstd=asked.zstd)
     None => ()
@@ -132,7 +132,8 @@ fn is_member_read(method : String, api : String) -> Bool {
 
 // Hands an admitted member request to the sessions actor sink and watches `istream.stopped` on reads so per-stream
 // resets (`stream.reset(0)`) cancel the in-flight read without closing the parent connection (serve.ts `answerRequest`).
-fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64) -> Unit {
+fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64, passive : Bool = false) -> Unit {
+  if !passive { self.inbox.busy.note_activity() }
   let came = MemberCame::now(self.conn_via(door.conn))
   let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
   if queue.full() { self.message_refused(method, api, headers, came, "busy"); self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
@@ -140,7 +141,7 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
-  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, is_preview: is_preview, wire_zstd: want_wire_zstd, cancel: cancel, gone: gone })
+  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, is_preview: is_preview, wire_zstd: want_wire_zstd, passive: passive, cancel: cancel, gone: gone })
   let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone, came }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
@@ -180,21 +181,26 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] =
 }
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
-fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
+fn Plane::members_changed(self : Plane, secs : Int64, refresh_rescue~ : Bool = true) -> Unit {
   for authority in self.members.authority { authority.notify() }
   self.hub_recheck(secs)
-  self.rescue_trust_changed(clock_monotonic_us() / 1000L)
-  for conn in self.members.doors.keys() {
-    let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
-    if door.viewer.is_none() { continue }
-    match self.member_gone(door, secs) {
-      mesh_door::StreamGuardVerdict::Close(code, reason) => self.member_close(door, code, reason)
-      _ => ()
+  if refresh_rescue {
+    self.rescue_trust_changed(clock_monotonic_us() / 1000L)
+  }
+  let snap = RecheckCache::new(self.client.store, self.client.key.id, secs)
+  if self.members.doors.length() > 0 {
+    for conn in self.members.doors.keys() {
+      let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
+      if door.viewer.is_none() { continue }
+      match self.member_gone(door, secs, recheck_cache=Some(snap)) {
+        mesh_door::StreamGuardVerdict::Close(code, reason) => self.member_close(door, code, reason)
+        _ => ()
+      }
     }
   }
-  self.peer_duplex_check(secs)
-  self.recheck_forwards(secs)
-  self.peer_exchanges_check(secs)
+  self.peer_duplex_check(secs, cache=Some(snap))
+  self.recheck_forwards(secs, cache=Some(snap))
+  self.peer_exchanges_check(secs, cache=Some(snap))
   self.tell_plane_locks(secs)
   self.ask_needed_person_locks(secs)
   self.look_lock_events(secs)

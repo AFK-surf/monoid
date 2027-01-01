@@ -111,8 +111,7 @@ export class DirectoryRelays {
   /** The operator takes back a token made for a relay not used yet (made by mistake), by its `id` (relayList). */
   relayTokenRevoke(id: unknown): { revoked: true } {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(id)) fail(400, "invalid_request");
-    const gone = this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id).rowsWritten;
-    if (gone > 0) this.#host.tell(this.#host.adminSubs(), { type: "relays" });
+    this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id);
     return { revoked: true };
   }
 
@@ -202,8 +201,7 @@ export class DirectoryRelays {
    * from (`from`, which Cloudflare saw) being its URL's.
    * For a relay with operator-configured `move_to`, requires `x-stillfail-relay-now` and checks `from` matches the
    * declared host even when the URL did not change; when moving to an allowed target, returns `{ kind: "move", ... }`
-   * so the caller can check persistent `RelayLoad.lastSampled` before calling `relayCommitMove`.
-   * A quarantined relay reporting load recovers immediately without waiting for the next probe cycle.
+   * for `relayCommitMove` (enterprise builds also check persistent load-sample freshness before committing).
    */
   relayHeard(secretHash: string | null, named: string, from: string | null, nowUrl?: string | null): { kind: "ok"; url: string } | { kind: "move"; fromUrl: string; toUrl: string; checkedSeq: number } {
     const now = nowSeconds();
@@ -247,14 +245,9 @@ export class DirectoryRelays {
   }
 
   /**
-   * Commit a validated movable-relay URL change after checking `RelayLoad.lastSampled(fromUrl)`.
-   * Re-verifies all invariants and the in-memory TOCTOU sequence inside one SQLite transaction:
-   * updates `relays.url`, clears `quarantined_at`, cascades entry `relays.target`, revokes
+   * Commit a validated movable-relay URL change (re-verifying invariants and the in-memory TOCTOU sequence inside one
+   * SQLite transaction): updates `relays.url`, clears `quarantined_at`, cascades entry `relays.target`, revokes
    * pending `relay_tokens` targeting `fromUrl` or `toUrl`, and broadcasts `#relaysChanged()` once.
-   * Note: `RelayLoad` samples and probes remain URL-keyed and fail-open (not wiped on move); if
-   * the same URL changes ownership within 600s, `grew()` may miss some counter deltas across
-   * owners and an in-flight quarantine decision for the old owner may apply briefly until cleared
-   * by the next valid load report.
    */
   relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): { url: string; moved: boolean } {
     const now = nowSeconds();
@@ -354,7 +347,5 @@ export class DirectoryRelays {
     }
     for (const station of stations) this.#host.sendState(station);
     this.#host.tellAll({ type: "workspaces" }, null);
-    // (the operator's console shows the list: its 中继 page read again, as the minute's sample has it)
-    this.#host.tell(this.#host.adminSubs(), { type: "relays" });
   }
 }

@@ -42,7 +42,7 @@ test "settle-order: connects' moves and logins lent to a station that never answ
   let data = ch_upkeep_tmpdir("settle-order")
   let ids = ["f1", "f2"]
   for id in ids {
-    debug_assert(keep_moving(w, data, ConnectMoving::{ id: id, to: "st-b", ws: "ws1", locals_to: "st-a", transfer: "t-" + id, epoch: 1L }).is_ok(), "kept")
+    debug_assert(keep_moving(w, data, ConnectMoving::{ id: id, to: "st-b", ws: "ws1", locals_to: "st-a", transfer: "t-" + id, epoch: 1L, kind: "", plugin_id: "" }).is_ok(), "kept")
   }
   let log = match lent_load(w, data) { Ok(l) => l; Err(e) => panic(e) }
   for id in ids { log.set_base(id, base_codec::json_obj([("to", base_codec::json_str("st-b")), ("ws", base_codec::json_str("ws1"))])) }

@@ -265,7 +265,7 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   if n.m.contributes.chat.is_some() {
     return self.bound.call(ws, id, chat, n.tool.name, proto::json_text(a), env)
   }
-  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat }
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, budget_ms: CALL_DEADLINE_MS, signalled: 0, fx: None, chat, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
     Ran::Answered(r) =>
@@ -397,6 +397,7 @@ struct Run {
   env : CallEnv
   given : Array[String]
   deadline : Int64
+  budget_ms : Int64
   // (the schedule signals this run asked for, every continuation's together)
   mut signalled : Int
   // (a connect's or a speech-to-text session's own effects and sockets: connect_driver.pion, stt_driver.pion; None
@@ -404,12 +405,22 @@ struct Run {
   fx : Option[ConnectFx]
   // (the chat the call is asked in, whose store is its own: chat_kv.pion; None for any run no chat asked)
   chat : Option[ChatSeat]
+  // (instance config passed as `config` to op and continuation requests; default `{}`)
+  config : proto::Json
+  // (KV isolation key; empty string defaults to `m.id`)
+  kv_store_id : String
+  // (host-side zero-copy media hooks for `Effect::ConnectHttp`)
+  media : Option[ConnectMediaHooks]
+  // (effective inbound media byte cap, clamped to `MAX_CONNECT_MEDIA_BYTES`)
+  max_media_bytes : Int64
 }
 
 /// What a connect's run does with its sockets, timers and messages, and the sockets it holds now (`wsConns`).
 pub struct ConnectFx {
   perform : (proto::Effect) -> proto::AsyncResult
   conns : () -> Array[Int64]
+  kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]]
 }
 
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
@@ -433,7 +444,7 @@ fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
 
 fn is_connect_effect(e : proto::Effect) -> Bool {
   match e {
-    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) | proto::Effect::ChatShow(_, _) => true
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitConnectEvent(_, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) | proto::Effect::ChatShow(_, _) => true
     _ => false
   }
 }
@@ -479,7 +490,8 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     Ok(_) => return answered("abi", "the module speaks another monoid-plugin ABI")
     Err(t) => return Ran::Trapped(t.to_string())
   }
-  match self.invoke(inst, "monoid_plugin_init", [], proto::obj([])) {
+  self.tools.hear(-1, self.config)
+  match self.invoke(inst, "monoid_plugin_init", [], self.config) {
     Ok(a) =>
     match proto::parse_result(a) {
       Ok(proto::InvokeResult::Done(_)) => ()
@@ -492,7 +504,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     proto::Json::Obj(fs) => {
       let all = fs.copy()
       all.push(("nowMs", proto::ji(self.env.now_ms)))
-      all.push(("config", proto::obj([])))
+      all.push(("config", self.config))
       // (the op that begins a surface's work is told what it runs under here: fields a plugin built before ignores)
       match proto::op_wire(self.op) {
         Some(w) if w.request.contains("hostApi") => {
@@ -530,7 +542,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     steps = steps + 1L
     let next = match proto::async_request_json(state, results, self.env.now_ms) {
       proto::Json::Obj(fs) => {
-        fs.push(("config", proto::obj([])))
+        fs.push(("config", self.config))
         proto::Json::Obj(fs)
       }
       j => j
@@ -547,7 +559,8 @@ fn Run::over(self : Run) -> Option[Ran] {
   if host_runtime::cancelled(self.env.stop) {
     Some(answered("stopped", "the station is stopping"))
   } else if (self.env.clock)() >= self.deadline {
-    Some(answered("timeout", "the call took longer than " + CALL_DEADLINE_MS.to_string() + " ms"))
+    let ms = if self.budget_ms > 0L { self.budget_ms } else { CALL_DEADLINE_MS }
+    Some(answered("timeout", "the call took longer than " + ms.to_string() + " ms"))
   } else {
     None
   }
@@ -596,6 +609,104 @@ fn Run::invoke(self : Run, inst : wasm_vm::WasmInstance, name : String, args : A
   Ok(out.to_string())
 }
 
+fn Run::check_effect_allowed(self : Run, e : proto::Effect) -> Result[Unit, proto::PolicyError] {
+  let checked = match self.over() {
+    Some(_) => Err(proto::policy_err("stopped", "the call is over"))
+    None => proto::check_effect(self.m, self.cls, e)
+  }
+  // (a hook has no session behind it, so no lease a secret could be read under: one asked for is refused before
+  // anything is resolved or dialed)
+  let checked = match (checked, e) {
+    (Ok(_), proto::Effect::HttpRequest(_, _, _, _, _, secret_ref, _)) if self.cls == proto::OpClass::Hook && secret_ref != "" =>
+    Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
+    (Ok(_), proto::Effect::ConnectHttp(_, creq)) if self.cls == proto::OpClass::Hook && creq.secret_ref != "" =>
+    Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
+    _ => checked
+  }
+  if self.op == proto::OP_CONNECT_VERIFY {
+    match (checked, e) {
+      (Ok(_), proto::Effect::KvGet(_, _)) | (Ok(_), proto::Effect::KvPut(_, _, _)) | (Ok(_), proto::Effect::KvDel(_, _)) |
+      (Ok(_), proto::Effect::ChatKvGet(_, _)) | (Ok(_), proto::Effect::ChatKvPut(_, _, _)) | (Ok(_), proto::Effect::ChatKvDel(_, _)) |
+      (Ok(_), proto::Effect::EmitSchedSignal(_, _, _, _, _)) =>
+      return Err(proto::policy_err("effect_forbidden", "connect_verify may not access storage or emit schedule signals"))
+      _ => ()
+    }
+  }
+  checked
+}
+
+// Performs a single already-checked non-batched effect synchronously (shared by `perform_all` and `dispatch_long_poll`).
+fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) -> Result[Secret, proto::PolicyError]) -> proto::AsyncResult {
+  let id = proto::effect_id(e)
+  if is_connect_effect(e) {
+    return match self.fx {
+      Some(fx) => (fx.perform)(e)
+      None => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
+    }
+  }
+  match e {
+    proto::Effect::ConnectHttp(_, creq) => {
+      if creq.response_mode == "stage_media" || creq.body_file.is_some() {
+        match self.fx {
+          Some(fx) =>
+          match fx.media_hook {
+            Some(mh) => {
+              let mono_deadline = if self.deadline > 0L {
+                let rem = self.deadline - (self.env.clock)()
+                if rem <= 0L {
+                  return proto::AsyncResult::Failed(id, "timeout", "media hook deadline exceeded")
+                }
+                clock_monotonic_us() / 1000L + rem
+              } else {
+                0L
+              }
+              match mh(id, creq, self.max_media_bytes, mono_deadline, self.env.stop) {
+                Some(res) => return res
+                None => ()
+              }
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      connect_http_fetch(self.m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=self.max_media_bytes)
+    }
+    proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc) =>
+    match begin_fetch(self.m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc) {
+      Ok(f) =>
+      match f.finish() {
+        Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
+        Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+      }
+      Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+    }
+    proto::Effect::KvGet(_, _) | proto::Effect::KvPut(_, _, _) | proto::Effect::KvDel(_, _) =>
+    match self.fx {
+      Some(fx) =>
+      match fx.kv_hook {
+        Some(h) => h(e)
+        None => kv_effect(self.tools.kv, self.tools.data, self.ws, self.m, e, store_id=self.kv_store_id)
+      }
+      None => kv_effect(self.tools.kv, self.tools.data, self.ws, self.m, e, store_id=self.kv_store_id)
+    }
+    proto::Effect::ChatKvGet(_, _) | proto::Effect::ChatKvPut(_, _, _) | proto::Effect::ChatKvDel(_, _) => self.tools.chat_kv_effect(self.ws, self.m, self.chat, e)
+    proto::Effect::EmitSchedSignal(_, target, key, value, ttl) => {
+      self.signalled = self.signalled + 1
+      let kept = if self.signalled > MAX_SIGNAL_EMITS_PER_RUN {
+        Err(proto::policy_err("signal_quota", "at most " + MAX_SIGNAL_EMITS_PER_RUN.to_string() + " schedule signals a run"))
+      } else {
+        self.tools.signals.put(self.ws, self.id, target, key, value, ttl, (self.env.clock)())
+      }
+      match kept {
+        Ok(_) => proto::AsyncResult::Ack(id)
+        Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+      }
+    }
+    _ => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
+  }
+}
+
 fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
   let m = self.m
   let results : Array[proto::AsyncResult] = []
@@ -632,17 +743,7 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
       _ => settle()
     }
     let id = proto::effect_id(e)
-    let checked = match self.over() {
-      Some(_) => Err(proto::policy_err("stopped", "the call is over"))
-      None => proto::check_effect(m, self.cls, e)
-    }
-    // (a hook has no session behind it, so no lease a secret could be read under: one asked for is refused before
-    // anything is resolved or dialed)
-    let checked = match (checked, e) {
-      (Ok(_), proto::Effect::HttpRequest(_, _, _, _, _, secret_ref, _)) if self.cls == proto::OpClass::Hook && secret_ref != "" =>
-      Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
-      _ => checked
-    }
+    let checked = self.check_effect_allowed(e)
     let refused = match checked {
       Err(pe) => Some(pe)
       Ok(_) =>
@@ -659,11 +760,6 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
         continue
       }
       (Some(pe), _) => proto::AsyncResult::Failed(id, pe.code, pe.message)
-      (None, _) if is_connect_effect(e) =>
-      match self.fx {
-        Some(fx) => (fx.perform)(e)
-        None => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
-      }
       (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc)) => {
         under_way.push((id, begin_fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc)))
         if !only_reads(method) {
@@ -671,21 +767,7 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
         }
         continue
       }
-      (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e)
-      (None, proto::Effect::ChatKvGet(_, _)) | (None, proto::Effect::ChatKvPut(_, _, _)) | (None, proto::Effect::ChatKvDel(_, _)) => self.tools.chat_kv_effect(self.ws, m, self.chat, e)
-      (None, proto::Effect::EmitSchedSignal(_, target, key, value, ttl)) => {
-        self.signalled = self.signalled + 1
-        let kept = if self.signalled > MAX_SIGNAL_EMITS_PER_RUN {
-          Err(proto::policy_err("signal_quota", "at most " + MAX_SIGNAL_EMITS_PER_RUN.to_string() + " schedule signals a run"))
-        } else {
-          self.tools.signals.put(self.ws, self.id, target, key, value, ttl, (self.env.clock)())
-        }
-        match kept {
-          Ok(_) => proto::AsyncResult::Ack(id)
-          Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
-        }
-      }
-      _ => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
+      (None, _) => self.perform_single(e, secret)
     }
     if id != 0L {
       results.push(r)

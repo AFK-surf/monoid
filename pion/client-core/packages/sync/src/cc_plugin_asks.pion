@@ -439,29 +439,9 @@ fn pa_opt_str(v : Option[String]) -> base_codec::Json {
   }
 }
 
-/// `plugin.inspectAsk`, `plugin.approveInstall`, `plugin.rejectInstall` (`runAsk`): what an ask is, read and checked
-/// here; the registry it makes installed (`{ epoch, ask, askClosed }`); or it rejected (`{ ask }`).
-fn ClientCore::call_plugin_ask(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, viewer : PluginsViewer, manages : Bool) -> Option[protocol::CoreEvent] {
-  let st = a.ws + "/" + a.station
-  let not_manager = plugins_err("plugin_forbidden", i18n::tr(self.lang, "core-misc.plugin.notManager"))
-  if a.kind == "rejectInstall" {
-    if !manages {
-      return Some(protocol::CoreEvent::Err(id, not_manager))
-    }
-    self.rig_call_k(st, "POST", "/plugins/asks/" + a.ask + "/reject", base_codec::json_null(), "plugins-reject", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-      match r {
-        Ok(_) => {
-          self.ask_answered(st, "plugin:" + a.ask)
-          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ask", base_codec::json_str(a.ask))]), None))
-        }
-        Err(e) => self.plugin_fail(id, a, self.plugin_ask_refused(e))
-      }
-    }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
-    return None
-  }
-  if a.kind == "approveInstall" && !viewer.can_write {
-    return Some(protocol::CoreEvent::Err(id, if viewer.locked { self.plugin_not_signer() } else { not_manager }))
-  }
+/// `plugin.inspectAsk`, `plugin.approveInstall` (`runAsk`): what an ask is, read and checked here; the registry it
+/// makes installed (`{ epoch, ask, askClosed }`).
+fn ClientCore::call_plugin_ask(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, viewer : PluginsViewer) -> Option[protocol::CoreEvent] {
   self.plugin_ask_read_k(a, f, fn(r : Result[(PluginAskRow, String), protocol::CoreError]) -> Unit {
     let (row, manifest) = match r {
       Ok(x) => x

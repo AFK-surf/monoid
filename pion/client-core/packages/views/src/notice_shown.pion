@@ -10,6 +10,7 @@
 // read. What comes of it (`standing`, `note` and every offer) holds only while its agent still stands there, or, of one
 // no turn names, until the chat goes on: a notice that is only history never says what will happen or what to do.
 
+import "account_rules"
 import "base_codec"
 import "core_bus"
 import "i18n"
@@ -279,6 +280,7 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     again_session: None,
     continue_session: None,
     compact_session: None,
+    afresh_session: None,
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
     proxy_action: tv_str(j, "proxyAction"),
@@ -290,8 +292,6 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     count: None,
     last_seq: None,
     opened_chat: tv_bool(j, "openedChat"),
-    job_action: None,
-    job_id: None,
   }
 }
 
@@ -311,18 +311,6 @@ pub fn notice_fields_of(
     _ => None
   }
   let mut notice_j = notice_shown(text, code, profile.is_some(), name, lang, ctx.origin)
-  let job_flag = j_bool(notice_j, "jobAction")
-  let job_id = if job_flag {
-    match base_codec::json_get(raw, "change") {
-      Some(c) => match j_opt_str(c, "jobId") {
-        Some(id) if id != "" => Some(id)
-        _ => None
-      }
-      None => None
-    }
-  } else {
-    None
-  }
   match (ctx.run_change, base_codec::json_get(raw, "change")) {
     (Some(show), Some(change)) => {
       for field in show(change, lang) {
@@ -332,14 +320,6 @@ pub fn notice_fields_of(
     _ => ()
   }
   let mut notice = notice_typed_of(notice_j)
-  if job_flag {
-    let label = if job_id.is_some() {
-      i18n::tr(lang, "core-views.notice.openJobLog")
-    } else {
-      i18n::tr(lang, "core-views.notice.openJobs")
-    }
-    notice = core_bus::TypedNoticeShown::{ ..notice, job_action: Some(label), job_id }
-  }
   let coded = match code {
     Some(c) => notice_code_says(c, profile.is_some())
     None => None
@@ -383,17 +363,66 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
+/// The page without the notices of a place in a queue (`passing`, each by its seq) once it is had: what they said was so
+/// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
+/// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
+/// is known yet, nor for what is said after it, which waits as well. No turn names what a person's press on one was
+/// answered (`answers`, of them), nor does it say which one: it is there while an agent waits for a slot at any said
+/// before it (`slots`), on the page or not, and says only how that press went.
+pub fn without_passed(
+  messages : Array[core_bus::TypedChatMessage],
+  passing : Array[Int64],
+  agents : Array[session_state::RawSession],
+  left : Array[Int64],
+  answers~ : Array[Int64] = [],
+  slots~ : Array[Int64] = [],
+) -> Array[core_bus::TypedChatMessage] {
+  if passing.length() == 0 { return messages }
+  let gone_on = went_on_at(agents)
+  let waits_since_before = fn(seq : Int64) -> Bool {
+    for at in slots { if at < seq { return true } }
+    false
+  }
+  let out : Array[core_bus::TypedChatMessage] = []
+  for m in messages {
+    let holds = if !passing.contains(m.seq) {
+      true
+    } else if answers.contains(m.seq) && agents.length() > 0 {
+      waits_since_before(m.seq)
+    } else {
+      m.notice is Some(n) && n.standing.is_some() || !left.contains(m.seq) && (m.created_at == 0L || gone_on <= m.created_at)
+    }
+    if holds { out.push(m) }
+  }
+  out
+}
+
+/// All a notice says in the reader's language, a line each: its row's words, how its agent goes on from there, what else
+/// there is to know, the words it quotes, and what stands under it (what changed, what failed).
+pub fn notice_says(n : core_bus::TypedNoticeShown) -> String {
+  let then = match n.standing { Some(st) => st.then; None => None }
+  let said : Array[String] = []
+  let say = fn(line : String) -> Unit { if line != "" && !said.contains(line) { said.push(line) } }
+  for line in [n.words, then.unwrap_or(""), n.note.unwrap_or(""), n.said.unwrap_or("")] { say(line) }
+  if n.lines is Some(under) {
+    for line in under.items { say(line) }
+  }
+  say(n.detail.unwrap_or(""))
+  said.join("\n")
+}
+
 /// What each notice says beside what happened, kept only while it still holds. One its agent stands at (`standing`) keeps
 /// all of it, and is never left with nothing to do: where it goes on by itself in no way and offers nothing, it says to
 /// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
-/// until the chat goes on: something said after it, a page that is not the last (`has_newer`), a turn begun since
-/// (`went_on_at`), its own agent standing at it no more (`left`), or a newer notice offering the same (of one profile, one
-/// runtime) or saying more itself.
+/// until the chat goes on: something said after it (up to `said_to`, by who is not among `messages`), a page that is not
+/// the last (`has_newer`), a turn begun since (`went_on_at`), its own agent standing at it no more (`left`), or a newer
+/// notice offering the same (of one profile, one runtime) or saying more itself.
 pub fn settle_notices(
   messages : Array[core_bus::TypedChatMessage],
   lang : String,
   origin : String,
   has_newer~ : Bool = false,
+  said_to~ : Int64 = 0L,
   went_on_at~ : Int64 = 0L,
   left~ : Array[Int64] = [],
 ) -> Unit {
@@ -410,7 +439,7 @@ pub fn settle_notices(
     }
     let was = match m.notice { Some(n) => n; None => continue }
     let stands = was.standing.is_some()
-    let over = said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
+    let over = said_since || m.seq < said_to || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
     // (each thing offered by what it is of: a newer notice offering the same is the one to press)
     let still = fn(key : String) -> Bool {
       if !stands && (over || offered.contains(key)) { return false }
@@ -438,7 +467,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.proxy_action, n.job_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.afresh_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false
@@ -554,6 +583,7 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
     "againSession" => core_bus::TypedNoticeShown::{ ..n, again_session: Some(key) }
     "continueSession" => core_bus::TypedNoticeShown::{ ..n, continue_session: Some(key) }
     "compactSession" => core_bus::TypedNoticeShown::{ ..n, compact_session: Some(key) }
+    "afreshSession" => core_bus::TypedNoticeShown::{ ..n, afresh_session: Some(key) }
     "reassignSession" => core_bus::TypedNoticeShown::{ ..n, reassign_session: Some(key) }
     _ => n
   }
@@ -618,8 +648,9 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// station takes a try of one that waits for its own (`store::station_retries_waiting`); `cut_short`: the seqs of the
 /// notices of a turn stopped under way at its account's calls of the hour; `compacted_at`: the seq it last said a context
 /// was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing they waited for before goes on
-/// by itself. As its notice says, so its page shows it (`agents_out`). The seqs of the notices a turn names that its agent
-/// stands at no more, for `settle_notices` (`left`).
+/// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
+/// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
+/// `settle_notices` (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -632,7 +663,12 @@ pub fn mark_turn_notices(
   manual_quota : Array[Int64] = [],
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
+  afreshed_at : Int64 = 0L,
+  afreshed_at_ms~ : Int64 = 0L,
+  model_changed_seq : Int64 = 0L,
+  quota_superseded : Array[String] = [],
   agents_out : Array[ShownChatAgent] = [],
+  slots : Array[Int64] = [],
   held : Array[Int] = [],
   failure : Option[(Int) -> Option[String]] = None,
   failure_dismissed : Option[(String) -> Bool] = None,
@@ -656,11 +692,20 @@ pub fn mark_turn_notices(
       (Some(s), Some(t)) => (s, t)
       _ => continue
     }
+    let is_quota_detail = detail.starts_with("rate_limit") || detail.starts_with("limit:")
+    let quota_stale = agents.length() == 1 && outcome == "failed" && is_quota_detail && model_changed_seq > about_seq
+    if quota_stale {
+      quota_superseded.push(key)
+      if status == "failed" && ai < agents_out.length() {
+        agents_out[ai] = agents_out[ai].stands("idle", status_words("idle", lang).0, lang)
+      }
+    }
     // (a turn cut short is not taken up again as the calls drop: only what is said to it since is)
-    let state = if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
+    let state = if quota_stale { "" } else if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
     // A rate_limit prefix alone also covers a quota the station will not retry.
     let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
     let state = if state == "refill" && manual { "stopped" } else { state }
+    if state == "slot" { slots.push(about_seq) }
     let mut at = -1
     for i in 0..<messages.length() {
       let m = messages[i]
@@ -686,7 +731,12 @@ pub fn mark_turn_notices(
     if state == "" {
       left.push(about_seq)
     } else {
+      let body_too_large = failed && any_of(["context"]) && account_rules::is_request_body_too_large(detail)
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
+      let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq && (match nv_int(turn, "endedAt") {
+        Some(ended) if afreshed_at_ms > 0L => afreshed_at_ms >= ended
+        _ => true
+      })
       let marks : Array[String] = match state {
         "retry" => if !any_of(["overloaded", "network", "exited_retry"]) {
           []
@@ -707,9 +757,12 @@ pub fn mark_turn_notices(
           ["againSession"]
         } else if detail.starts_with("limit:") {
           ["reassignSession"]
-        } else if any_of(["context"]) && !compacted && context_compacts(session) {
+        } else if any_of(["context"]) && !body_too_large && !compacted && context_compacts(session) {
           // (it fits no better tried again: made shorter first, then gone on from)
           ["compactSession"]
+        } else if any_of(["context"]) && (body_too_large || !context_compacts(session)) && !afreshed && context_afresh_continues(session) {
+          // (in-place compaction is unavailable or the request body itself is too large: rotate to a fresh context)
+          ["afreshSession"]
         } else {
           let out : Array[String] = []
           if continue_failed && any_of(NOTICE_CONTINUE) { out.push("continueSession") }
@@ -727,8 +780,14 @@ pub fn mark_turn_notices(
       }
       notice = core_bus::TypedNoticeShown::{
         ..notice,
-        // (what it said to do first is done)
-        note: if compacted { None } else { notice.note },
+        // (what it said to do first is done, replaced by rotating to a fresh context, or unavailable here)
+        note: if marks.contains("afreshSession") {
+          Some(i18n::tr(lang, "core-views.notice.contextAfreshNote"))
+        } else if compacted || afreshed || (any_of(["context"]) && !marks.contains("compactSession") && (body_too_large || j_arr(session, "contextActions").length() > 0)) {
+          None
+        } else {
+          notice.note
+        },
         standing: Some(core_bus::TypedNoticeStanding::{
           session: key,
           state,

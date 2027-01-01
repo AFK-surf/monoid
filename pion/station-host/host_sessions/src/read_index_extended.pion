@@ -611,6 +611,10 @@ fn ReadIndexBuilder::run_worker_loop(
   let jobs_sidecar_state = JobsSidecarWorkerState::new()
   let history_sidecar_state = HistorySidecarWorkerState::new()
   let stop_tok = host_runtime::CancelToken::any(self.stop, self.parent_stop)
+  if !self.wait_start_ready() {
+    self.clear_active_if_self()
+    return
+  }
   // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
   let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
@@ -620,11 +624,18 @@ fn ReadIndexBuilder::run_worker_loop(
         host_runtime::trim_thread_if_due()
         // Never yield while a foreground reader is waiting on this builder or after a foreground-urgent index step.
         if self.should_yield_for_fg_reads() {
-          let _ = host_upkeep::yield_for_fg_reads(
+          let waited = host_upkeep::yield_for_fg_reads(
             fn() -> Bool { host_runtime::cancelled(stop_tok) || self.has_fg_waiters() },
             // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_tok)
             fn(ms : Int64) -> Unit { let _ = stop_tok.wait_ms(ms) },
           )
+          if waited >= host_upkeep::BG_READ_YIELD_MAX_MS && host_upkeep::active_fg_reads() > 0 {
+            history_sidecar_state.fg_yield_grace_until_ms = host_shim::now_ms() + host_upkeep::BG_READ_YIELD_MAX_MS
+          } else {
+            history_sidecar_state.fg_yield_grace_until_ms = 0L
+          }
+        } else if host_upkeep::active_fg_reads() == 0 {
+          history_sidecar_state.fg_yield_grace_until_ms = 0L
         }
         continue
       }

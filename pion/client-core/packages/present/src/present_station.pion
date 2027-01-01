@@ -96,7 +96,7 @@ fn ps_raw_profile_has_trouble(p : base_codec::Json) -> Bool {
     return false
   }
   let q_state = cj_string(cj_at(p, "quota"), "state")
-  if q_state == Some("blocked") || q_state == Some("unavailable") {
+  if q_state == Some("blocked") {
     return true
   }
   if cj_string(cj_at(p, "serving"), "state") == Some("failed") {
@@ -1099,8 +1099,8 @@ pub fn station_state(online : Bool, says_why : Bool, summary : String, last_seen
   }
 }
 
-fn ps_problem(key : String, level : String, text : String) -> base_codec::Json {
-  base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(key)), ("level", base_codec::json_str(level)), ("text", base_codec::json_str(text))])])
+fn ps_problem(key : String, level : String, text : String) -> core_bus::Rows[core_bus::TypedStationProblem] {
+  core_bus::Rows::of([core_bus::TypedStationProblem::{ key, level, text }])
 }
 
 /// `stationProblems`: what may be wrong with a station, each in words, worst first.
@@ -1113,10 +1113,10 @@ pub fn station_problems(
   unreadable : Bool,
   cause : Option[String],
   c : PresentClock,
-) -> base_codec::Json {
+) -> core_bus::Rows[core_bus::TypedStationProblem] {
   let name = [("name", i18n::product_of(c.origin).name)]
   if online && unreadable {
-    return base_codec::json_arr([views::incompatible_station_problem(c.lang, c.origin)])
+    return ps_problem("incompatible", "amber", i18n::tr(c.lang, "core-views.station.incompatible", args=name))
   }
   if online && silent {
     return ps_problem("silent", "amber", i18n::tr(c.lang, "core-views.station.silent", args=name))
@@ -1144,5 +1144,5 @@ pub fn station_problems(
       ps_problem("away", "amber", i18n::tr(c.lang, "core-views.station.never_connected", args=name))
     }
   }
-  base_codec::json_arr([])
+  core_bus::Rows::of([])
 }

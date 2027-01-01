@@ -110,4 +110,69 @@ test "parse_claude: system api_retry 403 frames split into auth, refused, blocke
     "auth",
     "classify_result 403 Forbidden with OAuth token scope stays auth",
   )
+  assert_eq_str(
+    classify_result("400 request body too large"),
+    "context",
+    "classify_result 400 request body too large is context",
+  )
+  assert_eq_str(
+    classify_result("API Error: 413"),
+    "context",
+    "classify_result API Error: 413 is context",
+  )
+  assert_eq_str(
+    classify_result("HTTP/1.1 413 Payload Too Large"),
+    "context",
+    "classify_result HTTP 413 Payload Too Large is context",
+  )
+  assert_eq_str(
+    classify_result("request is too large for the model"),
+    "context",
+    "classify_result too large for the model is context",
+  )
+  assert_eq_str(
+    classify_result("request exceeds maximum request size"),
+    "context",
+    "classify_result exceeds maximum request size is context",
+  )
+  assert_eq_str(
+    classify_result("exceeded the maximum request size"),
+    "context",
+    "classify_result exceeded the maximum request size is context",
+  )
+  assert_eq_str(
+    classify_result("413 — Payload Too Large"),
+    "context",
+    "classify_result em-dash 413 Payload Too Large is context",
+  )
+  assert_eq_str(
+    classify_result("error at line 413"),
+    "model",
+    "classify_result unrelated line 413 is not context",
+  )
+  assert_eq_str(
+    classify_result("code 413"),
+    "model",
+    "classify_result bare code 413 is not context",
+  )
+  assert_eq_str(
+    classify_result("error 413"),
+    "model",
+    "classify_result bare error 413 is not context",
+  )
+  assert_eq_str(
+    classify_result("413 payload bytes"),
+    "model",
+    "classify_result 413 payload bytes is not context",
+  )
+  assert_eq_str(
+    classify_result("status 413.5"),
+    "model",
+    "classify_result decimal 413.5 is not context",
+  )
+  assert_eq_str(
+    classify_result("took 413ms on port 413"),
+    "model",
+    "classify_result unrelated 413ms/port 413 is not context",
+  )
 }

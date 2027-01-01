@@ -437,7 +437,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           match owner.mcp {
             Some(m) => {
               let ws_id = workspace.unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
-              if m.call_later(grants, ws_id, call_name, call_args, id, done, server=srv) { return None }
+              let social_name = session_social_display_name(db, session)
+              if m.call_later(grants, ws_id, call_name, call_args, id, done, server=srv, session=session, display_name=social_name) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
             None => return Some(failure(id, -32602, "unknown tool: " + call_name))
@@ -499,7 +500,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               (Some(m), Some(Obj(fs))) if mcp_scope != "core" && !external && !owner.cmft.is_shadowed_global(session, target) && find_tool_decl(target).is_none() && target.contains("__") => {
                 // (reached through station_tool as called by name: refused alike while in no workspace, mcp.ts `outward`)
                 if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done, indirect=true) { return None }
+                let social_name = session_social_display_name(db, session)
+                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done, indirect=true, session=session, display_name=social_name) { return None }
                 return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
               }
               _ => ()
@@ -542,7 +544,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             Some(m) if mcp_scope != "core" && !external && !owner.cmft.is_shadowed_global(session, call_name) && call_name.contains("__") => {
               // (an outside server's tool reaches out of the station: refused while it is in no workspace, mcp.ts `outward`)
               if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
+              let social_name = session_social_display_name(db, session)
+              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done, session=session, display_name=social_name) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
             _ => return Some(failure(id, -32602, "unknown tool: " + call_name))
@@ -884,7 +887,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           if fetch_ids.length() > 0 {
             let to_str = field(coerced, "to").trim()
             let fetch_surf = match db.first(
-              "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND (t.surface LIKE 'comma:%' OR t.surface LIKE 'group:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu%') LIMIT 1",
+              "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND (t.surface LIKE 'comma:%' OR t.surface LIKE 'group:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu%' OR t.surface LIKE 'plugin:%') LIMIT 1",
               [base_codec::json_str(session), base_codec::json_str(to_str)],
             ) {
               Ok(Some(r)) => text_column(r, "surface")
@@ -1241,5 +1244,15 @@ fn sender_name(db : sql_db::Db, session : String) -> String {
   match db.first("SELECT COALESCE((SELECT NULLIF(TRIM(th.title),'') FROM threads th WHERE th.home=s.key ORDER BY th.id DESC LIMIT 1),NULLIF(TRIM(s.title),''),s.key) AS name FROM sessions s WHERE s.key=?1",[base_codec::json_str(session)]) {
     Ok(Some(row)) => match sql_db::row_val(row,"name") { Str(n) => n; _ => session }
     _ => session
+  }
+}
+
+// Human-readable title for Garden Social `X-Garden-Social-Display-Name`: thread title, auto_title,
+// or session title; empty when the chat has no title yet (never falls back to opaque session key).
+fn session_social_display_name(db : sql_db::Db, session : String) -> String {
+  if session == "" { return "" }
+  match db.first("SELECT COALESCE((SELECT COALESCE(NULLIF(TRIM(th.title),''),NULLIF(TRIM(th.auto_title),'')) FROM threads th WHERE th.home=s.key ORDER BY th.id DESC LIMIT 1),NULLIF(TRIM(s.title),'')) AS name FROM sessions s WHERE s.key=?1",[base_codec::json_str(session)]) {
+    Ok(Some(row)) => match sql_db::row_val(row,"name") { Str(n) => n; _ => "" }
+    _ => ""
   }
 }

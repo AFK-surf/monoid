@@ -19,7 +19,7 @@ fn hms_details(w : Double, h : Double) -> String {
   // (told before the page asks: this harness's drain tells no page a machine's reading again)
   fs.st.tell("host", "{\"hostname\":\"studio\",\"os\":\"macOS 26.1\",\"arch\":\"arm64\",\"cpus\":16,\"cpuModel\":\"Apple M4 Max\",\"load\":0.2,\"uptimeSec\":100,\"memory\":{\"totalBytes\":68719476736,\"usedBytes\":17179869184,\"swapUsedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":536870912000,\"freeBytes\":5368709120},\"stationRssBytes\":104857600,\"checkedAt\":1}")
   fs.run(1500)
-  let r = sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo" }
+  let r = sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo", chat_id: "" }
   sfbase::app.nav.push(sfbase::Page::History(r, "k-1", Option::None))
   fs.run(1500)
   fs.t.tap_text("详情")

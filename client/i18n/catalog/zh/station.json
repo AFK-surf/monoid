@@ -320,6 +320,7 @@
   "station.connect.pluginFailed": "消息处理失败，请稍后重试。",
   "station.connect.pluginAway": "暂时无法连接站点，请在站点恢复后重新发送消息。",
   "station.connect.pluginUpdate": "工作区有新通知。",
+  "station.connect.cardAway": "这个对话所在的 station（{station}）现在连不上，你的选择没送到。等它上线后再点一次。",
   "station.connect.stationAway": "这个对话所在的 station（{station}）现在连不上，你的消息没送到。等它上线后再发一次。",
   "station.connect.stationGone": "这个对话所在的 station（{station}）已不在这个工作区，我已退出这个 thread，之后的消息不再转交。@ 我即可在这里重新开始（之前的对话不会带过来）。",
   "station.connect.threadWent": "你发消息时，这个对话正在换到另一台 station，你的消息没送到。请再发一次。",
@@ -991,6 +992,7 @@
   "station.notice.accountCapChoice": "⏳ 排队中，账号「{profile}」已达并发上限（{active}/{cap}）。有空位后自动继续。补充消息会一起排队，点「重试」可在原账号插队。换账号会重开模型会话，聊天记录保留。",
   "station.notice.accountCapProtectionChoice": "⏳ 排队中，账号「{profile}」处于新号保护期（{active}/{cap}）。有空位后自动继续。补充消息会一起排队，点「重试」可在原账号插队。换账号会重开模型会话，聊天记录保留。",
   "station.notice.accountCapChoiceUnavailable": "暂时没有其他账号能接手，仍在原账号排队。有空位后会自动继续。",
+  "station.notice.accountChosen": "已切换账号：{was} → {now}",
   "station.notice.accountRateCapPaused": "RATE_CAP_REACHED：账号「{profile}」近 60 分钟已入账调用 {active}/{cap}，已在原账号排队且不自动换号。待回落至上限以下后继续，或直接回复单次重试。",
   "station.notice.accountRateCapStopped": "RATE_CAP_REACHED：账号「{profile}」近 60 分钟已入账调用 {active}/{cap}，已中断当前回合且不自动换号或重放。待回落至上限以下后继续，或回复单次重试。",
   "station.notice.accountRateCapUnavailable": "RATE_CAP_PROTECTION_UNAVAILABLE：无法核对账号「{profile}」近 60 分钟调用数（{why}），已暂停在原账号且不自动换号，待计数恢复后继续。",
@@ -1006,6 +1008,7 @@
   "station.failure.other": "未知错误",
   "station.context.tooShort": "对话内容太少",
   "station.share.notLent": "登录此订阅的 station 未能借出它，可能已离线",
+  "station.share.loginExpired": "此对话使用的共享账号登录已失效，当前无法继续。请联系管理员处理，或在对话设置中更换其他账号或 station",
   "station.share.notRenewed": "登录此订阅的 station 在线，但它在那里的登录快到期了，暂时没能自动续期。请稍后再试；若一直如此，请在那台 station 上检查网络，或重新登录这个账号",
   "station.share.stationsUnknown": "这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改",
   "station.claudeAuth.machineRunsOut": "此 station 的 Claude 登录即将过期，需要重新登录",
@@ -1550,5 +1553,7 @@
   "station.questions.recommended": "推荐",
   "station.questions.replyHint": "请在同一条消息中按题号回复您的选择（例如：1. 选项A / 2. 选项B、选项C）。",
   "station.move.vaultOldDest": "目标站点版本过旧，不支持安全密钥搬迁，请先更新目标站点后重试",
-  "station.move.vaultLegacyKept": "有 {count} 条密钥因升级前搬入、无法判断来源站而暂留目标站；如确需删除可再搬回一次（或再搬一次再搬回）。若其他站点搬入的聊天仍在使用这些密钥，删除后将失去访问。"
+  "station.move.vaultLegacyKept": "有 {count} 条密钥因升级前搬入、无法判断来源站而暂留目标站；如确需删除可再搬回一次（或再搬一次再搬回）。若其他站点搬入的聊天仍在使用这些密钥，删除后将失去访问。",
+  "station.questions.allowText": "可补充说明",
+  "station.questions.optional": "可跳过"
 }

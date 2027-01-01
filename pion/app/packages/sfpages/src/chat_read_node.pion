@@ -34,10 +34,13 @@ import "view"
 struct ChatRead {
   mut sight : Option[(view::Sight[String], ChatBodyNow)]
   mut whole : Double
+  mut whole_i64 : Int64
   mut top : Option[ChatReaderAt]
   mut scale : Double
   mut last : Double
+  mut last_i64 : Int64
   mut sight_end_seq : Double
+  mut sight_end_seq_i64 : Int64
   mut told_focus : String
   mut src : sfbase::Source
   // (the window of this run its page that reads it is drawn in: what it tells the core is said by, sfbase's focus_said_of)
@@ -53,8 +56,9 @@ struct ChatRead {
 /// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` or non-message rows
 /// (such as `.Working` or standalone approval cards), returning both the sequence and the `NoticeGroup` key that
 /// contributed it (or `""` when another entry did).
-fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, String) {
+fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, Int64, String) {
   let mut best = -1.0
+  let mut best_i64 = -1L
   let mut group_key = ""
   let mut i = idx
   while i >= 0 {
@@ -62,9 +66,10 @@ fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, 
     match rs.get(k) {
       Option::Some(at) => match at.entry {
         .Said(m) => {
-          if m.notice_last_seq > best {
+          if m.notice_last_seq_i64 > best_i64 {
             best = m.notice_last_seq
-            group_key = if sfbase::notice_fold_kind(m) > 0 || (m.system && (m.notice_failed || m.notice_last_seq > m.seq)) { k } else { "" }
+            best_i64 = m.notice_last_seq_i64
+            group_key = if sfbase::notice_fold_kind(m) > 0 || (m.system && (m.notice_failed || m.notice_last_seq_i64 > m.seq_i64)) { k } else { "" }
           }
           if !m.joined {
             break
@@ -72,8 +77,9 @@ fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, 
           i = i - 1
         }
         .NoticeGroup(g) => {
-          if g.last_notice_seq > best {
+          if g.last_notice_seq_i64 > best_i64 {
             best = g.last_notice_seq
+            best_i64 = g.last_notice_seq_i64
             group_key = k
           }
           break
@@ -83,20 +89,21 @@ fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, 
       _ => i = i - 1
     }
   }
-  (best, group_key)
+  (best, best_i64, group_key)
 }
 
 ///|
 /// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` rows
 /// (such as standalone approval cards placed after a higher-seq same-turn reply) to include their head.
-fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
-  chat_read_max_seq_and_group_through(rs, idx).0
+fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> (Double, Int64) {
+  let (d, l, _) = chat_read_max_seq_and_group_through(rs, idx)
+  (d, l)
 }
 
 ///|
 /// Last wholly-read message sequence at or before the last occurrence of `w` in `rs`, plus the contributing
 /// `NoticeGroup` key (or `""`). A multi-slice message at `w` counts only when `whole_slice` reaches its last slice.
-fn chat_read_whole_seq_and_group(rs : ChatBodyNow, w : String, whole_slice : Int) -> (Double, String) {
+fn chat_read_whole_seq_and_group(rs : ChatBodyNow, w : String, whole_slice : Int) -> (Double, Int64, String) {
   let mut i = rs.last_index_of(w).unwrap_or(-1)
   while i >= 0 {
     match rs.get(rs.keys[i]) {
@@ -112,7 +119,7 @@ fn chat_read_whole_seq_and_group(rs : ChatBodyNow, w : String, whole_slice : Int
       _ => i = i - 1
     }
   }
-  (-1.0, "")
+  (-1.0, -1L, "")
 }
 
 ///|
@@ -141,10 +148,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // (drawn as a side chat (side_quiet): this page tells it read alone, never as the chat shown, by a read of its own
   // (chat_read_key): the same chat in the main pane meanwhile keeps its own)
   let quiet = side_is_quiet(v)
-  let k = chat_read_key(r, quiet)
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
   // in_front_of; a chat's window of its own shown while the first is not)
   let here_wid = ui::window_of_view(v).unwrap_or(ui::reactive_window_id())
+  let k = chat_read_key(r, quiet, wid=here_wid)
   // (the chat's while it is open: a page made again for it, as another comes over it and goes, goes on from it)
   let a : ChatRead = match collections::ordered_map_get_mapkey(chat_reads, k) {
     Some(was) => was
@@ -152,10 +159,13 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     ChatRead::{
       sight: Option::None,
       whole: -1.0,
+      whole_i64: -1L,
       top: Option::None,
       scale: 1.0,
       last: -1.0,
+      last_i64: -1L,
       sight_end_seq: -1.0,
+      sight_end_seq_i64: -1L,
       told_focus: "",
       src,
       wid: here_wid,
@@ -200,18 +210,20 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       a.scale = signals::untracked(fn() { v.pixel_scale() })
     }
     // (the last message its rows have: what its end is as it is left, whatever of the chat is let go of by then)
-    let tail_seq = chat_read_max_seq_through(rs, rs.keys.length() - 1)
-    if tail_seq >= 0.0 {
+    let (tail_seq, tail_seq_i64) = chat_read_max_seq_through(rs, rs.keys.length() - 1)
+    if tail_seq_i64 >= 0L {
       a.last = tail_seq
+      a.last_i64 = tail_seq_i64
     }
     // (the last message laid out in this Sight `s` itself — anchored at `s.last`, never `rs.keys`'s tail — so a newer
     // ChatView arriving before a stale `on_sight` callback never advances `endSeq` past what was actually laid out;
     // folded notices carry `notice_last_seq`)
-    let (end_seq, g_last) = match rs.index_of(s.last) {
+    let (end_seq, end_seq_i64, g_last) = match rs.index_of(s.last) {
       Some(idx) => chat_read_max_seq_and_group_through(rs, idx)
-      Option::None => (-1.0, "")
+      Option::None => (-1.0, -1L, "")
     }
     a.sight_end_seq = end_seq
+    a.sight_end_seq_i64 = end_seq_i64
     // the message at the top, its top under the list's: where the reader is (chat_reader_at: what is read under the bar,
     // not a tail of what was over it, nor a row of no message), as a go-to and the outline take it (else as it was)
     match chat_reader_at(s, rs, place, signals::untracked(cover), signals::untracked(top)) {
@@ -223,10 +235,11 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     let mut g_whole = ""
     match s.whole {
       Some(w) if !cv.newer && quiet_can_read() => {
-        let (seq, gk) = chat_read_whole_seq_and_group(rs, w, s.whole_slice)
+        let (seq, seq_i64, gk) = chat_read_whole_seq_and_group(rs, w, s.whole_slice)
         g_whole = gk
-        if seq > a.whole {
+        if seq_i64 > a.whole_i64 {
           a.whole = seq
+          a.whole_i64 = seq_i64
         }
       }
       _ => ()
@@ -310,10 +323,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
           }
         }
       }
-      let prev_end = a.sight_end_seq
-      let prev_whole = a.whole
+      let prev_end = a.sight_end_seq_i64
+      let prev_whole = a.whole_i64
       taken(cur_s)
-      if a.sight_end_seq != prev_end || a.whole != prev_whole || force {
+      if a.sight_end_seq_i64 != prev_end || a.whole_i64 != prev_whole || force {
         tell()
       }
     })
@@ -526,12 +539,25 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
 /// left to go to as it is let go; how many times words are in each message asked that its rows hold as they draw them
 /// (`drawn`).
 fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
-  let k = r.station + "\u{1}" + r.session
+  let k = chat_read_key(r, false)
+  let rk = sfbase::chat_ref_key(r)
+  let find_read = fn() -> Option[ChatRead] {
+    match collections::ordered_map_get_mapkey(chat_reads, k) {
+      Some(a) => Some(a)
+      Option::None => {
+        let mut found : Option[ChatRead] = Option::None
+        { let it = collections::ordered_map_iter_lazy(chat_reads); while true { match (it.next)() { Some((_, a)) => {
+          if sfbase::chat_ref_key(a.chat) == rk { found = Some(a); break }
+        }, None => break } } }
+        found
+      }
+    }
+  }
   // Another window can come to the front or reuse this window's ID before the page arrives.
   let display = sfbase::display_prefix("find")
   FindList::{
     showing: fn() {
-      guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((s, rs)) else { return (-1.0, -1.0) }
+      guard find_read() is Some(a) && a.sight is Some((s, rs)) else { return (-1.0, -1.0) }
       (rs.seqs.follow)()
       let first_seq_of = fn(key : String) { collections::opt_map(rs.said_seqs(key), fn(pair) { pair.0 }) }
       let last_seq_of = fn(key : String) { collections::opt_map(rs.said_seqs(key), fn(pair) { pair.1 }) }
@@ -552,9 +578,9 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
       (first, last)
     },
     go: fn(seq, _) { sfbase::go_to(r, seq, keep_place=false, find_display=display) },
-    forget: fn() { sfbase::forget_find(k, display) },
+    forget: fn() { sfbase::forget_find(r.station + "\u{1}" + r.session, display) },
     drawn: fn(words, seqs) {
-      guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((_, rs)) else { return collections::ordered_map_new() }
+      guard find_read() is Some(a) && a.sight is Some((_, rs)) else { return collections::ordered_map_new() }
       chat_find_drawn(rs, words, seqs)
     },
   }
@@ -660,38 +686,49 @@ fn chat_read_window_ready(here_wid : Int, quiet : Bool) -> Bool {
 /// The core told chat `r` (view `v`) shows, its end seen or not (with `endSeq` from the laid-out Sight), and the last
 /// message seen whole, as any changes; told read alone where its page is a side chat's (`quiet`).
 fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, end : Bool, quiet : Bool) -> Unit {
-  let end_seq = if end {
-    if a.sight_end_seq >= 0.0 {
-      a.sight_end_seq
+  let end_seq_i64 = if end {
+    if a.sight_end_seq_i64 >= 0L {
+      a.sight_end_seq_i64
     } else {
-      0.0
+      0L
     }
   } else {
-    -1.0
+    -1L
+  }
+  let eff_chat_id = match v.chat_id {
+    Some(cid) if cid != "" => cid
+    _ => r.chat_id
   }
   // (a side chat drawn beside the chat shown: never told as shown, which stays the chat beside it (side_quiet); what
   // it has had seen whole told read alone, as a row's 标为已读 tells it (`chat.read`))
   if quiet {
-    let read = "read \{dmath::format_double_shortest(a.whole)}"
-    guard !src.read_only && a.whole >= 0.0 && a.told_focus != read && v.thread is Some(thread) else { return }
+    let read = "read \{a.whole_i64} \{eff_chat_id}"
+    let th_opt : Option[Int64] = match v.thread_i64 {
+      Some(t) => Some(t)
+      None => match v.thread { Some(t) => Some(t.to_int64()); None => None }
+    }
+    guard !src.read_only && a.whole_i64 >= 0L && a.told_focus != read && th_opt is Some(thread) else { return }
     a.told_focus = read
-    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, v))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(a.whole, Option::None))])
+    let ps : Array[(String, codec::Json)] = [("station", codec::Json::String(sfbase::chat_thread_station(r, v))), ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))), ("seq", codec::Json::Number(a.whole_i64.to_double(), Some(a.whole_i64.to_string()))), ("auto", codec::Json::True)]
+    if r.session != "" { ps.push(("session", codec::Json::String(r.session))) }
+    if eff_chat_id != "" { ps.push(("id", codec::Json::String(eff_chat_id))) }
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array(ps)
     (src.call)("chat.read", codec::Json::Object(p), sfbase::answer_unread)
     return
   }
-  let said = "\{end} \{dmath::format_double_shortest(end_seq)} \{dmath::format_double_shortest(a.whole)}"
+  let said = "\{end} \{end_seq_i64} \{a.whole_i64} \{eff_chat_id}"
   guard !src.read_only && a.told_focus != said else { return }
   a.told_focus = said
   let chat = sfbase::focus_chat(r, v, Some(end))
   if end {
     match chat {
-      codec::Json::Object(o) => o.set("endSeq", codec::Json::Number(end_seq, Option::None))
+      codec::Json::Object(o) => o.set("endSeq", codec::Json::Number(end_seq_i64.to_double(), Some(end_seq_i64.to_string())))
       _ => ()
     }
   }
-  if a.whole >= 0.0 {
+  if a.whole_i64 >= 0L {
     match chat {
-      codec::Json::Object(o) => o.set("seen", codec::Json::Number(a.whole, Option::None))
+      codec::Json::Object(o) => o.set("seen", codec::Json::Number(a.whole_i64.to_double(), Some(a.whole_i64.to_string())))
       _ => ()
     }
   }
@@ -753,8 +790,10 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
 /// The key of chat `r`'s read in chat_reads: its station and session; a side chat's (`quiet`, side_quiet) one of its
 /// own, so that it and the same chat in the main pane never take each other's read, what each last told, nor which page
 /// is the chat's (closing the side chat let go of the main pane's read with it, which then told the core nothing).
-fn chat_read_key(r : sfbase::ChatRef, quiet : Bool) -> String {
-  if quiet { "side\u{1}" + r.station + "\u{1}" + r.session } else { r.station + "\u{1}" + r.session }
+fn chat_read_key(r : sfbase::ChatRef, quiet : Bool, wid? : Int) -> String {
+  let w = wid.unwrap_or(ui::reactive_window_id())
+  let base = w.to_string() + "\u{1}" + sfbase::chat_ref_key(r)
+  if quiet { "side\u{1}" + base } else { base }
 }
 
 ///|
@@ -762,9 +801,13 @@ fn chat_read_key(r : sfbase::ChatRef, quiet : Bool) -> String {
 /// it was left told the core (`chat.place`, leaving) and its read let go of, as a page left does (chat_read_left), no
 /// `left` said: its window's own let go of as it closed (`closed`).
 fn chat_read_closed_left(r : sfbase::ChatRef) -> Unit {
-  match collections::ordered_map_get_mapkey(chat_reads, r.station + "\u{1}" + r.session) {
-    Some(a) => chat_read_left(a.src, r, Some(signals::untracked(a.view)), told_left=false) |> ignore
-    Option::None => ()
+  let rk = sfbase::chat_ref_key(r)
+  let matches : Array[ChatRead] = []
+  { let it = collections::ordered_map_iter_lazy(chat_reads); while true { match (it.next)() { Some((_, a)) => {
+    if sfbase::chat_ref_key(a.chat) == rk { matches.push(a) }
+  }, None => break } } }
+  for a in matches {
+    chat_read_left(a.src, a.chat, Some(signals::untracked(a.view)), told_left=false, wid=a.wid) |> ignore
   }
 }
 
@@ -773,10 +816,10 @@ fn chat_read_closed_left(r : sfbase::ChatRef) -> Unit {
 /// the core forgotten, so the page that reads it next tells anew that it shows it, its own window's (its read, where it
 /// is in it, kept: the page there goes on from it as one made again for it does).
 fn chat_read_moved(r : sfbase::ChatRef) -> Unit {
-  match collections::ordered_map_get_mapkey(chat_reads, r.station + "\u{1}" + r.session) {
-    Some(a) => a.told_focus = ""
-    Option::None => ()
-  }
+  let rk = sfbase::chat_ref_key(r)
+  { let it = collections::ordered_map_iter_lazy(chat_reads); while true { match (it.next)() { Some((_, a)) => {
+    if sfbase::chat_ref_key(a.chat) == rk { a.told_focus = "" }
+  }, None => break } } }
 }
 
 ///|
@@ -784,12 +827,12 @@ fn chat_read_moved(r : sfbase::ChatRef) -> Unit {
 /// it shows no more, and where it was left, to the pixel (once its list was laid out). False where no such page was the
 /// chat's (the old page's, which tells it itself). `quiet`: a side chat's page (side_quiet), its read its own
 /// (chat_read_key), what the main pane's goes to and goes back to left as it is.
-pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], unless_shown? : Bool, told_left? : Bool, quiet? : Bool) -> Bool {
+pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], unless_shown? : Bool, told_left? : Bool, quiet? : Bool, wid? : Int) -> Bool {
   let unless_shown = match unless_shown { Some(x) => x, None => false }
   let told_left = told_left.unwrap_or(true)
   let quiet = quiet.unwrap_or(false)
-
-  let k = chat_read_key(r, quiet)
+  let here_wid = wid.unwrap_or(ui::reactive_window_id())
+  let k = chat_read_key(r, quiet, wid=here_wid)
   guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) else { return false }
   // (`unless_shown`: left by a place that is not the stack's (the board's side), the chat may be made on another page
   // already (opened over the whole page from it): that one's, nothing told of it left)

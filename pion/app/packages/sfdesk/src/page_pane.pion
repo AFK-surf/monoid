@@ -280,9 +280,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         if on {
           sfpages::remote_arc_canvas_node(b, src, fn() { here().workspace }, tips, fn(c) {
             sfpages::remote_hub_node(c, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips)
-          }, bar_ends=bar_ends, width=width, shown=pane_shows(k))
+          }, bar_ends=bar_ends, width=width, height=fn() { sf::dmax(0.0, a.window_h() - pane_top() - pane_foot()) }, shown=pane_shows(k))
         } else {
-          sfpages::remote_workbench_node(b, src, fn() { here().workspace }, tips, bar_ends=bar_ends, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+          sfpages::remote_workbench_node(b, src, fn() { here().workspace }, tips, bar_ends=bar_ends, width=width, height=fn() { sf::dmax(0.0, a.window_h() - pane_top() - pane_foot()) }, shown=pane_shows(k), keep_screen=fn(st, sc) {
             side_screen_shown(src, st, sc) ||
             (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
           })
@@ -320,8 +320,17 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
           } else if state.0 {
             plugin_main_node(slot, src, w.id, id, view)
-          } else if state.2 != "" {
-            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=frame, width=width, tips=tips)
+          } else {
+            slot.pick(at_once=true, fn() {
+              sfbase::plugin_place_status(src, w.id)
+            }, fn(inner, st) {
+              inner.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+              if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
+                plugin_place_status_node(inner, src, w.id, st)
+              } else if state.2 != "" {
+                sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=frame, width=width, tips=tips)
+              }
+            }, loc="src/sfdesk/page_pane.pion@stillfail")
           }
         }, loc="src/sfdesk/page_pane.pion@stillfail")
       })

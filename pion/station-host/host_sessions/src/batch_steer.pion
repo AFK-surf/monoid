@@ -7,15 +7,26 @@ struct WrittenInput {
   // Its own notices are those after this one: those before were given with a write before it, or had been.
   notices_after : Int64
   text : String
-  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), a Codex or MAR the
-  // number it took it under (written_marks.pion). What the station said in it is known by that too (owed_written.pion).
+  // What its agent knows it by, "" not known: a Claude Code (written_ids.pion) or a Vibe (`new_name`) the name it went
+  // under, a Codex or MAR the number it took it under (written_marks.pion). What the station said in it is known by that
+  // too (owed_written.pion).
   id : String
+}
+
+// What people said in it, and each of the station's `notes` with that, by itself: one refused holds back no other.
+fn WrittenInput::in_parts(self : WrittenInput, notes : Array[InboxNotice]) -> Array[WrittenInput] {
+  let p = self.pending
+  if notes.length() == 0 { return [self] }
+  let parts = if p.is_nothing() { [] } else { [WrittenInput::{ ..self, pending: PendingInput::{ ..p, notices_upto: 0L }, id: "" }] }
+  for n in notes { parts.push(WrittenInput::{ ..self, pending: PendingInput::{ ..no_input(), notices_upto: n.id, newest: p.newest }, notices_after: n.id - 1L }) }
+  parts
 }
 
 struct SteerQueue {
   enabled : Bool
   numbered : Bool
   codex : Bool
+  copilot : Bool
   // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
   exact : Bool
   // Its runner tells what it says of the station's own reminder (`steer_direct`) from what it says of a message, so
@@ -51,12 +62,22 @@ struct SteerQueue {
 
 // (`asked`: what the turn counts on from, turn_order.pion)
 fn steer_queue(runtime : String = "", asked~ : Int64 = 0L) -> SteerQueue {
-  let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
+  let enabled = runtime == "claude" || runtime == "codex" || runtime == "copilot" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, asked, heard: asked + 1L, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", copilot: runtime == "copilot", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "copilot" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, asked, heard: asked + 1L, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
 }
 
+// What Vibe is to know the next write by, for it says of that alone that it read it. "": another runtime's.
+fn SteerQueue::new_name(self : SteerQueue) -> String { if self.enabled && !self.apart { acp_new_id("vibe") } else { "" } }
+
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
+
+// What was written and is yet to be read: one read stays in `written` until the store took note of that.
+fn SteerQueue::unread(self : SteerQueue) -> Array[WrittenInput] {
+  let out : Array[WrittenInput] = []
+  for b in self.written { if !self.was_read(b.seq) { out.push(b) } }
+  out
+}
 
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
@@ -74,7 +95,20 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
   let mut committed = 0
   let rest : Array[WrittenInput] = []
   let mut failure : Option[sql_db::SqlError] = None
+  // (refused by itself: that alone is tried again)
+  let mut owes : Option[sql_db::SqlError] = None
+  // (a Vibe's write is taken whole or not at all, for a turn that a limit ends with nothing done gives all of it back. One
+  // taken up gives nothing back so: what people said there is noted whatever comes of the station's own notices with it,
+  // and each of those whatever comes of the others)
+  let taken_up = !q.apart && ledger_adopted(owner, key, r.turn)
+  let writes : Array[WrittenInput] = []
   for b in q.written {
+    if !taken_up || !q.was_read(b.seq) { writes.push(b); continue }
+    for part in b.in_parts(owner.notices.snapshot_through(key, b.pending.notices_upto, after=b.notices_after)) { writes.push(part) }
+  }
+  let own = if q.apart { [] } else { owner.notices.snapshot_through(key, q.notices_given()) }
+  let mut name = ""
+  for b in writes {
     let p = b.pending
     if failure.is_some() || !q.was_read(b.seq) {
       rest.push(b)
@@ -84,14 +118,20 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq)) {
+    // (once for all the parts of a write)
+    let named = if b.id == name { Ok(()) } else { owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact, with_it=own) }
+    name = b.id
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq), in_tx=taken_up) {
       Ok(v) => v
       Err(e) => {
-        failure = Some(e)
+        if taken_up && !store_shut(e) { owes = Some(e) } else { failure = Some(e) }
         rest.push(b)
         continue
       }
+    }
+    if let Err(e) = named {
+      owes = Some(e)
+      rest.push(WrittenInput::{ ..b, pending: PendingInput::{ ..no_input(), newest: p.newest } })
     }
     owner.failover.spans.sends.written(key, p.deliveries)
     let cmft_frames : Array[CmftFrameToken] = []
@@ -110,7 +150,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     background_told(owner, key, r.turn)
     r.refresh_unread()
   }
-  match failure { Some(e) => Err(e); None => Ok(()) }
+  match (if failure.is_some() { failure } else { owes }) { Some(e) => Err(e); None => Ok(()) }
 }
 
 fn same_input_row(row : Map[String, base_codec::Json], thread : base_codec::Json, n : base_codec::Json) -> Bool {
@@ -174,7 +214,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : Str
   let q = self.queue
   if !q.numbered { q.heard = 0L; return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
-  let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
+  let text = if q.codex || q.copilot { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
     for b in q.written { if codex_same_text(b.text, text) { return false } }
   }

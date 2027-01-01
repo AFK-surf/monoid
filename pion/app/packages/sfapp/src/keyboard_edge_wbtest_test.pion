@@ -17,7 +17,7 @@ import "ui"
 fn edge_chat(platform : Int, w : Double, h : Double, width : String, height : String, top : Double, nav : Double) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/keyboard_edge_wbtest_test.pion:20@stillfail")
   t.post(hostapi::system_channel, "{\"size_class\":{\"width\":\"\{width}\",\"height\":\"\{height}\"}}")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":\{dmath::format_double_shortest(top)},\"bottom\":\{dmath::format_double_shortest(nav)},\"left\":0,\"right\":0}}")

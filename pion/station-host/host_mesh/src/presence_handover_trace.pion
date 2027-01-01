@@ -1,0 +1,57 @@
+// Zero-PII startup/handover timing payload builder for `station.handover`.
+import "base_codec"
+
+pub struct StartupTimings {
+  pub start_wall_ms : Int64
+  pub start_mono_ms : Int64
+  pub wait_owner_ms : Int64
+  pub schema_ms : Int64
+  pub actors_ms : Int64
+  pub setup_ms : Int64
+  pub sessions_ready_ms : Int64
+  pub prewarm_ms : Int64
+  pub handover : Bool
+  pub fresh_schema : Bool
+  pub counts_ready : Bool
+}
+
+fn build_handover_trace_payload(
+  st : StartupTimings,
+  cloud_store_ms : Int64,
+  hub_init_ms : Int64,
+  presence_init_ms : Int64,
+  total_ms : Int64,
+  ways_ms : Int64 = 0L,
+  hub_change_ms : Int64 = 0L,
+  inbox_db_ms : Int64 = 0L,
+) -> String {
+  let start_ms = clamp_nonneg_ms(st.start_wall_ms)
+  let total = clamp_nonneg_ms(total_ms)
+  let end_ms = start_ms + total
+  let slow_ms : Int64 = if st.handover { 1000L } else { 5000L }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("station.handover")),
+    ("startMs", base_codec::json_int64(start_ms)),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("slowMs", base_codec::json_int64(slow_ms)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.handover", base_codec::json_bool(st.handover)),
+      ("stillfail.fresh_schema", base_codec::json_bool(st.fresh_schema)),
+      ("stillfail.counts_ready", base_codec::json_bool(st.counts_ready)),
+      ("stillfail.total_ms", base_codec::json_int64(total)),
+      ("stillfail.wait_owner_ms", base_codec::json_int64(clamp_nonneg_ms(st.wait_owner_ms))),
+      ("stillfail.schema_ms", base_codec::json_int64(clamp_nonneg_ms(st.schema_ms))),
+      ("stillfail.actors_ms", base_codec::json_int64(clamp_nonneg_ms(st.actors_ms))),
+      ("stillfail.setup_ms", base_codec::json_int64(clamp_nonneg_ms(st.setup_ms))),
+      ("stillfail.sessions_ready_ms", base_codec::json_int64(clamp_nonneg_ms(st.sessions_ready_ms))),
+      ("stillfail.prewarm_ms", base_codec::json_int64(clamp_nonneg_ms(st.prewarm_ms))),
+      ("stillfail.presence_init_ms", base_codec::json_int64(clamp_nonneg_ms(presence_init_ms))),
+      ("stillfail.cloud_store_ms", base_codec::json_int64(clamp_nonneg_ms(cloud_store_ms))),
+      ("stillfail.hub_init_ms", base_codec::json_int64(clamp_nonneg_ms(hub_init_ms))),
+      ("stillfail.ways_ms", base_codec::json_int64(clamp_nonneg_ms(ways_ms))),
+      ("stillfail.hub_change_ms", base_codec::json_int64(clamp_nonneg_ms(hub_change_ms))),
+      ("stillfail.inbox_db_ms", base_codec::json_int64(clamp_nonneg_ms(inbox_db_ms))),
+    ])),
+  ]))
+}

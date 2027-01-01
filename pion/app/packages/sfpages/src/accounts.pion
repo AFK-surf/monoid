@@ -286,37 +286,6 @@ fn pd_profile_places(core : settings::Core, here : settings::Here, address : Str
 }
 
 ///|
-/// Convert a typed `profilePlaces` row to JSON only when opening the legacy `pick_stations` dialog on click.
-fn place_row_json(x : core_bus::TypedProfilePlaceRow) -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [
-    ("id", settings::str(x.id)),
-    ("name", settings::str(x.name)),
-    ("online", if x.online { codec::Json::True } else { codec::Json::False }),
-    ("allowed", if x.allowed { codec::Json::True } else { codec::Json::False }),
-    ("acceptAutoChats", if x.accept_auto_chats { codec::Json::True } else { codec::Json::False }),
-    ("tasksOnly", if x.tasks_only { codec::Json::True } else { codec::Json::False }),
-  ]
-  let put_bool = fn(k : String, v : Option[Bool]) {
-    match v {
-      Some(b) => pairs.push((k, if b { codec::Json::True } else { codec::Json::False }))
-      None => ()
-    }
-  }
-  put_bool("unprotected", x.unprotected)
-  put_bool("tooOld", x.too_old)
-  put_bool("canProtect", x.can_protect)
-  match x.labels {
-    Some(fs) => pairs.push(("labels", settings::obj(collections::arr_map(fs.items.to_array(), fn(kv) { (kv.key, settings::str(kv.value)) }))))
-    None => ()
-  }
-  match x.egress_group {
-    Some(g) => pairs.push(("egressGroup", settings::str(g)))
-    None => ()
-  }
-  settings::obj(pairs)
-}
-
-///|
 /// The account a profile's page reads of its bounded page: its key, whether several own it, and its members (the first
 /// page and its host's).
 fn pd_entry(d : Option[codec::Json]) -> Option[codec::Json] {
@@ -806,7 +775,7 @@ fn profile_block_node(b : view::View, core : settings::Core, here : () -> settin
     "sign-in" => profile_sign_in_node(b, core, address, id, s, p, open)
     "trouble" => profile_trouble_node(b, core, address, id, s, p, open)
     "protection" => profile_protection_node(b, core, address, id, p)
-    "quota" => profile_quota_node(b, core, address, id, o, p, tips)
+    "quota" => profile_quota_node(b, core, address, id, o, p, tips, online=fn() { settings::flag(s(), "online") })
     "machines" => profile_machines_node(b, p)
     "station" => profile_station_node(b, core, address, id, s, o, p, entry, places, allow_cut)
     "settings" => profile_settings_node(b, core, here, address, id, s, o, p, entry, places, allow_cut, open, stint, tips)
@@ -2092,8 +2061,29 @@ fn profile_trouble_node(b : view::View, core : settings::Core, address : String,
   let check = fn() {
     settings::act(core, sf::t("android-settings.profile.checkWhat"), "profile.check", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), done=sf::t("android-settings.profile.checked"))
   }
+  let is_danger = fn() {
+    settings::text(settings::field(p(), "quota"), "state") == "blocked" ||
+    settings::text(settings::field(p(), "check"), "state") == "failed" ||
+    settings::text(settings::field(p(), "serving"), "state") == "failed"
+  }
+  let run_action = fn() {
+    match signals::untracked(action) {
+      "key" => ask_key(core, address, signals::untracked(p))
+      "env" => open.env.set(true)
+      "quota" =>
+      settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), then=fn(v) {
+        if settings::pending_said(v) != "" {
+          return
+        }
+        let (ok, msg) = quota_check_feedback(v)
+        (core.say)(msg)
+        ui::haptic(if ok { ui::Haptic::Confirm } else { ui::Haptic::Reject })
+      })
+      _ => check()
+    }
+  }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { settings::text(issue(), "title") }, words=fn() { trouble_words(settings::text(issue(), "detail")) }, note=fn() { if link() == "" { next() } else { "" } }, bad=fn() { if link() == "" { bad() } else { "" } }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::card_lines_node(k, fn() { settings::text(issue(), "title") }, words=fn() { trouble_words(settings::text(issue(), "detail")) }, note=fn() { if link() == "" { next() } else { "" } }, bad=fn() { if link() == "" { bad() } else { "" } }, title_bad=is_danger, loc="src/sfpages/accounts.pion@stillfail")
     k.show(at_once=true, fn() { action() == "command" }, fn(b) {
       sf::code_block_node(b, fn() { settings::text(p(), "loginCommand") }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2104,25 +2094,20 @@ fn profile_trouble_node(b : view::View, core : settings::Core, address : String,
     // (what to do, under the link its words lead to)
     k.show(at_once=true, fn() { link() != "" }, fn(x) { sf::card_lines_node(x, fn() { "" }, note=next, bad=bad, loc="src/sfpages/accounts.pion@stillfail") }, loc="src/sfpages/accounts.pion@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, fn() { settings::text(issue(), "label") }, fn() {
-        match signals::untracked(action) {
-          "key" => ask_key(core, address, signals::untracked(p))
-          "env" => open.env.set(true)
-          "quota" =>
-          settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), then=fn(v) {
-            if settings::pending_said(v) != "" {
-              return
-            }
-            let (ok, msg) = quota_check_feedback(v)
-            (core.say)(msg)
-            ui::haptic(if ok { ui::Haptic::Confirm } else { ui::Haptic::Reject })
-          })
-          _ => check()
-        }
-      }, tone=.Primary, busy=doing, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.pion@stillfail")
-      |> ignore
       f.show(at_once=true, fn() { link() != "" }, fn(x) {
-        sf::button_node(x, fn() { sf::t("android-settings.profile.openLink") }, fn() { (core.open_link)(signals::untracked(link)) }, tone=.Ghost, icon="external", loc="src/sfpages/accounts.pion@stillfail")
+        sf::button_node(x, fn() { sf::t("android-settings.profile.openLink") }, fn() { (core.open_link)(signals::untracked(link)) }, tone=.Primary, icon="external", card_words=true, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/accounts.pion@stillfail")
+      f.show(at_once=true, fn() { link() != "" }, fn(x) {
+        sf::button_node(x, fn() { settings::text(issue(), "label") }, run_action, tone=.Ghost, busy=doing, disabled=fn() { !online() }, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/accounts.pion@stillfail")
+      f.show(at_once=true, fn() { link() == "" && action() == "quota" }, fn(x) {
+        sf::button_node(x, fn() { settings::text(issue(), "label") }, run_action, tone=.Plain, busy=doing, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/accounts.pion@stillfail")
+      f.show(at_once=true, fn() { link() == "" && action() != "quota" }, fn(x) {
+        sf::button_node(x, fn() { settings::text(issue(), "label") }, run_action, tone=.Primary, busy=doing, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/accounts.pion@stillfail")
       f.show(at_once=true, fn() { action() == "key" || action() == "env" }, fn(x) {
@@ -2167,8 +2152,19 @@ fn trouble_words(detail : String) -> String {
 ///|
 /// What is left of its allowance and who uses it (QuotaSection + UsedBySection) in node `b`: each window as a dial,
 /// its credits and its resets (resetting one asked first), and the connects bound to it, in one card.
-fn profile_quota_node(b : view::View, core : settings::Core, address : String, id : String, o : () -> Option[codec::Json], p : () -> Option[codec::Json], tips : Option[sf::TipLayer], read_under? : Bool) -> Unit {
+fn profile_quota_node(b : view::View, core : settings::Core, address : String, id : String, o : () -> Option[codec::Json], p : () -> Option[codec::Json], tips : Option[sf::TipLayer], read_under? : Bool, online? : () -> Bool) -> Unit {
   let read_under = match read_under { Some(v) => v, None => false }
+  let online = match online { Some(v) => v, None => fn() { true } }
+  let press_quota_refresh = fn() {
+    settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), then=fn(v) {
+      if settings::pending_said(v) != "" {
+        return
+      }
+      let (ok, msg) = quota_check_feedback(v)
+      (core.say)(msg)
+      ui::haptic(if ok { ui::Haptic::Confirm } else { ui::Haptic::Reject })
+    })
+  }
 
   let on = [("station", address), ("id", id)]
   let params = fn() { settings::obj([("station", settings::str(address)), ("id", settings::str(id))]) }
@@ -2245,8 +2241,15 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               }
             }, fn() { }, chevron=false, goes=false, busy=refreshing, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 1 {
+            let can_refresh_inline = fn() {
+              if sfbase::quota_is_limit_hit(pq()) {
+                collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("failed")
+              } else {
+                settings::text(quota(), "state") == "unavailable"
+              }
+            }
             let limit_busy = fn() {
-              refreshing() || (sfbase::quota_is_limit_hit(pq()) && collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing"))
+              !can_refresh_inline() && (refreshing() || (sfbase::quota_is_limit_hit(pq()) && collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing")))
             }
             sf::link_row_node(x, fn() {
               if sfbase::quota_is_limit_hit(pq()) {
@@ -2280,13 +2283,18 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
                 let detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
                 settings::join([detail, if refreshing() && detail != "" {
                   sf::t("android-settings.quota.checking")
-                } else if !refreshing() && st != "unsupported" {
+                } else if !refreshing() && st != "unsupported" && age() == "" {
                   settings::text(settings::field(q, "checkedAt"), "ago")
                 } else {
                   ""
                 }], " · ")
               }
-            }, chevron=false, goes=false, busy=limit_busy, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
+            }, chevron=false, goes=false, busy=limit_busy, control=fn(e) {
+              e.show(at_once=true, can_refresh_inline, fn(btn) {
+                sf::row_end_button_node(btn, fn() { sf::t("web-pages.profiles.refresh") }, press_quota_refresh, busy=refreshing, disabled=fn() { !online() }, in_turn=fn() { [sf::t("web-pages.profiles.refresh")] }, loc="src/sfpages/accounts.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/accounts.pion@stillfail")
+            }, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 2 {
             sf::block_node(x, fn(bl) {
               sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
@@ -2414,7 +2422,7 @@ fn machine_chat_of(m : Option[codec::Json]) -> Option[sfbase::ChatRef] {
   if station == "" || session == "" {
     return None
   }
-  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "" })
+  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "", chat_id: "" })
 }
 
 ///|
@@ -2666,13 +2674,13 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   // 停止分享 beside 完成.
   g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
-      let station_json = collections::arr_map(signals::untracked(stations), place_row_json)
+      let share_rows = collections::arr_map(signals::untracked(stations), share_station_of_place)
       if signals::untracked(shared) {
-        pick_stations(core, address, id, station_json, signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
+        pick_stations(core, address, id, share_rows, signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
       } else {
         let sub = signals::untracked(subscription)
         let claude = sub && settings::text(signals::untracked(p), "runtime") == "claude"
-        pick_stations(core, address, id, station_json, signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
+        pick_stations(core, address, id, share_rows, signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
       }
     }, note=fn() {
       let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(codec::Json::Object(_))
@@ -3999,26 +4007,32 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       if fusion() is Some(codec::Json::Object(_)) { keys.push("fusion") }
       if !keys.is_empty() { keys.push("foot") }
       keys
-    }, fn(row, key) {
-      if key == "foot" {
+    }, fn(row, key_fn) {
+      let key0 = signals::untracked(key_fn)
+      if key0 == "foot" {
         sf::style_node(row, pf_models_foot, loc="src/sfpages/accounts.pion@stillfail")
       } else {
         // The list's outer row restores the panel inset lost to scroll bleed.
         row.box(fn(content) {
           sf::style_node(content, fn() { pf_model_series().then(sf::panel_words_in_node(content)) }, loc="src/sfpages/accounts.pion@stillfail")
-          if key.starts_with("series:") {
+          if key0.starts_with("series:") {
             content.box(fn(header) {
               sf::style_node(header, pf_series_room, loc="src/sfpages/accounts.pion@stillfail")
-              sf::words_node(header, fn() { key.slice(7, key.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+              sf::words_node(header, fn() { let k = key_fn(); k.slice(7, k.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
             }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-          } else if key.starts_with("model:") {
-            let m = key.slice(6, key.length())
-            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_toggle, expected)
+          } else if key0.starts_with("model:") {
+            let m_fn = fn() { let k = key_fn(); k.slice(6, k.length()) }
+            profile_model_row_node(content, core, address, id, p, m_fn, name, fn() { model_row(m_fn()) }, copy, can_toggle, expected)
           } else {
             profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy, expected)
           }
         }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       }
+    }, shape=fn(key) {
+      if key == "foot" { 0 } else if key.starts_with("series:") { 1 } else if key.starts_with("model:") {
+        let m = key.slice(6, key.length())
+        if signals::untracked(fn() { name(m) == m }) { 2 } else { 3 }
+      } else { 4 }
     }, est=sf::theme().items.least, fills=fills, loc="src/sfpages/accounts.pion@stillfail")
     sf::style_node(catalog, pf_model_rows, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
@@ -4029,21 +4043,24 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
 /// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
 /// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
 /// more than its name, or its name shows cut short).
-fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[core_bus::TypedProfileModel], copy : () -> Bool, can_toggle : () -> Bool, expected : () -> String) -> Unit {
+fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m_fn : () -> String, name : (String) -> String, data : () -> Option[core_bus::TypedProfileModel], copy : () -> Bool, can_toggle : () -> Bool, expected : () -> String) -> Unit {
   let tips = sf::panel_tips_of(row)
   let locked = fn() { !can_toggle() }
   let item = row.box(fn(r) {
     sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
     sf::check_node(r, fn() { !(match data() { Some(d) => d.disabled; None => false }) }, fn(on) {
+      let m = signals::untracked(m_fn)
       let label = signals::untracked(fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
       profile_models_put(core, address, id, label, [(if on { "enableModels" } else { "disableModels" }, [m])], expected=signals::untracked(expected))
-    }, fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) }, disabled=locked, loc="src/sfpages/accounts.pion@stillfail")
-    let maker = signals::untracked(fn() { match data() { Some(d) => d.maker; None => "" } })
+    }, fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m_fn()))]) }, disabled=locked, loc="src/sfpages/accounts.pion@stillfail")
     let runtime = signals::untracked(fn() { settings::text(p(), "runtime") })
-    sf::maker_mark_node(r, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    sf::words_node(r, fn() { name(m) }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    r.switch_by(fn() { match data() { Some(d) => d.maker; None => "" } }, contents=true, fn(slot, maker) {
+      sf::maker_mark_node(slot, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    })
+    sf::words_node(r, fn() { name(m_fn()) }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     r.show(at_once=true, fn() { (match data() { Some(d) => d.added; None => false }) && !copy() }, fn(x) {
-      sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) }, fn() {
+      sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m_fn()))]) }, fn() {
+        let m = signals::untracked(m_fn)
         let label = signals::untracked(fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
         profile_models_put(core, address, id, label, [("removeModels", [m])], expected=signals::untracked(expected))
       }, tips?=tips, size=pf_chip_off, icon_size=pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail")
@@ -4052,7 +4069,7 @@ fn profile_model_row_node(row : view::View, core : settings::Core, address : Str
   }, loc="src/sfpages/accounts.pion@stillfail")
   match tips {
     Some(layer) =>
-    sf::tip_node(layer, item, fn() { m }, side=.Right, within=true, repeats=signals::untracked(fn() { name(m) == m }))
+    sf::tip_node(layer, item, m_fn, side=.Right, within=true, repeats=signals::untracked(fn() { let m = m_fn(); name(m) == m }))
     |> ignore
     Option::None => ()
   }

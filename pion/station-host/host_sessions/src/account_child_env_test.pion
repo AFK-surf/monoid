@@ -34,7 +34,11 @@ test "account env: the account's own proxy over agentEnv, agentEnv over the stat
   debug_assert(unset.contains("https_proxy") && !set.contains("https_proxy"), "the station's, named in the other case, taken away")
   debug_assert(!set.contains("HTTP_PROXY") && !unset.contains("HTTP_PROXY"), "the station's other proxy is inherited")
   debug_assert(set.get("NO_PROXY") == Some("corp.example,localhost,127.0.0.1,::1"), "merged: " + set.get("NO_PROXY").unwrap_or("none"))
-  debug_assert(set.get("no_proxy") == set.get("NO_PROXY"), "in both cases")
+  if station_drivers::env_is_case_insensitive(station_sys::os_name()) {
+    debug_assert(!set.contains("no_proxy"), "win32 single NO_PROXY")
+  } else {
+    debug_assert(set.get("no_proxy") == set.get("NO_PROXY"), "in both cases")
+  }
   debug_assert(set.get("NODE_EXTRA_CA_CERTS") == Some("/ca.pem"), "what else agentEnv says comes too")
   debug_assert(!set.contains("OPENAI_API_KEY") && unset.contains("OPENAI_API_KEY"), "no key over the account's login, from either")
   debug_assert(!set.contains("STILLFAIL_MESH_FRONT") && unset.contains("STILLFAIL_MESH_FRONT"), "the station's own never given")
@@ -55,7 +59,13 @@ test "account env: with no agentEnv the station's own proxy stays, this machine 
   debug_assert(!set.contains("ALL_PROXY") && unset.length() == 0, "inherited")
   debug_assert(set.get("NO_PROXY") == Some("a.example,localhost,127.0.0.1,::1"), "merged with the station's")
   let bare : Map[String, String] = Map::new()
-  debug_assert(account_child_env(w, root, "", bare, unset, station_env=[("PATH", "/bin")]) is Ok(_) && bare.length() == 0, "no proxy: nothing said")
+  debug_assert(account_child_env(w, root, "", bare, unset, station_env=[("PATH", "/bin")]) is Ok(_), "no env proxy")
+  debug_assert(bare.get("NO_PROXY") == Some("localhost,127.0.0.1,::1"), "loopback kept out of OS system proxy: " + bare.get("NO_PROXY").unwrap_or("none"))
+  if station_drivers::env_is_case_insensitive(station_sys::os_name()) {
+    debug_assert(bare.length() == 1 && !bare.contains("no_proxy"), "win32 sets single NO_PROXY")
+  } else {
+    debug_assert(bare.length() == 2 && bare.get("no_proxy") == Some("localhost,127.0.0.1,::1"), "posix sets both cases")
+  }
   let all : Map[String, String] = Map::new()
   debug_assert(account_child_env(w, root, "", all, unset, station_env=[("ALL_PROXY", "http://s.example:1"), ("NO_PROXY", "*")]) is Ok(_) && all.length() == 0, "* stays")
   ace_gone(root)
@@ -123,6 +133,34 @@ test "account env: an account with a cgroup of its own is given no proxy" (w : W
   set.set(POOL_CGROUP_ENV_KEY, "/sys/fs/cgroup/none")
   pool_egress_strip_proxy_env_map(set, env_unset=Some(unset))
   for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] { debug_assert(!set.contains(name) && unset.contains(name), name) }
+}
+
+test "Kiro checks keep an explicit home and the terminal and legacy sign-ins" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{}")
+  let home = root + "/profile"
+  let real = root + "/terminal"
+  let check_home = fn(os : String, machine : Bool, explicit : String) -> Option[String] {
+    match kiro_check_env(home, explicit, machine, os, real) {
+      Ok(env) => env.get("HOME")
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(check_home("linux", false, "").is_none(), "Linux inherits HOME")
+  debug_assert(check_home("darwin", true, "").is_none(), "machine account inherits HOME")
+  debug_assert(check_home("darwin", false, real) == Some(real), "explicit HOME")
+  if station_sys::os_name() != "win32" {
+    let db = real + "/Library/Application Support/kiro-cli"
+    debug_assert(station_sys::mkdir_p(db) && station_sys::write_file_atomic(db + "/data.sqlite3", "old".to_bytes()), "terminal sign-in")
+    debug_assert(station_sys::mkdir_p(home + "/kiro/sessions"), "used profile")
+    debug_assert(check_home("darwin", false, "").is_none(), "legacy profile inherits HOME")
+    debug_assert(station_sys::mkdir_p(kiro_data_dir(home)) && station_sys::write_file_atomic(kiro_data_dir(home) + "/data.sqlite3", "new".to_bytes()), "profile sign-in")
+    debug_assert(station_sys::write_file_atomic(home + "/kiro/mac-home", "blocked".to_bytes()), "block the login home")
+    debug_assert(kiro_check_env(home, "", false, "darwin", real).is_err(), "no fallback to the terminal account")
+    debug_assert(station_sys::unlink(home + "/kiro/mac-home"), "unblock the login home")
+    debug_assert(check_home("darwin", false, "") == Some(home + "/kiro/mac-home"), "profile sign-in takes precedence")
+  }
+  ace_gone(root)
 }
 
 // Every program a check, an allowance or a probe starts, each a stand-in that writes the environment it was given.

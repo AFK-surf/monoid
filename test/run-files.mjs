@@ -27,7 +27,6 @@ const LONG = [
   "test/app-station.test.ts", // 5 (2.6 solo after shrinking synthetic binaries 4x and overlapping xz)
   "test/release-station.test.ts", // 5
   "test/android-release-opt.test.ts", // 5
-  "test/admin-bundle.test.ts", // 4
   "test/delta.test.ts", // 4
   "test/native-publish-store.test.ts", // 4
   "test/release-mac-handoff.test.ts", // 4

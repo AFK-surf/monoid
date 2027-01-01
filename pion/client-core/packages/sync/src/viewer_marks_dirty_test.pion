@@ -80,16 +80,18 @@ test "viewer marks: held and parked overlays decide dirtiness after confirmation
   vmd_chat(core, st, "b", 8, 1, 2)
   let held = rr_thread_key(st, 7)
   let parked = rr_thread_key(st, 8)
-  core.read_recovery.held_reads.set(held, 8)
-  core.read_recovery.parked.set(parked, 8)
-  core.read_recovery.queued_target.set(parked, 9)
+  core.read_recovery.held_reads.set(held, 8L)
+  core.read_recovery.parked.set(parked, 8L)
+  core.read_recovery.queued_target.set(parked, 9L)
+  rr_track_thread(core.read_recovery, st, 7L)
+  rr_track_thread(core.read_recovery, st, 8L)
   let j = b6e1a_cc_parse("{\"reads\":{\"7\":2,\"8\":3}}")
   core.sync_viewer_marks_from_payload(st, j, true, [], [], [])
   vmd_pending(core, [(st, "a"), (st, "b")])
   let _ = core.take_dirty_rows("", None)
   meter.statements.clear()
-  core.sync_viewer_marks_from_payload(st, b6e1a_cc_parse("{\"reads\":{\"7\":5,\"8\":4}}"), false, [], [], [7, 8])
-  ch_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5), "confirmation moves below held")
+  core.sync_viewer_marks_from_payload(st, b6e1a_cc_parse("{\"reads\":{\"7\":5,\"8\":4}}"), false, [], [], [7L, 8L])
+  ch_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5L), "confirmation moves below held")
   ch_must(core.viewer_marks.reads.get(st + ":7") == Some(8) && core.viewer_marks.reads.get(st + ":8") == Some(9), "optimistic reads preserved")
   ch_must(meter.statements.length() == 0, "no SQL when only confirmation moved")
   vmd_pending(core, [])
@@ -115,12 +117,12 @@ test "viewer marks: scoped clears, raw affected rows and whole pin deletion" {
   ch_must(meter.statements.length() == 0, "affected tags do not cause lookups")
   let _ = core.take_dirty_rows("", None)
   let empty = b6e1a_cc_parse("{}")
-  core.sync_viewer_marks_from_payload(st, empty, false, [], ["x"], [1])
+  core.sync_viewer_marks_from_payload(st, empty, false, [], ["x"], [1L])
   vmd_pending(core, [(st, "chat"), (st, "x")])
   let _ = core.take_dirty_rows("", None)
   core.sync_viewer_marks_from_payload(st, empty, true, [], [], [])
   vmd_pending(core, [(st, "y")])
-  ch_must(meter.count(VMD_POINT) == 1 && core.viewer_marks.reads.get("elsewhere:1") == Some(2), "one flag lookup, other station intact")
+  ch_must(meter.count(VMD_POINT) == 0 && meter.count(viewer_mark_both_sql(core.db)) == 1 && meter.count(viewer_mark_pins_sql(core.db)) == 1 && core.viewer_marks.reads.get("elsewhere:1") == Some(2), "one unified lookup and one pin batch, other station intact")
   core.stop()
 }
 
@@ -168,7 +170,7 @@ test "viewer marks dirty rows: rollback skips the hook and read-only keeps the p
   db.set_read_only(true)
   let _ = pcb_ok(core.events.apply_marks_to_db(payload, true))
   ch_must(calls.length() == 1 && calls[0] == 0 && meter.count("BEGIN IMMEDIATE") == 0, "read-only callback without a write transaction")
-  ch_must(core.viewer_marks.reads.get(st + ":70") == Some(2) && core.read_recovery.confirmed_reads.get(st + ":3") == Some(6), "read-only marks reach the viewer")
+  ch_must(core.viewer_marks.reads.get(st + ":70") == Some(2) && core.read_recovery.confirmed_reads.get(st + ":3") == Some(6L), "read-only marks reach the viewer")
   db.set_read_only(false)
   let _ = pcb_ok(core.events.apply_marks_to_db(payload, true))
   ch_must(calls.length() == 2 && calls[1] == 1, "exactly one callback after commit")
@@ -254,8 +256,8 @@ test "viewer marks: scoped threads, pins and whole omissions retain first touch"
   core.pending_dirty_stations.set(st, true)
   let j = b6e1a_cc_parse("{\"reads\":{\"3\":1,\"2\":1,\"9\":1,\"7\":1},\"pins\":{\"pin\":1}}")
   meter.statements.clear()
-  core.sync_viewer_marks_from_payload(st, j, false, ["thread:9", "dismissed:2:1", "tail"], ["pin"], [9, 7])
-  ch_must(meter.count(VIEWER_MARK_IDS) == 2, "the changed pin separates two batches")
+  core.sync_viewer_marks_from_payload(st, j, false, ["thread:9", "dismissed:2:1", "tail"], ["pin"], [9L, 7L])
+  ch_must(meter.count(VIEWER_MARK_IDS) == 0 && meter.count(viewer_mark_both_sql(core.db)) == 1, "unified UNION ALL batch merges threads and pins")
   vmd_pending(core, [(st, "a"), (st, "b"), (st, "pin"), (st, "c"), (st, "tail")])
   ch_must(core.pending_dirty_stations.contains(st), "keep the wider refresh")
   core.clear_dirty_rows()
@@ -264,7 +266,7 @@ test "viewer marks: scoped threads, pins and whole omissions retain first touch"
   let kept = b6e1a_cc_parse("{\"reads\":{\"3\":1,\"2\":1}}")
   core.sync_viewer_marks_from_payload(st, kept, true, [], [], [])
   vmd_pending(core, [(st, "a"), (st, "b"), (st, "pin")])
-  ch_must(meter.count(VIEWER_MARK_IDS) == 1, "whole omissions share one batch")
+  ch_must(meter.count(VIEWER_MARK_IDS) == 0 && meter.count(viewer_mark_both_sql(core.db)) == 1, "whole omissions share one unified batch")
   core.stop()
 }
 
@@ -282,8 +284,60 @@ test "viewer marks: a failed block retries in place before the next block and pi
   meter.statements.clear()
   meter.fail_once = VIEWER_MARK_IDS
   core.sync_viewer_marks_from_payload(st, payload, true, ["tail"], [], [])
-  ch_must(meter.fail_once == "" && meter.count(VMD_POINT) == 128 && meter.count(VIEWER_MARK_IDS) == 3, "retry only the failed block")
+  ch_must(meter.fail_once == "" && meter.count(VMD_POINT) == 128 && meter.count(VIEWER_MARK_IDS) == 1 && meter.count(viewer_mark_both_sql(core.db)) == 1, "retry only the failed block")
   ch_must(!core.pending_dirty_stations.contains(st), "successful retries keep the narrow refresh")
   vmd_pending(core, [(st, "1"), (st, "128"), (st, "129"), (st, "130"), (st, "pin"), (st, "132"), (st, "131"), (st, "tail")])
+  core.stop()
+}
+
+test "viewer marks r5 P1-4: 300 and 900 session pins batch in ceil(N/128) SQL with order and error fallback" {
+  for n in [300, 900] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = ts_core(rt, s, "marks-pins-" + n.to_string())
+    let st = TS_ST
+    let pins_obj : Array[(String, base_codec::Json)] = []
+    let pin_order : Array[String] = []
+    let expected : Array[(String, String)] = []
+    for i in 0..<n {
+      let sid = "sess-" + i.to_string()
+      let rid = "id-" + i.to_string()
+      let _ = pcb_ok(core.db.run(
+        "INSERT INTO chat (station,id,session,archived,ord,json) VALUES (?,?,?,0,?,'{}')",
+        params=[base_codec::json_str(st), base_codec::json_str(rid), base_codec::json_str(sid), base_codec::json_int(i)],
+      ))
+      pins_obj.push((sid, base_codec::json_int(1000 + i)))
+      pin_order.push(sid)
+      expected.push((st, sid))
+      expected.push((st, rid))
+    }
+    let _ = ts_steps(s)
+    core.sync_viewer_marks_from_payload(st, base_codec::json_obj([("pins", base_codec::json_obj(pins_obj))]), true, [], pin_order, [])
+    let (_, calls) = ts_steps(s)
+    let want_calls = (n + 127) / 128
+    ch_must(calls == want_calls, "pin batch calls for " + n.to_string() + ": got " + calls.to_string() + " want " + want_calls.to_string())
+    vmd_pending(core, expected)
+    // Unpin all in one whole replacement: same ceil(N/128) SQL count and marks every session + id dirty.
+    core.clear_dirty_rows()
+    let _ = ts_steps(s)
+    core.sync_viewer_marks_from_payload(st, base_codec::json_obj([("pins", base_codec::json_obj([]))]), true, [], [], [])
+    let (_, unpin_calls) = ts_steps(s)
+    ch_must(unpin_calls == want_calls, "unpin batch calls for " + n.to_string() + ": got " + unpin_calls.to_string() + " want " + want_calls.to_string())
+    let got_unpin = core.pending_dirty_rows
+    ch_must(got_unpin.length() == expected.length(), "unpin pending count " + got_unpin.length().to_string())
+    let seen_unpin : Map[String, Bool] = Map::new()
+    for pair in got_unpin { seen_unpin.set(pair.0 + "\u{1}" + pair.1, true) }
+    for pair in expected {
+      ch_must(seen_unpin.contains(pair.0 + "\u{1}" + pair.1), "missing unpin dirty row: " + pair.1)
+    }
+    core.stop()
+  }
+  // Failure fallback widens station refresh when batched session lookup fails.
+  let (core, _, meter) = marks_flow(effect::Runtime::new())
+  let st = ch_st("st1")
+  meter.statements.clear()
+  meter.fail_once = viewer_mark_pins_sql(core.db)
+  core.sync_viewer_marks_from_payload(st, base_codec::json_obj([("pins", base_codec::json_obj([("s1", base_codec::json_int(9))]))]), true, [], [], [])
+  ch_must(core.pending_dirty_stations.contains(st), "failed pin batch must mark station dirty")
   core.stop()
 }

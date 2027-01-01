@@ -1205,10 +1205,13 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     let over = panel_part_over(parent)
     parent.box(made_for=loc, fn(k) {
-      style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)).then(ui::style(mt=room(over))) }, loc="src/controls/page_node.pion@ui")
+      let flush = comma_look_set.untracked()
+      let inset = if flush { 0.0 } else { corner_inset }
+      style_node(k, fn() { panel_card_group().then(if flush { ui::css("") } else { panel_card_rows() }).then(panel_card_out_node(k)).then(ui::style(mt=room(over))) }, loc="src/controls/page_node.pion@ui")
+      if flush { k.clips(.Is(true), loc="src/controls/page_node.pion@ui").lends(flush_list_lent, true) |> ignore }
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
-      settings_rows_rule_node(k, corner_inset)
+      settings_rows_rule_node(k, inset)
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2592,14 +2595,16 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
 /// them, `bad` in red, 2 apart, each while it says any, as it says it now. As tall as its lines always, where the card
 /// it is on is short of room while it moves too: never squeezed under what follows it on the card.
 
-pub fn card_lines_node(parent : view::View, title : () -> String, words? : () -> String, note? : () -> String, bad? : () -> String, loc~ : String = "") -> Unit {
+pub fn card_lines_node(parent : view::View, title : () -> String, words? : () -> String, note? : () -> String, bad? : () -> String, title_bad? : () -> Bool, loc~ : String = "") -> Unit {
   let words = match words { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let bad = match bad { Some(v) => v, None => fn() { "" } }
+  let title_bad = match title_bad { Some(v) => v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(l) {
     l.min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui").gap(.Is(card_lines_gap), loc="src/controls/page_node.pion@ui") |> ignore
-    for line in [(title, desk_strong), (words, desk_words), (note, desk_muted), (bad, desk_note_bad)] {
+    l.show(fn() { title() != "" }, fn(w) { styled_words(w, title, fn() { if title_bad() { desk_strong_bad } else { desk_strong } }) |> ignore }, loc="src/controls/page_node.pion@ui")
+    for line in [(words, desk_words), (note, desk_muted), (bad, desk_note_bad)] {
       let (said, look) = line
       l.show(fn() { said() != "" }, fn(w) { styled_words(w, said, fn() { look }) |> ignore }, loc="src/controls/page_node.pion@ui")
     }

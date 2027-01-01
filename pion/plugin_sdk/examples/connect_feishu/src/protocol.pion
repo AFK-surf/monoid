@@ -1,0 +1,806 @@
+// Pure-Pion zero-float Feishu protocol helpers: message/post/mention/card parsing,
+// auth/expiry classification, outbound formatting, and bounded event deduplication.
+
+import "plugin_proto" as proto
+
+pub let FS_DEFAULT_BASE_FEISHU : String = "https://open.feishu.cn"
+pub let FS_DEFAULT_BASE_LARK : String = "https://open.larksuite.com"
+pub let FS_DEDUP_CAP : Int = 256
+pub let FS_IMAGE_MAX_BYTES : Int64 = 10485760L
+
+pub fn fs_trim(s : String) -> String {
+  let mut a = 0
+  let mut b = s.length()
+  while a < b {
+    let c = s.code_unit_at(a) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 { a = a + 1 } else { break }
+  }
+  while b > a {
+    let c = s.code_unit_at(b - 1) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 { b = b - 1 } else { break }
+  }
+  if a == 0 && b == s.length() { s } else { s.slice(a, b) }
+}
+
+pub fn fs_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c >= 65 && c <= 90 { sb.write_byte((c + 32) as Byte) } else { sb.write_byte(c as Byte) }
+  }
+  sb.to_string()
+}
+
+pub fn fs_replace_all(s : String, old : String, repl : String) -> String {
+  if old == "" { return s }
+  let first = s.index_of(old)
+  if first < 0 { return s }
+  let sb = StringBuilder::new()
+  let mut at = 0
+  let slen = s.length()
+  let olen = old.length()
+  while at <= slen - olen {
+    let idx = s.slice(at, slen).index_of(old)
+    if idx < 0 { break }
+    let p = at + idx
+    sb.write_string(s.slice(at, p))
+    sb.write_string(repl)
+    at = p + olen
+  }
+  sb.write_string(s.slice(at, slen))
+  sb.to_string()
+}
+
+pub fn fs_base_url(cfg : proto::Json) -> String {
+  let dom = fs_lower(fs_trim(proto::jstr_or(cfg, "domain", "")))
+  let dflt = if dom == "lark" { FS_DEFAULT_BASE_LARK } else { FS_DEFAULT_BASE_FEISHU }
+  let raw = fs_trim(proto::jstr_or(cfg, "baseUrl", ""))
+  if raw == "" { return dflt }
+  let mut s = raw
+  while s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+  match proto::parse_url(s) {
+    Ok(u) if u.scheme == "https" && (u.host == "open.feishu.cn" || u.host == "open.larksuite.com") => s
+    _ => dflt
+  }
+}
+
+pub fn fs_token_expired(status : Int, code : Int64) -> Bool {
+  status == 401 || code == 99991663L || code == 99991661L || code == 99991668L
+}
+
+pub fn fs_is_fatal_auth(status : Int, code : Int64) -> Bool {
+  status == 401 || status == 403 || code == 10003L || code == 10014L || code == 10015L || code == 20001L
+}
+
+pub fn fs_json_code(body : String) -> Int64 {
+  match proto::parse_json_limited(body, 256) {
+    Ok(j) => proto::jint_or(j, "code", 0L)
+    Err(_) => -1L
+  }
+}
+
+pub fn fs_dedup_has(ring : Array[String], id : String) -> Bool {
+  if id == "" { return false }
+  for x in ring {
+    if x == id { return true }
+  }
+  false
+}
+
+pub fn fs_dedup_mark(ring : Array[String], id : String) -> Unit {
+  if id == "" || fs_dedup_has(ring, id) { return }
+  ring.push(id)
+  if ring.length() > FS_DEDUP_CAP {
+    let _ = ring.remove(0)
+  }
+}
+
+pub fn fs_dedup_check_and_mark(ring : Array[String], id : String) -> Bool {
+  if fs_dedup_has(ring, id) { return true }
+  fs_dedup_mark(ring, id)
+  false
+}
+
+pub fn fs_is_post_json(s : String) -> Bool {
+  if !s.starts_with("{\"zh_cn\":") { return false }
+  match proto::parse_json_limited(s, 64) {
+    Ok(j) => match proto::jget(j, "zh_cn") {
+      Some(z) => match proto::jget(z, "content") {
+        Some(proto::Json::Arr(_)) => true
+        _ => false
+      }
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
+pub fn fs_sanitize_att_name(raw : String, fallback : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let b = raw.code_unit_at(i) & 0xFF
+    let bad = b < 32 || b == 127 || b == 47 || b == 92 || b == 60 || b == 62 || b == 58 || b == 34 || b == 124 || b == 63 || b == 42
+    sb.write_byte((if bad { 95 } else { b }) as Byte)
+  }
+  let mut cleaned = fs_trim(sb.to_string())
+  while cleaned.length() > 0 {
+    let last = cleaned.code_unit_at(cleaned.length() - 1) & 0xFF
+    if last == 46 || last == 32 { cleaned = cleaned.slice(0, cleaned.length() - 1) } else { break }
+  }
+  cleaned = fs_trim(cleaned)
+  if cleaned == "" || cleaned == "." || cleaned == ".." { return fallback }
+  let mut dot = -1
+  for i in 0..<cleaned.length() {
+    if (cleaned.code_unit_at(i) & 0xFF) == 46 { dot = i }
+  }
+  let (stem, ext) = if dot > 0 {
+    (cleaned.slice(0, dot), fs_utf8_prefix(cleaned.slice(dot, cleaned.length()), 16))
+  } else {
+    (cleaned, "")
+  }
+  let max_stem = 120 - ext.length()
+  let safe_stem = fs_utf8_prefix(if stem != "" { stem } else { "file" }, max_stem)
+  let out = safe_stem + ext
+  if out == "" || out == "." || out == ".." { fallback } else { out }
+}
+
+pub fn fs_url_encode_seg(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if ok { sb.write_byte(b as Byte) }
+    else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte(hex.code_unit_at((b >> 4) & 15) as Byte)
+      sb.write_byte(hex.code_unit_at(b & 15) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+pub fn fs_resource_ref(msg_id : String, key : String, kind : String) -> String {
+  "feishu:" + kind + ":" + msg_id + ":" + key
+}
+
+pub fn fs_is_image_name(name : String, ct : String) -> Bool {
+  let lc = fs_lower(ct)
+  if lc.starts_with("image/") { return true }
+  let ln = fs_lower(name)
+  ln.ends_with(".png") || ln.ends_with(".jpg") || ln.ends_with(".jpeg") || ln.ends_with(".gif") || ln.ends_with(".webp") || ln.ends_with(".bmp") || ln.ends_with(".ico")
+}
+
+pub fn fs_file_type_for(name : String) -> (String, String) {
+  let ln = fs_lower(name)
+  if ln.ends_with(".pdf") { ("pdf", "file") }
+  else if ln.ends_with(".doc") || ln.ends_with(".docx") { ("doc", "file") }
+  else if ln.ends_with(".xls") || ln.ends_with(".xlsx") { ("xls", "file") }
+  else if ln.ends_with(".ppt") || ln.ends_with(".pptx") { ("ppt", "file") }
+  else if ln.ends_with(".mp4") { ("mp4", "media") }
+  else if ln.ends_with(".opus") { ("opus", "audio") }
+  else { ("stream", "file") }
+}
+
+fn has_style(styles : Array[proto::Json], name : String) -> Bool {
+  for s in styles {
+    match s {
+      proto::Json::Str(v) if v == name => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn unwrap_post(content : proto::Json) -> proto::Json {
+  if proto::jget(content, "content").is_some() { return content }
+  for k in ["zh_cn", "en_us", "ja_jp"] {
+    match proto::jget(content, k) {
+      Some(v) => return v
+      None => ()
+    }
+  }
+  for f in proto::json_fields(content) {
+    match f.1 {
+      proto::Json::Obj(_) => if proto::jget(f.1, "content").is_some() { return f.1 }
+      _ => ()
+    }
+  }
+  content
+}
+
+fn mention_text(name : String, open_id : String, bot_open_id : String) -> String {
+  if open_id != "" && open_id != bot_open_id && open_id != "all" {
+    if name != "" {
+      "@" + name + " (<at id=" + open_id + "></at>)"
+    } else {
+      "<at id=" + open_id + "></at>"
+    }
+  } else {
+    "@" + (if name != "" { name } else { open_id })
+  }
+}
+
+fn is_ws_byte(b : Int) -> Bool {
+  b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// Zero-allocation streaming checker for single-word control commands (`-stop`, `-compact`, `-clear`).
+/// Rejects as soon as bytes exceed 16 OR any non-whitespace appears after trailing whitespace.
+struct CmdScan {
+  buf : StringBuilder
+  mut len : Int
+  mut started : Bool
+  mut trailing_ws : Bool
+  mut bad : Bool
+}
+
+fn CmdScan::new() -> CmdScan {
+  CmdScan::{ buf: StringBuilder::new(), len: 0, started: false, trailing_ws: false, bad: false }
+}
+
+fn CmdScan::feed_ws(self : CmdScan) -> Unit {
+  if self.started { self.trailing_ws = true }
+}
+
+fn CmdScan::feed_byte(self : CmdScan, b : Int) -> Unit {
+  if self.bad { return }
+  if is_ws_byte(b) {
+    self.feed_ws()
+    return
+  }
+  if self.trailing_ws || self.len >= 16 {
+    self.bad = true
+    return
+  }
+  self.buf.write_byte(b as Byte)
+  self.len = self.len + 1
+  self.started = true
+}
+
+fn CmdScan::feed_str(self : CmdScan, s : String) -> Unit {
+  if self.bad { return }
+  for i in 0..<s.length() {
+    self.feed_byte(s.code_unit_at(i) & 0xFF)
+    if self.bad { return }
+  }
+}
+
+fn CmdScan::result(self : CmdScan) -> String {
+  if self.bad || !self.started { "" } else { self.buf.to_string() }
+}
+
+/// Zero-allocation streaming equivalent of `is_fresh_cmd(strip_at_tokens(s))` over the full
+/// untruncated content: skips ASCII whitespace and `@`-prefixed tokens, collapses whitespace
+/// between kept words to one space, and rejects immediately once kept bytes exceed 16.
+struct FreshScan {
+  buf : StringBuilder
+  mut len : Int
+  mut started : Bool
+  mut pending_ws : Bool
+  mut pending_ws_single_sp : Bool
+  mut in_tok : Bool
+  mut in_at : Bool
+  mut bad : Bool
+}
+
+fn FreshScan::new() -> FreshScan {
+  FreshScan::{ buf: StringBuilder::new(), len: 0, started: false, pending_ws: false, pending_ws_single_sp: false, in_tok: false, in_at: false, bad: false }
+}
+
+fn FreshScan::feed_ws_byte(self : FreshScan, b : Int) -> Unit {
+  if self.started {
+    if !self.pending_ws {
+      self.pending_ws = true
+      self.pending_ws_single_sp = b == 32
+    } else {
+      self.pending_ws_single_sp = false
+    }
+  }
+  self.in_tok = false
+  self.in_at = false
+}
+
+fn FreshScan::feed_ws_run(self : FreshScan) -> Unit {
+  if self.started {
+    self.pending_ws = true
+    self.pending_ws_single_sp = false
+  }
+  self.in_tok = false
+  self.in_at = false
+}
+
+fn FreshScan::feed_ws(self : FreshScan) -> Unit {
+  self.feed_ws_run()
+}
+
+fn FreshScan::feed_byte(self : FreshScan, b : Int) -> Unit {
+  if self.bad { return }
+  if is_ws_byte(b) {
+    self.feed_ws_byte(b)
+    return
+  }
+  if b == 64 {
+    // Match native `strip_at_tokens`: `@` anywhere immediately starts an ignored mention token until ASCII whitespace.
+    self.in_tok = true
+    self.in_at = true
+    return
+  }
+  if !self.in_tok {
+    self.in_tok = true
+  }
+  if self.in_at { return }
+  if self.pending_ws && self.started {
+    // Only `"new session"` contains internal whitespace (a single ASCII space).
+    // Reject tabs, CR, LF, or multi-space gaps to match native `strip_at_tokens`.
+    if !self.pending_ws_single_sp || self.len >= 16 {
+      self.bad = true
+      return
+    }
+    self.buf.write_byte(32 as Byte)
+    self.len = self.len + 1
+    self.pending_ws = false
+    self.pending_ws_single_sp = false
+  }
+  if self.len >= 16 {
+    self.bad = true
+    return
+  }
+  self.buf.write_byte(b as Byte)
+  self.len = self.len + 1
+  self.started = true
+}
+
+fn FreshScan::feed_str(self : FreshScan, s : String) -> Unit {
+  if self.bad { return }
+  for i in 0..<s.length() {
+    self.feed_byte(s.code_unit_at(i) & 0xFF)
+    if self.bad { return }
+  }
+}
+
+fn FreshScan::is_fresh(self : FreshScan) -> Bool {
+  if self.bad || !self.started { false } else { is_fresh_cmd(self.buf.to_string()) }
+}
+
+/// Linear-time scanner over full untruncated `text`, skipping exact mention keys without per-byte JSON lookups.
+fn scan_text_ignoring_mentions(raw : String, mentions : Array[proto::Json], cmd : CmdScan, fresh : FreshScan) -> Unit {
+  let keys : Array[String] = []
+  let firsts : Array[Int] = []
+  let mut any_ws_key = false
+  for mn in mentions {
+    let key = proto::jstr_or(mn, "key", "")
+    if key.length() > 0 {
+      let fb = key.code_unit_at(0) & 0xFF
+      if is_ws_byte(fb) { any_ws_key = true }
+      keys.push(key)
+      firsts.push(fb)
+    }
+  }
+  let kcount = keys.length()
+  let n = raw.length()
+  let mut i = 0
+  while i < n && (!cmd.bad || !fresh.bad) {
+    let b = raw.code_unit_at(i) & 0xFF
+    if is_ws_byte(b) && !any_ws_key {
+      let start = i
+      i = i + 1
+      while i < n && is_ws_byte(raw.code_unit_at(i) & 0xFF) {
+        i = i + 1
+      }
+      cmd.feed_ws()
+      if i - start == 1 {
+        fresh.feed_ws_byte(b)
+      } else {
+        fresh.feed_ws_run()
+      }
+      continue
+    }
+    let mut skipped = 0
+    if kcount > 0 {
+      for ki in 0..<kcount {
+        if firsts[ki] != b { continue }
+        let key = keys[ki]
+        let klen = key.length()
+        if i + klen <= n {
+          let mut eq = true
+          for j in 1..<klen {
+            if (raw.code_unit_at(i + j) & 0xFF) != (key.code_unit_at(j) & 0xFF) {
+              eq = false
+              break
+            }
+          }
+          if eq {
+            skipped = klen
+            break
+          }
+        }
+      }
+    }
+    if skipped > 0 {
+      cmd.feed_ws()
+      fresh.feed_ws_run()
+      i = i + skipped
+    } else {
+      cmd.feed_byte(b)
+      fresh.feed_byte(b)
+      i = i + 1
+    }
+  }
+}
+
+fn strip_at_tokens(s : String) -> String {
+  let out = StringBuilder::new()
+  let mut wrote = false
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    while i < n && is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if i >= n { break }
+    let start = i
+    while i < n && !is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if (s.code_unit_at(start) & 0xFF) != 64 {
+      if wrote { out.write_byte(32 as Byte) }
+      for j in start..<i {
+        out.write_byte((s.code_unit_at(j) & 0xFF) as Byte)
+      }
+      wrote = true
+    }
+  }
+  out.to_string()
+}
+
+fn is_fresh_cmd(s : String) -> Bool {
+  let l = fs_lower(fs_trim(s))
+  l == "\u{65B0}\u{4F1A}\u{8BDD}" || l == "\u{65B0}\u{5BF9}\u{8BDD}" || l == "new session" || l == "/new"
+}
+
+fn att_json(id : String, name : String, ref_str : String, content_type : String) -> proto::Json {
+  proto::obj([
+    ("id", proto::js(id)),
+    ("name", proto::js(name)),
+    ("ref", proto::js(ref_str)),
+    ("size", proto::ji(0L)),
+    ("contentType", proto::js(content_type)),
+  ])
+}
+
+pub fn fs_parse_im_event(
+  env : proto::Json,
+  bot_open_id : String,
+  app_id : String,
+) -> Option[proto::Json] {
+  let hdr = proto::jget(env, "header").unwrap_or(proto::Json::Null)
+  let ev = proto::jget(env, "event").unwrap_or(proto::Json::Null)
+  let sender = proto::jget(ev, "sender")?
+  let sender_type = proto::jstr_or(sender, "sender_type", "")
+  let from_bot = sender_type == "app" || sender_type == "bot"
+  if sender_type != "user" && !from_bot { return None }
+  let sid = proto::jget(sender, "sender_id")?
+  let open_id = proto::jstr_or(sid, "open_id", "")
+  let sender_app_id = proto::jstr_or(sid, "app_id", "")
+  let union_id = if from_bot { "" } else { fs_trim(proto::jstr_or(sid, "union_id", "")) }
+  if from_bot {
+    if (bot_open_id != "" && open_id == bot_open_id) ||
+    (app_id != "" && (sender_app_id == app_id || open_id == app_id)) {
+      return None
+    }
+    let can_open = bot_open_id != "" && open_id != ""
+    let can_app = app_id != "" && sender_app_id != ""
+    if !can_open && !can_app { return None }
+  }
+  let user = if from_bot { if open_id != "" { open_id } else { sender_app_id } } else { open_id }
+  let m = proto::jget(ev, "message")?
+  let msg_id = proto::jstr_or(m, "message_id", "")
+  let chat_id = proto::jstr_or(m, "chat_id", "")
+  if user == "" || msg_id == "" || chat_id == "" { return None }
+  let content_raw = proto::jstr_or(m, "content", "{}")
+  let content = match proto::parse_json_within(if content_raw != "" { content_raw } else { "{}" }) {
+    Ok(j) => j
+    Err(_) => proto::obj([])
+  }
+  let msg_type = proto::jstr_or(m, "message_type", "")
+  let mentions = proto::jarr(m, "mentions")
+  let atts : Array[proto::Json] = []
+  let had_keys : Array[String] = []
+  let mut files_missed = 0
+  let push_att = fn(id : String, name : String, fallback : String, ref_str : String, ct : String) -> Unit {
+    if atts.length() < proto::MAX_CONNECT_EVENT_ATTACHMENTS {
+      atts.push(att_json(id, fs_sanitize_att_name(name, fallback), ref_str, ct))
+    } else {
+      files_missed = files_missed + 1
+    }
+  }
+  let mut has_non_text = false
+  let mut addressed = false
+  let mut said = ""
+  let mut post_orig_len = 0
+  let mut post_truncated = false
+  let cmd_scan = CmdScan::new()
+  let fresh_scan = FreshScan::new()
+
+  if msg_type == "text" {
+    let raw_text = proto::jstr_or(content, "text", "")
+    scan_text_ignoring_mentions(raw_text, mentions, cmd_scan, fresh_scan)
+    let mut out = raw_text
+    for mn in mentions {
+      let key = proto::jstr_or(mn, "key", "")
+      if key == "" { continue }
+      let oid = match proto::jget(mn, "id") { Some(io) => proto::jstr_or(io, "open_id", ""); None => "" }
+      if oid != "" && oid == bot_open_id { addressed = true }
+      out = fs_replace_all(out, key, mention_text(proto::jstr_or(mn, "name", ""), oid, bot_open_id))
+    }
+    said = out
+  } else if msg_type == "post" {
+    let body = unwrap_post(content)
+    let sb = StringBuilder::new()
+    let max_said = proto::MAX_MESSAGE_TEXT - 64
+    let mut sb_len = 0
+    let push_sb = fn(chunk : String) -> Unit {
+      post_orig_len = post_orig_len + chunk.length()
+      if sb_len < max_said {
+        let room = max_said - sb_len
+        if chunk.length() <= room {
+          sb.write_string(chunk)
+          sb_len = sb_len + chunk.length()
+        } else {
+          let p = fs_utf8_prefix(chunk, room)
+          sb.write_string(p)
+          sb_len = sb_len + p.length()
+          post_truncated = true
+        }
+      } else if chunk.length() > 0 {
+        post_truncated = true
+      }
+    }
+    let title = fs_trim(proto::jstr_or(body, "title", ""))
+    if title != "" {
+      has_non_text = true
+      cmd_scan.bad = true
+      let t_md = "**" + title + "**"
+      fresh_scan.feed_str(t_md)
+      push_sb(t_md)
+    }
+    let paras = proto::jarr(body, "content")
+    for pi in 0..<paras.length() {
+      if title != "" || pi > 0 {
+        cmd_scan.feed_ws()
+        fresh_scan.feed_ws_byte(10)
+        push_sb("\n")
+      }
+      for el in proto::json_items(paras[pi]) {
+        let tag = proto::jstr_or(el, "tag", "")
+        let styles = proto::jarr(el, "style")
+        if tag != "at" && tag != "text" {
+          has_non_text = true
+          cmd_scan.bad = true
+        }
+        if tag == "text" {
+          let mut t = proto::jstr_or(el, "text", "")
+          cmd_scan.feed_str(t)
+          if has_style(styles, "bold") { t = "**" + t + "**" }
+          if has_style(styles, "italic") { t = "*" + t + "*" }
+          if has_style(styles, "lineThrough") { t = "~~" + t + "~~" }
+          // Match native `station_connects/src/feishu.pion`: fresh checks styled rendered text.
+          fresh_scan.feed_str(t)
+          push_sb(t)
+        } else if tag == "a" {
+          let href = proto::jstr_or(el, "href", "")
+          let t = proto::jstr_or(el, "text", "")
+          let rendered = "[" + (if t != "" { t } else { href }) + "](" + href + ")"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
+        } else if tag == "at" {
+          let mut id = proto::jstr_or(el, "user_id", "")
+          if id == "" { id = proto::jstr_or(el, "open_id", "") }
+          let mut uname = proto::jstr_or(el, "user_name", "")
+          if id != "" {
+            for mn in mentions {
+              if proto::jstr_or(mn, "key", "") == id {
+                id = match proto::jget(mn, "id") { Some(io) => proto::jstr_or(io, "open_id", ""); None => "" }
+                if uname == "" { uname = proto::jstr_or(mn, "name", "") }
+                break
+              }
+            }
+          }
+          if id != "" && id == bot_open_id {
+            addressed = true
+            cmd_scan.feed_ws()
+          } else {
+            cmd_scan.bad = true
+          }
+          // Mirror native `strip_at_tokens(mention_text(...))` so:
+          // - `@Bot新会话` (no space) stays inside the `@`-token -> NOT fresh;
+          // - `@Bot @Other (<at id=ou_2></at>)\n新会话` strips both mentions -> fresh;
+          // - `<at id=ou_2></at>` alone is stripped without affecting adjacent tokens.
+          if id != "" && id != bot_open_id && id != "all" {
+            if uname != "" {
+              fresh_scan.feed_str("@" + uname)
+              fresh_scan.feed_ws_byte(32)
+            }
+          } else {
+            fresh_scan.feed_str("@" + (if uname != "" { uname } else { id }))
+          }
+          push_sb(mention_text(uname, id, bot_open_id))
+        } else if tag == "img" {
+          let k = proto::jstr_or(el, "image_key", "")
+          if k != "" {
+            had_keys.push(k)
+            push_att(k, k + ".png", "image.png", fs_resource_ref(msg_id, k, "image"), "image/png")
+          }
+        } else if tag == "media" {
+          let k = proto::jstr_or(el, "file_key", "")
+          if k != "" {
+            had_keys.push(k)
+            let fn_ = proto::jstr_or(el, "file_name", k + ".mp4")
+            push_att(k, fn_, k + ".mp4", fs_resource_ref(msg_id, k, "file"), "video/mp4")
+          }
+        } else if tag == "code_block" {
+          let lang = fs_lower(proto::jstr_or(el, "language", ""))
+          let mut code = proto::jstr_or(el, "text", "")
+          if code.ends_with("\n") { code = code.slice(0, code.length() - 1) }
+          let rendered = "\n```" + lang + "\n" + code + "\n```\n"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
+        } else if tag == "md" {
+          let t = proto::jstr_or(el, "text", "")
+          fresh_scan.feed_str(t)
+          push_sb(t)
+        } else if tag == "emotion" {
+          let rendered = "[" + proto::jstr_or(el, "emoji_type", "") + "]"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
+        } else if tag == "hr" {
+          let rendered = "\n---\n"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
+        }
+      }
+    }
+    said = fs_trim(sb.to_string())
+    for list_key in ["files", "file_list"] {
+      for fi in proto::jarr(content, list_key) {
+        cmd_scan.bad = true
+        let fk = proto::jstr_or(fi, "file_key", "")
+        if fk == "" { files_missed = files_missed + 1; has_non_text = true; continue }
+        if had_keys.contains(fk) { continue }
+        had_keys.push(fk)
+        let fn_ = proto::jstr_or(fi, "file_name", fk)
+        push_att(fk, fn_, fk, fs_resource_ref(msg_id, fk, "file"), "application/octet-stream")
+      }
+    }
+  } else if msg_type == "image" {
+    let k = proto::jstr_or(content, "image_key", "")
+    if k != "" {
+      push_att(k, k + ".png", "image.png", fs_resource_ref(msg_id, k, "image"), "image/png")
+    }
+  } else if msg_type == "file" || msg_type == "audio" || msg_type == "media" {
+    let k = proto::jstr_or(content, "file_key", "")
+    if k != "" {
+      let fn_ = proto::jstr_or(content, "file_name", "")
+      let dflt = if msg_type == "audio" { k + ".opus" } else if msg_type == "media" { k + ".mp4" } else { k }
+      let ct = if msg_type == "audio" { "audio/opus" } else if msg_type == "media" { "video/mp4" } else { "application/octet-stream" }
+      push_att(k, if fn_ != "" { fn_ } else { dflt }, dflt, fs_resource_ref(msg_id, k, "file"), ct)
+    }
+  } else {
+    said = "[" + (if msg_type != "" { msg_type } else { "message" }) + "]"
+  }
+
+  for mn in mentions {
+    let oid = match proto::jget(mn, "id") { Some(io) => proto::jstr_or(io, "open_id", ""); None => "" }
+    if oid != "" && oid == bot_open_id { addressed = true }
+  }
+  let p2p = proto::jstr_or(m, "chat_type", "") == "p2p"
+  let mut fresh = false
+  if !from_bot && (addressed || p2p) && (msg_type == "text" || msg_type == "post") {
+    fresh = fresh_scan.is_fresh()
+    if atts.length() == 0 && (msg_type == "text" || !has_non_text) {
+      let cb = cmd_scan.result()
+      let cl = fs_lower(cb)
+      if cl == "-stop" || cl == "-compact" || cl == "-clear" { said = cb }
+    }
+  }
+  // Truncate oversized message text safely on a UTF-8 boundary under proto::MAX_MESSAGE_TEXT (64 KiB)
+  // and append a clear notice showing the original and allowed byte counts.
+  let max_said = proto::MAX_MESSAGE_TEXT - 64
+  if post_truncated || said.length() > max_said {
+    let orig_len = if post_truncated && post_orig_len > said.length() { post_orig_len } else { said.length() }
+    let note = "\n\n[truncated: " + orig_len.to_string() + " bytes total, limit " + max_said.to_string() + " bytes]"
+    let keep = max_said - note.length()
+    said = fs_utf8_prefix(said, if keep > 0 { keep } else { 0 }) + note
+  }
+  let topic = fs_trim(proto::jstr_or(m, "thread_id", ""))
+  let root_id = proto::jstr_or(m, "root_id", "")
+  let parent_id = proto::jstr_or(m, "parent_id", "")
+  let pos_raw = match proto::jget(m, "message_position") {
+    Some(proto::Json::Str(s)) => fs_trim(s)
+    Some(proto::Json::Int(n)) if n >= 0L => n.to_string()
+    _ => ""
+  }
+  let thread_id = if topic != "" { topic } else if root_id != "" { root_id } else { "" }
+  let tenant = proto::jstr_or(hdr, "tenant_key", "")
+  let create_ms = proto::jstr_or(m, "create_time", "")
+  let meta = proto::obj([
+    ("tenant", proto::js(tenant)),
+    ("addressed", proto::Json::Bool(addressed || p2p)),
+    ("fresh", proto::Json::Bool(fresh)),
+    ("p2p", proto::Json::Bool(p2p)),
+    ("rootId", proto::js(root_id)),
+    ("parentId", proto::js(parent_id)),
+    ("openThreadId", proto::js(topic)),
+    ("messagePosition", proto::js(pos_raw)),
+    ("fromBot", proto::Json::Bool(from_bot)),
+    ("unionId", proto::js(union_id)),
+    ("createTime", proto::js(create_ms)),
+    ("filesMissed", proto::ji(files_missed.to_int64())),
+    ("msgType", proto::js(msg_type)),
+  ])
+  let fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("message")),
+    ("channel", proto::js(chat_id)),
+    ("externalUid", proto::js(user)),
+    ("messageId", proto::js(msg_id)),
+    ("text", proto::js(said)),
+    ("meta", meta),
+  ]
+  if thread_id != "" { fs.push(("threadId", proto::js(thread_id))) }
+  if parent_id != "" { fs.push(("replyTo", proto::js(parent_id))) }
+  if atts.length() > 0 { fs.push(("attachments", proto::Json::Arr(atts))) }
+  Some(proto::obj(fs))
+}
+
+pub fn fs_parse_card_event(env : proto::Json) -> Option[proto::Json] {
+  let hdr = proto::jget(env, "header").unwrap_or(proto::Json::Null)
+  let ev = proto::jget(env, "event").unwrap_or(proto::Json::Null)
+  let ctx = proto::jget(ev, "context").unwrap_or(proto::Json::Null)
+  let oper = proto::jget(ev, "operator").unwrap_or(proto::Json::Null)
+  let action = proto::jget(ev, "action").unwrap_or(proto::Json::Null)
+  let ch = proto::jstr_or(ctx, "open_chat_id", "")
+  let msg_id = proto::jstr_or(ctx, "open_message_id", "")
+  if ch == "" || msg_id == "" { return None }
+  let user = { let u = proto::jstr_or(oper, "open_id", ""); if u != "" { u } else { "feishu-user" } }
+  let ev_id = { let e = proto::jstr_or(hdr, "event_id", ""); if e != "" { e } else { msg_id } }
+  let meta = proto::obj([
+    ("cardAction", proto::Json::Bool(true)),
+    ("eventId", proto::js(ev_id)),
+    ("tenant", proto::js(proto::jstr_or(hdr, "tenant_key", ""))),
+    ("action", action),
+    ("context", ctx),
+    ("operator", oper),
+  ])
+  let text_val = proto::json_text(proto::jget(action, "value").unwrap_or(proto::obj([])))
+  Some(proto::obj([
+    ("type", proto::js("card.answered")),
+    ("channel", proto::js(ch)),
+    ("externalUid", proto::js(user)),
+    ("messageId", proto::js(msg_id)),
+    ("cardId", proto::js(msg_id)),
+    ("text", proto::js(text_val)),
+    ("meta", meta),
+  ]))
+}
+
+pub fn fs_utf8_prefix(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  if s.length() <= max_bytes { return s }
+  let mut n = max_bytes
+  while n > 0 && (s.code_unit_at(n) & 0xC0) == 0x80 {
+    n = n - 1
+  }
+  s.slice(0, n)
+}
+
+pub fn fs_parse_resource_ref(ref_str : String) -> Option[(String, String, String)] {
+  if !ref_str.starts_with("feishu:") { return None }
+  let parts = ref_str.split(":")
+  if parts.length() < 4 { return None }
+  let kind = parts[1]
+  let msg_id = parts[2]
+  let key = parts[3]
+  if (kind != "image" && kind != "file") || msg_id == "" || key == "" { return None }
+  Some((kind, msg_id, key))
+}

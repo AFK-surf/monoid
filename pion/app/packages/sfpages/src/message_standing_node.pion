@@ -152,12 +152,13 @@ fn standing_ways(n : sfbase::Message, state : String, goes_on : Bool) -> Array[S
   }
   let mends = ways.length() > 0
   if n.notice_proxy_action != "" { ways.push(.Proxy(n.notice_proxy_action)) }
-  if n.notice_job_action != "" { ways.push(.Call(n.notice_job_action, "job.open", n.notice_job_id)) }
   if n.profile != "" && n.notice_profile_action != "" { ways.push(.Profile(n.notice_profile_action)) }
   if mends {
     ()
   } else if n.notice_compact_session != "" {
     ways.push(.Call(sf::t("web-pages.chat.compact"), "session.compact", n.notice_compact_session))
+  } else if n.notice_afresh_session != "" {
+    ways.push(.Call(sf::t("web-main.chat.afresh"), "session.clear", n.notice_afresh_session))
   } else if n.notice_again_session != "" {
     let words = if state == "slot" { "web-main.chat.standing.jump" } else if goes_on { "web-pages.profiles.retryNow" } else { "common.retry" }
     ways.push(.Call(sf::t(words), "session.retry", n.notice_again_session))
@@ -311,14 +312,13 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
   let opens_page = fn(a : StandingAct) {
     match a {
       .Profile(_) | .Proxy(_) => true
-      .Call(_, call, _) => call == "job.open"
       .Software(s) => s.kind == "settings"
       _ => false
     }
   }
   let busy = fn(a : StandingAct) -> Bool {
     match a {
-      .Call(_, call, session) => call != "job.open" && (sfbase::doing(key_of(call, session)) || sfbase::core_doing(src, [call], [("station", at_station()), ("key", session)]))
+      .Call(_, call, session) => sfbase::doing(key_of(call, session)) || sfbase::core_doing(src, [call], [("station", at_station()), ("key", session)])
       .Install(i) => install_busy(src, at_station(), i)
       .DismissFailure(failure) => sfbase::doing(sfbase::failure_dismiss_key(failure))
       .Software(s) => !src.read_only && s.kind != "settings" && software_notice_busy(src, false, at_station(), s)
@@ -350,21 +350,18 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     let station = signals::untracked(at_station)
     match a {
       .Call(words, call, session) => {
-        if call == "job.open" {
-          if session != "" {
-            (sfbase::shell.v.open_job)(src, sfbase::chat_ref(here.station, here.session), session)
-          } else {
-            sfbase::open_page(.Setting(settings::Route::Jobs))
-          }
-          return
-        }
         guard signals::untracked(m) is Some(n) else { return }
-        sfbase::act(src, words, key_of(call, session), call, settings::obj([
+        let fields : Array[(String, codec::Json)] = [
           ("station", settings::str(station)),
           ("key", settings::str(session)),
           ("thread", codec::Json::Number(n.thread, Option::None)),
           ("seq", codec::Json::Number(n.notice_last_seq, Option::None)),
-        ]), ok=fn(_) {
+        ]
+        if call == "session.clear" {
+          fields.push(("readBack", codec::Json::True))
+          fields.push(("continue", codec::Json::True))
+        }
+        sfbase::act(src, words, key_of(call, session), call, settings::obj(fields), ok=fn(_) {
           // (stopped: the switch is not offered again for the turn the person let go of)
           match signals::untracked(sw_of) {
             Some(sw) if call == "session.cancelRetry" => dismiss(sw)

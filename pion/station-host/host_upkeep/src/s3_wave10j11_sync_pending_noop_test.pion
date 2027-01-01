@@ -58,7 +58,7 @@ test "s3 wave10j11: steady-state no-op sync_pending, catalog_open_plan_unlocked,
   let plan_ms = host_shim::wall_ms() - t_plan
   debug_assert(plan_res.is_ok(), "catalog_open_plan_unlocked must succeed on no-op under BEGIN IMMEDIATE: " + match plan_res { Ok(_) => ""; Err(e) => e })
   debug_assert(plan_ms < 200L, "catalog_open_plan_unlocked must return <200ms, got " + plan_ms.to_string() + "ms")
-  if let Ok((cat, _, _)) = plan_res { cat.release_caches() }
+  if let Ok((cat, _, _, _)) = plan_res { cat.release_caches() }
 
   // 1b) sync_pending no-op for reserve=false and reserve=true.
   let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))

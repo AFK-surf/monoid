@@ -1,3 +1,4 @@
+import "core_bus"
 import "codec"
 import "collections"
 import "dmath"
@@ -5,6 +6,7 @@ import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "signals"
 import "ui"
 import "utf16"
@@ -1253,9 +1255,9 @@ test "等待批准页: approver rows show ownerText and appText subtitle cleanly
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         let r = (base.topic_read)(name, params)
         if name == "lock" {
-          let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("code")), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("appText", codec::Json::String("still.fail 桌面版")), ("showing", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev2")), ("kind", codec::Json::String("phone")), ("nameText", codec::Json::String("Pixel 9")), ("ownerText", codec::Json::String("Ana")), ("appText", codec::Json::String("monoid Android")), ("showing", codec::Json::True)]))]))]))
-          let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
-          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("me", me)]))) }
+          let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("code")), ("devices", codec::Json::Number(0.0, Option::None)), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("appText", codec::Json::String("still.fail 桌面版")), ("showing", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev2")), ("kind", codec::Json::String("phone")), ("nameText", codec::Json::String("Pixel 9")), ("ownerText", codec::Json::String("Ana")), ("appText", codec::Json::String("monoid Android")), ("showing", codec::Json::True)]))]))]))
+          let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", codec::Json::String("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("me", me)]))) }
         } else {
           r
         }
@@ -1284,7 +1286,7 @@ test "安全: tooOld unprotected station shows tooOld warning without offering �
               let copy = m.copy()
               copy.set("owner", codec::Json::True)
               copy.set("signs", codec::Json::True)
-              copy.set("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("protected", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("OldBox")), ("protected", codec::Json::False), ("tooOld", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("FreshBox")), ("protected", codec::Json::False)]))]))
+              copy.set("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("protected", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("OldBox")), ("online", codec::Json::True), ("protected", codec::Json::False), ("tooOld", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("FreshBox")), ("online", codec::Json::True), ("protected", codec::Json::False)]))]))
               sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
             }
             _ => r
@@ -1317,7 +1319,7 @@ test "等待批准页: devices named by the stations alone are said unverified w
         sfbase::Source::{ ..base, topic_read: fn(name, params) {
           let r = (base.topic_read)(name, params)
           if name == "lock" {
-            let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(if state == "plain" { "finding" } else { state })), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("showing", (if (state == "code") { codec::Json::True } else { codec::Json::False }))]))]))]))
+            let pair : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(if state == "plain" { "finding" } else { state })), ("devices", codec::Json::Number(0.0, Option::None)), ("approvers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("dev1")), ("kind", codec::Json::String("computer")), ("nameText", codec::Json::String("Lin 的 MacBook")), ("showing", (if (state == "code") { codec::Json::True } else { codec::Json::False }))]))]))]))
             let pair = match pair {
               codec::Json::Object(m) if state != "plain" => {
                 let copy = m.copy()
@@ -1326,8 +1328,8 @@ test "等待批准页: devices named by the stations alone are said unverified w
               }
               _ => pair
             }
-            let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
-            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("me", me)]))) }
+            let me : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True), ("unsigned", codec::Json::False), ("pair", pair)]))
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", codec::Json::String("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("me", me)]))) }
           } else {
             r
           }
@@ -1412,20 +1414,22 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       ("approvers", codec::Json::Array([
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-phone")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("phone")),
           ("nameText", codec::Json::String("Pixel 9 · youdid.wtf Android")),
         ])),
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-laptop")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("computer")),
           ("nameText", codec::Json::String("林的 MacBook Pro · monoid 桌面版")),
         ])),
       ])),
       ("pair", codec::Json::Object(collections::ordered_map_from_array(
         if state == "failed" {
-          [("state", codec::Json::String("failed")), ("error", codec::Json::String("配对超时"))]
+          [("state", codec::Json::String("failed")), ("devices", codec::Json::Number(0.0, Option::None)), ("error", codec::Json::String("配对超时"))]
         } else {
-          [("state", codec::Json::String("none"))]
+          [("state", codec::Json::String("none")), ("devices", codec::Json::Number(0.0, Option::None))]
         },
       ))),
     ]
@@ -1436,6 +1440,9 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       fields.push(("restartAppDialogLeadText", codec::Json::String(lead)))
     }
     codec::Json::Object(collections::ordered_map_from_array([
+      ("sharing", codec::Json::False),
+      ("phase", codec::Json::String("off")),
+      ("tunnels", codec::Json::Number(0.0, Option::None)),
       ("personal", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(fields))])),
     ]))
   }
@@ -1573,7 +1580,9 @@ test "安全 off, this device off its own lock, at 1.3x words on a narrow window
 ///|
 test "a device's stand in safe mode is one at a time where the core says several at once: what cannot be changed here first, then the root replaced under it, then its person's own lock begun anew" {
   let lock = fn(top : Array[(String, codec::Json)], me : Array[(String, codec::Json)]) -> Option[codec::Json] {
-    Some(settings::obj(collections::arr_concat(top, [("me", settings::obj(me))])))
+    let base_top : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", settings::str("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None))]
+    let base_me : Array[(String, codec::Json)] = [("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True)]
+    Some(settings::obj(collections::arr_concat(base_top, collections::arr_concat(top, [("me", settings::obj(collections::arr_concat(base_me, me)))]))))
   }
   let root = ("replacedGenesis", settings::str(utf16::str_repeat("ab", 32)))
   let forget = ("forgetText", settings::str("是我做的，继续"))
@@ -1593,7 +1602,7 @@ test "a device's stand in safe mode is one at a time where the core says several
     ("not read", Option::None, settings::LockStand::Asks),
   ]
   for c in cases {
-    if !(settings::lock_stand_of(c.1) == c.2) { panic("its stand: " + c.0) }
+    if !(settings::lock_stand_of(sfbase::lock_view_of(c.1)) == c.2) { panic("its stand: " + c.0) }
   }
 }
 
@@ -1648,9 +1657,9 @@ test "安全, a newcomer: what came of the ask shows where nothing is under way,
       settings::fixture_followed()
       let topic = base.topic(name, params).get().snapshot()
       if name == "lock" {
-        let pair = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(state.v)), ("left", codec::Json::Number(2.0, Option::None)), ("approvers", codec::Json::Array([]))]))
+        let pair = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(state.v)), ("devices", codec::Json::Number(0.0, Option::None)), ("left", codec::Json::Number(2.0, Option::None)), ("approvers", codec::Json::Array([]))]))
         let me = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True), ("newcomer", codec::Json::True), ("askText", codec::Json::String(said)), ("pair", pair)]))
-        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("role", codec::Json::String("member")), ("me", me)]))), version: topic.version + 1 }
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", codec::Json::String("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("me", me)]))), version: topic.version + 1 }
       } else {
         topic
       }
@@ -1687,31 +1696,61 @@ test "trusted devices: both modes offer the same instructions, first device asks
 }
 
 fn trust_return(kind : String) -> sfbase::SecurityReturn {
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow", chat_id: "" }
   sfbase::SecurityReturn::{ kind, chat, request: if kind == "phone" { "p-1" } else { "r-1" }, title: "测试", station: chat.station, ws: "ws1", sub: "u1" }
 }
 
 test "trusted devices: recheck pending, offline, expired, withdrawn and decided requests before returning" {
-  let stations = fn(online : Bool) { Some(codec::Json::Array([settings::obj([("station", settings::str("ws1/st1")), ("online", if online { codec::Json::True } else { codec::Json::False })])])) }
+  let stations = fn(online : Bool) { Some(ImmArray::from_array([settings::station_row_sample("ws1/st1", "st1", online=online)])) }
   for kind in ["rig", "phone", "vault"] {
     let r = trust_return(kind)
     let topic = fn(status : String) {
-      let row = settings::obj([("station", settings::str(if kind == "vault" { "st1" } else { r.station })), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str(status))])
+      let row = if kind == "vault" {
+        settings::obj([
+          ("id", settings::str(r.request)), ("vault", settings::str("")), ("vaultName", settings::str("")),
+          ("item", settings::str("")), ("session", settings::str(r.chat.session)), ("chat", settings::str("")),
+          ("station", settings::str("st1")), ("mode", settings::str("")), ("reason", settings::str("")),
+          ("hosts", codec::Json::Array([])), ("at", codec::Json::Number(0.0, Option::None)),
+          ("status", settings::str(status)),
+        ])
+      } else if kind == "phone" {
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("chat", settings::str("")), ("reason", settings::str("")), ("at", codec::Json::Number(0.0, Option::None)), ("status", settings::str(status))])
+      } else {
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str(status))])
+      }
       let rows = codec::Json::Array(if status == "" { [] } else { [row] })
       if kind == "vault" {
-        return Some(settings::obj([("locked", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("requests", rows)]))
+        return Some(settings::obj([
+          ("available", codec::Json::True), ("locked", codec::Json::True), ("canSign", codec::Json::True),
+          ("setUp", codec::Json::True), ("vaults", codec::Json::Array([])), ("requests", rows),
+          ("refused", codec::Json::Array([])),
+        ]))
       }
-      let data = settings::obj([(if kind == "phone" { "grants" } else { "requests" }, rows)])
-      Some(if kind == "rig" { settings::obj([("rigs", codec::Json::Array([data]))]) } else { data })
+      if kind == "phone" {
+        return Some(settings::obj([
+          ("sharing", codec::Json::False), ("phase", settings::str("off")),
+          ("tunnels", codec::Json::Number(0.0, Option::None)), ("grants", rows),
+        ]))
+      }
+      let data = settings::obj([("requests", rows)])
+      Some(settings::obj([("rigs", codec::Json::Array([data]))]))
     }
     if !(request_state(r, topic("pending"), stations(true)) is .ReturnPending) { panic(kind + " pending") }
     if !(request_state(r, topic("pending"), stations(false)) is .ReturnOffline) { panic(kind + " offline") }
     if kind == "vault" {
       if !(request_state(r, topic(""), stations(true)) is .ReturnMissing) { panic("vault not listed") }
-      for value in [
-        settings::obj([("setUp", codec::Json::False), ("canSign", codec::Json::True)]),
-        settings::obj([("setUp", codec::Json::True), ("canSign", codec::Json::False)]),
-      ] {
+      let base_v = fn(su : Bool, cs : Bool) -> codec::Json {
+        settings::obj([
+          ("available", codec::Json::True),
+          ("locked", codec::Json::False),
+          ("canSign", if cs { codec::Json::True } else { codec::Json::False }),
+          ("setUp", if su { codec::Json::True } else { codec::Json::False }),
+          ("vaults", codec::Json::Array([])),
+          ("requests", codec::Json::Array([])),
+          ("refused", codec::Json::Array([])),
+        ])
+      }
+      for value in [base_v(false, true), base_v(true, false)] {
         if !(request_state(r, Some(value), stations(false)) is .ReturnOffline) { panic("vault offline before setup") }
         if !(request_state(r, Some(value), stations(true)) is .ReturnChecking) { panic("vault not ready") }
       }
@@ -1725,7 +1764,7 @@ test "trusted devices: recheck pending, offline, expired, withdrawn and decided 
   }
   for locked in [true, false] {
     let ready = fn(standing : String, signs : Bool) {
-      security_ready(Some(settings::obj([("canSign", if signs || locked { codec::Json::True } else { codec::Json::False }), ("signs", if signs { codec::Json::True } else { codec::Json::False }), ("locked", if locked { codec::Json::True } else { codec::Json::False }), ("me", settings::obj([("confirmed", codec::Json::True)])), ("own", settings::obj([("standing", settings::str(standing))]))])))
+      security_ready(Some(core_bus::TypedLockView::{ available: true, locked, notice: false, role: "owner", manages: true, owner: true, can_sign: signs || locked, signs, me: Some(core_bus::TypedLockMe::{ device: None, code: None, kind: "app", confirmed: true, days_left: None, waiting: false, newcomer: None, ask_text: None, unsigned: None, own_lock: None, own_step: None, pair: None, out_text: None, needs_app_text: None, state_text: None, confirm_text: None, confirm_title_text: None, fault_title_text: None, restart_text: None, restart_app_hint_text: None, restart_app_dialog_lead_text: None, restart_note_text: None, replaced_title_text: None, replaced_note_text: None, forget_text: None, rebound_text: None }), signers: 0L, members: core_bus::Rows::of([]), stations: core_bus::Rows::of([]), protected: 0L, renew: core_bus::Rows::of([]), waiting_people: None, attention: 0L, pending: core_bus::Rows::of([]), pending_text: None, upgrade: None, root_text: None, on_again_text: None, legacy_origin: None, monoid_hint: None, replaced_genesis: None, own: Some(core_bus::TypedLockOwn::{ checking: None, standing, devices: core_bus::Rows::of([]) }) }))
     }
     if !ready("member", true) || ready("outside", true) || ready("replaced", true) || ready("none", true) || ready("member", false) { panic("membership changed") }
   }
@@ -1740,7 +1779,7 @@ test "trusted devices: another personal device is removed by key only after conf
       guard read.value is Some(codec::Json::Object(m)) else { return read }
       let copy = m.copy()
       let devices = collections::arr_concat(settings::items(settings::field(read.value, "own"), "devices"), [])
-      devices.push(settings::obj([("id", settings::str("d2")), ("key", settings::str("k2")), ("kind", settings::str("app")),
+      devices.push(settings::obj([("id", settings::str("d2")), ("key", settings::str("k2")), ("kind", settings::str("app")), ("label", settings::str("旧电脑")), ("mine", codec::Json::False), ("machine", settings::str("computer")), ("noteText", settings::str("")),
         ("nameText", settings::str("旧电脑")), ("fullText", settings::str("旧电脑")), ("signs", codec::Json::True), ("removable", codec::Json::True)]))
       copy.set("own", settings::obj([("standing", settings::str("member")), ("devices", codec::Json::Array(devices))]))
       sfbase::Topic::{ ..read, value: Some(codec::Json::Object(copy)) }
@@ -1851,7 +1890,7 @@ test "trusted devices: an open Security page leaves checking for first setup or 
         let copy = m.copy()
         let join = outside && !checking.get()
         copy.set("canSign", codec::Json::True)
-        copy.set("me", settings::obj([("ownStep", if join { codec::Json::True } else { codec::Json::False })]))
+        copy.set("me", settings::obj([("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::False), ("ownStep", if join { codec::Json::True } else { codec::Json::False })]))
         copy.set("own", settings::obj([
           ("standing", settings::str(if join { "outside" } else { "none" })),
           ("checking", if checking.get() { codec::Json::True } else { codec::Json::False }),
@@ -2216,4 +2255,98 @@ test "安全, at each width and with either hand: a return's stations dialog, on
     if !(answered == 1 && count(update("ws1/st2")) == 2) { panic("Maple's 更新 after its answer at " + at) }
     sfbase::reset()
   }
+}
+
+test "trusted devices: native typed rigs frame reports pending and offline on return" (world : World) {
+  let run = tbt_start(true)
+  let r = trust_return("rig")
+  let sub = core::subscribe("rigs", params=collections::ordered_map_from_array([("workspace", settings::str(r.ws))]))
+  let stations = Some(core_bus::Rows::of([settings::station_row_sample(r.station, r.station, online=true)]).items)
+  let row = settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str("pending"))])
+  for reachable in [true, false] {
+    let v = settings::obj([("rigs", codec::Json::Array([settings::obj([("requests", codec::Json::Array([row])), ("reached", if reachable { codec::Json::True } else { codec::Json::False })])]))])
+    let want = if reachable { "Pending" } else { "Offline" }
+    guard core_bus::view_read("rigs", v.stringify()) is Some(view) else { panic("view_read") }
+    let kind = core_bus::CoreFrameKind::Typed(sub.id.to_int64(), view)
+    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    guard core::receive_said(mark, Option::None) && sub.value is Some(head) else { panic("no frame") }
+    guard sfbase::rigs_view_of(Some(head)) is Some(vv) else { panic("lookup") }
+    guard vv.rigs.items[0].requests.items[0].id == r.request && vv.rigs.items[0].reached == Some(reachable) else { panic("wrong typed row") }
+    let got = match request_state(r, Some(head), stations) {
+      .ReturnPending => "Pending"
+      .ReturnOffline => "Offline"
+      .ReturnChecking => "Checking"
+      .ReturnMissing => "Missing"
+      .ReturnGone => "Gone"
+    }
+    if got != want {
+      tbt_end(run)
+      panic("typed rigs return mismatch: want " + want + " got " + got)
+    }
+    let _ = world
+  }
+  tbt_end(run)
+}
+
+///|
+test "lock fixtures: every lock-* mode, security mode, approval_topic, and fix_org_lock decodes as TypedLockView" {
+  let modes = [
+    "lock-adopt-stale", "lock-checking", "lock-code", "lock-code-brands", "lock-confirming",
+    "lock-elsewhere", "lock-failed", "lock-finding", "lock-needs-app", "lock-nocode",
+    "lock-none", "lock-out", "lock-rebound", "lock-replaced", "lock-restart",
+    "lock-restart-hint", "lock-root-reset", "lock-root-reset-code", "lock-root-reset-rebound",
+    "lock-root-reset-rebound-security", "lock-root-reset-security", "lock-security",
+    "lock-upgrade", "lock-waiting", "lock-wrong", "lock-wrong-gone", "lock-waiting-dark",
+    "settings-security", "settings-security-again", "settings-security-confirm",
+    "settings-security-elsewhere", "settings-security-first", "settings-security-join",
+    "settings-security-off", "settings-security-off-owner", "settings-security-own-off",
+    "settings-security-own-off-replaced", "settings-security-own-outside",
+    "settings-security-pending", "settings-security-pending-approval",
+    "settings-security-pending-approval-partial", "settings-security-protecting",
+    "settings-security-root", "settings-security-root-off", "settings-security-trusted",
+    "home-monoid-hint", "home-monoid-hint-stable", "home-monoid-moved",
+    "chat-phone-outside", "chat-rig-outside", "chat-vault-outside",
+  ]
+  for m in modes {
+    sfbase::reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    let src = sffixture::fixture(m)
+    let params = collections::ordered_map_from_array([("workspace", settings::str("ws1"))])
+    let got = (src.topic_read)("lock", params).value
+    match got {
+      Some(j) => match sfbase::lock_view_of(Some(j)) {
+        Some(_) => ()
+        Option::None => panic("lock fixture rejected by TypedLockView for mode " + m + ": " + j.stringify())
+      }
+      Option::None => panic("lock fixture returned None for mode " + m)
+    }
+  }
+  let p = collections::ordered_map_from_array([("workspace", settings::str("ws1"))])
+  match sffixture::fix_org_lock("org-mode", p, Option::None) {
+    Some(j) => match sfbase::lock_view_of(Some(j)) {
+      Some(_) => ()
+      Option::None => panic("fix_org_lock rejected: " + j.stringify())
+    }
+    Option::None => ()
+  }
+  sfbase::reset()
+  settings::reset()
+  sffixture::fixture_reset()
+}
+
+///|
+test "sec_dev_lock falls back to metaText only when noteText is absent, preserving empty string" {
+  let mk = fn(note_text : Option[String]) {
+    sec_dev_lock(core_bus::TypedLockDevice::{
+      id: "d1", kind: "app", label: "Mac", signs: true, older: false, mine: true,
+      days_left: Option::None, renew_soon: false, recent: false, last_seen: Option::None,
+      used_text: Option::None, removable: false, name_text: "Mac", full_text: "Mac",
+      meta_text: "meta fallback", machine: Some("computer"), app_text: Option::None,
+      note_text, left_text: Option::None,
+    })
+  }
+  if mk(Option::None).note != "meta fallback" { panic("absent noteText must fall back to metaText") }
+  if mk(Some("")).note != "" { panic("empty noteText must stay empty") }
+  if mk(Some("row note")).note != "row note" { panic("present noteText must be kept") }
 }

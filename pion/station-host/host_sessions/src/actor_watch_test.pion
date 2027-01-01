@@ -489,3 +489,30 @@ test "every phase has a name of its own" {
   }
   debug_assert(phase_name(0) == "" && phase_name(PHASE_TIMERS_HANDOFF + 1) == "", "none past the last")
 }
+
+test "short test stall limit arms only after STALL_ON appears and restarts pre-arm elapsed time" {
+  // 1. Production (test_end_ms <= 0L): always STALL_END_MS regardless of stall_on or armed.
+  debug_assert(effective_stall_end_ms(0L, "", false) == STALL_END_MS, "prod unset")
+  debug_assert(effective_stall_end_ms(0L, "/tmp/stall", false) == STALL_END_MS, "prod with stall_on unarmed")
+  debug_assert(effective_stall_end_ms(0L, "/tmp/stall", true) == STALL_END_MS, "prod with stall_on armed")
+  debug_assert(effective_stall_end_ms(-1L, "", true) == STALL_END_MS, "negative limit falls back")
+  // 2. Test limit without STALL_ON: immediate.
+  debug_assert(effective_stall_end_ms(1000L, "", false) == 1000L, "no stall_on takes effect immediately")
+  debug_assert(effective_stall_end_ms(1000L, "", true) == 1000L, "no stall_on armed")
+  // 3. Test limit with STALL_ON before it appears: keeps STALL_END_MS.
+  let unarmed_limit = effective_stall_end_ms(1000L, "/tmp/stall", false)
+  debug_assert(unarmed_limit == STALL_END_MS, "unarmed keeps 90 s")
+  debug_assert(!stall_ends(STEP_REQUEST, 1500L, true, false, end_ms=unarmed_limit), "pre-arm busy request not killed")
+  // 4. Test limit with STALL_ON after it appears: uses test_end_ms.
+  let armed_limit = effective_stall_end_ms(1000L, "/tmp/stall", true)
+  debug_assert(armed_limit == 1000L, "armed uses test limit")
+  // Transition boundaries for `since`.
+  let arm_since = stall_armed_since(STEP_REQUEST, 1000L, 2500L)
+  debug_assert(arm_since == 2500L, "active step restarts since at arm time")
+  debug_assert(!stall_ends(STEP_REQUEST, 2500L - arm_since, true, false, end_ms=armed_limit), "no instant kill at arm moment")
+  debug_assert(stall_armed_since(STEP_ROUND, 1000L, 1500L) == 1500L, "round step restarts since at arm time")
+  debug_assert(stall_ends(STEP_ROUND, 2500L - 1500L, true, false, end_ms=armed_limit), "triggers after full test_end_ms")
+  debug_assert(stall_armed_since(STEP_WAITING, 1000L, 2500L) == 1000L, "waiting preserves since")
+  debug_assert(stall_armed_since(STEP_REQUEST, 2500L, 2500L) == 2500L, "equal clock preserves since")
+  debug_assert(stall_armed_since(STEP_REQUEST, 3000L, 2500L) == 3000L, "clock not ahead preserves since")
+}

@@ -279,7 +279,7 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
   let store = station_cloud::CloudStore::open("/tmp/empty-413-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -568,7 +568,7 @@ test "a home agent keeps its active member stream and loses station control" (w 
   p.install_members(q, 0L)
   p.members.streams.set(2L, MemberStream::{
     conn: door.conn, sid: 2L, key: viewer_key(old.viewer),
-    queue: [], queued: 0, writing: true, ending: false, want: false,
+    queue: [], queued: 0, writing: true, ending: false, want: false, passive: false,
     zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
     zstd_head: None, raw_queue: [], raw_queued: 0,
   })

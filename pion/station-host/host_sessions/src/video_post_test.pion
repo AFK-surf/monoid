@@ -72,6 +72,8 @@ fn video_fixture_work(run : (Array[String], Int) -> Result[String, String]) -> P
     flight: PosterFlight::new(),
     stop: host_runtime::CancelToken::new(),
     deadline: 0L,
+    wait: false,
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     run,
     hash: fn(path : String, ms : Int) -> Option[String] { poster_hash(path, -1, ms) },
     thumb: fn(path : String, thumbs : String, ms : Int) -> Option[String] { image_thumb_meta(path, thumbs, -1, ms) },
@@ -154,10 +156,7 @@ test "poster: member preparation uses a validated upload, rechecks it and ignore
       match res { Ok(raw) => replies.push(raw); Err(e) => replies.push(e) }
     })
   }
-  let quotes : Array[base_codec::Json] = []
-  for _ in 0..<(reader_serve::MAX_QUOTES + 1) { quotes.push(base_codec::json_obj([("ts", base_codec::json_str("1.1"))])) }
-  let oversize = base_codec::json_stringify(base_codec::json_obj([("attachments", given), ("quotes", base_codec::json_arr(quotes))]))
-  debug_assert(!submit_message_prep(owner, pool, db, "1", oversize, cancel, None, fn(_ : Option[Scope], _ : Result[String, String]) -> Unit { panic("invalid request") }), "too many quotes")
+  debug_assert(!submit_message_prep(owner, pool, db, "1", "{", cancel, None, fn(_ : Option[Scope], _ : Result[String, String]) -> Unit { panic("invalid request") }), "malformed body")
   debug_assert(pool.held.load() == 0 && station_sys::lstat_raw(src).is_some(), "untouched upload")
   debug_assert(submit(), "a video needs preparation")
   debug_assert(!submit(), "busy pool falls through to normal post")
@@ -264,18 +263,31 @@ test "poster: empty output retries, a busy maker never blocks a send, JPEG dimen
     }
     Ok("")
   })
-  let leader = match work.flight.acquire(cache) { Leader(ch) => ch; _ => panic("lease") }
-  debug_assert(poster_ensure_with(work.flight, path, thumbs, fn(_ : String) -> Unit { panic("busy") }, wait=false).is_none(), "busy")
+  let leader = match work.flight.acquire(cache) { Leader(slot) => slot; _ => panic("lease") }
+  debug_assert(poster_ensure_known(work.flight, path, thumbs, fn(_ : String) -> PosterOutcome { panic("busy") }, wait=false).is_err(), "busy")
   work.flight.release(cache, leader)
   debug_assert(ensure_session_poster(work, path, thumbs).is_none() && attempts == 1, "empty")
   debug_assert(station_sys::read_dir(thumbs).unwrap_or([]).length() == 1, "temp removed")
-  debug_assert(station_sys::write_file_mode(cache, "wrong type".to_bytes(), 420, false) && !poster_ready(cache), "not JPEG")
+  debug_assert(station_sys::write_file_mode(cache, "wrong type".to_bytes(), 420, false) && poster_ready(cache) == Ok(false), "not JPEG")
   let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
   let jpeg = match station_sys::read_file_strict(jpg) { Ok(b) => b; Err(_) => panic("read jpeg") }
   let markers = (jpeg.to_string().slice(0, 2) + jpeg.to_string().slice(jpeg.length() - 2, jpeg.length())).to_bytes()
-  debug_assert(station_sys::write_file_mode(cache, markers, 420, false) && !poster_ready(cache), "SOI and EOI alone")
+  debug_assert(station_sys::write_file_mode(cache, markers, 420, false) && poster_ready(cache) == Ok(false), "SOI and EOI alone")
+  let five = Bytes::new(5)
+  five[0] = 0xff.to_byte()
+  five[1] = 0xd8.to_byte()
+  five[2] = 0x00.to_byte()
+  five[3] = 0xff.to_byte()
+  five[4] = 0xd9.to_byte()
+  debug_assert(station_sys::write_file_mode(cache, five, 420, false) && poster_ready(cache) == Ok(false), "5-byte SOI..EOI rejected")
+  let fake17 = Bytes::new(17)
+  fake17[0] = 0xff.to_byte()
+  fake17[1] = 0xd8.to_byte()
+  fake17[15] = 0xff.to_byte()
+  fake17[16] = 0xd9.to_byte()
+  debug_assert(station_sys::write_file_mode(cache, fake17, 420, false) && poster_ready(cache) == Ok(false), "17-byte dummy SOI..EOI without SOF rejected")
   let truncated = jpeg.to_string().slice(0, jpeg.length() - 2).to_bytes()
-  debug_assert(station_sys::write_file_mode(cache, truncated, 420, false) && !poster_ready(cache), "missing EOI")
+  debug_assert(station_sys::write_file_mode(cache, truncated, 420, false) && poster_ready(cache) == Ok(false), "missing EOI")
   let file = base_codec::json_obj([("path", base_codec::json_str(path))])
   prepare_video_posts(data, [file], Some(work), false)
   debug_assert(attempts == 2 && field(file, "thumbhash") != "" && num_of(file, "width") == 0L, "hash alone")
@@ -323,7 +335,7 @@ test "poster: agent and member share GET's verified upload directory through a d
   let paths = [agent, member]
   for path in paths {
     let base = basename_of(path)
-    let dir = match poster_upload_dir(data, "a", ws, base) { Some(d) => d; None => panic("GET") }
+    let dir = match poster_upload_dir(data, "a", ws, base) { Ok(Some(d)) => d; _ => panic("GET") }
     let full = dir + "/" + base
     debug_assert(dir == actual && ensure_session_poster(work, full, thumbs) == Some(poster_path_for(full, thumbs)), "preheated")
     debug_assert(made == 2, "both GETs hit without making a poster")

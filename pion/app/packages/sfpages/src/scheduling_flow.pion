@@ -13,16 +13,16 @@ import "view"
 ///|
 /// A station of the workspace by its id: its name (else the id) and whether it is up ("up", else "off").
 fn sched_station(core : settings::Core, here : settings::Here, id : String) -> (String, String) {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) =>
-    match collections::arr_search_by(a, fn(st) { settings::text(Some(st), "id") == id }) {
-      Some(i) => {
-        let name = settings::text(Some(a[i]), "name")
-        (if name != "" { name } else { id }, if settings::flag(Some(a[i]), "online") { "up" } else { "off" })
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
+      for st in a {
+        if st.id == id {
+          return (if st.name != "" { st.name } else { id }, if st.online { "up" } else { "off" })
+        }
       }
-      Option::None => (id, "off")
+      (id, "off")
     }
-    _ => (id, "off")
+    None => (id, "off")
   }
 }
 
@@ -74,12 +74,19 @@ fn sched_pool_all(pool : Option[codec::Json]) -> Bool {
 ///|
 /// The workspace's stations that may be placed on (not task-only), and how many of them are up.
 fn sched_counts(core : settings::Core, here : settings::Here) -> (Int, Int) {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => {
-      let full = collections::arr_filter(a, fn(st) { settings::text(Some(st), "mode") != "tasks" })
-      (collections::arr_filter(full, fn(st) { settings::flag(Some(st), "online") }).length(), full.length())
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
+      let mut up = 0
+      let mut full = 0
+      for st in a {
+        if settings::station_row_is_work(st) {
+          full += 1
+          if st.online { up += 1 }
+        }
+      }
+      (up, full)
     }
-    _ => (0, 0)
+    None => (0, 0)
   }
 }
 

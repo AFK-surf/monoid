@@ -12,6 +12,7 @@ import "effect"
 import "present"
 import "protocol"
 import "shell"
+import "store"
 
 /// A line said within this of the same one is not said again (`execute.ts`'s minute).
 let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
@@ -66,12 +67,29 @@ struct ClientReports {
   station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
+  /// Last `first_round` start timestamp (ms) per station, bounded like `station_builds`.
+  prev_round_at : Map[String, Int64]
+  /// Optional fine-grained foreground sub-step timing sink `(kind, name, from_us, to_us)` and its clock.
+  mut on_fg_step : Option[(String, String, Int64, Int64) -> Unit]
+  mut on_fg_step_clock : Option[() -> Int64]
+  /// Random process-run identifier attached to OTLP resource, `chat.open`, and startup/open UI metrics.
+  mut app_run : String
+  /// Active `search.query` traces indexed by canonical remote query, plus in-flight `(key, serial)` owners.
+  search_traces : Map[String, SearchQueryTrace]
+  search_target_traces : Map[String, Array[String]]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  let r = ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), prev_round_at: Map::new(), on_fg_step: None, on_fg_step_clock: None, app_run: "", search_traces: Map::new(), search_target_traces: Map::new(), started_at: clock.now() }
+  r.app_run = r.trace_random_hex(8)
+  r
+}
+
+/// Process-level random hex identifier tying OTLP resource, `chat.open`, and UI open/startup metrics together.
+pub fn ClientCore::client_app_run(self : ClientCore) -> String {
+  self.client_reports.app_run
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -266,9 +284,10 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(self.client_reports.fresh.are_active_stations_fresh())))
     }
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
+    attrs_now.push(("stillfail.app_run", base_codec::json_str(self.client_reports.app_run)))
     let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }
     self.client_span(name, attrs_now)
-  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
+  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("nf_over_200") > 0.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
   count("present_jank") >= 3.0 || count("true_gpu_over_8") >= 5.0 || count("late_vsync") >= 3.0 ||
   count("moved_over_8") + count("moved_laid_over_8") >= 5.0 ||
   (flag("sampled") && count("moved_frames") + count("moved_laid_frames") > 0.0) {
@@ -280,6 +299,161 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
 
 fn i18n_params_invalid(lang : String, what : String) -> String {
   i18n::tr(lang, "core-misc.params.invalid", [("error", what)])
+}
+
+let POSTER_RETRY_MAX : Int = 2
+let POSTER_ATTEMPT_TIMEOUT_MS : Int = 45000
+
+struct PosterFetch {
+  id : Int64
+  epoch : Int64
+  run_epoch : Int64
+  gen : Int
+  st : String
+  key : String
+  name : String
+  path : String
+  timeout_ms : Int
+  refresh : Bool
+}
+
+fn poster_body_valid(b : Bytes) -> Bool {
+  base_codec::is_valid_jpeg_bytes(b)
+}
+
+fn poster_retryable_status(status : Int) -> Bool {
+  status == 503 || status == 429 || status == 408
+}
+
+fn poster_default_delay_ms(retry_index : Int) -> Int {
+  if retry_index == 0 { 250 } else { 750 }
+}
+
+/// Returns the retry delay in ms, or `None` when `Retry-After` exceeds the 3s inline cap (do not clamp and burn retries).
+fn poster_retry_delay_ms(reply : Option[HttpReply], retry_index : Int) -> Option[Int] {
+  match reply {
+    Some(r) =>
+    match header_int(r, "retry-after") {
+      Some(secs) =>
+      if secs <= 0L {
+        Some(100)
+      } else if secs > 3L {
+        None
+      } else {
+        Some((secs * 1000L).to_int())
+      }
+      None => Some(poster_default_delay_ms(retry_index))
+    }
+    None => Some(poster_default_delay_ms(retry_index))
+  }
+}
+
+fn ClientCore::kept_poster_fallback(self : ClientCore, req : PosterFetch) -> Option[protocol::CoreEvent] {
+  if !req.refresh || !self.file_fence_holds(req.epoch, req.gen, req.st) {
+    return None
+  }
+  match self.kept_file(req.st, req.key, req.name, "poster") {
+    Some((type_, b64)) => {
+      let w = kept_beside(type_, b64)
+      if poster_body_valid(w.bytes) {
+        Some(protocol::CoreEvent::Ok(req.id, base_codec::json_obj([("type", base_codec::json_str(w.type_)), ("held", base_codec::json_bool(true))]), Some(w.bytes)))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+fn ClientCore::poster_attempt_done(self : ClientCore, req : PosterFetch, attempt : Int, r : Result[HttpReply, FileFail]) -> Unit {
+  let delay_opt : Option[Int] = if attempt < POSTER_RETRY_MAX {
+    match r {
+      Err(f) if f.transient => Some(poster_default_delay_ms(attempt))
+      Ok(reply) if reply.status == 200 && !poster_body_valid(reply.body) => Some(poster_default_delay_ms(attempt))
+      Ok(reply) if poster_retryable_status(reply.status) => poster_retry_delay_ms(Some(reply), attempt)
+      _ => None
+    }
+  } else {
+    None
+  }
+  match delay_opt {
+    Some(delay_ms) if self.run_epoch == req.run_epoch && self.file_fence_holds(req.epoch, req.gen, req.st) => {
+      // timer: retry a transient station.poster failure with bounded backoff
+      self.rt.after(delay_ms, fn() -> Unit {
+        self.poster_fetch_step(req, attempt + 1)
+      })
+      return
+    }
+    _ => ()
+  }
+  if self.run_epoch != req.run_epoch {
+    self.reply_later(protocol::CoreEvent::Err(req.id, ClientCore::pending_confirm_err()))
+    return
+  }
+  let ev = match r {
+    Err(f) =>
+    if f.transient {
+      self.kept_poster_fallback(req).unwrap_or(protocol::CoreEvent::Err(req.id, f.error))
+    } else {
+      protocol::CoreEvent::Err(req.id, f.error)
+    }
+    Ok(reply) =>
+    if reply.status == 200 {
+      if !poster_body_valid(reply.body) {
+        self.kept_poster_fallback(req).unwrap_or(protocol::CoreEvent::Err(req.id, self.file_unreadable()))
+      } else {
+        // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
+        if self.file_fence_holds(req.epoch, req.gen, req.st) && file_kept_fits(reply.body.length()) {
+          self.keep_file(req.st, req.key, req.name, "poster", "image/jpeg", file_base64(reply.body))
+        }
+        protocol::CoreEvent::Ok(req.id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
+      }
+    } else if reply.status == 404 {
+      if self.file_fence_holds(req.epoch, req.gen, req.st) {
+        self.drop_kept_file(req.st, req.key, req.name, "poster")
+      }
+      protocol::CoreEvent::Ok(req.id, base_codec::Json::Null, None)
+    } else {
+      let fallback = if poster_retryable_status(reply.status) { self.kept_poster_fallback(req) } else { None }
+      match fallback {
+        Some(ok_ev) => ok_ev
+        None => {
+          let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+          }
+          protocol::CoreEvent::Err(req.id, self.station_refusal(reply.status, said))
+        }
+      }
+    }
+  }
+  self.file_answer_later(req.epoch, req.gen, req.st, ev)
+}
+
+fn ClientCore::poster_fetch_step(self : ClientCore, req : PosterFetch, attempt : Int) -> Unit {
+  if self.run_epoch != req.run_epoch || !self.file_fence_holds(req.epoch, req.gen, req.st) {
+    self.file_answer_later(req.epoch, req.gen, req.st, protocol::CoreEvent::Err(req.id, ClientCore::pending_confirm_err()))
+    return
+  }
+  let settled : Array[Bool] = [false]
+  let cancel_req = self.station_file_request(req.st, "GET", req.path, Bytes::new(0), "station.poster", fn(r : Result[HttpReply, FileFail]) -> Unit {
+    if settled[0] {
+      return
+    }
+    settled[0] = true
+    self.poster_attempt_done(req, attempt, r)
+  })
+  if !settled[0] {
+    // timer: bound a hanging station.poster attempt so it cancels and retries instead of stalling forever
+    self.rt.after(req.timeout_ms, fn() -> Unit {
+      if settled[0] {
+        return
+      }
+      settled[0] = true
+      cancel_req()
+      self.poster_attempt_done(req, attempt, Err(file_fail(host_failure(self.lang, "timeout"), 0, transient=true)))
+    })
+  }
 }
 
 /// `station.poster {station, key, name, refresh?}`: a video's poster, kept on the device as a thumbnail is; of its station
@@ -302,43 +476,34 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
     None => ()
   }
   let kept = if param_bool(p, "refresh") {
-    self.drop_kept_file(st, key, name, "poster")
+    // Keep any valid on-device copy until the station responds with a replacement 200 or definitive 404.
     None
   } else {
-    self.kept_file(st, key, name, "poster")
+    match self.kept_file(st, key, name, "poster") {
+      Some((type_, b64)) => {
+        let w = kept_beside(type_, b64)
+        if poster_body_valid(w.bytes) {
+          Some(w)
+        } else {
+          self.drop_kept_file(st, key, name, "poster")
+          None
+        }
+      }
+      None => None
+    }
   }
   match kept {
-    Some((type_, b64)) => {
-      let w = kept_beside(type_, b64)
+    Some(w) => {
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str(w.type_)), ("held", base_codec::json_bool(true))]), Some(w.bytes)))
     }
     None => ()
   }
   let epoch = self.account_epoch
+  let run_epoch = self.run_epoch
   let gen = self.station_gen(st)
+  let refresh = param_bool(p, "refresh")
   let path = "/sessions/" + encode_uri_component(key) + "/poster?name=" + encode_uri_component(name)
-  let _ = self.station_file_request(st, "GET", path, Bytes::new(0), "station.poster", fn(r : Result[HttpReply, FileFail]) -> Unit {
-    let ev = match r {
-      Err(f) => protocol::CoreEvent::Err(id, f.error)
-      Ok(reply) =>
-      if reply.status == 200 {
-        // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
-          self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
-        }
-        protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
-      } else if reply.status == 404 {
-        protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
-      } else {
-        let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-        }
-        protocol::CoreEvent::Err(id, self.station_refusal(reply.status, said))
-      }
-    }
-    self.file_answer_later(epoch, gen, st, ev)
-  })
+  self.poster_fetch_step(PosterFetch::{ id, epoch, run_epoch, gen, st, key, name, path, timeout_ms: POSTER_ATTEMPT_TIMEOUT_MS, refresh }, 0)
   None
 }
 
@@ -391,10 +556,7 @@ fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : bas
     return none
   }
   let station = match draft_at_key(key) { Some((st, _)) => st; None => "" }
-  let path = match f.done {
-    Some(d) => match base_codec::json_get(d, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    None => ""
-  }
+  let path = match f.done { Some(d) => d.path; None => "" }
   // (each step taken only while the account it was asked under, and the draft's station's reading, stand)
   let epoch = self.account_epoch
   let of_station = station != "" && !key.starts_with("new:")
@@ -527,4 +689,90 @@ fn ComposerManager::draft_file(self : ComposerManager, key : String, id : String
 /// same authorization and not being confirmed again (`file_answer_later`'s checks).
 fn ClientCore::file_fence_holds(self : ClientCore, epoch : Int64, gen : Int, st : String) -> Bool {
   self.account_epoch == epoch && self.station_is_accounts(st) && self.station_gen(st) == gen && self.station_read_open(st)
+}
+
+/// Max sanitized byte length emitted for `prefs.set` top-level patch key names.
+let PREFS_KEYS_MAX_LEN : Int = 96
+
+/// Register an optional sink for foreground sub-step timings `(kind, name, from_us, to_us)`.
+pub fn ClientCore::set_on_fg_step(
+  self : ClientCore,
+  sink : Option[(String, String, Int64, Int64) -> Unit],
+  clock : Option[() -> Int64] = None,
+) -> Unit {
+  self.client_reports.on_fg_step = sink
+  self.client_reports.on_fg_step_clock = clock
+}
+
+fn ClientCore::fg_step_clock(self : ClientCore) -> Option[() -> Int64] {
+  match self.client_reports.on_fg_step_clock {
+    Some(c) => Some(c)
+    None => self.spent_clock_us
+  }
+}
+
+fn ClientCore::fg_step_from(self : ClientCore) -> Int64 {
+  match (self.client_reports.on_fg_step, self.fg_step_clock()) {
+    (Some(_), Some(c)) => c()
+    _ => -1L
+  }
+}
+
+fn ClientCore::fg_step_end(self : ClientCore, kind : String, name : String, from : Int64) -> Unit {
+  if from < 0L { return }
+  match (self.client_reports.on_fg_step, self.fg_step_clock()) {
+    (Some(sink), Some(c)) => sink(kind, name, from, c())
+    _ => ()
+  }
+}
+
+fn prefs_key_safe(k : String) -> String {
+  if store::is_allowed_pref_field(k) || k == "fill" || k == "classic" || k == "account" {
+    k
+  } else {
+    "<other>"
+  }
+}
+
+/// Sorted, deduped, length-bounded comma list of allowed top-level `prefs.set` patch key names (never values or PII).
+pub fn prefs_patch_keys_label(params : base_codec::Json) -> String {
+  let seen : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  match params {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        let safe = prefs_key_safe(fs[i].0)
+        if !seen.contains(safe) {
+          seen.set(safe, true)
+          keys.push(safe)
+        }
+      }
+    }
+    _ => return ""
+  }
+  for i in 1..<keys.length() {
+    let cur = keys[i]
+    let mut j = i
+    while j > 0 && keys[j - 1] > cur {
+      keys[j] = keys[j - 1]
+      j -= 1
+    }
+    keys[j] = cur
+  }
+  let out = StringBuilder::new()
+  let mut len = 0
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    let sep = if i == 0 { 0 } else { 1 }
+    let need_more = i + 1 < keys.length()
+    let reserve = if need_more { 4 } else { 0 }
+    if len + sep + k.length() + reserve > PREFS_KEYS_MAX_LEN {
+      if len > 0 { out.write_string(",...") } else { out.write_string("...") }
+      break
+    }
+    if sep > 0 { out.write_string(",") }
+    out.write_string(k)
+    len += sep + k.length()
+  }
+  out.to_string()
 }

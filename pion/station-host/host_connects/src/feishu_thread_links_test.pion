@@ -119,7 +119,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
         match inbound.recv_timeout(5000L) {
           Ok(Some(ev)) => {
             got.with_lock(fn(xs) { xs.push(ev) })
-            match ev.ack { Some(a) => { let _ = a.send(true) }; None => () }
+            match ev.ack { Some(a) => { let _ = a.send(InboundAck::Taken) }; None => () }
           }
           _ => break
         }

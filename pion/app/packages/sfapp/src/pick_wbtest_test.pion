@@ -171,7 +171,7 @@ test "a message that did not go: a finger can select and copy its words" {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:166:11-166:100@stillfail")
   t.run_for(ui::move_most_ms)
   let words = "好，就按这个改，顺便把深色模式的截图也换掉"
@@ -209,7 +209,7 @@ test "a message that did not go: a finger can select and copy its words" {
 test "a message on its way: a finger can select and copy its words" {
   new_run()
   let src = sffixture::fixture("chat-sending")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:204:11-204:100@stillfail")
   t.run_for(ui::move_most_ms)
   let words = "好，就按这个改，顺便把深色模式的截图也换掉"
@@ -233,7 +233,7 @@ test "a message picked on its way and then delivered keeps its selection and quo
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:231:11-231:100@stillfail")
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
@@ -442,7 +442,7 @@ test "小屏, a chat only in Feishu: a finger held on what was said there offers
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "飞书群消息排查", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "飞书群消息排查", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:440:11-440:100@stillfail")
   t.run_for(ui::move_most_ms)
   hold_on(t, "已经定位到飞书接入会话") |> ignore

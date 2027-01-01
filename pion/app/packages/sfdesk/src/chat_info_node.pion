@@ -49,7 +49,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   // (what is in it as every screen's info reads it: sfpages' chat_holds_said; beside the system's tabs, its rows fewer)
   let things = signals::computed(fn(_) { (sfpages::chat_holds_said(src, r, chat()), sf::native_on()) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-  let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
+  let jobs_summary = fn() { sfbase::chat_jobs_view_of(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) }
   let bg_count = fn() { sfbase::chat_jobs_background_count(jobs_summary()) }
   let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let has_gpus = fn() { gpus_val.get().items.length() > 0 }

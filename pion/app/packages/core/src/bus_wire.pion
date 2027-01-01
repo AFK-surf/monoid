@@ -908,6 +908,45 @@ pub fn json_read_once(v : codec::Json, kind : String, read : () -> Option[core_b
   view
 }
 
+/// Reuse unchanged `TypedStationRow` entries when a `"stations"` JSON array updates via `Delta`.
+fn json_reads_stations_delta(old_v : codec::Json, new_v : codec::Json) -> Unit {
+  if physical_equal(old_v, new_v) || json_reads.is_empty() { return }
+  guard (old_v, new_v) is (codec::Json::Array(oa), codec::Json::Array(na)) else { return }
+  let mut idx = -1
+  for i in 0..<json_reads.length() {
+    if physical_equal(json_reads[i].0, old_v) && json_reads[i].1 == "stations" { idx = i; break }
+  }
+  if idx < 0 { return }
+  guard json_reads[idx].2 is core_bus::TypedView::Stations(old_rows) else { return }
+  let ol = oa.length()
+  let nl = na.length()
+  if ol != old_rows.items.length() { return }
+  let mut pre = 0
+  while pre < ol && pre < nl && physical_equal(oa[pre], na[pre]) {
+    pre += 1
+  }
+  let mut suf = 0
+  while suf < ol - pre && suf < nl - pre && physical_equal(oa[ol - 1 - suf], na[nl - 1 - suf]) {
+    suf += 1
+  }
+  let next_view = if pre == ol && pre == nl { json_reads[idx].2 } else {
+    let out : Array[core_bus::TypedStationRow] = Array::with_capacity(nl)
+    for i in 0..<pre { out.push(old_rows.items[i]) }
+    for i in pre..<(nl - suf) {
+      if ol == nl && physical_equal(oa[i], na[i]) {
+        out.push(old_rows.items[i])
+        continue
+      }
+      guard core_bus::station_row_read(na[i].stringify()) is Some(r) else { return }
+      out.push(r)
+    }
+    for i in (ol - suf)..<ol { out.push(old_rows.items[i]) }
+    core_bus::TypedView::Stations(core_bus::Rows::of(out))
+  }
+  let entry = (new_v, "stations", next_view)
+  if !client.holds_value(old_v) { json_reads[idx] = entry } else { json_reads.push(entry) }
+}
+
 /// What was read of a value nothing holds now let go of, sensitive or not.
 fn json_reads_prune() -> Unit {
   if json_reads.is_empty() {

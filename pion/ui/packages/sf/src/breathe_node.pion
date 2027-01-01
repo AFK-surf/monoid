@@ -30,7 +30,10 @@ pub fn breathe_node(v : view::View, waits? : () -> Bool, low? : Double, failed? 
     guard share.target() != (if w { 1.0 } else { 0.0 }) else { return }
     (due.v)()
     due.v = fn() { }
-    if w {
+    if view::answering_now() {
+      whole.set(!w)
+      share.put(if w { 1.0 } else { 0.0 }, loc="src/controls/breathe_node.pion@ui")
+    } else if w {
       whole.set(false)
       share.go_ms(v, 1.0, dur_ms, ease=.Out, loc="src/controls/breathe_node.pion@ui")
     } else {

@@ -269,8 +269,15 @@ jobs:
           exit 1
 
       - name: Cache pinned Pion toolchain
-        if: steps.plan.outputs.run_pion_unit == 'true'
+        if: steps.plan.outputs.run_pion_unit == 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore pinned Pion toolchain
+        if: steps.plan.outputs.run_pion_unit == 'true' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -403,7 +410,15 @@ jobs:
 
       - name: Cache pinned Pion toolchain
         id: pion-cache
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore pinned Pion toolchain
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}

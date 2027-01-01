@@ -34,7 +34,7 @@ fn least_words_walk(w : Double, h : Double, platform : Int, scale : Double) -> U
       Option::None => {
         new_run()
         let s = sffixture::fixture("chat")
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
         src.v = Some(s)
         s
       }
@@ -103,7 +103,7 @@ test "中屏, a window with keyboard and mouse: the composer opened with one lin
 fn least_words_small(scale : Double) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_least_words_wbtest.mbt:99:11-99:100@stillfail")
   t.set_font_scale(scale)
   t.draw()

@@ -4,8 +4,11 @@
 // taken by `verify_registry` for its owner alone, and the pages a station's answer makes, value for value.
 
 import "base_codec"
+import "core_bus"
+import "effect"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "protocol"
 
 fn plp_eq(got : String, want : String, what : String) -> Unit {
   if got != want {
@@ -96,6 +99,43 @@ fn plp_viewer(i : String) -> PluginsViewer {
   }
 }
 
+/// Evaluate page `asked` of `plugins` through the real production `ClientCore::evaluate_plugins_topic`.
+fn plp_eval_plugins_page(station : String, read : PluginsRead, viewer : PluginsViewer, asked : Int64) -> core_bus::TypedPluginsView {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = if viewer.locked {
+    let k = lw_keys()
+    let seed = if viewer.can_sign { Some(k.a1_sign) } else { None }
+    let c = lw_core(rt, "plp-eval-" + station + "-" + asked.to_string(), k, seed, st)
+    if !viewer.can_sign {
+      let _ = c.set_device_identity(lw_pub_hex(k.a1_base), None, heal=false)
+    }
+    c
+  } else {
+    pgt_open_core(rt, "plp-eval-" + station + "-" + asked.to_string(), if viewer.can_write { "owner" } else { "member" }, st)
+  }
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + station + "\"}]}"), base_codec::json_int64(1L)])
+  core.plugins.held.set(LW_WS + "/" + station, PlHeld::{ read: Some(read), gen: core.auth.workspace_auth_gen(LW_WS) })
+  let topic = protocol::Topic::{
+    name: "plugins",
+    params: [
+      ("workspace", base_codec::json_str(LW_WS)),
+      ("station", base_codec::json_str(station)),
+      ("page", base_codec::json_int64(asked)),
+    ],
+  }
+  let pv = match core.evaluate_plugins_topic(1L, topic) {
+    Some(protocol::CoreEvent::View(1L, core_bus::TypedView::Plugins(v))) => v
+    _ => panic("plugins_parity: evaluate_plugins_topic did not return Plugins view")
+  }
+  core.stop()
+  plp_must(
+    pv.locked == viewer.locked && pv.can_write == viewer.can_write && pv.can_sign == viewer.can_sign,
+    "evaluate_plugins_topic viewer flags match: got=(" + pv.locked.to_string() + "," + pv.can_write.to_string() + "," + pv.can_sign.to_string() + ") want=(" + viewer.locked.to_string() + "," + viewer.can_write.to_string() + "," + viewer.can_sign.to_string() + ")",
+  )
+  pv
+}
+
 test "plugins parity: a station's answer makes the TypeScript core's pages and plugin pages" {
   let reads : Map[String, PluginsRead] = Map::new()
   for a in plp_answers() {
@@ -111,11 +151,21 @@ test "plugins parity: a station's answer makes the TypeScript core's pages and p
     }
     let v = plp_viewer(c.1)
     let got = if c.2 == "page" {
-      plugins_value("st1", read, v, plp_int64(c.3))
+      let pv = plp_eval_plugins_page("st1", read, v, plp_int64(c.3))
+      let wire = core_bus::view_text(core_bus::TypedView::Plugins(pv)).1
+      plp_must(core_bus::same_view(core_bus::view_read("plugins", wire), Some(core_bus::TypedView::Plugins(pv))), c.0 + " page view_read roundtrip")
+      wire
     } else {
-      plugin_value("st1", read, v, c.3)
+      match plugin_value("st1", read, v, c.3) {
+        Some(pv) => {
+          let wire = core_bus::view_text(core_bus::TypedView::Plugin(pv)).1
+          plp_must(core_bus::same_view(core_bus::view_read("plugin", wire), Some(core_bus::TypedView::Plugin(pv))), c.0 + " plugin view_read roundtrip")
+          wire
+        }
+        None => "null"
+      }
     }
-    plp_eq(base_codec::json_stringify(got), base_codec::json_stringify(plp_json(c.4)), c.0 + " " + c.2 + " " + c.3)
+    plp_eq(got, base_codec::json_stringify(plp_json(c.4)), c.0 + " " + c.2 + " " + c.3)
   }
 }
 

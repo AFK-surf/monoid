@@ -228,16 +228,16 @@ fn remote_station_said(src : sfbase::Source, ws : String, address : String) -> S
   if collections::arr_any(screens, fn(sc) { settings::flag(Some(sc), "agent") }) {
     return sf::t("web-pages.remote.agentDriving")
   }
-  match sfbase::station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) =>
-    match collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == address }) {
-      Some(r) => {
-        let s = settings::text(Some(r), "summary")
-        if s != "" { s } else { settings::text(Some(r), "line") }
+  match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
+    Some(rows) => {
+      for r in rows {
+        if r.station == address {
+          return if r.summary != "" { r.summary } else { r.line.unwrap_or("") }
+        }
       }
-      Option::None => ""
+      ""
     }
-    _ => ""
+    None => ""
   }
 }
 
@@ -522,7 +522,7 @@ fn remote_connect_rule_node(col : view::View, inset : Double, on : () -> Bool) -
 /// opened now: its mark faint, its name as quiet as what is under it.
 fn remote_connect_line_look(l : view::View, src : sfbase::Source, m : RemoteMachines, address : String, inset : Double, name : () -> String, said : () -> String, strong : () -> Bool, faint : () -> Bool, end : (view::View) -> Unit) -> Unit {
   let t = fn() { sf::theme() }
-  let marks = fn() { remote_station_marks(src, (m.ws)(), address) }
+  let marks = fn() { remote_station_meta(src, (m.ws)(), address) }
   l
   .lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail")
   .gap(.Is(remote_sheet_words_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
@@ -533,7 +533,7 @@ fn remote_connect_line_look(l : view::View, src : sfbase::Source, m : RemoteMach
     top.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_sheet_mark_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     top.box(fn(b) {
       b.width(.Is(Some(remote_sheet_mark)), loc="src/sfpages/remote_launcher_node.pion@stillfail").height(.Is(Some(remote_sheet_mark)), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail").alpha(.By(fn() { if faint() { remote_connect_off_alpha } else { 1.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
-      sfbase::station_mark_at_node(b, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, sfbase::StationMarkAt::Row, words=fn() { if strong() { t().p.accent } else { t().p.text } }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      sfbase::station_mark_at_node(b, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, sfbase::StationMarkAt::Row, words=fn() { if strong() { t().p.accent } else { t().p.text } }, os=fn() { marks().2 }, name=fn() { marks().3 }, os_icon=fn() { marks().4 }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     |> ignore
     sf::words_node(top, name, fn() { ui::text_style(size=.Ui, weight=.Medium, color=if faint() { .Muted } else { .Fg }, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
@@ -643,7 +643,7 @@ struct RemoteConnectItem {
 /// is plugged into it, taken over where it is (shown again where it is open, never opened twice).
 fn remote_connect_item(m : RemoteMachines, address : String, k : String) -> RemoteConnectItem {
   match k {
-    "browser" => RemoteConnectItem::{ icon: fn() { "web" }, words: fn() { sf::t("web-pages.remote.connectBrowser") }, note: fn() { "" }, lit: fn() { false }, open: fn() { remote_connect_open(m.src, address, "browser") } }
+    "browser" => RemoteConnectItem::{ icon: fn() { "color:chrome" }, words: fn() { sf::t("web-pages.remote.connectBrowser") }, note: fn() { "" }, lit: fn() { false }, open: fn() { remote_connect_open(m.src, address, "browser") } }
     "terminal" => RemoteConnectItem::{ icon: fn() { "terminal" }, words: fn() { sf::t("web-pages.remote.connectNewTerminal") }, note: fn() { "" }, lit: fn() { false }, open: fn() { remote_connect_open(m.src, address, "terminal") } }
     _ => {
       let view_of = fn() { collections::arr_find_first(remote_connect_views(m, address), fn(r) { "v/" + r.key == k }) }
@@ -653,7 +653,7 @@ fn remote_connect_item(m : RemoteMachines, address : String, k : String) -> Remo
         icon: fn() { collections::opt_map_or(now(), "terminal", fn(v) { v.icon }) },
         words: fn() { collections::opt_map_or(now(), "", fn(v) { v.title }) },
         // (a device plugged in runs nothing of ours to take over)
-        note: fn() { collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else if v.id.starts_with("android:") { "" } else { sf::t("web-pages.remote.runningBadge") } }) },
+        note: fn() { collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else if sfbase::screen_is_android_id(v.id) { "" } else { sf::t("web-pages.remote.runningBadge") } }) },
         lit: fn() { collections::opt_map_or(now(), false, fn(v) { v.agent || v.lit }) },
         open: fn() {
           guard signals::untracked(now) is Some(v) else { return false }

@@ -17,7 +17,7 @@ fn snul_must(cond : Bool, msg : String) -> Unit {
 }
 
 test "compute_chat_unread_line skips queued and foldable notices and keeps failure notices" {
-  let slot = ChatOpenSlot::new(1L, "st1", 7)
+  let slot = ChatOpenSlot::new(1L, "st1", 7L)
   let first = st_msg_of(snul_parse("{\"seq\":1,\"createdAt\":100,\"mine\":true}"))
   let queued = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"账号「cc」同时跑的任务满了，先排队\",\"standing\":{\"session\":\"s1\",\"state\":\"slot\"},\"againSession\":\"s1\"}}"))
   let foldable = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"上下文已压缩\"}}"))

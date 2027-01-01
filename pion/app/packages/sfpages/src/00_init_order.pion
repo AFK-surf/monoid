@@ -1907,7 +1907,10 @@ fn cn_narrow_state() -> ui::Style {
 }
 
 // origin: decision.mbt:15:5:46:46
-pub let dismissed : signals::Keyed[String] = signals::keyed()
+/// What the viewer did here last about what a post asks (its thread's `seq_key`), till the chat's view says the same
+/// (let_go_told).
+// monoid-process-global: what was let go of in one window is let go of in every window that shows the chat, by its post's key
+pub let let_go_said : sf::LiveMap[String, LetGoSaid] = sf::LiveMap::new()
 
 // origin: decision.mbt:20:1:32:32
 fn decision_box() -> ui::Style {
@@ -5041,6 +5044,11 @@ pub let image_copy_px : Int = 4096
 // origin: message.mbt:112:1:48:48
 let notices_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
+// Of each chat (its station and session), the runs of notices a press or a jump folded out or in, the last left last:
+// from which seq to which each went, and whether it was folded out (`notice_run_open`).
+// monoid-process-global: kept by the chat, as notices_open is by the notice, and the same in every window showing it.
+let notice_runs_left : sf::LiveMap[String, Array[(Double, Double, Bool)]] = sf::LiveMap::new()
+
 let notice_group_windows : sf::LiveMap[String, (Int, Int)] = sf::LiveMap::new()
 let notice_group_sought : sf::LiveMap[String, String] = sf::LiveMap::new()
 
@@ -5189,29 +5197,30 @@ fn place_corner_mark() -> ui::Style {
   })
 }
 
-// origin: message.mbt:341:1:33:33
-fn notice_across() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter")
-}
-
-/// Facts in a row's room, clear of the time under a message of one's own.
+/// Facts in a row's room, clear of the time under a message of one's own. (Each part of a run says how far it is from
+/// the next: a gap here would be left by the earlier ones folded.)
 fn notice_facts() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter py=S1")
+  css_kept("w=Full py=S1")
 }
 
-/// A fact's line: its words, then its arrow.
+/// A run's earlier facts, folded out over the newest.
+fn notice_facts_earlier() -> ui::Style {
+  css_kept("w=Full gap=S1_5 pb=S1_5")
+}
+
+/// A fact's line: its words, when it was, and at the end of a run's newest what folds the others.
+fn notice_fact_line() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AFirstLine justify=JCenter")
+}
+
+/// What a folded run's line is, pressed as one: its newest's words, then how many more there are.
+fn notice_run_line() -> ui::Style {
+  css_kept("row gap=S2 align=AFirstLine")
+}
+
+/// Words, then their arrow.
 fn notice_line() -> ui::Style {
   css_kept("row align=AStart justify=JCenter")
-}
-
-/// A folded run's line: its newest fact, then how many more there are.
-fn notice_line_folded() -> ui::Style {
-  css_kept("row align=ACenter justify=JCenter gap=S2")
-}
-
-/// What a folded run opens to: its facts, as far under its line as from each other.
-fn notice_folded() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pt=S1")
 }
 
 let notice_chevron : Double = 12.0
@@ -5241,6 +5250,9 @@ let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=noti
 /// A fact's words on one line, cut short.
 let notice_words_one : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
 
+/// What stands after a fact's words, a step smaller on their line: when it was, how many more there are, 收起.
+let notice_aside : ui::TextStyle = ui::text_style(size=.Caption, leading=notice_leading, color=.Subtle, wrap=false, tabular=true)
+
 /// 显示更早的 N 条 over a run's lines, 显示较新的 N 条 under them.
 let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, weight=.Medium, color=.Muted, wrap=false)
 
@@ -5249,7 +5261,7 @@ let notice_detail : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
 
 /// What stands behind a notice: under a fact, in the middle as it is; under an agent's row, from its words' start.
 fn notice_behind_fact() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pb=S1")
+  css_kept("w=Full gap=S1 align=ACenter py=S1")
 }
 
 fn notice_behind() -> ui::Style {
@@ -5274,6 +5286,51 @@ fn standing_row() -> ui::Style {
 
 fn standing_row_narrow() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ABaseline")
+}
+
+/// The same as a card, no wider than the chats opened from this one stand in: all of it where the list is narrow, else its
+/// words alone, its mark in the margin as ever.
+fn standing_card() -> ui::Style {
+  style_kept("standing_card", fn() { ui::css("row w=Full gap=S2 align=ABaseline p=S3").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_card_words() -> ui::Style {
+  style_kept("standing_card_words", fn() { ui::css("p=S3").then(ui::style(w=sf::grow, max_w=.Fixed(opened_card_max_w))) })
+}
+
+/// The same in Comma's look, 16 from each edge to what it holds, as every card that waits for a person: its mark in a
+/// box as wide as its ring, its words 12 after that; its words alone, less tall than their line.
+fn standing_waits() -> ui::Style {
+  style_kept("standing_waits", fn() { ui::css("row w=Full gap=S3 align=ABaseline p=S4").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_waits_words() -> ui::Style {
+  style_kept("standing_waits_words", fn() { ui::css("p=S4").then(ui::style(w=sf::grow, pt=sf::room_of(13.0), max_w=.Fixed(opened_card_max_w))) })
+}
+
+/// Its last line words, no button.
+fn standing_waits_low() -> ui::Style {
+  css_kept("pb=S3")
+}
+
+fn standing_waits_face() -> ui::Style {
+  css_kept("w=S6 h=S6 align=ACenter justify=JCenter")
+}
+
+/// When it was and what else there is to know of it, a line of its own under what happened.
+fn standing_since() -> ui::Style {
+  css_kept("row align=ACenter gap=S3 pt=S0_5")
+}
+
+/// What may be done of it, last, from the card's own edge: under its mark where that is in the card.
+fn standing_waits_foot() -> ui::Style {
+  css_kept("row align=ACenter gap=S4 pt=S3")
+}
+
+/// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at
+/// the width limit.
+fn chat_card_place() -> ui::Style {
+  css_kept("row w=Full align=ACenter justify=JCenter")
 }
 
 fn standing_words() -> ui::Style {
@@ -5324,6 +5381,9 @@ let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, colo
 let standing_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
 
 let standing_act_off : ui::TextStyle = standing_act.then(ui::text_style(color=.Muted))
+
+/// How far a card's foot is under the options over it, beside the room they keep under them.
+let ask_foot_over : Double = 4.0
 
 /// 详情 and 上报 beside what may be done of it.
 let standing_act_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
@@ -5495,10 +5555,14 @@ let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 // answer, reply_written)
 // monoid-process-global: a chat has one live view in the run, each card said with its chat; emptied with reply_fields
 let reply_cards : collections::OrderedMap[String, (String, view::View, () -> Bool)] = collections::ordered_map_new()
+// monoid-process-global: live questions/picks cards with Cmd/Ctrl+Enter shortcuts, scoped by tree_id for sole-card unfocused fallback
+let decision_shortcut_cards : collections::OrderedMap[String, (Int, view::View, () -> Bool)] = collections::ordered_map_new()
 // monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
 let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
-// monoid-process-global: multi-question card drafts keyed by (station, thread, seq)
-let question_picks : collections::OrderedMap[String, signals::Signal[Array[Array[String]]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question card drafts keyed by decision_card_key -> (q_key, picked labels)
+let question_picks : collections::OrderedMap[String, signals::Signal[Array[(String, Array[String])]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question inline note drafts keyed by decision_card_key -> (q_key, note text)
+let question_notes : collections::OrderedMap[String, signals::Signal[Array[(String, String)]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {
@@ -6719,10 +6783,45 @@ fn monoid_card_foot() -> ui::Style {
   css_kept("row w=Full pt=S1_5 gap=S3 align=ACenter")
 }
 
-// A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
-fn restart_card_foot_in() -> ui::Style {
-  css_kept("px=S2_5 pb=S2_5")
+// The card of chats cut off in Comma's look: 16 from each edge to what it holds, its first words less tall than their
+// line; in a panel, the panel's own padding of it.
+fn restart_waits() -> ui::Style {
+  style_kept("restart_waits", fn() { ui::css("w=Full p=S4").then(ui::style(pt=sf::room_of(14.0))) })
 }
+
+fn restart_waits_panel() -> ui::Style {
+  style_kept("restart_waits_panel", fn() {
+    let in_ = sf::room_of(16.0 - sf::panel_pad)
+    ui::style(w=ui::Len::Full, px=in_, pt=sf::room_of(14.0 - sf::panel_pad), pb=in_)
+  })
+}
+
+// How many stopped and how long ago, its chevron after it.
+fn restart_waits_stands() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+fn restart_waits_chats() -> ui::Style {
+  css_kept("w=Full pt=S2_5 gap=S2")
+}
+
+fn restart_waits_chat() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=AStart")
+}
+
+fn restart_waits_chat_words() -> ui::Style {
+  style_kept("restart_waits_chat_words", fn() { ui::style(w=sf::grow, min_w=.S0) })
+}
+
+fn restart_waits_foot() -> ui::Style {
+  css_kept("row w=Full pt=S3 gap=S3 align=ACenter")
+}
+
+let restart_happened : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, leading=.L5, w=.Full)
+
+let restart_stands : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5)
+
+let restart_stands_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5)
 
 // origin: notifications.mbt:16:1:36:36
 let notify_kinds : Array[String] = ["wait", "failed", "done", "message", "billed"]
@@ -17205,7 +17304,7 @@ let sa_drafts : collections::OrderedMap[String, SaDraft] = collections::ordered_
 let sa_open : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:139:1:40:59
-let sa_started : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let sa_started : collections::OrderedMap[String, Option[core_bus::TypedSlackAppSettings]] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:144:1:48:48
 let sa_approve : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -17878,16 +17977,6 @@ fn sp_narrow_search_wrap() -> ui::Style {
   css_kept("w=Full pb=S2")
 }
 
-// origin: station_picker_node.mbt:1120:1:32:32
-fn sp_auto_pill() -> ui::Style {
-  style_kept("sp_auto_pill", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=Tint").then(ui::style(radius=sf::word_key_radius())) })
-}
-
-// origin: station_picker_node.mbt:1124:1:35:35
-fn sp_auto_pill_on() -> ui::Style {
-  style_kept("sp_auto_pill_on", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=A(Accent,O10)").then(ui::style(radius=sf::word_key_radius())) })
-}
-
 // origin: station_picker_node.mbt:1128:1:32:32
 fn sp_table_row() -> ui::Style {
   style_kept("sp_table_row", fn() { ui::css("row w=Full px=S2 py=S1_5 gap=S2 align=ACenter").then(ui::style(radius=sf::menu_item_radius())) })
@@ -18080,8 +18169,8 @@ let su_failed_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, col
 
 // origin: stations_list.mbt:326:1:37:52
 // origin-probes: mbt_show_probe=328:43
-let stations_sample : Array[codec::Json] = collections::arr_mapi([5, 3, 7], fn(i, n) {
-  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("summary", codec::Json::String(sf::sample_words(10)))]; collections::ordered_map_from_array(pairs) }))
+let stations_sample : Array[core_bus::TypedStationRow] = collections::arr_mapi([5, 3, 7], fn(i, n) {
+  core_bus::TypedStationRow::{ ..settings::station_row_sample("sample/" + i.to_string(), sf::sample_words(n)), summary: sf::sample_words(10) }
 })
 
 // origin: stations_list.mbt:851:1:31:31
@@ -18579,7 +18668,7 @@ let terminal_foot_h : Double = 102.0
 let terminal_keys_narrow_h : Double = 402.0
 
 // origin: terminal_view_node.mbt:206:1:37:37
-let terminal_keys_wide_h : Double = 110.0
+let terminal_keys_wide_h : Double = 124.0
 
 // origin: terminal_view_node.mbt:209:1:35:35
 let terminal_tab_bar_h : Double = 42.0
@@ -18950,7 +19039,8 @@ fn vt_tofu_sec() -> ui::Style {
 
 // origin: vault.mbt:1486:1:33:33
 fn vt_tofu_prose() -> ui::Style {
-  css_kept("w=Full px=S2")
+  // (in Comma's look on the line of the dialog's other words)
+  if sf::comma_look_now() { css_kept("w=Full") } else { css_kept("w=Full px=S2") }
 }
 
 // origin: vault.mbt:1491:1:37:37
@@ -19028,6 +19118,31 @@ let vd_mine_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color
 fn vd_agent() -> ui::Style {
   css_kept("w=Full gap=S4 pt=S1")
 }
+
+// (its words 16 from its edges: its first line is taller than they are)
+fn vd_join_card() -> ui::Style {
+  style_kept("vd_join_card", fn() { ui::css("w=Full px=S4 pb=S4").then(ui::style(pt=sf::room_of(12.5))) })
+}
+
+fn vd_join_head() -> ui::Style {
+  css_kept("row w=Full gap=S3")
+}
+
+fn vd_join_code_row() -> ui::Style {
+  css_kept("row w=Full gap=S2")
+}
+
+fn vd_join_foot() -> ui::Style {
+  css_kept("row w=Full gap=S3 pt=S2_5 align=ACenter")
+}
+
+let vd_join_who : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false)
+
+let vd_join_when : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false)
+
+let vd_join_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, w=.Full)
+
+let vd_join_code : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false)
 
 // origin: vault_dialogs.mbt:1212:1:37:37
 let vt_warn_lines : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.WarnInk, w=ui::Len::Full)

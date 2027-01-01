@@ -62,7 +62,8 @@ test "stations scope checks fit keys alone before reading split and damaged over
 
 fn stations_scope_value(event : Option[protocol::CoreEvent]) -> String {
   match event {
-    Some(protocol::CoreEvent::Value(_, base_codec::Json::Arr(rows), _)) if rows.length() == 20 => base_codec::json_stringify(base_codec::json_arr(rows))
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rows))) =>
+    if rows.length() == 20 { core_bus::view_text(core_bus::TypedView::Stations(rows)).1 } else { panic("expected twenty stations") }
     _ => panic("expected twenty stations")
   }
 }

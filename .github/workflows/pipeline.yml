@@ -64,6 +64,7 @@ jobs:
       parts: ${{ steps.plan.outputs.parts }}
       api: ${{ steps.plan.outputs.api }}
       bundle: ${{ steps.plan.outputs.bundle }}
+      bundle_deploy: ${{ steps.plan.outputs.bundle_deploy }}
       static: ${{ steps.plan.outputs.static }}
       web_beta: ${{ steps.plan.outputs.web_beta }}
       web_split_changed: ${{ steps.plan.outputs.web_split_changed }}
@@ -489,7 +490,7 @@ jobs:
       - uses: ./.github/actions/setup-native-linux
         if: steps.mq-station-pion.outputs.all_hit != 'true'
         with: { parts: "${{ matrix.parts }}" }
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
@@ -497,7 +498,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -513,13 +514,13 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -722,13 +723,13 @@ jobs:
         with: { allow-preinstalled: 'true' }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name != 'merge_group'
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name == 'merge_group'
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -738,13 +739,13 @@ jobs:
         if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
-      - if: github.event_name != 'merge_group'
+      - if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
-      - if: github.event_name == 'merge_group'
+      - if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -1969,6 +1970,15 @@ jobs:
             /pion/tools/codecgen/pion.toml
             /pion/**/pion.toml
             /pion/**/tests/**
+            /pion/**/test/**/*.ts
+            /pion/**/test/**/*.mts
+            /pion/**/test/**/*.cts
+            /pion/**/test/**/*.js
+            /pion/**/test/**/*.mjs
+            /pion/**/test/**/*.cjs
+            /pion/**/test/**/*.rs
+            /pion/**/test/**/*.pion
+            /pion/**/test/**/*.c
             /pion/app/TOOLCHAIN*
             /pion/app/native
             /pion/client-core/packages/core_abi/native
@@ -2809,7 +2819,32 @@ jobs:
           key: ${{ steps.native-keys.outputs.key }}
       # (without the app's page: the pure-Pion web app is pion-ui.yml's pion-app-web-build's on a branch)
       - name: deploy.py --dry-run
-        run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
+        run: |
+          public_parts=""
+          for part in ${{ needs.plan.outputs.parts }}; do
+            case "$part" in
+              api|admin) continue ;;
+              *) public_parts="$public_parts $part" ;;
+            esac
+          done
+          if [ '${{ needs.plan.outputs.relay }}' = true ]; then
+            case " $public_parts " in
+              *" relay "*) ;;
+              *) public_parts="$public_parts relay" ;;
+            esac
+          fi
+          public_parts="${public_parts# }"
+          if [ -z "$public_parts" ]; then
+            if [ '${{ needs.plan.outputs.bundle_deploy }}' = true ]; then
+              public_parts="preview status"
+            elif [ '${{ needs.plan.outputs.api }}' = true ] || printf ' %s ' '${{ needs.plan.outputs.parts }}' | grep -q ' admin '; then
+              echo "only enterprise api/admin selected (deployed via deploy-enterprise)"
+              exit 0
+            else
+              public_parts="preview status"
+            fi
+          fi
+          sh .github/deploy.sh --dry-run $public_parts
 
   # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
@@ -2972,13 +3007,13 @@ jobs:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Record job start time
         run: |
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
@@ -3426,7 +3461,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -3980,7 +4015,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -4033,6 +4068,8 @@ jobs:
           rm -f "$pid_file" "$dir_file" "$name_file" "$dev_file" "$rc_file" "$rc_file.tmp" "$dev_file.tmp" "$elapsed_file" "$elapsed_file.tmp" "$log_file"
           # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
           # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          # A hosted Mac keeps its disk, ready or half made: GitHub deletes that Mac after the job, and macOS can take
+          # minutes over an unmount.
           if [ "$(uname -s)" != "Darwin" ] || ! command -v hdiutil >/dev/null 2>&1 || ! command -v diskutil >/dev/null 2>&1; then
             exit 0
           fi
@@ -4050,7 +4087,7 @@ jobs:
               ram_dev=
               cleanup_bg() {
                 trap "" INT TERM
-                if [ "$rc" -ne 0 ]; then
+                if [ "$rc" -ne 0 ] && [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
                   diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
                   diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
                   if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; fi
@@ -4422,6 +4459,8 @@ jobs:
             if [ -s "$ram_pid_file" ] && [ ! -f "$ram_rc_file" ]; then
               stop_tree "$(cat "$ram_pid_file")" || true
             fi
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4474,6 +4513,8 @@ jobs:
               echo "station-host-macos-sessions: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-sessions: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -4484,7 +4525,7 @@ jobs:
           export TMPDIR="$job_tmp"
           t_run0=$(date +%s)
           last_hb=$t_run0
-          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 2 --run-jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           while kill -0 "$test_pid" 2>/dev/null; do
             sleep 1
             now_s=$(date +%s)
@@ -4570,7 +4611,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -4594,7 +4635,7 @@ jobs:
           path: ~/.cache/pion-reach/host-sessions-darwin-arm64
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-sessions
         run: &hfs-ram-stop-run |
@@ -4895,14 +4936,16 @@ jobs:
           ram_dev=
           ram_mounted=0
           job_tmp=
-          p_bin= p_hc= p_pa= p_hr_b= p_pt_b= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
+          p_bin= p_hc= p_pa= p_hr_b= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
-            stop_tree "$p_bin" "$p_hc" "$p_pa" "$p_hr_b" "$p_pt_b" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
+            stop_tree "$p_bin" "$p_hc" "$p_pa" "$p_hr_b" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
             if [ -n "$ram_pid" ] && [ ! -f "$ram_rc_file" ]; then
               stop_tree "$ram_pid" || true
             fi
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4955,6 +4998,8 @@ jobs:
               echo "station-host-macos-build: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-build: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -4965,10 +5010,10 @@ jobs:
           export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
           # Phase 1: build release host_main and all 6 debug contract/integration binaries with per-binary timings.
-          # Build host_connects/tests first to warm shared debug CAS crates without lock contention, then build
-          # upkeep/runtime/streams on lane A and hub_rig followed by host_mesh/integration on lane B. Start hub_rig's
-          # 4 shards as soon as BOTH release host_main and hub_rig finish so hub_rig overlaps the remaining debug
-          # build tail instead of waiting for it; the other suites wait for all compilers to exit.
+          # Build hub_rig first (its deps cover nearly the full shared debug crate set) to warm CAS without lock
+          # contention, then build upkeep/runtime/streams/host_mesh on lane A and host_connects/tests on lane B.
+          # Start hub_rig's 4 shards as soon as BOTH release host_main and hub_rig finish so hub_rig overlaps the
+          # remaining debug build tail instead of waiting for it; the other suites wait for all compilers to exit.
           launch_hub_rig() {
             t_hr_start=$(date +%s)
             echo "station-host-macos-build: phase2 hub-rig started at +$(( t_hr_start - t_p1 ))s"
@@ -4994,16 +5039,15 @@ jobs:
           (
             set -euo pipefail
             t_b=$(date +%s)
-            PION_NO_PROVENANCE=1 pionc build pion/station-host/host_connects/tests -o "$hc_bin"
-            echo "station-host-macos-build: phase1 hc_bin in $(( $(date +%s) - t_b ))s"
-          ) & p_hc=$!
+            PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+            echo "station-host-macos-build: phase1 hub_rig_bin in $(( $(date +%s) - t_b ))s"
+          ) & p_hr_b=$!
           brc=0
           brc_bin=0
-          brc_hc=0
           brc_hr=0
-          wait "$p_hc" || { echo "FAILED: build host_connects/tests"; brc=1; brc_hc=1; }
-          p_hc=
-          if [ "$brc_hc" -eq 0 ]; then
+          wait "$p_hr_b" || { echo "FAILED: build tests/hub_rig"; brc=1; brc_hr=1; }
+          p_hr_b=
+          if [ "$brc_hr" -eq 0 ]; then
             (
               set -euo pipefail
               t_b=$(date +%s)
@@ -5015,23 +5059,16 @@ jobs:
               t_b=$(date +%s)
               PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/streams -o "$st_bin"
               echo "station-host-macos-build: phase1 st_bin in $(( $(date +%s) - t_b ))s"
+              t_b=$(date +%s)
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+              echo "station-host-macos-build: phase1 pt_bin in $(( $(date +%s) - t_b ))s"
             ) & p_pa=$!
             (
               set -euo pipefail
               t_b=$(date +%s)
-              PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-              echo "station-host-macos-build: phase1 hub_rig_bin in $(( $(date +%s) - t_b ))s"
-            ) & p_hr_b=$!
-            wait "$p_hr_b" || { echo "FAILED: build tests/hub_rig"; brc=1; brc_hr=1; }
-            p_hr_b=
-            if [ "$brc_hr" -eq 0 ]; then
-              (
-                set -euo pipefail
-                t_b=$(date +%s)
-                PION_NO_PROVENANCE=1 pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
-                echo "station-host-macos-build: phase1 pt_bin in $(( $(date +%s) - t_b ))s"
-              ) & p_pt_b=$!
-            fi
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/host_connects/tests -o "$hc_bin"
+              echo "station-host-macos-build: phase1 hc_bin in $(( $(date +%s) - t_b ))s"
+            ) & p_hc=$!
           fi
           wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; brc_bin=1; }
           p_bin=
@@ -5040,16 +5077,16 @@ jobs:
             file "$binary" | grep -E 'Mach-O 64-bit executable arm64' || { brc=1; brc_bin=1; }
             python3 -c 'import gzip, sys; d = gzip.open(sys.argv[1], "rt", errors="replace").read(); sys.exit(0 if "pion_rt_allocator_slab_sample" in d else 1)' "$RUNNER_TEMP/symmaps/station-pion-darwin-arm64.nm.gz" || { brc=1; brc_bin=1; }
           fi
-          if [ "$brc_bin" -eq 0 ] && [ "$brc_hc" -eq 0 ] && [ "$brc_hr" -eq 0 ]; then
+          if [ "$brc_bin" -eq 0 ] && [ "$brc_hr" -eq 0 ]; then
             launch_hub_rig
           fi
           if [ -n "$p_pa" ]; then
-            wait "$p_pa" || { echo "FAILED: build upkeep/runtime/streams"; brc=1; }
+            wait "$p_pa" || { echo "FAILED: build upkeep/runtime/streams/host_mesh"; brc=1; }
             p_pa=
           fi
-          if [ -n "$p_pt_b" ]; then
-            wait "$p_pt_b" || { echo "FAILED: build host_mesh/integration"; brc=1; }
-            p_pt_b=
+          if [ -n "$p_hc" ]; then
+            wait "$p_hc" || { echo "FAILED: build host_connects/tests"; brc=1; }
+            p_hc=
           fi
           if [ "$brc" -ne 0 ]; then
             if [ -n "$p_hr" ]; then
@@ -5188,7 +5225,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-build
         run: *hfs-ram-stop-run
@@ -5311,6 +5348,9 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
@@ -5854,6 +5894,9 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
@@ -7634,8 +7677,12 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
       - name: Build (the beta Windows app), started
         id: started
@@ -7644,10 +7691,12 @@ jobs:
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
+          nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" "$LLVM" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
           # On a miss, wait for the first build and reuse its library and runtime.
@@ -7656,7 +7705,7 @@ jobs:
             mkdir -p "$M"
             touch "$M/started"
             STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
-              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+              nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
             cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
           fi
       # Cache the compiled setup-bare.exe by exact source hash (shared with preview.yml's windows job); intentionally
@@ -7738,6 +7787,7 @@ jobs:
                   export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_x64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
                 fi
               fi
+              [ -z "${VS_LLVM_DIR:-}" ] || export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
               bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win
             ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
             monoid=$!
@@ -8042,11 +8092,15 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
@@ -8056,9 +8110,11 @@ jobs:
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+          nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
           # On a miss, wait for the first build and reuse its library and runtime.
           if [ "${MONOID_CI:-}" = on ] && [ "${MQ_PREBUILT_HIT:-}" = true ]; then
@@ -8066,7 +8122,7 @@ jobs:
             mkdir -p "$M"
             touch "$M/started"
             STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
-              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+              nohup bash -c 'export PATH="$2:$PATH"; STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" "$LLVM" > /dev/null 2>&1 &
             cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
           fi
       # Cache compiled x64 + arm64 setup-bare.exe by exact source hash (shared with preview.yml's windows-arm64; includes
@@ -8146,6 +8202,7 @@ jobs:
                   export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_arm64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
                 fi
               fi
+              [ -z "${VS_LLVM_DIR:-}" ] || export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
               bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win-arm64
             ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
             monoid=$!

@@ -1,0 +1,119 @@
+// Batched guarded upserts for `profile_row` during `kept_stations_for_profiles` Phase 2.
+
+import "base_codec"
+import "sql"
+
+/// Max rows per batched `profile_row` upsert (5 params/row + 1 key param = 996 <= SQLite's 999 bound).
+let PROFILE_ROW_PUT_ROWS : Int = 199
+
+fn profile_rows_batch_sql(n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(PROFILE_ROW_INSERT)
+  sb.write_string("WITH v(address,profiled,profiled_rev,meta,rows) AS (VALUES ")
+  for i in 0..<n {
+    if i > 0 { sb.write_char(',') }
+    sb.write_string("(?,?,?,?,?)")
+  }
+  sb.write_string(") SELECT s.address,?,v.profiled,s.profiled_rev,v.meta,v.rows FROM v JOIN station_part_profiles s ON s.address=v.address AND s.profiled_rev=v.profiled_rev WHERE true")
+  sb.write_string(PROFILE_ROW_UPSERT_TAIL)
+  sb.to_string()
+}
+
+fn profile_rows_verify_sql(n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("WITH v(address,profiled,profiled_rev) AS (VALUES ")
+  for i in 0..<n {
+    if i > 0 { sb.write_char(',') }
+    sb.write_string("(?,?,?)")
+  }
+  sb.write_string(") SELECT r.address FROM v JOIN profile_row r ON r.address=v.address AND r.key=? AND r.profiled=v.profiled AND r.profiled_rev=v.profiled_rev JOIN station_part_profiles s ON s.address=r.address AND s.profiled_rev=r.profiled_rev")
+  sb.to_string()
+}
+
+/// Write `pending_inserts` into `profile_row`, batching rows with explicit `meta` via a single VALUES CTE join
+/// against `station_part_profiles` (falling back to one batched verify SELECT only when `changes < batch.len()`).
+/// Returns the set of addresses whose rows are committed at the requested revision.
+fn profile_rows_put(
+  db : sql::Sql,
+  run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int],
+  key : String,
+  pending : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])],
+) -> sql::SqlResult[Map[String, Bool]] {
+  let kept : Map[String, Bool] = Map::new()
+  let with_meta : Array[(String, String, String, base_codec::Json, String)] = []
+  for entry in pending {
+    let (address, rows_json, digest, rev, _, meta, _) = entry
+    match meta {
+      Some(m) => with_meta.push((address, rows_json, digest, rev, m))
+      None => {
+        let (stmt, args) = profile_row_write(address, key, digest, sql::param_of_json(rev), rows_json, None)
+        let ok = match run(stmt, args) {
+          sql::SqlResult::Ok(n) if n > 0 => true
+          sql::SqlResult::Ok(_) => match db.all(
+            "SELECT 1 FROM profile_row r JOIN station_part_profiles s ON s.address = r.address AND s.profiled_rev = r.profiled_rev WHERE r.address = ? AND r.key = ? AND r.profiled = ? AND r.profiled_rev = ?",
+            params=[base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(digest), rev],
+          ) {
+            sql::SqlResult::Ok(rs) => rs.length() > 0
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        if ok { kept.set(address, true) }
+      }
+    }
+  }
+  let mut at = 0
+  while at < with_meta.length() {
+    let n = if with_meta.length() - at < PROFILE_ROW_PUT_ROWS { with_meta.length() - at } else { PROFILE_ROW_PUT_ROWS }
+    let (address0, rows_json0, digest0, rev0, m0) = with_meta[at]
+    if n == 1 {
+      let (stmt, args) = profile_row_write(address0, key, digest0, sql::param_of_json(rev0), rows_json0, Some(m0))
+      let ok = match run(stmt, args) {
+        sql::SqlResult::Ok(c) if c > 0 => true
+        sql::SqlResult::Ok(_) => match db.all(
+          "SELECT 1 FROM profile_row r JOIN station_part_profiles s ON s.address = r.address AND s.profiled_rev = r.profiled_rev WHERE r.address = ? AND r.key = ? AND r.profiled = ? AND r.profiled_rev = ?",
+          params=[base_codec::json_str(address0), base_codec::json_str(key), base_codec::json_str(digest0), rev0],
+        ) {
+          sql::SqlResult::Ok(rs) => rs.length() > 0
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if ok { kept.set(address0, true) }
+      at += 1
+      continue
+    }
+    let ps : Array[sql::SqlParam] = Array::with_capacity(n * 5 + 1)
+    for i in at..<(at + n) {
+      let (address, rows_json, digest, rev, m) = with_meta[i]
+      ps.push(sql::SqlParam::Text(address))
+      ps.push(sql::SqlParam::Text(digest))
+      ps.push(sql::param_of_json(rev))
+      ps.push(sql::SqlParam::Text(m))
+      ps.push(sql::SqlParam::Text(rows_json))
+    }
+    ps.push(sql::SqlParam::Text(key))
+    let changed = match run(profile_rows_batch_sql(n), ps) {
+      sql::SqlResult::Ok(c) => c
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if changed == n {
+      for i in at..<(at + n) { kept.set(with_meta[i].0, true) }
+    } else {
+      let vp : Array[base_codec::Json] = Array::with_capacity(n * 3 + 1)
+      for i in at..<(at + n) {
+        let (address, _, digest, rev, _) = with_meta[i]
+        vp.push(base_codec::json_str(address))
+        vp.push(base_codec::json_str(digest))
+        vp.push(rev)
+      }
+      vp.push(base_codec::json_str(key))
+      match db.all(profile_rows_verify_sql(n), params=vp) {
+        sql::SqlResult::Ok(rs) => { for r in rs { kept.set(sql::col_text(r, 0), true) } }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    at += n
+  }
+  sql::SqlResult::Ok(kept)
+}

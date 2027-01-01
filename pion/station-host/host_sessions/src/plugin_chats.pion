@@ -58,7 +58,11 @@ fn plugin_chats_sweep(db : sql_db::Db, plugins : Option[host_plugins::PluginTool
       Err(_) => ()
     }
   }
-  match db.exec(PLUGIN_CHATS_SCHEMA) { Ok(_) => (); Err(_) => return }
+  match db.has_schema("table", "plugin_chats") {
+    Ok(true) => ()
+    Ok(false) => match db.exec(PLUGIN_CHATS_SCHEMA) { Ok(_) => (); Err(_) => return }
+    Err(_) => return
+  }
   let held : Array[host_plugins::ChatBinding] = []
   for row in db.all("SELECT session,plugin,ws,member,lang FROM plugin_chats ORDER BY at,session,plugin", []).unwrap_or([]) {
     let b = host_plugins::ChatBinding::{ session: text_column(row, "session"), plugin: text_column(row, "plugin"), ws: text_column(row, "ws"), member: text_column(row, "member"), lang: text_column(row, "lang") }
@@ -218,7 +222,7 @@ fn plugin_chat_bound(db : sql_db::Db, tools : host_plugins::PluginTools, b : hos
 fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Unit {
   match word {
     Wake(session, plugin, text) => match plugin_tools_of(owner) {
-      Some(t) if t.bound.may_wake(session, plugin, text) && rung_again(owner, session, text, now_ms).is_none() => owner.notices.keep(session, text, now_ms)
+      Some(t) if t.bound.may_wake(session, plugin, text) => wake_stopping(owner, session, text, now_ms)
       _ => ()
     }
     _ => { let _ = plugin_chat_said(db, owner, word, now_ms) }
@@ -233,11 +237,22 @@ fn wake_with(db : sql_db::Db, owner : TurnOwner, session : String, text : String
   }
 }
 
-// One that waits already is that one: whether it is told anew by this (notices_rest.pion), None where none waits. One a running
-// turn was written is none: its agent may have read what it was woken for already, and would never hear of what came since.
+/// `wake_with` as the station stops: `text` is handed on with the other notices.
+fn wake_stopping(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Unit {
+  if rung_again(owner, session, text, now_ms).is_none() { owner.notices.keep(session, text, now_ms) }
+}
+
+// What rings again is the notice of the last time still, so its agent is told once whatever becomes of that one. Whether that is told anew
+// by this (None: there is none). One that waits already is told anew only where it rested (notices_rest.pion). One that a turn has always is,
+// and waits again: its agent may have read what it was woken for already, and would never hear of what came since.
 fn rung_again(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Option[Bool] {
-  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) {
-    if note.text == text { return Some(owner.notices.told_again(session, note, now_ms)) }
-  }
+  let (notices, run) = (owner.notices, owner.active.get(session))
+  // (so has it what was written into it and is yet to be answered: Vibe says that it read a write before it answers that)
+  let sent = match run { Some(r) if !r.opening && r.pending is Some(p) => p.notices_upto; _ => 0L }
+  for n in fresh_notices(run, notices.pending.get(session).unwrap_or([])) { if n.id > sent && n.text == text { return Some(notices.told_again(session, n, now_ms)) } }
+  let had = notices.unread_here(session, read=true)
+  // (one that is kept nowhere is of the turn that read it alone, which may give it back: failed_input_requeue.pion)
+  if run is Some(r) && owner.failover.turn_deliveries.get(session) is Some(l) && l.turn == r.turn { for b in l.batches { for n in b.notices { had.push(n) } } }
+  for n in had { if n.text == text { notices.waits_anew(session, n, now_ms); return Some(true) } }
   None
 }

@@ -1,0 +1,16 @@
+// Small pure stepped-backoff helper for built-in connect plugin restarts.
+// Never spawns threads or sleeps; callers wait on the returned delay with a cancellable token.
+
+pub let BUILTIN_BACKOFF_STEPS_MS : ImmArray[Int64] = [1000L, 2000L, 5000L, 15000L, 30000L, 60000L]
+
+/// Returns the backoff delay (ms) for 1-indexed failure attempt `attempts`.
+pub fn builtin_stepped_backoff_ms(attempts : Int) -> Int64 {
+  let n = BUILTIN_BACKOFF_STEPS_MS.length()
+  if attempts <= 1 {
+    BUILTIN_BACKOFF_STEPS_MS[0]
+  } else if attempts >= n {
+    BUILTIN_BACKOFF_STEPS_MS[n - 1]
+  } else {
+    BUILTIN_BACKOFF_STEPS_MS[attempts - 1]
+  }
+}

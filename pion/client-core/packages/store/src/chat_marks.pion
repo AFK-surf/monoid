@@ -5,15 +5,65 @@ import "base_codec"
 pub let CHAT_MARKS_ROW : String = "chat_marks_row"
 pub let MARKS_ROW_PENDING_MOST : Int = 1024
 let MARKS_ROW_KEYS : Array[String] = ["id", "session", "thread", "origin", "title", "named", "autoTitle", "archived", "opener", "mine", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last", "creator", "state", "unsent"]
+let MARKS_LAST_KEYS : Array[String] = ["seq", "authorKind"]
+let MARKS_AGENT_KEYS : Array[String] = ["key", "process", "startFailed", "pending", "lastActiveAt", "watch", "lastTurn"]
+let MARKS_TURN_KEYS : Array[String] = ["ending", "declared", "outcome", "detail", "need", "waitFor", "waitWatch", "startedAt", "endedAt"]
+let MARKS_HOLDER_KEYS : Array[String] = ["seq", "dismissed", "text", "card", "message", "decider", "options"]
+let MARKS_MSG_KEYS : Array[String] = ["seq", "authorKind", "author", "createdAt", "editedAt", "text"]
+let MARKS_CARD_KEYS : Array[String] = ["type", "title", "multiple", "assignee", "login", "options", "questions", "mcpServer", "retire", "move", "vault", "vaultAsk", "adb", "phoneAsk", "rig", "rigAsk", "password", "passwordAsk", "signin", "signinAsk", "plugin", "pluginAsk", "enroll", "enrollAsk", "folderOrganize", "folderOrganizeAsk"]
+let MARKS_OPT_KEYS : Array[String] = ["label", "detail", "recommended"]
 
 fn marks_row_ready(names : Map[String, Bool]) -> Bool {
   names.contains(CHAT_MARKS_ROW) && names.contains("chat_marks_row_drop_ins") && names.contains("chat_marks_row_drop_upd") && names.contains("chat_marks_row_drop_del")
 }
 
+/// True when `ddl` declares a SQLite `WITHOUT ROWID` table (ASCII case-insensitive, any whitespace between words).
+pub fn sql_has_without_rowid(ddl : String) -> Bool {
+  let n = ddl.length()
+  let mut i = 0
+  let is_ws = fn(u : Int) -> Bool { u == 32 || u == 9 || u == 10 || u == 13 || u == 12 }
+  let match_word = fn(at : Int, word : String) -> Bool {
+    let wlen = word.length()
+    if at + wlen > n { return false }
+    for j in 0..<wlen {
+      let mut u = ddl.code_unit_at(at + j)
+      if u >= 65 && u <= 90 { u += 32 }
+      if u != word.code_unit_at(j) { return false }
+    }
+    true
+  }
+  while i < n {
+    if match_word(i, "without") {
+      let mut j = i + 7
+      if j < n && is_ws(ddl.code_unit_at(j)) {
+        while j < n && is_ws(ddl.code_unit_at(j)) { j += 1 }
+        if match_word(j, "rowid") {
+          let end = j + 5
+          let before_ok = i == 0 || !((ddl.code_unit_at(i - 1) >= 48 && ddl.code_unit_at(i - 1) <= 57) || (ddl.code_unit_at(i - 1) >= 65 && ddl.code_unit_at(i - 1) <= 90) || (ddl.code_unit_at(i - 1) >= 97 && ddl.code_unit_at(i - 1) <= 122) || ddl.code_unit_at(i - 1) == 95)
+          let after_ok = end == n || !((ddl.code_unit_at(end) >= 48 && ddl.code_unit_at(end) <= 57) || (ddl.code_unit_at(end) >= 65 && ddl.code_unit_at(end) <= 90) || (ddl.code_unit_at(end) >= 97 && ddl.code_unit_at(end) <= 122) || ddl.code_unit_at(end) == 95)
+          if before_ok && after_ok { return true }
+        }
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+/// Normal rowid table so binary search on `PRIMARY KEY (station, id)` never touches overflow pages under
+/// `SQLITE_DIRECT_OVERFLOW_READ` (legacy `WITHOUT ROWID` caused `O(log N) * overflow` uncached reads per lookup).
+pub fn sql_create_chat_marks_row() -> String {
+  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id));"
+}
+
+pub fn sql_rebuild_chat_marks_row() -> String {
+  "DROP TABLE IF EXISTS chat_marks_row;" + sql_create_chat_marks_row()
+}
+
 pub fn sql_ensure_chat_marks_row() -> String {
   // REPLACE can remove a marked row without firing a delete trigger.
-  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)) WITHOUT ROWID;" +
-  "DELETE FROM chat_marks_row;" +
+  "DROP TABLE IF EXISTS chat_marks_row;" +
+  sql_create_chat_marks_row() +
   marks_drop_defs(false).join(";").replace("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS ") + ";"
 }
 
@@ -75,8 +125,341 @@ fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
   if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }
 }
 
-/// The record's `MARKS_ROW_KEYS` alone, in its order (a key said twice: where first, as last said), or the text as it
-/// is where it is no object: the rest only checked, never built (a chat's `opened` alone can be tens of KB).
+/// Rebuild a legacy `WITHOUT ROWID` `chat_marks_row` as a rowid table while preserving `chat_marks_sum` and triggers.
+fn rebuild_chat_marks_row(db : sql::Sql) -> Unit {
+  let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_rebuild_chat_marks_row()) })
+  if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+}
+
+fn marks_pick_obj(v : base_codec::Json, keys : Array[String]) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if keys.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => v
+  }
+}
+
+fn marks_has_non_empty_str(v : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Str(s)) => s.trim().length() > 0
+    _ => false
+  }
+}
+
+/// Truncate at the first `\n` once an ASCII non-whitespace byte (`0x21..=0x7E`) appeared on that line.
+/// Preserves exact parity with `decision_first_line` including Unicode whitespace and trailing `\r`.
+fn marks_trim_first_nonblank_line(text : String) -> String {
+  let n = text.length()
+  let mut i = 0
+  let mut saw_other = false
+  let mut saw_ascii_non_ws = false
+  while i < n {
+    let b = text.code_unit_at(i)
+    if b == 10 {
+      if saw_ascii_non_ws { return text.slice(0, i) }
+      if saw_other { return text }
+      i += 1
+      continue
+    }
+    if b >= 33 && b <= 126 {
+      saw_ascii_non_ws = true
+    } else if b != 9 && b != 13 && b != 32 {
+      saw_other = true
+    }
+    i += 1
+  }
+  text
+}
+
+fn slim_marks_agent(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if !MARKS_AGENT_KEYS.contains(f.0) { continue }
+        if f.0 == "watch" {
+          let w = match f.1 {
+            base_codec::Json::Obj(_) => marks_pick_obj(f.1, ["names"])
+            _ => f.1
+          }
+          kept.push((f.0, w))
+        } else if f.0 == "lastTurn" {
+          let lt = match f.1 {
+            base_codec::Json::Obj(tfs) => {
+              let is_failed = match base_codec::json_get(f.1, "outcome") {
+                Some(base_codec::Json::Str("failed")) => true
+                _ => false
+              }
+              let tkept : Array[(String, base_codec::Json)] = []
+              for tf in tfs {
+                if !MARKS_TURN_KEYS.contains(tf.0) { continue }
+                if tf.0 == "detail" && !is_failed { continue }
+                tkept.push(tf)
+              }
+              base_codec::json_obj(tkept)
+            }
+            _ => f.1
+          }
+          kept.push((f.0, lt))
+        } else {
+          kept.push(f)
+        }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => v
+  }
+}
+
+/// True when `v` has a non-blank string `label` (matching `quick_options` filtering out unlabelled options).
+fn marks_opt_has_label(o : base_codec::Json) -> Bool {
+  match o {
+    base_codec::Json::Obj(_) => marks_has_non_empty_str(o, "label")
+    _ => false
+  }
+}
+
+/// Trim `detail` while keeping exact `quick_detail(detail.trim())` parity (including `"…"` when non-whitespace
+/// follows the 60th UTF-16 unit after a run of spaces). Leaves `detail` uncut if head or tail whitespace is ambiguous.
+fn marks_trim_detail(detail : String) -> String {
+  let bs = detail.to_bytes()
+  let n = bs.length()
+  let mut start = 0
+  while start < n {
+    let b = bs[start].to_int()
+    if b == 32 || b == 9 || b == 10 || b == 13 || b == 12 {
+      start += 1
+    } else if b == 0xC2 && start + 1 < n && bs[start + 1].to_int() == 0xA0 {
+      start += 2
+    } else if b == 0xE3 && start + 2 < n && bs[start + 1].to_int() == 0x80 && bs[start + 2].to_int() == 0x80 {
+      start += 3
+    } else if b < 32 || b >= 0x7F {
+      // Other non-ASCII or control byte at head: leave uncut so Unicode whitespace parity with `trimmed_str` stays exact.
+      return detail
+    } else {
+      break
+    }
+  }
+  let mut end = n
+  while end > start {
+    let b = bs[end - 1].to_int()
+    if b == 32 || b == 9 || b == 10 || b == 13 || b == 12 { end -= 1 } else { break }
+  }
+  let mut units = 0
+  let mut i = start
+  while i < end && units < 60 {
+    let b = bs[i].to_int()
+    let (step, u) = if b < 0x80 { (1, 1) } else if b < 0xE0 { (2, 1) } else if b < 0xF0 { (3, 1) } else { (4, 2) }
+    units += u
+    i += step
+  }
+  if units > 60 { return detail.slice(start, i) }
+  if units == 60 && i < end {
+    let last_b = bs[end - 1].to_int()
+    if last_b >= 33 && last_b <= 126 {
+      return detail.slice(start, i) + "x"
+    }
+    let mut j = i
+    while j < end {
+      let b = bs[j].to_int()
+      if b == 32 || b == 9 || b == 10 || b == 13 || b == 12 {
+        j += 1
+      } else if b == 0xC2 && j + 1 < end && bs[j + 1].to_int() == 0xA0 {
+        j += 2
+      } else if b == 0xE3 && j + 2 < end && bs[j + 1].to_int() == 0x80 && bs[j + 2].to_int() == 0x80 {
+        j += 3
+      } else if (b >= 33 && b <= 126) || b >= 0xF0 || (b >= 0xE4 && b <= 0xE9) {
+        return detail.slice(start, i) + "x"
+      } else {
+        return detail
+      }
+    }
+  }
+  detail
+}
+
+fn slim_marks_options(v : base_codec::Json) -> Option[base_codec::Json] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      // `quick_options` skips entries without a trimmed non-empty label and rejects > 4 valid options.
+      let outs : Array[base_codec::Json] = []
+      let mut too_many = false
+      for o in xs {
+        if !marks_opt_has_label(o) { continue }
+        if outs.length() >= 4 {
+          too_many = true
+          break
+        }
+        match o {
+          base_codec::Json::Obj(ofs) => {
+            let okept : Array[(String, base_codec::Json)] = []
+            for of in ofs {
+              if !MARKS_OPT_KEYS.contains(of.0) { continue }
+              if of.0 == "detail" {
+                match of.1 {
+                  base_codec::Json::Str(ds) => okept.push((of.0, base_codec::json_str(marks_trim_detail(ds))))
+                  _ => okept.push(of)
+                }
+              } else {
+                okept.push(of)
+              }
+            }
+            outs.push(base_codec::json_obj(okept))
+          }
+          _ => outs.push(o)
+        }
+      }
+      if !too_many && outs.length() > 0 { Some(base_codec::json_arr(outs)) } else { None }
+    }
+    _ => Some(v)
+  }
+}
+
+fn slim_marks_card(v : base_codec::Json) -> (base_codec::Json, Bool) {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let has_title = marks_has_non_empty_str(v, "title")
+      let ctype = match base_codec::json_get(v, "type") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let is_questions = ctype == "questions"
+      let is_multiple = match base_codec::json_get(v, "multiple") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      let keep_options = ctype == "options" && !is_multiple
+      let mut has_q0 = false
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if !MARKS_CARD_KEYS.contains(f.0) { continue }
+        if f.0 == "options" {
+          if keep_options {
+            match slim_marks_options(f.1) {
+              Some(opts) => kept.push((f.0, opts))
+              None => ()
+            }
+          }
+        } else if f.0 == "questions" {
+          if is_questions {
+            match f.1 {
+              base_codec::Json::Arr(xs) if xs.length() > 0 => {
+                let q0 = marks_pick_obj(xs[0], ["question"])
+                if marks_has_non_empty_str(q0, "question") { has_q0 = true }
+                kept.push((f.0, base_codec::json_arr([q0])))
+              }
+              _ => kept.push(f)
+            }
+          }
+        } else {
+          kept.push(f)
+        }
+      }
+      (base_codec::json_obj(kept), has_title || has_q0)
+    }
+    _ => (v, false)
+  }
+}
+
+fn slim_marks_holder(v : base_codec::Json, is_decision : Bool) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let has_text = match base_codec::json_get(v, "text") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+      let (card_is_obj, card_slim, card_has_summary) = match base_codec::json_get(v, "card") {
+        Some(c) => {
+          let is_obj = match c { base_codec::Json::Obj(_) => true; _ => false }
+          let (cs, hs) = slim_marks_card(c)
+          (is_obj, cs, hs)
+        }
+        None => (false, base_codec::json_null(), false)
+      }
+      let drop_msg_text = has_text || card_has_summary
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if !MARKS_HOLDER_KEYS.contains(f.0) { continue }
+        if f.0 == "card" {
+          kept.push((f.0, card_slim))
+        } else if f.0 == "options" {
+          // Legacy `decision` without a nested `card` object synthesizes `{"type":"options","options":opts}` in `card_of_row`.
+          if is_decision && !card_is_obj {
+            match slim_marks_options(f.1) {
+              Some(opts) => kept.push((f.0, opts))
+              None => ()
+            }
+          }
+        } else if f.0 == "message" {
+          let m = match f.1 {
+            base_codec::Json::Obj(mfs) => {
+              let mkept : Array[(String, base_codec::Json)] = []
+              for mf in mfs {
+                if !MARKS_MSG_KEYS.contains(mf.0) { continue }
+                if mf.0 == "text" {
+                  if drop_msg_text { continue }
+                  match mf.1 {
+                    base_codec::Json::Str(s) => mkept.push((mf.0, base_codec::json_str(marks_trim_first_nonblank_line(s))))
+                    _ => mkept.push(mf)
+                  }
+                } else {
+                  mkept.push(mf)
+                }
+              }
+              base_codec::json_obj(mkept)
+            }
+            _ => f.1
+          }
+          kept.push((f.0, m))
+        } else {
+          kept.push(f)
+        }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => v
+  }
+}
+
+fn slim_marks_field(key : String, value : base_codec::Json) -> base_codec::Json {
+  match key {
+    "last" => marks_pick_obj(value, MARKS_LAST_KEYS)
+    "agents" => match value {
+      base_codec::Json::Arr(xs) => {
+        let out : Array[base_codec::Json] = []
+        for a in xs { out.push(slim_marks_agent(a)) }
+        base_codec::json_arr(out)
+      }
+      _ => value
+    }
+    "card" | "need" => slim_marks_holder(value, false)
+    "decision" => slim_marks_holder(value, true)
+    _ => value
+  }
+}
+
+fn slim_marks_obj(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if MARKS_ROW_KEYS.contains(f.0) {
+          base_codec::json_obj_set(kept, f.0, slim_marks_field(f.0, f.1))
+        }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => v
+  }
+}
+
+/// The record's `MARKS_ROW_KEYS` alone (with nested sub-objects slimmed to what marks reads), in its order
+/// (a key said twice: where first, as last said), or the text as it is where it is no object.
 pub fn chat_marks_slim_json(raw_json : String) -> String {
   match chat_marks_slim_parsed(raw_json) {
     Some(slim) => base_codec::json_stringify(slim)
@@ -87,21 +470,15 @@ pub fn chat_marks_slim_json(raw_json : String) -> String {
 /// `chat_marks_slim_json`'s record before it is written out: what reading its text again would give, `None` where it
 /// keeps the text as it is. A reader of a missed row takes it as it is, so nothing is written out and read back.
 pub fn chat_marks_slim_parsed(raw_json : String) -> Option[base_codec::Json] {
-  base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS)
+  match base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS) {
+    Some(v) => Some(slim_marks_obj(v))
+    None => None
+  }
 }
 
-/// Use the same key order and duplicate handling as json_parse_fields without parsing opened again.
+/// Use the same key order, duplicate handling, and nested slimming as `chat_marks_slim_parsed` without parsing `opened` again.
 pub fn chat_marks_slim_from_json(v : base_codec::Json) -> String {
-  match v {
-    base_codec::Json::Obj(fields) => {
-      let kept : Array[(String, base_codec::Json)] = []
-      for f in fields {
-        if MARKS_ROW_KEYS.contains(f.0) { base_codec::json_obj_set(kept, f.0, f.1) }
-      }
-      base_codec::json_stringify(base_codec::json_obj(kept))
-    }
-    _ => base_codec::json_stringify(v)
-  }
+  base_codec::json_stringify(slim_marks_obj(v))
 }
 
 /// Restore the row dropped by the chat trigger in the same transaction. Unread lives outside chat.json.
@@ -132,8 +509,7 @@ struct MarksRowFill {
 // Hold only one snapshot. A write or rollback makes all queued fills obsolete.
 pub struct MarksRowPending {
   mut db : Option[sql::Sql]
-  mut gen : Int64
-  mut losses : Int64
+  guard_ : DbGuard
   mut sums : Array[(String, String, Int, String)]
   sums_idx : Map[String, Int]
   mut fills : Array[MarksRowFill]
@@ -141,7 +517,7 @@ pub struct MarksRowPending {
 }
 
 pub fn MarksRowPending::new() -> MarksRowPending {
-  MarksRowPending::{ db: None, gen: -1L, losses: -1L, fills: [], sums: [], sums_idx: Map::new(), seen: Map::new() }
+  MarksRowPending::{ db: None, guard_: DbGuard::new(["chat"], require_trusted=false, allow_read_only=true), fills: [], sums: [], sums_idx: Map::new(), seen: Map::new() }
 }
 
 pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
@@ -150,11 +526,12 @@ pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
   self.fills = []
   self.seen.clear()
   self.db = None
+  self.guard_.clear()
 }
 
 fn MarksRowPending::current(self : MarksRowPending, db : sql::Sql) -> Bool {
   match self.db {
-    Some(d) => physical_equal(db, d) && self.gen == db.table_generation("chat") && self.losses == db.soon_rollback_count()
+    Some(d) => physical_equal(db, d) && self.guard_.is_current(db)
     None => false
   }
 }
@@ -182,8 +559,7 @@ fn MarksRowPending::start_snapshot(self : MarksRowPending, db : sql::Sql) -> Uni
   if !self.current(db) {
     self.clear()
     self.db = Some(db)
-    self.gen = db.table_generation("chat")
-    self.losses = db.soon_rollback_count()
+    let _ = self.guard_.settle(db)
   }
 }
 
@@ -301,13 +677,13 @@ pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sq
   gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
   marks_noop : Bool = false) -> Unit {
   if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
-  let stood = match self.db {
-    Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
+  let same = match self.db {
+    Some(d) => physical_equal(d, db)
     None => false
   }
-  if !stood { return }
+  if !same || !self.guard_.carry(db, 0, gen_before, gen_after) { return }
   // Archived pages never write the live rows counted here.
-  if archived_only { self.gen = gen_after; return }
+  if archived_only { return }
   let keep_station_sums = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   let sums : Array[(String, String, Int, String)] = []
   for s in self.sums {
@@ -329,5 +705,4 @@ pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sq
   self.sums_idx.clear()
   for i, s in self.sums { self.sums_idx.set(s.0, i) }
   self.fills = fills
-  self.gen = gen_after
 }

@@ -152,7 +152,9 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.span_ways.clear()
   self.client_reports.relay_numbers.clear()
   self.client_reports.station_traces.clear()
+  self.client_reports.prev_round_at.clear()
   self.client_reports.refresh_unanswered = None
+  self.client_reports.drop_search_traces()
 }
 
 pub fn ClientCore::client_trace_generation(self : ClientCore) -> Int64 {
@@ -786,6 +788,7 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
 
 /// A new account uses the device's trace clock and shares its consent. Its spans stay with its own account.
 pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
+  self.client_reports.app_run = other.client_reports.app_run
   if !other.client_reports.enabled {
     return
   }

@@ -172,7 +172,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         let cv = fn() { cd_cv_of(item()) }
         if station == "hub" {
           sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
-            hub_connect_node(b, src, core, here, item, on_back)
+            hub_connect_node(b, src, core, here, item, on_back, tips)
           }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { hub_menu_node(a, src, core, here, item, on_back) }, head=fn(h) {
             hub_connect_head(h, src, core, here, item, stint, on_back)
           })
@@ -651,21 +651,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         // (what its choice lists, held while 更换 can be pressed and let go of as it goes or the page does, so the
         // choice opens on them whole: asked as the dialog opened, its list grew by them a frame or two later)
         src.lease_topic("connectCandidates", settings::connect_candidates_asked(signals::untracked(here), station, id)).bind_to(s)
-        let bound = fn() { match item() { Some(v) => v.bound; Option::None => Option::None } }
-        s.pick(fn() { bound() is Some(_) }, fn(r, has_bound) {
-          sf::link_row_node(r, fn() { sf::t("web-pages.connect.current") }, fn() {
-            match signals::untracked(bound) {
-              Some(bv) => (core.open_chat)(station, bv.key, bv.title_text)
-              Option::None => ()
-            }
-          }, value=fn() {
-            if has_bound {
-              match bound() { Some(bv) => bv.title_text; Option::None => "" }
-            } else {
-              sf::t("web-pages.connect.noSession")
-            }
-          }, goes=has_bound, loc="src/sfpages/connect.pion@stillfail")
-        }, loc="src/sfpages/connect.pion@stillfail")
+        cd_current_node(s, core, station, item)
         sf::link_row_node(s, fn() { sf::t("web-pages.connect.switch") }, fn() { cd_choose_dialog(core, signals::untracked(here), station, signals::untracked(item)) }, chevron=false, busy=binding, lost=failed_there(fn() { settings::failed_of(core, ["connect.bindSession"], bind_on) }), loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
     }, loc="src/sfpages/connect.pion@stillfail")
@@ -1100,6 +1086,28 @@ fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[core_bu
 }
 
 ///|
+/// The chat a single session's messages all go into, `item` as it is now: its title, opening it, on one line; none yet, so.
+/// Either under the row's own title, which a chat's name of any length would leave no room beside it.
+fn cd_current_node(s : view::View, core : settings::Core, station : String, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
+  let bound = fn() { match item() { Some(v) => v.bound; Option::None => Option::None } }
+  s.pick(fn() { bound() is Some(_) }, fn(r, has_bound) {
+    sf::link_row_node(r, fn() { sf::t("web-pages.connect.current") }, fn() { cd_open_chat(core, station, signals::untracked(bound)) }, note=fn() {
+      match bound() { Some(bv) => bv.title_text; Option::None => sf::t("web-pages.connect.noSession") }
+    }, note_cut=has_bound, goes=has_bound, loc="src/sfpages/connect.pion@stillfail")
+  }, loc="src/sfpages/connect.pion@stillfail")
+}
+
+///|
+/// Opens the chat of `session`, one of the connector's: on the station it says it is on (what Monoid Hub runs has them on
+/// several), else on the connector's own, `station`.
+fn cd_open_chat(core : settings::Core, station : String, session : Option[core_bus::TypedConnectSession]) -> Unit {
+  match session {
+    Some(s) => (core.open_chat)(s.station.unwrap_or(station), s.key, s.title_text)
+    Option::None => ()
+  }
+}
+
+///|
 /// Its latest sessions (ConnectSessions), `item` as it is now: each its title, how it is in a pill, when it was last
 /// active, opening its chat; five, the rest asked for (all shown as it was left, kept with its connect); none, that
 /// none came yet.
@@ -1124,7 +1132,7 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
       g.each(fn() {
         let s = sessions()
         if all.get() || s.length() <= cd_sessions_shown { s } else { collections::array_slice_clamp(s, 0, cd_sessions_shown) }
-      }, fn(s) { s.key }, fn(r, s) { cd_session_row_node(r, core, station, fn() { Some(s.get()) }) }, loc="src/sfpages/connect.pion@stillfail")
+      }, fn(s) { s.station.unwrap_or("") + "/" + s.key }, fn(r, s) { cd_session_row_node(r, core, station, fn() { Some(s.get()) }) }, loc="src/sfpages/connect.pion@stillfail")
       g.show(fn() { sessions().length() > cd_sessions_shown }, fn(r) {
         sf::link_row_node(r, fn() {
           if all.get() {
@@ -1142,10 +1150,25 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
   }, loc="src/sfpages/connect.pion@stillfail")
 }
 
+/// How wide the words of how a session is may be, to stand whole in its row: a word or two. A sentence is wider.
+let cd_state_whole : Double = 84.0
+
+/// How narrow its pill may get in its row where they are a sentence.
+let cd_state_least : Double = 88.0
+
+/// How a session is, under its title in a phone's row.
+let cd_state_under : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, wrap=false, w=.Cut)
+
 ///|
 /// A session of it (listRow), `s` as it is now: its title, how it is in a pill (StatusText: its check or wait, else
-/// its words), when it was last active at its end; pressed, its chat.
+/// its words), when it was last active at its end; pressed, its chat. Where they have not the room, how it is gives way
+/// where that is a sentence, then its title: a time, or a word or two, cut short says nothing. A phone's row is too
+/// narrow for all three: its title has its line to itself there, how it is and when it was under it, in its tone's ink
+/// alone (a pill so low is in the row's corner).
 fn cd_session_row_node(r : view::View, core : settings::Core, station : String, s : () -> Option[core_bus::TypedConnectSession]) -> Unit {
+  let title = fn() { match s() { Some(sv) => sv.title_text; Option::None => "" } }
+  let ago = fn() { match s() { Some(sv) => match sv.time.last_active_at { Some(at) => at.ago; Option::None => "" }; Option::None => "" } }
+  let open = fn() { cd_open_chat(core, station, signals::untracked(s)) }
   let tone = fn() -> sf::PillTone {
     match s() {
       Some(sv) =>
@@ -1160,39 +1183,61 @@ fn cd_session_row_node(r : view::View, core : settings::Core, station : String, 
       Option::None => .Neutral
     }
   }
-  sf::link_row_node(r, fn() { match s() { Some(sv) => sv.title_text; Option::None => "" } }, fn() {
-    match signals::untracked(s) {
-      Some(now) => (core.open_chat)(station, now.key, now.title_text)
-      Option::None => ()
+  let icon = fn() {
+    match s() {
+      Some(sv) =>
+      match sv.status_lead {
+        Some("done") => "check"
+        Some("wait") => "wait"
+        _ => ""
+      }
+      Option::None => ""
     }
-  }, value=fn() { match s() { Some(sv) => match sv.time.last_active_at { Some(at) => at.ago; Option::None => "" }; Option::None => "" } }, title_cut=true, value_cut=true, tail=fn(e) {
-    // (its check or its wait before its words, and its tone: the pill made again as they change)
-    let icon = fn() {
-      match s() {
-        Some(sv) =>
-        match sv.status_lead {
-          Some("done") => "check"
-          Some("wait") => "wait"
-          _ => ""
-        }
-        Option::None => ""
+  }
+  let words = fn() {
+    match s() {
+      Some(sv) =>
+      match sv.status_lead {
+        Some("done") | Some("wait") => sv.status_rest.unwrap_or("")
+        _ => sv.status_text
+      }
+      Option::None => ""
+    }
+  }
+  if sf::look_node(r) is .Narrow {
+    let ink = fn() {
+      let p = sf::theme().p
+      match tone() {
+        .Neutral => p.muted
+        .Green => p.green_ink
+        .Blue => p.blue
+        .Amber => p.warn_ink
+        .Red => p.red
+        .Accented => p.accent_text
       }
     }
-    // (giving way on its row as its title does, each cut short: neither takes the row from the other)
-    e.shrink(.Is(1.0), loc="src/sfpages/connect.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.pion@stillfail") |> ignore
+    sf::link_row_node(r, title, open, title_cut=true, below=fn(b) {
+      b.gap(.Is(8.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
+      b.box(fn(e) {
+        e.row(.Is(true), loc="src/sfpages/connect.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/connect.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/connect.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connect.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.pion@stillfail") |> ignore
+        e.show(fn() { icon() != "" }, fn(m) {
+          m.pick(icon, fn(k, name) { sf::icon_node(k, name, 14.0, .By(ink), loc="src/sfpages/connect.pion@stillfail") |> ignore }, loc="src/sfpages/connect.pion@stillfail")
+        }, loc="src/sfpages/connect.pion@stillfail")
+        sf::words_node(e, words, fn() { cd_state_under.then(ui::text_style(color=.Data(ink()))) }, loc="src/sfpages/connect.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connect.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.pion@stillfail") |> ignore
+      }, loc="src/sfpages/connect.pion@stillfail")
+      |> ignore
+      sf::words_node(b, ago, fn() { sf::pg_value }, loc="src/sfpages/connect.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
+    }, below_open=fn() { 1.0 }, loc="src/sfpages/connect.pion@stillfail")
+    return
+  }
+  let sentence = fn() { sf::node_words_w(words(), sf::node_sp(r, ui::tree_theme().text_size(.Meta).0)) > sf::node_sp(r, cd_state_whole) }
+  sf::link_row_node(r, title, open, value=ago, title_cut=true, tail=fn(e) {
+    // (so much sooner than its title, which gives way by the same rule, that this is cut short alone till it is at its least)
+    e.shrink(.By(fn() { if sentence() { 1000.0 } else { 0.0 } }), loc="src/sfpages/connect.pion@stillfail").min_width(.By(fn() { Some(if sentence() { cd_state_least } else { 0.0 }) }), loc="src/sfpages/connect.pion@stillfail") |> ignore
+    // (its check or its wait before its words, and its tone: the pill made again as they change)
     e.pick(fn() { (icon(), tone()) }, fn(p, look) {
       p.shrink(.Is(1.0), loc="src/sfpages/connect.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.pion@stillfail") |> ignore
-      sf::pill_node(p, fn() {
-        match s() {
-          Some(sv) =>
-          match sv.status_lead {
-            Some("done") | Some("wait") => sv.status_rest.unwrap_or("")
-            _ => sv.status_text
-          }
-          Option::None => ""
-        }
-      }, tone=look.1, icon=look.0, loc="src/sfpages/connect.pion@stillfail")
-      |> ignore
+      sf::pill_node(p, words, tone=look.1, icon=look.0, loc="src/sfpages/connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
 }
@@ -1261,22 +1306,21 @@ fn cd_station_id(s : String) -> String {
 /// A station of the workspace by its name (its id till its view is read), matching either bare id or `<ws>/<id>`.
 fn cd_station_name(core : settings::Core, here : settings::Here, id_or_addr : String) -> String {
   let want = cd_station_id(id_or_addr)
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => {
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
       for s in a {
-        let by_id = cd_station_id(settings::text(Some(s), "id"))
-        let by_addr = cd_station_id(settings::text(Some(s), "station"))
+        let by_id = cd_station_id(s.id)
+        let by_addr = cd_station_id(s.station)
         if (by_id != "" && by_id == want) || (by_addr != "" && by_addr == want) {
-          let name = settings::text(Some(s), "name")
-          if name != "" {
-            return name
+          if s.name != "" {
+            return s.name
           }
           break
         }
       }
       id_or_addr
     }
-    _ => id_or_addr
+    None => id_or_addr
   }
 }
 
@@ -1345,16 +1389,16 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let here_id = cd_station_id(station)
   if moving {
     let choices = fn() -> Array[(String, String)] {
-      let all = match settings::stations_of(core, here).value {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
       let out : Array[(String, String)] = []
-      for s in all {
-        let sid = cd_station_id(settings::text(Some(s), "station"))
-        if sid != "" && sid != here_id && settings::flag(Some(s), "online") && settings::text(Some(s), "mode") != "tasks" {
-          out.push((sid, cd_station_name(core, here, sid)))
-        }
+      match settings::stations_rows_of(core, here) {
+        Some(a) =>
+        { for s in a {
+          let sid = cd_station_id(s.station)
+          if sid != "" && sid != here_id && s.online && settings::station_row_is_work(s) {
+            out.push((sid, cd_station_name(core, here, sid)))
+          }
+        } }
+        None => ()
       }
       out
     }
@@ -1390,31 +1434,26 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let auto_mode : signals::Signal[Bool] = signals::signal(initial_auto)
   let picked : signals::Signal[Array[String]] = signals::signal(initial)
   let auto_count = fn() -> Int {
-    let all = match settings::stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
     let mut n = 0
-    for s in all {
-      if settings::flag(Some(s), "acceptAutoChats") && settings::text(Some(s), "mode") != "tasks" {
-        n += 1
-      }
+    match settings::stations_rows_of(core, here) {
+      Some(a) => { for s in a { if s.accept_auto_chats && settings::station_row_is_work(s) { n += 1 } } }
+      None => ()
     }
     n
   }
   let stations_list = fn() -> Array[(String, String)] {
-    let all = match settings::stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
     let seen : Array[String] = [here_id]
     let out : Array[(String, String)] = [(here_id, sf::t("web-pages.connect.startsHere", args=[("station", cd_station_name(core, here, here_id))]))]
-    for s in all {
-      let sid = cd_station_id(settings::text(Some(s), "station"))
-      if sid != "" && !seen.contains(sid) && settings::text(Some(s), "mode") != "tasks" {
-        seen.push(sid)
-        out.push((sid, cd_station_name(core, here, sid)))
-      }
+    match settings::stations_rows_of(core, here) {
+      Some(a) =>
+      { for s in a {
+        let sid = cd_station_id(s.station)
+        if sid != "" && !seen.contains(sid) && settings::station_row_is_work(s) {
+          seen.push(sid)
+          out.push((sid, cd_station_name(core, here, sid)))
+        }
+      } }
+      None => ()
     }
     out
   }

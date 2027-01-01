@@ -1,0 +1,745 @@
+// Zero-file Cross-Station Session Handoff (Phase 1 connect history preservation — target lifecycle).
+// Prepares preserved external + native home threads, promotes `coming:<ws>` -> `<ws>` on activation,
+// restores `wasHanded` bounce-backs or drops fresh staged sessions on abort, and emits client events.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+/// Emits client invalidation/moved/session/thread/pin events after a preserved connect session activates on target.
+fn handoff_connect_emit_activated_events(
+  db : sql_db::Db,
+  remoting : Remoting,
+  session_key : String,
+  ws : String,
+  home_ws : String,
+  _cleared_moved : Bool,
+  tids : Array[Int64],
+) -> Unit {
+  remoting.events.invalidate_session_ws(session_key)
+  let evs : Array[base_codec::Json] = [
+    moved_row(session_key, if ws == home_ws { "" } else { ws }),
+    base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]),
+  ]
+  let seen : Map[Int64, Bool] = Map::new()
+  for tid in tids {
+    if tid > 0L && !seen.contains(tid) {
+      seen.set(tid, true)
+      evs.push(shared_thread_event(tid))
+    }
+  }
+  for pin in handoff_pin_events(db, session_key) { evs.push(pin) }
+  remoting.events.changed(evs)
+  remoting.notified = true
+  remoting.notices.look = true
+}
+
+/// Helper to read all bound active thread ids for `session_key` (used on self-activation events).
+fn handoff_connect_bound_tids(db : sql_db::Db, session_key : String) -> Array[Int64] {
+  let out : Array[Int64] = []
+  match db.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [base_codec::json_str(session_key)]) {
+    Ok(rs) => { for r in rs { out.push(int_column(r, "thread")) } }
+    Err(_) => ()
+  }
+  out
+}
+
+/// Helper to check whether a metadata record uses the connect history-preserving protocol.
+fn handoff_is_preserved_connect(meta : base_codec::Json) -> Bool {
+  prop(meta, "preserveSession") is Bool(true) || prop(meta, "comingWs") is Bool(true)
+}
+
+/// Restores a `wasHanded` connect session and its rebound thread bindings on abort/cleanup.
+/// Because `connect_stage` never touches formal tables while `coming:<ws>`, no table rollback is needed.
+fn handoff_connect_unstage_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  ws : String,
+  prev : base_codec::Json,
+  rebound : Array[base_codec::Json],
+  created_tids : Array[Int64],
+  inserted_entries~ : base_codec::Json = base_codec::json_obj([]),
+  inserted_letters~ : base_codec::Json = base_codec::json_obj([]),
+  handoff_id~ : String = "",
+) -> Result[Unit, String] {
+  let _ = inserted_entries
+  let _ = inserted_letters
+  if handoff_ws_of(t, session_key)? != Some("coming:" + ws) {
+    return Ok(())
+  }
+  handoff_chat_unstage_in_tx(t, session_key, ws, prev)?
+  let k = base_codec::json_str(session_key)
+  let prev_conn = field(prev, "connect")
+  let prev_ws_dir = field(prev, "workspace")
+  if prev_conn != "" || prev_ws_dir != "" {
+    handoff_cleared(t.run(
+      "UPDATE sessions SET connect=COALESCE(NULLIF(?1,''),connect), workspace=COALESCE(NULLIF(?2,''),workspace) WHERE key=?3",
+      [base_codec::json_str(prev_conn), base_codec::json_str(prev_ws_dir), k],
+    ))?
+  }
+  let shared_replay_tids : Array[Int64] = []
+  for rb in rebound {
+    let tid = handoff_json_i64(rb, "thread", 0L)
+    if tid <= 0L { continue }
+    let tid_j = sql_db::int64_to_json(tid)
+    let left_at = handoff_json_opt_val(rb, "leftAt")
+    match prop(rb, "hadRow") {
+      Bool(true) => handoff_cleared(t.run(
+        "UPDATE thread_sessions SET connect=COALESCE(?1, connect), joined_at=COALESCE(?2, joined_at), left_at=?3 WHERE thread=?4 AND session=?5",
+        [handoff_json_opt_val(rb, "prevConnect"), handoff_json_opt_val(rb, "joinedAt"), left_at, tid_j, k],
+      ))?
+      Bool(false) => handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      _ => if left_at is Null {
+        handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      } else {
+        handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+      }
+    }
+    if handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]))?.is_some() {
+      if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
+    }
+  }
+  for tid in shared_replay_tids {
+    handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true, flush_pending=false)?
+  }
+  handoff_connect_stage_clear_in_tx(t, handoff_id, session_key~)?
+  for tid in created_tids {
+    if tid <= 0L { continue }
+    let tid_j = sql_db::int64_to_json(tid)
+    handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+    match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 LIMIT 1", [tid_j]) {
+      Ok(Some(_)) => ()
+      Ok(None) => {
+        for tbl in ["entries", "letters", "deferred_files", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+          handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
+        }
+        handoff_cleared(station_store::delete_thread_viewer_marks_in_tx(t, tid_j))?
+        ix(handoff_connect_clear_native_origins_in_tx(t, [tid]))?
+        handoff_cleared(t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid))?
+      }
+      Err(e) => return Err(e.message)
+    }
+  }
+  Ok(())
+}
+
+/// Drops a brand-new (`wasHanded == false`) staged preserved connect session cleanly on abort/cleanup.
+fn handoff_connect_drop_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  ws : String,
+  origin : String,
+  created_tids : Array[Int64],
+  rebound~ : Array[base_codec::Json] = [],
+  inserted_entries~ : base_codec::Json = base_codec::json_obj([]),
+  inserted_letters~ : base_codec::Json = base_codec::json_obj([]),
+  handoff_id~ : String = "",
+) -> Result[Unit, String] {
+  let _ = inserted_entries
+  let _ = inserted_letters
+  if handoff_ws_of(t, session_key)? != Some("coming:" + ws) {
+    return Err("session is no longer staging")
+  }
+  let k = base_codec::json_str(session_key)
+  let shared_replay_tids : Array[Int64] = []
+  for rb in rebound {
+    let tid = handoff_json_i64(rb, "thread", 0L)
+    if tid <= 0L { continue }
+    let tid_j = sql_db::int64_to_json(tid)
+    let left_at = handoff_json_opt_val(rb, "leftAt")
+    match prop(rb, "hadRow") {
+      Bool(true) => handoff_cleared(t.run(
+        "UPDATE thread_sessions SET connect=COALESCE(?1, connect), joined_at=COALESCE(?2, joined_at), left_at=?3 WHERE thread=?4 AND session=?5",
+        [handoff_json_opt_val(rb, "prevConnect"), handoff_json_opt_val(rb, "joinedAt"), left_at, tid_j, k],
+      ))?
+      Bool(false) => handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      _ => if left_at is Null {
+        handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+      } else {
+        handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+      }
+    }
+    if handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]))?.is_some() {
+      if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
+    }
+  }
+  for tid in shared_replay_tids {
+    handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true, flush_pending=false)?
+  }
+  handoff_connect_stage_clear_in_tx(t, handoff_id, session_key~)?
+  let threads : Array[Int64] = []
+  for tid in created_tids {
+    if tid > 0L && !threads.contains(tid) { threads.push(tid) }
+  }
+  match t.all("SELECT thread FROM thread_sessions WHERE session=?1", [k]) {
+    Ok(rows) => {
+      for r in rows {
+        let mtid = int_column(r, "thread")
+        if mtid > 0L && !threads.contains(mtid) { threads.push(mtid) }
+      }
+    }
+    Err(e) => return Err(e.message)
+  }
+  handoff_cleared(t.run("DELETE FROM moved_notes WHERE session=?1", [k]))?
+  handoff_cleared(t.run("DELETE FROM deliveries WHERE session=?1", [k]))?
+  handoff_cleared(station_store::delete_session_letter_deliveries_in_tx(t, k, threads))?
+  handoff_cleared(station_store::delete_session_pins_in_tx(t, k))?
+  handoff_cleared(t.run("DELETE FROM session_creators WHERE session_key=?1", [k]))?
+  handoff_cleared(t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1 AND (parent_station='' OR " + HANDOFF_ROW_OWES_NONE + ")", [k], session_key, true))?
+  if origin != "" {
+    handoff_cleared(t.run("UPDATE opened_chats SET parent_station=?2 WHERE parent_station='' AND parent=?1 AND NOT " + HANDOFF_ROW_OWES_NONE, [k, base_codec::json_str(origin)]))?
+  }
+  handoff_cleared(t.run_opened_view_parent("DELETE FROM opened_chats WHERE parent_station='' AND parent=?1", [k], session_key, true))?
+  handoff_cleared(t.run("DELETE FROM thread_sessions WHERE session=?1", [k]))?
+  handoff_cleared(t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", [k], session_key, true))?
+  for tid in threads {
+    let tid_j = sql_db::int64_to_json(tid)
+    let is_created = created_tids.contains(tid)
+    match t.first(
+      if is_created { "SELECT 1 FROM thread_sessions WHERE thread=?1 LIMIT 1" } else { "SELECT 1 FROM thread_sessions WHERE thread=?1 UNION ALL SELECT 1 FROM entries WHERE thread=?1 LIMIT 1" },
+      [tid_j],
+    ) {
+      Ok(Some(_)) => ()
+      Ok(None) => {
+        if is_created {
+          for tbl in ["entries", "letters", "deferred_files", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+            handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
+          }
+          handoff_cleared(station_store::delete_thread_viewer_marks_in_tx(t, tid_j))?
+          ix(handoff_connect_clear_native_origins_in_tx(t, [tid]))?
+        }
+        handoff_cleared(t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid))?
+      }
+      Err(e) => return Err(e.message)
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_sync_ext_thread_meta_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  th : base_codec::Json,
+  is_new : Bool,
+  was_handed : Bool,
+  has_other~ : Bool = true,
+  defer_title~ : Bool = false,
+) -> Result[Unit, String] {
+  let tid_j = sql_db::int64_to_json(tid)
+  if !defer_title {
+    match base_codec::json_get(th, "title") {
+      Some(Str(s)) if s != "" => {
+        if was_handed && !has_other {
+          let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(s), tid_j], tid))?
+        } else {
+          let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(s), tid_j], tid))?
+        }
+      }
+      Some(Null) if was_handed && !has_other => {
+        let _ = ix(t.run_outflow_thread("UPDATE threads SET title=NULL WHERE id=?1", [tid_j], tid))?
+      }
+      _ => ()
+    }
+    let th_auto_title = { let a = field(th, "autoTitle"); if a != "" { a } else { field(th, "auto_title") } }
+    if th_auto_title != "" {
+      ix(t.run_outflow_thread(
+        "UPDATE threads SET auto_title=?1, auto_title_n=COALESCE(?2,auto_title_n), auto_title_changes=MAX(auto_title_changes, ?3) WHERE id=?4 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
+        [base_codec::json_str(th_auto_title), handoff_json_opt_val(th, "auto_title_n"), sql_db::int64_to_json(handoff_json_i64(th, "auto_title_changes", 0L)), tid_j],
+        tid,
+      ))?
+    }
+  }
+  if is_new {
+    let _ = ix(t.run(
+      "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), default_hidden=MAX(default_hidden,?6), shown_at=COALESCE(shown_at,?7), hidden_at=COALESCE(hidden_at,?8), hidden_by=COALESCE(hidden_by,?9), created_by=COALESCE(created_by,?10), created_at=CASE WHEN ?11>0 AND ?11<created_at THEN ?11 ELSE created_at END WHERE id=?12",
+      [
+        handoff_json_opt_val(th, "project"),
+        sql_db::int64_to_json(handoff_json_i64(th, "project_locked", 0L)),
+        sql_db::int64_to_json(handoff_json_i64(th, "auto_project", 1L)),
+        handoff_json_opt_val(th, "tags"),
+        handoff_json_opt_val(th, "links"),
+        sql_db::int64_to_json(handoff_json_i64(th, "default_hidden", 0L)),
+        handoff_json_opt_val(th, "shown_at"),
+        handoff_json_opt_val(th, "hidden_at"),
+        handoff_json_opt_val(th, "hidden_by"),
+        handoff_json_opt_val(th, "created_by"),
+        sql_db::int64_to_json(handoff_json_i64(th, "created_at", 0L)),
+        tid_j,
+      ],
+    ))?
+  } else if was_handed && !defer_title {
+    let _ = ix(t.run(
+      "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
+      [
+        handoff_json_opt_val(th, "project"),
+        sql_db::int64_to_json(handoff_json_i64(th, "project_locked", 0L)),
+        sql_db::int64_to_json(handoff_json_i64(th, "auto_project", 1L)),
+        handoff_json_opt_val(th, "tags"),
+        handoff_json_opt_val(th, "links"),
+        handoff_json_opt_val(th, "created_by"),
+        sql_db::int64_to_json(handoff_json_i64(th, "created_at", 0L)),
+        tid_j,
+      ],
+    ))?
+  }
+  Ok(())
+}
+
+fn handoff_connect_sync_native_thread_meta_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  th : base_codec::Json,
+  created_at : Int64,
+) -> Result[Unit, String] {
+  let has_title = if base_codec::json_get(th, "title").is_some() { 1 } else { 0 }
+  ix(t.run(
+    "UPDATE threads SET title=CASE WHEN ?17=1 THEN ?1 ELSE title END, auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
+    [
+      handoff_json_opt_val(th, "title"),
+      { let a = handoff_json_opt_val(th, "auto_title"); if !(a is Null) { a } else { handoff_json_opt_val(th, "autoTitle") } },
+      handoff_json_opt_val(th, "auto_title_n"),
+      sql_db::int64_to_json(handoff_json_i64(th, "auto_title_changes", 0L)),
+      handoff_json_opt_val(th, "project"),
+      sql_db::int64_to_json(handoff_json_i64(th, "project_locked", 0L)),
+      sql_db::int64_to_json(handoff_json_i64(th, "auto_project", 1L)),
+      handoff_json_opt_val(th, "tags"),
+      handoff_json_opt_val(th, "links"),
+      sql_db::int64_to_json(handoff_json_i64(th, "default_hidden", 0L)),
+      handoff_json_opt_val(th, "shown_at"),
+      handoff_json_opt_val(th, "hidden_at"),
+      handoff_json_opt_val(th, "hidden_by"),
+      handoff_json_opt_val(th, "created_by"),
+      sql_db::int64_to_json(created_at),
+      sql_db::int64_to_json(tid),
+      base_codec::json_int(has_title),
+    ],
+  ))?
+  ix(station_store::take_agent_numbers_in_tx(t, tid, field(th, "agent_numbers")))?
+  let (cur_ch, cur_tts) = match ix(t.first("SELECT channel, thread_ts FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]))? { Some(r) => (text_column(r, "channel"), text_column(r, "thread_ts")); None => ("", "") }
+  let (in_ok, in_al) = handoff_connect_collect_in_origin(th, { let c = field(th, "channel"); if c != "" { c } else { "CHAT" } }, { let a = field(th, "threadTs"); if a != "" { a } else { field(th, "thread_ts") } })
+  ix(handoff_connect_merge_native_origin_in_tx(t, tid, cur_ch, cur_tts, in_ok, in_al))?
+  Ok(())
+}
+
+/// Prepares external and native home threads for a `preserveSession` connect handoff, returning:
+/// `(bound_tids, thread_map, primary_src_tid, primary_dst_tid, created_tids, rebound_threads)`.
+fn handoff_connect_prepare_threads_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  local_connect : String,
+  base_surface : String,
+  ws : String,
+  home_ws_str : String,
+  created_by : String,
+  now_ms : Int64,
+  was_handed : Bool,
+  owner : TurnOwner,
+  threads : Array[base_codec::Json],
+  native_threads : Array[base_codec::Json],
+  here~ : String = "",
+) -> Result[(Array[Int64], Array[base_codec::Json], Int64, Int64, Array[Int64], Array[base_codec::Json]), String] {
+  let bound_tids : Array[Int64] = []
+  let thread_map : Array[base_codec::Json] = []
+  let created_tids : Array[Int64] = []
+  let rebound : Array[base_codec::Json] = []
+  let used_ext : Map[Int64, Bool] = Map::new()
+  let used_native : Map[Int64, Bool] = Map::new()
+  let mut primary_src_tid = 0L
+  let mut primary_dst_tid = 0L
+  let sk_j = base_codec::json_str(session_key)
+  let record_rebound = fn(tid : Int64, src_th : base_codec::Json, is_native : Bool) -> Result[Unit, String] {
+    let tid_j = sql_db::int64_to_json(tid)
+    let (had_row, prev_connect, joined_at, left_at) = match t.first("SELECT connect, joined_at, left_at FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [tid_j, sk_j]) {
+      Ok(Some(r)) => (true, sql_db::row_val(r, "connect"), sql_db::row_val(r, "joined_at"), sql_db::row_val(r, "left_at"))
+      Ok(None) => (false, base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
+      Err(e) => return Err(e.message)
+    }
+    let has_other_at_prepare = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, sk_j]) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Err(e.message)
+    }
+    let src_vis = base_codec::json_obj([
+      ("default_hidden", sql_db::int64_to_json(handoff_json_i64(src_th, "default_hidden", 0L))),
+      ("shown_at", handoff_json_opt_val(src_th, "shown_at")),
+      ("hidden_at", handoff_json_opt_val(src_th, "hidden_at")),
+      ("hidden_by", handoff_json_opt_val(src_th, "hidden_by")),
+    ])
+    let src_title = base_codec::json_obj([
+      ("hasTitle", base_codec::json_bool(base_codec::json_get(src_th, "title").is_some())),
+      ("title", handoff_json_opt_val(src_th, "title")),
+      ("autoTitle", base_codec::json_str({ let a = field(src_th, "autoTitle"); if a != "" { a } else { field(src_th, "auto_title") } })),
+      ("autoTitleN", handoff_json_opt_val(src_th, "auto_title_n")),
+      ("autoTitleChanges", sql_db::int64_to_json(handoff_json_i64(src_th, "auto_title_changes", 0L))),
+    ])
+    let src_meta = base_codec::json_obj([
+      ("project", handoff_json_opt_val(src_th, "project")),
+      ("project_locked", sql_db::int64_to_json(handoff_json_i64(src_th, "project_locked", 0L))),
+      ("auto_project", sql_db::int64_to_json(handoff_json_i64(src_th, "auto_project", 1L))),
+      ("tags", handoff_json_opt_val(src_th, "tags")),
+      ("links", handoff_json_opt_val(src_th, "links")),
+      ("created_by", handoff_json_opt_val(src_th, "created_by")),
+      ("created_at", sql_db::int64_to_json(handoff_json_i64(src_th, "created_at", 0L))),
+      ("agent_numbers", handoff_json_opt_val(src_th, "agent_numbers")),
+      ("originKey", handoff_json_opt_val(src_th, "originKey")),
+      ("originAliases", prop(src_th, "originAliases")),
+      ("channel", handoff_json_opt_val(src_th, "channel")),
+      ("threadTs", { let a = handoff_json_opt_val(src_th, "threadTs"); if !(a is Null) { a } else { handoff_json_opt_val(src_th, "thread_ts") } }),
+    ])
+    rebound.push(base_codec::json_obj(if had_row {
+      [
+        ("thread", tid_j), ("hadRow", base_codec::json_bool(true)), ("prevConnect", prev_connect), ("joinedAt", joined_at),
+        ("leftAt", left_at), ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
+        ("isNative", base_codec::json_bool(is_native)),
+        ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
+      ]
+    } else {
+      [
+        ("thread", tid_j), ("hadRow", base_codec::json_bool(false)), ("leftAt", base_codec::json_null()),
+        ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
+        ("isNative", base_codec::json_bool(is_native)),
+        ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
+      ]
+    }))
+    Ok(())
+  }
+  for th in threads {
+    let ch = field(th, "channel")
+    let tts = { let a = field(th, "threadTs"); if a != "" { a } else { field(th, "thread_ts") } }
+    if ch == "" || tts == "" { continue }
+    let src_tid = handoff_json_i64(th, "sourceThreadId", 0L)
+    let mut reused_tid = 0L
+    if was_handed {
+      for r in ix(t.all(
+        "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel=?2 AND t.thread_ts=?3 AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY m.rowid DESC",
+        [sk_j, base_codec::json_str(ch), base_codec::json_str(tts)],
+      ))? {
+        let id = int_column(r, "id")
+        if !used_ext.contains(id) { reused_tid = id; break }
+      }
+    }
+    let (tid, is_new) = if reused_tid > 0L {
+      (reused_tid, false)
+    } else {
+      let (existing_opt, create_surf) = match find_workspace_thread_in_tx(t, base_surface, ch, tts, ws, home_ws_str, local_connect) {
+        Ok(pair) => pair
+        Err(e) => return Err(e.message)
+      }
+      match existing_opt {
+        Some((id, _)) => (id, false)
+        None => match station_store::open_thread(t, create_surf, ch, tts, if created_by != "" { Some(created_by) } else { None }, now_ms) {
+          Ok(id) => (id, true)
+          Err(e) => return Err(e.message)
+        }
+      }
+    }
+    if used_ext.contains(tid) { return Err("duplicate connect handoff target thread mapping") }
+    used_ext.set(tid, true)
+    let mut has_other_on_tid = false
+    for r in ix(t.all("SELECT session FROM thread_sessions WHERE thread=?1 AND left_at IS NULL", [sql_db::int64_to_json(tid)]))? {
+      let other = text_column(r, "session")
+      if other != session_key {
+        has_other_on_tid = true
+        if owner.failover.handoff_prepared.contains(other) {
+          return Err("refused: the thread is already staging in another handoff")
+        }
+      }
+    }
+    if !is_new {
+      record_rebound(tid, th, false)?
+    } else {
+      handoff_connect_sync_ext_thread_meta_in_tx(t, tid, th, true, was_handed, has_other=has_other_on_tid, defer_title=false)?
+    }
+    match t.run(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL) ON CONFLICT(thread, session) DO UPDATE SET connect=excluded.connect, joined_at=excluded.joined_at, left_at=NULL",
+      [sql_db::int64_to_json(tid), sk_j, base_codec::json_str(local_connect), sql_db::int64_to_json(now_ms)],
+    ) {
+      Ok(_) => {
+        bound_tids.push(tid)
+        if is_new { created_tids.push(tid) }
+        if src_tid > 0L {
+          thread_map.push(base_codec::json_obj([("from", sql_db::int64_to_json(src_tid)), ("to", sql_db::int64_to_json(tid))]))
+        }
+        if primary_dst_tid == 0L {
+          primary_src_tid = src_tid
+          primary_dst_tid = tid
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+  }
+  let mut set_native_primary = false
+  let mut nat_idx = 0
+  for th in native_threads {
+    let cur_nat_idx = nat_idx
+    nat_idx = nat_idx + 1
+    let ch = { let c = field(th, "channel"); if c != "" { c } else { "CHAT" } }
+    let tts = { let a = field(th, "threadTs"); if a != "" { a } else { field(th, "thread_ts") } }
+    if tts == "" { continue }
+    let src_tid = handoff_json_i64(th, "sourceThreadId", 0L)
+    let th_title = field(th, "title")
+    let th_by = { let cb = field(th, "created_by"); if cb != "" { cb } else { created_by } }
+    let created_at = handoff_json_i64(th, "created_at", now_ms)
+    let (tid, is_new) = handoff_connect_resolve_native_tid_in_tx(
+      t, sk_j, session_key, ch, tts, th, th_title, th_by, created_at, now_ms,
+      was_handed, here, native_threads, cur_nat_idx, used_native,
+    )?
+    used_native.set(tid, true)
+    if !is_new {
+      record_rebound(tid, th, true)?
+    } else {
+      handoff_connect_sync_native_thread_meta_in_tx(t, tid, th, created_at)?
+    }
+    match t.run(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL) ON CONFLICT(thread, session) DO UPDATE SET connect=excluded.connect, joined_at=excluded.joined_at, left_at=NULL",
+      [sql_db::int64_to_json(tid), sk_j, base_codec::json_str("chat"), sql_db::int64_to_json(now_ms)],
+    ) {
+      Ok(_) => {
+        bound_tids.push(tid)
+        if is_new { created_tids.push(tid) }
+        if src_tid > 0L {
+          thread_map.push(base_codec::json_obj([("from", sql_db::int64_to_json(src_tid)), ("to", sql_db::int64_to_json(tid))]))
+        }
+        if !set_native_primary {
+          primary_src_tid = src_tid
+          primary_dst_tid = tid
+          set_native_primary = true
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+  }
+  handoff_connect_check_tmap_bijection(thread_map)?
+  Ok((bound_tids, thread_map, primary_src_tid, primary_dst_tid, created_tids, rebound))
+}
+
+/// Promotes a preserved connect session from `coming:<ws>` to `ws`, applies deferred rebound metadata,
+/// atomically commits all staged `connect_stage` pages into formal tables (updating `entry_n_map`/`letter_n_map`),
+/// clears any stale `handed_over`, and runs `opened_chats_here`. Returns `(was_coming, cleared_moved)`.
+fn handoff_connect_activate_ws_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  ws : String,
+  handoff_id~ : String = "",
+  was_handed~ : Bool = false,
+  rebound~ : Array[base_codec::Json] = [],
+  from~ : String = "",
+  here~ : String = "",
+  link~ : String = "",
+  entry_n_map~ : Map[String, Int64] = Map::new(),
+  letter_n_map~ : Map[String, Int64] = Map::new(),
+  touched~ : Array[Int64] = [],
+  skip_stage_commit~ : Bool = false,
+  flush_inbound~ : Bool = true,
+  defer_live_restore~ : Bool = false,
+  now_ms~ : Int64 = 0L,
+  tmap~ : Array[base_codec::Json] = [],
+  data~ : String = "",
+  pending_deferred_out~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
+) -> Result[(Bool, Bool), String] {
+  let k = base_codec::json_str(session_key)
+  let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
+  let cur_ws = handoff_ws_of(t, session_key)?.unwrap_or("")
+  let was_coming = cur_ws == "coming:" + ws
+  let mut cleared_moved = false
+  if was_coming {
+    match t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND archived_at IS NULL", [ws_col, k], session_key, false) {
+      Ok(0) => return Err("session is archived on target")
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    handoff_connect_apply_staged_marks_in_tx(t, session_key, handoff_id, was_handed, rebound, from~, here~, link~)?
+    handoff_connect_unbind_stale_native_homes_in_tx(t, session_key)?
+    if flush_inbound {
+      handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap), here~)?
+    }
+    if !skip_stage_commit {
+      handoff_connect_commit_staged_in_tx(t, handoff_id, session_key, entry_n_map, letter_n_map, touched, pending_deferred_out~)?
+      if !defer_live_restore {
+        handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, now_ms)?
+        handoff_connect_apply_live_edits_in_tx(t, handoff_id, touched, now_ms)?
+      }
+    }
+    if flush_inbound {
+      let rmap = handoff_connect_load_reserve_map_in_tx(t, handoff_id)?
+      handoff_connect_flush_staged_inbound_in_tx(t, handoff_id, touched, reserve_map=rmap, data~)?
+    }
+  }
+  match t.run("DELETE FROM handed_over WHERE session=?1", [k]) {
+    Ok(n) => { if n > 0 { cleared_moved = true } }
+    Err(e) => return Err(e.message)
+  }
+  if was_coming || cleared_moved {
+    ix(station_store::opened_chats_here(t, session_key))?
+  }
+  if ix(t.has_schema("table", "handed_in"))? {
+    let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_went'", [k]))?
+  }
+  Ok((was_coming, cleared_moved))
+}
+
+/// Narrow-window lookup for a preserved Phase 1 connect session staged as `coming:<stage_ws>` on thread `tid`.
+fn find_staged_connect_session_in_tx(
+  t : sql_db::Db,
+  data : String,
+  connect_id : String,
+  tid : Int64,
+  stage_ws : String,
+  cid_head : String,
+) -> Result[Option[String], sql_db::SqlError] {
+  if stage_ws == "" || tid <= 0L { return Ok(None) }
+  let rows = t.all(
+    "SELECT m.session FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?4<>'' AND (m.connect=?4 OR m.connect LIKE ?5))) AND m.left_at IS NULL AND s.ws='coming:' || ?3 ORDER BY CASE WHEN m.connect=?2 THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 8",
+    [
+      sql_db::int64_to_json(tid),
+      base_codec::json_str(connect_id),
+      base_codec::json_str(stage_ws),
+      base_codec::json_str(cid_head),
+      base_codec::json_str(cid_head + "@%"),
+    ],
+  )?
+  for r in rows {
+    let sk = text_column(r, "session")
+    match handoff_record(handoff_in_path(data, sk)) {
+      Ok(Some(m)) if { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) } => return Ok(Some(sk))
+      _ => ()
+    }
+  }
+  Ok(None)
+}
+
+/// Narrow-window lookup for a thread whose only session is a staged preserved Phase 1 connect handoff (`coming:<stage_ws>`).
+/// Kept separate from `find_workspace_thread_in_tx` so file-move `coming:` isolation stays unchanged.
+fn find_staged_connect_thread_in_tx(
+  t : sql_db::Db,
+  data : String,
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+  stage_ws : String,
+  cid_head : String,
+) -> Result[Option[(Int64, String)], sql_db::SqlError] {
+  if stage_ws == "" || channel == "" || thread_ts == "" { return Ok(None) }
+  let rows = t.all(
+    "SELECT m.thread, m.session FROM thread_sessions m JOIN threads th ON th.id=m.thread JOIN sessions s ON s.key=m.session WHERE th.channel=?1 AND th.thread_ts=?2 AND (m.connect=?3 OR (?5<>'' AND (m.connect=?5 OR m.connect LIKE ?6))) AND m.left_at IS NULL AND s.ws='coming:' || ?4 ORDER BY CASE WHEN m.connect=?3 THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 8",
+    [
+      base_codec::json_str(channel),
+      base_codec::json_str(thread_ts),
+      base_codec::json_str(connect_id),
+      base_codec::json_str(stage_ws),
+      base_codec::json_str(cid_head),
+      base_codec::json_str(cid_head + "@%"),
+    ],
+  )?
+  for r in rows {
+    let sk = text_column(r, "session")
+    match handoff_record(handoff_in_path(data, sk)) {
+      Ok(Some(m)) if { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) } => return Ok(Some((row_id(r, "thread")?, sk)))
+      _ => ()
+    }
+  }
+  Ok(None)
+}
+
+/// Attaches `preserveSession` staging metadata fields onto `in-*.json` / `id-*.json` field arrays.
+fn handoff_connect_attach_staged_meta(
+  meta_fields : Array[(String, base_codec::Json)],
+  id_fields : Array[(String, base_codec::Json)],
+  was_handed : Bool,
+  prev_session : base_codec::Json,
+  thread_map : Array[base_codec::Json],
+  primary_src_tid : Int64,
+  primary_dst_tid : Int64,
+  created_tids : Array[Int64],
+  rebound : Array[base_codec::Json],
+  here : String,
+  link : String,
+  note : String,
+) -> Unit {
+  let ct_json : Array[base_codec::Json] = []
+  for ctid in created_tids { ct_json.push(sql_db::int64_to_json(ctid)) }
+  meta_fields.push(("preserveSession", base_codec::json_bool(true)))
+  meta_fields.push(("comingWs", base_codec::json_bool(true)))
+  meta_fields.push(("wasHanded", base_codec::json_bool(was_handed)))
+  meta_fields.push(("prevSession", prev_session))
+  meta_fields.push(("threadMap", base_codec::json_arr(thread_map)))
+  meta_fields.push(("primaryThread", base_codec::json_obj([("from", sql_db::int64_to_json(primary_src_tid)), ("to", sql_db::int64_to_json(primary_dst_tid))])))
+  meta_fields.push(("createdThreadIds", base_codec::json_arr(ct_json)))
+  meta_fields.push(("reboundThreads", base_codec::json_arr(rebound)))
+  meta_fields.push(("here", base_codec::json_str(here)))
+  meta_fields.push(("link", base_codec::json_str(link)))
+  meta_fields.push(("note", base_codec::json_str(note)))
+  meta_fields.push(("lastPage", base_codec::json_str("")))
+  id_fields.push(("thread", sql_db::int64_to_json(primary_dst_tid)))
+  id_fields.push(("threadMap", base_codec::json_arr(thread_map)))
+}
+
+/// Inserts or updates a staged session row inside `handoff_handle_prepare`'s write transaction,
+/// enforcing the TOCTOU `handoff_ws_of` recheck when `preserve_session` is true.
+fn handoff_target_write_session_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  local_connect : String,
+  admit_rt : String,
+  admit_prof_id : String,
+  ws_dir : String,
+  tok : String,
+  now_ms : Int64,
+  title : String,
+  created_by : String,
+  model_opt : Option[String],
+  effort : String,
+  ws : String,
+  sess_ws : String,
+  context_opt : Option[Int64],
+  speed : String,
+  origin_station : String,
+  preserve_session : Bool,
+  was_handed : Bool,
+  prev_session : base_codec::Json,
+  title_json~ : Option[base_codec::Json] = None,
+) -> Result[Unit, String] {
+  if preserve_session {
+    if handoff_ws_of(t, session_key)? != (if was_handed { Some("handed:" + ws) } else { None }) {
+      return Err("session is already staging in another handoff")
+    }
+  }
+  if was_handed {
+    let ctx_int_opt = match context_opt { Some(c) => Some(c.to_int()); None => None }
+    ix(station_store::set_session_runtime(
+      t, session_key, admit_rt, admit_prof_id, handoff_was_pinned(prev_session), model_opt, optional(effort), None, ctx_int_opt,
+      profiles=Some(json_profiles(prop(prev_session, "profiles"))), allow_pinned=true,
+    ))?
+    let has_title = if title_json.is_some() { 1 } else { 0 }
+    let title_col = match title_json { Some(Str(s)) => nullable_text(s); _ => base_codec::json_null() }
+    let _ = ix(t.run_opened_view_session(
+      "UPDATE sessions SET ws=?1, connect=?2, runtime_session_id=NULL, afresh=1, came_from=?3, began_on=COALESCE(began_on,?3), archived_at=NULL, last_active_at=?4, title=CASE WHEN ?8=1 THEN ?5 ELSE title END, speed=?6 WHERE key=?7",
+      [
+        base_codec::json_str(sess_ws), base_codec::json_str(local_connect), base_codec::json_str(origin_station),
+        sql_db::int64_to_json(now_ms), title_col, nullable_text(speed), base_codec::json_str(session_key), base_codec::json_int(has_title),
+      ],
+      session_key, true,
+    ))?
+  } else {
+    match station_store::insert_session_in(
+      t,
+      station_store::NewSession::{
+        ..station_store::new_session(session_key, local_connect, "thread", admit_rt, admit_prof_id, ws_dir, tok, now_ms, told_now()),
+        title: optional(title),
+        created_by: optional(created_by),
+        model: model_opt,
+        effort: optional(effort),
+        ws: Some(sess_ws),
+        profile_pinned: Some(false),
+        context: context_opt,
+        speed: optional(speed),
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    if preserve_session {
+      let _ = ix(t.run("UPDATE sessions SET came_from=?1, began_on=?1, afresh=1, runtime_session_id=NULL WHERE key=?2", [base_codec::json_str(origin_station), base_codec::json_str(session_key)]))?
+    }
+  }
+  Ok(())
+}

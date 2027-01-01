@@ -367,11 +367,11 @@ fn live_check_stored_refs(cat : Catalog, stored : Map[String,Bool]) -> Result[Un
   for prefix in station_replica::sort_strings(c_groups.keys()) {
     let rows = cat.page(prefix)?
     for hash in c_groups.get(prefix).unwrap_or([]) {
-      if !rows.contains("c:"+hash) { return Err("Incomplete S3 copy index") }
+      if !cat.snap_row_contains(prefix,rows,"c:"+hash) { return Err("Incomplete S3 copy index") }
       let f_key = "f:"+hash
       let f_prefix = cat.bucket(f_key)
       if f_prefix == prefix {
-        if !rows.contains(f_key) { return Err("Incomplete S3 copy index") }
+        if !cat.snap_row_contains(prefix,rows,f_key) { return Err("Incomplete S3 copy index") }
       } else {
         let group = f_groups.get(f_prefix).unwrap_or([])
         group.push(hash)
@@ -382,7 +382,7 @@ fn live_check_stored_refs(cat : Catalog, stored : Map[String,Bool]) -> Result[Un
   for prefix in station_replica::sort_strings(f_groups.keys()) {
     let rows = cat.page(prefix)?
     for hash in f_groups.get(prefix).unwrap_or([]) {
-      if !rows.contains("f:"+hash) { return Err("Incomplete S3 copy index") }
+      if !cat.snap_row_contains(prefix,rows,"f:"+hash) { return Err("Incomplete S3 copy index") }
     }
   }
   Ok(())

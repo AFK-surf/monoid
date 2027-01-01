@@ -98,6 +98,52 @@ fn slack_hydrate_file_info(
 
 /// Maps `ev.files` and hydrates any `file_access: "check_file_info"` entries via `files.info` in parallel
 /// under a shared total deadline (`SLACK_HYDRATE_DEADLINE_MS`). Failures keep the original entry.
+pub fn slack_hydrate_files_json(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  bot_token : String,
+  connect_id : String,
+  file_ids : Array[String],
+  deadline_ms : Int64 = SLACK_HYDRATE_DEADLINE_MS,
+) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if file_ids.length() == 0 || bot_token == "" { return out }
+  let budget = if deadline_ms <= 0L { 1 } else if deadline_ms > 60000L { 60000 } else { deadline_ms.to_int() }
+  if file_ids.length() == 1 {
+    let fid = file_ids[0]
+    match slack_hydrate_file_info(w, stop, base, bot_token, connect_id, fid, timeout_ms=budget) {
+      Some(hj) => out.set(fid, hj)
+      None => ()
+    }
+    return out
+  }
+  let results : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  scope(w, fn(ps : Scope) -> Unit {
+    for fid in file_ids {
+      let f_id = fid
+      spawn(ps, fn() -> Unit {
+        match slack_hydrate_file_info(w, stop, base, bot_token, connect_id, f_id, timeout_ms=budget) {
+          Some(hj) => {
+            let raw = base_codec::json_stringify(hj)
+            results.with_lock(fn(g) { g.set(f_id, raw) })
+          }
+          None => ()
+        }
+      })
+    }
+  })
+  results.with_lock(fn(g) {
+    for k in g.keys() {
+      match base_codec::json_parse(g[k]) {
+        Ok(hj) => out.set(k, hj)
+        Err(_) => ()
+      }
+    }
+  })
+  out
+}
+
 fn slack_hydrate_message_files(
   w : World,
   stop : host_runtime::CancelToken,
@@ -184,7 +230,7 @@ fn slack_handle_events_api(
   let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
   let etype = j_str(ev, "type")
   if etype == "agent_session_stopped" {
-    let ack_ch : Channel[Bool] = Channel::new(1)
+    let ack_ch : Channel[InboundAck] = Channel::new(1)
     let should_ack = match parse_slack_stop_envelope(msg, cfg.id, cfg.workspace, team_id, cfg.bind_runtime, cfg.bind_profile, ack_ch) {
       Some(stop_ev) => dispatch_slack_stop_and_wait(inbound, stop_ev, ack_ch, 10000L)
       None => true
@@ -223,8 +269,10 @@ fn slack_handle_events_api(
         files_json: "",
         quoted: "",
         from_bot: false,
+        ext_shared: false,
         open_thread_id: "",
         message_position: "",
+        card_choices: [],
       }
       delivered_ok = inbound_taken(inbound, edit, stop)
     }
@@ -255,8 +303,10 @@ fn slack_handle_events_api(
             files_json,
             quoted: ev_item.quoted,
             from_bot: ev_item.from_bot,
+            ext_shared: ev_item.ext_shared,
             open_thread_id: "",
             message_position: "",
+            card_choices: [],
           }
         } else {
           ev_item
@@ -268,7 +318,35 @@ fn slack_handle_events_api(
         let eff_team = if ev_team != "" { ev_team } else { team_id }
         let pending_person = slack_learn_person_mem(w, stop, people, base, cfg.slack_bot_token, cfg.id, final_ev.author, data=data, team_id=eff_team, persist=false)
         if host_runtime::cancelled(stop) { return }
-        delivered_ok = inbound_taken(inbound, final_ev, stop, wait_ms=inbound_taken_left(asked_at))
+        let (ambient_triage_on, config_read_err) = if data != "" {
+          match find_connect_by_kind_id_strict(data, "slack", cfg.id) {
+            Ok(Some(live)) => (live.mode == "single-session" && !live.require_mention && live.ambient_triage, false)
+            Ok(None) => (false, false)
+            Err(_) => (true, true)
+          }
+        } else {
+          (cfg.mode == "single-session" && !cfg.require_mention && cfg.ambient_triage, false)
+        }
+        let dispatch_ev = if final_ev.kind == "slack" && !final_ev.is_mention && !final_ev.ext_shared && (final_ev.channel.starts_with("C") || final_ev.channel.starts_with("G")) {
+          if config_read_err {
+            ConnectInboundEvent::{ ..final_ev, ext_shared: true, card_choices: final_ev.card_choices }
+          } else if ambient_triage_on {
+            let left_ms = inbound_taken_left(asked_at)
+            let ch_tmo = if left_ms < PERSON_LOOKUP_MS.to_int64() { left_ms.to_int() } else { PERSON_LOOKUP_MS }
+            let ch_ext = slack_ensure_channel_ext_shared(w, stop, people, base, cfg.slack_bot_token, cfg.id, final_ev.channel, timeout_ms=ch_tmo)
+            if host_runtime::cancelled(stop) { return }
+            if ch_ext {
+              ConnectInboundEvent::{ ..final_ev, ext_shared: true, card_choices: final_ev.card_choices }
+            } else {
+              final_ev
+            }
+          } else {
+            final_ev
+          }
+        } else {
+          final_ev
+        }
+        delivered_ok = inbound_taken(inbound, dispatch_ev, stop, wait_ms=inbound_taken_left(asked_at))
         if delivered_ok {
           slack_ws_ack(writer, eid)
           if !host_runtime::cancelled(stop) {

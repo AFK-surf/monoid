@@ -61,13 +61,6 @@ fn push_opt_bool(out : Array[(String, base_codec::Json)], k : String, v : Option
   }
 }
 
-fn push_opt_int(out : Array[(String, base_codec::Json)], k : String, v : Option[Int]) -> Unit {
-  match v {
-    Some(n) => out.push((k, base_codec::json_int(n)))
-    None => ()
-  }
-}
-
 fn push_opt_int64(out : Array[(String, base_codec::Json)], k : String, v : Option[Int64]) -> Unit {
   match v {
     Some(n) => out.push((k, base_codec::json_int64(n)))
@@ -235,21 +228,30 @@ fn marks_fingerprint(
   marks : ViewerMarks,
   slack : String,
   db_unread : Option[Int],
+  session : String = "",
+  thread_i64 : Option[Int64] = None,
 ) -> String {
-  let pin_s = match marks.pins.get(station + ":" + id) {
-    Some(v) => v.to_string()
+  let pin_s = match marks.pin_state(station, id, session) {
+    Some(Some(v)) => "+" + v.to_string()
+    Some(None) => "X"
     None => "-"
   }
-  match thread {
+  let eff_th : Option[Int64] = match thread_i64 { Some(t) => Some(t); None => match thread { Some(t) => Some(t.to_int64()); None => None } }
+  match eff_th {
     None => "P:" + pin_s + "|S:" + slack
     Some(th) => {
       let tk = station + ":" + th.to_string()
-      let rd = if db_unread.is_some() { "-" } else { match marks.reads.get(tk) {
+      let _ = db_unread
+      let rd = match viewer_read_of_i64(marks, station, th.to_string()) {
         Some(v) => v.to_string()
         None => "-"
-      } }
+      }
+      let crd = match viewer_confirmed_read_of_i64(marks, station, th.to_string()) {
+        Some(v) => v.to_string()
+        None => "-"
+      }
       let h = if marks.hidden.get(tk).is_some() { "1" } else { "0" }
-      "P:" + pin_s + "|R:" + rd + "|H:" + h + "|S:" + slack
+      "P:" + pin_s + "|R:" + rd + "|C:" + crd + "|H:" + h + "|S:" + slack
     }
   }
 }
@@ -348,11 +350,12 @@ fn build_listed_chat(
     Some(s) => s
     None => row_id
   }
-  let thread = j_opt_int(raw, "thread")
+  let thread = j_opt_int64(raw, "thread")
+  let thread_i32 : Option[Int] = match thread { Some(th) if th >= -2147483648L && th <= 2147483647L => Some(th.to_int()); _ => None }
   let client_key = j_opt_str(raw, "clientKey")
   let (title, untitled) = chat_row_title_with_flag(raw, lang, rename=overlay.rename_title)
 
-  let pinned_at = listed_pinned_at(raw, db_pinned_at, db_last_active, marks.pins.get(station_brief.address + ":" + row_id), overlay)
+  let pinned_at = listed_pinned_at_state(raw, db_pinned_at, db_last_active, marks.pin_state(station_brief.address, row_id, session), overlay)
   let is_pinned = pinned_at.is_some()
 
   // Archived state
@@ -365,24 +368,16 @@ fn build_listed_chat(
   // Prefer SQL `chat.unread` column over stripped `chat.json` (matches `client/core-ts/src/db/chats.ts`).
   let mut unread = match db_unread {
     Some(u) => u != 0
-    None => j_bool(raw, "unread")
+    None => j_json_unread(raw)
   }
   let mut hidden = j_opt_bool(raw, "hidden")
   match thread {
     Some(th) => {
       let tk = station_brief.address + ":" + th.to_string()
-      match (db_unread, marks.reads.get(tk)) {
-        (None, Some(read_seq)) => {
-          let last_seq = match base_codec::json_get(raw, "last") {
-            Some(last_obj) => match j_opt_int(last_obj, "seq") {
-              Some(s) => s
-              None => 0
-            }
-            None => 0
-          }
-          unread = last_seq > read_seq
-        }
-        _ => ()
+      if db_unread is None {
+        let lseq = parse_strict_last_seq_i64(raw)
+        let rm = if lseq > 0L { viewer_read_of_i64(marks, station_brief.address, th.to_string()) } else { viewer_confirmed_read_of_i64(marks, station_brief.address, th.to_string()) }
+        if rm is Some(read_seq) { unread = lseq > read_seq }
       }
       if marks.hidden.get(tk).is_some() {
         hidden = Some(true)
@@ -403,22 +398,7 @@ fn build_listed_chat(
   if overlay.hidden_override.is_some() {
     hidden = overlay.hidden_override
   }
-  let cards = if overlay.dismissed.length() == 0 && overlay.closed_cards.length() == 0 {
-    raw
-  } else {
-    let mut patched = raw
-    for key in ["card", "decision", "need"] {
-      match base_codec::json_get(raw, key) {
-        Some(card) => match j_opt_int(card, "seq") {
-          Some(n) if key != "need" && overlay.closed_cards.contains(n) => patched = nv_set(patched, key, base_codec::json_null())
-          Some(n) if overlay.dismissed.contains(n) => patched = nv_set(patched, key, nv_set(card, "dismissed", base_codec::json_bool(true)))
-          _ => ()
-        }
-        None => ()
-      }
-    }
-    patched
-  }
+  let cards = apply_card_overlay(raw, overlay)
   let raw_agents = j_arr(raw, "agents")
   let listed_agents : Array[core_bus::TypedRowAgent] = []
   for ai in 0..<raw_agents.length() {
@@ -453,7 +433,12 @@ fn build_listed_chat(
             }
           }
         }
-        Some(core_bus::TypedRowMessage::{ seq: last_seq, by: Some(core_bus::TypedLastBy::{ mine: last_mine }), preview })
+        let last_ts = match j_opt_str(last_obj, "ts") { Some(s) if s.length() > 0 => Some(s); _ => None }
+        let last_ck = match j_opt_str(last_obj, "clientKey") {
+          Some(s) if s.length() > 0 => Some(s)
+          _ => match j_opt_str(last_obj, "idem") { Some(s) if s.length() > 0 => Some(s); _ => None }
+        }
+        Some(core_bus::TypedRowMessage::{ seq: last_seq, by: Some(core_bus::TypedLastBy::{ mine: last_mine }), preview, ts: last_ts, client_key: last_ck })
       }
       _ => None
     }
@@ -462,8 +447,8 @@ fn build_listed_chat(
 
   // Where it stands, worked out of its record as a whole row's is (`#listRow`: `presentRow`, `archivingOf`,
   // `stateLineOf(lineForViewer(rowStateLine))`, `stageFields`)
-  let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
-  let stood = listed_row_stood(cards, thread, unread, is_pinned, me_json, members, archive_hint, lang, station=station_brief.address, fails_gone~)
+  let me_json = marks.me_json()
+  let stood = listed_row_stood(cards, thread_i32, unread, is_pinned, me_json, members, archive_hint, lang, station=station_brief.address, fails_gone~)
   // Its people as its pictures draw them (`RowPerson`, `RowCreator`: `present.ts` `rowPeople`)
   let slack_users = marks.slack_by_station.get(station_brief.address).unwrap_or([])
   let (people_out, people_text, creator_out) = match row_people(raw, me_json, slack_users, members, lang) {
@@ -485,7 +470,7 @@ fn build_listed_chat(
   let base = core_bus::TypedChatItem::empty(row_id, session, station_brief.address, station_brief.name, title, unread)
   let row = core_bus::TypedChatItem::{
     ..base,
-    thread: match thread { Some(th) => Some(th.to_int64()); None => None },
+    thread,
     agents: core_bus::Rows::of(listed_agents),
     last: last_out,
     connect: j_opt_str(raw, "connect"),
@@ -610,6 +595,7 @@ pub fn project_chats(
   arc_pins : Option[Array[core_bus::TypedChatItem]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
   arc_prefetched : Array[store::ArcApartRow] = [],
+  pre_pinned~ : Array[(store::ChatWindowRow, Option[Int64], Option[String])] = [],
   moved_rows~ : Option[(sql::Sql, Array[String]) -> Option[(Int64, Array[(String, String)])]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
@@ -657,9 +643,10 @@ pub fn project_chats(
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
   memo.making(list)
-  if list.db_id != db.id {
+  if !list.same_db(db) {
     list.drop_reads()
     list.db_id = db.id
+    list.db_ref = Some(db)
   }
   let gen = db.table_generation("chat")
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
@@ -676,10 +663,13 @@ pub fn project_chats(
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // (its filed chats made whole and those listed by their columns alone, chosen again below with what is changing: `filed_rows.pion`)
-  let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  let can_reuse = tag_changes.length() == 0 && list.body.is_some() && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed
+  let mut pick = if can_reuse {
+    match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  } else { None }
   if memo.stops() { return memo.stopped() }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
-  if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
+  if can_reuse && list.filed_holds(pick) && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.shared_mark_holds(db, marks, station_addrs) &&
   (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(if list.open_extra { reader } else { open_reader }, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
@@ -708,10 +698,11 @@ pub fn project_chats(
   let row_gen = if trusted { gen } else { -1L }
   memo.observe_rows(db, row_gen)
   let made_guard = store::DbGuard::new(BODY_TABLES)
+  let sm_guard = settle_sm_guard(db)
   let made_ok = trusted && !(made_guard.settle(db) is store::DbSettle::Unusable)
   let known_losses = db.soon_rollback_count()
   let known = memo.take_known(list, db, changed_keys.is_some(), row_gen)
-  let made_rows : Array[(String, String, Option[Int], Option[Int])] = []
+  let made_rows : Array[(String, String, Option[Int64], Option[Int], String)] = []
   let asking : Array[(String, Int, Int)] = []
   let mut answered_rows = 0
   let prev_scope_whole = match memo.scope_wholes.get(workspace) {
@@ -736,7 +727,7 @@ pub fn project_chats(
   let moved_set : Map[String, Bool] = Map::new()
   let pending_by_station : Map[String, Array[store::PendingRow]] = Map::new()
   let changing_id_map : Map[String, Map[String, ChatChangeOverlay]] = Map::new()
-  let changing_th_map : Map[String, Map[Int, ChatChangeOverlay]] = Map::new()
+  let changing_th_map : Map[String, Map[Int64, ChatChangeOverlay]] = Map::new()
 
   // (only moves with a listed row left on their origin are read apart: `chat_list_overlays.pion`)
   list.group_window = None
@@ -823,21 +814,22 @@ pub fn project_chats(
   let totals : Map[String, GroupCounts] = Map::new()
   // Without station buckets the group read can also supply the list count.
   let need_totals = filter.group_by_project || personal_collapsed
-  let groups_first = need_totals && !db.verified_tables.contains("chat_counts")
+  let groups_first = need_totals && (store_filter.tag.is_none() || !db.verified_tables.contains("chat_counts"))
+  let apart_cache = if need_totals && store_filter.tag.is_none() && db.verified_tables.contains("chat_counts") { Some(store::ChatApartScanCache::new()) } else { None }
   if groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
   if memo.stops() { return memo.stopped() }
-  let mut total = match memo.reading(db, fn() { list.count(db, wq, store_filter, pre=arc_prefetched) }) {
+  let mut total = match memo.reading(db, fn() { list.count(db, wq, store_filter, pre=arc_prefetched, apart_cache~) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
   if memo.stops() { return memo.stopped() }
   if need_totals && !groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -915,7 +907,7 @@ pub fn project_chats(
     apart_threads: apart_threads,
     apart_sessions: changed_sessions,
     limit: 0,
-  }) {
+  }, pre_pinned~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
       for i in 0..<rs.length() {
@@ -924,6 +916,11 @@ pub fn project_chats(
     }
   }
 
+  let (marks0, total0, has_null_unread) = if unread_only {
+    match merge_unread_null_cands(db, wq, store_filter, marks, cands, total) { sql::SqlResult::Ok(res) => res; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  } else { (marks, total, false) }
+  let mut marks = marks0
+  let mut total = total0
   if memo.stops() { return memo.stopped() }
   let projected : Array[ProjectedItem] = []
   let seen_client_keys : Map[String, Bool] = Map::new()
@@ -974,7 +971,7 @@ pub fn project_chats(
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
         station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
-        prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or("")) {
+        prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or(""), session=prev.session, thread_i64=prev.row.thread) {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -987,7 +984,7 @@ pub fn project_chats(
       } else {
         let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
         if !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
-        listed_key(prefix, wr, prev.thread, marks, prev.db_unread) == prev.meta_fp {
+        listed_key(prefix, wr, prev.thread, marks, prev.db_unread, session=prev.session, thread_i64=prev.row.thread) == prev.meta_fp {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -1013,6 +1010,7 @@ pub fn project_chats(
         let by_owner : Map[String, KeptListedRow] = Map::new()
         for r in rows { by_owner.set(memo_key(r.station, r.id), r) }
         need = []
+        let deferred_kept : Array[(store::ChatWindowRow, String, String, core_bus::TypedChatItem, base_codec::Json, String, Option[Int], Int64, Option[Int], Option[Int64], Option[Int], String)] = []
         for wr in read_rows {
           if memo.stops() { return memo.stopped() }
           let dk = memo_key(wr.station, wr.id)
@@ -1026,25 +1024,28 @@ pub fn project_chats(
             None => { need.push(wr); continue }
           }
           let state = parse_json_or_null(r.whole)
-          // A row from an older writer needs one source read. Explicit null is valid.
           if base_codec::json_get(state, "dbUnread").is_none() { need.push(wr); continue }
           let unread = j_opt_int(state, "dbUnread")
           let session = if saved.session.length() > 0 { saved.session } else { wr.id }
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
-          let th = match saved.thread { Some(t) => Some(t.to_int()); None => None }
+          let th = match saved.thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }
           let ov_th = sent_overlay_thread(saved)
-          let key = listed_key(prefix, wr, th, marks, unread)
-          // (what it asks as it was made: one of a writer before it said none, read again where it asks)
           let asked = match base_codec::json_get(state, "asked") {
             Some(_) => j_opt_int(state, "asked")
             None => if answered.is_some() && listed_asks(saved) { need.push(wr); continue } else { None }
           }
-          if row_has_changing_overlay(wr.station, wr.id, session, ov_th, changing_id_map, changing_th_map) || key != r.key || saved.id != wr.id {
+          if row_has_changing_overlay(wr.station, wr.id, session, ov_th, changing_id_map, changing_th_map) || saved.id != wr.id {
             need.push(wr)
             continue
           }
           if moved_set.length() > 0 && moved_set.contains(memo_key(wr.station, session)) { continue }
+          if unread.is_none() && saved.thread.is_some() {
+            deferred_kept.push((wr, dk, r.key, saved, state, session, th, last, asked, ov_th, unread, prefix))
+            continue
+          }
+          let key = listed_key(prefix, wr, th, marks, unread, session=session, thread_i64=saved.thread)
+          if key != r.key { need.push(wr); continue }
           kept_entries.set(dk, MemoEntry::{index_fp: "", meta_fp: key, row: saved, raw_json: "",
             created_at: j_opt_int64(state, "createdAt").unwrap_or(0L), db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
             archived: j_bool(state, "archived"), client_key: saved.client_key,
@@ -1053,9 +1054,11 @@ pub fn project_chats(
           match memo.laps { Some(laps) => laps.kept += 1; None => () }
           match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq, true)); _ => () }
         }
+        marks = settle_deferred_kept_rows(db, marks, deferred_kept, kept_entries, kept_asking, need, memo, row_gen)
       }
     }
   }
+  let marks = revalidate_null_unread_kept(db, marks, selected, kept_entries, need, memo)
   kept_answered_since(kept_asking, kept_entries, need, answered, answered_ahead, payloads, fresh_rows, db, trusted, row_gen, memo)
   if memo.stops() { return memo.stopped() }
   let wanted = need
@@ -1074,6 +1077,7 @@ pub fn project_chats(
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
   if memo.stops() { return memo.stopped() }
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
+  let marks = window_marks_for_payloads(db, marks, selected, payloads, parsed, memo, workspace)
   memo.lap(ListLap::Read)
   let apart_group_rows : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)] = []
   for item in selected {
@@ -1124,19 +1128,24 @@ pub fn project_chats(
         if moved_set.get(wr.station + "\u{01}" + session).is_some() {
           continue
         }
-        let thread_opt = match held { Some(p) => p.thread; None => j_opt_int(raw, "thread") }
-        let changing_thread = match (held, thread_opt) {
-          (Some(p), _) => p.ov_thread
-          (None, Some(th)) => Some(th)
-          (None, None) => match base_codec::json_get(raw, "origin") {
-            Some(o) => j_opt_int(o, "thread")
-            None => None
+        let thread_opt = match held { Some(p) => p.thread; None => match j_opt_int64(raw, "thread") { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None } }
+        let changing_thread : Option[Int64] = match held {
+          Some(p) => p.ov_thread
+          None => match j_opt_int64(raw, "thread") {
+            Some(th) => Some(th)
+            None => match base_codec::json_get(raw, "origin") {
+              Some(o) => j_opt_int64(o, "thread")
+              None => None
+            }
           }
         }
-        let (ov, row_overlaid) = resolve_row_changing_overlay(wr.station, wr.id, session, changing_thread, changing_id_map, changing_th_map)
+        let (ov, row_overlaid) = match changing_by_station.get(wr.station) {
+          Some(chs) if row_has_changing_overlay(wr.station, wr.id, session, changing_thread, changing_id_map, changing_th_map) => resolve_row_changing_overlay_in_order(chs, wr.id, session, changing_thread)
+          _ => (empty_change_overlay(), false)
+        }
 
         let st_fails_gone = gone_at(fails_gone_by_station, wr.station, no_gone)
-        let rfp = source_meta_with_tail(wr, db_unread, thread_opt, if row_overlaid { overlay_fingerprint(ov) } else { EMPTY_OVERLAY_FP }, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or(""))
+        let rfp = source_meta_with_tail(wr, db_unread, thread_opt, if row_overlaid { overlay_fingerprint(ov) } else { EMPTY_OVERLAY_FP }, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or(""), session=session, thread_i64=match held { Some(p) => p.row.thread; None => j_opt_int64(raw, "thread") })
         // (what it asks answered from anywhere, as the station settles it: `answered_here.pion`)
         let asked = match held { Some(p) => p.asked; None => answerable_seq(raw) }
         let row_answered_now = match (answered, thread_opt, asked) {
@@ -1200,14 +1209,14 @@ pub fn project_chats(
         }
         if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) && !entry_agy_unhydrated(entry.raw_json, entry.row, lang) {
           match listed_prefixes.get(wr.station) {
-            Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread), entry)
+            Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread, session=session, thread_i64=entry.row.thread), entry)
             None => ()
           }
         }
         entry
       }
     }
-    made_rows.push((wr.station, wr.id, entry.thread, entry.db_unread))
+    made_rows.push((wr.station, wr.id, entry.row.thread, entry.db_unread, entry.session))
     match (entry.answered, entry.thread, entry.asked) {
       (true, _, _) => answered_rows += 1
       (false, Some(th), Some(seq)) => asking.push((wr.station, th, seq))
@@ -1240,29 +1249,21 @@ pub fn project_chats(
       })
     }
   }
-  if apart_group_rows.length() > 0 {
-    let flags = if apart_group_rows.length() == 1 { [chat_asks(db, apart_group_rows[0].0)] } else { batch_chat_asks(db, apart_group_rows) }
-    for i in 0..<apart_group_rows.length() {
-      let (wr, row, last_active) = apart_group_rows[i]
-      let (asks, stored) = flags[i]
-      // A row read apart already checked the viewer's exact turn when projecting its tone.
-      let toned = if stored == Some("alert") && row.state == Some("failed") &&
-      list.dismissals is Some(d) && d.ids.contains(memo_key(wr.station, wr.id)) { row.tone } else { stored }
-      if filter.group_by_project { group_totals_add_row(totals, row, last_active, Some(asks), toned=Some(toned)) }
-      if loose_sum is Some(s) { s.extra.set(wr.station + "/" + wr.id, (Some(asks), Some(toned))) }
+  let asks_ok = if apart_group_rows.length() > 0 {
+    match apply_apart_group_asks(memo, db, list, trusted, gen, known_losses, apart_group_rows, filter.group_by_project, totals, loose_sum) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ok) => ok
     }
-  }
+  } else { true }
   memo.whole = whole_sig
   memo.scope_wholes.set(workspace, whole_sig)
 
-  // Project optimistic `restore` rows (`archived: false` on a row currently only in `archived = 1`, `local.ts:840-881`).
+  let marks = preload_restore_read_marks(db, stations, changing_by_station, marks)
   for st_brief in stations {
     let chs = match changing_by_station.get(st_brief.address) {
       Some(rs) => rs
       None => continue
     }
-    let cid_m = changing_id_map.get(st_brief.address).unwrap_or(Map::new())
-    let cth_m = changing_th_map.get(st_brief.address).unwrap_or(Map::new())
     for j in 0..<chs.length() {
       let cj = chs[j].1
       let restore_raw = match base_codec::json_get(cj, "restore") {
@@ -1281,11 +1282,8 @@ pub fn project_chats(
         continue
       }
       let r_sess = j_opt_str(restore_raw, "session").unwrap_or(rid)
-      let r_th = j_opt_int(restore_raw, "thread")
-      let mut ov = empty_change_overlay()
-      match cid_m.get(rid) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
-      match cid_m.get(r_sess) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
-      match r_th { Some(th) => match cth_m.get(th) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }; None => () }
+      let r_th = j_opt_int64(restore_raw, "thread")
+      let (ov, _) = resolve_row_changing_overlay_in_order(chs, rid, r_sess, r_th)
       if ov.archive_override != Some(false) {
         continue
       }
@@ -1332,29 +1330,9 @@ pub fn project_chats(
   // or un-sent empty `chat.create` drafts (`ask` present, `made` null, empty `queue`).
   for st_brief in stations {
     let pends = pending_by_station.get(st_brief.address).unwrap_or([])
-    for j in 0..<pends.length() {
-      let pr = pends[j]
-      if seen_client_keys.get(st_brief.address + "\u{01}" + pr.key).is_some() {
-        continue
-      }
-      let pj = parse_json_or_null(pr.json)
-      let made = pending_made_of(pj)
-      if pending_unshown(pj, made) {
-        continue
-      }
-      match made {
-        Some((ms, _)) => {
-          if seen_rows.get(memo_key(st_brief.address, ms)).is_some() || chat_record_for_session_any(db, st_brief.address, ms).is_some() {
-            continue
-          }
-        }
-        None => ()
-      }
-      match store::get_chat_by_client_key(db, st_brief.address, pr.key, active_only=false) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(_)) => continue
-        sql::SqlResult::Ok(None) => ()
-      }
+    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+    for item in ready {
+      let (pr, pj, made) = item
       let (row_id, is_pending, p_at, row0) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
       // (its first message that did not go is said before it is counted: an `unsent` row is a priority one)
       let row = pending_row_unsent(row0, pj, is_pending, lang)
@@ -1470,13 +1448,15 @@ pub fn project_chats(
   list.has_moved_apart = sides.apart.length() > 0
   list.arc_threads = arc_apart.0.copy()
   list.arc_sessions = arc_apart.1.copy()
-  list.body = if tag_changes.length() == 0 { Some(body) } else { None }
+  list.body = if tag_changes.length() == 0 && asks_ok { Some(body) } else { None }
   list.slim = match pick { Some(p) => p.slim; None => Map::new() }
   list.slim_aliases = match pick { Some(p) => p.slim_aliases_map(); None => Map::new() }
   list.adv_gen_from = -1L
-  list.made = if trusted && known.proved && made_ok && made_guard.is_current(db) {
+  list.made = if trusted && known.proved && made_ok && asks_ok && made_guard.is_current(db) {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
-    Some(ListMade::{ db, guard_: made_guard, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    let eff_sm_guard = list_sm_guard_for(sm_guard, made_rows, force=has_null_unread)
+    let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(marks, station_addrs) } else { "" }
+    Some(ListMade::{ db, guard_: made_guard, sm_guard: eff_sm_guard, read_sig: eff_read_sig, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
   } else { None }
   list.known = Some(KnownRows::{ db, losses: known_losses, gen: if known.proved { row_gen } else { -1L }, rows: made_rows })
   list.moves = moves

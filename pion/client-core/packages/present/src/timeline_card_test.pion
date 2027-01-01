@@ -1,8 +1,10 @@
 import "base_codec"
+import "core_bus"
+import "i18n"
 import "session_state"
 
 fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : String,
-  status : String, now : String) -> base_codec::Json {
+  status : String, now : String) -> core_bus::TypedAgentCardView {
   let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
   let current = base_codec::json_obj([("text", base_codec::json_str(now))])
   let fields = base_codec::json_obj([
@@ -12,8 +14,8 @@ fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : S
   let cached = log.card(agent, fields, stations, lang)
   let live = cj_with(fields, "timeline", base_codec::json_arr(log.snapshot()))
   let fresh = agent_card(agent, live, stations, lang, 0.0)
-  if !base_codec::json_eq(cached, fresh) { panic("different card at " + log.entries.length().to_string()) }
-  if hw_arr(cached, "latest").length() > 3 { panic("too many lines") }
+  if cached != fresh { panic("different card at " + log.entries.length().to_string()) }
+  if cached.latest.length() > 3 { panic("too many lines") }
   cached
 }
 
@@ -32,8 +34,8 @@ test "transcript agent card indexes visible positions only on demand and rewords
   let _ = tl_test_activity(log, stations, "en")
   if log.recent.is_some() { panic("activity built a card") }
   let first = tl_card_check(log, stations, "en", "running", "")
-  let old = base_codec::json_stringify(first)
-  if !old.contains("Build") || hw_s(hw_arr(first, "latest")[1], "key") != "24" { panic("task name or absolute key") }
+  let old = core_bus::view_text(core_bus::TypedView::AgentCard(first)).1
+  if !old.contains("Build") || first.latest.items[1].key != "24" { panic("task name or absolute key") }
   for i in 0..<40 {
     add(tl_answer(i.to_string()))
     add(cj_with(hi_index_entry("assistant", "", "", "hidden"), "subagent", base_codec::json_bool(true)))
@@ -41,8 +43,8 @@ test "transcript agent card indexes visible positions only on demand and rewords
   add(tl_prepared("Publish"))
   stations[0] = ("s", "Birch")
   let next = tl_card_check(log, stations, "en", "running", "")
-  let bytes = base_codec::json_stringify(next)
-  if !bytes.contains("Publish") || !bytes.contains("Birch") || base_codec::json_stringify(first) != old { panic("stale card or changed snapshot") }
+  let bytes = core_bus::view_text(core_bus::TypedView::AgentCard(next)).1
+  if !bytes.contains("Publish") || !bytes.contains("Birch") || core_bus::view_text(core_bus::TypedView::AgentCard(first)).1 != old { panic("stale card or changed snapshot") }
   let _ = tl_card_check(log, stations, "zh", "running", "")
   let _ = tl_test_activity(log, stations, "zh")
   let _ = log.put(1, hi_index_entry("thinking", "", "", "replacement"))
@@ -66,8 +68,41 @@ test "transcript agent card skips empty lines, chat state and subagents, keeps b
     let _ = tl_test_activity(log, [], "en")
     let _ = tl_card_check(log, [], "zh", "idle", "progress")
   }
-  let same = hw_arr(tl_card_check(log, [], "en", "running", "posted"), "latest")
-  if same.length() != 3 || hw_s(same[2], "key") != "7" { panic("duplicate now") }
-  let now = hw_arr(tl_card_check(log, [], "en", "running", "new"), "latest")
-  if now.length() != 3 || hw_s(now[2], "key") != "now" || !hw_is(now[2], "now", true) { panic("missing now") }
+  let same = tl_card_check(log, [], "en", "running", "posted").latest.items
+  if same.length() != 3 || same[2].key != "7" { panic("duplicate now") }
+  let now = tl_card_check(log, [], "en", "running", "new").latest.items
+  if now.length() != 3 || now[2].key != "now" || now[2].now != Some(true) { panic("missing now") }
+}
+
+test "agent_card keeps work fields by array length when going.tasks or going.plan resolves to empty i18n" {
+  let agent = CardAgent::{ status: "running", session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
+  let task = base_codec::json_obj([("id", base_codec::json_str("t1")), ("kind", base_codec::json_str("command")), ("description", base_codec::json_str("run"))])
+  let step_done = base_codec::json_obj([("text", base_codec::json_str("a")), ("status", base_codec::json_str("completed"))])
+  let step_cur = base_codec::json_obj([("text", base_codec::json_str("step")), ("status", base_codec::json_str("in_progress"))])
+  let both_live = base_codec::json_obj([("tasks", base_codec::json_arr([task])), ("plan", base_codec::json_arr([step_done, step_cur]))])
+  let tasks_live = base_codec::json_obj([("tasks", base_codec::json_arr([task]))])
+  let plan_live = base_codec::json_obj([("plan", base_codec::json_arr([step_done, step_cur]))])
+  i18n::put_words("en", [
+    ("core-views.agent.going.tasks", i18n::CatalogEntry::Plain("")),
+    ("core-views.agent.going.plan", i18n::CatalogEntry::Plain("")),
+  ])
+  let both = agent_card(agent, both_live, [], "en", 0.0)
+  let only_t = agent_card(agent, tasks_live, [], "en", 0.0)
+  let only_p = agent_card(agent, plan_live, [], "en", 0.0)
+  let both_wire = core_bus::view_text(core_bus::TypedView::AgentCard(both)).1
+  let only_t_wire = core_bus::view_text(core_bus::TypedView::AgentCard(only_t)).1
+  let only_p_wire = core_bus::view_text(core_bus::TypedView::AgentCard(only_p)).1
+  i18n::clear_words()
+  if !both.plan_text.is_some() || !both.work_line.is_some() || both.work_mark != Some(" · 1/2") || both.work_mark_short != Some("1 · 1/2") || both.work_mark_count != Some("1") {
+    panic("both empty-i18n mismatch: " + both_wire)
+  }
+  if only_t.plan_text.is_some() || only_t.work_line != Some("") || only_t.work_mark != Some("") || only_t.work_mark_short != Some("1") || only_t.work_mark_count != Some("1") {
+    panic("tasks-only empty-i18n mismatch: " + only_t_wire)
+  }
+  if !only_p.plan_text.is_some() || !only_p.work_line.is_some() || only_p.work_mark != Some("") || only_p.work_mark_short != Some("1/2") || only_p.work_mark_count != Some("1/2") {
+    panic("plan-only empty-i18n mismatch: " + only_p_wire)
+  }
+  for k in ["\"planText\"", "\"workLine\"", "\"workMark\"", "\"workMarkShort\"", "\"workMarkCount\""] {
+    if !both_wire.contains(k) { panic("missing wire field " + k + " in " + both_wire) }
+  }
 }

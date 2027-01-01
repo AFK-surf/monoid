@@ -424,7 +424,7 @@ test "notices_kept_meta_index: benchmark 1500 given (~4.5MB) + 1 pending compare
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "notices_kept_meta_index: cross-session n.id order preserves Vibe noticesUpto and dropped order" (w : World) {
+test "notices_kept_meta_index: cross-session n.id order preserves what a Vibe has unread and dropped order" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = fo_temp("notices-meta-vibe-order")
@@ -437,7 +437,7 @@ test "notices_kept_meta_index: cross-session n.id order preserves Vibe noticesUp
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','1701.1','a',1000); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'a','chat',1000); INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-vibe','a',2,'input',1000);").is_ok(), "seed vibe turn")
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'1701.1','message','person','lin@example.com','msg-1',1000),(2,2,'1701.2','message','person','lin@example.com','msg-2',1010); INSERT INTO deliveries(thread,n,session) VALUES(2,1,'a'),(2,2,'a')").is_ok(), "seed entries/deliveries")
   let r1 = nkl_seed_pending(db, "z", "z-other", 1000L)
-  let r2 = nkl_seed_given(db, "a", "turn-vibe", "u1", "A-notice", 1010L, written=true)
+  let r2 = nkl_seed_given(db, "a", "turn-vibe", "vibe:1", "A-notice", 1010L, written=true)
   let r3 = nkl_seed_pending(db, "a", "B-unread", 1020L)
   debug_assert(r1 == 1L && r2 == 2L && r3 == 3L, "precondition: rows ordered 1, 2, 3")
 
@@ -453,22 +453,22 @@ test "notices_kept_meta_index: cross-session n.id order preserves Vibe noticesUp
   debug_assert(owner_old.notices.pending["a"][0].id == 3L, "old a/B id=3")
   debug_assert(owner_old.notices.serial == 3L && owner_old.notices.kepts == 3L && owner_old.notices.taken_up == 3L, "old counters")
 
-  // Build Vibe handover snapshot carrying `noticesUpto = 2` on both `vibeWrittenInputs` and `vibeInFlight`.
+  // Build Vibe handover snapshot: what it has unread goes by the names it was written under, with no number of a notice.
   let mark1 = InputMark::{ letter: false, thread: base_codec::json_int(2), n: base_codec::json_int(1) }
   let mark2 = InputMark::{ letter: false, thread: base_codec::json_int(2), n: base_codec::json_int(2) }
   let pi_written = PendingInput::{ deliveries: [mark1], notices_upto: 2L, choices: [], widgets: [], moved: false, newest: "batch-1", deferred_marks: [] }
   let pi_flight = PendingInput::{ deliveries: [mark2], notices_upto: 2L, choices: [], widgets: [], moved: false, newest: "flight-2", deferred_marks: [] }
   let run_old = Running::{ ..hpa_make_run("turn-vibe", 2L), queue: steer_queue("vibe"), pending: Some(pi_flight) }
   run_old.mark_unread_deliveries([mark1, mark2])
-  run_old.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: pi_written, text: "", id: "u1" })
+  run_old.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: pi_written, text: "", id: "vibe:1" })
   owner_old.active.set("a", run_old)
   let handed : Map[String, String] = Map::new()
   handed.set("a", "turn-vibe")
   let snap = sched_j("{\"key\":\"a\",\"agent\":{\"runtime\":\"vibe\",\"vibePendingReads\":[{\"id\":\"vibe:1\"}],\"vibeInFlight\":{\"id\":\"vibe:2\"}}}")
   let out = with_vibe_handover_refs(db, owner_old, handed, [snap])
   let agent = sched_j(handed_agents(out)["a"])
-  debug_assert(match prop(agent, "vibeWrittenInputs") { Arr(xs) if xs.length() == 1 => json_int64_field(xs[0], "noticesUpto") == 2L; _ => false }, "vibeWrittenInputs noticesUpto=2")
-  debug_assert(json_int64_field(prop(agent, "vibeInFlight"), "noticesUpto") == 2L, "vibeInFlight noticesUpto=2")
+  debug_assert(vibe_handed_inputs(agent) is Some(xs) && xs.length() == 1 && xs[0].0 == "vibe:1", "vibeWrittenInputs by name")
+  debug_assert(!handed_agents(out)["a"].contains("noticesUpto"), "no number of a notice handed over")
 
   // New station reopens using covering index scan order `(session, id)`; IDs must stay identical to `ORDER BY n.id`.
   let owner_new = wt_test_owner(dir)
@@ -481,17 +481,18 @@ test "notices_kept_meta_index: cross-session n.id order preserves Vibe noticesUp
 
   let (restored_pi, _, _, marks) = restore_vibe_handover_refs(agent, "turn-vibe")
   let next_flight = match restored_pi { Some(pi) => pi; None => panic("missing restored vibeInFlight") }
-  debug_assert(next_flight.notices_upto == 2L, "restored vibeInFlight notices_upto=2")
+  debug_assert(next_flight.notices_upto == 0L && next_flight.deliveries.length() == 1, "restored vibeInFlight")
   let next = Running::{ ..hpa_make_run("turn-vibe", 2L), queue: steer_queue("vibe"), pending: Some(next_flight), unread_threads: Map::new() }
   next.mark_unread_deliveries(marks)
   restore_vibe_queue(next, agent)
-  debug_assert(next.queue.written.length() == 1 && next.queue.written[0].pending.notices_upto == 2L, "restored vibeWrittenInputs notices_upto=2")
+  debug_assert(next.queue.written.length() == 1 && next.queue.written[0].id == "vibe:1" && next.queue.written[0].pending.notices_upto == 0L, "restored vibeWrittenInputs by name")
   let fresh = fresh_notices(Some(next), owner_new.notices.pending["a"])
-  debug_assert(fresh.length() == 1 && fresh[0].id == 3L && fresh[0].text == "B-unread", "B stays fresh above noticesUpto=2")
+  debug_assert(fresh.length() == 1 && fresh[0].id == 3L && fresh[0].text == "B-unread", "B stays fresh")
   owner_new.active.set("a", next)
 
-  // Echo for A (seq=1, noticesUpto=2) must NOT swallow or delete unread B (id=3).
+  // Echo for A (seq=1, by its name) reads A and must NOT swallow or delete unread B (id=3).
   debug_assert(batch_receipt(db, owner_new, "a", "turn-vibe", 1, BatchReceipt::Echo, 2000L).is_ok(), "echo A succeeds")
+  debug_assert(owner_new.notices.given["a"][0].kept is Some(k) && !k.written, "A read by its name")
   debug_assert(owner_new.notices.pending["a"].length() == 1 && owner_new.notices.pending["a"][0].id == 3L && owner_new.notices.pending["a"][0].text == "B-unread", "B survives Echo of A")
   debug_assert(db.first("SELECT COALESCE(turn,'') AS t FROM station_notices WHERE id=?1", [sql_db::int64_to_json(r3)]) is Ok(Some(row_b)) && text_column(row_b, "t") == "", "B remains unbound in SQLite after Echo")
 

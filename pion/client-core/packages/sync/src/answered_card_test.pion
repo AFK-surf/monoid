@@ -73,7 +73,7 @@ fn ac_shown(core : ClientCore, id : Int) -> String {
   }
   let whole = ch_topic(core, id + 2, "{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"k1\"}")
   let marks = match core.own_workspace_marks(summary=false) {
-    Ok(j) => ch_s(ch_at(j, ["workspaces", CH_WS]), "wait")
+    Ok(j) => ch_s(ch_at(wmt_json(j), ["workspaces", CH_WS]), "wait")
     Err(e) => panic(e)
   }
   "chat=" + waits + "/" + ch_s(chat, "stateLead") + " list=" + ch_s(row, "tone") + "/" + ch_s(row, "stateLead") + " row=" +
@@ -82,6 +82,60 @@ fn ac_shown(core : ClientCore, id : Int) -> String {
 
 /// How the card said at `seq` stands on the chat's page (`resolved` and `chosen` of its `decision`), and what the chat
 /// asks (`asks`' seqs).
+fn wmt_json(v : core_bus::TypedWorkspaceMarksView) -> base_codec::Json {
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(v))
+  match base_codec::json_parse(wire) {
+    Ok(j) => j
+    Err(e) => panic("wmt_json parse: " + e + " wire=" + wire)
+  }
+}
+
+fn wmt_view(j : base_codec::Json) -> core_bus::TypedWorkspaceMarksView {
+  let raw = base_codec::json_stringify(j)
+  match core_bus::view_read("workspaceMarks", raw) {
+    Some(core_bus::TypedView::WorkspaceMarks(v)) => v
+    _ => panic("wmt_view: " + raw)
+  }
+}
+
+fn wmt_mark(j : base_codec::Json) -> core_bus::TypedWorkspaceMark {
+  wmt_view(base_codec::json_obj([("workspaces", base_codec::json_obj([("w", j)]))])).workspaces.items[0].1
+}
+
+fn wmt_item(j : base_codec::Json) -> core_bus::TypedMarkItem {
+  wmt_view(base_codec::json_obj([("workspaces", base_codec::json_obj([("w", base_codec::json_obj([("items", base_codec::json_arr([j]))]))]))])).workspaces.items[0].1.items[0]
+}
+
+fn wmt_item_json(it : core_bus::TypedMarkItem) -> base_codec::Json {
+  let m = core_bus::TypedWorkspaceMark::{
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+    workspace_name: None, workspace_emoji: None, workspace_icon: None,
+    items: [it].take_imm(), item_count: None, item_tone: None, action_count: None,
+    elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
+    muted: None, snoozed_count: None, snoozed_items: None,
+  }
+  let v = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", m)].take_imm() },
+    badge: Some(0L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  }
+  let ws = base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "w").unwrap_or(base_codec::Json::Null)
+  match base_codec::json_get(ws, "items") { Some(base_codec::Json::Arr(xs)) => xs[0], _ => base_codec::Json::Null }
+}
+
+fn wmt_item_str(it : core_bus::TypedMarkItem) -> String {
+  base_codec::json_stringify(wmt_item_json(it))
+}
+
+fn wmt_mark_str(m : core_bus::TypedWorkspaceMark) -> String {
+  let v = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", m)].take_imm() },
+    badge: Some(0L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  }
+  base_codec::json_stringify(base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "w").unwrap_or(base_codec::Json::Null))
+}
+
 fn ac_card(core : ClientCore, id : Int, seq : Int) -> String {
   let chat = ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
   let asks : Array[String] = []

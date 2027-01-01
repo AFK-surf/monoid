@@ -1,0 +1,1139 @@
+// Feishu / Lark built-in connect plugin (`contributes.connect` `v1alpha2`, kind `feishu`).
+//
+// Outbound-only binary `pbbp2.Frame` WebSocket bridge:
+// - `app_secret` never enters Wasm linear memory: host injects `{{MONOID_SECRET}}` into JSON HTTP bodies.
+// - Zero-copy media upload (`bodyFile` multipart) & download (`stage_media`).
+// - Immediate `{"code":200}` ACK frames for `data/event` (and `fs:cack:<eventId>` payload for `card.action.trigger`).
+// - Bounded event deduplication, `ClientConfig` ping/reconnect tuning, proactive & reactive token refresh,
+//   401/403 `stopped_auth` termination without spin loops.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+let FS_DEFAULT_PING_MS : Int64 = 15000L
+let FS_TOKEN_REFRESH_SLACK_MS : Int64 = 300000L
+let FS_MAX_OUTBOUND_ATTS : Int = 6
+let FS_RECONNECT_BASE_MS : Int64 = 1000L
+let FS_RECONNECT_MAX_MS : Int64 = 60000L
+
+struct FsRuntime {
+  mut base_url : String
+  mut app_id : String
+  mut bot_open_id : String
+  mut tenant_token : String
+  mut token_expire_ms : Int64
+  mut ws_conn : Int64
+  mut service_id : Int
+  mut ccfg : FsClientCfg
+  mut connected : Bool
+  mut auth_stopped : Bool
+  mut stopped : Bool
+  mut last_rx_ms : Int64
+  mut reconnect_attempts : Int
+  mut redial_due_ms : Int64
+  mut parts : Array[FsPartsEntry]
+  mut dedup : Array[String]
+  mut pending_ack : Option[FsFrame]
+  mut pending_ev_id : Int64
+  mut pending_cack_id : String
+  mut pending_dedup_id : String
+  mut tok_req_id : Int64
+  mut tok_retry_after_ms : Int64
+  mut bot_info_inflight : Bool
+  mut bot_info_req_id : Int64
+  mut bot_info_retry_ms : Int64
+  mut held_ims : Array[(FsFrame, proto::Json, String)]
+}
+
+let ST : FsRuntime = FsRuntime::{
+  base_url: FS_DEFAULT_BASE_FEISHU,
+  app_id: "",
+  bot_open_id: "",
+  tenant_token: "",
+  token_expire_ms: 0L,
+  ws_conn: 0L,
+  service_id: 0,
+  ccfg: FsClientCfg::{ ping_ms: FS_DEFAULT_PING_MS, reconnect_ms: 15000L, reconnect_count: -1L, reconnect_nonce_ms: 0L },
+  connected: false,
+  auth_stopped: false,
+  stopped: false,
+  last_rx_ms: 0L,
+  reconnect_attempts: 0,
+  redial_due_ms: 0L,
+  parts: [],
+  dedup: [],
+  pending_ack: None,
+  pending_ev_id: 0L,
+  pending_cack_id: "",
+  pending_dedup_id: "",
+  tok_req_id: 0L,
+  tok_retry_after_ms: 0L,
+  bot_info_inflight: false,
+  bot_info_req_id: 0L,
+  bot_info_retry_ms: 0L,
+  held_ims: [],
+}
+
+struct FsPost {
+  mut channel : String
+  mut reply_to : String
+  mut reply_in_thread : Bool
+  mut text : String
+  mut card : String
+  mut atts : Array[proto::Json]
+  mut att_idx : Int
+  mut sent_idx : Int
+  mut uploaded : Array[(String, String, String)]
+  mut msg_id : String
+  mut thread_id : String
+  mut retried_tok : Bool
+}
+
+let POST : FsPost = FsPost::{
+  channel: "",
+  reply_to: "",
+  reply_in_thread: false,
+  text: "",
+  card: "",
+  atts: [],
+  att_idx: 0,
+  sent_idx: 0,
+  uploaded: [],
+  msg_id: "",
+  thread_id: "",
+  retried_tok: false,
+}
+
+struct FsOp {
+  mut kind : String
+  mut mid : String
+  mut text : String
+  mut card : String
+  mut rref : String
+  mut retried_tok : Bool
+}
+
+let OP : FsOp = FsOp::{
+  kind: "",
+  mid: "",
+  text: "",
+  card: "",
+  rref: "",
+  retried_tok: false,
+}
+
+fn req_channel(req : proto::Json) -> String {
+  let t = proto::jstr_or(req, "thread", "")
+  if t != "" { t } else { proto::jstr_or(req, "channel", "") }
+}
+
+fn req_card(req : proto::Json) -> String {
+  match proto::jget(req, "card") {
+    Some(proto::Json::Str(s)) => s
+    Some(proto::Json::Null) | None => ""
+    Some(j) => proto::json_text(j)
+  }
+}
+
+fn token_needs_refresh(now_ms : Int64) -> Bool {
+  ST.tenant_token == "" || (ST.token_expire_ms > 0L && now_ms + 30000L >= ST.token_expire_ms)
+}
+
+fn reconnect_delay_ms(now_ms : Int64) -> Int64 {
+  let cap = if ST.ccfg.reconnect_ms > FS_RECONNECT_MAX_MS {
+    FS_RECONNECT_MAX_MS
+  } else if ST.ccfg.reconnect_ms > 15000L {
+    ST.ccfg.reconnect_ms
+  } else {
+    15000L
+  }
+  let mut delay = FS_RECONNECT_BASE_MS
+  let steps = ST.reconnect_attempts
+  for _ in 0..<steps {
+    if delay >= cap { break }
+    delay = if delay * 2L < cap { delay * 2L } else { cap }
+  }
+  if ST.ccfg.reconnect_nonce_ms > 0L {
+    let jitter = (if now_ms >= 0L { now_ms } else { 0L }) % (ST.ccfg.reconnect_nonce_ms + 1L)
+    delay = if delay + jitter <= FS_RECONNECT_MAX_MS { delay + jitter } else { FS_RECONNECT_MAX_MS }
+  }
+  delay
+}
+
+fn schedule_reconnect(fx : sdk::Effects, now_ms : Int64, state : String, detail : String) -> Unit {
+  if ST.auth_stopped || ST.stopped { return }
+  let delay = reconnect_delay_ms(now_ms)
+  if ST.reconnect_attempts < 10 { ST.reconnect_attempts = ST.reconnect_attempts + 1 }
+  ST.redial_due_ms = now_ms + delay
+  emit_status(fx, state, detail)
+  let _ = fx.timer(delay)
+}
+
+fn json_headers() -> Array[proto::Header] {
+  [proto::Header::{ name: "content-type", value: "application/json; charset=utf-8" }]
+}
+
+fn auth_json_headers() -> Array[proto::Header] {
+  [
+    proto::Header::{ name: "content-type", value: "application/json; charset=utf-8" },
+    proto::Header::{ name: "authorization", value: "Bearer " + ST.tenant_token },
+  ]
+}
+
+fn auth_headers() -> Array[proto::Header] {
+  [proto::Header::{ name: "authorization", value: "Bearer " + ST.tenant_token }]
+}
+
+fn emit_status(fx : sdk::Effects, state : String, detail : String) -> Unit {
+  let _ = fx.connect_event(proto::obj([
+    ("type", proto::js("status")),
+    ("state", proto::js(state)),
+    ("detail", proto::js(if detail.length() > 240 { detail.slice(0, 240) } else { detail })),
+  ]))
+}
+
+fn ask_tenant_token(fx : sdk::Effects) -> Int64 {
+  let body = proto::json_text(proto::obj([
+    ("app_id", proto::js(ST.app_id)),
+    ("app_secret", proto::js(proto::WS_SECRET_PLACEHOLDER)),
+  ]))
+  fx.connect_http(proto::ConnectHttpReq::{
+    method: "POST",
+    url: ST.base_url + "/open-apis/auth/v3/tenant_access_token/internal",
+    headers: json_headers(),
+    body,
+    secret_ref: "app_secret",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 15000L,
+    body_file: None,
+    response_mode: "text",
+  })
+}
+
+fn ask_ws_endpoint(fx : sdk::Effects) -> Int64 {
+  let body = proto::json_text(proto::obj([
+    ("AppID", proto::js(ST.app_id)),
+    ("AppSecret", proto::js(proto::WS_SECRET_PLACEHOLDER)),
+  ]))
+  fx.connect_http(proto::ConnectHttpReq::{
+    method: "POST",
+    url: ST.base_url + "/callback/ws/endpoint",
+    headers: json_headers(),
+    body,
+    secret_ref: "app_secret_ws",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 15000L,
+    body_file: None,
+    response_mode: "text",
+  })
+}
+
+fn ask_bot_info(fx : sdk::Effects) -> Int64 {
+  fx.connect_http(proto::ConnectHttpReq::{
+    method: "GET",
+    url: ST.base_url + "/open-apis/bot/v3/info",
+    headers: auth_headers(),
+    body: "",
+    secret_ref: "",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 10000L,
+    body_file: None,
+    response_mode: "text",
+  })
+}
+
+fn send_message_step(fx : sdk::Effects) -> proto::InvokeResult {
+  // Upload any remaining attachments zero-copy first.
+  if POST.att_idx < POST.atts.length() && POST.att_idx < FS_MAX_OUTBOUND_ATTS {
+    let a = POST.atts[POST.att_idx]
+    let fid = proto::jstr_or(a, "fileId", "")
+    let fname = proto::jstr_or(a, "name", "file")
+    let ct = proto::jstr_or(a, "contentType", "application/octet-stream")
+    let size = proto::jint_or(a, "size", 0L)
+    if fid == "" {
+      let pre_key = proto::jstr_or(a, "key", "")
+      let pre_mt = proto::jstr_or(a, "msgType", "")
+      if pre_key != "" && pre_mt != "" {
+        let pre_kf = proto::jstr_or(a, "keyField", if pre_mt == "image" { "image_key" } else { "file_key" })
+        POST.uploaded.push((pre_mt, pre_kf, pre_key))
+      }
+      POST.att_idx = POST.att_idx + 1
+      return send_message_step(fx)
+    }
+    if fs_is_image_name(fname, ct) && size > 0L && size <= FS_IMAGE_MAX_BYTES {
+      let _ = fx.connect_http_upload_multipart(
+        ST.base_url + "/open-apis/im/v1/images",
+        auth_headers(),
+        "",
+        fid,
+        "image",
+        fname,
+        ct,
+        [("image_type", "message")],
+        timeout_ms=30000L,
+      )
+      return fx.then("post_upload_img")
+    }
+    let (ftype, _mtype) = fs_file_type_for(fname)
+    let _ = fx.connect_http_upload_multipart(
+      ST.base_url + "/open-apis/im/v1/files",
+      auth_headers(),
+      "",
+      fid,
+      "file",
+      fname,
+      ct,
+      [("file_type", ftype), ("file_name", fname)],
+      timeout_ms=30000L,
+    )
+    return fx.then("post_upload_file")
+  }
+  // If we have text or card, send that message first; otherwise send uploaded media items.
+  let has_body = POST.card != "" || fs_trim(POST.text) != ""
+  let (msg_type, content) = if has_body {
+    if POST.card != "" {
+      if fs_is_post_json(POST.card) { ("post", POST.card) } else { ("interactive", POST.card) }
+    } else if fs_is_post_json(POST.text) {
+      ("post", POST.text)
+    } else {
+      ("text", proto::json_text(proto::obj([("text", proto::js(POST.text))])))
+    }
+  } else if POST.sent_idx < POST.uploaded.length() {
+    let up = POST.uploaded[POST.sent_idx]
+    (up.0, proto::json_text(proto::obj([(up.1, proto::js(up.2))])))
+  } else {
+    return if POST.msg_id != "" { sdk::connect_post_done(POST.msg_id, thread_id=POST.thread_id) } else { sdk::fail("empty_post", "nothing to send") }
+  }
+  let fs : Array[(String, proto::Json)] = [
+    ("msg_type", proto::js(msg_type)),
+    ("content", proto::js(content)),
+  ]
+  let url = if POST.reply_to != "" {
+    if POST.reply_in_thread { fs.push(("reply_in_thread", proto::Json::Bool(true))) }
+    ST.base_url + "/open-apis/im/v1/messages/" + fs_url_encode_seg(POST.reply_to) + "/reply"
+  } else {
+    fs.push(("receive_id", proto::js(POST.channel)))
+    ST.base_url + "/open-apis/im/v1/messages?receive_id_type=chat_id"
+  }
+  let _ = fx.connect_http(proto::ConnectHttpReq::{
+    method: "POST",
+    url,
+    headers: auth_json_headers(),
+    body: proto::json_text(proto::obj(fs)),
+    secret_ref: "",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 15000L,
+    body_file: None,
+    response_mode: "text",
+  })
+  fx.then(if has_body { "post_sent_main" } else { "post_sent_att" })
+}
+
+fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ST.base_url = fs_base_url(ctx.config)
+  ST.app_id = fs_trim(proto::jstr_or(ctx.config, "appId", ""))
+  ST.bot_open_id = fs_trim(proto::jstr_or(ctx.config, "botOpenId", ""))
+  ST.tenant_token = ""
+  ST.token_expire_ms = 0L
+  ST.ws_conn = 0L
+  ST.connected = false
+  ST.auth_stopped = false
+  ST.stopped = false
+  ST.last_rx_ms = 0L
+  ST.reconnect_attempts = 0
+  ST.redial_due_ms = 0L
+  ST.parts = []
+  ST.pending_ack = None
+  ST.pending_ev_id = 0L
+  ST.pending_cack_id = ""
+  ST.pending_dedup_id = ""
+  ST.tok_req_id = 0L
+  ST.tok_retry_after_ms = 0L
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.bot_info_retry_ms = 0L
+  ST.held_ims = []
+  if ST.app_id == "" {
+    ST.auth_stopped = true
+    let fx = sdk::effects()
+    emit_status(fx, "stopped_auth", "missing appId")
+    return fx.then("stopped_auth")
+  }
+  let fx = sdk::effects()
+  let _ = ask_tenant_token(fx)
+  fx.then("tok")
+}
+
+fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
+  ST.stopped = true
+  ST.redial_due_ms = 0L
+  let fx = sdk::effects()
+  if ST.ws_conn > 0L {
+    let _ = fx.ws_close(ST.ws_conn)
+    ST.ws_conn = 0L
+  }
+  ST.connected = false
+  ST.pending_ack = None
+  ST.pending_ev_id = 0L
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.held_ims = []
+  fx.finish()
+}
+
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> proto::InvokeResult {
+  if ST.auth_stopped || ST.stopped || !binary { return sdk::done(proto::Json::Null) }
+  let raw = match proto::b64_decode(payload) { Some(r) => r; None => return sdk::done(proto::Json::Null) }
+  let frame = match fs_decode(raw) { Ok(f) => f; Err(_) => return sdk::done(proto::Json::Null) }
+  ST.last_rx_ms = ctx.now_ms
+  let ftype = fs_header(frame, "type")
+  if frame.method == FS_CONTROL {
+    if ftype == "pong" || ftype == "ping" {
+      ST.ccfg = fs_parse_client_cfg(frame.payload, ST.ccfg)
+      if ftype == "ping" {
+        let fx = sdk::effects()
+        let _ = fx.ws_send_binary(conn, fs_ping_b64(frame.service))
+        return fx.finish()
+      }
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  if frame.method != FS_DATA || (ftype != "event" && ftype != "card") {
+    return sdk::done(proto::Json::Null)
+  }
+  let whole = match fs_parts_add(ST.parts, frame, ctx.now_ms) { Some(w) => w; None => return sdk::done(proto::Json::Null) }
+  let env = match proto::parse_json(whole) { Ok(j) => j; Err(_) => return sdk::done(proto::Json::Null) }
+  let hdr = proto::jget(env, "header").unwrap_or(proto::Json::Null)
+  let ev_type = proto::jstr_or(hdr, "event_type", "")
+  let ev_id = proto::jstr_or(hdr, "event_id", "")
+  if ev_type == "card.action.trigger" {
+    let cdedup = "card:" + ev_id
+    if fs_dedup_has(ST.dedup, cdedup) {
+      let fx = sdk::effects()
+      let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
+      return fx.finish()
+    }
+    match fs_parse_card_event(env) {
+      Some(cev) => {
+        ST.pending_ack = Some(frame)
+        ST.pending_dedup_id = cdedup
+        ST.pending_cack_id = if ev_id != "" { ev_id } else { proto::jstr_or(cev, "messageId", "") }
+        let fx = sdk::effects()
+        let _ = fx.connect_event(cev)
+        return fx.then("ack_card")
+      }
+      None => {
+        let fx = sdk::effects()
+        let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
+        return fx.finish()
+      }
+    }
+  }
+  if ev_type != "im.message.receive_v1" {
+    let fx = sdk::effects()
+    let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
+    return fx.finish()
+  }
+  let m = proto::jget(proto::jget(env, "event").unwrap_or(proto::Json::Null), "message").unwrap_or(proto::Json::Null)
+  let dedup_id = if ev_id != "" { ev_id } else { proto::jstr_or(m, "message_id", "") }
+  if fs_dedup_has(ST.dedup, dedup_id) {
+    let fx = sdk::effects()
+    let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
+    return fx.finish()
+  }
+  let p2p = proto::jstr_or(m, "chat_type", "") == "p2p"
+  if !p2p && ST.bot_open_id == "" {
+    let mut dup_held = false
+    for h in ST.held_ims {
+      if h.2 == dedup_id { dup_held = true; break }
+    }
+    if !dup_held && ST.held_ims.length() < 16 {
+      ST.held_ims.push((frame, env, dedup_id))
+    }
+    if !ST.bot_info_inflight && ST.tenant_token != "" && (ST.bot_info_retry_ms == 0L || ctx.now_ms >= ST.bot_info_retry_ms) {
+      ST.bot_info_inflight = true
+      let fx = sdk::effects()
+      ST.bot_info_req_id = ask_bot_info(fx)
+      return fx.then("bot_info_ev")
+    }
+    // Hold un-acked & un-deduped until bot_open_id resolves (or Feishu redelivers after throttle).
+    return sdk::done(proto::Json::Null)
+  }
+  match fs_parse_im_event(env, ST.bot_open_id, ST.app_id) {
+    Some(mev) => {
+      ST.pending_ack = Some(frame)
+      ST.pending_dedup_id = dedup_id
+      let fx = sdk::effects()
+      ST.pending_ev_id = fx.connect_event(mev)
+      fx.then("ack_ev")
+    }
+    None => {
+      let fx = sdk::effects()
+      let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
+      fx.finish()
+    }
+  }
+}
+
+fn timer(ctx : sdk::Ctx, _timer_id : Int64) -> proto::InvokeResult {
+  if ST.auth_stopped || ST.stopped { return sdk::done(proto::Json::Null) }
+  let fx = sdk::effects()
+  if ST.ws_conn <= 0L {
+    if ST.redial_due_ms > 0L && ctx.now_ms >= ST.redial_due_ms {
+      ST.redial_due_ms = 0L
+      if ST.tenant_token != "" && (ST.token_expire_ms == 0L || ctx.now_ms + FS_TOKEN_REFRESH_SLACK_MS < ST.token_expire_ms) {
+        let _ = ask_ws_endpoint(fx)
+        return fx.then("ep")
+      }
+      let _ = ask_tenant_token(fx)
+      return fx.then("tok")
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  let stale_ms = ST.ccfg.ping_ms * 3L
+  if ST.last_rx_ms > 0L && ctx.now_ms - ST.last_rx_ms >= stale_ms {
+    let conn = ST.ws_conn
+    ST.ws_conn = 0L
+    ST.connected = false
+    let _ = fx.ws_close(conn)
+    schedule_reconnect(fx, ctx.now_ms, "degraded", "ws ping timeout")
+    return fx.finish()
+  }
+  let _ = fx.ws_send_binary(ST.ws_conn, fs_ping_b64(ST.service_id))
+  if ST.token_expire_ms > 0L && ctx.now_ms + FS_TOKEN_REFRESH_SLACK_MS >= ST.token_expire_ms && ctx.now_ms >= ST.tok_retry_after_ms {
+    ST.tok_req_id = ask_tenant_token(fx)
+    return fx.then("tok_refresh")
+  }
+  let _ = fx.timer(ST.ccfg.ping_ms)
+  fx.finish()
+}
+
+fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
+  if ST.ws_conn == conn {
+    ST.ws_conn = 0L
+    ST.connected = false
+    ST.bot_info_inflight = false
+    ST.bot_info_req_id = 0L
+    ST.held_ims = []
+    if !ST.auth_stopped && !ST.stopped {
+      let fx = sdk::effects()
+      let detail = if reason != "" { "close " + code.to_string() + ": " + reason } else { "close " + code.to_string() }
+      schedule_reconnect(fx, ctx.now_ms, "degraded", detail)
+      return fx.finish()
+    }
+  }
+  sdk::done(proto::Json::Null)
+}
+
+fn post(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
+  if ST.auth_stopped { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  let atts = proto::jarr(req, "attachments")
+  if atts.length() > FS_MAX_OUTBOUND_ATTS {
+    return sdk::fail("too_many_attachments", "at most " + FS_MAX_OUTBOUND_ATTS.to_string() + " attachments per post batch")
+  }
+  POST.channel = req_channel(req)
+  POST.reply_to = proto::jstr_or(req, "replyTo", "")
+  let th = proto::jstr_or(req, "threadId", "")
+  POST.reply_in_thread = th != "" && POST.reply_to != ""
+  if POST.reply_to == "" && th != "" { POST.reply_to = th }
+  POST.text = proto::jstr_or(req, "text", "")
+  POST.card = req_card(req)
+  POST.atts = atts
+  POST.att_idx = 0
+  POST.sent_idx = 0
+  POST.uploaded = []
+  POST.msg_id = ""
+  POST.thread_id = ""
+  POST.retried_tok = false
+  let fx = sdk::effects()
+  if token_needs_refresh(ctx.now_ms) {
+    let _ = ask_tenant_token(fx)
+    return fx.then("post_tok")
+  }
+  send_message_step(fx)
+}
+
+fn run_op_step(fx : sdk::Effects) -> proto::InvokeResult {
+  if OP.kind == "edit" {
+    let (method, body) = if OP.card != "" {
+      ("PATCH", proto::json_text(proto::obj([("content", proto::js(OP.card))])))
+    } else if fs_is_post_json(OP.text) {
+      ("PUT", proto::json_text(proto::obj([("msg_type", proto::js("post")), ("content", proto::js(OP.text))])))
+    } else {
+      ("PUT", proto::json_text(proto::obj([("msg_type", proto::js("text")), ("content", proto::js(proto::json_text(proto::obj([("text", proto::js(OP.text))]))))])))
+    }
+    let _ = fx.connect_http(proto::ConnectHttpReq::{
+      method,
+      url: ST.base_url + "/open-apis/im/v1/messages/" + fs_url_encode_seg(OP.mid),
+      headers: auth_json_headers(),
+      body,
+      secret_ref: "",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 15000L,
+      body_file: None,
+      response_mode: "text",
+    })
+    return fx.then("edit_done")
+  }
+  if OP.kind == "delete" {
+    let _ = fx.connect_http(proto::ConnectHttpReq::{
+      method: "DELETE",
+      url: ST.base_url + "/open-apis/im/v1/messages/" + fs_url_encode_seg(OP.mid),
+      headers: auth_headers(),
+      body: "",
+      secret_ref: "",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 15000L,
+      body_file: None,
+      response_mode: "text",
+    })
+    return fx.then("edit_done")
+  }
+  let (kind, msg_id, key) = match fs_parse_resource_ref(OP.rref) {
+    Some(t) => t
+    None => return sdk::fail("bad_ref", "invalid feishu media ref")
+  }
+  let url = ST.base_url + "/open-apis/im/v1/messages/" + fs_url_encode_seg(msg_id) + "/resources/" + fs_url_encode_seg(key) + "?type=" + kind
+  let _ = fx.connect_http_download_media(url, auth_headers(), "", timeout_ms=30000L)
+  fx.then("media_stage")
+}
+
+fn edit(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
+  if ST.auth_stopped { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  let mid = proto::jstr_or(req, "messageId", "")
+  if mid == "" { return sdk::fail("bad_args", "missing messageId") }
+  OP.kind = "edit"
+  OP.mid = mid
+  OP.text = proto::jstr_or(req, "text", "")
+  OP.card = req_card(req)
+  OP.rref = ""
+  OP.retried_tok = false
+  let fx = sdk::effects()
+  if token_needs_refresh(ctx.now_ms) {
+    let _ = ask_tenant_token(fx)
+    return fx.then("op_tok")
+  }
+  run_op_step(fx)
+}
+
+fn delete(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
+  if ST.auth_stopped { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  let mid = proto::jstr_or(req, "messageId", "")
+  if mid == "" { return sdk::fail("bad_args", "missing messageId") }
+  OP.kind = "delete"
+  OP.mid = mid
+  OP.text = ""
+  OP.card = ""
+  OP.rref = ""
+  OP.retried_tok = false
+  let fx = sdk::effects()
+  if token_needs_refresh(ctx.now_ms) {
+    let _ = ask_tenant_token(fx)
+    return fx.then("op_tok")
+  }
+  run_op_step(fx)
+}
+
+fn typing(_ctx : sdk::Ctx, _channel : String, _message_id : String, _status : String) -> proto::InvokeResult {
+  // Native Feishu uses CardKit status cards, not permanent Typing reactions.
+  sdk::done(proto::Json::Null)
+}
+
+fn card(_ctx : sdk::Ctx, _req : proto::Json) -> proto::InvokeResult {
+  sdk::done(proto::Json::Null)
+}
+
+fn verify(ctx : sdk::Ctx, _locale : String) -> proto::InvokeResult {
+  ST.base_url = fs_base_url(ctx.config)
+  ST.app_id = fs_trim(proto::jstr_or(ctx.config, "appId", ""))
+  if ST.app_id == "" { return sdk::fail("bad_config", "missing appId") }
+  let fx = sdk::effects()
+  let _ = ask_tenant_token(fx)
+  fx.then("verify_tok")
+}
+
+fn media_download(ctx : sdk::Ctx, req : proto::Json, _max_bytes : Int64) -> proto::InvokeResult {
+  if ST.auth_stopped { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  let file = proto::jget(req, "file").unwrap_or(req)
+  let rref = proto::jstr_or(file, "ref", "")
+  if fs_parse_resource_ref(rref).is_none() {
+    return sdk::fail("bad_ref", "invalid feishu media ref")
+  }
+  OP.kind = "media"
+  OP.mid = ""
+  OP.text = ""
+  OP.card = ""
+  OP.rref = rref
+  OP.retried_tok = false
+  let fx = sdk::effects()
+  if token_needs_refresh(ctx.now_ms) {
+    let _ = ask_tenant_token(fx)
+    return fx.then("op_tok")
+  }
+  run_op_step(fx)
+}
+
+fn parse_tok_id(results : Array[proto::AsyncResult], req_id : Int64, now_ms : Int64) -> Result[String, (Int, Int64, String)] {
+  match sdk::failure(results, req_id) {
+    Some((code, msg)) => return Err((0, -1L, code + ": " + msg))
+    None => ()
+  }
+  match sdk::http_result(results, req_id) {
+    Some((st, body)) => {
+      let code = fs_json_code(body)
+      if st >= 200 && st < 300 && code == 0L {
+        let j = match proto::parse_json_limited(body, 256) { Ok(v) => v; Err(_) => return Err((st, code, "invalid auth json")) }
+        let tok = proto::jstr_or(j, "tenant_access_token", "")
+        let exp = proto::jint_or(j, "expire", 7200L)
+        if tok == "" { return Err((st, code, "missing tenant_access_token")) }
+        ST.tenant_token = tok
+        ST.token_expire_ms = now_ms + exp * 1000L
+        Ok(tok)
+      } else {
+        Err((st, code, "auth HTTP " + st.to_string() + " code " + code.to_string()))
+      }
+    }
+    None => Err((0, -1L, "no auth response"))
+  }
+}
+
+fn parse_tok(results : Array[proto::AsyncResult], now_ms : Int64) -> Result[String, (Int, Int64, String)] {
+  parse_tok_id(results, 1L, now_ms)
+}
+
+fn parse_bot_open_id(results : Array[proto::AsyncResult], req_id : Int64) -> String {
+  match sdk::http_result(results, req_id) {
+    Some((st, body)) if st >= 200 && st < 300 && fs_json_code(body) == 0L =>
+    match proto::parse_json_limited(body, 256) {
+      Ok(j) => {
+        let bot = match proto::jget(j, "bot") {
+          Some(b) => b
+          None => proto::jget(proto::jget(j, "data").unwrap_or(proto::Json::Null), "bot").unwrap_or(proto::Json::Null)
+        }
+        proto::jstr_or(bot, "open_id", "")
+      }
+      Err(_) => ""
+    }
+    _ => ""
+  }
+}
+
+fn has_ack(results : Array[proto::AsyncResult], req_id : Int64) -> Bool {
+  for r in results {
+    match r {
+      proto::AsyncResult::Ack(i) if i == req_id => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn drain_held_im(fx : sdk::Effects) -> proto::InvokeResult {
+  while ST.held_ims.length() > 0 {
+    let item = ST.held_ims.remove(0)
+    let (frame, env, did) = item
+    if fs_dedup_has(ST.dedup, did) {
+      if ST.ws_conn > 0L {
+        let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(frame, ""))
+      }
+      continue
+    }
+    match fs_parse_im_event(env, ST.bot_open_id, ST.app_id) {
+      Some(mev) => {
+        ST.pending_ack = Some(frame)
+        ST.pending_dedup_id = did
+        ST.pending_ev_id = fx.connect_event(mev)
+        return fx.then("ack_ev")
+      }
+      None => {
+        if ST.ws_conn > 0L {
+          let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(frame, ""))
+        }
+      }
+    }
+  }
+  fx.finish()
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  if state == "stopped_auth" { return sdk::fail("stopped_auth", "feishu auth stopped") }
+  if state == "tok" {
+    match parse_tok(results, ctx.now_ms) {
+      Ok(_) => {
+        let fx = sdk::effects()
+        if ST.bot_open_id == "" {
+          let _ = ask_bot_info(fx)
+          return fx.then("bot_info")
+        }
+        let _ = ask_ws_endpoint(fx)
+        return fx.then("ep")
+      }
+      Err((st, code, msg)) => {
+        let fx = sdk::effects()
+        if fs_is_fatal_auth(st, code) {
+          ST.auth_stopped = true
+          emit_status(fx, "stopped_auth", msg)
+          return fx.then("stopped_auth")
+        }
+        schedule_reconnect(fx, ctx.now_ms, "error", msg)
+        return fx.finish()
+      }
+    }
+  }
+  if state == "tok_refresh" {
+    let req_id = if ST.tok_req_id > 0L { ST.tok_req_id } else { 1L }
+    ST.tok_req_id = 0L
+    match parse_tok_id(results, req_id, ctx.now_ms) {
+      Ok(_) => {
+        ST.tok_retry_after_ms = 0L
+      }
+      Err((st, code, msg)) => {
+        let fx = sdk::effects()
+        if fs_is_fatal_auth(st, code) {
+          ST.auth_stopped = true
+          if ST.ws_conn > 0L {
+            let _ = fx.ws_close(ST.ws_conn)
+            ST.ws_conn = 0L
+          }
+          ST.connected = false
+          emit_status(fx, "stopped_auth", msg)
+          return fx.then("stopped_auth")
+        }
+        ST.tok_retry_after_ms = ctx.now_ms + 30000L
+      }
+    }
+    if ST.ws_conn > 0L && !ST.auth_stopped {
+      let fx = sdk::effects()
+      let _ = fx.timer(ST.ccfg.ping_ms)
+      return fx.finish()
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "bot_info" {
+    let oid = parse_bot_open_id(results, 1L)
+    if oid != "" { ST.bot_open_id = oid }
+    let fx = sdk::effects()
+    let _ = ask_ws_endpoint(fx)
+    return fx.then("ep")
+  }
+  if state == "bot_info_ev" {
+    let req_id = if ST.bot_info_req_id > 0L { ST.bot_info_req_id } else { 1L }
+    ST.bot_info_inflight = false
+    ST.bot_info_req_id = 0L
+    let oid = parse_bot_open_id(results, req_id)
+    if oid == "" {
+      ST.bot_info_retry_ms = ctx.now_ms + 5000L
+      // Drop held events without ACK or dedup mark so Feishu redelivers them.
+      ST.held_ims = []
+      return sdk::done(proto::Json::Null)
+    }
+    ST.bot_open_id = oid
+    ST.bot_info_retry_ms = 0L
+    if ST.pending_ack.is_some() { return sdk::done(proto::Json::Null) }
+    return drain_held_im(sdk::effects())
+  }
+  if state == "ep" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => {
+        let fx = sdk::effects()
+        schedule_reconnect(fx, ctx.now_ms, "error", code + ": " + msg)
+        return fx.finish()
+      }
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((st, body)) => {
+        let code = fs_json_code(body)
+        if st >= 200 && st < 300 && code == 0L {
+          match proto::parse_json_limited(body, 256) {
+            Ok(j) => {
+              let url = proto::jstr_or(proto::jget(j, "data").unwrap_or(proto::Json::Null), "URL", "")
+              if url == "" {
+                let fx = sdk::effects()
+                schedule_reconnect(fx, ctx.now_ms, "error", "missing WS URL")
+                return fx.finish()
+              }
+              ST.service_id = fs_service_id(url)
+              let fx = sdk::effects()
+              let _ = fx.ws_connect(url, "")
+              return fx.then("ws_open")
+            }
+            Err(_) => {
+              let fx = sdk::effects()
+              schedule_reconnect(fx, ctx.now_ms, "error", "invalid endpoint json")
+              return fx.finish()
+            }
+          }
+        }
+        let fx = sdk::effects()
+        if fs_is_fatal_auth(st, code) {
+          ST.auth_stopped = true
+          emit_status(fx, "stopped_auth", "endpoint HTTP " + st.to_string() + " code " + code.to_string())
+          return fx.then("stopped_auth")
+        }
+        if fs_token_expired(st, code) {
+          ST.tenant_token = ""
+        }
+        schedule_reconnect(fx, ctx.now_ms, "error", "endpoint HTTP " + st.to_string() + " code " + code.to_string())
+        return fx.finish()
+      }
+      None => {
+        let fx = sdk::effects()
+        schedule_reconnect(fx, ctx.now_ms, "error", "no endpoint response")
+        return fx.finish()
+      }
+    }
+  }
+  if state == "ws_open" {
+    match sdk::ws_opened(results, 1L) {
+      Some(conn) => {
+        ST.ws_conn = conn
+        ST.connected = true
+        ST.last_rx_ms = ctx.now_ms
+        ST.reconnect_attempts = 0
+        ST.redial_due_ms = 0L
+        let fx = sdk::effects()
+        emit_status(fx, "connected", ST.app_id)
+        let _ = fx.ws_send_binary(conn, fs_ping_b64(ST.service_id))
+        let _ = fx.timer(ST.ccfg.ping_ms)
+        return fx.finish()
+      }
+      None => {
+        let fx = sdk::effects()
+        schedule_reconnect(fx, ctx.now_ms, "error", "cannot open feishu ws")
+        return fx.finish()
+      }
+    }
+  }
+  if state == "ack_ev" {
+    let ev_id = if ST.pending_ev_id > 0L { ST.pending_ev_id } else { 1L }
+    ST.pending_ev_id = 0L
+    let ok = sdk::failure(results, ev_id).is_none() && has_ack(results, ev_id)
+    let frame = ST.pending_ack
+    let did = ST.pending_dedup_id
+    ST.pending_ack = None
+    ST.pending_dedup_id = ""
+    let fx = sdk::effects()
+    if ok {
+      fs_dedup_mark(ST.dedup, did)
+      if ST.ws_conn > 0L {
+        match frame {
+          Some(f) => {
+            let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(f, ""))
+          }
+          None => ()
+        }
+      }
+    }
+    if ST.bot_open_id != "" && ST.held_ims.length() > 0 && ST.ws_conn > 0L {
+      return drain_held_im(fx)
+    }
+    if fx.len() > 0 { return fx.finish() }
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "ack_card" {
+    let ok = sdk::failure(results, 1L).is_none()
+    let did = ST.pending_dedup_id
+    ST.pending_dedup_id = ""
+    if !ok {
+      ST.pending_ack = None
+      ST.pending_cack_id = ""
+      return sdk::done(proto::Json::Null)
+    }
+    fs_dedup_mark(ST.dedup, did)
+    let cid = ST.pending_cack_id
+    ST.pending_cack_id = ""
+    let fx = sdk::effects()
+    let _ = fx.kv_get("fs:cack:" + cid)
+    return fx.then("ack_card_send")
+  }
+  if state == "ack_card_send" {
+    let ans = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => s
+      _ => ""
+    }
+    let frame = ST.pending_ack
+    ST.pending_ack = None
+    if ST.ws_conn > 0L {
+      match frame {
+        Some(f) => {
+          let fx = sdk::effects()
+          let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(f, ans))
+          return fx.finish()
+        }
+        None => ()
+      }
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "post_tok" {
+    return match parse_tok(results, ctx.now_ms) {
+      Ok(_) => send_message_step(sdk::effects())
+      Err((_, _, msg)) => sdk::fail("auth_failed", msg)
+    }
+  }
+  if state == "post_upload_img" || state == "post_upload_file" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((st, body)) => {
+        let code = fs_json_code(body)
+        if fs_token_expired(st, code) && !POST.retried_tok {
+          POST.retried_tok = true
+          let fx = sdk::effects()
+          let _ = ask_tenant_token(fx)
+          return fx.then("post_tok")
+        }
+        if st < 200 || st >= 300 || code != 0L {
+          return sdk::fail("upload_failed", "HTTP " + st.to_string() + " code " + code.to_string())
+        }
+        let j = match proto::parse_json_limited(body, 256) { Ok(v) => v; Err(_) => return sdk::fail("upload_failed", "bad json") }
+        let d = proto::jget(j, "data").unwrap_or(proto::Json::Null)
+        if state == "post_upload_img" {
+          let k = proto::jstr_or(d, "image_key", "")
+          if k == "" { return sdk::fail("upload_failed", "missing image_key") }
+          POST.uploaded.push(("image", "image_key", k))
+        } else {
+          let k = proto::jstr_or(d, "file_key", "")
+          if k == "" { return sdk::fail("upload_failed", "missing file_key") }
+          let a = POST.atts[POST.att_idx]
+          let (_, mtype) = fs_file_type_for(proto::jstr_or(a, "name", "file"))
+          POST.uploaded.push((mtype, "file_key", k))
+        }
+        POST.att_idx = POST.att_idx + 1
+        return send_message_step(sdk::effects())
+      }
+      None => return sdk::fail("upload_failed", "no response")
+    }
+  }
+  if state == "post_sent_main" || state == "post_sent_att" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((st, body)) => {
+        let code = fs_json_code(body)
+        if fs_token_expired(st, code) && !POST.retried_tok {
+          POST.retried_tok = true
+          let fx = sdk::effects()
+          let _ = ask_tenant_token(fx)
+          return fx.then("post_tok")
+        }
+        if st < 200 || st >= 300 || code != 0L {
+          return sdk::fail("feishu_http", "HTTP " + st.to_string() + " code " + code.to_string())
+        }
+        let j = match proto::parse_json_limited(body, 256) { Ok(v) => v; Err(_) => return sdk::fail("bad_json", "invalid send response") }
+        let d = proto::jget(j, "data").unwrap_or(proto::Json::Null)
+        let mid = proto::jstr_or(d, "message_id", "")
+        let tid = proto::jstr_or(d, "thread_id", "")
+        if POST.msg_id == "" && mid != "" { POST.msg_id = mid }
+        if POST.thread_id == "" && tid != "" { POST.thread_id = tid }
+        if state == "post_sent_main" {
+          POST.text = ""
+          POST.card = ""
+        } else {
+          POST.sent_idx = POST.sent_idx + 1
+        }
+        if POST.sent_idx < POST.uploaded.length() {
+          return send_message_step(sdk::effects())
+        }
+        if POST.msg_id == "" { return sdk::fail("feishu_http", "missing message_id") }
+        return sdk::connect_post_done(POST.msg_id, thread_id=POST.thread_id)
+      }
+      None => return sdk::fail("feishu_http", "no response")
+    }
+  }
+  if state == "op_tok" {
+    return match parse_tok(results, ctx.now_ms) {
+      Ok(_) => run_op_step(sdk::effects())
+      Err((_, _, msg)) => sdk::fail("auth_failed", msg)
+    }
+  }
+  if state == "edit_done" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((st, body)) => {
+        let code = fs_json_code(body)
+        if fs_token_expired(st, code) && !OP.retried_tok {
+          OP.retried_tok = true
+          let fx = sdk::effects()
+          let _ = ask_tenant_token(fx)
+          return fx.then("op_tok")
+        }
+        if st >= 200 && st < 300 && code == 0L { return sdk::done(proto::Json::Null) }
+        return sdk::fail("feishu_http", "HTTP " + st.to_string() + " code " + code.to_string())
+      }
+      None => return sdk::fail("feishu_http", "edit failed")
+    }
+  }
+  if state == "typing_done" {
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "verify_tok" {
+    return match parse_tok(results, ctx.now_ms) {
+      Ok(_) => sdk::done(proto::obj([("ok", proto::Json::Bool(true)), ("appId", proto::js(ST.app_id))]))
+      Err((_, _, msg)) => sdk::fail("auth_failed", msg)
+    }
+  }
+  if state == "media_stage" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::media_staged_result(results, 1L) {
+      Some((st, handle, size, sha, ct)) if st >= 200 && st < 300 =>
+      return sdk::done(proto::obj([
+        ("mediaHandle", proto::js(handle)),
+        ("size", proto::ji(size)),
+        ("sha256", proto::js(sha)),
+        ("contentType", proto::js(ct)),
+      ]))
+      Some((st, _, _, _, _)) if st == 401 && !OP.retried_tok => {
+        OP.retried_tok = true
+        let fx = sdk::effects()
+        let _ = ask_tenant_token(fx)
+        return fx.then("op_tok")
+      }
+      Some((st, _, _, _, _)) => return sdk::fail("feishu_http", "HTTP " + st.to_string())
+      None => return sdk::fail("media_failed", "media staging failed")
+    }
+  }
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_connect_v2(sdk::ConnectV2Plugin::{
+    start,
+    stop,
+    post,
+    card,
+    ws_frame,
+    timer,
+    ws_closed,
+    edit,
+    delete,
+    typing,
+    verify,
+    media_download,
+    resume,
+  })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::host_log(sdk::LOG_INFO, "feishu connect v2 ready")
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

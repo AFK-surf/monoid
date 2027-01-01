@@ -19,7 +19,7 @@ struct LpPackFixture {
 }
 
 fn lpv_write_config(rig : W8hRig) -> Unit {
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
 }
 
@@ -541,7 +541,7 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
     let sw_level = S3Level::{ ..rig.level, client: sw_client }
     let open_sw = fn() -> Result[Catalog, String] {
       sw_opens += 1
-      if did_sweep && sw_opens == 2 && sw_vp.packs.length() == 0 && sw_vp.sweep_seq == -1 {
+      if did_sweep && sw_vp.step.pin == "" {
         saw_cleared = true
         newer_flag = false
       }
@@ -556,12 +556,15 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
       let seed_entries : Map[String, Bool] = if case_i == 0 { p0_entries.copy() } else { let m : Map[String, Bool] = Map::new(); m.set("b:s:unused", true); m }
       sw_vp.clear()
       sw_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+      sw_vp.step.pin = "armed-sw-" + case_i.to_string()
       debug_assert(sw_vp.record(seed_loc, seed_entries, 1000L), "pre-seeded sweep loc")
       sw_opens = 0; pack_gets = 0; sweep_on_second = true; did_sweep = false; newer_flag = false; saw_cleared = false; sw_seen_pre = false; sw_not_replayed = false
       let sw_res = live_publish(sw_level, rig.root, test_head((13 + case_i).to_int64(), [b0], packs.files.copy()), open_sw, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { newer_flag }, verified_packs=Some(sw_vp), now_mono_ms=fn() { 1000L })
       sweep_on_second = false
-      debug_assert(sw_not_replayed && sw_seen_pre && did_sweep && saw_cleared && sw_res != Err(LIVE_STEP_YIELDED), "sweep case " + case_i.to_string() + " kept seed_loc without replay then cleared before retry")
-      debug_assert(live_ok(sw_res) == 0 && pack_gets >= 3 + trigger_at && sw_vp.packs.length() == 3 && !sw_vp.packs.contains("unused-sw-loc"), "sweep case " + case_i.to_string() + " re-verified all 3 packs")
+      debug_assert(sw_not_replayed && sw_seen_pre && did_sweep && saw_cleared && sw_res != Err(LIVE_STEP_YIELDED), "sweep case " + case_i.to_string() + " kept seed_loc without replay, cleared step, and retained packs across sweep")
+      let expected_packs = if case_i == 0 { 3 } else { 4 }
+      let expected_gets = if case_i == 0 { 2 } else { 3 }
+      debug_assert(live_ok(sw_res) == 0 && pack_gets >= expected_gets && sw_vp.packs.length() == expected_packs && sw_vp.packs.contains(seed_loc), "sweep case " + case_i.to_string() + " retained verified packs across sweep: gets=" + pack_gets.to_string() + " packs=" + sw_vp.packs.length().to_string() + " has_seed=" + sw_vp.packs.contains(seed_loc).to_string())
       debug_assert(sw_vp.sweep_seq == catalog_sweep_seq(rig.target, "w1", ORIGIN), "sw_vp synced to new sweep_seq")
     }
 
@@ -687,8 +690,9 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
     resp
   }
   let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
   let open_hook = fn() -> Result[Catalog, String] {
-    if injected && !r1_contended_opened {
+    if injected && !r1_contended_opened && ss.commit_retries >= 1 {
       r1_contended_opened = true
       r2_open_checked = true
       if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" {
@@ -707,7 +711,6 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
     }
     Ok(out)
   }
-  let ss = S3StepStats::new()
   debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss))) == 0, "combo retry succeeded")
   debug_assert(commit_entries == ss.commit_count, "contended bail must not enter live_publish_commit: entries=" + commit_entries.to_string() + " commits=" + ss.commit_count.to_string())
   debug_assert(injected && in_round2 && r2_open_checked && vp_alive_at_inject && vp_alive_at_contended_open && vp_kept_on_retry && ss.commit_retries >= 1 && ss.vp_clear_reason == "",
@@ -739,7 +742,7 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
-  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), vp.sweep_seq, fn() { 100L })) == 1, "cached mixed pack")
+  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), fn() { 100L })) == 1, "cached mixed pack")
   debug_assert(vp.packs[loc].entries.contains("b:s:" + s_h) && !vp.packs[loc].entries.contains("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
 
   // max_entries refuses new pack while unexpired, evicts expired pack once TTL passes, and never livelocks when full.

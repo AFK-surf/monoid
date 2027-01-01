@@ -15,7 +15,7 @@ import "host_shim"
 // verifies non-blocking `try_now_db` SQLITE_BUSY yield + busy_timeout restoration, production
 // `TranscriptLengthsGatherer` driven by real `builders_search::tail_read` absolute transcript lengths
 // across 2 turns + restart, actor 5s deadline scheduling, non-busy error reporting, 50-update 0-SQL
-// coalescing, exact 4-statement flush, and 2-viewer workspace migration + 50 pending burst with 0 SQL.
+// coalescing, exact 2-statement flush, and 2-viewer workspace migration + 50 pending burst with 0 SQL.
 
 fn mtw_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -176,10 +176,10 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let actor_wait = actor_trace_and_lengths_wait_ms(60000L, traces, gather, 10050L)
   mtw_assert(actor_wait == LENGTHS_GATHER_MS, "actor wait_ms must clamp to LENGTHS_GATHER_MS=30000ms, got " + actor_wait.to_string())
 
-  // 3) Advance past LENGTHS_GATHER_MS: exact 4 SQLite statements (`PRAGMA busy_timeout=0`, `BEGIN IMMEDIATE`, `INSERT ... json_each`, `COMMIT` + restore).
+  // 3) Advance past LENGTHS_GATHER_MS: exact 2 SQLite statements (`PRAGMA busy_timeout=0`, `INSERT ... json_each`).
   gather.tick(db, 10050L + LENGTHS_GATHER_MS)
   db.set_query_observer(None)
-  mtw_assert(sql_count == 4, "coalesced flush via try_now_db must execute exact 4 SQL statements, got " + sql_count.to_string())
+  mtw_assert(sql_count == 2, "coalesced flush via try_now_db must execute exact 2 SQL statements, got " + sql_count.to_string())
   mtw_assert(mtw_read_lengths(db).get("s1") == Some(51L), "s1 updated to 51 on gather tick")
   mtw_assert(notified.length() == 1 && notified[0] == "s1", "coalesced flush notifies changed key")
   notified.clear()
@@ -319,7 +319,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let v1 = reader_live.request(gather_live, "s_live")
   let v2 = reader_live.request(gather_live, "s_live")
   mtw_assert(v2 > v1, "version increments monotonically")
-  let drained1 = reader_live.drain_pending()
+  let drained1 = reader_live.take_pending().0
   mtw_assert(drained1.length() == 1 && drained1[0].0 == "s_live" && drained1[0].1 == v2, "multiple requests coalesce to latest version")
   // Stale version v1 must be dropped; current version v2 applies authoritative chain length 2:
   mtw_assert(!gather_live.apply_read(db, "s_live", v1, 999L, 41000L), "stale version must be dropped")
@@ -421,12 +421,12 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let _ = wake_r.request(wake_g, "sess-a")
   let _ = wake_r.request(wake_g, "sess-b")
   mtw_assert(wake_r.wake.try_recv() is Ok(Some(true)), "first empty->non-empty transition sends wake")
-  let drained_ab = wake_r.drain_pending(clear_wake=true)
+  let drained_ab = wake_r.take_pending(clear_wake=true).0
   mtw_assert(drained_ab.length() == 2, "drained both coalesced sessions")
   // Subsequent session after drain MUST send a fresh wake:
   let _ = wake_r.request(wake_g, "sess-c")
   mtw_assert(wake_r.wake.try_recv() is Ok(Some(true)), "next session after drain receives wake without lost signal")
-  let _ = wake_r.drain_pending(clear_wake=true)
+  let _ = wake_r.take_pending(clear_wake=true)
   let tiny_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let tiny_box = match tiny_box_res { Ok(b) => b; Err(e) => panic("tiny_box: " + e) }
   mtw_assert(tiny_box.try_send(Request::Serving), "fill 1-slot mailbox")

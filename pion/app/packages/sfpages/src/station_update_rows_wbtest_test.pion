@@ -62,9 +62,15 @@ test "a station's 更新 pressed on the stations' updates and the upgrade wait: 
     let before = sur_next_at(fn(row, core) { station_update_row_node(row, core, fn() { offered }, fn() { [] }) }, next, w, platform)
     let after = sur_next_at(fn(row, core) { station_update_row_node(row, core, fn() { going }, fn() { [] }) }, next, w, platform)
     if before != after { panic("the row after moved on the stations' updates at " + at + ": " + dmath::format_double_shortest(before.0) + " to " + dmath::format_double_shortest(after.0)) }
-    let waits = sur_obj([("station", station), ("name", name), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)])
-    let waiting = sur_obj([("station", station), ("name", name), ("updating", codec::Json::True), ("canUpdate", codec::Json::False), ("versionText", version)])
-    let birch_waits = sur_obj([("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Birch")), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)])
+    let to_line = fn(j : codec::Json) -> core_bus::TypedLockUpgradeLine {
+      match sfbase::lock_view_of(Some(sur_obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", codec::Json::String("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True), ("signs", codec::Json::True), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("upgrade", sur_obj([("titleText", codec::Json::String("")), ("lines", codec::Json::Array([j]))]))]))) {
+        Some(lv) => lv.upgrade.unwrap_or(core_bus::TypedLockUpgrade::empty()).lines.items[0]
+        None => panic("bad upgrade line")
+      }
+    }
+    let waits = to_line(sur_obj([("text", codec::Json::String("")), ("of", codec::Json::String("station")), ("station", station), ("name", name), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)]))
+    let waiting = to_line(sur_obj([("text", codec::Json::String("")), ("of", codec::Json::String("station")), ("station", station), ("name", name), ("updating", codec::Json::True), ("canUpdate", codec::Json::False), ("versionText", version)]))
+    let birch_waits = to_line(sur_obj([("text", codec::Json::String("")), ("of", codec::Json::String("station")), ("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Birch")), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)]))
     let next_wait = fn(row : view::View, core : settings::Core) { upgrade_wait_row_node(row, core, fn() { Some(birch_waits) }) }
     let before_wait = sur_next_at(fn(row, core) { upgrade_wait_row_node(row, core, fn() { Some(waits) }) }, next_wait, w, platform)
     let after_wait = sur_next_at(fn(row, core) { upgrade_wait_row_node(row, core, fn() { Some(waiting) }) }, next_wait, w, platform)
@@ -123,11 +129,25 @@ fn sur_long_row(core : AwHeld, waits : Bool, w : Double, platform : Int, lang : 
   let listed = fn() {
     core_bus::TypedStationUpdate::{ station: "ws1/st1", name, state: state.get(), version_text: version, detail: Option::None, stale: Option::None, percent: if part.get() < 0 { Option::None } else { Some(part.get()) }, can_update: may(), can_auto: false }
   }
-  let waited = fn() {
-    let truth = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
-    let all = [("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String(name)), ("updating", truth(state.get() == "updating")), ("canUpdate", truth(may())), ("failed", truth(state.get() == "failed")), ("versionText", codec::Json::String(version))]
-    if part.get() >= 0 { all.push(("percent", codec::Json::Number(part.get().to_double(), Option::None))) }
-    Some(sur_obj(all))
+  let waited = fn() -> Option[core_bus::TypedLockUpgradeLine] {
+    Some(core_bus::TypedLockUpgradeLine::{
+      text: "",
+      of: "station",
+      station: Some("ws1/st1"),
+      can_update: may(),
+      updating: state.get() == "updating",
+      percent: if part.get() >= 0 { Some(part.get().to_int64()) } else { Option::None },
+      name: Some(name),
+      online: Option::None,
+      version_text: Some(version),
+      can_auto: Option::None,
+      auto: Option::None,
+      failed: Some(state.get() == "failed"),
+      detail: Option::None,
+      reason: Option::None,
+      can_remove: Option::None,
+      can_protect: Option::None,
+    })
   }
   let t = station_part_tester(fn(p) {
     sf::group_node(p, fn(g) {

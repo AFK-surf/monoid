@@ -1451,7 +1451,7 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
     Some(i) => (utf16::exact_view(chat, end=i), utf16::exact_view(chat, start=i + 1))
     None => ("", chat)
   }
-  if signals::untracked(fn() { window_here_tab_viewing(ui::reactive_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
+  if signals::untracked(fn() { window_here_tab_viewing(ui::reactive_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }, tab: tab }) }) {
     return
   }
   let kept = match collections::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)) {
@@ -1570,7 +1570,7 @@ pub fn viewer_widget_node(parent : view::View, src : Source, vw : Viewer, bars? 
 ///|
 /// The chat's tab viewer `self` would be in a window of its own (its chat the one its file was sent in).
 fn Viewer::window_tab(self : Viewer) -> TabFull {
-  TabFull::{ chat: ChatRef::{ station: self.station, session: self.key, title: "", station_name: "" }, tab: self.view_tab() }
+  TabFull::{ chat: ChatRef::{ station: self.station, session: self.key, title: "", station_name: "", chat_id: "" }, tab: self.view_tab() }
 }
 
 ///|

@@ -13,7 +13,7 @@ let PERSON_LOOKUP_MS : Int = 800
 
 // What is left of the time a message's platform waits for its answer (`INBOUND_TAKEN_MS`) for the sessions actor to
 // take it, once its author's name was asked from `asked_at` (µs, monotonic): one deadline for both, never more than it.
-fn inbound_taken_left(asked_at : Int64) -> Int64 {
+pub fn inbound_taken_left(asked_at : Int64) -> Int64 {
   let left = INBOUND_TAKEN_MS - (clock_monotonic_us() - asked_at) / 1000L
   if left < 1L { 1L } else { left }
 }
@@ -155,18 +155,18 @@ fn nb_merged(old : Option[base_codec::Json], field : String, value : base_codec:
   base_codec::json_obj(next)
 }
 
-fn nb_mutate_and_flush(
+fn nb_mutate_and_flush_changed(
   data : String,
   path : String,
   key : String,
   update : (Option[base_codec::Json]) -> Option[base_codec::Json],
-) -> Bool {
+) -> (Bool, Bool) {
   nb_path_lock(path).with_lock(fn(_) {
-    if !nb_ensure_loaded_locked(path) { return false }
+    if !nb_ensure_loaded_locked(path) { return (false, false) }
     let prefix = path + "\u{0000}"
     let slot = prefix + key
     let was_dirty = NAMEBOOK_DIRTY.with_lock(fn(d) { d.get(path).unwrap_or(false) })
-    let payload_opt : Option[String] = NAMEBOOK_ENTRIES.with_lock(fn(entries) {
+    let (did_change, payload_opt) : (Bool, Option[String]) = NAMEBOOK_ENTRIES.with_lock(fn(entries) {
       let old : Option[base_codec::Json] = match entries.get(slot) {
         Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
         None => None
@@ -178,7 +178,7 @@ fn nb_mutate_and_flush(
         }
         None => false
       }
-      if !changed && !was_dirty { return None }
+      if !changed && !was_dirty { return (false, None) }
       let fs : Array[(String, base_codec::Json)] = []
       let plen = prefix.length()
       for k in entries.keys() {
@@ -189,7 +189,7 @@ fn nb_mutate_and_flush(
           }
         }
       }
-      Some(base_codec::json_stringify(base_codec::json_obj(fs)))
+      (changed, Some(base_codec::json_stringify(base_codec::json_obj(fs))))
     })
     match payload_opt {
       Some(payload) => {
@@ -197,15 +197,24 @@ fn nb_mutate_and_flush(
           let new_stamp = nb_stat_stamp(path)
           NAMEBOOK_STAMPS.with_lock(fn(stamps) { stamps.set(path, new_stamp) })
           NAMEBOOK_DIRTY.with_lock(fn(d) { let _ = d.remove(path) })
-          true
+          (true, did_change)
         } else {
           NAMEBOOK_DIRTY.with_lock(fn(d) { d.set(path, true) })
-          false
+          (false, false)
         }
       }
-      None => !was_dirty
+      None => (!was_dirty, false)
     }
   })
+}
+
+fn nb_mutate_and_flush(
+  data : String,
+  path : String,
+  key : String,
+  update : (Option[base_codec::Json]) -> Option[base_codec::Json],
+) -> Bool {
+  nb_mutate_and_flush_changed(data, path, key, update).0
 }
 
 fn nb_known_person_entry(data : String, platform : String, place : String, user : String) -> Option[(String, String, Int64)] {
@@ -241,6 +250,13 @@ fn nb_known_person_entry(data : String, platform : String, place : String, user 
 pub fn namebook_known_person(data : String, platform : String, place : String, user : String) -> Option[String] {
   match nb_known_person_entry(data, platform, place, user) {
     Some((n, _, _)) => Some(n)
+    None => None
+  }
+}
+
+pub fn namebook_known_person_info(data : String, platform : String, place : String, user : String) -> Option[(String, String)] {
+  match nb_known_person_entry(data, platform, place, user) {
+    Some((n, em, _)) => Some((n, em))
     None => None
   }
 }
@@ -348,6 +364,68 @@ pub fn namebook_note_person(
   bot~ : Bool = false,
 ) -> Unit {
   let _ = nb_note_person(data, platform, place, user, name, email, picture, now, bot=bot)
+}
+
+/// Persist a remote/Hub-resolved Slack or Feishu person's display name and/or verified email into
+/// the disk NameBook (`slack-names.json` / `feishu-names.json`), preserving existing `picture`,
+/// `bot`, and `email` fields. Never writes a raw platform UID (`name == user`) or an empty display
+/// name. Returns `true` only when the on-disk NameBook entry actually changed.
+pub fn namebook_note_remote_person(
+  data : String,
+  platform : String,
+  place : String,
+  user : String,
+  name : String,
+  email : String,
+  now : Int64,
+) -> Bool {
+  if data == "" || place == "" || user == "" { return false }
+  if platform != "slack" && platform != "feishu" { return false }
+  let raw_name = name.trim()
+  let valid_name = if raw_name != "" && raw_name != user { raw_name } else { "" }
+  let norm_email = http::ascii_lower(email.trim())
+  if valid_name == "" && norm_email == "" { return false }
+  let path = namebook_path(data, platform)
+  let key = namebook_person_key(place, user)
+  let (ok, did_change) = nb_mutate_and_flush_changed(data, path, key, fn(old) {
+    let mut old_name = ""
+    let mut old_email = ""
+    let mut old_picture = ""
+    let mut old_bot = false
+    match old {
+      Some(e) => match base_codec::json_get(e, "person") {
+        Some(p) => {
+          old_name = j_str(p, "name")
+          old_email = http::ascii_lower(j_str(p, "email").trim())
+          old_picture = j_str(p, "picture")
+          old_bot = match base_codec::json_get(p, "bot") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => false
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    let final_name = if valid_name != "" {
+      valid_name
+    } else if old_name != "" && old_name != user {
+      old_name
+    } else {
+      ""
+    }
+    if final_name == "" { return None }
+    let final_email = if norm_email != "" { norm_email } else { old_email }
+    if old_name == final_name && old_email == final_email { return None }
+    let pfields : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str(final_name)),
+      ("email", base_codec::json_str(final_email)),
+      ("picture", base_codec::json_str(old_picture)),
+    ]
+    if old_bot { pfields.push(("bot", base_codec::json_bool(true))) }
+    Some(nb_merged(old, "person", base_codec::json_obj(pfields), now))
+  })
+  ok && did_change
 }
 
 pub fn namebook_note_channel(
@@ -495,7 +573,7 @@ pub fn PeopleNames::learn_channel(self : PeopleNames, connect : String, channel 
 }
 
 // A connection of `connect` begun: what it learned before is let go (`profile`'s names are its surface's).
-fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
+pub fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
   self.names.with_lock(fn(all) {
     let _ = all.remove(connect)
   })
@@ -538,7 +616,7 @@ fn slack_persist_key(place : String, user : String) -> String {
   place + "\u{0000}" + user
 }
 
-fn slack_persist_learned_person(
+pub fn slack_persist_learned_person(
   people : PeopleNames,
   data : String,
   place : String,
@@ -583,7 +661,7 @@ fn slack_persist_learned_person(
 // persist to `slack-names.json` AFTER `slack_ws_ack` without blocking ACK on disk I/O; also retains the pending
 // record (including `bot`) in `people.pending_persist` keyed by `(place, user)` so a redelivery after
 // timeout/rejection still persists without losing fields.
-fn slack_learn_person_mem(
+pub fn slack_learn_person_mem(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,
@@ -681,7 +759,7 @@ fn slack_channel_name_of(answer : base_codec::Json) -> Option[Option[String]] {
 }
 
 // `channel`'s name learned from Slack via `conversations.info` and persisted to `slack-names.json`.
-fn slack_learn_channel(
+pub fn slack_learn_channel(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,
@@ -710,21 +788,78 @@ fn slack_learn_channel(
   let mut ok = false
   match http_request_cancel(w, stop, "POST", base + "/conversations.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "channel=" + url_encode_form_part(channel), PERSON_LOOKUP_MS) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) => match slack_channel_name_of(j) {
-        Some(ch_name) => {
-          ok = true
-          people.learn_channel(connect, channel, ch_name)
-          if data != "" {
-            namebook_note_channel(data, "slack", place, channel, ch_name, now)
+      Ok(j) => {
+        if j_bool(j, "ok", false) {
+          match base_codec::json_get(j, "channel") {
+            Some(ch) => match slack_channel_obj_ext_shared(ch) {
+              Some(true) => slack_note_ext_shared_channel(connect, channel, shared=true)
+              _ => ()
+            }
+            None => ()
           }
         }
-        None => ()
+        match slack_channel_name_of(j) {
+          Some(ch_name) => {
+            ok = true
+            people.learn_channel(connect, channel, ch_name)
+            if data != "" {
+              namebook_note_channel(data, "slack", place, channel, ch_name, now)
+            }
+          }
+          None => ()
+        }
       }
       _ => ()
     }
     _ => ()
   }
   people.finish_lookup(lkey, ok, now)
+}
+
+/// Ensures external-shared status (`is_ext_shared` / `is_org_shared` / `is_pending_ext_shared`) is known
+/// for Slack channel `channel` BEFORE handing an unmentioned `ambientTriage: true` message to the sessions
+/// actor. Does not short-circuit on `slack-names.json` cache hits (which do not store external-shared flags).
+/// Returns `true` when the channel is confirmed external-shared OR when status cannot be confirmed (fail-safe).
+pub fn slack_ensure_channel_ext_shared(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  token : String,
+  connect : String,
+  channel : String,
+  timeout_ms~ : Int = PERSON_LOOKUP_MS,
+) -> Bool {
+  if channel == "" { return false }
+  match slack_channel_ext_shared_state(connect, channel) {
+    Some(is_ext) => return is_ext
+    None => ()
+  }
+  if token == "" || timeout_ms <= 0 { return true }
+  match http_request_cancel(w, stop, "POST", base + "/conversations.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "channel=" + url_encode_form_part(channel), timeout_ms) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) if j_bool(j, "ok", false) => match base_codec::json_get(j, "channel") {
+        Some(ch) => {
+          if people.known_channel(connect, channel).is_none() {
+            match slack_channel_name_of(j) {
+              Some(ch_name) => people.learn_channel(connect, channel, ch_name)
+              None => ()
+            }
+          }
+          match slack_channel_obj_ext_shared(ch) {
+            Some(is_ext) => {
+              slack_note_ext_shared_channel(connect, channel, shared=is_ext)
+              is_ext
+            }
+            None => true
+          }
+        }
+        None => true
+      }
+      _ => true
+    }
+    _ => true
+  }
 }
 
 // The name a Feishu user answer gives (feishu/surface.ts `lookUp`): name, else English name.
@@ -749,7 +884,7 @@ pub fn feishu_user_email(u : base_codec::Json) -> String {
   http::ascii_lower(raw)
 }
 
-fn feishu_learn_person(
+pub fn feishu_learn_person(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,

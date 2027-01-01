@@ -418,18 +418,134 @@ test "slim profiles part: the accounts' rows made again of parts kept slim read 
   sh.dispose()
 }
 
-test "slim profiles part: a part kept slim of no profiles reads its overview whole, for the roster's merge" {
+test "slim profiles part: a part kept slim of explicit empty profiles caches profile_row and falls back when absent" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "spp-none")
   owf_whole(core, sab_fields([]))
   spp_must(spp_presence(core) == 0, "kept slim of none")
-  let at = sh.ran.length()
-  let parts = spp_parts(core, views::ProfilePartsMemo::new())
-  spp_must(parts.get("ws/a").is_some() && spp_row(core, "ws/a") == "", "read, no rows")
-  let reads = spp_statement_reads(core, sh, at)
-  spp_must(reads.get("ws/a") == Some(Some(spp_text(core, "SELECT json FROM station WHERE address = 'ws/a' AND kind = 'overview'"))), "its overview whole")
+  let memo = views::ProfilePartsMemo::new()
+  let parts = spp_parts(core, memo)
+  let kept = spp_row(core, "ws/a")
+  spp_must(parts.get("ws/a").is_some() && kept.starts_with("[]\u{1}{") && kept.contains("\"sharing\":true"), "explicit empty cached with digest and meta: " + kept)
+  let at_warm = sh.ran.length()
+  let warm = spp_parts(core, memo)
+  spp_must(warm.get("ws/a") == parts.get("ws/a"), "warm output matches cold")
+  let mut warm_stmt = ""
+  for i in at_warm..<sh.ran.length() {
+    if warm_stmt == "" && sh.ran[i].starts_with("SELECT s.address,s.confirmed,CASE") { warm_stmt = sh.ran[i] }
+  }
+  spp_must(warm_stmt != "", "warm accounts' statement ran")
+  let params = [base_codec::json_str(sab_key()), base_codec::json_str("ws/"), base_codec::json_str("ws0")]
+  let warm_rows = pcb_ok(core.db.all(warm_stmt, params=params))
+  spp_must(warm_rows.length() == 1 && sql::col_opt_text(warm_rows[0], 2).is_none(), "warm read skips overview")
+  let reads = spp_statement_reads(core, sh, at_warm)
+  spp_must(reads.get("ws/a") == Some(Some(spp_text(core, "SELECT json FROM station WHERE address = 'ws/a' AND kind = 'overview'"))), "deleted profile_row falls back to overview whole")
   sh.dispose()
+}
+
+test "slim profiles part: dual-connection data_version invalidation and brief half-NULL with present::logins_offered" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spp-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("spp-dv-a", path)
+  sh.keep_wal_file("spp-dv-b", path)
+  let conn_a = pcb_ok(store::open_account_db(sh.sh, "spp-dv-a")).db
+  let conn_b = pcb_ok(store::open_account_db(sh.sh, "spp-dv-b")).db
+  mt_exec(conn_a, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
+
+  let ov_v1 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"plan\":\"max\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  let br_v1 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true}"
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/m','overview',?,1,NULL)", params=[base_codec::json_str(ov_v1)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/m','{}',1,?,1)", params=[base_codec::json_str(br_v1)])
+  // Brief half-NULL stations with stale online=false vs fresh station.json online=true
+  let ov_hb1 = "{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"codex\",\"plan\":\"pro\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  let ov_hb2 = "{\"id\":\"hb2\",\"name\":\"HB2\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"gemini\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/hb1','overview',?,1,NULL)", params=[base_codec::json_str(ov_hb1)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/hb1','{}',1,'{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":false}',NULL)")
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/hb2','overview',?,1,NULL)", params=[base_codec::json_str(ov_hb2)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/hb2','{}',1,NULL,2)")
+  mt_run(conn_a, "INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES ('ws','{\"id\":\"ws\",\"stations\":[{\"id\":\"m\",\"name\":\"M\"},{\"id\":\"hb1\",\"name\":\"HB1\"},{\"id\":\"hb2\",\"name\":\"HB2\"}]}',1)")
+
+  let served = fn(_ : String) -> Bool { true }
+  let deco = fn(p : base_codec::Json) -> base_codec::Json { p }
+  let proj_offered = fn(db : sql::Sql) -> Map[String, Bool] {
+    let j = pcb_ok(views::project_profiles(db, "ws", served, lang="en", decorate=Some(deco), keep_rows=true, offered_logins=Some(present::logins_offered)))
+    let out : Map[String, Bool] = Map::new()
+    match base_codec::json_get(j, "machineLogins") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          let st = match base_codec::json_get(x, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+          match base_codec::json_get(x, "logins") {
+            Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
+              let off = match base_codec::json_get(ls[0], "offered") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+              out.set(st, off)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out
+  }
+  let count_sql = fn(from : Int, needle : String) -> Int {
+    let mut n = 0
+    for i in from..<sh.ran.length() {
+      if sh.ran[i].contains(needle) { n += 1 }
+    }
+    n
+  }
+  let before = proj_offered(conn_a)
+  spp_must(before.get("ws/m") == Some(true), "conn_a initially offers ws/m login")
+  spp_must(before.get("ws/hb1") == Some(true) && before.get("ws/hb2") == Some(true), "half-NULL stations keep fresh online=true and offer logins")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 1, "conn_a cached ws/m empty row")
+
+  // First warm read verifies & stamps ws/m (1 re-verify, 2 PRAGMA data_version)
+  let f_w1 = sh.ran.length()
+  let warm1 = proj_offered(conn_a)
+  spp_must(warm1.get("ws/m") == Some(true), "conn_a first warm read still offers ws/m login")
+  spp_must(count_sql(f_w1, "FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value") == 1, "conn_a first warm read runs 1 re-verify")
+  spp_must(count_sql(f_w1, "PRAGMA data_version") == 2, "conn_a first warm read runs 2 PRAGMA data_version")
+
+  // Second warm read hits steady-state profile_row stamp (0 re-verify, 1 PRAGMA data_version)
+  let f_w2 = sh.ran.length()
+  let warm2 = proj_offered(conn_a)
+  spp_must(warm2.get("ws/m") == Some(true) && warm2.get("ws/hb1") == Some(true) && warm2.get("ws/hb2") == Some(true), "conn_a steady-state warm read offers logins")
+  spp_must(count_sql(f_w2, "FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value") == 0, "conn_a steady-state warm read skips re-verify")
+  spp_must(count_sql(f_w2, "PRAGMA data_version") == 1, "conn_a steady-state warm read runs 1 PRAGMA data_version")
+
+  // Connection B commits machineProfileBindings on ws/m (offered must become false on conn_a via data_version)
+  let ov_v2 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"plan\":\"max\",\"installed\":true,\"loggedIn\":true,\"usable\":true}],\"machineProfileBindings\":[{\"runtime\":\"claude\",\"machine\":true}]}"
+  mt_run(conn_b, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v2)])
+  let f_after = sh.ran.length()
+  let after = proj_offered(conn_a)
+  spp_must(count_sql(f_after, "FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value") == 1, "conn_a re-verifies immediately after conn_b WAL commit")
+  spp_must(after.get("ws/m") == Some(false), "conn_a invalidated via data_version and marked ws/m offered=false")
+  spp_must(after.get("ws/hb1") == Some(true) && after.get("ws/hb2") == Some(true), "half-NULL stations still offer logins after conn_b update")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 0, "conn_a deleted stale ws/m profile_row")
+
+  // Dual-connection cold allow_station callback race: conn_b adds ONLY machineProfileBindings mid-cold-read on conn_a
+  mt_run(conn_a, "DELETE FROM profile_row")
+  mt_run(conn_a, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v1)])
+  let fired = [false]
+  let race_allow = fn(addr : String) -> Bool {
+    if addr == "ws/m" && !fired[0] {
+      fired[0] = true
+      mt_run(conn_b, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v2)])
+    }
+    true
+  }
+  let _ = pcb_ok(views::project_profiles(conn_a, "ws", served, allow_station=Some(race_allow), lang="en", decorate=Some(deco), keep_rows=true, offered_logins=Some(present::logins_offered)))
+  spp_must(fired[0], "dual-connection cold allow_station race injected")
+  let after_race = proj_offered(conn_a)
+  spp_must(after_race.get("ws/m") == Some(false), "cold callback race must not stamp stale ws/m login offered=true")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 0, "cold callback race deleted stale ws/m profile_row")
+  conn_a.close()
+  conn_b.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
 }
 
 test "slim profiles part: slots that cannot all be read make the accounts' rows of the overview, never of half, never an error" {

@@ -160,10 +160,21 @@ pub fn station_folder_sheet(src : sfbase::Source, ws : String, editing? : core_b
 
 fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bus::TypedStationFolder) -> Unit {
   let (folders, items) = signals::untracked(fn() { sfbase::station_records_of_ws(src, ws) })
-  let stations = match signals::untracked(fn() { sfbase::station_rows(src, ws).value }) { Some(codec::Json::Array(a)) => a; _ => [] }
-  let rigs = signals::untracked(fn() { settings::items(src.topic("rigs", collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])).get().value, "rigs") })
-  let all = collections::arr_concat(stations, rigs)
-  let ids = collections::arr_map(all, sfbase::station_bare_id)
+  let stations = match signals::untracked(fn() { sfbase::stations_view_of(sfbase::station_rows(src, ws).value) }) { Some(a) => a.to_array(); None => [] }
+  let rigs = signals::untracked(fn() {
+    let v = src.topic("rigs", settings::ws_params(ws)).get().value
+    match sfbase::rigs_view_of(v) { Some(rv) => rv.rigs.items.to_array(); None => [] }
+  })
+  let ids : Array[String] = []
+  let names : Array[String] = []
+  for s in stations {
+    ids.push(if s.id != "" { s.id } else { sfbase::remote_bare_station(s.station) })
+    names.push(s.name)
+  }
+  for r in rigs {
+    ids.push(r.id)
+    names.push(r.name)
+  }
   let active : Array[String] = []
   let labels : Map[String, String] = Map::new()
   for f in folders { if f.realm == folder.realm { labels.set(f.id, f.name) } }
@@ -202,9 +213,9 @@ fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bu
     let found = col.memo(fn() {
       let q = utf16::to_lower(query.get().trim())
       let out : Array[Int] = []
-      for i, row in all {
+      for i, nm in names {
         let kind = if i < stations.length() { sf::t("web-pages.stations.enrollAsk.mode.full") } else { sf::t("web-pages.rigs.mode.tasks") }
-        if q == "" || utf16::to_lower(settings::text(Some(row), "name") + " " + ws + "/" + ids[i] + " " + kind).contains(q) { out.push(i) }
+        if q == "" || utf16::to_lower(nm + " " + ws + "/" + ids[i] + " " + kind).contains(q) { out.push(i) }
       }
       out
     })
@@ -230,7 +241,7 @@ fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bu
             row.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
             sf::words_node(row, fn() { folder.name }, fn() { folder_heading_words })
             .shrink(.Is(1.0)).min_width(.Is(Some(0.0))).cuts(.Is(true)).allow_ellipsis(.Is(true)) |> ignore
-            sf::words_node(row, fn() { picked.get().length().to_string() + "/" + all.length().to_string() }, fn() { folder_count_quiet }).shrink(.Is(0.0)) |> ignore
+            sf::words_node(row, fn() { picked.get().length().to_string() + "/" + ids.length().to_string() }, fn() { folder_count_quiet }).shrink(.Is(0.0)) |> ignore
             row.box(fn(space) { space.grow(.Is(1.0)) |> ignore }) |> ignore
             let all_of_them = fn() { sf::t("web-pages.stations.folders.selectAll") }
             let none = fn() { sf::t("web-pages.stations.folders.clear") }
@@ -249,26 +260,32 @@ fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bu
     // open taller than it stays)
     let one_line = fn() { sf::compact_choice_height(col, false) }
     let tall_of = fn(i : Int) { if elsewhere.get(ids[i]).unwrap_or("") == "" { Option::None } else { Some(sf::compact_choice_height(col, true)) } }
-    sf::panel_list_node(col, found, est=signals::untracked(one_line), est_by=one_line, est_of=tall_of, at_once=true, fn(b, i) {
-      let st = Some(all[i])
-      let id = ids[i]
-      let checked = fn() { picked.get().contains(id) }
-      sf::choice_row_node(b, fn() { settings::text(st, "name") }, fn() { false }, compact=true, lead=fn(l) {
+    sf::panel_list_node(col, found, shape=fn(i) { if i < stations.length() { 0 } else { 1 } }, est=signals::untracked(one_line), est_by=one_line, est_of=tall_of, at_once=true, fn(b, i_fn) {
+      let id = fn() { ids[i_fn()] }
+      let checked = fn() { picked.get().contains(id()) }
+      let is_st = signals::untracked(i_fn) < stations.length()
+      let st = fn() { if is_st { Some(stations[i_fn()]) } else { Option::None } }
+      let rr = fn() { if is_st { Option::None } else { Some(rigs[i_fn() - stations.length()]) } }
+      let label = fn() { if is_st { settings::sr_str(st(), fn(x) { x.name }) } else { match rr() { Some(x) => x.name; None => "" } } }
+      sf::choice_row_node(b, label, fn() { false }, compact=true, lead=fn(l) {
         l.gap(.Is(8.0)) |> ignore
         sf::check_mark_node(l, checked)
-        if i < stations.length() {
-          preset_station_mark_node(l, ws + "/" + id, settings::text(st, "emoji"), settings::text(st, "icon"), sfbase::StationMarkAt::Row, fn() { sf::theme().p.muted })
+        if is_st {
+          l.switch_by(fn() { let s = st(); settings::sr_str(s, fn(x) { x.station }) + "\u{0}" + settings::sr_str(s, fn(x) { x.emoji.unwrap_or("") }) + "\u{0}" + settings::sr_str(s, fn(x) { x.icon.unwrap_or("") }) }, contents=true, fn(slot, _) {
+            let s = signals::untracked(st)
+            preset_station_mark_node(slot, ws + "/" + signals::untracked(id), settings::sr_str(s, fn(x) { x.emoji.unwrap_or("") }), settings::sr_str(s, fn(x) { x.icon.unwrap_or("") }), sfbase::StationMarkAt::Row, fn() { sf::theme().p.muted })
+          })
         } else {
           sf::icon_node(l, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.muted })) |> ignore
         }
       }, trail=fn(tr) {
         tr.points(.Is(false)) |> ignore
-        if i < stations.length() {
-          station_side_state_node(tr, fn() { st })
+        if is_st {
+          station_side_state_node(tr, st)
         } else {
-          rig_state_node(tr, fn() { st })
+          rig_state_node(tr, rr)
         }
-      }, note=fn() { elsewhere.get(id).unwrap_or("") }, press=fn() { change([i], !signals::untracked(checked)) })
+      }, note=fn() { elsewhere.get(id()).unwrap_or("") }, press=fn() { change([signals::untracked(i_fn)], !signals::untracked(checked)) })
     })
   })
 }

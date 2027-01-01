@@ -145,11 +145,11 @@ test "the lock page lists a new unprotected station beside its protected station
   let shown = w.core.safe_mode_view_for(LW_WS)
   let mut protected = false
   let mut unprotected = false
-  for row in shown.stations_json {
-    if proto_str(row, "id") == Some(mv_st()) {
-      protected = base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(true))
-    } else if proto_str(row, "id") == Some(mv_st2()) {
-      unprotected = base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(false))
+  for row in shown.stations.items {
+    if row.id == mv_st() {
+      protected = row.protected
+    } else if row.id == mv_st2() {
+      unprotected = !row.protected
     }
   }
   mw_must(protected, "the named station is protected")

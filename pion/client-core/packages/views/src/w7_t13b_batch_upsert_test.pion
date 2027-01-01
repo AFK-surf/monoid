@@ -1,0 +1,137 @@
+// Real-SQLite regression tests for batched `profile_row` upserts (`profile_rows_put`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w7bu_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w7_t13b batch upsert: " + msg) }
+}
+
+test "w7_t13b profile_rows_put batches meta=Some, handles no-op verify, stale rev, and mixed meta=None" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("w7bu")
+  let db = cab_ok(store::open_account_db(sh.sh, "w7bu")).db
+  let key = profile_rows_key("en")
+
+  for i in 1..<6 {
+    let a = "ws/st-" + i.to_string()
+    let rev = i.to_int64() * 10L
+    let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES (?,'overview','{}')", params=[base_codec::json_str(a)]))
+    let _ = cab_ok(db.run(
+      "INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES (?,?,?)",
+      params=[base_codec::json_str(a), base_codec::json_str("{\"sharing\":true,\"profiles\":[]}"), base_codec::json_int64(rev)],
+    ))
+  }
+
+  let make_pending = fn(rev3_override : Int64) -> Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])] {
+    let empty_j : Array[base_codec::Json] = []
+    let empty_b : Array[Bytes] = []
+    [
+      ("ws/st-1", "[]", "d1", base_codec::json_int64(10L), empty_j, Some("{\"sharing\":true}"), empty_b),
+      ("ws/st-2", "[]", "d2", base_codec::json_int64(20L), empty_j, Some("{\"sharing\":false}"), empty_b),
+      ("ws/st-3", "[]", "d3", base_codec::json_int64(rev3_override), empty_j, Some("{\"sharing\":true}"), empty_b),
+      ("ws/st-4", "[{\"id\":\"a\"}]", "d4", base_codec::json_int64(40L), empty_j, None, empty_b),
+      ("ws/st-5", "[]", "d5", base_codec::json_int64(50L), empty_j, Some("{\"sharing\":true}"), empty_b),
+    ]
+  }
+
+  // First pass: st-1, st-2, st-4, st-5 committed; st-3 skipped because rev=999 != 30.
+  let ws_gen0 = db.table_generation("workspace")
+  let pr_gen0 = db.table_generation("profile_row")
+  let mut run_calls = 0
+  let kept1 = cab_ok(profile_rows_put(db, fn(stmt, args) {
+    run_calls += 1
+    db.run_typed(stmt, params=args)
+  }, key, make_pending(999L)))
+  // 1 statement for the single meta=None row (st-4) + 1 batched statement for all 4 meta=Some rows!
+  w7bu_must(run_calls == 2, "expected 2 write statements (1 meta=None + 1 batch), got " + run_calls.to_string())
+  w7bu_must(db.table_generation("workspace") == ws_gen0, "batched upsert must not bump unrelated workspace table_generation")
+  w7bu_must(db.table_generation("profile_row") > pr_gen0, "batched upsert bumps profile_row table_generation")
+  w7bu_must(kept1.contains("ws/st-1") && kept1.contains("ws/st-2") && kept1.contains("ws/st-4") && kept1.contains("ws/st-5"), "valid rows kept")
+  w7bu_must(!kept1.contains("ws/st-3"), "stale rev row skipped")
+
+  // Second pass with identical values: guarded no-op triggers batched verify SELECT, still returns valid rows.
+  let kept2 = cab_ok(profile_rows_put(db, fn(stmt, args) { db.run_typed(stmt, params=args) }, key, make_pending(999L)))
+  w7bu_must(kept2.contains("ws/st-1") && kept2.contains("ws/st-2") && kept2.contains("ws/st-4") && kept2.contains("ws/st-5"), "no-op verify keeps valid rows")
+  w7bu_must(!kept2.contains("ws/st-3"), "no-op verify still excludes stale rev row")
+
+  // Third pass with matching rev for st-3: inserts only st-3 while keeping all 5 in returned set.
+  let kept3 = cab_ok(profile_rows_put(db, fn(stmt, args) { db.run_typed(stmt, params=args) }, key, make_pending(30L)))
+  for i in 1..<6 {
+    w7bu_must(kept3.contains("ws/st-" + i.to_string()), "pass 3 kept ws/st-" + i.to_string())
+  }
+  let rows = cab_ok(db.all("SELECT address, profiled, profiled_rev, meta, rows FROM profile_row ORDER BY address", params=[]))
+  w7bu_must(rows.length() == 5, "expected 5 persisted rows, got " + rows.length().to_string())
+  w7bu_must(sql::col_text(rows[2], 1) == "d3" && sql::col_opt_int64(rows[2], 2) == Some(30L), "st-3 persisted accurately")
+  w7bu_must(sql::col_text(rows[3], 1) == "d4" && sql::col_text(rows[3], 4) == "[{\"id\":\"a\"}]", "st-4 meta=None persisted accurately")
+}
+
+test "w7_t13b profile_rows_put splits batches above 199 rows and fails closed on rev = NULL" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("w7bu2")
+  let db = cab_ok(store::open_account_db(sh.sh, "w7bu2")).db
+  let key = profile_rows_key("en")
+
+  let total = 205
+  let pending : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])] = []
+  let empty_j : Array[base_codec::Json] = []
+  let empty_b : Array[Bytes] = []
+  for i in 0..<total {
+    let a = "ws/b-" + i.to_string()
+    let rev = (i + 1).to_int64()
+    let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES (?,'overview','{}')", params=[base_codec::json_str(a)]))
+    let _ = cab_ok(db.run(
+      "INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES (?,?,?)",
+      params=[base_codec::json_str(a), base_codec::json_str("{\"sharing\":true,\"profiles\":[]}"), base_codec::json_int64(rev)],
+    ))
+    pending.push((a, "[]", "d" + i.to_string(), base_codec::json_int64(rev), empty_j, Some("{\"sharing\":true}"), empty_b))
+  }
+  let param_counts : Array[Int] = []
+  let kept = cab_ok(profile_rows_put(db, fn(stmt, args) {
+    param_counts.push(args.length())
+    db.run_typed(stmt, params=args)
+  }, key, pending))
+  w7bu_must(param_counts.length() == 2 && param_counts[0] == 996 && param_counts[1] == 31, "expected chunk param counts [996, 31] for 205 rows, got len=" + param_counts.length().to_string())
+  w7bu_must(kept.length() == total, "expected all " + total.to_string() + " rows kept, got " + kept.length().to_string())
+  let persisted = cab_ok(db.all("SELECT count(*) FROM profile_row", params=[]))
+  w7bu_must(sql::col_int(persisted[0], 0) == total, "expected " + total.to_string() + " rows in profile_row")
+  // No-op second pass across both chunks still verifies all rows.
+  let kept_noop = cab_ok(profile_rows_put(db, fn(stmt, args) { db.run_typed(stmt, params=args) }, key, pending))
+  w7bu_must(kept_noop.length() == total, "no-op verify across >199 rows kept " + kept_noop.length().to_string())
+
+  // rev = NULL must fail closed against both non-NULL (even with existing row matching key/digest/rev=7) and NULL profiled_rev.
+  let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/null-src','overview','{}')", params=[]))
+  let _ = cab_ok(db.run(
+    "INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/null-src','{\"sharing\":true,\"profiles\":[]}',NULL)",
+    params=[],
+  ))
+  let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/nonnull-src','overview','{}')", params=[]))
+  let _ = cab_ok(db.run(
+    "INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/nonnull-src','{\"sharing\":true,\"profiles\":[]}',7)",
+    params=[],
+  ))
+  let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/ok-peer','overview','{}')", params=[]))
+  let _ = cab_ok(db.run(
+    "INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/ok-peer','{\"sharing\":true,\"profiles\":[]}',9)",
+    params=[],
+  ))
+  // Seed ws/nonnull-src with matching key, digest dn2, and rev 7 so verify SQL catches dropping r.profiled_rev=v.profiled_rev.
+  let seeded = cab_ok(profile_rows_put(db, fn(stmt, args) { db.run_typed(stmt, params=args) }, key, [
+    ("ws/nonnull-src", "[]", "dn2", base_codec::json_int64(7L), empty_j, Some("{\"sharing\":true}"), empty_b),
+  ]))
+  w7bu_must(seeded.length() == 1 && seeded.contains("ws/nonnull-src"), "seeded ws/nonnull-src at rev 7")
+  let null_batch : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])] = [
+    ("ws/null-src", "[]", "dn1", base_codec::json_null(), empty_j, Some("{\"sharing\":true}"), empty_b),
+    ("ws/nonnull-src", "[]", "dn2", base_codec::json_null(), empty_j, Some("{\"sharing\":true}"), empty_b),
+    ("ws/ok-peer", "[]", "dok", base_codec::json_int64(9L), empty_j, Some("{\"sharing\":true}"), empty_b),
+  ]
+  let kept_null = cab_ok(profile_rows_put(db, fn(stmt, args) { db.run_typed(stmt, params=args) }, key, null_batch))
+  w7bu_must(kept_null.length() == 1 && kept_null.contains("ws/ok-peer"), "rev=NULL batch must return only ws/ok-peer, got " + kept_null.length().to_string())
+  w7bu_must(!kept_null.contains("ws/null-src"), "rev=NULL must not match NULL profiled_rev")
+  w7bu_must(!kept_null.contains("ws/nonnull-src"), "rev=NULL must not match existing non-NULL profiled_rev=7")
+  let null_rows = cab_ok(db.all("SELECT address FROM profile_row WHERE address = 'ws/null-src'", params=[]))
+  w7bu_must(null_rows.length() == 0, "rev=NULL row must not be inserted into profile_row")
+}

@@ -290,25 +290,140 @@ test "search_sidecar: choose_intersect_grams prioritizes missing/rare word beyon
 }
 
 test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
-  expect_bs(SIDECAR_FORMAT_VERSION == "3", "format version bumped to 3")
-  expect_bs(SIDECAR_MAX_GRAMS_PER_BLOCK == 32768, "v3 max grams per block bumped to 32768")
-  expect_bs(sidecar_format_max_grams("3") == Some(32768), "fv=3 cap")
+  expect_bs(SIDECAR_FORMAT_VERSION == "4", "format version bumped to 4")
+  expect_bs(SIDECAR_MAX_GRAMS_PER_BLOCK == 32768, "v4 max grams per block is 32768")
+  expect_bs(sidecar_format_max_grams("4") == Some(32768), "fv=4 cap")
+  expect_bs(sidecar_format_max_grams("3") == Some(32768), "fv=3 read compat cap")
   expect_bs(sidecar_format_max_grams("2") == Some(16384), "fv=2 read compat cap")
+  expect_bs(sidecar_format_has_max_at("4"), "fv=4 has max_at")
+  expect_bs(!sidecar_format_has_max_at("3"), "fv=3 has no max_at")
+  expect_bs(!sidecar_format_has_max_at("2"), "fv=2 has no max_at")
   expect_bs(sidecar_format_max_grams("1").is_none(), "fv=1 rejected")
   expect_bs(sidecar_format_max_grams("99").is_none(), "fv=99 rejected")
+  expect_bs(block_row_hash64_v4(1L, 0L, 1L, 0L, 10L, Some(100L)) != block_row_hash64_v4(1L, 0L, 1L, 0L, 10L, Some(101L)), "v4 hash mixes max_at value")
+  expect_bs(block_row_hash64_v4(1L, 0L, 1L, 0L, 10L, Some(0L)) != block_row_hash64_v4(1L, 0L, 1L, 0L, 10L, None), "v4 hash distinguishes Some(0) from None")
+  expect_bs(block_row_hash64(1L, 0L, 1L, 0L, 10L) != block_row_hash64_v4(1L, 0L, 1L, 0L, 10L, None), "v4 hash distinct from v2/v3 hash")
+
+  // fold_block_max_at: sticky Poison/unindexed, Absent preserves existing Bound.
+  let bm = BlockMeta::{
+    thread: 1L, block: 0L, bid: 1L, is_new: true, inserted_unidx: 0L, dirty: false,
+    existing_unindexed: false, unindexed: false, existing_count: 0, actual_added: 0,
+    existing_max_at: None, max_at: None, max_at_poisoned: false,
+  }
+  fold_block_max_at(bm, EntryMaxAt::Absent)
+  expect_bs(bm.max_at.is_none() && !bm.max_at_poisoned, "Absent leaves fresh max_at None without poisoning")
+  fold_block_max_at(bm, EntryMaxAt::Bound(100L))
+  expect_bs(bm.max_at == Some(100L) && bm.dirty, "Bound sets max_at and marks dirty")
+  fold_block_max_at(bm, EntryMaxAt::Absent)
+  expect_bs(bm.max_at == Some(100L), "Absent does not clear numeric max_at")
+  fold_block_max_at(bm, EntryMaxAt::Bound(50L))
+  expect_bs(bm.max_at == Some(100L), "smaller Bound does not lower max_at")
+  fold_block_max_at(bm, EntryMaxAt::Bound(-10L))
+  expect_bs(bm.max_at == Some(100L), "negative smaller Bound does not lower max_at")
+  fold_block_max_at(bm, EntryMaxAt::Bound(250L))
+  expect_bs(bm.max_at == Some(250L), "larger Bound raises max_at")
+  fold_block_max_at(bm, EntryMaxAt::Poison)
+  expect_bs(bm.max_at.is_none() && bm.max_at_poisoned, "Poison clears max_at and sticks")
+  fold_block_max_at(bm, EntryMaxAt::Bound(999L))
+  expect_bs(bm.max_at.is_none() && bm.max_at_poisoned, "Poison is sticky")
+
+  // Pages::message_prunable_cutoff: requires count > want, heap full, finite heap root.
+  // Use kind_bucket_add directly so pure-Pion `pionc test` stays free of C SQLite FFI symbols.
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let add_msg = fn(p : Pages, at : Option[Double]) -> Unit {
+    let (list, order) = p.next_hit("message")
+    let _ = kind_bucket_add(list, p.want, 0, false, at, order, fn() -> Result[String, String] { Ok("") })
+  }
+  let p_eq = Pages::new(["alpha"], asker, 2, 0)
+  add_msg(p_eq, Some(100.0))
+  expect_bs(p_eq.message_prunable_cutoff().is_none(), "cutoff None when heap not full")
+  add_msg(p_eq, Some(200.0))
+  expect_bs(p_eq.message_prunable_cutoff().is_none(), "cutoff None when count == want")
+  add_msg(p_eq, Some(150.0))
+  expect_bs(p_eq.message_prunable_cutoff() == Some(150.0), "cutoff equals weakest kept hit once count > want")
+  let p_none = Pages::new(["alpha"], asker, 2, 0)
+  add_msg(p_none, Some(100.0))
+  add_msg(p_none, None)
+  add_msg(p_none, None)
+  expect_bs(p_none.message_prunable_cutoff().is_none(), "cutoff None when weakest kept hit has at=None")
+  let p_off = Pages::new(["alpha"], asker, 1, 1)
+  add_msg(p_off, Some(300.0))
+  add_msg(p_off, Some(200.0))
+  expect_bs(p_off.message_prunable_cutoff().is_none(), "offset>0 cutoff None when count == want")
+  add_msg(p_off, Some(100.0))
+  expect_bs(p_off.message_prunable_cutoff() == Some(200.0), "offset>0 cutoff equals heap[0] across want=offset+limit")
   expect_bs(SIDECAR_DELTA_WAKE_ROWS == 128, "delta wake threshold")
   expect_bs(SIDECAR_COLD_STAGE_MAX_EST_BYTES == 128 * 1024 * 1024, "cold stage max est bytes")
   expect_bs(SIDECAR_COLD_STAGE_MAX_GRAMS == 1500000, "cold stage max grams")
   expect_bs(SIDECAR_COLD_STAGE_MAX_BLOCKS == 65536, "cold stage max blocks")
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER_V1 == "search_sidecar_epoch_entries_delete", "epoch v1 trigger name")
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER == "search_sidecar_epoch_entries_delete_v2", "epoch v2 trigger name")
+  expect_bs(SIDECAR_EPOCH_AT_UPDATE_TRIGGER == "search_sidecar_epoch_entries_update_at", "epoch at update trigger name")
 
-  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "epoch_error", "backoff", "empty_entries", "format_version_changed", "anchor_regressed"] {
+  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "sqlite_nomem", "epoch_error", "backoff", "empty_entries", "format_version_changed", "anchor_regressed", "at_trigger_missing"] {
     expect_bs(sidecar_fallback_reason_code(code) == code, "reason code preserved: " + code)
   }
+  expect_bs(!sidecar_reason_needs_build("sqlite_nomem"), "sqlite_nomem does not wake build")
+  expect_bs(!sidecar_reason_invalidates_reader("sqlite_nomem"), "sqlite_nomem does not invalidate reader")
   expect_bs(sidecar_reason_needs_build("format_version_changed"), "format_version_changed wakes build")
   expect_bs(sidecar_reason_invalidates_reader("format_version_changed"), "format_version_changed invalidates reader")
   expect_bs(sidecar_reason_needs_build("anchor_regressed"), "anchor_regressed wakes build")
+  expect_bs(sidecar_reason_needs_build("at_trigger_missing"), "at_trigger_missing wakes build")
+
+  // P1-2: RankTie::Message compares exact Int64 > 2^53 without double rounding collapse.
+  let hi_a = 9007199254740992L
+  let hi_b = 9007199254740993L
+  expect_bs(
+    compare_tie(
+      RankTie::Message(TieAtom::Num(Some(hi_a), hi_a.to_double()), TieAtom::Num(Some(1L), 1.0)),
+      RankTie::Message(TieAtom::Num(Some(hi_b), hi_b.to_double()), TieAtom::Num(Some(1L), 1.0)),
+    ) < 0,
+    "RankTie::Message orders exact Int64 tid > 2^53",
+  )
+  expect_bs(
+    compare_tie(
+      RankTie::Message(TieAtom::Num(Some(1L), 1.0), TieAtom::Num(Some(hi_a), hi_a.to_double())),
+      RankTie::Message(TieAtom::Num(Some(1L), 1.0), TieAtom::Num(Some(hi_b), hi_b.to_double())),
+    ) < 0,
+    "RankTie::Message orders exact Int64 n > 2^53",
+  )
+  // TieAtom total order: Null < Num < Text < Blob < Other with bytewise Text/Blob order
+  // and exact Int64 vs Double comparison across 2^63 boundary.
+  expect_bs(compare_tie_atom(TieAtom::Null, TieAtom::Num(Some(0L), 0.0)) < 0, "Null < Num")
+  expect_bs(compare_tie_atom(TieAtom::Num(Some(999L), 999.0), TieAtom::Text("abc")) < 0, "Num < Text")
+  expect_bs(compare_tie_atom(TieAtom::Text("zzz"), TieAtom::Blob([0])) < 0, "Text < Blob")
+  expect_bs(compare_tie_atom(TieAtom::Blob([255]), TieAtom::Other("[]")) < 0, "Blob < Other")
+  expect_bs(compare_tie_atom(TieAtom::Text("abc"), TieAtom::Text("abd")) < 0, "Text bytewise order")
+  expect_bs(compare_tie_atom(TieAtom::Blob([0x02]), TieAtom::Blob([0x0A])) < 0, "Blob X'02' < X'0A'")
+  expect_bs(compare_tie_key(Some(9223372036854775807L), 9223372036854775808.0, None, 9223372036854775808.0) < 0, "INT64_MAX < 2^63")
+  expect_bs(compare_tie_key(None, 9223372036854775808.0, Some(9223372036854775807L), 9223372036854775808.0) > 0, "2^63 > INT64_MAX")
+  expect_bs(compare_tie_key(Some(9223372036854775807L), 9223372036854775808.0, None, 9223372036854774784.0) > 0, "INT64_MAX > prev double below 2^63")
+  expect_bs(compare_tie_key(Some(-9223372036854775808L), -9223372036854775808.0, None, -9223372036854775808.0) == 0, "INT64_MIN == -2^63")
+  expect_bs(compare_tie_key(Some(100L), 100.0, None, 100.5) < 0, "100 < 100.5")
+  expect_bs(
+    compare_tie(
+      RankTie::Message(TieAtom::Num(Some(1L), 1.0), TieAtom::Num(Some(1L), 1.0)),
+      RankTie::Message(TieAtom::Num(Some(1L), 1.0), TieAtom::Text("abc")),
+    ) < 0,
+    "RankTie::Message orders Num n before Text n",
+  )
+
+  // P2-2: Pages::new(..., 0, 0) never indexes empty heap[0] and still counts hits.
+  let p_zero_cap = Pages::new(["hit"], asker, 0, 0)
+  add_msg(p_zero_cap, Some(300.0))
+  add_msg(p_zero_cap, Some(200.0))
+  expect_bs(p_zero_cap.message_prunable_cutoff().is_none(), "zero capacity cutoff None")
+  match p_zero_cap.kinds.get("message") {
+    Some(kb) => expect_bs(kb.count == 2 && kb.heap.length() == 0, "zero capacity counts without pushing")
+    None => panic("expected message bucket")
+  }
+
+  // P2-4: limit <= 0 never produces a prunable cutoff even if want were set positive.
+  let p_zero_lim = Pages::new(["hit"], asker, 0, 2)
+  add_msg(p_zero_lim, Some(300.0))
+  add_msg(p_zero_lim, Some(200.0))
+  add_msg(p_zero_lim, Some(100.0))
+  expect_bs(p_zero_lim.message_prunable_cutoff().is_none(), "limit<=0 returns None cutoff")
 
   let empty_meta = SidecarMeta::{
     format_version: SIDECAR_FORMAT_VERSION,
@@ -374,6 +489,9 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   meta_map.set("format_version", "1")
   meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "1" }).to_string())
   expect_bs(parse_sidecar_meta(meta_map) is Err("format_version_changed"), "fv=1 rejected")
+  meta_map.set("format_version", "3")
+  meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "3" }).to_string())
+  expect_bs(parse_sidecar_meta(meta_map).is_ok(), "fv=3 read-compat meta parses")
   meta_map.set("format_version", SIDECAR_FORMAT_VERSION)
   meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
   expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid meta with main_schema_sig parses")
@@ -384,6 +502,7 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
       meta: BlockMeta::{
         thread, block, bid, is_new: true, inserted_unidx: 0L,
         dirty: true, existing_unindexed: false, unindexed: false, existing_count: 0, actual_added: 0,
+        existing_max_at: None, max_at: None, max_at_poisoned: false,
       },
       seen_grams: Map::new(),
       gram_keys: [],

@@ -423,7 +423,7 @@ fn rate_cap_pause_and_notice(
     Err(_) => if kind == "stopped" { look_failed(owner) } else { return }
   }
   let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
     let said = cap_pause_kind(t, key, auto)?
     let _ = t.run_outflow_session(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, ?7, 'failed', ?4, ?5, ?5, ?6)",
@@ -436,15 +436,26 @@ fn rate_cap_pause_and_notice(
       [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)],
       key,
     )?
-    Ok(())
+    Ok(next_n)
   })
   match res {
-    Ok(_) => if mirror {
+    Ok(next_n) => if mirror {
       told_rows(owner, [comma_session_row(key)])
     } else {
-      told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+      told_rows(owner, [comma_session_row(key), station_thread_entry_change(db, thread_id, next_n)])
     }
     Err(_) => { let _ = queue.remove(key) }
+  }
+}
+
+// What chat `key` is told as its turn ends that is stopped for its account's hour ("" for one that is not).
+fn rate_cap_stop_words(w_opt : Option[World], owner : TurnOwner, key : String) -> String {
+  match owner.failover.rate_cap_stops.get(key) {
+    Some((_, profile, used, most)) => {
+      let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_null())
+      rate_cap_notice_payload(cap_words_from_cfg(cfg), "stopped", profile_label_in_cfg(cfg, profile), used, most, "").0
+    }
+    None => ""
   }
 }
 

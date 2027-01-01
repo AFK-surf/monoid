@@ -21,10 +21,15 @@ let BODY_TABLES : Array[String] = ["chat", "chat_tag", "chat_counts", "moved", "
 struct ListMade {
   db : sql::Sql
   guard_ : store::DbGuard
+  /// Non-None whenever any row in `rows` had `db_unread == None && thread.is_some()`, OR when `unread_only` queried `c.unread IS NULL` candidates (even with 0 returned rows).
+  sm_guard : Option[store::DbGuard]
+  /// Snapshot of caller's mutable `ViewerMarks` effective read overrides for the list's stations when `sm_guard` is active
+  /// (catches same-length value edits, key swaps, direct map writes, and replaced `ViewerMarks` instances).
+  read_sig : String
   /// The viewer's marks of every row the list read (`marks_fingerprint`) and its own ids.
   marks : String
-  /// The rows read, each `(station, id, thread, db_unread)`.
-  rows : Array[(String, String, Option[Int], Option[Int])]
+  /// The rows read, each `(station, id, thread, db_unread, session)`.
+  rows : Array[(String, String, Option[Int64], Option[Int], String)]
   /// The body before `prepare_body`.
   raw : core_bus::TypedChatsView
   /// Visible rows with an opener or a model name that depends on a profile.
@@ -64,13 +69,15 @@ fn reuse_trusted(db : sql::Sql) -> Bool {
 }
 
 /// The viewer's marks of `rows` (their slack users said apart, `ListReads::note_slack_users`).
-fn rows_marks(rows : Array[(String, String, Option[Int], Option[Int])], marks : ViewerMarks) -> String {
+fn rows_marks(rows : Array[(String, String, Option[Int64], Option[Int], String)], marks : ViewerMarks) -> String {
   let sb = StringBuilder::new()
   sb.write_string(marks.me)
+  sb.write_string("\u{03}")
+  sb.write_string(marks.sub)
   for s in marks.selves { sb.write_string("\u{02}"); sb.write_string(s) }
   for r in rows {
     sb.write_string("\u{01}")
-    sb.write_string(marks_fingerprint(r.0, r.1, r.2, marks, "", r.3))
+    sb.write_string(marks_fingerprint(r.0, r.1, None, marks, "", r.3, session=r.4, thread_i64=r.2))
   }
   sb.to_string()
 }
@@ -87,7 +94,7 @@ struct KnownRows {
   losses : Int64
   /// `chat`'s generation they are true of, -1 where that is not proved (`KnownTaken`).
   gen : Int64
-  rows : Array[(String, String, Option[Int], Option[Int])]
+  rows : Array[(String, String, Option[Int64], Option[Int], String)]
 }
 
 /// What a making takes of the rows held (`RowsMemo::take_known`).
@@ -122,13 +129,40 @@ fn RowsMemo::take_known(self : RowsMemo, list : ListReads, db : sql::Sql, told :
 /// The keys told to a list whose body stands without them: the rows held of them are no longer known.
 fn ListReads::forget_known(self : ListReads, keys : Array[(String, String)]) -> Unit {
   let k = match self.known { Some(v) => v; None => return }
-  let named = fn(r : (String, String, Option[Int], Option[Int])) -> Bool {
+  let named = fn(r : (String, String, Option[Int64], Option[Int], String)) -> Bool {
     for key in keys { if key.0 == r.0 && key.1 == r.1 { return true } }
     false
   }
-  let rows : Array[(String, String, Option[Int], Option[Int])] = []
+  let rows : Array[(String, String, Option[Int64], Option[Int], String)] = []
   for r in k.rows { if !named(r) { rows.push(r) } }
   if rows.length() < k.rows.length() { self.known = Some(KnownRows::{ ..k, rows }) }
+}
+
+fn marks_read_sig(marks : ViewerMarks, stations : Array[String]) -> String {
+  let ov = collect_mem_read_overrides(marks, stations)
+  if ov.length() == 0 { return "" }
+  let parts : Array[String] = []
+  for item in ov {
+    parts.push(item.0 + "\u{0}" + item.1.to_string() + "\u{0}" + item.2.to_string() + "\u{0}" + item.3.to_string())
+  }
+  parts.sort()
+  let sb = StringBuilder::new()
+  sb.write_string(ov.length().to_string())
+  for p in parts {
+    sb.write_char('\u{1}')
+    sb.write_string(p)
+  }
+  sb.to_string()
+}
+
+fn ListReads::shared_mark_holds(self : ListReads, db : sql::Sql, marks : ViewerMarks, stations : Array[String]) -> Bool {
+  match self.made {
+    Some(m) => match m.sm_guard {
+      Some(g) => physical_equal(m.db, db) && g.is_current(db) && m.read_sig == marks_read_sig(marks, stations)
+      None => true
+    }
+    None => true
+  }
 }
 
 /// The held body of `list`, made again where nothing it was made of moved; `None` where it must be read again.
@@ -141,7 +175,7 @@ fn ListReads::body_again(
   prepare_body : Option[(core_bus::TypedChatsView) -> core_bus::TypedChatsView],
 ) -> Option[core_bus::TypedChatsView] {
   let made = match self.made { Some(m) => m; None => return None }
-  if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !physical_equal(made.db, db) || !made.guard_.is_current(db) {
+  if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !physical_equal(made.db, db) || !made.guard_.is_current(db) || !self.shared_mark_holds(db, marks, stations) {
     return None
   }
   for st in stations { if !self.counts.contains(st) { return None } }
@@ -179,7 +213,7 @@ fn ListReads::advance_committed_span(
   rows_complete : Bool,
   touched_station : Option[String],
 ) -> Unit {
-  if self.db_id != d.id { return }
+  if !self.same_db(d) { return }
   let advance_made = if rows_complete {
     true
   } else {

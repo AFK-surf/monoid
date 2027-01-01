@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.feishu",
+  "version": "0.1.0",
+  "name": "Feishu connect",
+  "summary": "Bridges chats to Feishu / Lark bots over outbound binary WebSocket long connections.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "d105bf8b3a49b32b9125096b7ba0ac893c3f250a5c8ac253aa3b44b57361be71", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "feishu",
+      "identityMode": "claimed",
+      "label": "Feishu",
+      "transports": ["ws"],
+      "capabilities": ["threads", "reply_to", "cards.options", "cards.text", "attachments_in", "attachments_out", "typing", "edit"]
+    }
+  },
+  "capabilities": {
+    "http": {
+      "outbound": [
+        "https://open.feishu.cn/*",
+        "https://open.larksuite.com/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "ws": {
+      "outbound": [
+        "wss://open.feishu.cn/*",
+        "wss://open.larksuite.com/*",
+        "wss://*.feishu.cn/*",
+        "wss://*.larksuite.com/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "kv": { "scope": "workspace", "maxBytes": 65536 },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "app_secret",
+        "label": "Feishu app secret",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["open.feishu.cn", "open.larksuite.com"],
+          "location": "json_body",
+          "path": "/open-apis/auth/v3/tenant_access_token/internal",
+          "jsonField": "app_secret"
+        }
+      },
+      {
+        "key": "app_secret_ws",
+        "label": "Feishu WS app secret",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["open.feishu.cn", "open.larksuite.com"],
+          "location": "json_body",
+          "path": "/callback/ws/endpoint",
+          "jsonField": "AppSecret"
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
+}

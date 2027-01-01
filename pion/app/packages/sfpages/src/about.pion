@@ -351,16 +351,15 @@ fn station_address_in_reach(core : settings::Core, address : String) -> String {
     return address
   }
   for w in sfbase::workspaces_of((core.topic)("workspaces", collections::ordered_map_new()).get().value).0 {
-    match settings::stations_of(core, settings::here_of(core, w.id, w.name)).value {
-      Some(codec::Json::Array(rows)) => {
+    match settings::stations_rows_of(core, settings::here_of(core, w.id, w.name)) {
+      Some(rows) => {
         for r in rows {
-          let at = settings::text(Some(r), "station")
-          if sfbase::same_machine(at, address) {
-            return at
+          if sfbase::same_machine(r.station, address) {
+            return r.station
           }
         }
       }
-      _ => ()
+      None => ()
     }
   }
   address
@@ -391,18 +390,15 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its row in its workspace's stations)
-  let row = fn(address : String) -> Option[codec::Json] {
+  let row = fn(address : String) -> Option[core_bus::TypedStationRow] {
     guard here(address) is Some(h) else { return Option::None }
-    match settings::stations_of(core, h).value {
-      Some(codec::Json::Array(rows)) => collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "station") == address })
-      _ => Option::None
-    }
+    settings::station_row_find(settings::stations_rows_of(core, h), address)
   }
   // (its own software, while it is up)
   let own_now = signals::computed(fn(_) -> Option[core_bus::TypedSoftwareVersion] {
     let address = cur_address()
     guard here(address) is Some(h) else { return Option::None }
-    guard settings::flag(row(address), "online") else { return Option::None }
+    guard (match row(address) { Some(r) => r.online; None => false }) else { return Option::None }
     match sfbase::station_part_updates_of(settings::station_part(core, h, address, "updates")) {
       Some(updates) => collections::arr_iter(updates.to_array()).find_first(fn(u) { u.id == "station" })
       Option::None => Option::None
@@ -444,7 +440,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
           version => "Station " + version
         }
       }, note=fn() {
-        if row(address) is Some(_) && !settings::flag(row(address), "online") {
+        if row(address) is Some(sr) && !sr.online {
           // (its host says it runs: only the app's link to it is not up, never said offline beside 本机 Station's 运行中)
           match settings::text(host(), "runner") {
             "" | "none" => sf::t("web-pages.stations.softwareOffline")

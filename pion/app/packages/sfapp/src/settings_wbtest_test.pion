@@ -596,7 +596,8 @@ test "fb293 pr2: limit-hit account card shows honest status, greyed 22% last rea
   if !said(stale).contains("上次读取于 12 分钟前") { panic("missing stale subtext: " + said(stale)) }
   let list = settings_tester("profiles", shows="settings-profiles-limit-hit", w=1100.0, h=1300.0)
   let list_text = said(list)
-  if !list_text.contains("已触及限额 · 12 分钟前") { panic("missing list row limit-hit label: " + list_text) }
+  if !list_text.contains("已触及限额") { panic("missing list row limit-hit label: " + list_text) }
+  if !list_text.contains("12 分钟前") { panic("missing list row quota age: " + list_text) }
   if list.squeeze_faults() != [] || list.words_over_now() != [] { panic("limit-hit list overflow/squeeze") }
 }
 

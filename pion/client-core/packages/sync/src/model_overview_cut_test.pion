@@ -19,6 +19,7 @@ fn mc_whole(core : ClientCore, station : String) -> base_codec::Json {
 fn mc_cold(core : ClientCore, station : String) -> base_codec::Json {
   ce_unwarm(core)
   core.overview_cache.clear_entries()
+  mt_run(core.db, "DELETE FROM station_model_head")
   core.choose_model_overview_or_null(station)
 }
 
@@ -44,11 +45,11 @@ test "model overview: of the stream, no statement and nothing parsed, the same a
     core.overview_cache.reset_counters()
     let s1 = dbs.ran.length()
     let cold = mc_cold(core, st)
-    ch_must(ns_station_reads(dbs, s1) == 1 && core.overview_cache.overviews_read == 0 && core.overview_cache.model_slim_reads == 1, "cold: one read cut, none parsed whole")
+    ch_must(pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1 && overview_reads(dbs, s1) == 0 && core.overview_cache.overviews_read == 0 && core.overview_cache.model_slim_reads == 1, "cold: one read cut, none parsed whole")
     let whole = mc_whole(core, st)
     ch_must(present::cj_eq(warms[i - 1], cold) && present::cj_eq(cold, whole), "the same of the stream, cut and whole: " + i.to_string())
     ch_must(present::cj_arr(cold, "profiles").length() == 15 && present::cj_true(cold, "schedulingEnforced"), "what a choice reads: " + base_codec::json_stringify(cold))
-    ch_must(present::cj_get(cold, "connects").is_none() && present::cj_get(cold, "counts").is_none() && present::cj_get(cold, "viewer").is_none(), "nothing else")
+    ch_must(present::cj_get(cold, "connects").is_none() && present::cj_get(cold, "counts").is_none() && present::cj_get(cold, "viewer").is_none() && present::cj_get(cold, "ultraRuntimes").is_none(), "nothing else (7 fields only, no ultraRuntimes)")
     // (its fields in the order the row has them, as parsed whole)
     match (cold, whole) {
       (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
@@ -85,7 +86,7 @@ test "model overview cut: a row not JSON, not an object, naming none of the fiel
   ch_must(present::cj_eq(none_named, base_codec::json_obj([])), "an object naming none: {}: " + base_codec::json_stringify(none_named))
   ch_must(present::cj_eq(none_named, mc_whole(core, st)), "as projected whole")
   // (values of every kind kept as they were: booleans never numbers, nested JSON never strings, numbers as written)
-  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"profiles\":[],\"other\":1}")
+  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[],\"other\":1}")
   let kinds = mc_cold(core, st)
   ch_must(present::cj_eq(kinds, mc_whole(core, st)), "every kind as parsed whole: " + base_codec::json_stringify(kinds))
   ch_must(present::cj_false(kinds, "schedulingEnforced") && present::cj_true(kinds, "sharing"), "booleans: " + base_codec::json_stringify(kinds))
@@ -102,7 +103,8 @@ test "model overview cut: a failed read keeps nothing and is read again" {
   let st = pcs_address(1)
   ce_unwarm(core)
   core.overview_cache.clear_entries()
-  // (the table gone under it: the cut read fails)
+  // (the table gone under it: clear write-through head so the cut read runs and fails)
+  mt_run(core.db, "DELETE FROM station_model_head")
   mt_run(core.db, "ALTER TABLE station RENAME TO station_away")
   ch_must(core.choose_model_overview(st).is_none(), "failed: none")
   ch_must(core.overview_cache.model_overviews.length() == 0 && core.overview_cache.model_text == 0, "failed: nothing kept")
@@ -221,6 +223,7 @@ test "newChat: a station whose overview could not be read is read again by the p
   core.overview_cache.clear_entries()
   // (as a page is made: each station decided once)
   core.choose.runs_bound = Some(Map::new())
+  mt_run(core.db, "DELETE FROM station_model_head")
   mt_run(core.db, "ALTER TABLE station RENAME TO station_away")
   ch_must(!core.choose_runs_bound(st, pm), "unread: it runs none")
   let kept = match core.choose.runs_bound { Some(m) => m.length(); None => -1 }

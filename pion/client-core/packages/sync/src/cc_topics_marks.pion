@@ -1,6 +1,7 @@
 // The `workspaceMarks` topic and what tells its memo that its sources moved.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -14,9 +15,9 @@ fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, top
     _ => false
   }
   match self.own_workspace_marks(summary=summary) {
-    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
-    // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
-    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j, summary=summary), None))
+    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `TypedWorkspaceMarksView` directly,
+    // preserving unchanged `TypedWorkspaceMark` / `TypedMarkItem` pointers for `delta.pion` `physical_equal`.)
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::WorkspaceMarks(self.marks_of_all(v, summary=summary))))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
@@ -69,7 +70,7 @@ fn ClientCore::marks_prefs_after_undo(self : ClientCore, prefs : Option[base_cod
 /// alone, its dismissed and snoozed items found by their keys (`views::MarksMemo::summary_inbox_items`); `dense` (and a
 /// read-only handle, whose marks keep nothing) makes a workspace that keeps any of them with its items, as `marks.ts`
 /// `needDetails` does, for the overlay to take them from.
-fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
+fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[core_bus::TypedWorkspaceMarksView, String] {
   let sparse = summary && !dense && !self.db.is_read_only()
   let raw_prefs = self.effective_marks_prefs()
   let with_handled = !summary && inbox_feature_on(raw_prefs)
@@ -95,6 +96,7 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, de
     }) } else { None },
     summary_need_items=if summary && !sparse { Some(fn(w : String) -> Bool { self.inbox_state_nonempty_of(w) }) } else { None },
     before_workspaces=Some(fn(wss : Array[String]) -> Unit { self.preload_marks_inbox_prefs(wss, with_handled) }),
+    viewer_marks=Some(self.viewer_marks),
   ) {
     sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, sparse=sparse))
     sql::SqlResult::Err(e) => Err(e.to_string())
@@ -112,6 +114,6 @@ pub fn ClientCore::workspace_marks_changed_unmarked(self : ClientCore, station :
 }
 
 /// Confirmed server entry sequence from `CoreEvent::OutboxResolved` for `workspaceMarks` `local.answered` parity.
-pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int, seq : Int) -> Unit {
-  self.workspace_marks.outbox_resolved(station, thread, seq)
+pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int64, seq : Int64) -> Unit {
+  self.workspace_marks.outbox_resolved_i64(station, thread, seq)
 }

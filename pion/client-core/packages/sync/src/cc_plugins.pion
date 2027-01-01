@@ -16,6 +16,7 @@
 // station alone (no epoch, nothing signed).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "lock"
 import "protocol"
@@ -274,16 +275,19 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  let wrap_plugin = fn(opt : Option[core_bus::TypedPluginView]) -> protocol::CoreEvent {
+    match opt {
+      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Plugin(v))
+      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+    }
+  }
   // (one built in is no station's)
   if topic.name == "plugin" && topic_text(topic, "station") == stt_builtin_station {
-    return Some(protocol::CoreEvent::Value(
-      id,
-      match self.plugin_builtin(topic_text(topic, "id")) {
-        Some(b) => plugin_value(stt_builtin_station, b.read, PluginsViewer::{ locked: false, can_write: false, can_sign: false }, b.entry.id)
-        None => base_codec::json_null()
-      },
-      None,
-    ))
+    let b_val = match self.plugin_builtin(topic_text(topic, "id")) {
+      Some(b) => plugin_value(stt_builtin_station, b.read, PluginsViewer::{ locked: false, can_write: false, can_sign: false }, b.entry.id)
+      None => None
+    }
+    return Some(wrap_plugin(b_val))
   }
   // (a station no longer the workspace's says nothing more of its plugins: what it said is let go of)
   let station_id = topic_text(topic, "station")
@@ -308,13 +312,32 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   let (viewer, _) = self.plugins_viewer(ws)
   let station = topic_text(topic, "station")
   if topic.name == "plugins" {
-    let page = match topic.param("page") {
+    let asked = match topic.param("page") {
       Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 4294967295.0 { n.to_int64() } else { 0L }
       _ => 0L
     }
-    return Some(protocol::CoreEvent::Value(id, plugins_value(station, read, viewer, page), None))
+    let page = if asked < 0L { 0 } else if asked > PLUGINS_LAST_PAGE.to_int64() { PLUGINS_LAST_PAGE } else { asked.to_int() }
+    let entries = read.registry.entries
+    let rows : Array[core_bus::TypedPluginRow] = []
+    let from = page * PLUGINS_PAGE_SIZE
+    let end = pv_cap(entries.length(), from + PLUGINS_PAGE_SIZE)
+    for i in from..<end {
+      rows.push(pv_row_parts(read, entries[i]).0)
+    }
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Plugins(core_bus::TypedPluginsView::{
+      station,
+      epoch: read.registry.epoch,
+      locked: viewer.locked,
+      can_write: viewer.can_write,
+      can_sign: viewer.can_sign,
+      head_ok: read.head_ok,
+      total: entries.length().to_int64(),
+      page: page.to_int64(),
+      page_size: PLUGINS_PAGE_SIZE.to_int64(),
+      plugins: core_bus::Rows::of(rows),
+    })))
   }
-  Some(protocol::CoreEvent::Value(id, plugin_value(station, read, viewer, topic_text(topic, "id")), None))
+  Some(wrap_plugin(plugin_value(station, read, viewer, topic_text(topic, "id"))))
 }
 
 // ---- the calls ----
@@ -681,8 +704,8 @@ fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : 
 }
 
 /// `plugin.setEnabled`, `plugin.uninstall`, `plugin.resignHead`, `plugin.clearQuarantine` (`runPlugin`): `{ epoch }` of
-/// the registry the station took, `{ id }` of a quarantine lifted; an agent's ask's (`plugin.inspectAsk`,
-/// `plugin.approveInstall`, `plugin.rejectInstall`) as `call_plugin_ask` answers them.
+/// the registry the station took, `{ id }` of a quarantine lifted; `plugin.rejectInstall` is handled inline here, and
+/// `plugin.inspectAsk` / `plugin.approveInstall` go to `call_plugin_ask`.
 fn ClientCore::call_plugin(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
   let a = match self.plugin_ask_of(name, params) {
@@ -697,11 +720,53 @@ fn ClientCore::call_plugin(self : ClientCore, id : Int64, name : String, params 
   }
   let (viewer, manages) = self.plugins_viewer(a.ws)
   let not_manager = plugins_err("plugin_forbidden", i18n::tr(self.lang, "core-misc.plugin.notManager"))
-  if a.kind == "inspectAsk" || a.kind == "approveInstall" || a.kind == "rejectInstall" {
-    return self.call_plugin_ask(id, a, f, viewer, manages)
+  if a.kind == "rejectInstall" {
+    if !manages {
+      return refused(not_manager)
+    }
+    self.rig_call_k(st, "POST", "/plugins/asks/" + a.ask + "/reject", base_codec::json_null(), "plugins-reject", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      match r {
+        Ok(_) => {
+          self.ask_answered(st, "plugin:" + a.ask)
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ask", base_codec::json_str(a.ask))]), None))
+        }
+        Err(e) => self.plugin_fail(id, a, self.plugin_ask_refused(e))
+      }
+    }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
+    return None
+  }
+  if a.kind == "approveInstall" && !viewer.can_write {
+    return refused(if viewer.locked { self.plugin_not_signer() } else { not_manager })
+  }
+  if a.kind == "inspectAsk" || a.kind == "approveInstall" {
+    return self.call_plugin_ask(id, a, f, viewer)
   }
   if a.kind == "module" {
-    return self.call_plugin_module(id, a, f, viewer)
+    let sub = match self.db_account_sub {
+      Some(s) if s.length() > 0 => s
+      _ => return refused(plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))
+    }
+    // (one built in is here already: nothing asked of a station, nothing kept)
+    if a.station == stt_builtin_station {
+      return Some(match self.plugin_builtin_asked(a) {
+        Ok(b) => plugin_module_said(id, a, b.module.length().to_int64(), None, b.module, true, b.entry)
+        Err(e) => protocol::CoreEvent::Err(id, e)
+      })
+    }
+    match self.plugins_held_read(st) {
+      Some(read) => self.plugin_module_go(id, a, f, viewer, sub, read)
+      None =>
+      self.plugins_fresh_k(a, f, fn(r : Result[PluginsRead, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => self.plugin_fail(id, a, e)
+          Ok(read) => {
+            self.plugins_held_now(st, a.ws, Some(read), self.auth.workspace_auth_gen(a.ws))
+            self.plugin_module_go(id, a, f, viewer, sub, read)
+          }
+        }
+      })
+    }
+    return None
   }
   if a.kind == "clearQuarantine" {
     if !manages {

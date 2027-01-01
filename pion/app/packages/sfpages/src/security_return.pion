@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,17 +14,15 @@ fn security_return_for(here : settings::Here) -> Option[sfbase::SecurityReturn] 
   }
 }
 
-fn security_ready(lock : Option[codec::Json]) -> Bool {
-  let standing = settings::text(settings::field(lock, "own"), "standing")
-  if standing != "member" || !settings::flag(lock, "canSign") { return false }
-  let me = settings::field(lock, "me")
-  if settings::flag(lock, "locked") {
-    settings::flag(me, "confirmed") && !settings::flag(me, "ownLock") &&
-    settings::flag(lock, "signs") && settings::lock_stand_of(lock) == settings::LockStand::Asks
+fn security_ready(lock : Option[core_bus::TypedLockView]) -> Bool {
+  guard lock is Some(l) && l.can_sign && l.own is Some(o) && o.standing == "member" else { return false }
+  if l.locked {
+    l.signs && settings::lock_stand_of(lock) == settings::LockStand::Asks &&
+    l.me is Some(me) && me.confirmed && me.own_lock != Some(true)
   } else { true }
 }
 
-fn return_keys(here : settings::Here, lock : Option[codec::Json], out : Array[String]) -> Unit {
+fn return_keys(here : settings::Here, lock : Option[core_bus::TypedLockView], out : Array[String]) -> Unit {
   if security_return_for(here) is Some(_) {
     out.push(if security_ready(lock) { "security-return" } else { "security-continue" })
   }
@@ -38,52 +37,54 @@ enum RequestState {
 }
 
 /// Read only the original request's source. A rig and a phone name the station by address, a vault by id.
-fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], stations : Option[codec::Json]) -> RequestState {
-  let matches = fn(row : codec::Json) {
-    let item = Some(row)
-    let station = settings::text(item, "station")
-    settings::text(item, "id") == r.request &&
-    (station == r.station || (r.kind == "vault" && (station == "" || station == settings::station_name(r.station)))) &&
-    (settings::text(item, "session") == "" || settings::text(item, "session") == r.chat.session)
-  }
+fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], stations : Option[ImmArray[core_bus::TypedStationRow]]) -> RequestState {
   let mut online = false
-  if stations is Some(codec::Json::Array(rows)) {
-    for row in rows {
-      if settings::text(Some(row), "station") == r.station {
-        if !settings::flag(Some(row), "online") { return .ReturnOffline }
-        online = true
+  match stations {
+    Some(rows) => {
+      for row in rows {
+        if row.station == r.station {
+          if !row.online { return .ReturnOffline }
+          online = true
+        }
       }
+      if !online { return .ReturnGone }
     }
-    if !online { return .ReturnGone }
+    None => ()
   }
   if value is None { return .ReturnChecking }
   if r.kind == "rig" {
-    for rig in settings::items(value, "rigs") {
-      for row in settings::items(Some(rig), "requests") {
-        if matches(row) {
-          if settings::text(Some(row), "status") != "pending" { return .ReturnGone }
-          if settings::field(Some(rig), "reached") is Some(codec::Json::False) { return .ReturnOffline }
+    guard sfbase::rigs_view_of(value) is Some(v) else { return .ReturnGone }
+    for rig in v.rigs.items {
+      for row in rig.requests.items {
+        if row.id == r.request && row.station == r.station && (row.session == "" || row.session == r.chat.session) {
+          if row.status != "pending" { return .ReturnGone }
+          if rig.reached == Some(false) { return .ReturnOffline }
           return if online { .ReturnPending } else { .ReturnChecking }
         }
       }
     }
-  } else {
-    for row in settings::items(value, if r.kind == "phone" { "grants" } else { "requests" }) {
-      if matches(row) {
-        if r.kind == "phone" && settings::text(Some(row), "status") != "pending" { return .ReturnGone }
+  } else if r.kind == "vault" {
+    guard sfbase::vaults_view_of(value) is Some(v) else { return .ReturnGone }
+    for row in v.requests.items {
+      let st = row.station.unwrap_or("")
+      if row.id == r.request && (st == r.station || st == "" || st == settings::station_name(r.station)) && (row.session == "" || row.session == r.chat.session) {
         return if online { .ReturnPending } else { .ReturnChecking }
       }
     }
-  }
-  if r.kind == "vault" {
     // A missing request is inconclusive until this device can sign and has published its box key.
-    if !settings::flag(value, "setUp") || !settings::flag(value, "canSign") { .ReturnChecking } else { .ReturnMissing }
+    return if !v.set_up || !v.can_sign { .ReturnChecking } else { .ReturnMissing }
   } else {
-    .ReturnGone
+    guard sfbase::adb_share_view_of(value) is Some(v) else { return .ReturnGone }
+    for row in v.grants.items {
+      if row.id == r.request && row.station == r.station && (row.session == "" || row.session == r.chat.session) {
+        return if row.status != "pending" { .ReturnGone } else if online { .ReturnPending } else { .ReturnChecking }
+      }
+    }
   }
+  .ReturnGone
 }
 
-fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
+fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[core_bus::TypedLockView]) -> Unit {
   let current = fn() { security_return_for(here()) }
   let state = signals::computed(fn(_) -> RequestState {
     guard current() is Some(r) else { return .ReturnChecking }
@@ -93,7 +94,8 @@ fn security_return_node(b : view::View, core : settings::Core, here : () -> sett
       (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, collections::ordered_map_from_array([("workspace", settings::str(r.ws))])).get()
     }
     let stations = settings::stations_of(core, here())
-    request_state(r, if read.is_confirmed() { read.value } else { None }, if stations.is_confirmed() { stations.value } else { None })
+    let rows = if stations.is_confirmed() { settings::stations_rows(stations.value) } else { None }
+    request_state(r, if read.is_confirmed() { read.value } else { None }, rows)
   }, loc="src/sfpages/security_return.pion@stillfail")
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.security.trustReady") }, note=fn() {

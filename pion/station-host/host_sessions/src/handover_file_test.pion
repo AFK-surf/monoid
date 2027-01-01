@@ -190,6 +190,28 @@ test "an acknowledgement says stdout where its whole lines stand and all of stde
   debug_assert(runner_ack(100L, 50L, 7L) == "{\"op\":\"ack\",\"out\":150,\"err\":7}\n", runner_ack(100L, 50L, 7L))
 }
 
+test "a runner taken up goes on keeping what it kept, whatever its agent says first" (w : World) {
+  for case in [("4096", ",\"keep\":4096"), ("null", "")] {
+    let (kept, again) = case
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let link = RunnerSocket::{ ..unheard_link(w), fd: tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd)) }
+    let runner = tcp_accept(w, lfd)
+    debug_assert(link.frame(w, ("{\"op\":\"attached\",\"out\":8192,\"err\":3,\"keep\":" + kept + "}").to_bytes()).is_ok(), "attached")
+    // Its stderr is acknowledged at once, before its turns are looked at (codex.pion `keep`).
+    let words = "warning\n".to_bytes()
+    debug_assert(link.frame(w, ("{\"op\":\"out\",\"stream\":\"err\",\"at\":3,\"data\":\"" + base_codec::base64_encode(words) + "\"}").to_bytes()).is_ok(), "said")
+    let ack = tcp_read(w, runner, 4096)
+    debug_assert(ack == "{\"op\":\"ack\",\"out\":8192,\"err\":11" + again + "}\n", ack)
+    // Then it is told where the earliest turn on it began.
+    link.keep = 6000L
+    link.consumed(10L)
+    let later = tcp_read(w, runner, 4096)
+    debug_assert(later == "{\"op\":\"ack\",\"out\":8202,\"err\":11,\"keep\":6000}\n", later)
+    link.reactor.close(w)
+    for fd in [link.fd, runner, lfd] { let _ = tcp_close(w, fd) }
+  }
+}
+
 test "runners of no runtime here are ended as it starts; every runtime's (Codex's app-server too) and terminals' are not" (w : World) {
   station_sys::set_world(w)
   let data = scratch("handover-foreign")
@@ -502,22 +524,23 @@ test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, E
   let _ = (station_jobs::sys_fs().remove_dir_all)(base)
 }
 
-test "a handover keeps the job run each waiting notice carries: said beside its words (noticeRuns), its words as ever" {
+test "a handover keeps the job run each waiting notice carries, and the write its agent has it by: said beside its words (noticeRuns, noticeWrites), its words as ever" {
   let n = InboxNotices::new()
   n.pending.set("chat:j", [
     InboxNotice::{ id: 1L, at: 1L, text: "reflect says: tick", run: "r1", owes: None, kept: None },
     InboxNotice::{ id: 2L, at: 2L, text: "a job ended", run: "", owes: None, kept: None },
   ])
-  let told = pending_notices(n).get("chat:j").unwrap_or([])
+  let told = pending_notices(n, write_of=fn(key : String, id : Int64) { if key == "chat:j" && id == 2L { "vibe:1" } else { "" } }).get("chat:j").unwrap_or([])
   let snap = left_snapshot("chat:j", "claude", 0L, base_codec::json_null(), None, notices=told)
   let said = fn(f : String) -> String { match base_codec::json_get(snap, f) { Some(v) => base_codec::json_stringify(v); None => "" } }
   debug_assert(said("notices") == "[\"reflect says: tick\",\"a job ended\"]", said("notices"))
-  debug_assert(said("noticeRuns") == "[\"r1\",\"\"]", said("noticeRuns"))
+  debug_assert(said("noticeRuns") == "[\"r1\",\"\"]" && said("noticeWrites") == "[\"\",\"vibe:1\"]", said("noticeRuns") + said("noticeWrites"))
   let back = handed_notices([snap]).get("chat:j").unwrap_or([])
   debug_assert(back.length() == 2 && back[0].text == "reflect says: tick" && back[0].run == "r1" && back[0].at == 1L && back[1].text == "a job ended" && back[1].run == "" && back[1].at == 2L, "taken up with its run")
+  debug_assert(back[0].write == "" && back[1].write == "vibe:1", "and its write")
   // (a station from before says none: its words alone)
   let plain = left_snapshot("chat:k", "claude", 0L, base_codec::json_null(), None, notices=[handed_notice("a job ended")])
-  debug_assert(base_codec::json_get(plain, "noticeRuns") is None, "no runs said where none is carried")
+  debug_assert(base_codec::json_get(plain, "noticeRuns") is None && base_codec::json_get(plain, "noticeWrites") is None, "no runs or writes said where none is carried")
 }
 
 test "handover shutdown batches sessions and open turns across snapshot sources" (w : World) {

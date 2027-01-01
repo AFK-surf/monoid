@@ -143,7 +143,7 @@ test "a panel's long list draws its rows in the panel's arrangement" {
       panel_nodes("账号", from=from, tall=0.8, grows=true, fn(v, _) {
         panel_list_node(v, fn() { collections::arr_makei(12, fn(i) { i }) }, fn(b, i) {
           seen.push(look_node(b))
-          words_node(b, fn() { "账号 " + i.to_string() }, fn() { paragraph }, loc="src/controls/presenters_wbtest.mbt:136:11-136:76@ui") |> ignore
+          words_node(b, fn() { "账号 " + i().to_string() }, fn() { paragraph }, loc="src/controls/presenters_wbtest.mbt:136:11-136:76@ui") |> ignore
         }, est=48.0, loc="src/controls/presenters_wbtest.mbt:134:9-137:21@ui")
         |> ignore
       })

@@ -654,3 +654,209 @@ test "HistStats does not count session when deadline expires immediately after P
   let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
   hs_expect(sum_us == clock_us[0], "sum_us=" + sum_us.to_string() + " clock_us=" + clock_us[0].to_string())
 }
+
+test "HistoriesStepper stops fallback reread at max_collect_bytes, closes handle, and returns resumable partial result" {
+  hs_expect(HISTORY_MAX_COLLECT_BYTES == 64L * 1024L * 1024L, "default reread cap is 64 MiB")
+  hs_expect(history_sidecar_reason_code("reread_budget_exceeded") == "reread_budget_exceeded", "reason code preserved")
+  hs_expect(!history_sidecar_reason_invalidates_reader("reread_budget_exceeded"), "reread cap does not invalidate reader")
+  hs_expect(!history_sidecar_reason_needs_build("reread_budget_exceeded"), "reread cap does not wake build")
+
+  let line = "{\"type\":\"assistant\",\"message\":{\"content\":\"needle payload padding text\"}}\n"
+  let cap = 100L
+  let clock_us = [0L]
+  let clock_ms = [1000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let s1 = make_mock_session_row("s1")
+  let make_driver = fn(
+    paths : Array[(String, String)],
+    on_open : (String, Bool) -> Result[Option[base_codec::Json], String],
+    on_next : (base_codec::Json) -> Result[Option[String], String],
+    on_close : (base_codec::Json) -> Unit,
+  ) -> HistDriver {
+    HistDriver::{
+      now_ms: fn() -> Int64 { clock_ms[0] },
+      now_us: fn() -> Int64 { clock_us[0] = clock_us[0] + 10L; clock_us[0] },
+      init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([s1]) },
+      next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+      load_profiles: fn() -> Array[(String, String)] { [] },
+      check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+      recheck_hits: fn(_ks : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+      history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+        Ok([Some(("src1", "claude", None))])
+      },
+      next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+      find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+        paths
+      },
+      close_sources: fn() -> Unit { () },
+      close_snapshot: fn() -> Unit { () },
+      text_open: on_open,
+      text_next: on_next,
+      text_close: on_close,
+      wall_ms: None,
+      zstd_unpack: None,
+      hist_sidecar_query: None,
+      hist_sidecar_collect: None,
+      thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+      parse_line: fn(rt : String, rec : js_json::JValue, st : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+        mock_pure_parse_line(rt, rec, st, out)
+      },
+      standard_parse_line: false,
+      format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
+        mock_pure_format_hit(fields, units)
+      },
+      double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+      key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+    }
+  }
+
+  // 1) Cross-file byte-accurate capped_text_open + text_bytes_read (file 1: 60B no-newline Ok(None), file 2: rem=40B -> Err).
+  let total_read = [0L]
+  let rem_seen : Array[Int64] = []
+  let f_reads : Map[Int, Int64] = Map::new()
+  let closes = [0]
+  let open_id = [0]
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], max_collect_bytes=cap)
+  stepper.total_sessions = 1
+  stepper.capped_text_open = Some(fn(fpath : String, _lines : Bool, max_b : Int64) -> Result[Option[base_codec::Json], String] {
+    rem_seen.push(max_b)
+    open_id[0] = open_id[0] + 1
+    let id = open_id[0]
+    if fpath == "/nonl1.jsonl" {
+      let take = if 60L < max_b { 60L } else { max_b }
+      f_reads.set(id, take)
+      total_read[0] = total_read[0] + take
+    } else {
+      let take = if line.length().to_int64() < max_b { line.length().to_int64() } else { max_b }
+      f_reads.set(id, take)
+      total_read[0] = total_read[0] + take
+    }
+    Ok(Some(base_codec::json_int(id)))
+  })
+  stepper.text_bytes_read = Some(fn(hid : base_codec::Json) -> Option[Int64] {
+    let id = match hid { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+    f_reads.get(id)
+  })
+  let driver = make_driver(
+    [("/nonl1.jsonl", "claude"), ("/big.jsonl", "claude")],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      open_id[0] = open_id[0] + 1
+      Ok(Some(base_codec::json_int(open_id[0])))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+      if id == 1 { Ok(Some("needle")) }
+      else if id == 2 { Ok(None) }
+      else { Err("reread_budget_exceeded") }
+    },
+    fn(hid : base_codec::Json) -> Unit {
+      let id = match hid { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+      if id >= 2 { closes[0] = closes[0] + 1 }
+    },
+  )
+  match hs_run_to_end(stepper, driver) {
+    HistStepResult::Finished(Some(grp)) => {
+      hs_expect(grp.contains("\"more\":true") && grp.contains("\"left\":1"), "expected resumable partial result: " + grp)
+      hs_expect(!grp.contains("\"more\":false"), "must not falsely report complete: " + grp)
+    }
+    _ => panic("expected Finished(Some(partial)) on cross-file collect cap")
+  }
+  hs_expect(rem_seen.length() == 2 && rem_seen[0] == 100L && rem_seen[1] == 40L, "rem budget propagated across no-newline file")
+  hs_expect(total_read[0] <= cap && total_read[0] == 100L, "actual bytes read must be <= cap, got " + total_read[0].to_string())
+  hs_expect(closes[0] == 2 && stepper.reread_truncated() && stepper.open_text_id.is_none(), "both collect handles closed once")
+  let (st1, nb1, inv1) = stepper.history_sidecar_telemetry()
+  hs_expect(st1 == "fallback:reread_budget_exceeded" && !nb1 && !inv1, "unexpected telemetry: " + st1)
+
+  // 2) `a line of more than ...` error must NOT be swallowed as EOF.
+  let tl_closes = [0]
+  let stepper_tl = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], max_collect_bytes=cap)
+  stepper_tl.total_sessions = 1
+  let driver_tl = make_driver(
+    [("/huge_line.jsonl", "claude")],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      Ok(Some(base_codec::json_int(if _l { 20 } else { 10 })))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+      if id == 10 { Ok(Some("needle")) } else { Err("a line of more than 100 bytes") }
+    },
+    fn(hid : base_codec::Json) -> Unit {
+      let id = match hid { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+      if id == 20 { tl_closes[0] = tl_closes[0] + 1 }
+    },
+  )
+  match hs_run_to_end(stepper_tl, driver_tl) {
+    HistStepResult::Finished(Some(grp)) => {
+      hs_expect(grp.contains("\"more\":true") && grp.contains("\"left\":1"), "too_long must return partial: " + grp)
+    }
+    _ => panic("too_long must not be swallowed as EOF")
+  }
+  hs_expect(tl_closes[0] == 1 && stepper_tl.reread_truncated(), "too_long closed handle and marked truncated")
+
+  // 3) Sidecar fallback closure (`try_history_sidecar_session_with` -> `fb_file`) with byte-accurate cap.
+  let fb_closes = [0]
+  let fb_err : Array[String] = []
+  let fb_bytes = [0L]
+  let stepper2 = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], max_collect_bytes=cap)
+  stepper2.total_sessions = 1
+  stepper2.capped_text_open = Some(fn(_p : String, _l : Bool, max_b : Int64) -> Result[Option[base_codec::Json], String] {
+    fb_bytes[0] = max_b
+    Ok(Some(base_codec::json_int(99)))
+  })
+  stepper2.text_bytes_read = Some(fn(_hid : base_codec::Json) -> Option[Int64] { Some(fb_bytes[0]) })
+  let driver2 = make_driver(
+    [("/big.jsonl", "claude")],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(99))) },
+    fn(_hid : base_codec::Json) -> Result[Option[String], String] { Err("reread_budget_exceeded") },
+    fn(_hid : base_codec::Json) -> Unit { fb_closes[0] = fb_closes[0] + 1 },
+  )
+  let empty_hits = HistorySegmentHits::{
+    seg_hits: [],
+    query_grams: 1,
+    used_grams: 1,
+    candidate_blocks: 0,
+    unindexed_blocks: 0,
+    normalized_words: ["needle"],
+  }
+  let fake_collect = fn(
+    _paths : Array[(String, String)],
+    _words : Array[String],
+    room : Int,
+    fb_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+    _hits : HistorySegmentHits,
+    _zstd : Option[(Bytes, Int64) -> Result[Bytes, String]],
+    _wall : Int64,
+    _now : () -> Int64,
+    _dl : Int64,
+    _cancel : Bool,
+  ) -> HistorySidecarCollectResult {
+    match fb_file("/big.jsonl", "claude", 0, room, true) {
+      Ok((_, hs)) => HistorySidecarCollectResult::Collected(hs, HistorySidecarCollectStats::{
+        source_bytes_read: 0L,
+        logical_bytes_scanned: 0L,
+        blocks_read: 0,
+        tail_bytes_read: 0L,
+        zst_frames_decoded: 0,
+        zst_decompressed_bytes: 0L,
+        files_exact: 0,
+        files_appended: 0,
+        files_skipped: 0,
+        files_fallback: 0,
+        sql_queries: 0,
+        stopped_early: false,
+      })
+      Err(e) => { fb_err.push(e); HistorySidecarCollectResult::Fallback(e) }
+    }
+  }
+  match stepper2.try_history_sidecar_session_with(driver2, base_codec::json_str("s1"), s1, [("/big.jsonl", "claude")], fake_collect, empty_hits, false) {
+    Some(HistStepResult::Finished(Some(grp))) => {
+      hs_expect(grp.contains("\"more\":true") && grp.contains("\"left\":1"), "sidecar fb expected partial: " + grp)
+    }
+    _ => panic("sidecar fb expected Finished(Some(partial))")
+  }
+  hs_expect(fb_err.length() == 1 && fb_err[0] == "reread_budget_exceeded", "fb_file must return reread_budget_exceeded")
+  hs_expect(fb_bytes[0] == cap && fb_closes[0] == 1, "sidecar fb capped bytes and closed once")
+  hs_expect(stepper2.reread_truncated() && stepper2.hs_fallback == 0, "sidecar fb budget stop must not count as corrupt fallback")
+  let (st2, nb2, inv2) = stepper2.history_sidecar_telemetry()
+  hs_expect(st2 == "fallback:reread_budget_exceeded" && !nb2 && !inv2, "sidecar fb telemetry: " + st2)
+}

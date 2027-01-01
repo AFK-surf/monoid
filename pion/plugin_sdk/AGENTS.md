@@ -82,10 +82,14 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
   `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
   `chat_store_demo.wasm`, `chat_relay_demo.wasm`,
-  `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
+  `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `connect_discord.wasm`, `connect_telegram.wasm`, `provider_cred_demo.wasm`,
   `provider_stt_stream_demo.wasm`, `provider_stt_batch_demo.wasm`, `runtime_acp_demo.wasm`, `runtime_http_sse_demo.wasm` and `runtime_rust_demo.wasm` (built from the standalone `#![no_std]` zero-WASI template in `templates/runtime_rust/`, kept outside `packages/` and `examples/`) to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest
   in sync with its example, with a zero hash.
+- `connect_telegram.wasm`, `connect_weixin.wasm`, and `connect_feishu.wasm` are embedded directly into the single-binary station build via
+  `pion/station-host/host_connects/src/builtin_{telegram,weixin,feishu}_wasm.pion`.
+  `scripts/examples.sh --stamp` regenerates those files alongside `pion/station-host/host_plugins/testdata/connect_*.wasm`, and
+  plain `scripts/examples.sh` verifies byte-for-byte SHA-256 identity to prevent drift.
 - A scheduler with `decide` must declare `apiVersions.sched` at least `v2.1`. Protocol 2 alone means `v2.0`.
   Keep `filter` and `score` compatible with the original v2 batches. A decision uses the whole world and no pairs.
 - Bytes on the wire (a `base64` HTTP body, a `binary` WebSocket message, a speech-to-text session's audio) are

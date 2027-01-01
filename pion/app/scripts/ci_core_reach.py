@@ -375,15 +375,18 @@ FORK_BRANCH = "fork-pr-"
 SOURCES = (".github/actions/linux-linker", ".github/actions/node", ".github/workflows/pion-ui.yml", ".node-version",
            "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "pion/app/scripts", "pion/base", "pion/client-core",
            "pion/plugin_registry", "pion/plugin_sdk", "pion/rules", "pion/station/packages/sqlite_ffi",
-           "scripts/with-timeout.sh")
+           "scripts/download-artifact.sh", "scripts/with-timeout.sh")
 # What the runner says of the one run, job or process. Every other variable is an input.
 RUN_ENV = re.compile(r"(?:GITHUB|RUNNER|ACTIONS|JOB)_.*|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|SHLVL|_")
 
 
+REACH_SNAP_FORMATS = ("reach-snap-v1", "reach-snap-v2")
+
+
 def _parse_snap(raw: bytes) -> dict:
     snap = json.loads(raw)
-    if not isinstance(snap, dict) or snap.get("format") != "reach-snap-v1":
-        raise ValueError("not a reach-snap-v1 snapshot")
+    if not isinstance(snap, dict) or snap.get("format") not in REACH_SNAP_FORMATS:
+        raise ValueError("not a reach-snap-v1 or reach-snap-v2 snapshot")
     if snap.get("verified") is not True:
         raise ValueError("the snapshot is not verified")
     if not isinstance(snap.get("packages"), list) or not snap["packages"]:

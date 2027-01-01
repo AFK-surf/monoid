@@ -465,6 +465,104 @@ test "view_as_json_from reuses unchanged row Json pointers and matches view_as_j
   rv_must(json_equal(gj1, view_as_json(g1)), "group rename equals fresh")
 }
 
+fn rv_mark_item(i : Int, what : String) -> core_bus::TypedMarkItem {
+  core_bus::TypedMarkItem::{
+    kind: "done", workspace: "ws1", station: "ws1/st1", station_name: "Willow",
+    session: Some("s-" + i.to_string()), thread: Some(i.to_int64()), title: "Chat " + i.to_string(), what,
+    seq: Some(1L), failure: None, login: None, login_ends: None, options: None,
+    option_details: None, source: None, dismiss_key: Some("k-" + i.to_string()), snoozed_until: None,
+    target: None, at: 1700000000000L + i.to_int64(), read: None, last_seq: None,
+  }
+}
+
+fn rv_ws_items(j : base_codec::Json, ws : String) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let wi = obj_find_key(fields, "workspaces")
+      if wi >= 0 && fields[wi].1 is base_codec::Json::Obj(wf) {
+        let mi = obj_find_key(wf, ws)
+        if mi >= 0 && wf[mi].1 is base_codec::Json::Obj(mf) {
+          let ii = obj_find_key(mf, "items")
+          if ii >= 0 && mf[ii].1 is base_codec::Json::Arr(arr) { return arr }
+        }
+      }
+      []
+    }
+    _ => []
+  }
+}
+
+fn rv_ws_node(j : base_codec::Json, ws : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let wi = obj_find_key(fields, "workspaces")
+      if wi >= 0 && fields[wi].1 is base_codec::Json::Obj(wf) {
+        let mi = obj_find_key(wf, ws)
+        if mi >= 0 { return wf[mi].1 }
+      }
+      base_codec::Json::Null
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+test "view_as_json_from reuses unchanged WorkspaceMarks workspaces and items across 400 chats" {
+  let base_items : Array[core_bus::TypedMarkItem] = []
+  for i in 0..<400 { base_items.push(rv_mark_item(i, "orig")) }
+  let items0 = base_items.copy().take_imm()
+  let mk_mark = fn(items : ImmArray[core_bus::TypedMarkItem], badge : Int64) {
+    core_bus::TypedWorkspaceMark::{
+      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some(badge.to_string() + " unread"), chat: None, badge,
+      workspace_name: Some("Home"), workspace_emoji: None, workspace_icon: None, items,
+      item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+      watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+    }
+  }
+  let m0 = mk_mark(items0, 400L)
+  let ws2 = mk_mark(ImmArray::new(), 0L)
+  let v0 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m0), ("ws2", ws2)].take_imm() },
+    badge: Some(400L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j0 = view_as_json(v0)
+  // Unchanged view returns exact root Json pointer.
+  rv_must(physical_equal(view_as_json_from(Some((v0, j0)), v0), j0), "same marks view pointer")
+  // Single-row edit updates row + root badge while reusing ws2 and all 399 unchanged items.
+  let next_items = base_items.copy()
+  next_items[17] = rv_mark_item(17, "edited")
+  let m1 = mk_mark(next_items.take_imm(), 401L)
+  let v1 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m1), ("ws2", ws2)].take_imm() },
+    badge: Some(401L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  let fresh1 = view_as_json(v1)
+  rv_must(json_equal(j1, fresh1), "single-row edit equals fresh view_as_json")
+  rv_must(base_codec::json_stringify(j1) == base_codec::json_stringify(fresh1), "single-row edit matches exact key order")
+  rv_must(physical_equal(rv_ws_node(j0, "ws2"), rv_ws_node(j1, "ws2")), "unchanged ws2 reused")
+  let i0 = rv_ws_items(j0, "ws1")
+  let i1 = rv_ws_items(j1, "ws1")
+  rv_must(i0.length() == 400 && i1.length() == 400, "item count 400")
+  let mut reused = 0
+  for k in 0..<400 {
+    if physical_equal(i0[k], i1[k]) { reused += 1 }
+  }
+  rv_must(reused == 399 && !physical_equal(i0[17], i1[17]), "399/400 items reused by pointer")
+  // Omitted badge -> Some(0L) and back matches fresh JSON and key order.
+  let v_none = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m0), ("ws2", ws2)].take_imm() },
+    badge: None,
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j_none = view_as_json(v_none)
+  let j_added = view_as_json_from(Some((v_none, j_none)), v0)
+  rv_must(base_codec::json_stringify(j_added) == base_codec::json_stringify(j0), "None -> Some badge matches fresh")
+  let j_dropped = view_as_json_from(Some((v0, j0)), v_none)
+  rv_must(base_codec::json_stringify(j_dropped) == base_codec::json_stringify(j_none), "Some -> None badge matches fresh")
+}
+
 fn rv_pm_row(id : String, name : String, named : Bool) -> core_bus::TypedProfileModel {
   core_bus::TypedProfileModel::{ id, name, maker: "anthropic", series: "Claude", named, added: false, disabled: false, saving: false }
 }
@@ -2291,6 +2389,7 @@ test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps n
   })
   r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "stationRates" }, fn(_) { () })
   rv_must(wire_delta_view("stationRates", false) && wire_delta_view("stationRates", true), "wire_delta_view must cover stationRates keyed=false and keyed=true")
+  rv_must(wire_delta_view("passwords", false) && wire_delta_view("passwords", true), "wire_delta_view must cover passwords keyed=false and keyed=true")
   // 1. Off-bus unkeyed (`keyed=false`)
   match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
     Some(CoreEvent::Value(1L, v, None)) => {
@@ -2341,5 +2440,686 @@ test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps n
   match r.refresh_sub(3L) {
     Some(CoreEvent::View(3L, core_bus::TypedView::StationRates(v))) => rv_must(v.items.length() == 1 && v.items.items[0].rate == 20.0, "native update stays TypedView::StationRates")
     _ => rv_must(false, "expected native TypedView::StationRates update")
+  }
+}
+
+fn rv_chats_40(tag : String) -> core_bus::TypedView {
+  let items : Array[core_bus::TypedChatItem] = []
+  for i in 0..<40 {
+    items.push(rv_chat_item("c" + i.to_string(), "Chat " + i.to_string() + " " + tag))
+  }
+  rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of(items) }])
+}
+
+fn rv_sub_last_value(r : Slice1Router, id : Int64) -> base_codec::Json {
+  match r.subs.get(id) {
+    Some(s) => match s.last_value { Some(v) => v; None => panic("missing last_value") }
+    None => panic("missing sub")
+  }
+}
+
+fn rv_sub_wire_from(r : Slice1Router, id : Int64) -> Option[core_bus::TypedView] {
+  match r.subs.get(id) {
+    Some(s) => s.wire_from
+    None => panic("missing sub")
+  }
+}
+
+test "router views: wire_from reuses Json on same-pointer and value-equal TypedView refreshes" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [rv_chats_40("v0")]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  let chats_t = Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws1"))] }
+  let station_t = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  let jl_t = rv_jl_topic(lines=40)
+  // 1. Chats: 20 same-pointer refreshes return None with identical last_value pointer.
+  rv_must(r.handle(CoreRequest::Subscribe(1L, chats_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "chats first")
+  let c_j0 = rv_sub_last_value(r, 1L)
+  rv_must(rv_sub_wire_from(r, 1L).is_some(), "chats wire_from set")
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(1L).is_none(), "chats same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 1L), c_j0), "chats same-ptr zero rebuild")
+  }
+  // Freshly constructed value-equal Chats hits same_view and reuses pj.
+  for _i in 0..<20 {
+    cur[0] = rv_chats_40("v0")
+    rv_must(r.refresh_sub(1L).is_none(), "chats fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 1L), c_j0), "chats fresh-eq zero rebuild")
+  }
+  // 2. Station: same-pointer and fresh value-equal refreshes reuse last_value pointer.
+  cur[0] = rv_station_view("one", true)
+  rv_must(r.handle(CoreRequest::Subscribe(2L, station_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "station first")
+  let s_j0 = rv_sub_last_value(r, 2L)
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(2L).is_none(), "station same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 2L), s_j0), "station same-ptr zero rebuild")
+  }
+  for _i in 0..<20 {
+    cur[0] = rv_station_view("one", true)
+    rv_must(r.refresh_sub(2L).is_none(), "station fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 2L), s_j0), "station fresh-eq zero rebuild")
+  }
+  // 3. JobLog: same-pointer and fresh value-equal refreshes reuse last_value pointer.
+  cur[0] = rv_jl(0, 40, 100L, "line 39", "now")
+  rv_must(r.handle(CoreRequest::Subscribe(3L, jl_t, true, None, None, SubGen::none())) is Some(CoreEvent::Value(3L, _, None)), "joblog first")
+  let j_j0 = rv_sub_last_value(r, 3L)
+  for _i in 0..<20 {
+    rv_must(r.refresh_sub(3L).is_none(), "joblog same-ptr silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 3L), j_j0), "joblog same-ptr zero rebuild")
+  }
+  for _i in 0..<20 {
+    cur[0] = rv_jl(0, 40, 100L, "line 39", "now")
+    rv_must(r.refresh_sub(3L).is_none(), "joblog fresh-eq silent")
+    rv_must(physical_equal(rv_sub_last_value(r, 3L), j_j0), "joblog fresh-eq zero rebuild")
+  }
+}
+
+test "router views: wire_from clears cleanly across Value, Err, Waiting, force, auth_gen, and typed_whole flips" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let v0 = rv_station_view("alpha", true)
+  let v0_json = rv_parse_json(core_bus::view_text(v0).1)
+  let mode = [0]
+  let cur = [v0]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match mode[0] {
+      0 => Some(CoreEvent::View(id, cur[0]))
+      1 => Some(CoreEvent::Value(id, base_codec::Json::Null, None))
+      2 => Some(CoreEvent::Err(id, CoreError::{ code: "err", message: "boom" }))
+      _ => Some(CoreEvent::Waiting(id))
+    }
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { gens[0] })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "station" }, fn(_) { () })
+  let topic = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  rv_must(r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "initial")
+  let j0 = rv_sub_last_value(r, 1L)
+  // View -> Waiting -> View preserves wire_from and reuses pj.
+  mode[0] = 3
+  rv_must(r.refresh_sub(1L).is_none(), "waiting silent")
+  rv_must(rv_sub_wire_from(r, 1L).is_some(), "waiting keeps wire_from")
+  mode[0] = 0
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j0), "after waiting reuses pj")
+  // View -> Value(Null) -> View clears wire_from and never returns stale Null.
+  mode[0] = 1
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::Value(1L, base_codec::Json::Null, None)), "null value")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "null clears wire_from")
+  mode[0] = 0
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, v0_json), "view after null matches json")
+    Some(CoreEvent::Delta(1L, _, _, _)) => rv_must(json_equal(rv_sub_last_value(r, 1L), v0_json), "delta after null matches json")
+    _ => rv_must(false, "expected View restore after Null")
+  }
+  let j1 = rv_sub_last_value(r, 1L)
+  rv_must(rv_sub_wire_from(r, 1L).is_some() && r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j1), "re-anchored after null")
+  // View -> Err -> View clears wire_from and restores cleanly.
+  mode[0] = 2
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::Err(1L, _)), "err")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "err clears wire_from")
+  mode[0] = 0
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, v0_json), "view after err matches json")
+    _ => rv_must(false, "expected whole Value after Err")
+  }
+  let j2 = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), j2), "re-anchored after err")
+  // refresh_sub_force clears old wire_from, emits whole Value, and re-anchors cleanly.
+  cur[0] = rv_station_view("beta", true)
+  match r.refresh_sub_force(1L) {
+    Some((_, CoreEvent::Value(1L, v, None))) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "force whole")
+    _ => rv_must(false, "expected whole Value from force")
+  }
+  let jf = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jf), "after force reuses pj")
+  // auth_gen change forces whole Value with fresh conversion (no stale gen reuse).
+  gens[0] = (2L, 0L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "auth_gen whole")
+    _ => rv_must(false, "expected whole Value on auth_gen change")
+  }
+  let jg = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jg), "after auth_gen reuses pj")
+  // is_typed_whole false -> true clears wire_from; true -> false re-anchors cleanly.
+  whole_flag[0] = true
+  rv_must(r.refresh_sub(1L) is Some(CoreEvent::View(1L, _)), "false->true sends View")
+  rv_must(rv_sub_wire_from(r, 1L).is_none(), "false->true clears wire_from")
+  whole_flag[0] = false
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, rv_parse_json(core_bus::view_text(cur[0]).1)), "true->false whole")
+    _ => rv_must(false, "expected whole Value on true->false")
+  }
+  let jw = rv_sub_last_value(r, 1L)
+  rv_must(r.refresh_sub(1L).is_none() && physical_equal(rv_sub_last_value(r, 1L), jw), "after true->false reuses pj")
+}
+
+test "router views: off-bus Chats single-row rename reuses unchanged row pointers and emits exact Delta" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let a = rv_chat_item("c1", "One")
+  let b = rv_chat_item("c2", "Two")
+  let c = rv_chat_item("c3", "Three")
+  let v0 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b, c]) }])
+  let cur = [v0]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  let topic = Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws1"))] }
+  rv_must(r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(1L, _, None)), "chats first")
+  let j0 = rv_sub_last_value(r, 1L)
+  let b2 = rv_chat_item("c2", "Two renamed")
+  let v1 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b2, c]) }])
+  let want1 = view_as_json(v1)
+  cur[0] = v1
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j0, ops), want1), "chats rename delta matches")
+      let i0 = rv_day_items(j0)
+      let i1 = rv_day_items(rv_sub_last_value(r, 1L))
+      rv_must(physical_equal(i0[0], i1[0]) && physical_equal(i0[2], i1[2]) && !physical_equal(i0[1], i1[1]), "unchanged rows keep Json pointers")
+    }
+    _ => rv_must(false, "expected Delta on single-row Chats rename")
+  }
+  rv_must(r.refresh_sub(1L).is_none(), "post-rename unchanged is silent")
+}
+
+test "rv_stations_as_json_from reuses unchanged station Json nodes across update, reorder, add and remove" {
+  let mk = fn(station : String, name : String, online : Bool) -> core_bus::TypedStationRow {
+    core_bus::TypedStationRow::{
+      station, id: station, name, emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+      online, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+      unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+      joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+      profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+    }
+  }
+  let a = mk("ws/a", "Maple", true)
+  let b = mk("ws/b", "Willow", true)
+  let c = mk("ws/c", "Cedar", false)
+  let v0 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b]))
+  let j0 = view_as_json(v0)
+  let arr0 = match j0 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  // Single-station update: untouched row keeps exact same Json object identity.
+  let b2 = mk("ws/b", "Willow 2", false)
+  let v1 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b2]))
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  let arr1 = match j1 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr1.length() == 2 && physical_equal(arr1[0], arr0[0]), "untouched row 0 must reuse Json node")
+  rv_must(!physical_equal(arr1[1], arr0[1]) && json_equal(j1, view_as_json(v1)), "updated row 1 must match fresh Json")
+  // Reorder + add: existing rows reuse prior Json nodes by station key.
+  let v2 = core_bus::TypedView::Stations(core_bus::Rows::of([b2, c, a]))
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  let arr2 = match j2 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr2.length() == 3 && physical_equal(arr2[0], arr1[1]) && physical_equal(arr2[2], arr1[0]), "reordered rows must reuse Json nodes")
+  rv_must(json_equal(j2, view_as_json(v2)), "reordered+added result mismatch")
+  // Remove: remaining row reuses its prior Json node.
+  let v3 = core_bus::TypedView::Stations(core_bus::Rows::of([c]))
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  let arr3 = match j3 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr3.length() == 1 && physical_equal(arr3[0], arr2[1]), "removed result must reuse surviving row")
+  rv_must(wire_delta_view("stations", false) && wire_delta_view("stations", true), "wire_delta_view must cover stations")
+}
+
+fn rv_order_mark(ws : String, count : Int, txt : String) -> String {
+  let row = "{\"kind\":\"done\",\"workspace\":\"" + ws + "\",\"station\":\"" + ws + "/test\",\"stationName\":\"Desk\",\"session\":\"" + ws + "-session\",\"title\":\"" + txt + "\",\"what\":\"ok\",\"at\":10}"
+  "{\"alert\":0,\"unread\":" + count.to_string() + ",\"badge\":" + count.to_string() + ",\"workspaceName\":\"" + ws + "\",\"items\":[" + row + "]}"
+}
+
+fn rv_order_root(first : String, p : String, second : String, q : String, badge : Int) -> String {
+  "{\"workspaces\":{\"" + first + "\":" + p + ",\"" + second + "\":" + q + "},\"badge\":" + badge.to_string() + ",\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+}
+
+fn rv_order_view(raw : String) -> core_bus::TypedWorkspaceMarksView {
+  guard core_bus::view_read("workspaceMarks", raw) is Some(core_bus::TypedView::WorkspaceMarks(v)) else {
+    panic("bad marks")
+  }
+  v
+}
+
+test "router views: WorkspaceMarks reorder then edit keeps keyed and unkeyed entries aligned" {
+  for keyed in [false, true] {
+    for reorder in [false, true] {
+      for fresh in [false, true] {
+        let fake = ProtoFakeDb::new()
+        let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+        let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="A")
+        let a = rv_order_mark("A", 1, "first")
+        let b = rv_order_mark("B", 2, "second")
+        let c = rv_order_mark("A", 3, "edit")
+        let first = rv_order_root("A", a, "B", b, 3)
+        let second = if reorder { rv_order_root("B", b, "A", a, 3) } else { first }
+        let third = if reorder { rv_order_root("B", b, "A", c, 5) } else { rv_order_root("A", c, "B", b, 5) }
+        let raw = [first, second, third, third, third]
+        let v0 = rv_order_view(first)
+        let v1 = rv_order_view(second)
+        let v2 = rv_order_view(third)
+        let b1 = match v1.workspaces.get("B") { Some(j) => j; None => panic("B") }
+        let a2 = match v2.workspaces.get("A") { Some(j) => j; None => panic("A") }
+        let parts = if reorder { [("B", b1), ("A", a2)] } else { [("A", a2), ("B", b1)] }
+        let v3 = if fresh {
+          v2
+        } else {
+          core_bus::TypedWorkspaceMarksView::{ ..v2, workspaces: core_bus::TypedWorkspaceMarksMap::{ items: parts.take_imm() } }
+        }
+        let data = [v0, v1, v3, v3, v3]
+        let step = [0]
+        r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+          Some(CoreEvent::View(id, core_bus::TypedView::WorkspaceMarks(data[step[0]])))
+        })
+        r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+        let topic = Topic::{ name: "workspaceMarks", params: [] }
+        let mut prev = base_codec::Json::Null
+        for i in 0..<5 {
+          step[0] = i
+          let ev = if i == 0 {
+            r.handle(CoreRequest::Subscribe(99L, topic, keyed, None, None, SubGen::none()))
+          } else if i == 4 {
+            match r.refresh_sub_force(99L) { Some((_, e)) => Some(e); None => None }
+          } else {
+            r.refresh_sub(99L)
+          }
+          match ev {
+            Some(CoreEvent::Value(_, v, _)) => prev = v
+            Some(CoreEvent::Delta(_, ops, _, _)) => prev = if keyed { apply_keyed(prev, ops) } else { apply(prev, ops) }
+            None => ()
+            _ => panic("unexpected frame")
+          }
+          let want = rv_parse_json(raw[i])
+          let held = rv_sub_last_value(r, 99L)
+          let ctx = "keyed=" + keyed.to_string() + " reorder=" + reorder.to_string() + " fresh=" + fresh.to_string() + " step=" + i.to_string()
+          rv_must(json_equal(held, want), "held mismatch " + ctx)
+          rv_must(json_equal(prev, want), "wire mismatch " + ctx)
+        }
+      }
+    }
+  }
+}
+
+test "view_as_json_from reuses unchanged WorkspaceMarks items across item reorder and single-row edit" {
+  let i0 = rv_mark_item(0, "zero")
+  let i1 = rv_mark_item(1, "one")
+  let i0_ed = rv_mark_item(0, "zero-edited")
+  let mk = fn(items : ImmArray[core_bus::TypedMarkItem], badge : Int64) {
+    core_bus::TypedWorkspaceMark::{
+      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some(badge.to_string() + " unread"), chat: None, badge,
+      workspace_name: Some("Home"), workspace_emoji: None, workspace_icon: None, items,
+      item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+      watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+    }
+  }
+  let v0 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i0, i1].take_imm(), 2L))].take_imm() },
+    badge: Some(2L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j0 = view_as_json(v0)
+  let v1 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i1, i0].take_imm(), 2L))].take_imm() },
+    badge: Some(2L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rv_must(json_equal(j1, view_as_json(v1)), "reordered items equal fresh")
+  let v2 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", mk([i1, i0_ed].take_imm(), 3L))].take_imm() },
+    badge: Some(3L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  rv_must(json_equal(j2, view_as_json(v2)), "reordered then edited items equal fresh")
+  let arr1 = rv_ws_items(j1, "ws1")
+  let arr2 = rv_ws_items(j2, "ws1")
+  rv_must(physical_equal(arr1[0], arr2[0]) && !physical_equal(arr1[1], arr2[1]), "unchanged moved item reuses Json pointer")
+}
+
+test "rv_share_by_key skips key_of and Map on 400-row single edit, insert, and delete" {
+  let old_a : Array[core_bus::TypedMarkItem] = []
+  let pj : Array[base_codec::Json] = []
+  for i in 0..<400 {
+    let it = rv_mark_item(i, "orig")
+    old_a.push(it)
+    pj.push(parse_json_or_str(core_bus::mark_item_to_json(it)))
+  }
+  let old = old_a.copy().take_imm()
+  let key_calls = [0]
+  let key_fn = fn(it : core_bus::TypedMarkItem) -> String { key_calls[0] += 1; rv_mark_key(it) }
+  let eq_fn = fn(o : core_bus::TypedMarkItem, n : core_bus::TypedMarkItem) -> Bool { physical_equal(o, n) }
+  let patch_fn = fn(_o : core_bus::TypedMarkItem, _j : base_codec::Json, _n : core_bus::TypedMarkItem) -> Option[base_codec::Json] { None }
+  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { parse_json_or_str(core_bus::mark_item_to_json(n)) }
+  // Single in-place edit: 0 key_of calls, 399 reused pointers.
+  let ed_a = old_a.copy()
+  ed_a[17] = rv_mark_item(17, "edited")
+  let ed_j = rv_share_by_key(old, pj, ed_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0, "single edit key_of calls=" + key_calls[0].to_string())
+  rv_must(physical_equal(ed_j[0], pj[0]) && physical_equal(ed_j[399], pj[399]) && !physical_equal(ed_j[17], pj[17]), "single edit reuse")
+  // Pure insert: 0 key_of calls.
+  let ins_a = old_a.copy()
+  ins_a.insert(10, rv_mark_item(999, "added"))
+  let ins_j = rv_share_by_key(old, pj, ins_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0 && ins_j.length() == 401 && physical_equal(ins_j[0], pj[0]) && physical_equal(ins_j[400], pj[399]), "insert key_of=0")
+  // Pure delete: 0 key_of calls.
+  let del_a : Array[core_bus::TypedMarkItem] = []
+  for i in 0..<400 { if i != 200 { del_a.push(old_a[i]) } }
+  let del_j = rv_share_by_key(old, pj, del_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0 && del_j.length() == 399 && physical_equal(del_j[0], pj[0]) && physical_equal(del_j[398], pj[399]), "delete key_of=0")
+  // Middle 2-item swap: keys only the 2 swapped middle items.
+  let sw_a = old_a.copy()
+  let tmp = sw_a[50]
+  sw_a[50] = sw_a[51]
+  sw_a[51] = tmp
+  let sw_j = rv_share_by_key(old, pj, sw_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 4, "2-swap key_of calls=" + key_calls[0].to_string())
+  rv_must(physical_equal(sw_j[50], pj[51]) && physical_equal(sw_j[51], pj[50]), "2-swap reuse")
+}
+
+fn rv_composer_file(id : String, name : String, sent : Option[Int64]) -> core_bus::TypedComposerFile {
+  core_bus::TypedComposerFile::{
+    id, name, size: 100L, sent, width: None, height: None, done: None,
+    error: None, retryable: None, waits: None, pasted: None, file_ref: None, link: None,
+  }
+}
+
+fn rv_composer_quote(id : String, text : String) -> core_bus::TypedComposerQuote {
+  core_bus::TypedComposerQuote::{ id, author: "a", text, comment: "", ts: None, role: None, mark: None, own: None }
+}
+
+fn rv_field_keys(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let ks : Array[String] = []
+      for p in fs { ks.push(p.0) }
+      ks.join(",")
+    }
+    _ => ""
+  }
+}
+
+fn rv_arr_of(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let i = obj_find_key(fs, k)
+      if i >= 0 {
+        match fs[i].1 { base_codec::Json::Arr(xs) => xs; _ => [] }
+      } else { [] }
+    }
+    _ => []
+  }
+}
+
+test "view_as_json_from reuses unchanged Composer arrays, elements, and key order" {
+  let sb = StringBuilder::new()
+  for i in 0..<256 { sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") }
+  let big = sb.to_string()
+  let q0 = rv_composer_quote("q1", "quoted")
+  let f0 = rv_composer_file("f1", "a.png", Some(10L))
+  let f1 = rv_composer_file("f2", "b.png", Some(20L))
+  let mk = fn(text : String, rev : Int64, content_rev : Option[Int64], focus : Option[String], error : Option[String], draft_id : Option[String], encoding : Option[Int64], files : Array[core_bus::TypedComposerFile]) {
+    core_bus::TypedView::Composer(core_bus::TypedComposerView::{
+      text, rev, quotes: core_bus::Rows::of([q0]), focus, files: core_bus::Rows::of(files),
+      uploading: true, ready: true, starting: false, error, version: rev, draft_id, content_rev, encoding,
+    })
+  }
+  let v0 = mk(big, 1L, Some(1L), None, None, Some("d1"), Some(1L), [f0, f1])
+  let j0 = view_as_json(v0)
+  // Exact same view returns identical Json pointer.
+  let j_same = view_as_json_from(Some((v0, j0)), v0)
+  rv_must(physical_equal(j0, j_same), "same composer view pointer")
+  // Single-char edit on 16 KiB text reuses exact quotes and files array pointers.
+  let v1 = mk(big + "!", 2L, Some(2L), None, None, Some("d1"), Some(1L), [f0, f1])
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rv_must(json_equal(j1, view_as_json(v1)), "scalar edit matches fresh")
+  rv_must(rv_field_keys(j1) == rv_field_keys(view_as_json(v1)), "scalar edit key order")
+  match (j0, j1) {
+    (base_codec::Json::Obj(o0), base_codec::Json::Obj(o1)) => {
+      rv_must(physical_equal(o0[obj_find_key(o0, "quotes")].1, o1[obj_find_key(o1, "quotes")].1), "quotes arr reused")
+      rv_must(physical_equal(o0[obj_find_key(o0, "files")].1, o1[obj_find_key(o1, "files")].1), "files arr reused")
+    }
+    _ => rv_must(false, "expected obj")
+  }
+  // Updating one file reuses unchanged sibling element pointer.
+  let f1_next = rv_composer_file("f2", "b.png", Some(50L))
+  let v2 = mk(big + "!", 3L, Some(2L), None, None, Some("d1"), Some(1L), [f0, f1_next])
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  rv_must(json_equal(j2, view_as_json(v2)), "file update matches fresh")
+  let a1 = rv_arr_of(j1, "files")
+  let a2 = rv_arr_of(j2, "files")
+  rv_must(physical_equal(a1[0], a2[0]) && !physical_equal(a1[1], a2[1]), "unchanged sibling file reused")
+  // Flipping optional field presence preserves exact wire key order and value.
+  let v3 = mk(big + "!", 4L, None, Some("q1"), Some("boom"), None, None, [f0, f1_next])
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  let want3 = view_as_json(v3)
+  rv_must(json_equal(j3, want3) && rv_field_keys(j3) == rv_field_keys(want3), "opt flip matches fresh and key order")
+  let a3 = rv_arr_of(j3, "files")
+  rv_must(physical_equal(a2[0], a3[0]) && physical_equal(a2[1], a3[1]), "opt flip reuses file elements")
+}
+
+test "view_as_json_from reuses unchanged Rigs, RigRequestRow, and Devices Json pointers" {
+  let req = fn(id : String, status : String) {
+    core_bus::TypedRigRequestRow::{
+      id, station: "w/s1", session: "ses", chat: "c1", title: "T", by: "b", reason: "r",
+      timeout_kind: "idle", timeout_seconds: Some(60L), at: Some(9007199254740993L), status, target_station: None,
+    }
+  }
+  let rig = fn(id : String, open : Bool, reqs : Array[core_bus::TypedRigRequestRow]) {
+    core_bus::TypedRigRow::{
+      id, name: id, owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: None,
+      mine: true, code: "C", vouched: true, reached: Some(true), known: true, open, offline: None,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of(reqs),
+      host: None, software: None, network: None,
+    }
+  }
+  let q0 = req("q0", "pending")
+  let q1 = req("q1", "pending")
+  let r0 = rig("r0", false, [q0, q1])
+  let r1 = rig("r1", false, [])
+  let rv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0, r1]) })
+  let rj0 = view_as_json(rv0)
+  let r0_ed = rig("r0", false, [q0, req("q1", "granted")])
+  let rv1 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0_ed, r1]) })
+  let rj1 = view_as_json_from(Some((rv0, rj0)), rv1)
+  rv_must(json_equal(rj1, view_as_json(rv1)), "patched rigs equals fresh")
+  guard base_codec::json_get(rj0, "rigs") is Some(base_codec::Json::Arr(ra0)) && base_codec::json_get(rj1, "rigs") is Some(base_codec::Json::Arr(ra1)) else { panic("rigs arr") }
+  rv_must(physical_equal(ra0[1], ra1[1]) && !physical_equal(ra0[0], ra1[0]), "unchanged rig reuses Json pointer")
+  guard base_codec::json_get(ra0[0], "requests") is Some(base_codec::Json::Arr(qa0)) && base_codec::json_get(ra1[0], "requests") is Some(base_codec::Json::Arr(qa1)) else { panic("reqs arr") }
+  rv_must(physical_equal(qa0[0], qa1[0]) && !physical_equal(qa0[1], qa1[1]), "unchanged request reuses Json pointer")
+  let dev = fn(id : String, open : Bool) {
+    core_bus::TypedDeviceRow::{
+      id, name: id, kind: "serial", target: "/dev/tty", baud: Some(115200L), model: None, protocols: None, paired: None,
+      via: "rig", station: "r0", station_name: "R0", owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      mine: true, online: Some(true), open, own_open: open, grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    }
+  }
+  let dv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", false), dev("d1", false)]) })
+  let dj0 = view_as_json(dv0)
+  let dv1 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", true), dev("d1", false)]) })
+  let dj1 = view_as_json_from(Some((dv0, dj0)), dv1)
+  rv_must(json_equal(dj1, view_as_json(dv1)), "patched devices equals fresh")
+  guard base_codec::json_get(dj0, "devices") is Some(base_codec::Json::Arr(da0)) && base_codec::json_get(dj1, "devices") is Some(base_codec::Json::Arr(da1)) else { panic("devs arr") }
+  rv_must(physical_equal(da0[1], da1[1]) && !physical_equal(da0[0], da1[0]), "unchanged device reuses Json pointer")
+}
+
+test "view_as_json_from reuses unchanged Vaults row pointers and enables wire_delta_view" {
+  rv_must(wire_delta_view("vaults", false), "vaults must enable wire_delta_view")
+  let mk_row = fn(id : String, items : Int64) {
+    core_bus::TypedVaultRow::{
+      id, name: id, owner: "u1", owner_name: "Alice", mine: true, vault_scope: Some("personal"), manages: Some(true),
+      members: core_bus::Rows::of([]), station: "s1", station_name: "S1", items, devices: 1L,
+      open: true, keyed: true, missing: 0L, recoverable: false, lasts: None, waits: None,
+      authorized_devices: None, pending_devices: None, join_requests: None, unjoined_count: None,
+      asked_to: None, ask_fallback: None,
+    }
+  }
+  let mk_view = fn(rows : Array[core_bus::TypedVaultRow]) {
+    core_bus::TypedView::Vaults(core_bus::TypedVaultsView::{
+      own_device_count: Some(1L), available: true, locked: false, can_sign: true, state_text: None, confirm_text: None,
+      set_up: true, vaults: core_bus::Rows::of(rows), requests: core_bus::Rows::of([]), refused: core_bus::Rows::of([]),
+      plain: None, plain_left: None, status_text: "3 条", status_bad: false, can_create_workspace: None,
+      has_recovery: None, available_workspace_vaults: None, this_device_code: None, this_device_text: None,
+      this_device_tofu_code: None, this_lock_code: None, security_notice_text: None, locked_reason: None,
+      tofu_candidate: None, setup_pending: None, recovery_lost: None, can_recover_replaced: None, state: None,
+      tombstone_only: None, old_device_recent: None, blocked_stations: None, legacy_stations: None,
+      archived_vault_count: None, reset_notice_text: None, can_revert_reset: None, latest_reset_gen: None,
+      latest_reset_from: None, latest_reset_to: None, latest_reset_at: None, latest_reset_at_text: None,
+      latest_reset_device_text: None, reset_step: None,
+    })
+  }
+  let r0 = mk_row("v0", 1L)
+  let r1 = mk_row("v1", 2L)
+  let vv0 = mk_view([r0, r1])
+  let vj0 = view_as_json(vv0)
+  let vv1 = mk_view([mk_row("v0", 9L), r1])
+  let vj1 = view_as_json_from(Some((vv0, vj0)), vv1)
+  rv_must(json_equal(vj1, view_as_json(vv1)), "patched vaults equals fresh")
+  guard base_codec::json_get(vj0, "vaults") is Some(base_codec::Json::Arr(va0)) && base_codec::json_get(vj1, "vaults") is Some(base_codec::Json::Arr(va1)) else { panic("vaults arr") }
+  rv_must(physical_equal(va0[1], va1[1]) && !physical_equal(va0[0], va1[0]), "unchanged vault row reuses Json pointer")
+}
+
+fn rv_check_keyed_32_contract[T](
+  label : String,
+  rows : ImmArray[T],
+  reordered : ImmArray[T],
+  renamed : ImmArray[T],
+  edges_changed : ImmArray[T],
+  key_fn : (T) -> String,
+  eq_fn : (T, T) -> Bool,
+  fresh_raw : (T) -> base_codec::Json,
+) -> Unit {
+  let decodes = [0]
+  let counted = fn(x : T) -> base_codec::Json { decodes[0] += 1; fresh_raw(x) }
+  let j0 : Array[base_codec::Json] = []
+  for r in rows { j0.push(fresh_raw(r)) }
+  let j_same = rv_share_by_key(rows, j0, rows, key_fn, eq_fn, fn(_o, _j, _n) { None }, counted)
+  rv_must(decodes[0] == 0 && j_same.length() == 32 && physical_equal(j_same, j0), label + ": unchanged must decode 0")
+  let j_reord = rv_share_by_key(rows, j0, reordered, key_fn, eq_fn, fn(_o, _j, _n) { None }, counted)
+  rv_must(decodes[0] == 0 && j_reord.length() == 32, label + ": reorder must decode 0")
+  for i in 0..<32 { rv_must(physical_equal(j_reord[i], j0[(i + 5) % 32]), label + ": reorder pointer " + i.to_string()) }
+  let j_ren = rv_share_by_key(rows, j0, renamed, key_fn, eq_fn, fn(_o, _j, _n) { None }, counted)
+  rv_must(decodes[0] == 1 && j_ren.length() == 32, label + ": single rename must decode 1, got " + decodes[0].to_string())
+  let mut reuse_ren = 0
+  for i in 0..<32 { if physical_equal(j_ren[i], j0[i]) { reuse_ren += 1 } }
+  rv_must(reuse_ren == 31 && !physical_equal(j_ren[7], j0[7]), label + ": rename reuse 31/32")
+  decodes[0] = 0
+  let j_edge = rv_share_by_key(rows, j0, edges_changed, key_fn, eq_fn, fn(_o, _j, _n) { None }, counted)
+  rv_must(decodes[0] == 2 && j_edge.length() == 32, label + ": edge 2-row update must decode 2, got " + decodes[0].to_string())
+  let mut reuse_edge = 0
+  for i in 0..<32 { if physical_equal(j_edge[i], j0[i]) { reuse_edge += 1 } }
+  rv_must(reuse_edge == 30 && !physical_equal(j_edge[0], j0[0]) && !physical_equal(j_edge[31], j0[31]), label + ": edge reuse 30/32")
+}
+
+test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchanged/reorder, 1 rename, 2 edge status)" {
+  let mk_st = fn(i : Int, name : String, busy : Bool) -> core_bus::TypedStationRow {
+    core_bus::TypedStationRow::{
+      station: "ws/s" + i.to_string(), id: "s" + i.to_string(), name, emoji: None, icon: None, os_icon: None,
+      summary: "", face: None, line: None, online: true, reconnecting: false, blocked: None, state_text: "", state_busy: busy,
+      problems: core_bus::Rows::of([]), unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None,
+      version: None, way: None, joined: true, home: None, mine: false, accept_auto_chats: false, labels: None,
+      egress_group: None, profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+    }
+  }
+  let st_arr : Array[core_bus::TypedStationRow] = []
+  for i in 0..<32 { st_arr.push(mk_st(i, "S" + i.to_string(), false)) }
+  let st_re : Array[core_bus::TypedStationRow] = []
+  for i in 0..<32 { st_re.push(st_arr[(i + 5) % 32]) }
+  let st_ren = st_arr.copy()
+  st_ren[7] = mk_st(7, "Renamed7", false)
+  let st_edge = st_arr.copy()
+  st_edge[0] = mk_st(0, "S0", true)
+  st_edge[31] = mk_st(31, "S31", true)
+  let st0 = core_bus::Rows::of(st_arr)
+  let st_r = core_bus::Rows::of(st_re)
+  let st_n = core_bus::Rows::of(st_ren)
+  let st_e = core_bus::Rows::of(st_edge)
+  rv_check_keyed_32_contract(
+    "stations", st0.items, st_r.items, st_n.items, st_e.items,
+    fn(x) { x.station }, fn(a, b) { physical_equal(a, b) || a == b },
+    fn(n) { parse_json_or_str(core_bus::station_row_to_json(n)) },
+  )
+  let sv0 = core_bus::TypedView::Stations(st0)
+  let sj0 = view_as_json(sv0)
+  for pair in [(core_bus::TypedView::Stations(st_r), 32, 5), (core_bus::TypedView::Stations(st_n), 31, 0), (core_bus::TypedView::Stations(st_e), 30, 0)] {
+    let sj1 = view_as_json_from(Some((sv0, sj0)), pair.0)
+    rv_must(base_codec::json_stringify(sj1) == base_codec::json_stringify(view_as_json(pair.0)), "stations wire bytes parity")
+    guard sj0 is base_codec::Json::Arr(a0) && sj1 is base_codec::Json::Arr(a1) else { panic("stations arr") }
+    let mut same = 0
+    for i in 0..<32 { if physical_equal(a0[(i + pair.2) % 32], a1[i]) { same += 1 } }
+    rv_must(same == pair.1, "stations view_as_json_from reuse count")
+  }
+  let mk_dev = fn(i : Int, name : String, open : Bool) -> core_bus::TypedDeviceRow {
+    core_bus::TypedDeviceRow::{
+      id: "d" + i.to_string(), name, kind: "serial", target: "/dev/tty", baud: Some(115200L), model: None, protocols: None, paired: None,
+      via: "rig", station: "r0", station_name: "R0", owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      mine: true, online: Some(true), open, own_open: open, grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    }
+  }
+  let dv_arr : Array[core_bus::TypedDeviceRow] = []
+  for i in 0..<32 { dv_arr.push(mk_dev(i, "D" + i.to_string(), false)) }
+  let dv_re : Array[core_bus::TypedDeviceRow] = []
+  for i in 0..<32 { dv_re.push(dv_arr[(i + 5) % 32]) }
+  let dv_ren = dv_arr.copy()
+  dv_ren[7] = mk_dev(7, "RenamedD7", false)
+  let dv_edge = dv_arr.copy()
+  dv_edge[0] = mk_dev(0, "D0", true)
+  dv_edge[31] = mk_dev(31, "D31", true)
+  let dv_k = fn(d : core_bus::TypedDeviceRow) { d.via + "\u{0}" + d.station + "\u{0}" + d.id }
+  let dv0 = core_bus::Rows::of(dv_arr)
+  let dv_r = core_bus::Rows::of(dv_re)
+  let dv_n = core_bus::Rows::of(dv_ren)
+  let dv_e = core_bus::Rows::of(dv_edge)
+  rv_check_keyed_32_contract(
+    "devices", dv0.items, dv_r.items, dv_n.items, dv_e.items,
+    dv_k, rv_eq, fn(n) { parse_json_or_str(core_bus::device_row_to_json(n)) },
+  )
+  let dvv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: dv0 })
+  let dvj0 = view_as_json(dvv0)
+  for pair in [(dv_r, 32, 5), (dv_n, 31, 0), (dv_e, 30, 0)] {
+    let dvv1 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: pair.0 })
+    let dvj1 = view_as_json_from(Some((dvv0, dvj0)), dvv1)
+    rv_must(base_codec::json_stringify(dvj1) == base_codec::json_stringify(view_as_json(dvv1)), "devices wire bytes parity")
+    guard base_codec::json_get(dvj0, "devices") is Some(base_codec::Json::Arr(a0)) && base_codec::json_get(dvj1, "devices") is Some(base_codec::Json::Arr(a1)) else { panic("devices arr") }
+    let mut same = 0
+    for i in 0..<32 { if physical_equal(a0[(i + pair.2) % 32], a1[i]) { same += 1 } }
+    rv_must(same == pair.1, "devices view_as_json_from reuse count")
+  }
+  let mk_rig = fn(i : Int, name : String, open : Bool) -> core_bus::TypedRigRow {
+    core_bus::TypedRigRow::{
+      id: "r" + i.to_string(), name, owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: None,
+      mine: true, code: "C", vouched: true, reached: Some(true), known: true, open, offline: None,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+      host: None, software: None, network: None,
+    }
+  }
+  let rg_arr : Array[core_bus::TypedRigRow] = []
+  for i in 0..<32 { rg_arr.push(mk_rig(i, "R" + i.to_string(), false)) }
+  let rg_re : Array[core_bus::TypedRigRow] = []
+  for i in 0..<32 { rg_re.push(rg_arr[(i + 5) % 32]) }
+  let rg_ren = rg_arr.copy()
+  rg_ren[7] = mk_rig(7, "RenamedR7", false)
+  let rg_edge = rg_arr.copy()
+  rg_edge[0] = mk_rig(0, "R0", true)
+  rg_edge[31] = mk_rig(31, "R31", true)
+  let rg0 = core_bus::Rows::of(rg_arr)
+  let rg_r = core_bus::Rows::of(rg_re)
+  let rg_n = core_bus::Rows::of(rg_ren)
+  let rg_e = core_bus::Rows::of(rg_edge)
+  rv_check_keyed_32_contract(
+    "rigs", rg0.items, rg_r.items, rg_n.items, rg_e.items,
+    fn(r) { r.id }, rv_eq, fn(n) { parse_json_or_str(core_bus::rig_row_to_json(n)) },
+  )
+  let rgv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: rg0 })
+  let rgj0 = view_as_json(rgv0)
+  for pair in [(rg_r, 32, 5), (rg_n, 31, 0), (rg_e, 30, 0)] {
+    let rgv1 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: pair.0 })
+    let rgj1 = view_as_json_from(Some((rgv0, rgj0)), rgv1)
+    rv_must(base_codec::json_stringify(rgj1) == base_codec::json_stringify(view_as_json(rgv1)), "rigs wire bytes parity")
+    guard base_codec::json_get(rgj0, "rigs") is Some(base_codec::Json::Arr(a0)) && base_codec::json_get(rgj1, "rigs") is Some(base_codec::Json::Arr(a1)) else { panic("rigs arr") }
+    let mut same = 0
+    for i in 0..<32 { if physical_equal(a0[(i + pair.2) % 32], a1[i]) { same += 1 } }
+    rv_must(same == pair.1, "rigs view_as_json_from reuse count")
   }
 }

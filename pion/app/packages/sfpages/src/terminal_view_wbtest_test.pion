@@ -272,3 +272,1385 @@ test "a terminal made as the app runs draws the words an input method composes r
   }
   terminal_sessions.clear()
 }
+
+///|
+test "terminal_pane_node height parameter avoids double bottom-inset subtraction when deck is hidden" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int)] = []
+  let base = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(r, _)) => recorded.push(("resize", r.to_int()))
+          _ => ()
+        }
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(r, _)) => recorded.push(("view", r.to_int()))
+          _ => ()
+        }
+        on_val(codec::Json::Object(collections::ordered_map_from_array([
+          ("terminal", codec::Json::String("term-h")),
+          ("state", codec::Json::Object(collections::ordered_map_from_array([
+            ("phase", codec::Json::String("live")),
+            ("cols", codec::Json::Number(80.0, Option::None)),
+            ("rows", codec::Json::Number(24.0, Option::None)),
+            ("may", codec::Json::True),
+            ("types", codec::Json::True),
+          ]))),
+        ])), Option::None)
+      }
+      1
+    },
+  }
+  let want_rows = fn(h : Double, foot : Double) -> Int {
+    ((h - terminal_tab_bar_h - foot - 2.0 * terminal_over) / terminal_line).to_int()
+  }
+  // 1. Bounded height with v.clear().2 = 34.0 and deck hidden: no double bottom deduction
+  let h_sig = signals::signal(600.0)
+  let t1 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.By(fn() { Some(h_sig.get()) }), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-h", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { h_sig.get() }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t1.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t1.run_for(ui::move_most_ms)
+  let exp_600 = want_rows(600.0, 0.0)
+  let last1 = recorded[recorded.length() - 1]
+  if last1.1 != exp_600 {
+    panic("bounded deck-hidden h=600: got \{last1.0}:\{last1.1} want=\{exp_600}")
+  }
+  // Update height reactively -> terminal.resize must reflect new height without subtracting 34
+  let before_chg = recorded.length()
+  h_sig.set(500.0)
+  t1.run_for(ui::move_most_ms)
+  let exp_500 = want_rows(500.0, 0.0)
+  if recorded.length() <= before_chg {
+    panic("bounded h change 600->500 sent no terminal.resize")
+  }
+  let last2 = recorded[recorded.length() - 1]
+  if last2.0 != "resize" || last2.1 != exp_500 {
+    panic("bounded deck-hidden h=500: got \{last2.0}:\{last2.1} want=resize:\{exp_500}")
+  }
+  t1.dispose()
+  terminal_sessions.clear()
+  // 2. Bounded height with keys_open (deck_shown=true on wide): rows must match actual drawn terminal box height
+  recorded.clear()
+  let t2 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    terminal_fixture_ask("keys")
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(605.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      p.box(fn(inner) {
+        terminal_pane_node(inner, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-k", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 605.0 }, in_tab=true)
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t2.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t2.run_for(ui::move_most_ms)
+  let near_c = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+  let mut k_box_h = 0.0
+  for d in t2.drawn_instances() {
+    if d[2] > 200.0 && d[3] > k_box_h && near_c(d[8], 0x16) && near_c(d[9], 0x17) && near_c(d[10], 0x1A) && near_c(d[11], 0xFF) {
+      k_box_h = d[3]
+    }
+  }
+  let fit_k = ((k_box_h - 2.0 * terminal_over) / terminal_line).to_int()
+  let last_k = recorded[recorded.length() - 1]
+  if k_box_h <= 0.0 || last_k.1.to_double() * terminal_line + 2.0 * terminal_over > k_box_h || last_k.1 != fit_k {
+    panic("bounded keys_open h=605 clear=34: got \{last_k.0}:\{last_k.1} fit=\{fit_k} box_h=\{k_box_h}")
+  }
+  t2.dispose()
+  terminal_sessions.clear()
+  // 3. Unbounded (height=None): keeps legacy v.window_h() and subtracts v.clear().2 when deck hidden
+  recorded.clear()
+  let t3 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.box(fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-u", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=500.0, h=844.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t3.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t3.run_for(ui::move_most_ms)
+  let exp_legacy = want_rows(844.0, 34.0)
+  let last_u = recorded[recorded.length() - 1]
+  if last_u.1 != exp_legacy {
+    panic("unbounded legacy h=844 clear=34: got \{last_u.0}:\{last_u.1} want=\{exp_legacy}")
+  }
+  t3.dispose()
+  terminal_sessions.clear()
+}
+
+///|
+fn make_term_mock_source(recorded : Array[(String, Int, Int)], term_id : String, types_flag : Bool) -> sfbase::Source {
+  let base = sfbase::made_source()
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        let c = match settings::field(Some(params), "cols") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 80.0
+        }
+        let r = match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 24.0
+        }
+        on_val(codec::Json::Object(collections::ordered_map_from_array([
+          ("terminal", codec::Json::String(term_id)),
+          ("state", codec::Json::Object(collections::ordered_map_from_array([
+            ("phase", codec::Json::String("live")),
+            ("cols", codec::Json::Number(c, Option::None)),
+            ("rows", codec::Json::Number(r, Option::None)),
+            ("may", codec::Json::True),
+            ("types", if types_flag { codec::Json::True } else { codec::Json::False }),
+          ]))),
+        ])), Option::None)
+      }
+      1
+    },
+  }
+}
+
+///|
+test "reused TermSess remount sends terminal.resize only when typing (858 -> 751)" {
+  for typing in [true, false] {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let recorded : Array[(String, Int, Int)] = []
+    let src = make_term_mock_source(recorded, "term-remount", typing)
+    let show1 = signals::signal(true)
+    let show2 = signals::signal(false)
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      root.show(at_once=true, fn() { show1.get() }, fn(p) {
+        p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(858.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+        terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-remount", watch: !typing, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 858.0 }, in_tab=true, keep_open=fn() { true })
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      root.show(at_once=true, fn() { show2.get() }, fn(p) {
+        p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(751.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+        terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-remount", watch: !typing, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 751.0 }, in_tab=true, keep_open=fn() { true })
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    }, w=500.0, h=900.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if recorded.is_empty() {
+      t.dispose()
+      terminal_sessions.clear()
+      panic("typing=\{typing}: missing initial terminal.view")
+    }
+    let init = recorded[0]
+    let before = recorded.length()
+    show1.set(false)
+    t.frame()
+    show2.set(true)
+    t.run_for(ui::move_most_ms)
+    let want_rows = ((751.0 - terminal_tab_bar_h - 2.0 * terminal_over) / terminal_line).to_int()
+    if typing {
+      if recorded.length() <= before {
+        t.dispose()
+        terminal_sessions.clear()
+        panic("typing=true remount 858->751 sent no terminal.resize (init=\{init.0}:\{init.1}x\{init.2}, want_rows=\{want_rows})")
+      }
+      let last = recorded[recorded.length() - 1]
+      if last.0 != "resize" || last.2 != want_rows {
+        t.dispose()
+        terminal_sessions.clear()
+        panic("typing=true remount 858->751 got \{last.0}:\{last.1}x\{last.2} want=resize:rows=\{want_rows}")
+      }
+    } else {
+      let resizes = collections::arr_filter(recorded, fn(x) { x.0 == "resize" })
+      if !resizes.is_empty() {
+        t.dispose()
+        terminal_sessions.clear()
+        panic("typing=false remount 858->751 unexpectedly sent terminal.resize: \{resizes[0].1}x\{resizes[0].2}")
+      }
+    }
+    t.dispose()
+    terminal_sessions.clear()
+  }
+}
+
+///|
+test "stacked TermSess mounts hand off active size and restore lower mount on unmount" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let src = make_term_mock_source(recorded, "term-stack", true)
+  let show1 = signals::signal(true)
+  let show2 = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(at_once=true, fn() { show1.get() }, fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-stack", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    root.show(at_once=true, fn() { show2.get() }, fn(p) {
+      p.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-stack", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 700.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if recorded.is_empty() {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 1 missing initial terminal.view")
+  }
+  let (c1, r1) = (recorded[0].1, recorded[0].2)
+  let after_m1 = recorded.length()
+  // Stack mount 2 (900x700) on top while mount 1 (500x600) stays mounted
+  show2.set(true)
+  t.run_for(ui::move_most_ms)
+  if recorded.length() <= after_m1 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 2 stacked on top sent no terminal.resize")
+  }
+  let m2 = recorded[recorded.length() - 1]
+  if m2.0 != "resize" || m2.1 <= c1 || m2.2 <= r1 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 2 expected larger resize than \{c1}x\{r1}, got \{m2.0}:\{m2.1}x\{m2.2}")
+  }
+  let after_m2 = recorded.length()
+  // Unmount mount 2 -> mount 1 must automatically restore (c1, r1)
+  show2.set(false)
+  t.run_for(ui::move_most_ms)
+  if recorded.length() <= after_m2 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("unmounting mount 2 did not wake mount 1 to restore \{c1}x\{r1}")
+  }
+  let back = recorded[recorded.length() - 1]
+  if back.0 != "resize" || back.1 != c1 || back.2 != r1 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("after unmounting mount 2, got \{back.0}:\{back.1}x\{back.2} want=resize:\{c1}x\{r1}")
+  }
+  // Unmounting mount 1 while mount 2 is active must not send a spurious resize
+  show2.set(true)
+  t.run_for(ui::move_most_ms)
+  let after_reopen_m2 = recorded.length()
+  show1.set(false)
+  t.run_for(ui::move_most_ms)
+  if recorded.length() != after_reopen_m2 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("unmounting inactive mount 1 sent spurious resize: \{recorded[recorded.length() - 1].1}x\{recorded[recorded.length() - 1].2}")
+  }
+  t.dispose()
+  terminal_sessions.clear()
+}
+
+///|
+test "pending 90ms soft-keyboard resize timer is cancelled on unmount and on superseding mount" {
+  for supersede in [false, true] {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let recorded : Array[(String, Int, Int)] = []
+    let src = make_term_mock_source(recorded, "term-kb-cancel", true)
+    let show1 = signals::signal(true)
+    let show2 = signals::signal(false)
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      root.show(at_once=true, fn() { show1.get() }, fn(p) {
+        p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+        terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-kb-cancel", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, in_tab=true, keep_open=fn() { true })
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      root.show(at_once=true, fn() { show2.get() }, fn(p) {
+        p.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+        terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-kb-cancel", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 700.0 }, in_tab=true, keep_open=fn() { true })
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    }, w=500.0, h=800.0, platform=1, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if recorded.is_empty() {
+      t.dispose()
+      terminal_sessions.clear()
+      panic("supersede=\{supersede}: missing initial terminal.view")
+    }
+    let init = recorded[0]
+    let before_kb = recorded.length()
+    // Trigger keyboard inset move + window shrink (takes the 90ms delayed resize branch on platform=1)
+    t.set_ime_inset(260.0)
+    t.resize(500.0, 540.0)
+    t.run_for(30.0)
+    if recorded.length() != before_kb {
+      t.dispose()
+      terminal_sessions.clear()
+      panic("supersede=\{supersede}: expected 90ms debounce to hold resize at +30ms, got \{recorded[recorded.length() - 1].1}x\{recorded[recorded.length() - 1].2}")
+    }
+    if supersede {
+      show2.set(true)
+      t.run_for(120.0)
+      let resizes_after_kb : Array[(String, Int, Int)] = []
+      for i in before_kb..<recorded.length() {
+        if recorded[i].0 == "resize" {
+          resizes_after_kb.push(recorded[i])
+        }
+      }
+      // Only mount 2's wide resize should exist after the keyboard timer; mount 1's stale narrow resize must never fire.
+      for rz in resizes_after_kb {
+        if rz.1 == init.1 {
+          t.dispose()
+          terminal_sessions.clear()
+          panic("supersede=true: mount 1 stale 90ms resize fired with cols=\{rz.1} rows=\{rz.2}")
+        }
+      }
+      if resizes_after_kb.is_empty() {
+        t.dispose()
+        terminal_sessions.clear()
+        panic("supersede=true: mount 2 resize missing after superseding mount 1")
+      }
+    } else {
+      show1.set(false)
+      t.run_for(120.0)
+      if recorded.length() != before_kb {
+        t.dispose()
+        terminal_sessions.clear()
+        panic("supersede=false: unmounted view fired stale 90ms resize: \{recorded[recorded.length() - 1].1}x\{recorded[recorded.length() - 1].2}")
+      }
+    }
+    t.dispose()
+    terminal_sessions.clear()
+  }
+}
+
+///|
+test "reconnected screen frame keeps active reused mount size instead of stale opener dims" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let first_on_val : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let base = sfbase::made_source()
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        first_on_val.v = Some(on_val)
+        let c = match settings::field(Some(params), "cols") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 80.0
+        }
+        let r = match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 24.0
+        }
+        on_val(codec::Json::Object(collections::ordered_map_from_array([
+          ("terminal", codec::Json::String("term-reconn")),
+          ("state", codec::Json::Object(collections::ordered_map_from_array([
+            ("phase", codec::Json::String("live")),
+            ("cols", codec::Json::Number(c, Option::None)),
+            ("rows", codec::Json::Number(r, Option::None)),
+            ("may", codec::Json::True),
+            ("types", codec::Json::True),
+          ]))),
+        ])), Option::None)
+      }
+      1
+    },
+  }
+  let show1 = signals::signal(true)
+  let show2 = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(at_once=true, fn() { show1.get() }, fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-reconn", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    root.show(at_once=true, fn() { show2.get() }, fn(p) {
+      p.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-reconn", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 500.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if recorded.is_empty() || first_on_val.v is Option::None {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 1 missing initial terminal.view")
+  }
+  let (c1, r1) = (recorded[0].1, recorded[0].2)
+  show1.set(false)
+  t.frame()
+  show2.set(true)
+  t.run_for(ui::move_most_ms)
+  let last = recorded[recorded.length() - 1]
+  if last.0 != "resize" || last.1 <= c1 || last.2 >= r1 {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 2 did not resize from \{c1}x\{r1}, got \{last.0}:\{last.1}x\{last.2}")
+  }
+  let (c2, r2) = (last.1, last.2)
+  // Reconnect pushes a screen frame through mount 1's original stream callback.
+  let on_val = collections::opt_unwrap(first_on_val.v)
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("screen", codec::Json::True),
+  ])), Some(utf16::encode_utf8("reconnected")))
+  t.frame()
+  let key = term_sess_key("ws1/st1", "term-reconn")
+  let cur = match collections::ordered_map_get_mapkey(terminal_sessions, key) {
+    Some(sess) => sess.cur_size.v
+    Option::None => (0, 0)
+  }
+  t.dispose()
+  terminal_sessions.clear()
+  if cur != (c2, r2) {
+    panic("reconnected screen frame overwrote cur_size to \{cur.0}x\{cur.1} (stale mount 1 was \{c1}x\{r1}), expected active mount 2 \{c2}x\{r2}")
+  }
+}
+
+///|
+test "parked and woken TermSess mounts yield active_mount and restore size on wake" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let src = make_term_mock_source(recorded, "term-park", true)
+  let shown = signals::signal(["a"])
+  let h_sig = signals::signal(800.0)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.each(fn() { shown.get() }, fn(k) { k }, at_once=true, keeps=fn() { ["a", "b"] }, fn(p, k_sig) {
+      let k = signals::untracked(fn() { k_sig.get() })
+      let w = if k == "a" { 500.0 } else { 900.0 }
+      p.width(.Is(Some(w)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.By(fn() { Some(h_sig.get()) }), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-park", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { w }, height=fn() { h_sig.get() }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if recorded.is_empty() {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount a missing initial terminal.view")
+  }
+  let (ca, ra) = (recorded[0].1, recorded[0].2)
+  // Switch to b: a is parked (kept alive via on_rest), b mounts wider.
+  shown.set(["b"])
+  t.run_for(ui::move_most_ms)
+  let after_b = recorded[recorded.length() - 1]
+  if after_b.0 != "resize" || after_b.1 <= ca {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount b expected wider resize than \{ca}x\{ra}, got \{after_b.0}:\{after_b.1}x\{after_b.2}")
+  }
+  // Switch back to a: b is parked, a wakes and must restore (ca, ra).
+  let before_wake_a = recorded.length()
+  shown.set(["a"])
+  t.run_for(ui::move_most_ms)
+  let back_a = recorded[recorded.length() - 1]
+  if recorded.length() <= before_wake_a || back_a.0 != "resize" || back_a.1 != ca || back_a.2 != ra {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("waking parked mount a did not restore \{ca}x\{ra}: count \{before_wake_a}->\{recorded.length()} last=\{back_a.0}:\{back_a.1}x\{back_a.2}")
+  }
+  // Shrink height while b is parked: parked b must not block visible a from resizing.
+  let before_shrink = recorded.length()
+  h_sig.set(600.0)
+  t.run_for(ui::move_most_ms)
+  let shrunk = recorded[recorded.length() - 1]
+  if recorded.length() <= before_shrink || shrunk.0 != "resize" || shrunk.1 != ca || shrunk.2 >= ra {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("parked mount b blocked visible mount a resize: count \{before_shrink}->\{recorded.length()} last=\{shrunk.0}:\{shrunk.1}x\{shrunk.2}")
+  }
+  t.dispose()
+  terminal_sessions.clear()
+}
+
+///|
+test "watch-to-control takeover without take() sends terminal.resize even when remote PTY matched local size" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let stream_cb : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let base = sfbase::made_source()
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        stream_cb.v = Some(on_val)
+      }
+      1
+    },
+  }
+  let show1 = signals::signal(true)
+  let show2 = signals::signal(false)
+  let b_cols = signals::ref_new(0)
+  let b_rows = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(at_once=true, fn() { show1.get() }, fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-watch-take", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    root.show(at_once=true, fn() { show2.get() }, fn(p) {
+      let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+      let (c, r) = terminal_cells(900.0, 500.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+      b_cols.v = c
+      b_rows.v = r
+      p.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-watch-take", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 500.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if recorded.is_empty() || stream_cb.v is Option::None {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 1 missing initial terminal.view")
+  }
+  let (a_c, a_r) = (recorded[0].1, recorded[0].2)
+  let on_val = collections::opt_unwrap(stream_cb.v)
+  // Mount 2's exact cell dimensions (compute via metrics now that Tester is live).
+  let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+  let (bc, br) = terminal_cells(900.0, 500.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  b_cols.v = bc
+  b_rows.v = br
+  // Someone else controls at size B while our view is read-only.
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("state", codec::Json::Object(collections::ordered_map_from_array([
+      ("phase", codec::Json::String("live")),
+      ("cols", codec::Json::Number(bc.to_double(), Option::None)),
+      ("rows", codec::Json::Number(br.to_double(), Option::None)),
+      ("may", codec::Json::True),
+      ("types", codec::Json::False),
+      ("typing", codec::Json::String("other")),
+    ]))),
+  ])), Option::None)
+  t.frame()
+  let before_switch = recorded.length()
+  // Switch to layout B while still read-only: must send 0 resizes.
+  show1.set(false)
+  t.frame()
+  show2.set(true)
+  t.run_for(ui::move_most_ms)
+  if recorded.length() != before_switch {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("read-only mount sent unexpected resize while typing=false: \{recorded[recorded.length() - 1].0}:\{recorded[recorded.length() - 1].1}x\{recorded[recorded.length() - 1].2}")
+  }
+  // Other user leaves; station grants control using stale ask size A (no local take()).
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("state", codec::Json::Object(collections::ordered_map_from_array([
+      ("phase", codec::Json::String("live")),
+      ("cols", codec::Json::Number(a_c.to_double(), Option::None)),
+      ("rows", codec::Json::Number(a_r.to_double(), Option::None)),
+      ("may", codec::Json::True),
+      ("types", codec::Json::True),
+      ("typing", codec::Json::String("")),
+    ]))),
+  ])), Option::None)
+  t.run_for(ui::move_most_ms)
+  let after_grant = recorded.length()
+  let last = recorded[recorded.length() - 1]
+  t.dispose()
+  terminal_sessions.clear()
+  if after_grant <= before_switch || last.0 != "resize" || last.1 != bc || last.2 != br {
+    panic("watch->control takeover without take() missed terminal.resize(\{bc}x\{br}): count \{before_switch}->\{after_grant} last=\{last.0}:\{last.1}x\{last.2}")
+  }
+}
+
+///|
+test "reconnecting layout change resends terminal.resize once on live recovery without looping" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let stream_cb : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let base = sfbase::made_source()
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        stream_cb.v = Some(on_val)
+      }
+      1
+    },
+  }
+  let show1 = signals::signal(true)
+  let show2 = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(at_once=true, fn() { show1.get() }, fn(p) {
+      p.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-reconn-live", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    root.show(at_once=true, fn() { show2.get() }, fn(p) {
+      p.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-reconn-live", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 500.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if recorded.is_empty() || stream_cb.v is Option::None {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("mount 1 missing initial terminal.view")
+  }
+  let (a_c, a_r) = (recorded[0].1, recorded[0].2)
+  let on_val = collections::opt_unwrap(stream_cb.v)
+  // Initial live state at A.
+  let send_state = fn(phase : String, cols : Int, rows : Int) {
+    on_val(codec::Json::Object(collections::ordered_map_from_array([
+      ("state", codec::Json::Object(collections::ordered_map_from_array([
+        ("phase", codec::Json::String(phase)),
+        ("cols", codec::Json::Number(cols.to_double(), Option::None)),
+        ("rows", codec::Json::Number(rows.to_double(), Option::None)),
+        ("may", codec::Json::True),
+        ("types", codec::Json::True),
+      ]))),
+    ])), Option::None)
+  }
+  send_state("live", a_c, a_r)
+  t.frame()
+  // Enter reconnecting, then switch to layout B (resize sent while writer is dropped).
+  send_state("reconnecting", a_c, a_r)
+  t.frame()
+  show1.set(false)
+  t.frame()
+  show2.set(true)
+  t.run_for(ui::move_most_ms)
+  let after_reconn_switch = recorded.length()
+  let mid = recorded[recorded.length() - 1]
+  if mid.0 != "resize" || mid.1 <= a_c {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("layout B during reconnecting did not attempt resize: \{mid.0}:\{mid.1}x\{mid.2}")
+  }
+  let (bc, br) = (mid.1, mid.2)
+  // Stream recovers as live with stale PTY size A: must resend resize(B) once.
+  send_state("live", a_c, a_r)
+  t.run_for(ui::move_most_ms)
+  let after_live = recorded.length()
+  let last = recorded[recorded.length() - 1]
+  if after_live != after_reconn_switch + 1 || last.0 != "resize" || last.1 != bc || last.2 != br {
+    t.dispose()
+    terminal_sessions.clear()
+    panic("live recovery after reconnecting resize did not resend once: count \{after_reconn_switch}->\{after_live} last=\{last.0}:\{last.1}x\{last.2} want=resize:\{bc}x\{br}")
+  }
+  // Subsequent stale live state + screen frame must NOT trigger a resend loop.
+  send_state("live", a_c, a_r)
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("screen", codec::Json::True),
+  ])), Some(utf16::encode_utf8("after")))
+  t.run_for(ui::move_most_ms)
+  let after_repeat = recorded.length()
+  t.dispose()
+  terminal_sessions.clear()
+  if after_repeat != after_live {
+    panic("stale live state + screen looped terminal.resize: count \{after_live}->\{after_repeat}")
+  }
+}
+
+///|
+test "window visibility and focus elect TermSess active_mount, cancel 90ms timer, keep read-only silent, and preserve stack order" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let recorded : Array[(String, Int, Int)] = []
+  let stream_cb : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let base = sfbase::made_source()
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        stream_cb.v = Some(on_val)
+      }
+      1
+    },
+  }
+  let send_types = fn(types : Bool) {
+    match stream_cb.v {
+      Some(on_val) => on_val(codec::Json::Object(collections::ordered_map_from_array([
+        ("state", codec::Json::Object(collections::ordered_map_from_array([
+          ("phase", codec::Json::String("live")),
+          ("cols", codec::Json::Number(80.0, Option::None)),
+          ("rows", codec::Json::Number(24.0, Option::None)),
+          ("may", codec::Json::True),
+          ("types", if types { codec::Json::True } else { codec::Json::False }),
+        ]))),
+      ])), Option::None)
+      Option::None => ()
+    }
+  }
+  // Part 1: Multi-window visibility/focus election + read-only zero resize
+  let show_full = signals::signal(false)
+  let w1_h = signals::signal(769.0)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.width(.Is(Some(1440.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-vis", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 480.0 }, height=fn() { 700.0 }, in_tab=true, keep_open=fn() { true })
+    root.show(at_once=true, fn() { show_full.get() }, fn(f) {
+      f.width(.Is(Some(1440.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(f, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-vis", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 1440.0 }, height=fn() { 900.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1440.0, h=900.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 721.0, 769.0)
+  ui::set_window_tree(fn(_wid, _) {
+    fn(root) {
+      root.width(.Is(Some(721.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.By(fn() { Some(w1_h.get()) }), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-vis", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 721.0 }, height=fn() { w1_h.get() }, in_tab=true, keep_open=fn() { true })
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  send_types(true)
+  t.frame()
+  // Stack full-window mount on top of side mount inside window 0.
+  show_full.set(true)
+  t.run_for(ui::move_most_ms)
+  let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+  let (full_c, full_r) = terminal_cells(1440.0, 900.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let (w1_c, w1_r_hi) = terminal_cells(721.0, 769.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let (_, w1_r_lo) = terminal_cells(721.0, 580.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let last0 = recorded[recorded.length() - 1]
+  if last0.1 != full_c || last0.2 != full_r {
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+    panic("stacked full mount expected \{full_c}x\{full_r}, got \{last0.0}:\{last0.1}x\{last0.2}")
+  }
+  // Open window 1 sharing term-win-vis.
+  if !sfbase::open_window(.Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-vis", watch: false, cwd: "" })) {
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+    panic("failed to open window 1")
+  }
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() { t.draw() })
+  t.run_for(ui::move_most_ms)
+  // Minimize window 0 and focus window 1: window 1 must win active_mount.
+  t.set_window_state(0, false, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  let last_w1 = recorded[recorded.length() - 1]
+  if last_w1.0 != "resize" || last_w1.1 != w1_c || last_w1.2 != w1_r_hi {
+    t.close_window_beside(wid)
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+    panic("minimizing window 0 did not elect window 1 \{w1_c}x\{w1_r_hi}, got \{last_w1.0}:\{last_w1.1}x\{last_w1.2}")
+  }
+  // Resize window 1 to 580: must emit w1_r_lo.
+  t.set_window_beside_size(wid, 721.0, 580.0)
+  w1_h.set(580.0)
+  t.run_for(ui::move_most_ms)
+  let last_lo = recorded[recorded.length() - 1]
+  if last_lo.0 != "resize" || last_lo.1 != w1_c || last_lo.2 != w1_r_lo {
+    t.close_window_beside(wid)
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+    panic("shrinking window 1 did not emit \{w1_c}x\{w1_r_lo}, got \{last_lo.0}:\{last_lo.1}x\{last_lo.2}")
+  }
+  // Restore window 0 (keeping window 1 unfocused): full-window mount must beat side mount inside window 0!
+  let before_restore = recorded.length()
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let restored = recorded[recorded.length() - 1]
+  if recorded.length() <= before_restore || restored.0 != "resize" || restored.1 != full_c || restored.2 != full_r {
+    t.close_window_beside(wid)
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+    panic("restoring stacked window 0 inverted mount order: want \{full_c}x\{full_r}, got \{restored.0}:\{restored.1}x\{restored.2} (count \{before_restore}->\{recorded.length()})")
+  }
+  // Read-only mode: cross-window minimize/focus switches must emit zero terminal.resize.
+  send_types(false)
+  t.frame()
+  let before_ro = recorded.length()
+  t.set_window_state(0, false, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(wid, false, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let after_ro = recorded.length()
+  t.close_window_beside(wid)
+  t.dispose()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  terminal_sessions.clear()
+  if after_ro != before_ro {
+    panic("read-only cross-window visibility switch emitted resize: count \{before_ro}->\{after_ro}")
+  }
+  // Part 2: Real 90ms soft-keyboard resize debounce (control fires after 90ms; hiding cancels timer and restoring resends once).
+  let run_kb_case = fn(hide_it : Bool) -> (Int, Int) {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let kb_rec : Array[(String, Int, Int)] = []
+    let kb_src = make_term_mock_source(kb_rec, if hide_it { "term-win-90ms-hide" } else { "term-win-90ms-ctrl" }, true)
+    let tk = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      terminal_pane_node(root, kb_src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: if hide_it { "term-win-90ms-hide" } else { "term-win-90ms-ctrl" }, watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, keep_open=fn() { true })
+    }, w=390.0, h=844.0, platform=1, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    tk.run_for(ui::move_most_ms)
+    let before_kb = kb_rec.length()
+    tk.set_ime_inset(300.0)
+    tk.resize(390.0, 544.0)
+    tk.run_for(20.0)
+    if kb_rec.length() != before_kb {
+      tk.dispose()
+      terminal_sessions.clear()
+      panic("hide_it=\{hide_it}: expected 90ms debounce to hold resize at +20ms")
+    }
+    if hide_it {
+      tk.set_window_state(0, false, false)
+      tk.run_for(120.0)
+      let during_hide = kb_rec.length() - before_kb
+      tk.set_window_state(0, true, true)
+      tk.run_for(ui::move_most_ms)
+      let after_restore = kb_rec.length() - before_kb
+      tk.dispose()
+      terminal_sessions.clear()
+      (during_hide, after_restore)
+    } else {
+      tk.run_for(120.0)
+      let fired = kb_rec.length() - before_kb
+      tk.dispose()
+      terminal_sessions.clear()
+      (fired, fired)
+    }
+  }
+  let (ctrl_fired, _) = run_kb_case(false)
+  if ctrl_fired != 1 {
+    panic("soft-keyboard 90ms control did not fire exactly once after +140ms: count=\{ctrl_fired}")
+  }
+  let (during_hide, after_restore) = run_kb_case(true)
+  if during_hide != 0 || after_restore != 1 {
+    panic("hiding window during 90ms debounce failed: during_hide=\{during_hide} (want 0), after_restore=\{after_restore} (want 1)")
+  }
+}
+
+///|
+test "multi-window input_mount orders resize before input, avoids unfocused steal on Cmd+Tab, and handles hidden reconnect" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  // Single ordered wire log recording both resize and input events in arrival order.
+  let events : Array[(String, Int, Int, String)] = []
+  let stream_cb : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let base = sfbase::made_source()
+  let num_of = fn(params : codec::Json, key : String) -> Int {
+    match settings::field(Some(params), key) {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        events.push(("resize", num_of(params, "cols"), num_of(params, "rows"), ""))
+      } else if name == "terminal.input" {
+        events.push(("input", 0, 0, settings::text(Some(params), "text")))
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        events.push(("view", num_of(params, "cols"), num_of(params, "rows"), ""))
+        stream_cb.v = Some(on_val)
+      }
+      1
+    },
+  }
+  let send_state = fn(phase : String, cols : Int, rows : Int) {
+    match stream_cb.v {
+      Some(on_val) => on_val(codec::Json::Object(collections::ordered_map_from_array([
+        ("state", codec::Json::Object(collections::ordered_map_from_array([
+          ("phase", codec::Json::String(phase)),
+          ("cols", codec::Json::Number(cols.to_double(), Option::None)),
+          ("rows", codec::Json::Number(rows.to_double(), Option::None)),
+          ("may", codec::Json::True),
+          ("types", codec::Json::True),
+        ]))),
+      ])), Option::None)
+      Option::None => ()
+    }
+  }
+  let cleanup = fn(t : ui::Tester, wid : Int) {
+    if wid > 0 { t.close_window_beside(wid) }
+    t.dispose()
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    terminal_sessions.clear()
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.width(.Is(Some(1440.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-t3", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 1440.0 }, height=fn() { 900.0 }, in_tab=true, keep_open=fn() { true })
+  }, w=1440.0, h=900.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 720.0, 580.0)
+  ui::set_window_tree(fn(_wid, _) {
+    fn(root) {
+      root.width(.Is(Some(720.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(580.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-t3", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 720.0 }, height=fn() { 580.0 }, in_tab=true, keep_open=fn() { true })
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+  let (ac, ar) = terminal_cells(1440.0, 900.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let (bc, br) = terminal_cells(720.0, 580.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  send_state("live", ac, ar)
+  t.frame()
+  // 1. Open unfocused background window B while A is focused: must NOT steal or resize on Cmd+Tab (both vis=true, foc=false).
+  let before_bg = events.length()
+  if !sfbase::open_window(.Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-t3", watch: false, cwd: "" })) {
+    cleanup(t, 0)
+    panic("failed to open background window B")
+  }
+  let wid = t.windows_beside()[0].0
+  t.set_window_state(wid, true, false)
+  t.in_window(wid, fn() { t.draw() })
+  t.run_for(ui::move_most_ms)
+  if events.length() != before_bg {
+    let e = events[events.length() - 1]
+    cleanup(t, wid)
+    panic("unfocused background window B stole control from focused A: \{e.0}:\{e.1}x\{e.2}")
+  }
+  // Simulate Cmd+Tab to another app: A loses focus (both A and B are vis=true, foc=false).
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  if events.length() != before_bg {
+    let e = events[events.length() - 1]
+    cleanup(t, wid)
+    panic("Cmd+Tab (both vis=true, foc=false) jumped resize to background B: \{e.0}:\{e.1}x\{e.2}")
+  }
+  // 2. Both unfocused: typing in B must emit resize(B) strictly before input("hi").
+  t.in_window(wid, fn() {
+    t.tap(200.0, 200.0)
+    t.type_text("hi")
+  })
+  t.run_for(ui::move_most_ms)
+  let mut r_idx = -1
+  let mut i_idx = -1
+  for idx in before_bg..<events.length() {
+    if events[idx].0 == "resize" && events[idx].1 == bc && events[idx].2 == br && r_idx < 0 {
+      r_idx = idx
+    }
+    if events[idx].0 == "input" && events[idx].3 == "hi" && i_idx < 0 {
+      i_idx = idx
+    }
+  }
+  if r_idx < 0 || i_idx < 0 || r_idx > i_idx {
+    cleanup(t, wid)
+    panic("typing in unfocused B did not emit resize(B) before input: r_idx=\{r_idx} i_idx=\{i_idx} count=\{events.length() - before_bg}")
+  }
+  // 3. Explicit focus back to A (unminimized focus-only switch) restores A; then typing in still-unfocused B reclaims B strictly before input.
+  let before_refocus_a = events.length()
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let last_a = events[events.length() - 1]
+  if events.length() <= before_refocus_a || last_a.0 != "resize" || last_a.1 != ac || last_a.2 != ar {
+    cleanup(t, wid)
+    panic("focusing A did not reclaim \{ac}x\{ar}: last=\{last_a.0}:\{last_a.1}x\{last_a.2}")
+  }
+  let before_bg_type = events.length()
+  t.in_window(wid, fn() {
+    t.tap(200.0, 200.0)
+    t.type_text("yo")
+  })
+  t.run_for(ui::move_most_ms)
+  let mut r2 = -1
+  let mut i2 = -1
+  for idx in before_bg_type..<events.length() {
+    if events[idx].0 == "resize" && events[idx].1 == bc && events[idx].2 == br && r2 < 0 {
+      r2 = idx
+    }
+    if events[idx].0 == "input" && events[idx].3 == "yo" && i2 < 0 {
+      i2 = idx
+    }
+  }
+  if r2 < 0 || i2 < 0 || r2 > i2 {
+    cleanup(t, wid)
+    panic("typing in visible unfocused B while A focused did not emit resize(B) before input: r2=\{r2} i2=\{i2}")
+  }
+  // 4. Click back in A to reclaim via input_mount, then unminimized focus roundtrip: B(foc=true) -> A(foc=true) -> B(foc=true) -> A(foc=true).
+  let before_click_a = events.length()
+  t.tap(200.0, 200.0)
+  t.run_for(ui::move_most_ms)
+  let click_a = events[events.length() - 1]
+  if events.length() <= before_click_a || click_a.0 != "resize" || click_a.1 != ac || click_a.2 != ar {
+    cleanup(t, wid)
+    panic("clicking back in A did not reclaim \{ac}x\{ar}: last=\{click_a.0}:\{click_a.1}x\{click_a.2}")
+  }
+  t.set_window_state(0, true, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  let foc_b = events[events.length() - 1]
+  if foc_b.0 != "resize" || foc_b.1 != bc || foc_b.2 != br {
+    cleanup(t, wid)
+    panic("unminimized focus switch to B failed: last=\{foc_b.0}:\{foc_b.1}x\{foc_b.2}")
+  }
+  // 4b. SGR mouse click in visible unfocused B while A is focused: resize(B) must precede mouse input.
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let back_a = events[events.length() - 1]
+  if back_a.0 != "resize" || back_a.1 != ac || back_a.2 != ar {
+    cleanup(t, wid)
+    panic("unminimized focus return to A failed: last=\{back_a.0}:\{back_a.1}x\{back_a.2}")
+  }
+  match stream_cb.v {
+    Some(on_val) => on_val(codec::Json::Object(collections::ordered_map_from_array([
+      ("out", codec::Json::True),
+    ])), Some(utf16::encode_utf8("\u{1b}[?1000h\u{1b}[?1006h")))
+    Option::None => ()
+  }
+  t.frame()
+  let before_mouse = events.length()
+  t.in_window(wid, fn() {
+    t.press_at(120.0, 120.0)
+    t.release(120.0, 120.0)
+  })
+  t.run_for(ui::move_most_ms)
+  let mut mr = -1
+  let mut mi = -1
+  for idx in before_mouse..<events.length() {
+    if events[idx].0 == "resize" && events[idx].1 == bc && events[idx].2 == br && mr < 0 {
+      mr = idx
+    }
+    if events[idx].0 == "input" && events[idx].3.starts_with("\u{1b}[<0;") && mi < 0 {
+      mi = idx
+    }
+  }
+  if mr < 0 || mi < 0 || mr > mi {
+    cleanup(t, wid)
+    panic("SGR mouse click in visible unfocused B while A focused did not emit resize(B) before mouse input: mr=\{mr} mi=\{mi} count=\{events.length() - before_mouse}")
+  }
+  // Return focus to A cleanly before step 5.
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  // 5. Minimize A while B is ONLY vis=true, foc=false: B must take over.
+  let before_min_a = events.length()
+  t.set_window_state(0, false, false)
+  t.run_for(ui::move_most_ms)
+  let b_only_vis = events[events.length() - 1]
+  if events.length() <= before_min_a || b_only_vis.0 != "resize" || b_only_vis.1 != bc || b_only_vis.2 != br {
+    cleanup(t, wid)
+    panic("minimizing A while B is visible unfocused did not elect B: last=\{b_only_vis.0}:\{b_only_vis.1}x\{b_only_vis.2}")
+  }
+  // 6. Hide BOTH windows during reconnecting -> live recovery: 0 resizes while hidden, 1 resize on restore.
+  t.set_window_state(wid, false, false)
+  t.run_for(ui::move_most_ms)
+  let before_reconn = events.length()
+  send_state("reconnecting", bc, br)
+  t.frame()
+  send_state("live", bc, br)
+  t.run_for(ui::move_most_ms)
+  if events.length() != before_reconn {
+    let e = events[events.length() - 1]
+    cleanup(t, wid)
+    panic("reconnecting->live while both windows hidden emitted resize: \{e.0}:\{e.1}x\{e.2}")
+  }
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let after_restore_a = events.length() - before_reconn
+  let final_e = events[events.length() - 1]
+  cleanup(t, wid)
+  if after_restore_a != 1 || final_e.0 != "resize" || final_e.1 != ac || final_e.2 != ar {
+    panic("restoring A after hidden reconnect did not resend exactly 1 resize(\{ac}x\{ar}): count=\{after_restore_a} last=\{final_e.0}:\{final_e.1}x\{final_e.2}")
+  }
+  // 7. Stacking m2 over m1 inside an unfocused visible window (vis=true, foc=false) must elect m2.
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let st_rec : Array[(String, Int, Int)] = []
+  let st_src = make_term_mock_source(st_rec, "term-unfoc-stack", true)
+  let show_m2 = signals::signal(false)
+  let ts = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.width(.Is(Some(1000.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(800.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    terminal_pane_node(root, st_src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-unfoc-stack", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 700.0 }, in_tab=true, keep_open=fn() { true })
+    root.show(at_once=true, fn() { show_m2.get() }, fn(f) {
+      f.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(f, st_src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-unfoc-stack", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  ts.run_for(ui::move_most_ms)
+  ts.set_window_state(0, true, false)
+  ts.run_for(ui::move_most_ms)
+  let (m2_c, m2_r) = terminal_cells(900.0, 600.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let before_m2 = st_rec.length()
+  show_m2.set(true)
+  ts.run_for(ui::move_most_ms)
+  let m2_last = st_rec[st_rec.length() - 1]
+  ts.dispose()
+  terminal_sessions.clear()
+  if st_rec.length() <= before_m2 || m2_last.0 != "resize" || m2_last.1 != m2_c || m2_last.2 != m2_r {
+    panic("stacking m2 over m1 inside unfocused window failed to elect m2 \{m2_c}x\{m2_r}: count=\{before_m2}->\{st_rec.length()} last=\{m2_last.0}:\{m2_last.1}x\{m2_last.2}")
+  }
+}
+
+///|
+test "R3 edge cases: hidden input delivers, 90ms debounce flushes before input, and input_wid lets upper stack win" {
+  let num_of = fn(params : codec::Json, key : String) -> Int {
+    match settings::field(Some(params), key) {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+  }
+  // 1. Hidden window (vis=false) still delivers terminal.input with 0 terminal.resize.
+  {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let evs : Array[(String, Int, Int, String)] = []
+    let base = sfbase::made_source()
+    let src = sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        if name == "terminal.resize" {
+          evs.push(("resize", num_of(params, "cols"), num_of(params, "rows"), ""))
+        } else if name == "terminal.input" {
+          evs.push(("input", 0, 0, settings::text(Some(params), "text")))
+        }
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      },
+      stream: fn(name, params, _bytes, on_val, _done) {
+        if name == "terminal.view" {
+          evs.push(("view", num_of(params, "cols"), num_of(params, "rows"), ""))
+          on_val(codec::Json::Object(collections::ordered_map_from_array([
+            ("state", codec::Json::Object(collections::ordered_map_from_array([
+              ("phase", codec::Json::String("live")),
+              ("cols", codec::Json::Number(num_of(params, "cols").to_double(), Option::None)),
+              ("rows", codec::Json::Number(num_of(params, "rows").to_double(), Option::None)),
+              ("may", codec::Json::True),
+              ("types", codec::Json::True),
+            ]))),
+          ])), Option::None)
+        }
+        1
+      },
+    }
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-r3-hid", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, keep_open=fn() { true })
+    }, w=800.0, h=600.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    t.set_window_state(0, false, false)
+    t.run_for(ui::move_most_ms)
+    let before = evs.length()
+    t.type_text("z")
+    t.run_for(ui::move_most_ms)
+    let mut got_input = false
+    let mut got_resize = false
+    for i in before..<evs.length() {
+      if evs[i].0 == "input" && evs[i].3 == "z" { got_input = true }
+      if evs[i].0 == "resize" { got_resize = true }
+    }
+    t.dispose()
+    terminal_sessions.clear()
+    if !got_input || got_resize {
+      panic("hidden window input failed: got_input=\{got_input} (want true), got_resize=\{got_resize} (want false)")
+    }
+  }
+  // 2. Typing directly (no tap) during pending 90ms soft-keyboard debounce flushes resize before input with no resend at +140ms.
+  {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let evs : Array[(String, Int, Int, String)] = []
+    let base = sfbase::made_source()
+    let src = sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        if name == "terminal.resize" {
+          evs.push(("resize", num_of(params, "cols"), num_of(params, "rows"), ""))
+        } else if name == "terminal.input" {
+          evs.push(("input", 0, 0, settings::text(Some(params), "text")))
+        }
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      },
+      stream: fn(name, params, _bytes, on_val, _done) {
+        if name == "terminal.view" {
+          evs.push(("view", num_of(params, "cols"), num_of(params, "rows"), ""))
+          on_val(codec::Json::Object(collections::ordered_map_from_array([
+            ("state", codec::Json::Object(collections::ordered_map_from_array([
+              ("phase", codec::Json::String("live")),
+              ("cols", codec::Json::Number(num_of(params, "cols").to_double(), Option::None)),
+              ("rows", codec::Json::Number(num_of(params, "rows").to_double(), Option::None)),
+              ("may", codec::Json::True),
+              ("types", codec::Json::True),
+            ]))),
+          ])), Option::None)
+        }
+        1
+      },
+    }
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      terminal_pane_node(root, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-r3-flush", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, keep_open=fn() { true })
+    }, w=390.0, h=844.0, platform=1, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    // Focus catcher once via keyboard tap before triggering soft-keyboard inset debounce.
+    t.tap(100.0, 200.0)
+    t.run_for(ui::move_most_ms)
+    let before = evs.length()
+    t.set_ime_inset(300.0)
+    t.resize(390.0, 544.0)
+    t.run_for(20.0)
+    if evs.length() != before {
+      t.dispose()
+      terminal_sessions.clear()
+      panic("expected 90ms debounce to hold resize at +20ms")
+    }
+    // Send text directly without tapping first.
+    t.type_text("k")
+    let after_type = evs.length()
+    t.run_for(140.0)
+    let after_wait = evs.length()
+    let mut r_idx = -1
+    let mut i_idx = -1
+    let mut r_count = 0
+    for i in before..<after_wait {
+      if evs[i].0 == "resize" {
+        r_count += 1
+        if r_idx < 0 { r_idx = i }
+      }
+      if evs[i].0 == "input" && evs[i].3 == "k" && i_idx < 0 { i_idx = i }
+    }
+    t.dispose()
+    terminal_sessions.clear()
+    if r_idx < 0 || i_idx < 0 || r_idx > i_idx || r_count != 1 || after_wait != after_type {
+      panic("90ms debounce flush failed: r_idx=\{r_idx} i_idx=\{i_idx} r_count=\{r_count} after_type=\{after_type} after_wait=\{after_wait}")
+    }
+  }
+  // 3. Same-window input on m1 before blur, then stacking m2 (900x600) while unfocused (vis=true, foc=false) must elect m2.
+  {
+    sf::presenters_reset()
+    sfbase::reset()
+    terminal_sessions.clear()
+    let st_rec : Array[(String, Int, Int)] = []
+    let st_src = make_term_mock_source(st_rec, "term-r3-input-wid", true)
+    let show_m2 = signals::signal(false)
+    let ts = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      root.width(.Is(Some(1000.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(800.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(root, st_src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-r3-input-wid", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 700.0 }, in_tab=true, keep_open=fn() { true })
+      root.show(at_once=true, fn() { show_m2.get() }, fn(f) {
+        f.width(.Is(Some(900.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+        terminal_pane_node(f, st_src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-r3-input-wid", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 900.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true })
+      }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    }, w=1000.0, h=800.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    ts.run_for(ui::move_most_ms)
+    // Input on m1 sets input_wid = Some(0); blur window 0 then stack m2 on top.
+    ts.type_text("x")
+    ts.run_for(ui::move_most_ms)
+    ts.set_window_state(0, true, false)
+    ts.run_for(ui::move_most_ms)
+    let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+    let (m2_c, m2_r) = terminal_cells(900.0, 600.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+    let before_m2 = st_rec.length()
+    show_m2.set(true)
+    ts.run_for(ui::move_most_ms)
+    let m2_last = st_rec[st_rec.length() - 1]
+    ts.dispose()
+    terminal_sessions.clear()
+    if st_rec.length() <= before_m2 || m2_last.0 != "resize" || m2_last.1 != m2_c || m2_last.2 != m2_r {
+      panic("input_wid blocked upper stacked mount m2 \{m2_c}x\{m2_r}: count=\{before_m2}->\{st_rec.length()} last=\{m2_last.0}:\{m2_last.1}x\{m2_last.2}")
+    }
+  }
+}

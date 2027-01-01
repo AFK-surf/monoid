@@ -71,7 +71,7 @@ test "session fanout schedules overviews for scope and running changes" (w : Wor
   tc_must(ev.overviews.due >= 0L && !ev.shared.sessions.overview_sig.contains("home"), "removed")
   ev.overviews.due = -1L
   let st = ev.shared.sessions
-  ev.sessions_read_done(SessionsOfDone::{ seq: st.seq, told: "[[\"home\",{\"key\":\"home\"}]]", ok: true })
+  ev.sessions_read_done(SessionsOfDone::{ seq: st.seq, told: "[[\"home\",{\"key\":\"home\"}]]", ok: true, status: 200, error: "" })
   tc_must(ev.overviews.due >= 0L, "legacy result without a signature")
   st.overview_sig.set("home", "old")
   ev.reset_sessions()

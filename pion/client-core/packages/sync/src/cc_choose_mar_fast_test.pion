@@ -480,12 +480,12 @@ test "mar fast: preset.add with autoStation refuses when no station has a matchi
       ch_must(ash.count("POST", "/sessions") == 0 && elm.count("POST", "/sessions") == 0 && oak.count("POST", "/sessions") == 0, scenario + " target=" + target + " must not POST /sessions")
     }
   }
-  // Empty allowlist keeps the original auto_empty problem unchanged.
+  // Empty whitelist label selector surfaces labels_empty problem cleanly.
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
   let empty = core.choose_new_chat(CH_WS)
-  ch_must(ch_s(empty, "problem") == i18n::tr("zh", "core-logic.choose.problem.auto_empty"), "empty allowlist keeps auto_empty: " + ch_s(empty, "problem"))
+  ch_must(ch_s(empty, "blocked") == "labels_empty" && ch_s(empty, "problem") == i18n::tr("zh", "core-logic.choose.problem.labels_empty"), "empty whitelist maps to labels_empty: " + ch_s(empty, "blocked") + " " + ch_s(empty, "problem"))
 }
 
 test "mar fast: bound preset keeps profile and profiles on same-station sync and async create" {
@@ -567,7 +567,7 @@ test "mar fast: bound preset omitting runtime enforces marFast when candidate on
         "denied-list" => ",\"profiles\":[\"k\",\"x\"]"
         _ => ""
       }
-      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
+      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
       let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
       let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
       let page = core.choose_new_chat(CH_WS)
@@ -729,7 +729,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
         "denied-list" => ",\"profiles\":[\"k\",\"x\"]"
         _ => ""
       }
-      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
+      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
       let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
       let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
       let page = core.choose_new_chat(CH_WS)
@@ -783,7 +783,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
     ch_overview(core, "st2", ov)
     core.choose_keep_choice(CH_WS, "st3", cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\"}"))
     union_choose(core, "{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\"}")
-    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
     let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
     let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
     if async_create {
@@ -813,7 +813,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
     let api = "{\"id\":\"k\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"api-provider\"}}"
     ch_overview(core, "st1", "{\"modelSpeeds\":true,\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[" + api + "]}")
     core.choose_keep_choice(CH_WS, "st1", cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\"}"))
-    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"station\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
     let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
     let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
     let _ = ch_refused(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:fixed-direct-mixed\"}")
@@ -828,7 +828,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
   let ov_far = "{\"autoChats\":{\"enabled\":true},\"modelSpeeds\":true,\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":4,\"warm\":0},\"profiles\":[" + api + "]}"
   ch_overview(core, "st3", ov_near)
   ch_overview(core, "st2", ov_far)
-  let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+  let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
   let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
   let page = core.choose_new_chat(CH_WS)
@@ -1092,7 +1092,7 @@ test "mar fast: direct presetRecords create preserves single and multi profiles 
         // st2 intentionally has NO overview yet.
         let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Cross\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"mar\",\"model\":\"gpt-6.3-astra\"," + speed_bit + acct_bit + "}}},\"before\":[]}"
         let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
-        let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true,\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
+        let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true,\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
         let placed = cp_place(rt, core, oak, 2, "st3", "new:noov:" + tag, 200, reply)
         ch_must(cp_at(placed) == ch_st("st2"), "placed to st2")
         let _ = ch_call(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:noov:" + tag + "\"}")
@@ -2397,7 +2397,17 @@ test "mar fast: pooled preset scopes fastAvailable, fastPlan, dropped, and model
           let shown = ch_text(view, ["station", "id"])
           let want_st = if route == "restrict-a" { "st2" } else if route == "restrict-b" || route == "restrict-bucket" { "st3" } else if tier == "on" && has_l && !has_r { "st2" } else { "st3" }
           ch_must(shown == want_st, desc + " shown=" + shown)
-          let place = ch_call(core, 10, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st(shown) + "\",\"key\":\"new:el\"}").unwrap_or(base_codec::Json::Null)
+          let place = match ch_call(core, 10, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st(shown) + "\",\"key\":\"new:el\"}") {
+            Some(j) => j
+            None => {
+              let _ = rt.run_ready()
+              for device in [home, left, right] {
+                if device.count("POST", "/scheduling/place") > 0 { device.answer("POST", "/scheduling/place", 200, CP_OFF) }
+              }
+              let _ = rt.run_ready()
+              ch_later(core, 10)
+            }
+          }
           let addr = cp_at(place)
           let res = ch_call(core, 11, "newChat.create", "{\"station\":\"" + addr + "\",\"key\":\"new:el\"}").unwrap_or(base_codec::Json::Null)
           let _ = rt.run_ready()
@@ -2542,7 +2552,7 @@ test "mar fast: bound preset with explicit context cap and sticky auto-preset ru
             let body = cp_last_body(oak, "POST", "/sessions") + cp_last_body(elm, "POST", "/sessions")
             let st2_ok = !(reduced && cap == "1000000")
             let st3_ok = cfg == "reducedBoth" || cfg == "sameBoth"
-            let eff_target = if route == "auto" && target != "off" { target } else if st2_ok { "st2" } else if st3_ok { "st3" } else { "" }
+            let eff_target = if target != "off" { target } else if st2_ok { "st2" } else if st3_ok { "st3" } else { "" }
             let expect_ok = (eff_target == "st2" && st2_ok) || (eff_target == "st3" && st3_ok)
             let desc = "LOCKEDCTX route=" + route + " kind=" + kind + " cfg=" + cfg + " cap=" + cap + " target=" + target + " shown=" + shown + " placed=" + st_addr + " ret=" + base_codec::json_stringify(ret) + " body=" + body
             if !expect_ok {
@@ -2693,18 +2703,24 @@ test "mar fast: session and preset editors preserve custom/whole-window MAR cont
           if route == "auto" {
             ch_must(shown == "absent", desc + " page=" + base_codec::json_stringify(page))
           } else {
-            let ret = ch_call(core, 8, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wh\"}").unwrap_or(base_codec::Json::Null)
+            let ret = match ch_call(core, 8, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wh\"}") {
+              Some(j) => j
+              None => {
+                let _ = rt.run_ready()
+                for device in [home, elm, oak] {
+                  if device.count("POST", "/scheduling/place") > 0 { device.answer("POST", "/scheduling/place", 200, CP_OFF) }
+                }
+                let _ = rt.run_ready()
+                ch_later(core, 8)
+              }
+            }
             let _ = rt.run_ready()
             ch_must(ch_text(ret, ["error", "code"]) == "invalid_params" && elm.count("POST", "/sessions") == 0 && oak.count("POST", "/sessions") == 0, desc)
           }
         } else {
           let want = if reduced && cap == "1000000" { "st3" } else { "st2" }
           ch_must(shown == want, desc + " shown=" + shown)
-          let target_addr = if route == "auto" {
-            cp_at(cp_place(rt, core, if want == "st2" { elm } else { oak }, 7, want, "new:wh", 200, CP_OFF))
-          } else {
-            ch_st(want)
-          }
+          let target_addr = cp_at(cp_place(rt, core, if want == "st2" { elm } else { oak }, 7, want, "new:wh", 200, CP_OFF))
           let _ = ch_call(core, 8, "newChat.create", "{\"station\":\"" + target_addr + "\",\"key\":\"new:wh\"}")
           let _ = rt.run_ready()
           let body = cp_last_body(oak, "POST", "/sessions") + cp_last_body(elm, "POST", "/sessions")
@@ -2738,7 +2754,17 @@ test "mar fast: session and preset editors preserve custom/whole-window MAR cont
     let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"stations\":[\"st2\",\"st3\"],\"name\":\"Lock\",\"instructions\":\"\",\"dirs\":[],\"model\":" + base_codec::json_stringify(saved) + "}},\"before\":[]}"
     let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
     let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
-    let ret = ch_call(core, 7, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:mm\"}").unwrap_or(base_codec::Json::Null)
+    let ret = match ch_call(core, 7, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:mm\"}") {
+      Some(j) => j
+      None => {
+        let _ = rt.run_ready()
+        for device in [home, elm, oak] {
+          if device.count("POST", "/scheduling/place") > 0 { device.answer("POST", "/scheduling/place", 200, CP_OFF) }
+        }
+        let _ = rt.run_ready()
+        ch_later(core, 7)
+      }
+    }
     let _ = rt.run_ready()
     ch_must(ch_text(ret, ["error", "code"]) == "invalid_params" && elm.count("POST", "/sessions") == 0 && oak.count("POST", "/sessions") == 0, "MISMATCH refuses create")
     // Manual clear of context lets st2 create cleanly.

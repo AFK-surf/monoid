@@ -282,8 +282,8 @@ fn ClientCore::station_send_reply_k(
   true
 }
 
-/// Older clients counted missing routes as meetings. Recheck only those stations, keeping project progress.
-/// The next ordinary write drops `before`; opening a workspace alone writes nothing.
+/// Older clients counted missing routes as meetings (`before`).
+/// Drop `before` from `met` and `metStars` on read; the next ordinary write omits `before`.
 fn normalized_presets(held : base_codec::Json) -> base_codec::Json {
   if present::cj_get(held, "before").is_none() {
     return held
@@ -527,7 +527,7 @@ fn presets_records_of(raw : base_codec::Json) -> Array[base_codec::Json] {
   match raw {
     base_codec::Json::Arr(xs) => {
       for i in 0..<xs.length() {
-        match views::record_of(xs[i]) {
+        match views::record_of(xs[i], allow_over_cap=true) {
           Ok(r) => out.push(r)
           Err(_) => ()
         }
@@ -639,12 +639,11 @@ fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given 
     match idx.get(id) {
       Some(pos) => {
         let was = existing[pos].1
-        let cw = views::preset_records_canonical(was)
-        let cr = views::preset_records_canonical(adopted)
-        if cw == cr || views::preset_records_canonical(views::newer_record_json(was, adopted)) == cw {
+        let candidate = views::newer_record_json(was, adopted)
+        if views::preset_records_canonical(was) == views::preset_records_canonical(candidate) {
           continue
         }
-        existing[pos] = (id, adopted)
+        existing[pos] = (id, candidate)
       }
       None => {
         idx.set(id, existing.length())

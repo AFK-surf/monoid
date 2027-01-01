@@ -122,7 +122,7 @@ test "safe area: a PDF, a code file and a table over a phone on its side keep cl
 test "safe area: a visualization over a phone on its side (Small) keeps its page and its controls between the system's sides, its ground to the edges" {
   new_run()
   let src = sffixture::fixture("chat-viz")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=568.0, h=320.0, platform=1, loc="src/sfapp/safe_area_wbtest_test.pion:126")
   t.post(hostapi::system_channel, safe_land_bars())
   t.run_for(ui::move_most_ms)

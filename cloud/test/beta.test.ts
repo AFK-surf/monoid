@@ -10,38 +10,6 @@ import { harness } from "./harness.ts";
 // The test channel (BETA_ORIGIN, beta.still.fail): the web app's files on a host of their own, the API on its paths
 // there for the accounts the admin let in. alice is the admin in every harness.
 
-test("the admin lets an account into the test channel and out; /v1/me says beta only when it is on", async () => {
-  const h = await harness();
-  try {
-    const aliceTokens = await h.login("alice");
-    const admin = h.as(aliceTokens, "admin");
-    const bobTokens = await h.login("bob");
-    const bob = h.as(bobTokens);
-    const users = async () => ((await (await admin("GET", "/v1/admin/users")).json()) as { users: { sub: string; beta: boolean }[] }).users;
-    assert.deepEqual((await users()).map((u) => u.beta), [false, false]);
-    const me = async () => ((await (await bob("GET", "/v1/me")).json()) as { user: Record<string, unknown> }).user;
-    assert.equal("beta" in (await me()), false, "not said when off: a client from before it sees what it always saw");
-
-    const on = await admin("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: true });
-    assert.equal(on.status, 200);
-    assert.deepEqual(await on.json(), { sub: bobTokens.subject, beta: true });
-    assert.equal((await users()).find((u) => u.sub === bobTokens.subject)?.beta, true);
-    assert.equal((await me()).beta, true);
-
-    assert.equal((await admin("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: false })).status, 200);
-    assert.equal("beta" in (await me()), false);
-
-    assert.equal((await admin("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: "yes" })).status, 400);
-    assert.equal((await admin("POST", "/v1/admin/users/nobody/beta", { on: true })).status, 404);
-    // Only the admin, only on the console's host.
-    assert.equal((await h.as(bobTokens, "admin")("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: true })).status, 404);
-    assert.equal((await h.as(aliceTokens)("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: true })).status, 404);
-    assert.equal("beta" in (await me()), false);
-  } finally {
-    await h.close();
-  }
-});
-
 test("on the test channel's host an account not let in is told not_beta; signing in, refreshing and signing out stay open", async () => {
   const h = await harness();
   try {
@@ -64,7 +32,7 @@ test("on the test channel's host an account not let in is told not_beta; signing
     assert.equal(refreshed.status, 200);
 
     // Let in, it is served there like on the stable host.
-    await h.as(aliceTokens, "admin")("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setBeta(bobTokens.subject, true);
     const me = await bobBeta("GET", "/v1/me");
     assert.equal(me.status, 200);
     assert.equal(((await me.json()) as { user: { beta?: boolean } }).user.beta, true);
@@ -91,7 +59,7 @@ test("the beta apps say x-stillfail-channel: beta on the stable host, and are ga
     // Signing in and staying signed in go on, so the app can say why.
     const refreshed = await h.fetch("/v1/auth/refresh", { method: "POST", headers: { authorization: `Bearer ${bobTokens.refresh_token}`, "content-type": "application/json", "x-stillfail-channel": "beta" }, body: JSON.stringify({ request_id: "01J0000000000000000000000C" }) });
     assert.equal(refreshed.status, 200);
-    await h.as(aliceTokens, "admin")("POST", `/v1/admin/users/${bobTokens.subject}/beta`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setBeta(bobTokens.subject, true);
     assert.equal((await call("/v1/me", "beta")).status, 200);
   } finally {
     await h.close();
@@ -252,7 +220,7 @@ test("a station added on the test channel installs its release: on its host, or 
   const h = await harness();
   try {
     const aliceTokens = await h.login("alice");
-    await h.as(aliceTokens, "admin")("POST", `/v1/admin/users/${aliceTokens.subject}/beta`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setBeta(aliceTokens.subject, true);
     const alice = h.as(aliceTokens);
     const home = (await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string };
     type Made = { token: string; install: string; installWindows: string; installDocker: string; command: string };
@@ -290,7 +258,7 @@ test("a station added by someone who reads English, Japanese or Korean gets an i
   const h = await harness();
   try {
     const aliceTokens = await h.login("alice");
-    await h.as(aliceTokens, "admin")("POST", `/v1/admin/users/${aliceTokens.subject}/beta`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setBeta(aliceTokens.subject, true);
     const alice = h.as(aliceTokens);
     const home = (await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string };
     type Made = { token: string; install: string; installWindows: string; installDocker: string };

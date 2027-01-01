@@ -1,0 +1,179 @@
+// Deterministic SQLITE_BUSY regression tests for `has_schemas` fail-closed guards in `host_sessions`.
+import "base_codec"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+fn hs_hsb_temp_dir(tag : String) -> String {
+  let suffix = station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-hs-hsb-" + tag + "-" + suffix
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn hs_hsb_cleanup(dir : String, path : String) -> Unit {
+  for end in ["", "-wal", "-shm", "-journal"] {
+    let _ = station_sys::unlink(path + end)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+fn hs_hsb_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { b[i] }
+  }
+  out.to_string()
+}
+
+fn hs_hsb_count_creates(prints : Array[sql_db::RanPrint]) -> Int {
+  let mut total = 0
+  for p in prints {
+    let t = hs_hsb_lower(p.text)
+    if t.contains("create table") || t.contains("create index") || t.contains("create trigger") {
+      total = total + p.calls
+    }
+  }
+  total
+}
+
+fn hs_hsb_print_summary(prints : Array[sql_db::RanPrint]) -> String {
+  let parts : Array[String] = []
+  for p in prints {
+    parts.push(p.calls.to_string() + "x " + p.text)
+  }
+  parts.join(" | ")
+}
+
+fn hs_hsb_seed_unlocked_db(path : String) -> Unit {
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("seed create: " + e.message)
+  }
+  debug_assert(seed.exec("CREATE TABLE hsb_seed (id INTEGER PRIMARY KEY); INSERT INTO hsb_seed VALUES (1);").is_ok(), "seed table")
+  seed.close()
+}
+
+fn hs_hsb_lock_exclusive(path : String) -> sqlite_ffi::Db {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("locker open: " + e.message)
+  }
+  debug_assert(locker.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;").is_ok(), "locker BEGIN EXCLUSIVE")
+  locker
+}
+
+test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero CREATE DDL" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_hsb_temp_dir("busy")
+  let path = dir + "/busy.db"
+  hs_hsb_seed_unlocked_db(path)
+
+  let db = match sql_db::Db::attach(path, wait_ms=1) {
+    Ok(d) => d
+    Err(e) => panic("attach: " + e.message)
+  }
+  let locker = hs_hsb_lock_exclusive(path)
+
+  // 1. RevIndex::open
+  let m1 = db.meter_mark()
+  let r_idx = RevIndex::open(db, "task_index")
+  let (p1, w1) = db.ran_since(m1)
+  let c1 = hs_hsb_count_creates(p1)
+
+  // 2. RevIndex::guard_prunes
+  let raw_idx = RevIndex::{ db: db, name: "task_index", held: Map::new(), next_token: 1L, guarded: false }
+  let m2 = db.meter_mark()
+  let guarded = raw_idx.guard_prunes()
+  let (p2, w2) = db.ran_since(m2)
+  let c2 = hs_hsb_count_creates(p2)
+
+  // 3. ensure_label_share_schema
+  let m3 = db.meter_mark()
+  let r_label = ensure_label_share_schema(db)
+  let (p3, w3) = db.ran_since(m3)
+  let c3 = hs_hsb_count_creates(p3)
+
+  // 4. FailoverState::on_spent_table
+  let fs = FailoverState::new()
+  let mut op_called = false
+  let m4 = db.meter_mark()
+  fs.on_spent_table(Some(db), fn(_d : sql_db::Db) -> Bool {
+    op_called = true
+    false
+  })
+  let (p4, w4) = db.ran_since(m4)
+  let c4 = hs_hsb_count_creates(p4)
+
+  // 5. cmft_ensure_tables
+  let m5 = db.meter_mark()
+  let r_cmft = cmft_ensure_tables(db)
+  let (p5, w5) = db.ran_since(m5)
+  let c5 = hs_hsb_count_creates(p5)
+
+  // 6. comma_said_remember_on_db (singular has_schema)
+  let m6 = db.meter_mark()
+  let ok_said = comma_said_remember_on_db(db, "k1", 1L, 1000L)
+  let (p6, w6) = db.ran_since(m6)
+  let c6 = hs_hsb_count_creates(p6)
+
+  // 7. route_intents_ensure (singular has_schema)
+  let m7 = db.meter_mark()
+  let r_intents = route_intents_ensure(db)
+  let (p7, w7) = db.ran_since(m7)
+  let c7 = hs_hsb_count_creates(p7)
+
+  // Release exclusive lock before asserting so a panic never leaves the file locked.
+  let _ = locker.exec("COMMIT;")
+  locker.close()
+
+  debug_assert(w1, "RevIndex::open meter complete")
+  debug_assert(r_idx.is_err(), "RevIndex::open must return Err under SQLITE_BUSY")
+  debug_assert(c1 == 0, "RevIndex::open ran CREATE=" + c1.to_string() + " under busy lock: " + hs_hsb_print_summary(p1))
+  debug_assert(w2, "guard_prunes meter complete")
+  debug_assert(!guarded, "guard_prunes must return false under SQLITE_BUSY")
+  debug_assert(c2 == 0, "guard_prunes ran CREATE=" + c2.to_string() + " under busy lock: " + hs_hsb_print_summary(p2))
+  debug_assert(w3, "ensure_label_share_schema meter complete")
+  debug_assert(r_label.is_err(), "ensure_label_share_schema must return Err under SQLITE_BUSY")
+  debug_assert(c3 == 0, "ensure_label_share_schema ran CREATE=" + c3.to_string() + " under busy lock: " + hs_hsb_print_summary(p3))
+  debug_assert(w4, "on_spent_table meter complete")
+  debug_assert(!op_called, "on_spent_table must not invoke op when has_schemas fails")
+  debug_assert(!fs.spent_table_ready, "on_spent_table must keep spent_table_ready false on Err")
+  debug_assert(c4 == 0, "on_spent_table ran CREATE=" + c4.to_string() + " under busy lock: " + hs_hsb_print_summary(p4))
+  debug_assert(w5, "cmft_ensure_tables meter complete")
+  debug_assert(r_cmft.is_err(), "cmft_ensure_tables must return Err under SQLITE_BUSY")
+  debug_assert(c5 == 0, "cmft_ensure_tables ran CREATE=" + c5.to_string() + " under busy lock: " + hs_hsb_print_summary(p5))
+  debug_assert(w6, "comma_said_remember_on_db meter complete")
+  debug_assert(!ok_said, "comma_said_remember_on_db must return false under SQLITE_BUSY")
+  debug_assert(c6 == 0, "comma_said_remember_on_db ran CREATE=" + c6.to_string() + " under busy lock: " + hs_hsb_print_summary(p6))
+  debug_assert(w7, "route_intents_ensure meter complete")
+  debug_assert(r_intents.is_err(), "route_intents_ensure must return Err under SQLITE_BUSY")
+  debug_assert(c7 == 0, "route_intents_ensure ran CREATE=" + c7.to_string() + " under busy lock: " + hs_hsb_print_summary(p7))
+
+  // Unlocked: genuinely missing tables must still be created cleanly.
+  let idx_ok = RevIndex::open(db, "task_index")
+  debug_assert(idx_ok.is_ok(), "unlocked RevIndex::open creates schema")
+  debug_assert(db.has_schema("table", "task_index").unwrap_or(false), "task_index created")
+  debug_assert(ensure_label_share_schema(db).is_ok(), "unlocked ensure_label_share_schema creates schema")
+  debug_assert(db.has_schema("table", "label_share_proposals").unwrap_or(false), "label_share_proposals created")
+  let mut op_ok = false
+  fs.on_spent_table(Some(db), fn(_d : sql_db::Db) -> Bool { op_ok = true; true })
+  debug_assert(op_ok && fs.spent_table_ready, "unlocked on_spent_table creates schema and runs op")
+  debug_assert(db.has_schema("table", "profile_spent").unwrap_or(false), "profile_spent created")
+  debug_assert(cmft_ensure_tables(db).is_ok(), "unlocked cmft_ensure_tables creates schema")
+  debug_assert(db.has_schema("table", "cloud_channel_sessions").unwrap_or(false), "cloud_channel_sessions created")
+  debug_assert(comma_said_remember_on_db(db, "k1", 1L, 1000L), "unlocked comma_said_remember_on_db creates schema")
+  debug_assert(db.has_schema("table", "said").unwrap_or(false), "said created")
+  let said_row = db.first("SELECT n FROM said WHERE key = ?1", [base_codec::json_str("k1")])
+  match said_row {
+    Ok(Some(r)) => debug_assert(match r.get("n") { Some(Num(v, _)) => v.to_int64() == 1L; _ => false }, "said row k1 has n=1")
+    _ => panic("unlocked comma_said_remember_on_db must insert key k1 into said")
+  }
+  debug_assert(route_intents_ensure(db).is_ok(), "unlocked route_intents_ensure creates schema")
+  debug_assert(db.has_schema("table", "connect_route_intents").unwrap_or(false), "connect_route_intents created")
+
+  db.close()
+  hs_hsb_cleanup(dir, path)
+}

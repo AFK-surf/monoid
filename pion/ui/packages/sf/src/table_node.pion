@@ -154,7 +154,7 @@ fn table_of(text : String, tree : Option[codec::Json]) -> Option[MdTable] {
 fn table_cell_runs(cell : Array[MdInline], head : Bool) -> Array[text::Run] {
   let runs = []
   let ink = if head { web().muted } else { theme().p.text }
-  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), collections::ordered_map_new(), collections::ordered_map_new(), false)
+  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), Option::None, Option::None, false)
   runs
 }
 
@@ -224,11 +224,163 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, ble
 /// with its head's row and its bar under its last row (as it is now: its last as its table grows past it no longer),
 /// its columns measured and shared out once for all its pieces (`tracks_kept`: what they keep together, View::tracks).
 
-fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+struct TableCellEnv {
+  ty : MdTypography
+  line_share : Double
+  dark : Bool
+  text_ink : Int64
+  muted_ink : Int64
+  subtle_ink : Int64
+  accent_text : Int64
+  link_blue : Int64
+  code_ink : Int64
+  inline_bg : Int64
+  web_muted : Int64
+  web_text : Int64
+  web_subtle : Int64
+  comma : Bool
+  paths : Bool
+  found : Array[String]
+  text_face : Option[Int]
+  code_face : Option[Int]
+  serif : Bool
+  with_screens : Bool
+}
+
+struct TableCellsCache {
+  table : MdTable
+  env : TableCellEnv
+  rows_in : Array[Array[Array[MdInline]]]
+  cells_out : Array[Array[view::TrackCell]]
+  row_reusable : Array[Bool]
+  all_reusable : Bool
+}
+
+fn table_row_reusable(row : Array[Array[MdInline]], with_screens : Bool) -> Bool {
+  for cell in row {
+    if md_inlines_image(cell) || md_inlines_formula(cell) || md_link_kinds(cell, with_screens) != 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn table_cells_cache_find(kp : view::TracksKept) -> Option[TableCellsCache] {
+  let n = table_cells_kept.length()
+  for let mut i = n - 1; i >= 0; i = i - 1 {
+    if physical_equal(table_cells_kept[i].0, kp) {
+      let entry = table_cells_kept[i]
+      if i != n - 1 {
+        collections::arr_remove(table_cells_kept, i) |> ignore
+        table_cells_kept.push(entry)
+      }
+      return Some(entry.1)
+    }
+  }
+  Option::None
+}
+
+fn table_cells_cache_put(kp : view::TracksKept, c : TableCellsCache) -> Unit {
+  let n = table_cells_kept.length()
+  for let mut i = n - 1; i >= 0; i = i - 1 {
+    if physical_equal(table_cells_kept[i].0, kp) {
+      if i != n - 1 {
+        collections::arr_remove(table_cells_kept, i) |> ignore
+        table_cells_kept.push((kp, c))
+      } else {
+        table_cells_kept[i] = (kp, c)
+      }
+      return
+    }
+  }
+  if n >= 16 {
+    collections::arr_remove(table_cells_kept, 0) |> ignore
+  }
+  table_cells_kept.push((kp, c))
+}
+
+fn table_env_eq(a : TableCellEnv, b : TableCellEnv) -> Bool {
+  a.ty == b.ty &&
+  a.line_share == b.line_share &&
+  a.dark == b.dark &&
+  a.text_ink == b.text_ink &&
+  a.muted_ink == b.muted_ink &&
+  a.subtle_ink == b.subtle_ink &&
+  a.accent_text == b.accent_text &&
+  a.link_blue == b.link_blue &&
+  a.code_ink == b.code_ink &&
+  a.inline_bg == b.inline_bg &&
+  a.web_muted == b.web_muted &&
+  a.web_text == b.web_text &&
+  a.web_subtle == b.web_subtle &&
+  a.comma == b.comma &&
+  a.paths == b.paths &&
+  a.found == b.found &&
+  a.text_face == b.text_face &&
+  a.code_face == b.code_face &&
+  a.serif == b.serif &&
+  a.with_screens == b.with_screens
+}
+
+fn table_widths_extents(extents : Array[Array[view::TrackExtent]], avail : Double, fit : Bool, sp : (Double) -> Double) -> (Array[Double], Double) {
+  let cols = if extents.length() > 0 { extents[0].length() } else { 0 }
+  if cols == 0 {
+    return ([], 0.0)
+  }
+  let least = 4.0 * 13.0 + 24.0
+  let readable = (if fit { 4.0 } else { 14.0 }) * sp(13.0)
+  let mins = Array::make(cols, least)
+  let maxs = Array::make(cols, least)
+  for row in extents {
+    for k in 0..<cols {
+      let (lo, hi, images) = match collections::arr_get(row, k) {
+        Some(e) => (e.least, e.whole, e.wide)
+        Option::None => (0.0, 0.0, false)
+      }
+      let floor = if fit && !images { dmin(hi, readable) } else { dmax(lo, dmin(hi, readable)) }
+      let pad = table_cell_pad(k, cols)
+      if floor + pad.0 + pad.1 > mins[k] {
+        mins[k] = floor + pad.0 + pad.1
+      }
+      if hi + pad.0 + pad.1 > maxs[k] {
+        maxs[k] = hi + pad.0 + pad.1
+      }
+    }
+  }
+  let mut sum_min = 0.0
+  let mut sum_max = 0.0
+  for k in 0..<cols {
+    sum_min = sum_min + mins[k]
+    sum_max = sum_max + maxs[k]
+  }
+  let widths = if sum_max <= avail {
+    maxs
+  } else if sum_min >= avail {
+    mins
+  } else {
+    let ws = collections::arr_makei(cols, fn(k) {
+      dmath::round_half_up((mins[k] + (maxs[k] - mins[k]) * (avail - sum_min) / (sum_max - sum_min)))
+    })
+    let mut before = 0.0
+    for k in 0..<(cols - 1) {
+      before = before + ws[k]
+    }
+    ws[cols - 1] = avail - before
+    ws
+  }
+  let mut total = 0.0
+  for x in widths {
+    total = total + x
+  }
+  (widths, total)
+}
+
+fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_env? : () -> (Bool, Array[String], Option[Int], Option[Int], Bool), cell_with_screens? : Bool, cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
   let fit = match fit { Some(v2) => v2, None => false }
   let rows = match rows { Some(v2) => v2, None => Option::None }
   let across = match across { Some(v2) => v2, None => view::Scroll::across() }
   let cell_runs = match cell_runs { Some(v2) => v2, None => table_cell_runs }
+  let with_screens = match cell_with_screens { Some(v2) => v2, None => false }
   let typography = match typography { Some(v2) => v2, None => Option::None }
   let link_cards = match link_cards { Some(v2) => v2, None => Option::None }
   let on_link_shown = match on_link_shown { Some(v2) => v2, None => Option::None }
@@ -299,9 +451,129 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       let rows = [t.head]
       rows.extend(t.rows)
 
+      match (tracks_kept, cell_env) {
+        (Some(kp), Some(env_fn)) => {
+          let read_env = fn() -> TableCellEnv {
+            let (paths, found, text_face, code_face, serif) = env_fn()
+            let ty = match typography {
+              Some(f) => f()
+              Option::None => md_typography_default
+            }
+            let share = match line_share {
+              Some(f) => f()
+              Option::None => 0.0
+            }
+            let th = theme()
+            let p = th.p
+            let comma = comma_look()
+            let inline_bg = if comma { comma_ui::inline_code_ground(dark=th.dark) } else { 0L }
+            let wb = web()
+            let found_snap = if found.is_empty() {
+              []
+            } else {
+              collections::arr_map(found, fn(s) { s })
+            }
+            TableCellEnv::{
+              ty,
+              line_share: share,
+              dark: th.dark,
+              text_ink: p.text,
+              muted_ink: p.muted,
+              subtle_ink: p.subtle,
+              accent_text: p.accent_text,
+              link_blue: p.blue,
+              code_ink: p.code_ink,
+              inline_bg,
+              web_muted: wb.muted,
+              web_text: wb.text,
+              web_subtle: wb.subtle,
+              comma,
+              paths,
+              found: found_snap,
+              text_face,
+              code_face,
+              serif,
+              with_screens,
+            }
+          }
+          // Check cache and AST reusability before reading reactive env signals so pure image tables add no subscriptions.
+          let prev_opt = table_cells_cache_find(kp)
+          let mut env_opt : Option[TableCellEnv] = Option::None
+          match prev_opt {
+            Some(c) if c.all_reusable && physical_equal(c.table, t) && c.env.with_screens == with_screens => {
+              let env = read_env()
+              if table_env_eq(c.env, env) {
+                return c.cells_out
+              }
+              env_opt = Some(env)
+            }
+            _ => ()
+          }
+          let n_rows = rows.length()
+          let reusable : Array[Bool] = Array::with_capacity(n_rows)
+          let mut all_reusable = true
+          let mut any_reusable = false
+          for r in 0..<n_rows {
+            let row_ok = table_row_reusable(rows[r], with_screens)
+            reusable.push(row_ok)
+            if row_ok {
+              any_reusable = true
+            } else {
+              all_reusable = false
+            }
+          }
+          if any_reusable {
+            let env = match env_opt {
+              Some(e) => e
+              Option::None => read_env()
+            }
+            let same_env = match prev_opt {
+              Some(c) => table_env_eq(c.env, env)
+              Option::None => false
+            }
+            let ty = env.ty
+            let share = env.line_share
+            let head_look = table_words_look_line(true, ty.prose_scale, share, line_scale=ty.line_scale)
+            let body_look = table_words_look_line(false, ty.prose_scale, share, line_scale=ty.line_scale)
+            let runs_look = view::RunsLook::{ link: env.link_blue, pressed: alpha(env.link_blue, 0.14), code_ink: env.code_ink, code_ground: env.inline_bg, code_scale: (if env.comma { 0.92 } else { 0.9 }) * ty.code_scale, words: true, cjk: ty.text_cjk, code_cjk: ty.code_cjk }
+            let out : Array[Array[view::TrackCell]] = Array::with_capacity(n_rows)
+            for r in 0..<n_rows {
+              let row = rows[r]
+              let row_ok = reusable[r]
+              let reused = if row_ok && same_env {
+                match prev_opt {
+                  Some(c) if r < c.rows_in.length() && c.row_reusable[r] && c.rows_in[r] == row => Some(c.cells_out[r])
+                  _ => Option::None
+                }
+              } else {
+                Option::None
+              }
+              match reused {
+                Some(prev_row) => out.push(prev_row)
+                Option::None => {
+                  table_cells_rows_built.v += 1
+                  let look = if r == 0 { head_look } else { body_look }
+                  let built = collections::arr_map(row, fn(cell) -> view::TrackCell {
+                    match collections::opt_bind(cell_images, fn(f) { f(cell) }) {
+                      Some(images) => view::TrackCell::Wide(cell_images_node_width(images))
+                      None => view::TrackCell::Said(cell_runs(cell, r == 0), look, runs_look)
+                    }
+                  })
+                  out.push(built)
+                }
+              }
+            }
+            table_cells_cache_put(kp, TableCellsCache::{ table: t, env, rows_in: rows, cells_out: out, row_reusable: reusable, all_reusable })
+            return out
+          }
+        }
+        _ => ()
+      }
+
       // Read these once per conversion, only if a cell needs words.
       let mut looks : Option[(view::WordsLook, view::WordsLook, view::RunsLook)] = Option::None
       collections::arr_mapi(rows, fn(r, row) {
+        table_cells_rows_built.v += 1
         collections::arr_map(row, fn(cell) -> view::TrackCell {
           match collections::opt_bind(cell_images, fn(f) { f(cell) }) {
             // (a cell of images as wide as their row: Md::table's)
@@ -339,7 +611,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       }
     }, room, fn(extents, avail) {
       table_widths_worked.v += 1
-      table_widths(collections::arr_map(extents, fn(row) { collections::arr_map(row, fn(e) { (e.least, e.whole, e.wide) }) }), avail, fit, fn(x) {
+      table_widths_extents(extents, avail, fit, fn(x) {
         node_sp(outer, x)
       })
     }, kept?=tracks_kept)

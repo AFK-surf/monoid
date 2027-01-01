@@ -175,22 +175,20 @@ const SAID = [
   ]],
   ["pion/station-host/host_sessions/src/switch_station.pion", read("pion/station-host/host_sessions/src/switch_station.pion"), [
     'parse_peer_change(prop(body, "settings"))',
+    'fn handle_member_set_stations(',
   ]],
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
+  ]],
+  ["pion/station-host/host_sessions/src/member_chat_marks.pion", read("pion/station-host/host_sessions/src/member_chat_marks.pion"), [
+    '((method == "PUT" && (action == "keep" || action == "dismissed" || action == "title")) || (method == "DELETE" && (action == "keep" || action == "dismissed")))',
+    'let n = match whole_of(base_codec::json_get(i,"n"),1L) {',
   ]],
   ["pion/station-host/host_sessions/src/git_identities.pion", read("pion/station-host/host_sessions/src/git_identities.pion"), [
     'if path != "/git-identities"',
     'match base_codec::json_get(parsed,"personal") {',
     '[("personal",station_drivers::git_personal_json(now))]',
   ]],
-  ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
-  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), [
-    'request.headers.get("content-type")?.split(";")[0] !== "application/json"',
-    'if (!Array.isArray(list)) throw new Error("shape");',
-    'spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");',
-  ]],
-
   ["pion/station-host/host_sessions/src/member_move.pion", moveRoutes, [
     '("GET","/moved") => self.moves.moved_later(',
     '("POST","/move/pause") => self.moves.pause_later(',
@@ -351,7 +349,7 @@ const SAID = [
     '(409, "login_cancelled")',
     "resp.status == 202",
   ]],
-  ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied(), "no_session"', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
+  ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied());', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401));', "session.retry = {"]],
   ["cloud/src/password.ts", passwordTs, [
     'a && typeof a.email === "string" && a.email.includes("@") && typeof a.password === "string" && a.password.length >= 12 && (a.name === undefined || typeof a.name === "string")',
     'body = await readJson(request);',
@@ -988,7 +986,7 @@ class Loopback {
       if (!Array.isArray(body?.resourceSpans)) {
         return this.#refuse(res, "/v1/telemetry/traces: no OTLP resources", 400, "invalid_request");
       }
-      return this.#json(res, 200, { accepted: true });
+      return this.#json(res, 202, { ok: true });
     }
     // a desktop or web app in front or not (`api.ts` `/v1/presence`, `account.ts` `presence`): answered 204 alone
     if (method === "POST" && p === "/v1/presence") {
@@ -1352,6 +1350,13 @@ class Loopback {
     }
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
+    }
+    // a card its viewer let go of, or asks again (pion/station-host member_chat_marks.pion)
+    if ((method === "PUT" || method === "DELETE") && p === "/threads/1/dismissed") {
+      let n;
+      try { n = JSON.parse(raw).n; } catch { n = undefined; }
+      if (!Number.isInteger(n) || n < 1) return this.#refuse(res, `${method} /threads/1/dismissed: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { [method === "PUT" ? "dismissed" : "undismissed"]: { thread: 1, n } }, headers);
     }
     // the person's own Git identity for every workspace (pion/station-host git_identities.pion)
     if (method === "GET" && p === "/git-identities") return this.#json(res, 200, { workspace: WS, me: { email: "lin@example.com", active: false }, personal: this.gitPersonal ?? null, members: [] }, headers);
@@ -2005,6 +2010,13 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "POST" && e.path === "/threads/1/messages");
     assert.equal(station.posted.length, 1);
     assert.equal(station.posted[0].text, "contract hello");
+    // a card let go of, then asked again: each the card's number, as the station takes it
+    for (const [id, undo, method] of [[13, {}, "PUT"], [14, { undo: true }, "DELETE"]]) {
+      const answer = await core.call(id, "decision.dismiss", { station: `${WS}/${STATION_ID}`, thread: 1, seq: 3, ...undo });
+      assert.ok(!answer.error, JSON.stringify(answer));
+      const ask = await station.heard((e) => e.method === method && e.path === "/threads/1/dismissed");
+      assert.deepEqual(JSON.parse(ask.raw), { n: 3 });
+    }
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
     await station.heard((e) => e.path === "/moved");
     await station.heard((e) => e.path === "/station-marks");

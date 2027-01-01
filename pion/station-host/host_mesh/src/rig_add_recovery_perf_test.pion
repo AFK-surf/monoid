@@ -1,0 +1,437 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "sql_db"
+import "station_cloud"
+import "station_rig"
+import "station_sys"
+
+fn rarp_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn rarp_chain_genesis(payload : form::Json) -> String {
+  match form::json_field(Some(payload), "chain") {
+    Some(form::Json::Arr(xs)) if xs.length() > 0 => station_cloud::hash_of_entry(xs[0])
+    _ => ""
+  }
+}
+
+fn rarp_has_pin(payload : form::Json) -> Bool {
+  form::json_field(Some(payload), "pin") is Some(_)
+}
+
+fn rarp_pin_json(payload : form::Json) -> String {
+  match form::json_field(Some(payload), "pin") {
+    Some(v) => form::json_stringify(v)
+    None => ""
+  }
+}
+
+fn rarp_must_build(store : station_cloud::CloudStore, ws : String, rig_id : String, owner : String) -> String {
+  match build_rig_add_recovery_payload_in_store(store, ws, rig_id, owner, RM_SECS) {
+    Ok(Some(s)) => s
+    Ok(None) => panic("expected recovery payload")
+    Err(e) => panic("build_rig_add_recovery_payload_in_store failed: " + e)
+  }
+}
+
+fn rarp_parse(raw : String) -> form::Json {
+  match form::parse_json(raw) {
+    Ok(v) => v
+    Err(e) => panic("parse payload failed: " + e)
+  }
+}
+
+test "rig_add_recovery_perf: cache hits on repeated payloads and invalidates on pin write, update, and delete" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-cache")
+  let store = t.s0_store
+  let db_path = t.s0_dir + "/stillfail.db"
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+
+  let alice_rig_s = lp_seed(88)
+  let alice_rig_gen = lp_person_genesis("alice", alice_rig_s, "alice-rig-dev")
+  let alice_rig_hash = station_cloud::hash_of_entry(alice_rig_gen)
+  store.person_chains.push((alice_rig_hash, [alice_rig_gen]))
+  let pin_signed = rvp_sign_add(add_body, alice_rig_s)
+  let pin_signed_str = form::json_stringify(pin_signed)
+
+  let alice_rig2_s = lp_seed(89)
+  let alice_rig2_gen = lp_person_genesis("alice", alice_rig2_s, "alice-rig-dev-2")
+  let alice_rig2_hash = station_cloud::hash_of_entry(alice_rig2_gen)
+  store.person_chains.push((alice_rig2_hash, [alice_rig2_gen]))
+  let pin2_signed = rvp_sign_add(add_body, alice_rig2_s)
+  let pin2_signed_str = form::json_stringify(pin2_signed)
+
+  // 1. Pin-less row: 5 calls -> 1 miss + 4 hits, matching uncached output byte-for-byte.
+  match take_rig_add_in_store(store, t.ws, t.rig_id, "alice", ws_signed_str, None, RM_SECS) {
+    Ok(None) => ()
+    Ok(Some(p)) => panic("expected no pin initially, got: " + p)
+    Err((_, e)) => panic("take_rig_add_in_store failed: " + e)
+  }
+  clear_rig_adds_cache()
+  let (h0, m0) = rig_adds_cache_counts()
+  let p_nopin = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  for _ in 0..<4 {
+    rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == p_nopin, "cached pin-less payload matches")
+  }
+  let (h1, m1) = rig_adds_cache_counts()
+  rarp_assert(m1 - m0 == 1 && h1 - h0 == 4, "5 pin-less calls must yield 1 miss and 4 hits")
+  let j_nopin = rarp_parse(p_nopin)
+  rarp_assert(!rarp_has_pin(j_nopin), "pin-less payload must omit pin")
+  rarp_assert(rarp_chain_genesis(j_nopin) == station_cloud::hash_of_entry(t.a_gen), "pin-less payload uses bound alice chain")
+  set_rig_adds_cache_off(true)
+  rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == p_nopin, "pin-less payload matches cache-off byte-for-byte")
+  set_rig_adds_cache_off(false)
+
+  // 2. Write pin via `write_persisted_rig_add`: 0ms invalidation, then hits cache on repeats.
+  let (hp0, mp0) = rig_adds_cache_counts()
+  match write_persisted_rig_add(store, t.ws, t.rig_id, "alice", ws_signed, Some(pin_signed)) {
+    Ok(_) => ()
+    Err(e) => panic("write_persisted_rig_add failed: " + e.message)
+  }
+  let p_pin = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  let (hp1, mp1) = rig_adds_cache_counts()
+  rarp_assert(mp1 - mp0 == 1 && hp1 == hp0, "pin write must invalidate cache at 0ms")
+  for _ in 0..<4 {
+    rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == p_pin, "cached pinned payload matches")
+  }
+  let (hp2, mp2) = rig_adds_cache_counts()
+  rarp_assert(mp2 == mp1 && hp2 - hp1 == 4, "repeated pinned payload calls must hit cache")
+  let j_pin = rarp_parse(p_pin)
+  rarp_assert(rarp_pin_json(j_pin) == pin_signed_str, "pinned payload includes new pin")
+  rarp_assert(rarp_chain_genesis(j_pin) == alice_rig_hash, "pinned payload selects alice_rig_log")
+  set_rig_adds_cache_off(true)
+  rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == p_pin, "pinned payload matches cache-off byte-for-byte")
+  set_rig_adds_cache_off(false)
+
+  // 3. Direct SQL UPDATE of pin column invalidates immediately at 0ms.
+  let db = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.run("UPDATE rig_adds SET pin = ?1 WHERE ws = ?2 AND rig = ?3", [base_codec::json_str(pin2_signed_str), base_codec::json_str(t.ws), base_codec::json_str(t.rig_id)]) {
+    Ok(_) => ()
+    Err(e) => panic("update pin failed: " + e.message)
+  }
+  let _ = db.close()
+  let (hu0, mu0) = rig_adds_cache_counts()
+  let p_pin2 = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  let (hu1, mu1) = rig_adds_cache_counts()
+  rarp_assert(mu1 - mu0 == 1 && hu1 == hu0, "pin UPDATE must invalidate cache at 0ms")
+  let j_pin2 = rarp_parse(p_pin2)
+  rarp_assert(rarp_pin_json(j_pin2) == pin2_signed_str, "updated pin visible immediately")
+  rarp_assert(rarp_chain_genesis(j_pin2) == alice_rig2_hash, "updated pin selects alice_rig2_log")
+  set_rig_adds_cache_off(true)
+  rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == p_pin2, "updated pinned payload matches cache-off byte-for-byte")
+  set_rig_adds_cache_off(false)
+
+  // 4. Delete row via `delete_persisted_rig_add_if_no_pin`: 0ms invalidation -> Ok(None).
+  rh_sql(t, "UPDATE rig_adds SET pin = NULL WHERE ws = ?1 AND rig = ?2")
+  let _ = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  let (hd0, md0) = rig_adds_cache_counts()
+  match delete_persisted_rig_add_if_no_pin(store, t.ws, t.rig_id) {
+    Ok(dropped) => rarp_assert(dropped, "pin-less row must be deleted")
+    Err(e) => panic("delete_persisted_rig_add_if_no_pin failed: " + e)
+  }
+  match build_rig_add_recovery_payload_in_store(store, t.ws, t.rig_id, "alice", RM_SECS) {
+    Ok(None) => ()
+    Ok(Some(s)) => panic("expected Ok(None) after delete, got: " + s)
+    Err(e) => panic("unexpected err after delete: " + e)
+  }
+  let (hd1, md1) = rig_adds_cache_counts()
+  rarp_assert(md1 - md0 == 1 && hd1 == hd0, "delete must invalidate cache at 0ms")
+  rarp_assert(read_persisted_rig_add_pin(store, t.ws, t.rig_id) == None, "deleted row has no pin")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_add_recovery_perf: legacy rig_adds table without pin column falls back cleanly and caches" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-legacy")
+  let store = t.s0_store
+  let db_path = t.s0_dir + "/stillfail.db"
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+
+  let db = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, rig))") {
+    Ok(_) => ()
+    Err(e) => panic("create legacy rig_adds failed: " + e.message)
+  }
+  match db.run("INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3)", [base_codec::json_str(t.ws), base_codec::json_str(t.rig_id), base_codec::json_str(ws_signed_str)]) {
+    Ok(_) => ()
+    Err(e) => panic("insert legacy rig_adds failed: " + e.message)
+  }
+  let _ = db.close()
+
+  clear_rig_adds_cache()
+  let (h0, m0) = rig_adds_cache_counts()
+  let rows = match read_persisted_rig_adds_for_ws(store, t.ws) {
+    Ok(m) => m
+    Err(e) => panic("legacy read_persisted_rig_adds_for_ws failed: " + e)
+  }
+  rarp_assert(rows.get(t.rig_id) == Some(ws_signed_str), "legacy table body readable")
+  rarp_assert(read_persisted_rig_add_pin(store, t.ws, t.rig_id) == None, "legacy table has no pin")
+  let payload_raw = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  let (h1, m1) = rig_adds_cache_counts()
+  rarp_assert(m1 - m0 == 1 && h1 - h0 == 2, "legacy table read must cache body+empty pins")
+  let payload = rarp_parse(payload_raw)
+  rarp_assert(!rarp_has_pin(payload), "legacy payload omits pin")
+  rarp_assert(rarp_chain_genesis(payload) == station_cloud::hash_of_entry(t.a_gen), "legacy payload selects bound alice chain")
+  set_rig_adds_cache_off(true)
+  rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == payload_raw, "legacy payload matches cache-off byte-for-byte")
+  set_rig_adds_cache_off(false)
+
+  // Forward migration adds `pin` column and invalidates the cached legacy entry at 0ms.
+  let pin_seed = lp_seed(91)
+  let pin_signed = rvp_sign_add(add_body, pin_seed)
+  let pin_signed_str = form::json_stringify(pin_signed)
+  let db2 = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db2.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT") { Ok(_) => (); Err(e) => panic(e.message) }
+  match db2.run("UPDATE rig_adds SET pin = ?1 WHERE ws = ?2 AND rig = ?3", [base_codec::json_str(pin_signed_str), base_codec::json_str(t.ws), base_codec::json_str(t.rig_id)]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = db2.close()
+  rarp_assert(read_persisted_rig_add_pin(store, t.ws, t.rig_id) == Some(pin_signed_str), "migrated pin visible immediately")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_add_recovery_perf: chain_for_rig_add_in_store skips unrelated genesis subs with zero verify calls" {
+  let bob_keys : Map[String, Bool] = Map::new()
+  let chains : Array[(String, Array[form::Json])] = []
+  let mut bob0_hash = ""
+  for i in 0..<10 {
+    let sub = "bob-" + i.to_string()
+    let seed = lp_seed(100 + i)
+    let pub_hex = lp_pub_hex(seed)
+    bob_keys.set(pub_hex, true)
+    let gen = lp_person_genesis(sub, seed, "bob-dev-" + i.to_string())
+    let h = station_cloud::hash_of_entry(gen)
+    if i == 0 {
+      bob0_hash = h
+      rarp_assert(person_chain_genesis_sub([gen]) == Some("bob-0"), "genesis sub parsed for bob-0")
+    }
+    chains.push((h, [gen]))
+  }
+  // Edge cases: empty chain, missing sub, and non-string sub return None so they fail open to `person_fold`.
+  rarp_assert(person_chain_genesis_sub([]) == None, "empty chain returns None")
+  rarp_assert(person_chain_genesis_sub([form::Json::Obj([("body", form::Json::Obj([]))])]) == None, "missing sub returns None")
+  rarp_assert(person_chain_genesis_sub([form::Json::Obj([("body", form::Json::Obj([("sub", form::Json::Num(42.0))]))])]) == None, "non-string sub returns None")
+
+  let alice_bound_s = lp_seed(201)
+  let alice_bound_pub = lp_pub_hex(alice_bound_s)
+  let alice_bound_key = "ed25519:" + alice_bound_pub
+  let alice_bound_gen = lp_person_genesis("alice", alice_bound_s, "alice-bound")
+  let alice_bound_hash = station_cloud::hash_of_entry(alice_bound_gen)
+
+  let alice_other_s = lp_seed(202)
+  let alice_other_pub = lp_pub_hex(alice_other_s)
+  let alice_other_key = "ed25519:" + alice_other_pub
+  let alice_other_gen = lp_person_genesis("alice", alice_other_s, "alice-other")
+  let alice_other_hash = station_cloud::hash_of_entry(alice_other_gen)
+
+  chains.push((alice_bound_hash, [alice_bound_gen]))
+  chains.push((alice_other_hash, [alice_other_gen]))
+
+  // Counts: [bob, alice_bound, alice_other, other].
+  let counts : Array[Int] = [0, 0, 0, 0]
+  let reset = fn() -> Unit {
+    counts[0] = 0
+    counts[1] = 0
+    counts[2] = 0
+    counts[3] = 0
+  }
+  let verify_fn = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    let kh = base_codec::hex_encode(key)
+    if bob_keys.contains(kh) {
+      counts[0] = counts[0] + 1
+    } else if kh == alice_bound_pub {
+      counts[1] = counts[1] + 1
+    } else if kh == alice_other_pub {
+      counts[2] = counts[2] + 1
+    } else {
+      counts[3] = counts[3] + 1
+    }
+    if alg == "Ed25519" { crypto::ed25519_verify(key, msg, sig) } else { false }
+  }
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/rarp-chains", fs.as_fs(), verify_fn=Some(verify_fn))
+  store.set_person_chains(chains)
+
+  // 1. bound_genesis hits alice_bound directly.
+  reset()
+  match chain_for_rig_add_in_store(store, "alice", alice_bound_key, Some(alice_bound_hash)) {
+    Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_bound_hash, "bound_genesis hit returns alice_bound")
+    None => panic("expected alice_bound")
+  }
+  rarp_assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 0 && counts[3] == 0, "bound_genesis hit: 0 bob verifies, 1 alice_bound verify")
+
+  // 2a. bound_genesis is alice_bound (same owner, wrong key) -> hits cache (0 extra verifies), falls back to alice_other (1 verify).
+  reset()
+  match chain_for_rig_add_in_store(store, "alice", alice_other_key, Some(alice_bound_hash)) {
+    Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "bound_genesis mismatch falls back to alice_other")
+    None => panic("expected alice_other")
+  }
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 1 && counts[3] == 0, "bound_genesis mismatch: 0 bob verifies, alice_bound hits cache, alice_other verified once")
+
+  // 2b. bound_genesis is bob-0 (wrong owner) -> skipped with 0 verify calls; alice_bound and alice_other hit cache.
+  reset()
+  match chain_for_rig_add_in_store(store, "alice", alice_other_key, Some(bob0_hash)) {
+    Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "wrong-owner bound_genesis falls back to alice_other")
+    None => panic("expected alice_other for bob-0 bound_genesis")
+  }
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 0 && counts[3] == 0, "wrong-owner bound_genesis: 0 bob verifies, cached alice chains")
+
+  // 3. No bound_genesis -> skips all 10 bob chains with 0 verify calls and selects alice_other.
+  reset()
+  match chain_for_rig_add_in_store(store, "alice", alice_other_key, None) {
+    Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "no bound_genesis selects alice_other")
+    None => panic("expected alice_other with None bound_genesis")
+  }
+  // alice_bound and alice_other are now cached in `store.person_fold_cache`: 0 verify calls on repeat.
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 0 && counts[3] == 0, "repeat no bound_genesis hits person_fold_cache with 0 verifies")
+}
+
+test "rig_add_recovery_perf: person_fold_cache hits across 20 recovery payload builds and rejects tampered middle entry" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-pfold-cache")
+  let verify_calls : Array[Int] = [0]
+  let verify_fn = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    verify_calls[0] = verify_calls[0] + 1
+    if alg == "Ed25519" { crypto::ed25519_verify(key, msg, sig) } else { false }
+  }
+  let store = station_cloud::CloudStore::open(t.s0_dir, t.s0_store.fs, verify_fn=Some(verify_fn))
+  let alice_key = "ed25519:" + lp_pub_hex(t.alice_s)
+  let alice_gen_h = station_cloud::hash_of_entry(t.a_gen)
+  // Build a 3-entry personal chain (genesis + 2 ws statements) so there is a real middle entry.
+  let (e1, b1) = lp_person_say("alice", t.alice_s, t.a_gen, t.a_gen, 1L, t.ws, "open", [], None, "s1")
+  let b1_h = station_rules_bridge::body_hash(b1)
+  let (e2, _) = lp_person_say("alice", t.alice_s, t.a_gen, e1, 2L, t.ws, "close", [], b1_h, "s2")
+  let single_chain : Array[form::Json] = [t.a_gen]
+  store.set_person_chains([(alice_gen_h, single_chain)])
+
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+  match take_rig_add_in_store(store, t.ws, t.rig_id, "alice", ws_signed_str, None, RM_SECS) {
+    Ok(None) => ()
+    Ok(Some(p)) => panic("expected no pin, got: " + p)
+    Err((_, e)) => panic("take_rig_add_in_store failed: " + e)
+  }
+
+  // 20 consecutive recovery payload builds must trigger exactly 1 Ed25519 chain verification.
+  verify_calls[0] = 0
+  let first = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  rarp_assert(verify_calls[0] == 1, "first build verifies 1-entry chain once, got: " + verify_calls[0].to_string())
+  for _ in 0..<19 {
+    rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == first, "cached payload identical")
+  }
+  rarp_assert(verify_calls[0] == 1, "20 builds must trigger exactly 1 verify, got: " + verify_calls[0].to_string())
+
+  // 3-entry chain caches cleanly; tampering its middle entry must miss cache and be rejected.
+  let chain3 : Array[form::Json] = [t.a_gen, e1, e2]
+  store.set_person_chains([(alice_gen_h, chain3)])
+  verify_calls[0] = 0
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_some(), "valid 3-entry chain accepted")
+  let calls_after_valid = verify_calls[0]
+  rarp_assert(calls_after_valid > 0, "valid 3-entry chain verified")
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_some(), "repeat 3-entry chain hits cache")
+  rarp_assert(verify_calls[0] == calls_after_valid, "repeat 3-entry chain triggers 0 extra verifies")
+
+  let tampered_mid = match e1 {
+    form::Json::Obj(fs) => {
+      let next : Array[(String, form::Json)] = []
+      for kv in fs {
+        if kv.0 == "sig" {
+          next.push(("sig", form::Json::Str("00")))
+        } else {
+          next.push(kv)
+        }
+      }
+      form::Json::Obj(next)
+    }
+    _ => panic("expected object entry")
+  }
+  let tampered_chain : Array[form::Json] = [t.a_gen, tampered_mid, e2]
+  store.set_person_chains([(alice_gen_h, tampered_chain)])
+  verify_calls[0] = 0
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_none(), "tampered middle entry must be rejected")
+  rarp_assert(verify_calls[0] > 0, "tampered middle entry must miss cache and re-verify")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_add_recovery_perf: drop_rig_add_if_matches skips write tx when pin is cached non-empty" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-drop-pin")
+  let store = t.s0_store
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+  let pin_seed = lp_seed(95)
+  let pin_signed = rvp_sign_add(add_body, pin_seed)
+
+  // Pinned row: drop_rig_add_if_matches returns Ok(false) without advancing rig_adds_write_gen.
+  match write_persisted_rig_add(store, t.ws, t.rig_id, "alice", ws_signed, Some(pin_signed)) {
+    Ok(_) => ()
+    Err(e) => panic("write_persisted_rig_add failed: " + e.message)
+  }
+  let wg_pinned = sql_db::rig_adds_write_gen()
+  match drop_rig_add_if_matches_in_store(store, t.ws, t.rig_id, ws_signed_str, RM_SECS) {
+    Ok(dropped) => rarp_assert(!dropped, "pinned row must not be dropped")
+    Err(e) => panic("drop_rig_add_if_matches_in_store failed on pinned row: " + e)
+  }
+  rarp_assert(sql_db::rig_adds_write_gen() == wg_pinned, "pinned row must not trigger rig_adds write tx")
+
+  // Unpinned matching row: still deleted and advances rig_adds_write_gen.
+  rh_sql(t, "UPDATE rig_adds SET pin = NULL WHERE ws = ?1 AND rig = ?2")
+  let wg_unpinned = sql_db::rig_adds_write_gen()
+  match drop_rig_add_if_matches_in_store(store, t.ws, t.rig_id, ws_signed_str, RM_SECS) {
+    Ok(dropped) => rarp_assert(dropped, "unpinned matching row must be dropped")
+    Err(e) => panic("drop_rig_add_if_matches_in_store failed on unpinned row: " + e)
+  }
+  rarp_assert(sql_db::rig_adds_write_gen() > wg_unpinned, "unpinned delete must advance rig_adds_write_gen")
+  rarp_assert(read_persisted_rig_add(store, t.ws, t.rig_id).is_ok(), "post-delete read succeeds")
+  match read_persisted_rig_add(store, t.ws, t.rig_id) {
+    Ok(None) => ()
+    _ => panic("deleted row must be absent")
+  }
+  rm_cleanup_dir(t.s0_dir)
+}

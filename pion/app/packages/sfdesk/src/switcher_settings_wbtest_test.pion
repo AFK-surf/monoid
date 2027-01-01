@@ -113,13 +113,13 @@ test "⌘K's 后台任务 of the chat open and the lists' foot's 运行中 none 
     let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
     sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
   }
-  let job = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j1")), ("station", codec::Json::String("ws1/st1"))]))
+  let job = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j1")), ("name", codec::Json::String("j1")), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/st1"))]))
   let group = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("g1")), ("head", codec::Json::String("Willow · 1")), ("jobs", codec::Json::Array([job]))]))
   let src = sfbase::made_source(topic=fn(name, _) {
     if name == "longJobs" { Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([group]))]))) } else { Option::None }
   })
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" }
-  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }))
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }))
   let jobs = fn() { collections::arr_iter(switcher_offered(src, w, true)).any(fn(o) { o.id == "chat.jobs" }) }
   hide([])
   let before = (jobs(), foot_jobs_of(src, fn() { Some(w) }), open_jobs_any(src, w))
@@ -146,7 +146,7 @@ test "后台任务 beside a chat whose workspace's org hid jobs: asked to open b
     asked.push(name)
     done(Ok(codec::Json::Null))
   })
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }
   asked.clear()
   side_tab_open(src, r, "jobs")
   let said = asked.copy()

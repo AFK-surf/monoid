@@ -1,0 +1,35 @@
+// Tests for `slack_toggle.pion` single-point API base validation and frozen external Wasm caching.
+
+import "crypto"
+import "station_sys"
+
+test "slack_toggle_freezes_external_wasm_and_validates_api_base" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-slack-toggle-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let path = dir + "/ext.wasm"
+  let payload = "fake-verified-wasm-bytes".to_bytes()
+  let sha = crypto::sha256_hex(payload)
+  assert(station_sys::write_file_atomic(path, payload, mode=384), "write temp wasm")
+  let cache : Mutex[SlackWasmCache] = Mutex::new(SlackWasmCache::{
+    loaded: false,
+    ok: false,
+    bytes: Bytes::new(0).to_imm(),
+    err: "",
+  })
+  match load_builtin_slack_wasm_cached(cache, Some(path), sha) {
+    Ok(b) => assert(b.to_string() == "fake-verified-wasm-bytes", "initial external wasm bytes")
+    Err(e) => panic("expected initial external wasm load ok: " + e)
+  }
+  // Remove external file after first load: frozen cache MUST still return the verified bytes.
+  let _ = station_sys::unlink(path)
+  match load_builtin_slack_wasm_cached(cache, Some(path), sha) {
+    Ok(b) => assert(b.to_string() == "fake-verified-wasm-bytes", "frozen external wasm after deletion")
+    Err(e) => panic("expected frozen external wasm after deletion: " + e)
+  }
+  // API base validation boundary.
+  assert(resolve_slack_api_base(None) == Ok("https://slack.com/api"), "None resolves to official Slack API")
+  assert(resolve_slack_api_base(Some("   ")) == Ok("https://slack.com/api"), "blank resolves to official Slack API")
+  assert(resolve_slack_api_base(Some("http://127.0.0.1:1234/api/")) == Ok("http://127.0.0.1:1234/api"), "loopback normalized")
+  assert(resolve_slack_api_base(Some("https://evil.example.com/api")).is_err(), "non-loopback rejected")
+}

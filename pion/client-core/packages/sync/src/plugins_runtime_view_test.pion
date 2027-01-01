@@ -2,6 +2,7 @@
 // real manifest regression (3 repo manifests), and `PluginsView`/`PluginView` shape conformance.
 
 import "base_codec"
+import "core_bus"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
 import "present"
@@ -73,36 +74,37 @@ test "plugin_runtime_of matches proto::parse_manifest for all 3 repo runtime man
       None => panic(tc.0 + " missing contributes.runtime")
     }
     let got = match plugin_runtime_of(tc.1, PRV_GRANTED) {
-      Some(j) => j
+      Some(r) => r
       None => panic(tc.0 + " plugin_runtime_of returned None")
     }
-    let got_label = match base_codec::json_get(got, "label") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    prv_must(got_label == want.label, tc.0 + " label mismatch: " + got_label)
-    let got_framing = match base_codec::json_get(got, "framing") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    prv_must(got_framing == want.framing, tc.0 + " framing mismatch: " + got_framing)
-    let got_tr : Array[String] = []
-    for x in pv_arr(base_codec::json_get(got, "transports")) { got_tr.push(pv_str(Some(x))) }
-    prv_must(got_tr == want.transports, tc.0 + " transports mismatch")
-    let got_caps : Array[String] = []
-    for x in pv_arr(base_codec::json_get(got, "capabilities")) { got_caps.push(pv_str(Some(x))) }
-    prv_must(got_caps == want.capabilities, tc.0 + " capabilities mismatch")
+    prv_must(got.label == Some(want.label), tc.0 + " label mismatch")
+    prv_must(got.framing == want.framing, tc.0 + " framing mismatch: " + got.framing)
+    prv_must(got.transports.items.to_array() == want.transports, tc.0 + " transports mismatch")
+    prv_must(got.capabilities.items.to_array() == want.capabilities, tc.0 + " capabilities mismatch")
 
     let read = prv_read_with(parsed.id, tc.1, PRV_GRANTED)
-    prv_must(present::conforms_shape("PluginsView", plugins_value("st-example", read, PRV_VIEWER, 0L)), tc.0 + " PluginsView conforms")
-    prv_must(present::conforms_shape("PluginView", plugin_value("st-example", read, PRV_VIEWER, parsed.id)), tc.0 + " PluginView conforms")
+    let lv = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
+    let iv = match plugin_value("st-example", read, PRV_VIEWER, parsed.id) {
+      Some(v) => v
+      None => panic(tc.0 + " plugin_value returned None")
+    }
+    let lv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugins(lv)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad list json") }
+    let iv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugin(iv)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad item json") }
+    prv_must(present::conforms_shape("PluginsView", lv_j), tc.0 + " PluginsView conforms")
+    prv_must(present::conforms_shape("PluginView", iv_j), tc.0 + " PluginView conforms")
   }
 }
 
 test "plugin_runtime_of uses contributes.provider defaults and matches parse_manifest edge cases" {
   let m = prv_manifest("\"label\":\"Example SSE\",\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\",\"usage\",\"tools\",\"mcp\"]")
   let rt = match plugin_runtime_of(m, PRV_GRANTED) {
-    Some(j) => j
+    Some(r) => r
     None => panic("expected Some(runtime)")
   }
-  prv_must(match base_codec::json_get(rt, "label") { Some(base_codec::Json::Str(s)) => s == "Example SSE"; _ => false }, "label preserved")
-  prv_must(base_codec::json_stringify(base_codec::json_get(rt, "transports").unwrap_or(base_codec::json_null())) == "[\"http_sse\"]", "transports preserved")
-  prv_must(match base_codec::json_get(rt, "framing") { Some(base_codec::Json::Str(s)) => s == "sse"; _ => false }, "framing sse")
-  prv_must(base_codec::json_stringify(base_codec::json_get(rt, "capabilities").unwrap_or(base_codec::json_null())) == "[\"cancel\",\"usage\",\"tools\",\"mcp\"]", "capabilities preserved")
+  prv_must(rt.label == Some("Example SSE"), "label preserved")
+  prv_must(rt.transports.items.to_array() == ["http_sse"], "transports preserved")
+  prv_must(rt.framing == "sse", "framing sse")
+  prv_must(rt.capabilities.items.to_array() == ["cancel", "usage", "tools", "mcp"], "capabilities preserved")
 
   // Duplicate transports/capabilities are rejected identically to plugin_proto::parse_manifest.
   let dup_tr = prv_manifest("\"transports\":[\"http_sse\",\"http_sse\"]")
@@ -112,10 +114,10 @@ test "plugin_runtime_of uses contributes.provider defaults and matches parse_man
 
   // Omitted optional fields default to stdio + ndjson + [].
   let dflt = match plugin_runtime_of(prv_manifest(""), PRV_GRANTED) {
-    Some(j) => j
+    Some(r) => r
     None => panic("expected default runtime")
   }
-  prv_must(base_codec::json_stringify(dflt) == "{\"transports\":[\"stdio\"],\"framing\":\"ndjson\",\"capabilities\":[]}", "default runtime: " + base_codec::json_stringify(dflt))
+  prv_must(dflt.label.is_none() && dflt.transports.items.to_array() == ["stdio"] && dflt.framing == "ndjson" && dflt.capabilities.items.length() == 0, "default runtime")
 
   // Consistent with plugin_proto::parse_manifest: framing="sse" with stdio is accepted when parse_manifest accepts it.
   let sse_stdio = prv_manifest("\"transports\":[\"stdio\"],\"framing\":\"sse\"")
@@ -177,10 +179,15 @@ test "plugins_read_of extracts first provider apiIssue code onto PluginRuntime" 
     None => panic("expected PluginsRead")
   }
   prv_must(read.api_issues.get(e.id) == Some("api_alpha_disabled"), "first provider apiIssue picked")
-  let list_v = plugins_value("st-example", read, PRV_VIEWER, 0L)
-  let item_v = plugin_value("st-example", read, PRV_VIEWER, e.id)
-  prv_must(present::conforms_shape("PluginsView", list_v), "PluginsView conforms with apiIssue")
-  prv_must(present::conforms_shape("PluginView", item_v), "PluginView conforms with apiIssue")
-  let rt = base_codec::json_get(item_v, "runtime").unwrap_or(base_codec::json_null())
-  prv_must(pv_str(base_codec::json_get(rt, "apiIssue")) == "api_alpha_disabled", "PluginView runtime.apiIssue set")
+  let list_v = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
+  let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) {
+    Some(v) => v
+    None => panic("expected PluginView")
+  }
+  let lv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugins(list_v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad list json") }
+  let iv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugin(item_v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad item json") }
+  prv_must(present::conforms_shape("PluginsView", lv_j), "PluginsView conforms with apiIssue")
+  prv_must(present::conforms_shape("PluginView", iv_j), "PluginView conforms with apiIssue")
+  let api_issue = match item_v.runtime { Some(r) => r.api_issue; None => None }
+  prv_must(api_issue == Some("api_alpha_disabled"), "PluginView runtime.apiIssue set")
 }

@@ -107,7 +107,7 @@ test "a code pasted back: 完成 comes in once a code is typed, Enter sends it a
   let tt = u16_case(fn(root) {
     login_step_card_node(root, fn() { "Claude Code" }, fn(c) {
       login_active_node(c, fn() { true }, fn(x, _) {
-        login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step("打开登录页", false, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest.mbt:105:9-112:10@stillfail")
+        login_paste_node(x, fn() { [LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false }] }, fn() { LoginStep::{ ..u16_step("打开登录页", false, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest.mbt:105:9-112:10@stillfail")
       })
     }, loc="src/sfbase/login_step_card_node_wbtest.mbt:103:5-114:7@stillfail")
   })
@@ -140,7 +140,7 @@ test "a login's step under way, and 完成 while its code is sent: a spinner alo
       sf::set_comma_look(comma)
       login_step_card_node(root, fn() { "Claude Code" }, fn(c) {
         login_active_node(c, fn() { true }, fn(x, _) {
-          login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step(open, true, [], fn() { }), external: true, last: false, busy: under_way.get() } }, field, fn() { sent.get() }, fn(_) { }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+          login_paste_node(x, fn() { [LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false }] }, fn() { LoginStep::{ ..u16_step(open, true, [], fn() { }), external: true, last: false, busy: under_way.get() } }, field, fn() { sent.get() }, fn(_) { }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
         })
       }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
     })
@@ -168,7 +168,8 @@ test "a login's step under way, and 完成 while its code is sent: a spinner alo
         (collections::arr_filter(t.glyphs_shown(), fn(g) { holds((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) }).length(), shapes, arcs)
       }
       let rest = drawn()
-      if (rest.1 > 0) != (label == open) { panic("\{tag}: \{rest.1} shapes at rest: its ↗ missing, or one it has not") }
+      // (in Comma's look the step is a button of the card's foot, its words alone)
+      if (rest.1 > 0) != (label == open && !comma) { panic("\{tag}: \{rest.1} shapes at rest: its ↗ missing, or one it has not") }
       asked.set(true)
       steady(tag)
       let at_work = drawn()
@@ -195,7 +196,7 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
         sf::set_dark(Some(dark))
         login_step_card_node(root, fn() { "Claude Code" }, fn(c) {
           login_active_node(c, fn() { true }, fn(x, _) {
-            login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step("打开登录页", true, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+            login_paste_node(x, fn() { [LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false }] }, fn() { LoginStep::{ ..u16_step("打开登录页", true, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
           })
         }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
       }, theme=sf::ui_theme_now)
@@ -208,14 +209,17 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
         panic("expected solid step button label ink \{want_on_primary} (comma=\{comma} dark=\{dark}), got \{open_words.length()}")
       }
       let (ox, oy, _, oh) = (open_words[0].x, open_words[0].y, open_words[0].w, open_words[0].h)
+      // (Comma's: at its card's foot, as low and as round as every waiting card's button)
+      let step_h = if comma { sf::compact_button_height() } else { 32.0 }
+      let step_corner = 6.0
       let open_btn = collections::arr_filter(drawn0, fn(d) {
-        d.h >= 30.0 && d.h <= 34.0 && d.x <= ox && d.x + d.w >= ox && d.y <= oy && d.y + d.h >= oy + oh && d.ground == want_primary
+        (d.h - step_h).abs() <= 2.0 && d.x <= ox && d.x + d.w >= ox && d.y <= oy && d.y + d.h >= oy + oh && d.ground == want_primary
       })
       if !(open_btn.length() == 1) {
         panic("expected solid step button ground \{want_primary} (comma=\{comma} dark=\{dark}), got \{open_btn.length()}")
       }
-      if comma && !(open_btn[0].radius == sf::comma_control_corner) {
-        panic("expected Comma step button corner \{dmath::format_double_shortest(sf::comma_control_corner)} (dark=\{dark}), got \{dmath::format_double_shortest(open_btn[0].radius)}")
+      if comma && !(open_btn[0].radius == step_corner) {
+        panic("expected Comma step button corner \{dmath::format_double_shortest(step_corner)} (dark=\{dark}), got \{dmath::format_double_shortest(open_btn[0].radius)}")
       }
       let (tx, ty, _, th) = collections::opt_unwrap(t.rect_of(sf::t("web-main.logins.pasteCode")))
       let box_opt = collections::arr_filter(drawn0, fn(d) {
@@ -283,6 +287,127 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
     }
   }
   sf::set_dark(Option::None)
+  sf::set_comma_look(false)
+}
+
+///|
+/// Where the card round `title` is drawn: the least of what has a corner round the title's words.
+fn u16_card_at(title : String) -> (Double, Double, Double, Double) {
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let words = collections::arr_filter(drawn, fn(d) { d.words == title })
+  if words.length() != 1 { panic("\{words.length()} titles \{title}") }
+  let (x, y, w, h) = (words[0].x, words[0].y, words[0].w, words[0].h)
+  let mut at = (0.0, 0.0, 0.0, 0.0)
+  for d in drawn {
+    if d.words == "" && d.radius >= 12.0 && d.x <= x && d.y <= y && d.x + d.w >= x + w && d.y + d.h >= y + h && (at.2 == 0.0 || d.w < at.2) {
+      at = (d.x, d.y, d.w, d.h)
+    }
+  }
+  if at.2 == 0.0 { panic("no card round \{title}") }
+  at
+}
+
+///|
+test "a login's card that waits in a chat, in Comma's look: 16 from each edge to its words, and what calls it off in words at its foot's end while it waits, a step to do or none" {
+  let cancel = sf::t("android-misc.signin.cancel")
+  let line = "登录页在 github.com"
+  // (a step and a way out, a way out alone, a step alone, neither)
+  for c in [(true, true), (false, true), (true, false), (false, false)] {
+    for phone in [false, true] {
+      let (stepped, off) = c
+      let cancelled = signals::signal(0)
+      let pressed = signals::signal(0)
+      let tag = "step=\{stepped} off=\{off} phone=\{phone}"
+      let t = u16_case(w=if phone { 358.0 } else { 900.0 }, fn(root) {
+        sf::set_comma_look(true)
+        login_step_card_node(root, fn() { "在 Willow 上登录 gh" }, cancel?=if off { Some((fn() { false }, fn() { cancelled.set(cancelled.get() + 1) })) } else { Option::None }, fn(c) {
+          login_active_node(c, fn() { false }, fn(x, _) {
+            login_lines_node(x, fn() { [LoginSaid::{ words: line, red: false, busy: false, last: !stepped }] }, fn() { "" }, fn() {
+              if stepped { Some(u16_step("在浏览器里登录", true, [sf::menu_item_of("复制链接", fn() { })], fn() { pressed.set(pressed.get() + 1) })) } else { Option::None }
+            }, fn(_) { })
+          })
+        }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+      })
+      t.run_for(ui::move_most_ms)
+      let (x, y, w, h) = u16_card_at("在 Willow 上登录 gh")
+      let near = fn(what : String, a : Double, b : Double, off_by : Double) {
+        if (a - b).abs() > off_by { panic("\{tag}: \{what} at \{dmath::format_double_shortest(a)}, not \{dmath::format_double_shortest(b)}") }
+      }
+      near("its width", w, if phone { 358.0 } else { ask_card_most }, 0.01)
+      let title = collections::opt_unwrap(t.rect_of("在 Willow 上登录 gh"))
+      near("its title's start", title.0, x + 16.0, 0.01)
+      near("its line's start", collections::opt_unwrap(t.rect_of(line)).0, x + 16.0, 0.01)
+      // (its words stand 2 to 4 in from their line's edges)
+      near("its title's top", title.1, y + 14.0, 0.01)
+      if t.query(.Button, label=sf::t("web-main.logins.cancelWhat")) is Some(_) { panic("\{tag}: an ×") }
+      if (t.query(.Button, label=cancel) is Some(_)) != off { panic("\{tag}: what calls it off there: \{!off}") }
+      let step = t.query(.Button, label="在浏览器里登录")
+      if (step is Some(_)) != stepped { panic("\{tag}: its step there: \{!stepped}") }
+      match step {
+        Some(b) => {
+          near("its button's start", b.rect.0, x + 16.0, 0.01)
+          near("its button's foot", b.rect.1 + b.rect.3, y + h - 16.0, 0.01)
+          t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
+          if pressed.get() != 1 { panic("\{tag}: its step pressed \{pressed.get()} times") }
+        }
+        Option::None => ()
+      }
+      if off {
+        let b = t.get(.Button, label=cancel).rect
+        near("the end of what calls it off", b.0 + b.2, x + w - 16.0, 0.01)
+        t.tap(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+        if cancelled.get() != 1 { panic("\{tag}: called off \{cancelled.get()} times") }
+      }
+      if !stepped {
+        let words = collections::opt_unwrap(t.rect_of(if off { cancel } else { line }))
+        near("its last words' foot", words.1 + words.3, y + h - 13.0, 3.01)
+      }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic("\{tag}: \{faults.join("\n")}") }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "a login's card that waits: its step pressed by the keyboard turns plain with the keyboard's focus still on it, and a focus elsewhere is left there" {
+  let done = signals::signal(false)
+  let pressed = signals::signal(0)
+  let t = u16_case(fn(root) {
+    sf::set_comma_look(true)
+    login_step_card_node(root, fn() { "GitHub CLI" }, cancel=(fn() { false }, fn() { }), fn(c) {
+      login_active_node(c, fn() { false }, fn(x, _) {
+        login_lines_node(x, fn() { [] }, fn() { "" }, fn() {
+          Some(u16_step("在浏览器里登录", !done.get(), [], fn() {
+            pressed.set(pressed.get() + 1)
+            done.set(true)
+          }))
+        }, fn(_) { })
+      })
+    }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let focus = fn(label : String) {
+    t.ctx().ask_action(t.get(.Button, label=label).id, .Focus)
+    t.draw()
+    tree.focus_to(tree.focused_now().0, visible=true) |> ignore
+    t.draw()
+  }
+  focus("在浏览器里登录")
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if pressed.get() != 1 { panic("Enter pressed it \{pressed.get()} times") }
+  let on = fn(label : String) { collections::opt_map(t.focused(), fn(f) { f.id }) == Some(t.get(.Button, label=label).id) }
+  if !on("在浏览器里登录") { panic("the focus lost as its button turned plain") }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if pressed.get() != 2 { panic("Enter again pressed it \{pressed.get()} times in all") }
+  let cancel = sf::t("android-misc.signin.cancel")
+  focus(cancel)
+  done.set(false)
+  t.run_for(ui::move_most_ms)
+  if !on(cancel) { panic("the focus taken from \{cancel}") }
   sf::set_comma_look(false)
 }
 

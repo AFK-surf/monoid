@@ -176,7 +176,7 @@ pub fn first_window(tall : Double) -> Int {
 
 ///|
 /// The least height a row the core counts in a chat's window has, in points: a fact still.fail says, a line of its own
-/// after another (34 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; a message of a person's
+/// after another (30 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; a message of a person's
 /// or an agent's joined to the one before 55 and 57, with its author's name 71 and 81), measured in the Tester. Rows the core does not count (a day's line, what an agent is at) only add to what is laid out above.
 /// chat_window_wbtest.mbt holds it.
 // moved to 00_init_order.pion: chat_row_least
@@ -198,7 +198,7 @@ pub fn chat_first_window(tall : Double) -> Int {
 ///|
 /// How many of a chat's messages more its page asks for (`chat.older`'s `rows`) once the reader has moved it off its
 /// end and less than a screen of it is laid out above what shows, or while what it lays out does not fill its window,
-/// the core having more (chat_list.mbt chat_short_above): at least 680 points at chat_row_least, what a fling at its
+/// the core having more (chat_list.mbt chat_short_above): at least 600 points at chat_row_least, what a fling at its
 /// fastest goes in the frames the core's answer takes, a frame on a Mac (chat_window_wbtest.mbt measures it).
 // moved to 00_init_order.pion: chat_grow_rows
 
@@ -630,7 +630,7 @@ pub fn open_listed(view : ChatsView) -> Unit {
           station: item.station,
           session: item.session,
           title: item.title,
-          station_name: item.station_name,
+          station_name: item.station_name, chat_id: item.id,
         }))
         return
       }
@@ -1203,8 +1203,10 @@ pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
 /// Whether `item`'s row is chat `r`'s: by its agent or its id, and a chat asked for here also by the key it went by
 /// before its station made it (`clientKey`), the key the page opened as it was sent keeps.
 pub fn row_is(item : ChatItem, r : ChatRef) -> Bool {
-  r.station == item.station &&
-  (r.session == item.session || r.session == item.id || (item.client_key != "" && r.session == item.client_key))
+  if r.station != item.station { return false }
+  if item.client_key != "" && (r.chat_id == item.client_key || r.session == item.client_key) { return true }
+  if r.chat_id != "" && item.id != "" && r.chat_id != item.id { return false }
+  r.session == item.session || r.session == item.id
 }
 
 ///|
@@ -1388,9 +1390,10 @@ pub fn long_jobs_every_asked(ws : String) -> collections::OrderedMap[String, cod
 /// How many are left up long in the workspace (the `longJobs` topic): the viewer's own and the others' (`otherCount`),
 /// so that what shows them says all of it.
 pub fn long_jobs(src : Source, w : Workspace) -> Int {
-  let value = src.topic("longJobs", long_jobs_asked(w.id)).get().value
-  collections::arr_fold(settings::items(value, "groups"), 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() }) +
-  settings::number(value, "otherCount").to_int()
+  guard long_jobs_view_of(src.topic("longJobs", long_jobs_asked(w.id)).get().value) is Some(v) else { return 0 }
+  let mut n = v.other_count.unwrap_or(0L).to_int()
+  for g in v.groups.items { n += g.jobs.items.length() }
+  n
 }
 
 ///|
@@ -1410,37 +1413,27 @@ pub fn long_jobs_read(v : view::View, src : Source, workspace : () -> Option[Wor
 /// How one left up long (a row of the `longJobs` topic) is stopped: the core's call, its params and what they name
 /// (for `core_doing`): a job's `job.stop`, a simulator's or a view's as its `stop` says (`screen.close`,
 /// `screen.endView`).
-pub fn long_stop(station : String, job : Option[codec::Json]) -> (String, codec::Json, Array[(String, String)]) {
-  match settings::field(job, "stop") {
-    stop if (match stop { Some(codec::Json::Object(_)) => true, _ => false }) => {
+pub fn long_stop(station : String, job : Option[core_bus::TypedJob]) -> (String, codec::Json, Array[(String, String)]) {
+  if job is Some(j) {
+    if j.stop is Some(s) {
       let on : Array[(String, String)] = [("station", station)]
-      if settings::text(stop, "screen") != "" {
-        on.push(("screen", settings::text(stop, "screen")))
-      }
-      if settings::text(stop, "terminal") != "" {
-        on.push(("terminal", settings::text(stop, "terminal")))
-      }
-      if settings::text(stop, "view") != "" {
-        on.push(("view", settings::text(stop, "view")))
-      }
+      if s.screen is Some(v) && v != "" { on.push(("screen", v)) }
+      if s.terminal is Some(v) && v != "" { on.push(("terminal", v)) }
+      if s.view is Some(v) && v != "" { on.push(("view", v)) }
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      for kv in on {
-        m.set(kv.0, codec::Json::String(kv.1))
-      }
-      (settings::text(stop, "call"), codec::Json::Object(m), on)
-    }
-    _ => {
-      let id = settings::text(job, "id")
-      ("job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])), [("station", station), ("id", id)])
+      for kv in on { m.set(kv.0, codec::Json::String(kv.1)) }
+      return (s.call, codec::Json::Object(m), on)
     }
   }
+  let id = match job { Some(j) => j.id; None => "" }
+  ("job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])), [("station", station), ("id", id)])
 }
 
 ///|
 /// Whether those left up long light the rail's bell (the `longJobs` topic's `lit`: one it has not shown yet, and the
 /// bell lit by them).
 pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
-  settings::flag(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value, "lit")
+  match long_jobs_view_of(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value) { Some(v) => v.lit; None => false }
 }
 
 ///|
@@ -1451,17 +1444,19 @@ pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
 /// one of those told gone meanwhile tells nothing more, one not among them does.
 pub fn long_jobs_shown(v : view::View, src : Source, w : Workspace, shown : () -> Bool) -> Unit {
   // (the ids told last while they light it)
-  let told : signals::Ref[Array[codec::Json]] = signals::ref_new([])
+  let told : signals::Ref[Array[String]] = signals::ref_new([])
   v.reacts(fn() {
     if !shown() { return Option::None }
-    let rows = src.topic("longJobs", long_jobs_asked(w.id)).get().value
-    if settings::flag(rows, "lit") { Some(settings::field(rows, "ids").unwrap_or(codec::Json::Array([]))) } else { Option::None }
+    match long_jobs_view_of(src.topic("longJobs", long_jobs_asked(w.id)).get().value) {
+      Some(lv) => if lv.lit { Some(lv.ids.items.to_array()) } else { Option::None }
+      _ => Option::None
+    }
   }, fn(lit) {
     match lit {
-      Some(ids) => {
-        let now = match ids { .Array(xs) => xs, _ => [] }
+      Some(now) => {
         if now.length() > 0 && collections::arr_all(now, fn(id) { told.v.contains(id) }) { return }
         told.v = now
+        let ids = codec::Json::Array(collections::arr_map(now, fn(s) { codec::Json::String(s) }))
         let seen = codec::Json::Object(collections::ordered_map_from_array([(w.id, ids)]))
         signals::untracked(fn() { (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("jobsSeen", seen)])), answer_unread) })
       }

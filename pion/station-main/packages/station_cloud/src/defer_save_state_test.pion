@@ -1,0 +1,234 @@
+// Zero-sleep deterministic unit tests for `CloudStore` deferred `save_state()` coalescing,
+// flush-before-reload safety, write-error dirty retention, and immediate `CLOSE_REMOVED` / 404 persistence.
+
+struct CountingMemCloudFs {
+  files : Map[String, String]
+  cloud_path : String
+  writes : AtomicInt
+  fail_writes : AtomicInt
+}
+
+fn CountingMemCloudFs::new(cloud_path : String) -> CountingMemCloudFs {
+  CountingMemCloudFs::{
+    files: Map::new(),
+    cloud_path: cloud_path,
+    writes: AtomicInt::new(0),
+    fail_writes: AtomicInt::new(0),
+  }
+}
+
+fn CountingMemCloudFs::as_fs(self : CountingMemCloudFs) -> CloudFs {
+  CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      if p == self.cloud_path {
+        if self.fail_writes.load() != 0 {
+          return Err("injected disk full")
+        }
+        let _ = self.writes.fetch_add(1)
+      }
+      self.files.set(p, text)
+      Ok(())
+    },
+    remove_file: fn(p : String) -> Result[Unit, String] {
+      self.files.remove(p)
+      Ok(())
+    },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match self.files.get(from) {
+        Some(v) => {
+          self.files.remove(from)
+          self.files.set(to, v)
+          Ok(())
+        }
+        None => Err("ENOENT: " + from)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { self.files.contains(p) },
+    with_lock: None,
+  }
+}
+
+test "defer_save_state coalesces repeated save_state calls into one write and retains dirty on error" {
+  let data = "/d-defer"
+  let sp = state_path(data)
+  let mfs = CountingMemCloudFs::new(sp)
+  let fs = mfs.as_fs()
+  assert_true(write_state(data, sample_cloud_state("ws_defer_1"), fs).is_ok())
+  let store = CloudStore::open(data, fs)
+  mfs.writes.store(0)
+
+  store.defer_save_state = true
+  for i in 0..<5 {
+    match store.state {
+      Some(st) => st.name = "node-" + i.to_string()
+      None => panic("expected state")
+    }
+    assert_true(store.save_state().is_ok())
+  }
+  assert_true(store.pending_save_state)
+  assert_true(mfs.writes.load() == 0)
+  match store.state {
+    Some(st) => assert_true(st.name == "node-4")
+    None => panic("expected state")
+  }
+
+  // Write failure during flush keeps pending_save_state set and clears defer_save_state.
+  mfs.fail_writes.store(1)
+  assert_true(store.flush_deferred_save_state().is_err())
+  assert_true(!store.defer_save_state)
+  assert_true(store.pending_save_state)
+  assert_true(mfs.writes.load() == 0)
+
+  // Retry succeeds with exactly one write of the final state; a second flush writes zero times.
+  mfs.fail_writes.store(0)
+  assert_true(store.flush_deferred_save_state().is_ok())
+  assert_true(!store.defer_save_state)
+  assert_true(!store.pending_save_state)
+  assert_true(mfs.writes.load() == 1)
+  let persisted = match read_state(data, fs) {
+    Ok(Some(st)) => st
+    _ => panic("expected persisted cloud.json")
+  }
+  assert_true(persisted.name == "node-4")
+
+  assert_true(store.flush_deferred_save_state().is_ok())
+  assert_true(mfs.writes.load() == 1)
+
+  // Mutating away and back to the persisted state skips the disk write on flush.
+  let saved_name = persisted.name
+  store.defer_save_state = true
+  match store.state {
+    Some(st) => {
+      st.name = "transient"
+      assert_true(store.save_state().is_ok())
+      st.name = saved_name
+      assert_true(store.save_state().is_ok())
+    }
+    None => panic("expected state")
+  }
+  assert_true(store.flush_deferred_save_state().is_ok())
+  assert_true(mfs.writes.load() == 1)
+}
+
+test "reload_state_if_changed and reload flush pending_save_state before reading disk" {
+  let data = "/d-reload-flush"
+  let sp = state_path(data)
+  let mfs = CountingMemCloudFs::new(sp)
+  let fs = mfs.as_fs()
+  assert_true(write_state(data, sample_cloud_state("ws_rf_1"), fs).is_ok())
+  let store = CloudStore::open(data, fs)
+  mfs.writes.store(0)
+
+  // Case 1: reload_state_if_changed flushes pending state and never clobbers memory with stale disk bytes.
+  store.defer_save_state = true
+  match store.state {
+    Some(st) => st.name = "unsaved-if-changed"
+    None => panic("expected state")
+  }
+  assert_true(store.save_state().is_ok())
+  assert_true(store.pending_save_state)
+  mfs.fail_writes.store(1)
+  assert_true(!store.reload_state_if_changed())
+  assert_true(store.pending_save_state)
+  match store.state {
+    Some(st) => assert_true(st.name == "unsaved-if-changed")
+    None => panic("expected state")
+  }
+  mfs.fail_writes.store(0)
+  assert_true(!store.reload_state_if_changed())
+  assert_true(!store.defer_save_state)
+  assert_true(!store.pending_save_state)
+  assert_true(mfs.writes.load() == 1)
+  match store.state {
+    Some(st) => assert_true(st.name == "unsaved-if-changed")
+    None => panic("expected state")
+  }
+  match read_state(data, fs) {
+    Ok(Some(st)) => assert_true(st.name == "unsaved-if-changed")
+    _ => panic("expected flushed disk state after reload_state_if_changed")
+  }
+
+  // Case 2: reload() flushes pending state before reading cloud.json from disk.
+  store.defer_save_state = true
+  match store.state {
+    Some(st) => st.name = "unsaved-full-reload"
+    None => panic("expected state")
+  }
+  assert_true(store.save_state().is_ok())
+  mfs.fail_writes.store(1)
+  assert_true(!store.reload())
+  assert_true(store.pending_save_state)
+  match store.state {
+    Some(st) => assert_true(st.name == "unsaved-full-reload")
+    None => panic("expected state")
+  }
+  mfs.fail_writes.store(0)
+  assert_true(store.reload())
+  assert_true(!store.defer_save_state)
+  assert_true(!store.pending_save_state)
+  assert_true(mfs.writes.load() == 2)
+  match store.state {
+    Some(st) => assert_true(st.name == "unsaved-full-reload")
+    None => panic("expected state")
+  }
+  match read_state(data, fs) {
+    Ok(Some(st)) => assert_true(st.name == "unsaved-full-reload")
+    _ => panic("expected flushed disk state after reload")
+  }
+}
+
+test "CLOSE_REMOVED and HTTP 404 bypass defer_save_state and persist removal immediately" {
+  let seed = must_hex(test_station_seed)
+  let key = match StationKey::from_seed(seed) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+
+  let data = "/d-rm-now"
+  let sp = state_path(data)
+  let mfs = CountingMemCloudFs::new(sp)
+  let fs = mfs.as_fs()
+  assert_true(write_state(data, sample_cloud_state("ws_rm_now"), fs).is_ok())
+  let store = CloudStore::open(data, fs)
+  let client = PresenceClient::new(store, key)
+  mfs.writes.store(0)
+
+  store.defer_save_state = true
+  let phase = client.on_close(Some(CLOSE_REMOVED), "removed", 2000L, 5000L)
+  assert_true(phase is PresencePhase::Removed)
+  assert_true(!store.defer_save_state)
+  assert_true(!store.pending_save_state)
+  assert_true(mfs.writes.load() == 1)
+  match read_state(data, fs) {
+    Ok(Some(st)) => {
+      assert_true(st.removed_at == Some(2000L))
+      assert_true(st.removed_code == Some(CLOSE_REMOVED))
+    }
+    _ => panic("expected removed cloud.json persisted immediately on CLOSE_REMOVED")
+  }
+
+  let data404 = "/d-rm-404"
+  let sp404 = state_path(data404)
+  let mfs404 = CountingMemCloudFs::new(sp404)
+  let fs404 = mfs404.as_fs()
+  assert_true(write_state(data404, sample_cloud_state("ws_rm_404"), fs404).is_ok())
+  let store404 = CloudStore::open(data404, fs404)
+  let client404 = PresenceClient::new(store404, key)
+  mfs404.writes.store(0)
+
+  store404.defer_save_state = true
+  let phase404 = client404.on_http_error(404, 2001L, 5001L)
+  assert_true(phase404 is PresencePhase::Removed)
+  assert_true(!store404.defer_save_state)
+  assert_true(!store404.pending_save_state)
+  assert_true(mfs404.writes.load() == 1)
+  match read_state(data404, fs404) {
+    Ok(Some(st)) => {
+      assert_true(st.removed_at == Some(2001L))
+      assert_true(st.removed_code == Some(404))
+    }
+    _ => panic("expected removed cloud.json persisted immediately on 404")
+  }
+}

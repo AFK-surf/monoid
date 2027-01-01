@@ -410,3 +410,48 @@ test "panel_search_input_node: hovering the text field child lights the containe
   set_dark(Option::None)
   if fails.length() > 0 { panic(fails.join("; ")) }
 }
+
+///|
+test "panel_search_input_node: optional h controls box and clear button height reactively" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    set_comma_look(comma)
+    let f = ui::Field::new(text="gpt")
+    let h_sig = signals::signal(34.0)
+    let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=400.0, platform=0, loc="src/controls/search_input_node_wbtest.pion@ui")
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      root.box(fn(b) {
+        b.width(.Is(Some(300.0)), loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+        panel_search_input_node(b, f, fn() { "搜索模型" }, h=fn() { h_sig.get() }, loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+      }, loc="src/controls/search_input_node_wbtest.pion@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.draw()
+    for want in [34.0, 44.0] {
+      h_sig.set(want)
+      t.run_for(ui::move_most_ms)
+      let (fx, fy, fw, fh) = t.get(.TextField, label="搜索模型").rect
+      let boxes = collections::arr_filter(t.drawn_rects(), fn(r) {
+        (r.3 - want).abs() <= 0.5 && r.2 > 100.0 && r.0 <= fx && r.0 + r.2 >= fx + fw && r.1 <= fy + 0.5 && r.1 + r.3 >= fy + fh - 0.5
+      })
+      if boxes.is_empty() {
+        fails.push("comma=\{comma} h=\{want}: missing search container of height \{want}")
+      }
+      let (_, ky, kw, kh) = t.get(.Button, label=t("web-pages.drive.pickClear")).rect
+      if (kw - want).abs() > 0.5 || (kh - want).abs() > 0.5 {
+        fails.push("comma=\{comma} h=\{want}: clear button \{kw}x\{kh} != \{want}x\{want}")
+      }
+      let dots = collections::arr_filter(t.drawn_rect_corners(), fn(r) {
+        (r.2 - search_clear_dot).abs() < 0.5 && (r.3 - search_clear_dot).abs() < 0.5
+      })
+      if dots.length() != 1 {
+        fails.push("comma=\{comma} h=\{want}: expected 1 clear dot, got \{dots.length()}")
+      } else if (dots[0].1 + dots[0].3 / 2.0 - (ky + kh / 2.0)).abs() > 0.5 {
+        fails.push("comma=\{comma} h=\{want}: clear dot not vertically centered")
+      }
+    }
+  }
+  set_comma_look(false)
+  if fails.length() > 0 { panic(fails.join("; ")) }
+}

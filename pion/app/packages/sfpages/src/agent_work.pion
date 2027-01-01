@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "settings"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -37,8 +37,8 @@ fn open_work(src : sfbase::Source, params : collections::OrderedMap[String, code
 
 ///|
 /// Whether agent card `card` says something in the background or a checklist.
-fn work_has(card : Option[codec::Json]) -> Bool {
-  settings::items(card, "tasks").length() > 0 || settings::items(card, "plan").length() > 0
+fn work_has(card : Option[core_bus::TypedAgentCardView]) -> Bool {
+  match card { Some(c) => c.tasks.items.length() > 0 || c.plan.items.length() > 0; _ => false }
 }
 
 ///|
@@ -54,10 +54,10 @@ fn work_has(card : Option[codec::Json]) -> Bool {
 /// (work_mark_node).
 fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], close : () -> Unit) -> Unit {
   let src = src.owned_by(v)
-  let now = fn() { src.topic("agentCard", params).get().value }
+  let now = fn() { sfbase::agent_card_view_of(src.topic("agentCard", params).get().value) }
   // (none left: the panel closes, what it showed last kept as it goes, not closed group by group under it; while the
   // core has said no card (not yet, or none any more), nothing, as ever)
-  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[core_bus::TypedAgentCardView]] = signals::ref_new(Option::None)
   let card = fn() {
     let now = now()
     match now {
@@ -85,16 +85,28 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
       close()
     }
   })
-  let tasks = fn() { settings::items(card(), "tasks") }
-  let plan = fn() { settings::items(card(), "plan") }
+  let tasks = fn() { match card() { Some(c) => c.tasks.items.to_array(); _ => [] } }
+  let plan = fn() { match card() { Some(c) => c.plan.items.to_array(); _ => [] } }
   v.show(fn() { work_has(card()) }, fn(b) {
     sf::style_node(b, fn() { work_box() }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { tasks().length() > 0 }, fn(g) {
-      sf::panel_group_node(g, fn() { tasks().length().to_string() }, fn(rows) { rows.each(tasks, fn(t) { settings::text(Some(t), "id") }, fn(row, task) { work_task_node(row, src, task) }, loc="src/sfpages/agent_work.pion@stillfail") }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.background") }, fn() { work_head_words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
+      sf::panel_group_node(
+        g,
+        fn() { tasks().length().to_string() },
+        fn(rows) {
+          rows.each(tasks, fn(t) { t.id }, fn(row, task) {
+            work_task_node(row, src, task)
+          }, loc="src/sfpages/agent_work.pion@stillfail")
+        },
+        lead=fn(l) {
+          sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.background") }, fn() { work_head_words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
+        },
+        loc="src/sfpages/agent_work.pion@stillfail",
+      )
     }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { tasks().length() > 0 && plan().length() > 0 }, fn(r) { sf::panel_rule_node(r, loc="src/sfpages/agent_work.pion@stillfail") }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { plan().length() > 0 }, fn(g) {
-      sf::panel_group_node(g, fn() { settings::text(card(), "planText") }, fn(p) {
+      sf::panel_group_node(g, fn() { match card() { Some(c) => c.plan_text.unwrap_or(""); _ => "" } }, fn(p) {
         p.box(fn(l) {
           sf::style_node(l, fn() { sf::panel_words_in_node(l).then(work_plan()) }, loc="src/sfpages/agent_work.pion@stillfail")
           plan_node(l, plan)
@@ -108,29 +120,28 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
 ///|
 /// A task of the background's in `row` (each's: a box of no padding of its own, so its way in and out is all of it),
 /// as `task` says it now: its kind's chip, what it is, for how long it has run, read again each whole second.
-fn work_task_node(row : view::View, src : sfbase::Source, task : signals::Signal[codec::Json]) -> Unit {
-  let tv = fn() { Some(task.get()) }
+fn work_task_node(row : view::View, src : sfbase::Source, task : signals::Signal[core_bus::TypedCardTask]) -> Unit {
   row.box(fn(r) {
     sf::style_node(r, fn() { sf::panel_words_in_node(r).then(work_task()) }, loc="src/sfpages/agent_work.pion@stillfail")
-    let tick = steps_seconds(r, src, signals::untracked(fn() { settings::number(tv(), "since") }), minute_past_hour=true)
+    let tick = steps_seconds(r, src, task.untracked().since.to_double(), minute_past_hour=true)
     r.box(fn(k) {
       sf::style_node(k, fn() { work_kind_column() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
       k.shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       k.box(fn(chip) {
         sf::style_node(chip, fn() { work_kind_chip() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
-        sf::words_node(chip, fn() { settings::text(tv(), "kindText") }, fn() { work_kind }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
+        sf::words_node(chip, fn() { task.get().kind_text }, fn() { work_kind }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       }, loc="src/sfpages/agent_work.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
-    sf::words_node(r, fn() { settings::text(tv(), "text") }, fn() { work_task_words }, loc="src/sfpages/agent_work.pion@stillfail")
+    sf::words_node(r, fn() { task.get().text }, fn() { work_task_words }, loc="src/sfpages/agent_work.pion@stillfail")
     .grow(.Is(1.0), loc="src/sfpages/agent_work.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/agent_work.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
     sf::words_node(r, fn() {
       tick() |> ignore
-      sfbase::elapsed((src.now)() - settings::number(tv(), "since"))
+      sfbase::elapsed((src.now)() - task.get().since.to_double())
     }, fn() { work_elapsed }, loc="src/sfpages/agent_work.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
@@ -209,14 +220,13 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
   let lead = match lead { Some(v) => v, None => "" }
   let smallest = match smallest { Some(v) => v, None => false }
 
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
-  let (card_topic, card_params) = agent_card_ask(station, key)
-  let card = fn() { src.topic(card_topic, card_params).get().value }
-  let mark = fn() { settings::text(card(), "workMark") }
-  let count = fn() { settings::text(card(), "workMarkCount") }
-  let running = fn() { settings::items(card(), "tasks").length() > 0 }
+  let (card_topic, params) = agent_card_ask(station, key)
+  let card = fn() { sfbase::agent_card_of(src.topic(card_topic, params).get().value) }
+  let mark = fn() { card().work_mark.unwrap_or("") }
+  let count = fn() { card().work_mark_count.unwrap_or("") }
+  let running = fn() { card().tasks.items.length() > 0 }
   let label = fn() {
-    match settings::text(card(), "workLine") {
+    match card().work_line.unwrap_or("") {
       "" => mark()
       line => line
     }
@@ -243,9 +253,9 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
     // (its forms a row of their own that leaves them out as it would its own parts: work_mark's; the first in its
     // row to give way)
     o.row(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").fits(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_work.pion@stillfail").shrink(.Is(work_mark_gives), loc="src/sfpages/agent_work.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-    if smallest {
-      let rest = link.unwrap_or(words)
-      form(o, 0, fn() { count() != "" }, fn(p) {
+    let rest = link.unwrap_or(words)
+    let compact = fn(drop : Int) {
+      form(o, drop, fn() { count() != "" }, fn(p) {
         p.pick(running, fn(i, at_work) {
           if at_work {
             spokes(i)
@@ -255,21 +265,14 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
         }, loc="src/sfpages/agent_work.pion@stillfail")
         sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       })
+    }
+    if smallest {
+      compact(0)
       o.show(fn() { count() == "" }, fn(w) { work_mark_whole(w, form, spokes, mark, card, words, hot, link) }, loc="src/sfpages/agent_work.pion@stillfail")
       return
     }
-    let rest = link.unwrap_or(words)
     work_mark_whole(o, form, spokes, mark, card, words, hot, link)
-    form(o, -1, fn() { count() != "" }, fn(p) {
-      p.pick(running, fn(i, at_work) {
-        if at_work {
-          spokes(i)
-        } else {
-          sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-        }
-      }, loc="src/sfpages/agent_work.pion@stillfail")
-      sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-    })
+    compact(-1)
   }, loc="src/sfpages/agent_work.pion@stillfail")
 }
 
@@ -279,13 +282,13 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
 
 ///|
 /// work_mark_node's whole form: 后台 4 · 2/6, its counts alone where it has not the room; the first to leave its row.
-fn work_mark_whole(o : view::View, form : (view::View, Int, () -> Bool, (view::View) -> Unit) -> Unit, spokes : (view::View) -> Unit, mark : () -> String, card : () -> Option[codec::Json], words : ui::TextStyle, hot : ui::TextStyle, link : Option[ui::TextStyle]) -> Unit {
+fn work_mark_whole(o : view::View, form : (view::View, Int, () -> Bool, (view::View) -> Unit) -> Unit, spokes : (view::View) -> Unit, mark : () -> String, card : () -> core_bus::TypedAgentCardView, words : ui::TextStyle, hot : ui::TextStyle, link : Option[ui::TextStyle]) -> Unit {
   let rest = link.unwrap_or(words)
   form(o, work_mark_drop, fn() { true }, fn(p) {
     spokes(p)
     sf::words_node(p, mark, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail")
     .shorter(.By(fn() {
-      let counts = settings::text(card(), "workMarkShort")
+      let counts = card().work_mark_short.unwrap_or("")
       if counts != "" && counts != mark() {
         [counts]
       } else {

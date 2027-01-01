@@ -651,7 +651,7 @@ fn map_of(j : base_codec::Json) -> Map[String,base_codec::Json] {
 
 // What was sent of the chat, kept with the step it went to, so that its rest goes from there after a restart.
 fn sent_fields(sent : Sent, usage : Bool, letters : Bool, thread_mentions : Bool = false, rows_body : Bool = false) -> Array[(String,base_codec::Json)] {
-  [("letters",base_codec::json_bool(letters)),("rowsBody",base_codec::json_bool(rows_body)),("threadMentions",base_codec::json_bool(thread_mentions)),("sent",base_codec::json_obj([("entries",json_map_obj(sent.entries)),("letters",json_map_obj(sent.letters)),("usage",json_map_obj(sent.usage)),("given",base_codec::json_arr(sent.given))])),("usage",base_codec::json_bool(usage))]
+  [("held",base_codec::json_bool(true)),("letters",base_codec::json_bool(letters)),("rowsBody",base_codec::json_bool(rows_body)),("threadMentions",base_codec::json_bool(thread_mentions)),("sent",base_codec::json_obj([("entries",json_map_obj(sent.entries)),("letters",json_map_obj(sent.letters)),("usage",json_map_obj(sent.usage)),("given",base_codec::json_arr(sent.given))])),("usage",base_codec::json_bool(usage))]
 }
 
 fn sent_of(meta : base_codec::Json) -> Sent {

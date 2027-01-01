@@ -10,7 +10,7 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
   let ev = match self.station_events(st) { Some(events) => events; None => return false }
   let raced = cut >= 0L && ev.revisions.since(th, cut)
   let mut counts_only = false
-  let summary = if !requested && (raced || ev.revisions.changed.contains(th) || attachment_versions(view) != (0L, 0L)) {
+  let summary = if !requested && (raced || ev.revisions.changed.contains(th.to_int64()) || attachment_versions(view) != (0L, 0L)) {
     match self.page_summary(st, th) {
       Some((held, last)) => {
         if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) {
@@ -29,13 +29,17 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
     None => return false
   }
   match read {
-    Some(n) => {
+    Some(n64) => {
       let key = rr_mark_key(st, th)
-      let confirmed = self.read_recovery.confirmed_reads.get(key).unwrap_or(0)
-      if n >= confirmed {
-        self.read_recovery.confirmed_reads.set(key, n)
-        let held = self.read_recovery.held_reads.get(rr_thread_key(st, th)).unwrap_or(0)
-        self.viewer_marks.reads.set(key, if held > n { held } else { n })
+      let confirmed = self.read_recovery.get_confirmed_i64(key).unwrap_or(0L)
+      if n64 >= confirmed {
+        self.set_confirmed_read_i64(st, th.to_int64(), n64)
+        let rk = rr_thread_key(st, th)
+        let opt = match self.optimistic_read_target(rk) { Some(x) => x.to_int64(); None => -1L }
+        let held = self.read_recovery.get_held_i64(rk).unwrap_or(-1L)
+        let queued = self.read_recovery.get_queued_i64(rk).unwrap_or(-1L)
+        let mp = { let a = if held > queued { held } else { queued }; if opt > a { opt } else { a } }
+        let _ = self.viewer_marks.confirm_read_preserving_pending_i64(st, th.to_int64(), n64, min_pending=mp)
       }
     }
     None => ()
@@ -153,11 +157,27 @@ fn ClientCore::summaries_owed(self : ClientCore, st : String) -> Array[Int] {
 
 /// A station is reached again: its stream opened, or its link came back under the same stream. Each failed read is
 /// asked for once, and one still out is told, so its own failure asks once more.
-fn ClientCore::station_reached_again(self : ClientCore, st : String) -> Unit {
+fn ClientCore::station_reached_again_no_bump(self : ClientCore, st : String) -> Unit {
+  self.send_parked_reads(st)
   for key in self.read_recovery.summary_due.keys() {
     if key.starts_with(st + "\u{01}") && self.read_recovery.summary_due.get(key) is Some(r) && r.sent { r.reached = true }
   }
   for th in self.summaries_owed(st) { self.reread_owed_summary(st, th) }
+}
+
+pub fn ClientCore::station_reached_again(self : ClientCore, st : String) -> Unit {
+  self.bump_read_reconnect_gen(st)
+  self.clear_station_net_backoff(st)
+  self.station_reached_again_no_bump(st)
+}
+
+/// Single stream-open entry point (P1-2): bumps `reconnect_gen` ONCE before `retry_open_chats_on_stream_open`
+/// sends any PUT so a synchronous 429 on that PUT never misclassifies the same open as a new reconnect.
+fn ClientCore::on_station_stream_opened_reads(self : ClientCore, st : String) -> Unit {
+  self.bump_read_reconnect_gen(st)
+  self.clear_station_net_backoff(st)
+  self.retry_open_chats_on_stream_open(st)
+  self.station_reached_again_no_bump(st)
 }
 
 /// Read a failed summary again on the station's idle lane: one at a time, after all its other work.

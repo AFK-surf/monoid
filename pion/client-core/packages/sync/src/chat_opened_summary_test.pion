@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -177,7 +178,7 @@ test "opened summary: column decisions agree with full records" {
   ] {
     let doc = if row.2 == "array" { "[]" } else { ("{'agents':[" + row.1 + "]" + row.2 + "}").replace("'", "\"") }
     om_run(c.db, "UPDATE chat SET json='" + doc + "' WHERE id='sub-2'")
-    om_run(c.db, "UPDATE chat SET (state,waiting,made)=(" + row.0 + ") WHERE id='sub-2'")
+    om_run(c.db, "UPDATE chat SET (state,waiting,made,led)=(" + row.0 + ",1) WHERE id='sub-2'")
     let pairs = [(CO_ST, "sub-2")]
     let key = CO_ST + "\u{1}sub-2"
     let lk = store::listed_target_key(CO_ST, "sub-2")
@@ -339,7 +340,7 @@ test "opened summary: SSE patches single targets including changed aliases" {
     let _ = pcb_ok(c.db.flush_soon())
     let start = sh.ran.length()
     let got = summary_read(c, parent)
-    for word in ["chat_opened", "FROM moved", "INDEXED BY chat_listed_id"] {
+    for word in ["chat_opened", "FROM moved", "MATERIALIZED"] {
       om_must(co_ran(sh, start, word) == 0, "SSE " + change.1 + " reread " + word)
     }
     let wanted = if change.3 { "" } else if change.1 == "elsewhere" { "run" } else { change.2 }
@@ -439,8 +440,8 @@ test "opened summary: sixteen point lookups and seventeen changes rebuild" {
     let start = sh.ran.length()
     om_must(summary_read(c, parent) == expected, "boundary bytes")
     if n == 16 {
-      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "INDEXED BY chat_listed_id") == 0, "point patch")
-    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0, "cold rebuild") }
+      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "c.id = k.value") > 0 && co_ran(sh, start, "MATERIALIZED") == 0, "point patch")
+    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start, "MATERIALIZED") > 0, "cold rebuild") }
   }
   sh.dispose()
 }
@@ -594,4 +595,232 @@ test "chatSubchats: one child told of makes one item again, the rest stay the ve
   // The list is compared with what was sent by reference first: an item made again is walked field by field.
   om_must(after.items.length() == 40 && kept == 39, "kept by reference: " + kept.to_string() + " of " + after.items.length().to_string())
   s.dispose()
+}
+
+test "opened summary: led=0 and NULL plain rows stay end-to-end equivalent with and without chat_summary_plain" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-unled-plain", 0)
+  let raw = [pack_child(2, led=true), pack_child(3, led=true)]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
+  let _ = c.db.flush_soon()
+  let plain_doc = "{\"id\":\"sub-2\",\"title\":\"Plain\",\"agents\":[]}"
+  let plain_doc_3 = plain_doc.replace("sub-2", "sub-3")
+  om_run(c.db, "UPDATE chat SET json='" + plain_doc + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET json='" + plain_doc_3 + "' WHERE station='ws/a' AND id='sub-3'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=NULL WHERE station='ws/a' AND id='sub-3'")
+  let pairs = [(CO_ST, "sub-2"), (CO_ST, "sub-3")]
+  let k2 = store::listed_target_key(CO_ST, "sub-2")
+  let k3 = store::listed_target_key(CO_ST, "sub-3")
+
+  let with_idx = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+  om_must(with_idx.get(k2) is Some(h2) && h2.record == Some(plain_doc), "led=0 returns raw json with index")
+  om_must(with_idx.get(k3) is Some(h3) && h3.record == Some(plain_doc.replace("sub-2", "sub-3")), "led=NULL returns raw json with index")
+  match base_codec::json_parse(plain_doc) {
+    base_codec::JsonParseResult::Ok(parsed) => om_must(present::opened_row_summary_tone(parsed) == Some(""), "plain tone empty")
+    _ => panic("bad plain json")
+  }
+  sh.ran.clear()
+  let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_idx_sql = false
+  for q in sh.ran {
+    if q.contains("INDEXED BY chat_summary_plain") && !q.contains("c.made") { saw_idx_sql = true }
+  }
+  om_must(saw_idx_sql, "view_with used chat_summary_plain without c.made")
+
+  c.opened_kept.summaries.clear()
+  c.opened_kept.clear_parsed()
+  c.db.verified_tables.remove("chat_summary_plain")
+  let no_idx = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+  om_must(no_idx.get(k2) is Some(n2) && n2.record.is_none(), "led=0 fallback returns None without index")
+  om_must(no_idx.get(k3) is Some(n3) && n3.record.is_none(), "led=NULL fallback returns None without index")
+  sh.ran.clear()
+  let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_made_fallback = false
+  for q in sh.ran {
+    om_must(!q.contains("INDEXED BY chat_summary_plain"), "view_without must not name chat_summary_plain")
+    if q.contains("c.made") { saw_made_fallback = true }
+  }
+  om_must(saw_made_fallback, "view_without executed fallback SQL with c.made")
+  c.db.verified_tables.set("chat_summary_plain", true)
+
+  let want_summary = b6a_q("{'count':2,'ledCount':2}")
+  let got_with = base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null)
+  let got_without = base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null)
+  om_must(protocol::json_equal(got_with, want_summary) && protocol::json_equal(got_without, want_summary), "exact openedSummary {'count':2,'ledCount':2}")
+  sh.dispose()
+}
+
+test "opened summary: led=0 and NULL last:{} card:null tone:alert matches legacy on cold read and patch_summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-unled-alert-plain", 0)
+  let raw = [pack_child(2, led=true), pack_child(3, led=true)]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
+  let _ = c.db.flush_soon()
+  let doc2 = "{\"id\":\"sub-2\",\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  let doc3 = "{\"id\":\"sub-3\",\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  om_run(c.db, "UPDATE chat SET json='" + doc2 + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET json='" + doc3 + "' WHERE station='ws/a' AND id='sub-3'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=NULL WHERE station='ws/a' AND id='sub-3'")
+
+  // Cold read with chat_summary_plain ready must not leak tone:"alert" ("fail") and uses one PK re-check batch.
+  sh.ran.clear()
+  let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut plain_checks = 0
+  for q in sh.ran {
+    if q.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") { plain_checks += 1 }
+  }
+  om_must(plain_checks == 1, "cold read runs one PK summary_plain batch, got " + plain_checks.to_string())
+  let want_plain = b6a_q("{'count':2,'ledCount':2}")
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null), want_plain),
+    "with index stays plain without tone: " + b6a_json(view_with),
+  )
+
+  // patch_summary succeeds without forcing a full rebuild on the same led=0 plain row.
+  let (_, _, _, pkey) = c.opened_parent_keys(CO_ST, parent, c.lang)
+  let held = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing held summary") }
+  held.dirty_reqs.set(CO_ST + "\u{1}sub-2", true)
+  sh.ran.clear()
+  om_must(c.patch_summary(held), "patch_summary succeeds for led=0 plain last:{} row")
+  om_must(held.result.0 == 2 && held.result.1 == 2 && held.result.2 == "", "patch_summary keeps empty tone")
+  let mut patch_checks = 0
+  for q in sh.ran {
+    if q.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") { patch_checks += 1 }
+  }
+  om_must(patch_checks == 1, "patch_summary runs one PK summary_plain batch, got " + patch_checks.to_string())
+
+  // Cold read without chat_summary_plain executes c.made fallback and produces identical openedSummary.
+  c.opened_kept.summaries.clear()
+  c.opened_kept.clear_parsed()
+  c.db.verified_tables.remove("chat_summary_plain")
+  sh.ran.clear()
+  let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_made = false
+  for q in sh.ran { if q.contains("c.made") { saw_made = true } }
+  om_must(saw_made, "no-index cold read runs c.made")
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null), want_plain),
+    "without index matches plain: " + b6a_json(view_without),
+  )
+  c.db.verified_tables.set("chat_summary_plain", true)
+
+  // Control: real non-plain led=0 row (card present + last:{}) must fail patch_summary and emit tone:'fail'.
+  let _ = c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None)
+  let card_doc = "{\"id\":\"sub-2\",\"agents\":[],\"last\":{},\"card\":{\"kind\":\"ask\"},\"tone\":\"alert\"}"
+  om_run(c.db, "UPDATE chat SET json='" + card_doc + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  let held2 = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing held2") }
+  held2.dirty_reqs.set(CO_ST + "\u{1}sub-2", true)
+  om_must(!c.patch_summary(held2), "patch_summary rejects non-plain card+last:{} row")
+  let view_card = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  om_must(
+    protocol::json_equal(base_codec::json_get(view_card, "openedSummary").unwrap_or(base_codec::Json::Null), b6a_q("{'count':2,'ledCount':2,'tone':'fail'}")),
+    "non-plain card+last:{} keeps fail tone: " + b6a_json(view_card),
+  )
+  sh.dispose()
+}
+
+test "opened summary: empty-string id matched by session alias stays plain on cold read and patch_summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-empty-id-alias", 0)
+  let raw = [b6a_q("{'session':'sub-alias','led':true}")]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
+  let _ = c.db.flush_soon()
+  let doc = "{\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  om_run(c.db, "DELETE FROM chat WHERE station='ws/a' AND id='sub-alias'")
+  om_run(c.db, "INSERT INTO chat (station, id, session, archived, ord, mine, json) VALUES ('ws/a', '', 'sub-alias', 0, 1.0, 0, '" + doc + "')")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id=''")
+  let want = b6a_q("{'count':1,'ledCount':1}")
+  let (_, _, _, pkey) = c.opened_parent_keys(CO_ST, parent, c.lang)
+
+  // Cold read with chat_summary_plain ready.
+  sh.ran.clear()
+  let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut checks = 0
+  for q in sh.ran {
+    if q.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") { checks += 1 }
+  }
+  om_must(checks == 1, "empty-id alias cold read runs 1 PK re-check, got " + checks.to_string())
+  om_must(protocol::json_equal(base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null), want), "with index empty-id stays plain: " + b6a_json(view_with))
+  let held = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing held summary") }
+  om_must(held.item_toned.length() == 0, "with index empty-id does not populate item_toned")
+
+  // Incremental patch_summary succeeds, clears dirty_reqs, stays plain, and does not populate item_toned.
+  held.dirty_reqs.set(CO_ST + "\u{1}sub-alias", true)
+  om_must(c.patch_summary(held), "patch_summary succeeds for empty-id alias plain row")
+  om_must(held.dirty_reqs.length() == 0 && held.result == (1, 1, "") && held.item_toned.length() == 0, "patch_summary clears dirty_reqs and stays plain")
+
+  // Cold read without chat_summary_plain matches verbatim.
+  c.opened_kept.summaries.clear()
+  c.opened_kept.clear_parsed()
+  c.db.verified_tables.remove("chat_summary_plain")
+  sh.ran.clear()
+  let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  let mut saw_made = false
+  for q in sh.ran { if q.contains("c.made") { saw_made = true } }
+  om_must(saw_made, "no-index cold read runs c.made")
+  om_must(protocol::json_equal(base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null), want), "without index empty-id matches plain: " + b6a_json(view_without))
+  let held_no = match c.opened_kept.summaries.get(pkey) { Some(h) => h; None => panic("missing no-index held summary") }
+  om_must(held_no.item_toned.length() == 0, "without index empty-id does not populate item_toned")
+  sh.dispose()
+}
+
+test "opened summary: failed summary_plain PK re-check emits no spurious fail tone and is not cached" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_recheck : Array[Bool] = [false]
+  let injected : Array[Int] = [0]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_recheck[0] && (op == "sql.all" || op == "sql.query") {
+        let stmt = match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if stmt.contains("JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1") {
+          injected[0] += 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected summary_plain recheck failure" })
+        }
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(sh, "summary-recheck-err")
+  let h = pcb_ok(store::open_account_db(wrapped, "summary-recheck-err"))
+  let c = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  c.membership.set_unauthenticated(false)
+  let _ = c.membership.bind_station(CO_WS, CO_ST)
+  let _ = store::upsert_workspace(c.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let raw = [pack_child(2, led=true)]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
+  let _ = c.db.flush_soon()
+  let doc = "{\"id\":\"sub-2\",\"agents\":[],\"last\":{},\"card\":null,\"tone\":\"alert\"}"
+  om_run(c.db, "INSERT INTO chat (station, id, session, archived, ord, mine, json) VALUES ('ws/a', 'sub-2', 'sub-2', 0, 1.0, 0, '" + doc + "')")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  let (_, _, _, pkey) = c.opened_parent_keys(CO_ST, parent, c.lang)
+  let want = b6a_q("{'count':1,'ledCount':1}")
+
+  fail_recheck[0] = true
+  let view_err = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  om_must(injected[0] == 1, "expected 1 injected re-check error, got " + injected[0].to_string())
+  om_must(protocol::json_equal(base_codec::json_get(view_err, "openedSummary").unwrap_or(base_codec::Json::Null), want), "errored re-check must not emit fail tone: " + b6a_json(view_err))
+  om_must(!c.opened_kept.summaries.contains(pkey), "errored re-check frame must not be cached")
+
+  fail_recheck[0] = false
+  let view_ok = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  om_must(protocol::json_equal(base_codec::json_get(view_ok, "openedSummary").unwrap_or(base_codec::Json::Null), want), "retry emits plain summary: " + b6a_json(view_ok))
+  om_must(c.opened_kept.summaries.contains(pkey), "retry caches clean summary")
+  sh.dispose()
 }

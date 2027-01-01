@@ -131,6 +131,8 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
   let original = params
+  let orig_read_st = if call_name == "chat.read" { proto_str(original, "station") } else { None }
+  let orig_read_th = if call_name == "chat.read" { proto_int64(original, "thread") } else { None }
   let params = self.made_chat_named(call_name, params)
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
@@ -190,7 +192,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "client.focus" => return self.call_client_focus(req, id, call_name, params, defer_marks_push=defer_marks_push)
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params, defer_marks_push=defer_marks_push)
-    "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged, defer_marks_push=defer_marks_push)
+    "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged, defer_marks_push=defer_marks_push, orig_station=orig_read_st, orig_thread=orig_read_th)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
@@ -488,17 +490,6 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       Some(answer) => return Some(answer)
       None => ()
     }
-    // (taken out again before its archive was asked of its station, held for it: taken back here alone, nothing sent:
-    // local_outbox_held.pion)
-    if !j_bool(with_lang, "archived") {
-      match self.call_station_param(with_lang) {
-        Ok(st) =>
-        if self.local_outbox.unhold_archive(st, proto_str(with_lang, "session").unwrap_or(""), proto_int(with_lang, "thread")) {
-          return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
-        }
-        Err(_) => ()
-      }
-    }
   }
   let with_lang = if call_name == "chat.pin" && j_has(with_lang,"folder") && !j_has(with_lang,"pinned") {
     j_set_field(with_lang,"pinned",base_codec::json_bool(true))
@@ -548,17 +539,18 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 match proto_str(params, "id") {
                   Some(s) => s
                   None =>
-                  match proto_int(params, "thread") {
+                  match proto_int64(params, "thread") {
                     Some(th) => "thread:" + th.to_string()
                     None => ""
                   }
                 }
               }
             }
-            if call_name == "decision.close" || call_name == "decision.dismiss" {
-              match proto_int(params, "thread") {
-                Some(th) => self.inbox_auto_keep_chat(st_target, th, seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None }, only_if_relevant=true)
-                None => ()
+            if call_name == "decision.close" || (call_name == "decision.dismiss" && !j_bool(params, "undo")) {
+              match proto_int64(params, "thread") {
+                Some(th) if th >= -2147483648L && th <= 2147483647L => self.inbox_auto_keep_chat(st_target, th.to_int(), seq=proto_int64(params, "seq"), only_if_relevant=true)
+                Some(th) if th > 0L => self.inbox_auto_keep_chat_i64(st_target, th, seq=proto_int64(params, "seq"), only_if_relevant=true)
+                _ => ()
               }
             }
             // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)

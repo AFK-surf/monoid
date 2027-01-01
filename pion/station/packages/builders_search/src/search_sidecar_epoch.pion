@@ -15,25 +15,62 @@ pub let SIDECAR_EPOCH_TABLE : String = "search_sidecar_epoch"
 pub let SIDECAR_EPOCH_DELETE_TRIGGER_V1 : String = "search_sidecar_epoch_entries_delete"
 pub let SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_sidecar_epoch_entries_delete_v2"
 pub let SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update"
+pub let SIDECAR_EPOCH_AT_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update_at"
+pub let SIDECAR_AT_INSTALLED_TABLE : String = "search_sidecar_at_installed"
+pub let SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL : String = "CREATE TRIGGER search_sidecar_epoch_entries_update_at AFTER UPDATE OF at ON entries WHEN OLD.at IS NOT NEW.at BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END"
 
-/// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only) / `UPDATE`
-/// triggers on `entries` without altering `station_store::init_schema` or bumping
-/// `schema_version` on already-upgraded databases. Upgrades existing v1 DELETE triggers in place
-/// while preserving `search_sidecar_epoch.epoch` when both triggers already exist; bumps `epoch`
-/// if either trigger was missing on an existing table, and seeds newly created tables from a
-/// monotonic millisecond timestamp (`>= 2`) so a dropped-and-recreated table never resets to `1`.
-/// Fast path performs zero writes.
+/// Reads the non-empty random 64-bit hex installation token from `search_sidecar_at_installed`.
+/// Returns `Ok(None)` when the table or row `id=1` is absent or empty.
+pub fn read_at_installed_token(main_db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
+  if !main_db.has_schema("table", SIDECAR_AT_INSTALLED_TABLE)? {
+    return Ok(None)
+  }
+  let mut tok : Option[String] = None
+  let mut bad = false
+  main_db.each_row_args(
+    "SELECT token FROM search_sidecar_at_installed WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.opt_str(0) {
+        Some(s) if s != "" => tok = Some(s)
+        _ => bad = true
+      }
+    },
+  )?
+  if bad { Ok(None) } else { Ok(tok) }
+}
+
+/// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only), `UPDATE`,
+/// and canonical `UPDATE OF at` triggers on `entries` (plus `search_sidecar_at_installed` marker
+/// carrying a random 64-bit hex token) without altering `station_store::init_schema` or bumping
+/// `schema_version` on already-upgraded databases. First-time installation of `UPDATE OF at` on a
+/// healthy legacy v2/v3 DB preserves `search_sidecar_epoch.epoch` so existing v2/v3 indexes stay
+/// hot during v4 builds; once the marker table exists, a missing token or missing/tampered
+/// `UPDATE OF at` trigger bumps `epoch` and rotates the token on reinstall. Fast path performs
+/// zero writes.
 pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
   match main_db.has_schemas([
     ("table", SIDECAR_EPOCH_TABLE),
     ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
     ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
     ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
+    ("table", SIDECAR_AT_INSTALLED_TABLE),
+    ("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER),
   ]) {
-    Ok(xs) if xs.length() == 4 && xs[0] && xs[1] && xs[2] && !xs[3] => {
-      match read_sidecar_epoch_row(main_db) {
-        Ok(_) => return Ok(())
-        Err(_) => ()
+    Ok(xs) if xs.length() == 6 && xs[0] && xs[1] && xs[2] && !xs[3] && xs[4] && xs[5] => {
+      let trig_ok = match has_sidecar_at_update_trigger(main_db) {
+        Ok(v) => v
+        Err(_) => false
+      }
+      let token_ok = match read_at_installed_token(main_db) {
+        Ok(Some(_)) => true
+        _ => false
+      }
+      if trig_ok && token_ok {
+        match read_sidecar_epoch_row(main_db) {
+          Ok(_) => return Ok(())
+          Err(_) => ()
+        }
       }
     }
     Ok(_) => ()
@@ -45,10 +82,17 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
       ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
       ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
       ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
+      ("table", SIDECAR_AT_INSTALLED_TABLE),
     ])?
-    let has_table = pre.length() == 4 && pre[0]
-    let has_upd = pre.length() == 4 && pre[1]
-    let has_del_any = pre.length() == 4 && (pre[2] || pre[3])
+    let has_table = pre.length() == 5 && pre[0]
+    let has_upd = pre.length() == 5 && pre[1]
+    let has_del_any = pre.length() == 5 && (pre[2] || pre[3])
+    let has_at_tbl = pre.length() == 5 && pre[4]
+    let at_token_opt = if has_at_tbl { read_at_installed_token(tx)? } else { None }
+    let valid_upd_at = match tx.sqlite_master_sql("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER)? {
+      Some(sql) => sql == SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL
+      None => false
+    }
     tx.exec(
       "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
     )?;
@@ -64,12 +108,39 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
-    if has_table && (!has_upd || !has_del_any) {
+    if !valid_upd_at {
+      tx.exec(
+        "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_update_at",
+      )?;
+      tx.exec(
+        "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update_at AFTER UPDATE OF at ON entries WHEN OLD.at IS NOT NEW.at BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+      )?;
+    }
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS search_sidecar_at_installed (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL)",
+    )?;
+    let need_rotate = has_at_tbl && (!valid_upd_at || at_token_opt.is_none())
+    if need_rotate {
+      tx.exec("DELETE FROM search_sidecar_at_installed WHERE id = 1")?;
+      tx.exec("INSERT INTO search_sidecar_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    } else {
+      tx.exec("INSERT OR IGNORE INTO search_sidecar_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    }
+    if has_table && (!has_upd || !has_del_any || need_rotate) {
       tx.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1")?;
     }
     Ok(())
   }) {
     Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Returns whether the canonical v4 `entries.at` update epoch trigger is currently installed.
+pub fn has_sidecar_at_update_trigger(main_db : sql_db::Db) -> Result[Bool, String] {
+  match main_db.sqlite_master_sql("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER) {
+    Ok(Some(sql)) => Ok(sql == SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL)
+    Ok(None) => Ok(false)
     Err(e) => Err(e.message)
   }
 }
@@ -241,6 +312,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "att_delta_too_large"
     | "rowid_at_int64_max"
     | "schema_changed"
+    | "at_trigger_missing"
     | "format_version_changed"
     | "legacy"
     | "sidecar_corrupt"
@@ -268,6 +340,8 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "legacy_said"
     | "low_disk"
     | "mkdir_failed"
+    | "derived_pool_limit"
+    | "sqlite_nomem"
     | "epoch_error"
     | "backoff"
     | "empty_entries"
@@ -287,6 +361,7 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "delta_too_large"
     | "att_delta_too_large"
     | "schema_changed"
+    | "at_trigger_missing"
     | "format_version_changed"
     | "sidecar_corrupt"
     | "corrupt_sidecar"
@@ -376,7 +451,8 @@ pub fn clear_sidecar_suspect(path : String) -> Unit {
   SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
 }
 
-/// Clears the process-wide verified sidecar identity cache (for restart simulation tests).
+/// Clears the process-wide verified sidecar identity caches (for restart simulation tests).
 pub fn clear_verified_sidecars_for_test() -> Unit {
   VERIFIED_SIDECARS.with_lock(fn(m) { m.clear() })
+  clear_history_inproc_caches_for_test()
 }

@@ -27,9 +27,15 @@ import "store"
 struct ChoosePlacement {
   station : String
   policy : Bool
+  auto_mode : Bool
   /// The workspace's permissions it was placed under (`workspace_auth_gen`): taken under these alone.
   gen : Int
   carry : Option[base_codec::Json]
+  /// Whether `target` and `picked` are frozen snapshots captured when scheduling was asked
+  /// (distinguishes "explicitly no preset" from "no snapshot").
+  has_snapshot : Bool
+  target : Option[present::StationTarget]
+  picked : Option[base_codec::Json]
 }
 
 /// What a station said of `/scheduling/place` on its stream now (`PlaceRoute`): its stream's count (`link`, one more
@@ -61,18 +67,6 @@ fn ClientCore::choose_enforcing(self : ClientCore, s : base_codec::Json) -> Bool
 
 fn choose_chat_station(s : base_codec::Json) -> Bool {
   cj_string(s, "mode") != Some("tasks") && cj_string(s, "station").is_some()
-}
-
-/// With a policy in force the pool falls back to all chat stations if none has profiles.
-/// The enforcing station itself is in that fallback, so no profile reads are needed here.
-fn ClientCore::choose_has_auto_pool(self : ClientCore, online : Array[base_codec::Json]) -> Bool {
-  for s in online {
-    if choose_accepts_auto(s) { return true }
-  }
-  for s in online {
-    if choose_chat_station(s) && self.choose_enforcing(s) { return true }
-  }
-  false
 }
 
 /// `#autoPool`: the stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling
@@ -199,7 +193,7 @@ fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station :
 
 enum ChooseCreatePlan {
   AsyncPlace(base_codec::Json, String, base_codec::Json)
-  Ready(base_codec::Json, Bool)
+  Ready(base_codec::Json, Bool, Option[ChoosePlacement])
   Fail(protocol::CoreError)
 }
 
@@ -247,13 +241,76 @@ fn ClientCore::choose_create_async_commit(self : ClientCore, id : Int64, station
 fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
   let ahead = ahead.unwrap_or(false)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit) -> Unit {
-    if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+    if of_name != "new" {
       if ahead {
         deliver(Ok(None))
-      } else if station.length() == 0 {
-        deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
       } else {
         deliver(Ok(Some((station, None))))
+      }
+      return
+    }
+    // Check/warm `choose_online` once at entry (retrying a single transient `Err(None)`)
+    // before evaluating `choose_auto_mode`, so transient read errors never fall into non-auto mode.
+    let online_res = self.choose_online_retry_once(scope_ws)
+    if !self.choose_auto_mode(scope_ws) {
+      if ahead {
+        deliver(Ok(None))
+      } else {
+        let picked = self.choose_picked_one(scope_ws)
+        let eff = self.choose_effective_target(scope_ws, picked)
+        let sid = present::choose_station_id(station)
+        if target_requires_online_list(picked, eff, sid) {
+          if online_res is Err(msg) {
+            deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
+            return
+          }
+        }
+        match eff {
+          present::StationTarget::Stations(ids) if ids.length() == 0 || ids.length() >= 2 => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+          }
+          present::StationTarget::Labels(_) => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+          }
+          _ if restricted_single_id(picked, eff).is_some() => {
+            match online_res {
+              Ok((up, _)) => {
+                let d = self.resolve_dispatchable(scope_ws, eff, up)
+                if d.length() > 0 {
+                  deliver(Ok(Some((cj_string(d[0], "station").unwrap_or(station), None))))
+                } else {
+                  deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+                }
+              }
+              Err(msg) => deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
+            }
+          }
+          present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+            let only_id = ids[0]
+            let mut matched_addr : Option[String] = None
+            for row in self.choose_listed(scope_ws) {
+              if cj_string(row, "id") == Some(only_id) {
+                matched_addr = Some(cj_string(row, "station").unwrap_or(choose_address(scope_ws, only_id)))
+                break
+              }
+            }
+            if matched_addr is Some(addr) {
+              deliver(Ok(Some((addr, None))))
+            } else if picked.is_some() {
+              deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+            } else if station.length() == 0 {
+              deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
+            } else {
+              deliver(Ok(Some((station, None))))
+            }
+          }
+          _ if station.length() == 0 => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
+          }
+          _ => {
+            deliver(Ok(Some((station, None))))
+          }
+        }
       }
       return
     }
@@ -288,17 +345,28 @@ fn ClientCore::choose_route_of(self : ClientCore, at : String) -> ChooseRoute {
 fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
   let scope_ws = choose_scope_of(station)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
-    if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+    if of_name != "new" {
+      deliver(Ok(None))
+      return
+    }
+    let _ = self.choose_online_retry_once(scope_ws)
+    if !self.choose_auto_mode(scope_ws) {
       deliver(Ok(None))
       return
     }
     self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
       match got {
-        Ok(p) => if p.station == station {
-          deliver(Ok(Some(p)))
-        } else {
-          let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
-          deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
+        Ok(p) => {
+          let p = self.refresh_placement_target(scope_ws, p)
+          if p.station == station {
+            match self.choose_assert_create_station(station, of_name, Some(p), target_override=p.target) {
+              Ok(_) => deliver(Ok(Some(p)))
+              Err(e) => deliver(Err(e))
+            }
+          } else {
+            let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
+            deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
+          }
         }
         Err(e) => deliver(Err(e))
       }
@@ -341,8 +409,8 @@ fn ClientCore::choose_bound_carry(
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
 /// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
 /// the scheduler was asked: the preset picked meanwhile is never read.
-fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
-  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true) is Some(pool) else { return None }
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None, effective_auto : Bool = true) -> Option[ChoosePlacement] {
+  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override, picked_override=Some(picked), has_picked_override=true) is Some(pool) else { return None }
   let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
   (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
     present::cj_with(pm, "runtime", base_codec::json_str("mar"))
@@ -360,7 +428,8 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   let there = row_text(target, "station")
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
-  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+  let frozen_opt = match target_override { Some(Some(t)) => Some(t); _ => None }
+  Some(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked) })
 }
 
 fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[String], avoid : Option[String], station_order : Array[String]) -> Unit {
@@ -384,13 +453,21 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let at = match asked { Some(s) => cj_string(s, "station").unwrap_or(""); None => "" }
   let picked = self.choose_picked_json(scope_ws)
   let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
+  let effective_target = self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  let effective_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
+    Err(_) => present::station_target_is_pool(effective_target)
+  }
   let read_on = match shown {
     Some(s) => cj_string(s, "station").unwrap_or(at)
     None => match bound_model {
       Some(pm) => match self.choose_online(scope_ws) {
-        Ok((up, _)) => match self.choose_pick_best(self.choose_auto_pool(up, choose_allowlisted(up)), scope_ws, Some(pm), remember=false, sticky=false) {
-          Some(best) => cj_string(best, "station").unwrap_or(at)
-          None => at
+        Ok((up, _)) => {
+          let (pool, _) = self.choose_target_pool(scope_ws, effective_target, up)
+          match self.choose_pick_best(pool, scope_ws, Some(pm), remember=false, sticky=false) {
+            Some(best) => cj_string(best, "station").unwrap_or(at)
+            None => at
+          }
         }
         Err(_) => at
       }
@@ -401,12 +478,13 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let sticky = self.choose.auto_shown.get(scope_ws)
   let avoid = self.choose_last_recent(scope_ws)
   let station_order = self.choose_station_order(scope_ws)
+  let explicit_target = self.choose_is_explicit_target(scope_ws, choose_picked_of(picked))
   self.choose_place_decide_with_snapshot(scope_ws, station, key, of_name, preview, picked, bound_model, sticky, avoid, station_order, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     match got {
       Ok(p) => k(Ok(p))
       Err((e, _, _)) => k(Err(e))
     }
-  }, ahead=ahead)
+  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target))
 }
 
 fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -462,6 +540,57 @@ fn ClientCore::choose_place_coordinator(
   Some(base)
 }
 
+fn ClientCore::choose_is_explicit_target(self : ClientCore, scope_ws : String, picked : Option[(base_codec::Json, String)]) -> Bool {
+  match picked {
+    Some((p, _)) => if preset_binds_restricted_target(p).is_some() { return true }
+    None => ()
+  }
+  match picked {
+    Some(_) => self.choose.preset_override.contains(scope_ws)
+    None => match self.choose_kept_raw(scope_ws) {
+      Some(base_codec::Json::Null) | None => false
+      Some(base_codec::Json::Str(s)) => s.length() > 0
+      Some(_) => true
+    }
+  }
+}
+
+/// Re-intersect a snapshotted `(frozen_target, picked)` against the latest online station labels.
+/// Never widens back to the full preset or reads a preset switched after send time.
+fn ClientCore::resolve_frozen_target(
+  self : ClientCore,
+  scope_ws : String,
+  frozen_target : Option[present::StationTarget],
+  picked : base_codec::Json,
+) -> present::StationTarget {
+  let base = match frozen_target {
+    Some(t) => t
+    None => self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  }
+  match choose_picked_of(picked) {
+    Some((p, _)) => match preset_binds_restricted_target(p) {
+      Some(rt) => self.intersect_target_constraint(scope_ws, rt, base)
+      None => base
+    }
+    None => base
+  }
+}
+
+/// Re-intersect a `ChoosePlacement`'s target against latest online labels for `newChat.create` / `link_place`,
+/// preserving `All` when an enforcing policy redirected an unconstrained default/single-station new chat.
+fn ClientCore::refresh_placement_target(self : ClientCore, scope_ws : String, p : ChoosePlacement) -> ChoosePlacement {
+  if !p.has_snapshot { return p }
+  if p.policy && (match p.target { Some(present::StationTarget::All) => true; _ => false }) {
+    return p
+  }
+  // Retry a single transient workspace read error before refreshing; on persistent `Err`,
+  // keep `p` intact (do NOT fold `p.target` into `Stations([])`) so `choose_assert_create_station`
+  // rejects persistently unreadable lists against the real target constraint.
+  if self.choose_online_retry_once(scope_ws) is Err(_) { return p }
+  let picked = p.picked.unwrap_or(base_codec::Json::Null)
+  ChoosePlacement::{ ..p, target: Some(self.resolve_frozen_target(scope_ws, p.target, picked)) }
+}
+
 fn ClientCore::choose_place_decide_with_snapshot(
   self : ClientCore,
   scope_ws : String,
@@ -476,16 +605,54 @@ fn ClientCore::choose_place_decide_with_snapshot(
   station_order : Array[String],
   k : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit,
   ahead? : Bool,
+  frozen_target? : Option[present::StationTarget] = None,
+  effective_auto : Bool = true,
+  explicit_target? : Option[Bool] = None,
 ) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let lang = self.lang
   // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
   // shown, else of any up; what is picked read as on the station shown)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
+  let flat_frozen = match frozen_target { Some(Some(t)) => Some(t); _ => None }
+  let effective_target = self.resolve_frozen_target(scope_ws, flat_frozen, picked)
+  let explicit_now = match explicit_target {
+    Some(Some(b)) => b
+    _ => self.choose_is_explicit_target(scope_ws, choose_picked_of(picked))
+  }
+  // Fail fast before `ahead` probing or `/scheduling/place` when an explicit `Labels(...)` or `Stations`
+  // target (including one narrowed down to a single station `[A]`) has zero online matches.
+  if explicit_now {
+    let check_empty = match effective_target {
+      present::StationTarget::Labels(_) => true
+      present::StationTarget::Stations(ids) => ids.length() == 0 || ids.length() >= 2 || (ids.length() == 1 && ids[0].length() > 0)
+      present::StationTarget::All => false
+    }
+    if check_empty {
+      let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+      let ok = match effective_target {
+        present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+          let mut found = false
+          for s in up {
+            if choose_chat_station(s) && present::choose_station_id(row_text(s, "id")) == ids[0] {
+              found = true
+              break
+            }
+          }
+          found
+        }
+        _ => self.choose_target_pool(scope_ws, effective_target, up).0.length() > 0
+      }
+      if !ok {
+        k(Err((invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))), true, None)))
+        return
+      }
+    }
+  }
   let asked = match self.choose_place_coordinator(scope_ws, shown, preview, ahead) {
     Some(s) => s
     None => {
-      k(Err((invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")), true, None)))
+      k(Err((invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))), true, None)))
       return
     }
   }
@@ -521,16 +688,28 @@ fn ClientCore::choose_place_decide_with_snapshot(
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
+  // Only send hard target constraints when the user explicitly chose one; implicit cold-start default
+  // lets an enforcing workspace policy place onto any station it selects.
+  if explicit_now {
+    push_place_target_fields(fields, effective_target)
+  }
   push_place_prefs(fields, sticky, avoid, station_order)
   let gen = self.auth.workspace_auth_gen(scope_ws)
   let failed = fn(error : String) -> protocol::CoreError { invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)])) }
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
+    // Retry transient `Err(None)` BEFORE `resolve_frozen_target` so `choose_listed` is populated
+    // and never collapses a valid subset into `Stations([])`.
+    let online_res = self.choose_online_retry_once(scope_ws)
+    let effective_target = self.resolve_frozen_target(scope_ws, flat_frozen, picked)
+    if online_res is Err(msg) && target_requires_online_list(choose_picked_of(picked), effective_target, present::choose_station_id(station)) {
+      return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+    }
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
-        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen) is Some(moved) { return Ok(moved) }
-      } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
+        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target), effective_auto=effective_auto) is Some(moved) { return Ok(moved) }
+      } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target), picked_override=Some(picked), has_picked_override=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
           if hits.length() > 0 {
@@ -538,18 +717,54 @@ fn ClientCore::choose_place_decide_with_snapshot(
             if self.choose_auto_rank(scope_ws, a) is Some(target) {
               let there = row_text(target, "station")
               if there != station {
-                let carry = j_set_field(preview, "picked", picked)
-                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+                let carry = choose_carry_from_preview(preview, picked)
+                return Ok(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
               }
             }
           }
         }
       }
     }
-    if station.length() > 0 {
+    // Resolve live dispatchable stations for explicit targets and bound-model presets (even `All` presets),
+    // and refuse if the station list became persistently `Waiting` while a required target is active.
+    let fallback_station = match online_res {
+      Ok((online_now, _)) if explicit_now || bound_model.is_some() => {
+        let dispatchable = self.resolve_dispatchable(scope_ws, effective_target, online_now)
+        if dispatchable.length() == 0 {
+          let msg = match bound_model {
+            Some(_) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(online_now, choose_allowlisted(online_now)), bound_model)
+            None => None
+          }
+          return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+        } else if station.length() > 0 && auto_pool_has(dispatchable, station) {
+          station
+        } else if bound_model.is_some() {
+          match self.choose_pick_best(dispatchable, scope_ws, bound_model, remember=false, sticky=false) {
+            Some(row) => cj_string(row, "station").unwrap_or("")
+            None => {
+              let msg = self.choose_mar_fast_preset_problem(dispatchable, bound_model)
+              return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+            }
+          }
+        } else if dispatchable.length() == 1 {
+          cj_string(dispatchable[0], "station").unwrap_or("")
+        } else {
+          let chosen = self.choose_pick_best(dispatchable, scope_ws, None, remember=false, sticky=false)
+          match chosen {
+            Some(row) => cj_string(row, "station").unwrap_or("")
+            None => cj_string(dispatchable[0], "station").unwrap_or("")
+          }
+        }
+      }
+      Err(msg) if target_requires_online_list(choose_picked_of(picked), effective_target, present::choose_station_id(station)) => {
+        return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+      }
+      _ => station
+    }
+    if fallback_station.length() > 0 {
       let bound_carry = if of_name == "new" {
         match bound_model {
-          Some(pm) if self.choose_runs_bound(station, pm) => self.choose_bound_carry(station, pm, preview, picked)
+          Some(pm) if self.choose_runs_bound(fallback_station, pm) => self.choose_bound_carry(fallback_station, pm, preview, picked)
           _ => None
         }
       } else {
@@ -557,19 +772,19 @@ fn ClientCore::choose_place_decide_with_snapshot(
       }
       let carry = match bound_carry {
         Some(c) => Some(c)
-        None => if of_name == "new" && present::cj_text(preview, "runtime") == Some("mar") && present::chosen_speed(preview) == Some("fast") {
-          Some(j_set_field(preview, "picked", picked))
+        None => if of_name == "new" && present::cj_text(preview, "model").is_some() {
+          Some(choose_carry_from_preview(preview, picked))
         } else {
           None
         }
       }
-      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry })
+      Ok(ChoosePlacement::{ station: fallback_station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
     } else {
       let msg = match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
         Err(_) => None
       }
-      Err(invalid_params(msg.unwrap_or(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
+      Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
     }
   }
   let lift = fn(r : Result[ChoosePlacement, protocol::CoreError]) -> Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])] {
@@ -611,7 +826,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None => match present::cj_text(said, "error") { Some(e) => away_said(e, lang, status).unwrap_or(e); None => status.to_string() }
         }), false, raw_code)))
       } else {
-        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked)))
+        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_now))))
       }
     }
   }, on_drop=fn() -> Unit {
@@ -633,6 +848,9 @@ fn ClientCore::choose_placed(
   unread : () -> protocol::CoreError,
   gen : Int,
   picked : base_codec::Json,
+  frozen_target? : Option[present::StationTarget] = None,
+  effective_auto : Bool = true,
+  explicit_target? : Option[Bool] = None,
 ) -> Result[ChoosePlacement, protocol::CoreError] {
   let mode = match present::cj_get(answer, "mode") { Some(base_codec::Json::Str(m)) => m; _ => "" }
   if !present::cj_is_obj(answer) || !present::cj_true(answer, "ok") || (mode != "off" && mode != "shadow" && mode != "enforce") {
@@ -652,10 +870,32 @@ fn ClientCore::choose_placed(
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_refused", [("why", why)])))
   }
   let target_id = target.unwrap_or("")
-  let there = match self.choose_up_in(scope_ws, Some(target_id)) {
-    Some(s) => match cj_string(s, "station") { Some(x) => x; None => "" }
+  let there_row = match self.choose_up_in(scope_ws, Some(target_id)) {
+    Some(s) => s
     None => return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
   }
+  let effective_target = match frozen_target {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  }
+  let has_restricted_preset = match choose_picked_of(picked) {
+    Some((p, _)) => preset_binds_restricted_target(p).is_some()
+    None => false
+  }
+  let explicit_now = match explicit_target {
+    Some(Some(b)) => b
+    _ => self.choose_is_explicit_target(scope_ws, choose_picked_of(picked))
+  }
+  let allow_policy_redirect = !has_restricted_preset && (
+    !explicit_now || match effective_target {
+      present::StationTarget::Stations(ids) => ids.length() == 1
+      _ => false
+    }
+  )
+  if !allow_policy_redirect && !target_allows_row(effective_target, present::choose_station_id(target_id), there_row) {
+    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
+  }
+  let there = match cj_string(there_row, "station") { Some(x) => x; None => "" }
   // (as picked when it was asked, wherever it goes: what is picked meanwhile changes nothing of this chat)
   let carry : Array[(String, base_codec::Json)] = [("picked", picked)]
   for f in CHOOSE_CARRIED {
@@ -723,7 +963,12 @@ fn ClientCore::choose_placed(
     Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
     None => ()
   }
-  Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)) })
+  let placed_target = if allow_policy_redirect && (effective_target is present::StationTarget::Labels(_) || effective_target is present::StationTarget::Stations(_)) {
+    present::StationTarget::All
+  } else {
+    effective_target
+  }
+  Ok(ChoosePlacement::{ station: there, policy: true, auto_mode: effective_auto, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(placed_target), picked: Some(picked) })
 }
 
 /// Effective station for a `new:` key: follows `moved` hops only when both origin and destination are readable.
@@ -806,6 +1051,12 @@ fn ClientCore::place_pending_snapshot(
   cwd~ : Option[String] = None,
 ) -> base_codec::Json {
   let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
+  let eff_target = self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  let eff_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, eff_target, up).1
+    Err(_) => present::station_target_is_pool(eff_target)
+  }
+  let explicit_target = self.choose_is_explicit_target(scope_ws, choose_picked_of(picked))
   let fields : Array[(String, base_codec::Json)] = [
     ("scope", base_codec::json_str(scope_ws)),
     ("station", base_codec::json_str(station)),
@@ -814,8 +1065,13 @@ fn ClientCore::place_pending_snapshot(
     ("key", base_codec::json_str(key)),
     ("picked", picked),
     ("preview", preview),
-    ("autoMode", base_codec::json_bool(true)),
+    ("autoMode", base_codec::json_bool(eff_auto)),
+    ("explicitTarget", base_codec::json_bool(explicit_target)),
   ]
+  match present::station_target_snapshot_json(eff_target) {
+    Some(tj) => fields.push(("target", tj))
+    None => ()
+  }
   match bound_model { Some(bm) => fields.push(("boundModel", bm)); None => () }
   match project { Some(p) => fields.push(("project", base_codec::json_str(p))); None => () }
   match folder { Some(f) => fields.push(("folder", base_codec::json_str(f))); None => () }
@@ -965,6 +1221,18 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   let of_name = match present::cj_text(pa, "of") { Some(s) if s.length() > 0 => s; _ => "new" }
   let preview = present::cj_at(pa, "preview")
   let picked = present::cj_at(pa, "picked")
+  let auto_mode = present::cj_true(pa, "autoMode")
+  let frozen_target : Option[present::StationTarget] = match present::cj_get(pa, "target") {
+    Some(base_codec::Json::Obj(_)) => present::station_target_from_pref_json(present::cj_at(pa, "target"))
+    _ => match choose_picked_of(picked) {
+      Some((p, _)) if !(present::preset_station_target(p) is present::StationTarget::All) => Some(present::preset_station_target(p))
+      _ => if auto_mode {
+        Some(present::StationTarget::Labels(present::whitelist_labels()))
+      } else {
+        Some(present::StationTarget::Stations([present::choose_station_id(shown_st)]))
+      }
+    }
+  }
   let bound_model = match present::cj_get(pa, "boundModel") { Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs)); _ => None }
   let sticky = present::cj_text(pa, "stickyStation")
   let avoid = present::cj_text(pa, "avoidStation")
@@ -975,7 +1243,6 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   let project = present::cj_text(pa, "project")
   let folder = present::cj_text(pa, "folder")
   let cwd = present::cj_text(pa, "cwd")
-  let auto_mode = present::cj_true(pa, "autoMode")
   let still_current = fn() -> Bool {
     if self.local_outbox.station_epoch(old_st) != send_epoch { return false }
     match self.local_outbox.pending_of(op.client_key) {
@@ -1004,8 +1271,9 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   self.rt.after(HUB_WAKE_MS + HUB_REQ_TIMEOUT_MS + 5000, fn() -> Unit { // timer: deadline for async /scheduling/place RPC
     fail(protocol::CoreError::{ code: "timeout", message: network_error_hint(old_st) }, true, None)
   })
+  let explicit_target : Option[Bool] = present::cj_bool(pa, "explicitTarget")
   self.new_chat_read_once_k(fn(deliver : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit) -> Unit {
-    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver)
+    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode, explicit_target=explicit_target)
   }, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     if settled[0] { return }
     settled[0] = true
@@ -1020,6 +1288,8 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
       }
     }
     let there = placement.station
+    let placement = self.refresh_placement_target(scope_ws, placement)
+    let fresh_target = match placement.target { Some(t) => t; None => self.resolve_frozen_target(scope_ws, frozen_target, picked) }
     match self.write_refused(there) {
       Some(e) => {
         op.place_ask = Some(pa)
@@ -1028,7 +1298,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
       }
       None => ()
     }
-    match self.choose_assert_create_station(there, of_name, Some(placement)) {
+    match self.choose_assert_create_station(there, of_name, Some(placement), target_override=Some(fresh_target)) {
       Ok(_) => ()
       Err(e) => {
         op.place_ask = Some(pa)
@@ -1046,7 +1316,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
         _ => Some(choose_carry_from_preview(preview, picked))
       }
     }
-    let picked_ask = match self.choose_ask_on(there, of_name, carry) {
+    let picked_ask = match self.choose_ask_on(there, of_name, carry, target_override=Some(fresh_target), picked_override=Some(picked), has_picked_override=true) {
       Ok(a) => a
       Err(e) => {
         op.place_ask = Some(pa)
@@ -1055,8 +1325,19 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
       }
     }
     let ws_there = choose_scope_of(there)
-    let auto_flag = of_name == "new" && auto_mode && !(present::cj_get(picked_ask, "presetCopy").is_some() && present::cj_get(picked_ask, "stations").is_none())
-    let final_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=auto_flag) {
+    let online_there = match self.choose_online(ws_there) { Ok((up, _)) => up; Err(_) => [] }
+    let eff_target = fresh_target
+    if !placement.policy {
+      match eff_target {
+        present::StationTarget::Stations(ids) if ids.length() == 0 => {
+          op.place_ask = Some(pa)
+          self.local_outbox.pending_failed(op, i18n::tr(self.lang, target_empty_error_key(eff_target)), false)
+          return
+        }
+        _ => ()
+      }
+    }
+    let base_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=false) {
       Ok(a) => a
       Err(e) => {
         op.place_ask = Some(pa)
@@ -1064,6 +1345,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
         return
       }
     }
+    let final_ask = apply_session_target_wire(base_ask, eff_target, online_there, of_name, auto_mode)
     if of_name == "new" && auto_mode {
       self.choose_note_recent(ws_there, present::choose_station_id(there))
     }

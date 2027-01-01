@@ -570,9 +570,7 @@ record_root_tests() {
 # it once it read main's markers (shared/release-keys.ts, which cloud/src/tui-feed-verify.ts imports, was selected and
 # not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither). shared/rules-runtime.ts loads
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
-# client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
-# -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/build-assets.ts web/src/core/wasm-split-beta web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts web/admin-build.ts web/build-assets.ts web/src/core/wasm-split-beta web/ui/src/words.ts web/src/channel.ts shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -603,7 +601,7 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\.rs$|^libs/mesh-transport/tests/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -613,15 +611,15 @@ parser_gates() {
     if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" = 1 ]; then sleeps_filter="--without-pion-unit"; fi
     parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" index node scripts/test-sleeps.ts $sleeps_base $sleeps_filter
   fi
-  if touches '^cloud/src/|^scripts/timers\.ts$'; then
+  if touches '^cloud/(src|relay)/|^scripts/timers\.ts$'; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the cloud sets
     # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
     # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is). The Pion station's packages are
     # held to the same by "pion station-main: static invariants" below.
     # (each file read whole by TypeScript's parser, as the change left it)
     case "$mode" in
-      commit) git diff --cached -U0 "$against" -- 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
-      push|full) git diff -U0 "$range" -- 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
+      commit) git diff --cached -U0 "$against" -- 'cloud/src/*.ts' 'cloud/relay/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
+      push|full) git diff -U0 "$range" -- 'cloud/src/*.ts' 'cloud/relay/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
       *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
     esac
     parsed "no polling between still.fail's parts (in what this adds)" index sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
@@ -629,13 +627,13 @@ parser_gates() {
   # No way into a station from outside (AGENTS.md): every socket a station's native parts or the cloud listen on is this
   # machine's own, read from each listening call's arguments (scripts/check-listeners.ts says which), and no tunnel is
   # named there. The Pion station's packages are held to the same by "pion station-main: static invariants" below.
-  if touches '^(station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
+  if touches '^(station/native|cloud/(src|relay))/|^scripts/check-listeners\.ts$'; then
     parsed "stations listen on this machine only, and name no tunnel" index node scripts/check-listeners.ts
   fi
 }
 
 # What makes check-linux (the ts part) read what is deployed for each file.
-ts_plan_covers_paths='^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
+ts_plan_covers_paths='^(cloud/(src|relay)/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
@@ -669,15 +667,6 @@ if part ts; then
       tests_ran=1
       step "tests" after root after station pnpm test
     fi
-  fi
-
-  # A web-only change need not run every root test. The console's bundle and views use root packages.
-  # A deferred root suite has not run them.
-  admin_web='^web/((admin|src|ui)/|public/_headers$|(vite\.config|admin-build|build-assets)\.ts$|tsconfig\.json$)'
-  admin_shared='^client/((base64|calendar|format|json|limits|whitespace)\.ts$|i18n/)|^shared/whitespace\.ts$|^test/admin-.*\.ts$'
-  if [ $full = 1 ] && [ $tests_ran = 0 ] && touches_but "$admin_web|$admin_shared|^(package\.json|pnpm-lock\.yaml|tsconfig\.json)$" '\.mdx?$'; then
-    prep root deps .
-    step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
   # The root's tests of the web's host read its sources (test/web-boot.test.ts slices core.ts): a change there alone

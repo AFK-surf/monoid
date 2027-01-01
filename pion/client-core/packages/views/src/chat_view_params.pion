@@ -108,14 +108,14 @@ fn is_own_surface(surface : String) -> Bool {
   surface == "chat" || surface == "ember" || surface == "stillfail" || surface == "web"
 }
 
-fn own_thread_from_detail(db : sql::Sql, station : String, key : String) -> Option[Int] {
+fn own_thread_from_detail_i64(db : sql::Sql, station : String, key : String) -> Option[Int64] {
   match store::session_detail_threads_of(db, station, key) {
     Some(ths) => {
       for i in 0..<ths.length() {
         let surf = j_str(ths[i], "surface")
         if is_own_surface(surf) {
-          match j_opt_int(ths[i], "id") {
-            Some(id) if id > 0 => return Some(id)
+          match j_opt_int64(ths[i], "id") {
+            Some(id) if id > 0L => return Some(id)
             _ => ()
           }
         }
@@ -126,58 +126,81 @@ fn own_thread_from_detail(db : sql::Sql, station : String, key : String) -> Opti
   }
 }
 
-// Follow chat_record_for_session's order, stopping even on a row with a null thread.
-fn active_bound_thread(db : sql::Sql, station : String, session : String) -> Option[Int] {
-  let exact = fn(key : String) -> Option[Option[Int]] {
-    match store::chat_thread_by_id(db, station, 0, key) {
+// Follow chat_record_for_session's order, stopping even on a row with a null or ambiguous thread (`Some(None)`).
+fn active_bound_thread_i64(db : sql::Sql, station : String, session : String, strict_unique : Bool = true) -> Option[Option[Int64]] {
+  let exact = fn(key : String) -> Option[Option[Int64]] {
+    match store::chat_thread_by_id_i64(db, station, 0, key) {
       sql::SqlResult::Ok(Some(t)) => return Some(t)
       _ => ()
     }
-    match store::chat_thread_by_session(db, station, key) {
-      sql::SqlResult::Ok(t) => t
-      _ => None
+    if strict_unique {
+      match store::chat_thread_by_session_i64(db, station, key) {
+        sql::SqlResult::Ok(t) => t
+        _ => None
+      }
+    } else {
+      match store::chat_thread_by_session(db, station, key) {
+        sql::SqlResult::Ok(Some(Some(t))) => Some(Some(t.to_int64()))
+        sql::SqlResult::Ok(Some(None)) => Some(None)
+        _ => None
+      }
     }
   }
-  match exact(session) { Some(t) => return t; None => () }
+  match exact(session) { Some(t) => return Some(t); None => () }
   let conv = conversation_of_session(db, station, session)
-  if conv != session { return exact(conv).unwrap_or(None) }
-  match store::chat_thread_by_agent(db, station, session) {
-    sql::SqlResult::Ok(Some(t)) => t
+  if conv != session { return exact(conv) }
+  match store::chat_thread_by_agent_i64(db, station, session) {
+    sql::SqlResult::Ok(t) => t
     _ => None
+  }
+}
+
+/// Lossless `Int64` variant of `bound_thread_for_session` (R19 P1-6 / R20 P1-5).
+pub fn bound_thread_for_session_i64(db : sql::Sql, station : String, key : String, strict_unique : Bool = true) -> Option[Int64] {
+  if station.length() == 0 || key.length() == 0 {
+    return None
+  }
+  match active_bound_thread_i64(db, station, key, strict_unique=strict_unique) {
+    Some(t) => return t
+    None => ()
+  }
+  let anchor = conversation_of_session(db, station, key)
+  if anchor != key {
+    if strict_unique {
+      match store::chat_thread_by_session_i64(db, station, anchor, any_archive=true) {
+        sql::SqlResult::Ok(Some(t)) => return t
+        _ => ()
+      }
+    } else {
+      match store::chat_thread_by_session(db, station, anchor, any_archive=true) {
+        sql::SqlResult::Ok(Some(Some(t))) => return Some(t.to_int64())
+        _ => ()
+      }
+    }
+    match store::chat_thread_by_id_i64(db, station, 1, anchor) {
+      sql::SqlResult::Ok(Some(Some(t))) => return Some(t)
+      _ => ()
+    }
+    match store::thread_of_session_i64(db, station, anchor) {
+      Some(t) => return Some(t)
+      None => ()
+    }
+    match own_thread_from_detail_i64(db, station, anchor) {
+      Some(t) => return Some(t)
+      None => ()
+    }
+  }
+  match store::thread_of_session_i64(db, station, key) {
+    Some(t) => Some(t)
+    None => own_thread_from_detail_i64(db, station, key)
   }
 }
 
 /// `views.ts` `boundThread(station, key)`: resolves the still.fail thread bound to `key` or its conversation anchor.
 pub fn bound_thread_for_session(db : sql::Sql, station : String, key : String) -> Option[Int] {
-  if station.length() == 0 || key.length() == 0 {
-    return None
-  }
-  match active_bound_thread(db, station, key) {
-    Some(t) => return Some(t)
-    None => ()
-  }
-  let anchor = conversation_of_session(db, station, key)
-  if anchor != key {
-    match store::chat_thread_by_session(db, station, anchor, any_archive=true) {
-      sql::SqlResult::Ok(Some(Some(t))) => return Some(t)
-      _ => ()
-    }
-    match store::chat_thread_by_id(db, station, 1, anchor) {
-      sql::SqlResult::Ok(Some(Some(t))) => return Some(t)
-      _ => ()
-    }
-    match store::thread_of_session(db, station, anchor) {
-      Some(t) => return Some(t)
-      None => ()
-    }
-    match own_thread_from_detail(db, station, anchor) {
-      Some(t) => return Some(t)
-      None => ()
-    }
-  }
-  match store::thread_of_session(db, station, key) {
-    Some(t) => Some(t)
-    None => own_thread_from_detail(db, station, key)
+  match bound_thread_for_session_i64(db, station, key, strict_unique=false) {
+    Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int())
+    _ => None
   }
 }
 
@@ -391,6 +414,8 @@ pub fn project_chat_by_params(
   moved_resolved : Bool = false,
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
+  out_quota_superseded : Option[Array[String]] = None,
+  chat_id : Option[String] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -447,64 +472,160 @@ pub fn project_chat_by_params(
 
   let mut eff_meta = chat_meta
   let mut eff_archived = false
+  let mut suppress_chat_id = false
   if eff_thread.is_none() {
-    match resolved_session {
-      Some(sess) => {
-        if sess.length() > 0 {
-          match chat_record_for_session_any(db, eff_station, sess) {
-            Some(rec) => {
-              let rec_j = parse_json_or_null(rec.json)
-              eff_archived = rec.archived != 0 || json_is_archived(rec_j)
-              if eff_meta.is_none() {
-                eff_meta = Some(rec_j)
-              }
-              eff_thread = j_opt_int(rec_j, "thread")
-            }
-            None => ()
+    let mut picked_explicit = false
+    if let Some(cid) = chat_id {
+      if cid.length() > 0 {
+        match store::rows_typed(
+          db,
+          "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 LIMIT 1",
+          [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid)],
+          fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
+        ) {
+          sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+            let rec_j = parse_json_or_null(rs[0].1)
+            eff_archived = rs[0].0 != 0 || json_is_archived(rec_j)
+            if eff_meta.is_none() { eff_meta = Some(rec_j) }
+            eff_thread = j_opt_int(rec_j, "thread")
+            suppress_chat_id = false
+            picked_explicit = true
           }
-          if eff_thread.is_none() {
-            eff_thread = bound_thread_for_session(db, eff_station, sess)
-          }
+          _ => ()
         }
       }
-      None => ()
+    }
+    if !picked_explicit {
+      match resolved_session {
+        Some(sess) => {
+          if sess.length() > 0 {
+            let ambig_cnt = match store::rows_typed(
+              db,
+              "SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND (id = ?2 OR session = ?2 OR (json_valid(json) AND json_extract(json, '$.session') = ?2)) LIMIT 2",
+              [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(sess)],
+              fn(r : sql::SqlRow) -> String { r.col_text(0) },
+            ) {
+              sql::SqlResult::Ok(xs) => xs.length()
+              _ => 0
+            }
+            if ambig_cnt > 1 { suppress_chat_id = true }
+            match chat_record_for_session_any(db, eff_station, sess) {
+              Some(rec) => {
+                let rec_j = parse_json_or_null(rec.json)
+                eff_archived = rec.archived != 0 || json_is_archived(rec_j)
+                if eff_meta.is_none() {
+                  eff_meta = Some(rec_j)
+                }
+                eff_thread = j_opt_int(rec_j, "thread")
+              }
+              None => ()
+            }
+            if eff_thread.is_none() {
+              eff_thread = bound_thread_for_session(db, eff_station, sess)
+            }
+          }
+        }
+        None => ()
+      }
     }
   } else if eff_meta.is_none() {
     match eff_thread {
       Some(th) => {
-        let generation = db.write_generation()
-        let chat_guard = store::DbGuard::new(["chat"])
-        let chat_guard_ok = !(chat_guard.settle(db) is store::DbSettle::Unusable)
-        let active = match active_chat {
-          Some(held) if !held.is_empty() => store::open_chat_record(db, eff_station, th, held)
-          _ => store::get_chat_by_thread(db, eff_station, th)
-        }
-        match active {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(rec)) => {
-            eff_archived = rec.archived != 0
-            let row = parse_json_or_null(rec.json)
-            eff_meta = Some(row)
-            match out_thread_chat {
-              Some(out) if chat_guard_ok && chat_guard.is_current(db) =>
-              out.push(ThreadChatRead::{ station: eff_station, thread: th, db, guard_: chat_guard, row })
-              _ => ()
-            }
-            match (out_listed, row) {
-              (Some(out), base_codec::Json::Obj(_)) if resolved_session.is_none() && rec.station == station &&
-              eff_station == station && thread == Some(th) && !eff_archived && listed_chat_fields(row, rec.id, th) =>
-              out.push(ListedChatRead::{ station, thread: th, db, generation, id: rec.id, row })
-              _ => ()
+        let mut picked_meta = false
+        let mut explicit_chat_id_missing = false
+        let chat_guard0 = store::DbGuard::new(["chat"])
+        let chat_guard0_ok = !(chat_guard0.settle(db) is store::DbSettle::Unusable)
+        if let Some(cid) = chat_id {
+          if cid.length() > 0 {
+            match store::rows_typed(
+              db,
+              "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 AND thread = ?3 LIMIT 1",
+              [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid), sql::SqlParam::Int(th)],
+              fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
+            ) {
+              sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+                eff_archived = rs[0].0 != 0
+                let row = parse_json_or_null(rs[0].1)
+                eff_meta = Some(row)
+                suppress_chat_id = false
+                picked_meta = true
+                match out_thread_chat {
+                  Some(out) if !eff_archived && chat_guard0_ok && chat_guard0.is_current(db) =>
+                  out.push(ThreadChatRead::{ station: eff_station, thread: th, db, guard_: chat_guard0, row })
+                  _ => ()
+                }
+              }
+              _ => {
+                // R23 P1-2: explicit chatId not present on target thread — never masquerade as another row.
+                explicit_chat_id_missing = true
+                suppress_chat_id = true
+              }
             }
           }
-          sql::SqlResult::Ok(None) =>
-          match store::get_chat_by_thread_any(db, eff_station, th) {
+        }
+        if !picked_meta && !explicit_chat_id_missing {
+          if let Some(sess) = resolved_session {
+            if sess.length() > 0 {
+              match store::rows_typed(
+                db,
+                "SELECT archived, json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (id = ?3 OR session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3)) LIMIT 2",
+                [sql::SqlParam::Text(eff_station), sql::SqlParam::Int(th), sql::SqlParam::Text(sess)],
+                fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
+              ) {
+                sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+                  eff_archived = rs[0].0 != 0
+                  let row = parse_json_or_null(rs[0].1)
+                  eff_meta = Some(row)
+                  suppress_chat_id = false
+                  picked_meta = true
+                  match out_thread_chat {
+                    Some(out) if !eff_archived && chat_guard0_ok && chat_guard0.is_current(db) =>
+                    out.push(ThreadChatRead::{ station: eff_station, thread: th, db, guard_: chat_guard0, row })
+                    _ => ()
+                  }
+                }
+                _ => {
+                  suppress_chat_id = true
+                }
+              }
+            }
+          }
+        }
+        if !picked_meta {
+          let generation = db.write_generation()
+          let chat_guard = store::DbGuard::new(["chat"])
+          let chat_guard_ok = !(chat_guard.settle(db) is store::DbSettle::Unusable)
+          let active = match active_chat {
+            Some(held) if !held.is_empty() => store::open_chat_record(db, eff_station, th, held)
+            _ => store::get_chat_by_thread(db, eff_station, th)
+          }
+          match active {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(Some(rec)) => {
               eff_archived = rec.archived != 0
-              eff_meta = Some(parse_json_or_null(rec.json))
+              let row = parse_json_or_null(rec.json)
+              eff_meta = Some(row)
+              match out_thread_chat {
+                Some(out) if chat_guard_ok && chat_guard.is_current(db) =>
+                out.push(ThreadChatRead::{ station: eff_station, thread: th, db, guard_: chat_guard, row })
+                _ => ()
+              }
+              match (out_listed, row) {
+                (Some(out), base_codec::Json::Obj(_)) if resolved_session.is_none() && rec.station == station &&
+                eff_station == station && thread == Some(th) && !eff_archived && listed_chat_fields(row, rec.id, th) =>
+                out.push(ListedChatRead::{ station, thread: th, db, generation, id: rec.id, row })
+                _ => ()
+              }
             }
-            sql::SqlResult::Ok(None) => ()
+            sql::SqlResult::Ok(None) =>
+            match store::get_chat_by_thread_any(db, eff_station, th) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(Some(rec)) => {
+                eff_archived = rec.archived != 0
+                eff_meta = Some(parse_json_or_null(rec.json))
+              }
+              sql::SqlResult::Ok(None) => ()
+            }
           }
         }
       }
@@ -540,6 +661,7 @@ pub fn project_chat_by_params(
         online=online,
         station_name=station_name,
         chat_meta=eff_meta,
+        suppress_chat_id=suppress_chat_id,
         archived_row=eff_archived,
         compact=compact,
         notices=notices,
@@ -550,6 +672,7 @@ pub fn project_chat_by_params(
         out_thread=out_thread,
         answered~,
         out_handoff~,
+        out_quota_superseded~,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
@@ -627,7 +750,13 @@ pub fn project_chat_by_params(
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, compact_jobs=compact))
+            let raw_jobs_opt = match card { Some(c) => c.session_jobs; None => None }
+            let shown = chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=raw_jobs_opt, compact_jobs=compact)
+            if !compact {
+              let raw_jobs = raw_jobs_opt.unwrap_or(j_arr(ra, "jobs"))
+              if raw_jobs.length() > 0 { (reads.on_agent_jobs)(shown.key(), raw_jobs) }
+            }
+            chat_agents_out.push(shown)
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -640,7 +769,12 @@ pub fn project_chat_by_params(
         for ai in 0..<row_agents_raw.length() {
           let raw = session_state::raw_session(row_agents_raw[ai])
           chat_agents_raw.push(raw)
-          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, compact_jobs=compact))
+          let shown = chat_agent_shown(raw, row_connect, reads, lang=lang, compact_jobs=compact)
+          if !compact {
+            let raw_jobs = j_arr(row_agents_raw[ai], "jobs")
+            if raw_jobs.length() > 0 { (reads.on_agent_jobs)(shown.key(), raw_jobs) }
+          }
+          chat_agents_out.push(shown)
         }
       }
       agents_told_apart(chat_agents_out, [], lang) |> ignore

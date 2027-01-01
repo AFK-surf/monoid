@@ -85,7 +85,7 @@ fn quote_events(core : ClientCore) -> (String, String) {
   for ev in core.outbox.take() {
     match ev {
       CoreEvent::EntryAdded(st, 7, entry, _) if st == core.station => added.push(entry.n.to_string())
-      CoreEvent::OutboxResolved(st, 7, key, n) if st == core.station => resolved.push(key + "=" + n.to_string())
+      CoreEvent::OutboxResolved(st, 7L, key, n) if st == core.station => resolved.push(key + "=" + n.to_string())
       _ => ()
     }
   }
@@ -308,7 +308,7 @@ test "chat.around overlap compares preview markers and commits the original with
   let replay = fn(text : String, ops : String, changed : Int, fail : Bool) -> Unit {
     let page = quote_preview_page(text)
     ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush before page")
-    core.events.dirty_threads.set(8, true)
+    core.events.dirty_threads.set(8L, true)
     writes.clear()
     let before = core.db.table_generation("entry")
     let start = sh.ran.length()

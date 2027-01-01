@@ -61,16 +61,224 @@ fn forward_is_cleanup_req(raw : String) -> Bool {
   close_port > 0
 }
 
+fn Plane::is_front_completion(self : Plane, id : Int64) -> Bool {
+  if id == 0L { return false }
+  match self.front {
+    Some(f) => f.calls.contains(id)
+    None => false
+  }
+}
+
+fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
+  match msg {
+    Completion(_, _, _, _)
+    | Serve(_, _, _, _, _, _, _)
+    | Answered(_, _, _)
+    | OutsideChat(_, _)
+    | ServeOutside(_, _)
+    | Watch(_)
+    | WatchRostersLatch(_)
+    | WatchMemberAuthority(_)
+    | WatchSlots(_)
+    | WatchSaid(_)
+    | Members(_, _)
+    | MemberDuplex(_)
+    | DuplexWrite(_, _)
+    | DuplexPaths(_, _)
+    | DuplexFinish(_)
+    | DuplexReset(_, _)
+    | DuplexReadAck(_)
+    | DuplexClosed(_)
+    | Told(_, _, _, _)
+    | Streamed(_, _, _, _, _)
+    | More(_, _, _)
+    | MoreMany(_, _)
+    | ReadyForMore(_)
+    | Own(_)
+    | RigAddRecovery(RigAddRecoveryOp::BuildPayload(_, _, _, _))
+    | NetworkChanged
+    | ConnectorRetry(_, _)
+    | MeshWatch(_)
+    | LeafScopeUpdate(_, _)
+    | LeafAvailable(_)
+    | EnrollReply(_, _, _)
+    | EnrollWatchPush(_, _)
+    | EnrollWatchClose(_, _, _)
+    | ToolResult(_, _, _)
+    | ToolProcessStarted(_, _, _, _)
+    | OrgRpcResult(_, _, _, _)
+    | DeviceAdmitDone(_, _, _)
+    | RigTried(_, _, _)
+    | SendCloudFrame(_)
+    | SetRigRevokeSink(_) => false
+    List(_, _, _)
+    | Ask(_, _, _, _, _, _)
+    | AskBackground(_, _, _, _, _, _)
+    | AskMetered(_, _, _, _, _, _)
+    | AskFile(_, _, _, _, _, _, _, _)
+    | ListControlled(_)
+    | AskControlled(_, _, _, _, _)
+    | AskControlledFile(_, _, _, _, _, _)
+    | ReachShrunk
+    | ReachSaid
+    | Roster(_, _)
+    | Rosters(_)
+    | Forward(_, _)
+    | Stop(_)
+    | CommitRigDue(_, _, _)
+    | PersistRigPendingLock(_, _, _)
+    | PersistRigFullPending(_, _, _)
+    | PersistRigPending(_, _, _, _, _, _, _)
+    | VerifyRigAdd(_, _, _)
+    | TakeRigAdd(_, _, _, _, _, _)
+    | VerifyRigRevoke(_, _, _, _, _, _, _)
+    | RigAddRecovery(RigAddRecoveryOp::DropIfMatches(_, _, _, _))
+    | ReloadCloud(_)
+    | SwitchOrigin(_, _)
+    | Fanout(_, _, _, _)
+    | ConnectorAsk(_, _, _, _)
+    | ConnectorStream(_, _, _, _, _, _)
+    | MeshRosters(_)
+    | MeshOp(_, _, _)
+    | WaysRelays(_, _, _, _, _)
+    | RescueTarget(_, _, _)
+    | RescueDial(_, _, _, _)
+    | ToolMemberAsk(_, _, _, _, _)
+    | LocalAsk(_, _, _, _, _)
+    | ProbeWake => true
+  }
+}
+
+fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
+  match msg {
+    Completion(_, _, _, _)
+    | Serve(_, _, _, _, _, _, _)
+    | Answered(_, _, _)
+    | OutsideChat(_, _)
+    | ServeOutside(_, _)
+    | Watch(_)
+    | WatchRostersLatch(_)
+    | WatchMemberAuthority(_)
+    | WatchSlots(_)
+    | WatchSaid(_)
+    | Members(_, _)
+    | MemberDuplex(_)
+    | DuplexWrite(_, _)
+    | DuplexPaths(_, _)
+    | DuplexFinish(_)
+    | DuplexReset(_, _)
+    | DuplexReadAck(_)
+    | DuplexClosed(_)
+    | Told(_, _, _, _)
+    | Streamed(_, _, _, _, _)
+    | More(_, _, _)
+    | MoreMany(_, _)
+    | ReadyForMore(_)
+    | Own(_)
+    | RigAddRecovery(RigAddRecoveryOp::BuildPayload(_, _, _, _))
+    | NetworkChanged
+    | ConnectorRetry(_, _)
+    | MeshWatch(_)
+    | LeafScopeUpdate(_, _)
+    | LeafAvailable(_)
+    | EnrollReply(_, _, _)
+    | EnrollWatchPush(_, _)
+    | EnrollWatchClose(_, _, _)
+    | ToolResult(_, _, _)
+    | ToolProcessStarted(_, _, _, _)
+    | OrgRpcResult(_, _, _, _)
+    | DeviceAdmitDone(_, _, _)
+    | RigTried(_, _, _)
+    | SendCloudFrame(_)
+    | SetRigRevokeSink(_) => false
+    List(_, _, _)
+    | Ask(_, _, _, _, _, _)
+    | AskBackground(_, _, _, _, _, _)
+    | AskMetered(_, _, _, _, _, _)
+    | AskFile(_, _, _, _, _, _, _, _)
+    | ListControlled(_)
+    | AskControlled(_, _, _, _, _)
+    | AskControlledFile(_, _, _, _, _, _)
+    | ReachShrunk
+    | ReachSaid
+    | Roster(_, _)
+    | Rosters(_)
+    | Forward(_, _)
+    | Stop(_)
+    | CommitRigDue(_, _, _)
+    | PersistRigPendingLock(_, _, _)
+    | PersistRigFullPending(_, _, _)
+    | PersistRigPending(_, _, _, _, _, _, _)
+    | VerifyRigAdd(_, _, _)
+    | TakeRigAdd(_, _, _, _, _, _)
+    | VerifyRigRevoke(_, _, _, _, _, _, _)
+    | RigAddRecovery(RigAddRecoveryOp::DropIfMatches(_, _, _, _))
+    | ReloadCloud(_)
+    | SwitchOrigin(_, _)
+    | Fanout(_, _, _, _)
+    | ConnectorAsk(_, _, _, _)
+    | ConnectorStream(_, _, _, _, _, _)
+    | MeshRosters(_)
+    | MeshOp(_, _, _)
+    | WaysRelays(_, _, _, _, _)
+    | RescueTarget(_, _, _)
+    | RescueDial(_, _, _, _)
+    | ToolMemberAsk(_, _, _, _, _)
+    | LocalAsk(_, _, _, _, _)
+    | ProbeWake => true
+  }
+}
+
+fn Plane::take_completion(self : Plane, w : World, id : Int64, error : String, json : String, raw : Option[String], proc_scope : Option[Scope] = None) -> String {
+  let at = clock_monotonic_us() / 1000L
+  let wall = clock_now_ms(w) / 1000L
+  let is_presence_read = id != 0L && id == self.reading
+  let is_hub_read = id != 0L && id == self.hub.reading
+  let is_front = self.is_front_completion(id)
+  if !is_presence_read && !is_hub_read && !is_front {
+    self.flush_if_presence_dirty(at, wall)
+    self.flush_hub_sync_dirty()
+  }
+  let d = host_shim::ShellDone::{ id: id, error: error, json: json, bytes: match raw { Some(b) => Some(b.to_bytes()); None => None } }
+  let hub_kind = self.hub_completed_kind(d, at, wall)
+  let kind = if hub_kind != "" {
+    hub_kind
+  } else if self.front_completed(d) {
+    "front"
+  } else {
+    self.dispatch_shell_done_kind(w, d, at, wall, proc_scope=proc_scope)
+  }
+  completion_burst_label(kind)
+}
+
+fn Plane::take_message_kind(self : Plane, w : World, store : station_cloud::CloudStore, msg : PlaneMessage, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> (Bool, String) {
+  match msg {
+    Completion(id, error, json, raw) => (false, self.take_completion(w, id, error, json, raw, proc_scope=proc_scope))
+    other => {
+      let kind = plane_message_name(other)
+      (self.take_message(w, store, other, now, secs, proc_scope=proc_scope), kind)
+    }
+  }
+}
+
 fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStore, msg : PlaneMessage, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Bool {
   let p = self
   match msg {
-    Stop(_) | ProbeWake => ()
-    Completion(id,error,json,raw) => {
-      let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
-      let at=clock_monotonic_us()/1000L
-      let wall=clock_now_ms(w)/1000L
-      if !p.hub_completed(d,at,wall) && !p.front_completed(d) { p.dispatch_shell_done(w,d,at,wall,proc_scope=proc_scope) }
+    Completion(id, error, json, raw) => {
+      let _ = p.take_completion(w, id, error, json, raw, proc_scope=proc_scope)
+      return false
     }
+    _ => {
+      if plane_msg_needs_presence_flush(msg) {
+        p.flush_if_presence_dirty(now, secs)
+      }
+      if plane_msg_needs_hub_sync_flush(msg) {
+        p.flush_hub_sync_dirty()
+      }
+    }
+  }
+  match msg {
+    Stop(_) | ProbeWake | Completion(_, _, _, _) => ()
     List(ws,name,reply) => {
       if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
       p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
@@ -150,10 +358,10 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     DuplexReadAck(token) => p.duplex_read_ack(token)
     DuplexClosed(token) => p.duplex_closed_from_app(token)
     Told(token,status,kind,body) => p.member_told(token,status,kind,body)
-    Streamed(token,status,kind,first,gone) => { p.dispatch_drop_streams(p.inbox); p.stream_open(token,status,kind,first,gone=gone) }
-    More(token,text,end) => { p.dispatch_drop_streams(p.inbox); p.stream_more(token,text,end) }
-    MoreMany(tokens,text) => { p.dispatch_drop_streams(p.inbox); p.hub_many(tokens,text) }
-    ReadyForMore(token) => { p.dispatch_drop_streams(p.inbox); p.member_ready_when_drained(token) }
+    Streamed(token,status,kind,first,gone) => { p.dispatch_drop_streams(p.inbox, flush_dirty=false); p.stream_open(token,status,kind,first,gone=gone) }
+    More(token,text,end) => { p.dispatch_drop_streams(p.inbox, flush_dirty=false); p.stream_more(token,text,end) }
+    MoreMany(tokens,text) => { p.dispatch_drop_streams(p.inbox, flush_dirty=false); p.hub_many(tokens,text) }
+    ReadyForMore(token) => { p.dispatch_drop_streams(p.inbox, flush_dirty=false); p.member_ready_when_drained(token) }
     Own(ports) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.inbox.set_own_ports(all) }
     CommitRigDue(ws_csv, rig_only_cleaned, reply) => {
       let ws_list : Array[String] = []

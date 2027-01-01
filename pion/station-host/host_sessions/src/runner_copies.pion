@@ -397,6 +397,7 @@ fn drain_cancelled_deferred_launches_with(
 fn drain_cancelled_deferred_launches(
   w : World,
   s : Scope,
+  db : sql_db::Db,
   owner : TurnOwner,
   settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit,
 ) -> Unit {
@@ -404,7 +405,7 @@ fn drain_cancelled_deferred_launches(
     s,
     owner,
     fn(s : Scope, sk : String, turn : String) -> Option[Option[String]] {
-      handle_runner_ready(w, s, owner, sk, turn, None)
+      handle_runner_ready(w, s, db, owner, sk, turn, None)
     },
     settle,
   )

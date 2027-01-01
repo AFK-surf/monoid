@@ -68,7 +68,7 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
 
   // 5) ConnectsPause
   let pause_ch : Channel[Bool] = Channel::new(1)
-  refuse_stopping(Request::ConnectsPause("c1", pause_ch))
+  refuse_stopping(Request::ConnectsPause("op-1", ["c1"], pause_ch))
   debug_assert(pause_ch.try_recv() == Ok(Some(false)), "ConnectsPause refused with false")
 
   // 6) CommitShared (including atomic claimed idempotency)
@@ -313,17 +313,19 @@ test "actor-shutdown: drain_pausing_stopping wakes all parked ConnectsPause wait
   debug_assert(pausing.length() == 0, "empty pausing map stays empty")
 }
 
-fn sd_inbound(ack : Channel[Bool], kind : String = "feishu") -> host_connects::ConnectInboundEvent {
+fn sd_inbound(ack : Channel[host_connects::InboundAck], kind : String = "feishu") -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind, connect_id: "connect", workspace: "w1", surface: kind, channel: "chat", thread_ts: "1", message_ts: "1",
     author: "sender", text: "hello", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: Some(ack), files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
-fn sd_closed(ack : Channel[Bool]) -> Unit {
+fn sd_closed(ack : Channel[host_connects::InboundAck]) -> Unit {
   debug_assert(ack.try_recv() == Ok(None), "shutdown must close the channel without a decision")
 }
 
@@ -331,8 +333,8 @@ test "inbound shutdown: the forwarder refuses each event after the mailbox stops
   let box = sd_open_box(2)
   box.stop()
   let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
-  let first : Channel[Bool] = Channel::new(2)
-  let second : Channel[Bool] = Channel::new(2)
+  let first : Channel[host_connects::InboundAck] = Channel::new(2)
+  let second : Channel[host_connects::InboundAck] = Channel::new(2)
   let _ = inbound.send(sd_inbound(first, "weixin"))
   let _ = inbound.send(sd_inbound(second, "telegram-pair"))
   inbound.close()
@@ -364,8 +366,8 @@ test "inbound shutdown: the handover drain refuses an event" (w : World) {
 }
 
 fn sd_quoted(key : String, reject : (FeishuQuotedFetchJob) -> Unit) -> Unit {
-  let first : Channel[Bool] = Channel::new(2)
-  let second : Channel[Bool] = Channel::new(2)
+  let first : Channel[host_connects::InboundAck] = Channel::new(2)
+  let second : Channel[host_connects::InboundAck] = Channel::new(2)
   let ev = sd_inbound(first)
   debug_assert(feishu_quoted_try_begin_inflight(key, ev), "first fetch")
   debug_assert(!feishu_quoted_try_begin_inflight(key, sd_inbound(second)), "joined fetch")

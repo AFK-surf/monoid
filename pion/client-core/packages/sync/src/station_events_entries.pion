@@ -3,25 +3,24 @@ import "base_codec"
 import "sql"
 import "store"
 
-fn sse_held(b : sql::Burst, st : String, id : Int, entries : Array[base_codec::Json], last : Int) -> sql::SqlResult[Map[Int, String]] {
-  let ns : Array[Int] = []
+fn sse_held(b : sql::Burst, st : String, id : Int64, entries : Array[base_codec::Json]) -> sql::SqlResult[Map[Int64, String]] {
+  let ns : Array[Int64] = []
   for item in entries {
-    if j_opt_u64(item, "n") is Some(seq) {
-      let n = seq.to_int()
-      if last < 0 || n <= last { ns.push(n) }
+    if j_opt_int64(item, "n") is Some(seq) {
+      ns.push(seq)
     }
   }
-  store::log_held(b, "entry", st, id, ns)
+  store::log_held_i64(b, "entry", st, id, ns)
 }
 
 /// Keep every replacement in order, but only the last version of each key can have a preview.
-fn put_sse_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+fn put_sse_rows(b : sql::Burst, rows : Array[(String, Int64, Int64, String, Option[String])]) -> sql::SqlResult[Int] {
   let mut ordered = true
   for j in 1..<rows.length() {
     if rows[j].2 <= rows[j - 1].2 { ordered = false; break }
   }
   if ordered { return put_entries_in_burst(b, rows) }
-  let seen : Map[Int, Bool] = Map::new()
+  let seen : Map[Int64, Bool] = Map::new()
   let mut i = rows.length()
   while i > 0 {
     i -= 1
@@ -35,77 +34,101 @@ fn put_sse_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[S
 fn StationEvents::apply_sse_entries(
   self : StationEvents,
   b : sql::Burst,
-  id : Int,
+  id : Int64,
   entries : Array[base_codec::Json],
-  existing_last : Int,
+  existing_last : Int64,
   pending_events : Array[CoreEvent],
-  replaced : Array[(Int, Int)],
+  replaced : Array[(Int64, Int)],
   entry_writes : Array[Int],
   merged : Bool = false,
-) -> sql::SqlResult[Int] {
+) -> sql::SqlResult[Int64] {
+  let id_i32 = id >= -2147483648L && id <= 2147483647L
   let batch = entries.length() > 1
   // Merged events have consecutive numbers. Compare their held prefix before
   // starting a transaction so an identical replay can still defer its cursor.
   let existing = if merged {
-    let rows : Map[Int, String] = Map::new()
-    let lo = j_int(entries[0], "n")
-    let top = j_int(entries[entries.length() - 1], "n")
-    let hi = if existing_last < 0 || existing_last > top { top } else { existing_last }
+    let rows : Map[Int64, String] = Map::new()
+    let lo = j_opt_int64(entries[0], "n").unwrap_or(0L)
+    let hi = j_opt_int64(entries[entries.length() - 1], "n").unwrap_or(-1L)
     if lo <= hi {
-      match store::log_range(b.db, "entry", self.station, id, lo, hi) {
+      match store::log_range_i64(b.db, "entry", self.station, id, lo, hi) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(pairs) => { for pair in pairs { rows.set(pair.0, pair.1) } }
       }
     }
     Some(rows)
   } else if batch {
-    match sse_held(b, self.station, id, entries, existing_last) {
+    match sse_held(b, self.station, id, entries) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(h) => Some(h)
     }
   } else { None }
-  let pending : Array[(String, Int, Int, String, Option[String])] = []
-  let mut newest : Int = -1
+  let pending : Array[(String, Int64, Int64, String, Option[String])] = []
+  let mut newest : Int64 = -1L
   for ei in 0..<entries.length() {
     let original = entries[ei]
-    let n = match j_opt_u64(original, "n") {
-      Some(v) => v.to_int()
+    let n = match j_opt_int64(original, "n") {
+      Some(v) => v
       None => continue
     }
     if n > newest {
       newest = n
     }
-    let (item, sources) = split_entry(original, n)
+    let n_i32 = n >= -2147483648L && n <= 2147483647L
+    let (item, sources) = split_entry_i64(original, n)
     let raw = base_codec::json_stringify(item)
     let mut same_on_disk = false
     let mut held = false
-    if existing_last < 0 || n <= existing_last {
-      if existing is Some(rows) {
-        held = rows.contains(n)
-        same_on_disk = rows.get(n) == Some(raw)
-        rows.set(n, raw)
-      } else {
-        match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
-          sql::SqlParam::Text(self.station),
-          sql::SqlParam::Int(id),
-          sql::SqlParam::Int(n),
-          sql::SqlParam::Int(n),
-        ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(same)) => {
-            held = true
-            same_on_disk = same
-          }
-          sql::SqlResult::Ok(None) => ()
+    let mut already_inserted = false
+    if existing is Some(rows) {
+      held = rows.contains(n)
+      same_on_disk = rows.get(n) == Some(raw)
+      rows.set(n, raw)
+    } else if !batch && existing_last >= 0L && n > existing_last {
+      // Fast live-append path: 0 SELECT reads when absent; only query & replace when row already exists (lagging summary).
+      match try_insert_entry(b, self.station, id, n, raw, sources) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(true) => {
+          already_inserted = true
+          entry_writes[0] += 1
         }
+        sql::SqlResult::Ok(false) => {
+          held = true
+          match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Int64(id),
+            sql::SqlParam::Int64(n),
+            sql::SqlParam::Int64(n),
+          ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(Some(same)) => same_on_disk = same
+            sql::SqlResult::Ok(None) => ()
+          }
+        }
+      }
+    } else {
+      match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
+        sql::SqlParam::Text(self.station),
+        sql::SqlParam::Int64(id),
+        sql::SqlParam::Int64(n),
+        sql::SqlParam::Int64(n),
+      ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(same)) => {
+          held = true
+          same_on_disk = same
+        }
+        sql::SqlResult::Ok(None) => ()
       }
     }
     if same_on_disk {
       continue
     }
-    if batch {
+    if already_inserted {
+      ()
+    } else if batch {
       pending.push((self.station, id, n, raw, sources))
-    } else if existing_last < 0 || n <= existing_last {
+    } else if held {
       match put_entries_in_burst(b, [(self.station, id, n, raw, sources)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(writes) => entry_writes[0] += writes
@@ -115,24 +138,40 @@ fn StationEvents::apply_sse_entries(
       entry_writes[0] += 1
     }
     if held {
-      replaced.push((id, n))
+      if n_i32 { replaced.push((id, n.to_int())) } else { self.woke.pending_wide_entries.push((id, n, store::entry_edits(item))) }
       continue
     }
     let ck = match j_opt_str(item, "clientKey") {
       Some(k) => Some(k)
       None => j_opt_str(item, "idem")
     }
-    match ck {
-      Some(key) => {
-        let cb = self.on_entry_client_key
-        match cb(b, id, n, key) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+    if id_i32 && n_i32 {
+      let id32 = id.to_int()
+      let n32 = n.to_int()
+      match ck {
+        Some(key) => {
+          let cb = self.on_entry_client_key
+          match cb(b, id32, n32, key) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
         }
+        None => ()
       }
-      None => ()
+      pending_events.push(CoreEvent::EntryAdded(self.station, id32, store::Entry::of_json(n32, item), ck))
+    } else {
+      match ck {
+        Some(key) => {
+          let cb64 = self.on_entry_client_key_i64
+          match cb64(b, id, n, key) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+        None => ()
+      }
+      self.woke.pending_wide_entries.push((id, n, store::entry_edits(item)))
     }
-    pending_events.push(CoreEvent::EntryAdded(self.station, id, store::Entry::of_json(n, item), ck))
   }
   if pending.length() > 0 {
     match put_sse_rows(b, pending) {
@@ -141,4 +180,206 @@ fn StationEvents::apply_sse_entries(
     }
   }
   sql::SqlResult::Ok(newest)
+}
+
+fn StationEvents::put_thread_view_i64(
+  self : StationEvents,
+  b : sql::Burst,
+  id : Int64,
+  view : base_codec::Json,
+  listed : Int,
+) -> sql::SqlResult[Unit] {
+  if id >= -2147483648L && id <= 2147483647L {
+    return put_thread_in_burst(b, self.station, view, Some(listed))
+  }
+  let last_col = j_opt_u64(view, "last")
+  let read_col = j_opt_u64(view, "read")
+  let unread_col = j_opt_u64(view, "unread")
+  let (sort_at, created_at, surface, first_member) = thread_made_cols(view)
+  let raw_json = base_codec::json_stringify(j_without_keys(view, ["last", "read", "unread"]))
+  let row_params = [
+    base_codec::json_str(self.station),
+    base_codec::json_int64(id),
+    base_codec::json_int(listed),
+    opt_i64_json(last_col),
+    opt_i64_json(read_col),
+    opt_i64_json(unread_col),
+    base_codec::json_int64(sort_at),
+    base_codec::json_int64(created_at),
+    opt_str_json(surface),
+    opt_str_json(first_member),
+    base_codec::json_str(raw_json),
+  ]
+  match store::thread_run_i64(b, self.station, id, "row", sql_thread_put(THREAD_SET), params=row_params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn SummaryPut::tell(self : SummaryPut, station : String, events : Array[CoreEvent]) -> Int {
+  match self {
+    SummaryPut::Written(key, running) => {
+      events.push(CoreEvent::SessionChanged(station, key, running))
+      1
+    }
+    SummaryPut::VolatileOnly(key, len, usage, needs_touch) => {
+      events.push(CoreEvent::SessionVolatile(station, key, len, usage, needs_touch))
+      0
+    }
+    SummaryPut::Skipped => 0
+  }
+}
+
+fn StationEvents::burst_committed(self : StationEvents) -> Unit {
+  self.sync_soon_confirmed_null_sigs(notify=false)
+  if self.db.has_soon_open() {
+    self.stage_pending_to_soon_confirmed_null_sigs()
+  } else {
+    self.commit_pending_confirmed_null_sigs()
+  }
+  if let Some(cb) = self.woke.on_burst_committed {
+    cb()
+  }
+}
+
+fn StationEvents::burst_rolled_back(self : StationEvents) -> Unit {
+  self.sync_soon_confirmed_null_sigs()
+  self.discard_pending_confirmed_null_sigs()
+  if let Some(cb) = self.woke.on_burst_rolled_back {
+    cb()
+  }
+}
+
+/// Configure burst slicing + yield callback on `StationEvents`.
+pub fn StationEvents::set_burst_slice(self : StationEvents, limit : Int, on_yield : (Int, Option[String]) -> Unit) -> Unit {
+  self.woke.burst_slice_limit = if limit > 0 { limit } else { DEFAULT_EVENTS_BURST_SLICE }
+  self.woke.on_burst_yield = Some(on_yield)
+}
+
+/// Register a predicate reporting whether a page/chat open is waiting for its first value (`link.ts:1166`).
+pub fn StationEvents::set_page_waiting_hook(self : StationEvents, f : () -> Bool) -> Unit {
+  self.woke.is_page_waiting = Some(f)
+}
+
+/// Burst-scoped callbacks for keeping `wsRecords` sync obligations atomic with the SSE cursor.
+pub struct WsRecordsHooks {
+  pub persist : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit]
+  pub pending : () -> Bool
+}
+
+pub fn ws_records_hooks_none() -> WsRecordsHooks {
+  WsRecordsHooks::{
+    persist: fn(_b : sql::Burst, _d : base_codec::Json) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    pending: fn() -> Bool { false },
+  }
+}
+
+/// Install a burst-scoped callback that persists `wsRecords` sync obligations in the same transaction as the SSE cursor.
+pub fn StationEvents::set_on_ws_records_persist(
+  self : StationEvents,
+  cb : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit],
+  pending : () -> Bool = fn() -> Bool { false },
+) -> Unit {
+  self.on_ws_records = WsRecordsHooks::{ persist: cb, pending }
+}
+
+/// An event of what a station's searches find (`sync.ts` `SEARCHED`).
+fn searched_event(name : String) -> Bool {
+  name == "session" || name == "session-removed" || name == "thread" || name == "thread-removed" || name == "job" ||
+  name == "job-removed"
+}
+
+/// Partition committed SSE `thread` writes of eligible threads into zero-SQL direct Markdown candidates
+/// and threads requiring a merged scan (edits and in-place replacements).
+fn collect_sse_md_work(
+  eligible_md_threads : Map[Int64, Bool],
+  replaced : Array[(Int64, Int)],
+  pending_events : Array[CoreEvent],
+) -> (Array[(Int, String)], Array[Int]) {
+  let scan_threads : Array[Int] = []
+  let scan_set : Map[Int, Bool] = Map::new()
+  for pair in replaced {
+    let th64 = pair.0
+    if th64 < -2147483648L || th64 > 2147483647L { continue }
+    let th = th64.to_int()
+    if eligible_md_threads.get(th64) == Some(true) && !scan_set.contains(th) {
+      scan_set.set(th, true)
+      scan_threads.push(th)
+    }
+  }
+  for ev in pending_events {
+    match ev {
+      CoreEvent::EntryAdded(_, th, entry, _) => {
+        if eligible_md_threads.get(th.to_int64()) == Some(true) && entry.kind == "edit" && !scan_set.contains(th) {
+          scan_set.set(th, true)
+          scan_threads.push(th)
+        }
+      }
+      _ => ()
+    }
+  }
+  let direct_texts : Array[(Int, String)] = []
+  for ev in pending_events {
+    match ev {
+      CoreEvent::EntryAdded(_, th, entry, _) => {
+        if eligible_md_threads.get(th.to_int64()) == Some(true) && !scan_set.contains(th) && entry.kind == "message" && !entry.letter {
+          let cand : Option[String] = match entry.notice {
+            Some(w) => if w.length() > 0 { Some(w) } else { None }
+            None => if entry.author_kind != "person" && !present::is_station_author(Some(entry.author_kind)) && entry.text.length() > 0 && !entry.text.contains("<@") {
+              Some(entry.text)
+            } else {
+              None
+            }
+          }
+          match cand {
+            Some(t) => direct_texts.push((th, t))
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  (direct_texts, scan_threads)
+}
+
+fn StationEvents::waits_for_mesh_lock(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Bool {
+  match self.woke.mesh_lock_wait_k {
+    None => false
+    Some(wait) => {
+      let by_hub = match self.hub_alive {
+        Some(alive) => !self.next_hub_bypass && alive()
+        None => false
+      }
+      if by_hub {
+        return false
+      }
+      let epoch = self.stream_epoch
+      let asking : Array[Bool] = [true]
+      let at_once : Array[Bool] = [false]
+      let refused = fn(e : effect::EffectError, wait_ms : Option[Int]) -> Unit {
+        if self.stream_epoch == epoch {
+          self.refused_for_lock(e, wait_ms)
+        }
+      }
+      wait(refused, fn(ex : effect::Exit[Unit]) -> Unit {
+        if asking[0] {
+          at_once[0] = true
+          return
+        }
+        match ex {
+          effect::Exit::Succeeded(_) => self.stream_loop_after_wait_k(rt, k, epoch)
+          _ => {
+            // (another stream is this station's now where it moved on: that one says the link)
+            if self.stream_epoch == epoch {
+              self.mark_stopped_if_not_paused()
+            }
+            k(effect::Exit::Interrupted)
+          }
+        }
+      })
+      asking[0] = false
+      !at_once[0]
+    }
+  }
 }

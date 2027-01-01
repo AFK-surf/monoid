@@ -364,7 +364,7 @@ test "b6b1b2 lock-pending: removing the last station and disabling still follow 
     Some(state) => b6b1b2_cloud_must(state.head == disabled && state.disabled && state.stations.length() == 0 && !state.devices.contains(w.keys.web_id), "the local lock did not apply the three Cloud mutations")
     None => panic("missing local lock")
   }
-  b6b1b2_cloud_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "Cloud committed changes should not create any pending rows")
+  b6b1b2_cloud_must(w.core.safe_mode_view_for(LW_WS).pending.length() == 0, "Cloud committed changes should not create any pending rows")
   w.core.stop()
 }
 
@@ -407,7 +407,7 @@ test "b6b1b2 lock-calls-answer: a slow biometric prompt followed by an unavailab
   w.rt.advance(CLOUD_WRITE_MS)
   let reply = b6b1b2_cloud_result(w, 1)
   b6b1b2_cloud_must(lw_err(reply).length() > 0, "a timed-out Cloud write must answer with a refusal")
-  b6b1b2_cloud_must(w.station.posts() == 0 && lw_seq(w.core) == 0 && w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0,
+  b6b1b2_cloud_must(w.station.posts() == 0 && lw_seq(w.core) == 0 && w.core.safe_mode_view_for(LW_WS).pending.length() == 0,
     "the failed write must leave the held lock and the pending queue untouched")
   w.core.stop()
 }

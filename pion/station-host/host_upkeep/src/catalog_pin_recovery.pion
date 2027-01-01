@@ -6,6 +6,10 @@ import "station_replica"
 let catalog_unsaved_pins_max : Int = 256
 
 struct UnsavedCatalogPin {
+  db_key : String
+  ws : String
+  origin : String
+  target : station_replica::NormalizedS3Target
   domain : String
   expected : Option[station_replica::FencePin]
   pin : station_replica::FencePin
@@ -39,6 +43,10 @@ fn catalog_unsaved_pin_record(
   expected : Option[station_replica::FencePin],
   pin : station_replica::FencePin,
   pending : Option[CatalogPending],
+  db_key : String,
+  ws : String,
+  origin : String,
+  target : station_replica::NormalizedS3Target,
 ) -> Unit {
   if key == "" { return }
   // After `save` fails, `Catalog::commit` skips `delete_retired`; always force compaction so swept keys are cleaned up.
@@ -47,6 +55,10 @@ fn catalog_unsaved_pin_record(
     None => (CatalogPending::{ legacy: false, compaction: true }, true)
   }
   let entry = UnsavedCatalogPin::{
+    db_key: db_key,
+    ws: ws,
+    origin: origin,
+    target: target,
     domain: domain,
     expected: expected,
     pin: pin,
@@ -110,5 +122,43 @@ fn catalog_recover_unsaved_pin(
       catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))
     }
     Err(e) => Err(e)
+  }
+}
+
+/// Best-effort shutdown/handover flush for any self-committed fence pins still buffered in memory for `db`.
+pub fn flush_unsaved_catalog_pins(db : sql_db::Db) -> Unit {
+  let has_any = CATALOG_UNSAVED_PINS.with_lock(fn(m) { m.length() > 0 })
+  if !has_any { return }
+  let db_key = catalog_unsaved_db_key(db)
+  if db_key == "" { return }
+  let mine : Array[(String, UnsavedCatalogPin)] = CATALOG_UNSAVED_PINS.with_lock(fn(m) {
+    let out : Array[(String, UnsavedCatalogPin)] = []
+    for k in m.keys() {
+      match m.get(k) {
+        Some(u) if u.db_key == db_key => out.push((k, u))
+        _ => ()
+      }
+    }
+    out
+  })
+  for pair in mine {
+    let k = pair.0
+    let u = pair.1
+    match save_catalog_pin(db, u.domain, u.expected, u.pin, false, u.ws, u.origin, u.target, Some(u.pending), reserve_pending=u.reserve_pending) {
+      Ok(_) | Err("The backup pin changed. Open the catalog again.") => catalog_unsaved_pin_clear_matching(k, u.expected, u.pin.hash)
+      Err(_) => ()
+    }
+  }
+}
+
+/// Attaches `path` only when unsaved pins exist and flushes matching entries for it.
+pub fn flush_unsaved_catalog_pins_at(path : String) -> Unit {
+  if !CATALOG_UNSAVED_PINS.with_lock(fn(m) { m.length() > 0 }) { return }
+  match sql_db::Db::attach(path, wait_ms=1000) {
+    Ok(d) => {
+      flush_unsaved_catalog_pins(d)
+      d.close()
+    }
+    Err(_) => ()
   }
 }

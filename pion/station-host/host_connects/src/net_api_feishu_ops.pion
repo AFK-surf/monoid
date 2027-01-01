@@ -136,7 +136,7 @@ fn feishu_file_type_for(path : String) -> (String, String) {
   else { ("stream", "file") }
 }
 
-fn file_basename(path : String) -> String {
+pub fn file_basename(path : String) -> String {
   let mut idx = -1
   for i in 0..<path.length() {
     if path.code_unit_at(i) == 47 { idx = i }
@@ -146,7 +146,7 @@ fn file_basename(path : String) -> String {
 
 /// Uploads a Feishu attachment: images `<= 10 MiB` go to `/open-apis/im/v1/images` (`msg_type="image"`, `image_key`);
 /// other files go to `/open-apis/im/v1/files` (`file_key`). Returns a `FeishuUploadedAttachment`.
-fn feishu_upload_attachment(
+pub fn feishu_upload_attachment(
   base : String,
   auth : String,
   fpath : String,
@@ -173,7 +173,7 @@ fn feishu_upload_attachment(
   Ok(FeishuUploadedAttachment::{ path: fpath, name: fname, msg_type, key_field: "file_key", key: fkey })
 }
 
-fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "", words : Option[host_upkeep::Words] = None) -> String {
+pub fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "", words : Option[host_upkeep::Words] = None) -> String {
   let elems : Array[base_codec::Json] = []
   if text.trim() != "" {
     elems.push(base_codec::json_obj([
@@ -576,7 +576,7 @@ pub fn feishu_card_delivery_done(msg_ts : String, ok : Bool) -> Unit {
   match ch_opt { Some(ch) => { let _ = ch.send(ok) }; None => () }
 }
 
-fn feishu_remember_asked_card(msg_id : String, text : String, thread_ts : String) -> Unit {
+pub fn feishu_remember_asked_card(msg_id : String, text : String, thread_ts : String) -> Unit {
   if msg_id == "" { return }
   FEISHU_ASKED_CARDS.with_lock(fn(m) {
     if !m.contains(msg_id) && m.length() >= 500 {
@@ -683,7 +683,7 @@ fn feishu_cap_stale_card_json(question_text : String, stale_txt : String) -> bas
 
 /// Handles a Feishu `card.action.trigger` callback (matching Node `station/src/feishu/surface.ts:387-406`):
 /// awaits owning-station delivery confirmation BEFORE marking `answered=true` or returning `success` + replacement card.
-fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
+pub fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
   let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())
   let action = base_codec::json_get(ev, "action").unwrap_or(base_codec::json_null())
   let btn_val = base_codec::json_get(action, "value").unwrap_or(base_codec::json_null())
@@ -766,8 +766,10 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
+      card_choices: [],
     }
     let sent = match on_cap_send {
       Some(f) => { f(ev_item); true }
@@ -877,8 +879,10 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let delivered = if inbound.send(move ev_item) {
     match reply.recv_timeout(15000L) {

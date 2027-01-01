@@ -397,6 +397,18 @@ fn stall_ends(step : Int, still_ms : Int64, ready : Bool, stopping : Bool, end_m
   ready && !stopping && step != STEP_WAITING && step != STEP_STARTING && step != STEP_STOPPING && still_ms >= end_ms
 }
 
+// The stall limit in force: production (`test_end_ms <= 0L`) keeps `STALL_END_MS`; tests without `STALL_ON`
+// or once `STALL_ON` has appeared use `test_end_ms`.
+fn effective_stall_end_ms(test_end_ms : Int64, stall_on : String, armed : Bool) -> Int64 {
+  if test_end_ms <= 0L { STALL_END_MS } else if stall_on == "" || armed { test_end_ms } else { STALL_END_MS }
+}
+
+// When `STALL_ON` appears and shortens the limit, restart `since` outside `STEP_WAITING` so pre-arm time never
+// trips the shortened limit immediately.
+fn stall_armed_since(step : Int, since : Int64, now : Int64) -> Int64 {
+  if step != STEP_WAITING && now > since { now } else { since }
+}
+
 // Whether a look that asked to wait `asked_ms` slept or was frozen meanwhile (launcher lifecycle.rs
 // `detect_system_wake`): the wall clock ran `WAKE_JUMP_MS` past the monotonic one, or the wait overshot by that much. A
 // wall clock stepped back never counts.
@@ -663,7 +675,10 @@ fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : Strin
   let mut ready = false
   // (a wake counted the stall from then, not again until the actor goes round)
   let mut renewed = false
-  let end_ms = if test_stall_end_ms(w) > 0L { test_stall_end_ms(w) } else { STALL_END_MS }
+  let test_end = test_stall_end_ms(w)
+  let stall_on = test_stall_on(w)
+  let mut armed = test_end > 0L && stall_on == ""
+  let mut end_ms = effective_stall_end_ms(test_end, stall_on, armed)
   while true {
     let before_wall = clock_now_ms(w)
     let before_mono = clock_monotonic_us() / 1000L
@@ -679,6 +694,17 @@ fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : Strin
     let step = self.step.load()
     let req_kind = self.request()
     if step != STEP_STARTING { ready = true }
+    if test_end > 0L && !armed && stall_on != "" && fs_exists(w, stall_on) {
+      armed = true
+      end_ms = effective_stall_end_ms(test_end, stall_on, armed)
+      let next_since = stall_armed_since(step, since, now)
+      if next_since != since {
+        match said { Some(s) => said = Some(s.moved(next_since - since)); None => () }
+        since = next_since
+        renewed = false
+        since_pressure = station_ops::pressure_now()
+      }
+    }
     let stop_cancelled = host_runtime::cancelled(stop)
     let shutdown_triggered = stop_cancelled || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
     if shutdown_at < 0L && shutdown_triggered { shutdown_at = now }

@@ -177,6 +177,94 @@ test "core-flows: a card let go is let go of once its own row no longer asks it"
   ch_must(flow_decision_overlays(core, addr) == 0, "A's row without the card lets the overlay go")
 }
 
+test "core-flows: a need let go of is asked again at once, let go still where that is refused, and kept until its row says so" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  ch_overview(core, "st1", "{\"features\":[\"undismiss\"]}")
+  let addr = ch_st("st1")
+  let agent = #|{"key":"k1","runtime":"claude","profile":"p1","status":"idle","lastTurn":{"id":"turn","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Try the new list on a phone"}}
+  db.sessions.set(addr + ":k1", agent)
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":3,"read":0}
+  )
+  let row = fn(gone : Bool) -> String {
+    let mark = if gone { ",\"dismissed\":true" } else { "" }
+    let need = "{\"seq\":3" + mark + ",\"message\":{\"seq\":3,\"thread\":7,\"ts\":\"9.000003\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"Try it\",\"attachments\":[],\"quotes\":[],\"createdAt\":1},\"before\":[]}"
+    "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "],\"need\":" + need + "}"
+  }
+  flow_decision_row(core, addr, row(false))
+  let said = fn(id : Int) -> String {
+    let v = ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+    ch_s(v, "stateLead") + " " + ch_s(v, "stateAsk") + " " + ch_s(v, "askBack")
+  }
+  let press = fn(id : Int, undo : Bool) -> Unit {
+    let _ = ch_call(core, id, "decision.dismiss", "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":3" + (if undo { ",\"undo\":true}" } else { "}" }))
+    let _ = rt.run_ready()
+  }
+  let open = said(1)
+  ch_must(open == "need 3 3", "asked, and could be asked again: " + open)
+  press(10, false)
+  let gone = said(2)
+  ch_must(gone == "dismissed absent 3", "let go of, and can be taken back: " + gone)
+  station.answer("PUT", "/threads/7/dismissed", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_at(ch_later(core, 10), ["ok"]), "undo") == "true", "the answer says it can be taken back")
+  flow_decision_row(core, addr, row(true))
+  core.local_outbox.settle_rows_changed(addr)
+  ch_must(flow_decision_overlays(core, addr) == 0, "its row has it let go of")
+
+  press(11, true)
+  ch_must(station.body_of("DELETE", "/threads/7/dismissed") == "{\"n\":3}", "taken back of the station")
+  let again = said(3)
+  ch_must(again == "need 3 3", "asked again before the station replies: " + again)
+  station.answer("DELETE", "/threads/7/dismissed", 403, "{\"message\":\"Refused\"}")
+  let _ = rt.run_ready()
+  let refused = said(4)
+  ch_must(refused == "dismissed absent 3", "refused, it is let go of still: " + refused)
+
+  press(12, true)
+  station.answer("DELETE", "/threads/7/dismissed", 200, "{}")
+  let _ = rt.run_ready()
+  core.local_outbox.settle_rows_changed(addr)
+  let kept = said(5)
+  ch_must(flow_decision_overlays(core, addr) == 1 && kept == "need 3 3", "kept while its row has it let go of: " + kept)
+  flow_decision_row(core, addr, row(false))
+  core.local_outbox.settle_rows_changed(addr)
+  let back = said(6)
+  ch_must(flow_decision_overlays(core, addr) == 0 && back == "need 3 3", "its row asks it again: " + back)
+}
+
+test "core-flows: a card let go of is offered back only on a station that can ask it again" {
+  for can in [true, false] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let db = SimAccountDb::new(rt)
+    let core = ch_core(rt, station, backing=Some(db))
+    ch_overview(core, "st1", if can { "{\"features\":[\"undismiss\"]}" } else { "{\"features\":[\"folders\"]}" })
+    let addr = ch_st("st1")
+    db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":4,"read":0}
+    )
+    flow_decision_row(core, addr, #|{"id":"k1","session":"k1","thread":7,"card":{"seq":4,"card":{"type":"options","options":[{"label":"Yes"},{"label":"No"}]},"message":{"seq":4,"ts":"9.000004","text":"Merge it?","authorName":"Example"},"before":[]}}
+    )
+    let page = fn(id : Int) -> base_codec::Json { ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}") }
+    let back = if can { "4" } else { "absent" }
+    ch_must(ch_s(page(1), "askBack") == back, "before it is let go of")
+    let target = "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":4"
+    let _ = ch_call(core, 10, "decision.dismiss", target + "}")
+    let _ = rt.run_ready()
+    let gone = page(2)
+    ch_must(ch_s(ch_at(gone, ["decision"]), "dismissed") == "true" && ch_s(gone, "askBack") == back, "let go of")
+    station.answer("PUT", "/threads/7/dismissed", 200, "{}")
+    let _ = rt.run_ready()
+    ch_must(ch_s(ch_at(ch_later(core, 10), ["ok"]), "undo") == (if can { "true" } else { "absent" }), "what the answer offers")
+    let _ = ch_call(core, 11, "decision.dismiss", target + ",\"undo\":true}")
+    let _ = rt.run_ready()
+    let again = page(3)
+    ch_must(ch_s(ch_at(again, ["decision"]), "dismissed") == "absent" && ch_s(again, "asks").contains("\"seq\":4"), "asked again: " + ch_s(again, "asks"))
+  }
+}
+
 test "core-flows: a watching chat keeps its watch state line in the chat topic" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()

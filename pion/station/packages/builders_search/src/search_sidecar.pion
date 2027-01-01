@@ -32,7 +32,7 @@
 //   open/recovery, `open_sidecar_reader(..., verify=true)` (default) runs `verify_sidecar_integrity`
 //   whenever `meta` exists (whether `ready` is `"0"` or `"1"`), and `SidecarIndexBuilder::ensure_initialized`
 //   runs it once on reopen of an existing `meta` table, checking `PRAGMA quick_check`, `meta_crc`, row
-//   counts, `bid` bounds, XOR digests for `blocks` (all 5 columns), `unindexed_threads`, and `postings`,
+//   counts, `bid` bounds, XOR digests for `blocks` (all 6 columns on v4, 5 columns on v2/v3), `unindexed_threads`, and `postings`,
 //   plus per-row salted CRC32. After open, per-query O(1) validation covers SQLite errors, `meta_crc`,
 //   salted CRC32 of touched posting blobs, `blocks` mapping count, `bid` bounds (`1..=(1<<40)-1`), and
 //   `meta` invariants (direct external-process `DELETE` of untouched rows at runtime is detected on
@@ -47,18 +47,24 @@
 //   CRC32 = 517B), `MAX_GRAMS_PER_BLOCK = 32768` (enforced BEFORE persisting new `(gram, bid)` rows
 //   across batches; overflowed blocks marked `unindexed = 1` and always unioned; duplicate grams
 //   already stored never inflate `gram_count` or trigger overflow; format `"2"` remains read-only
-//   compatible with its 16384 gram ceiling for zero-downtime upgrade to `"3"`).
+//   compatible with their gram ceilings and unbounded `max_at` for zero-downtime upgrade to `"4"`).
 
 import "base_codec"
 import "js_json"
 import "jscase"
 import "sql_db"
 
-pub let SIDECAR_FORMAT_VERSION : String = "3"
+pub let SIDECAR_FORMAT_VERSION : String = "4"
+
+pub let SIDECAR_FORMAT_V3_VERSION : String = "3"
 
 pub let SIDECAR_FORMAT_V2_VERSION : String = "2"
 
 pub let SIDECAR_FORMAT_V2_MAX_GRAMS : Int = 16384
+
+pub let SIDECAR_MAX_SAFE_INT : Int64 = 9007199254740991L
+
+let SIDECAR_MAX_SAFE_DOUBLE : Double = 9007199254740991.0
 
 pub let SIDECAR_BLOCK_SIZE : Int64 = 64L
 
@@ -79,16 +85,21 @@ pub let SIDECAR_BITMAP_BYTES : Int = 517
 pub let SIDECAR_MAX_GRAMS_PER_BLOCK : Int = 32768
 
 /// Maximum unique 3-grams allowed per block for a readable sidecar format version.
-/// `"3"` reads and writes up to `SIDECAR_MAX_GRAMS_PER_BLOCK` (32768);
-/// `"2"` remains read-only compatible at 16384 for zero-downtime upgrade.
+/// `"4"` reads and writes up to `SIDECAR_MAX_GRAMS_PER_BLOCK` (32768) with `blocks.max_at`;
+/// `"3"` (32768) and `"2"` (16384) remain read-only compatible for zero-downtime upgrade.
 pub fn sidecar_format_max_grams(fv : String) -> Option[Int] {
-  if fv == SIDECAR_FORMAT_VERSION {
+  if fv == SIDECAR_FORMAT_VERSION || fv == SIDECAR_FORMAT_V3_VERSION {
     Some(SIDECAR_MAX_GRAMS_PER_BLOCK)
   } else if fv == SIDECAR_FORMAT_V2_VERSION {
     Some(SIDECAR_FORMAT_V2_MAX_GRAMS)
   } else {
     None
   }
+}
+
+/// Whether `fv` stores per-block `blocks.max_at` and folds it into `blocks_xor`.
+pub fn sidecar_format_has_max_at(fv : String) -> Bool {
+  fv == SIDECAR_FORMAT_VERSION
 }
 
 pub let SIDECAR_DELTA_CAP : Int = 2048
@@ -132,6 +143,9 @@ pub enum ThreadCandidate {
 pub struct SidecarCandidates {
   pub threads : Map[Int64, ThreadCandidate]
   pub thread_keys : Array[Int64]
+  /// Conservative per-thread `max(blocks.max_at)` for v4 non-delta, indexed candidate threads.
+  /// Absent means unbounded / unknown (never prune).
+  pub thread_max_at : Map[Int64, Int64]
   pub mut cand_threads : Int
   pub mut cand_blocks : Int
   pub mut all_block_threads : Int
@@ -152,6 +166,12 @@ pub struct SidecarCandidates {
   has_att_table : Bool
   snap_schema_version : Int64
   anchor : SidecarMeta
+}
+
+/// Conservative upper bound on numeric `at` across all candidate message blocks of `thread`,
+/// or `None` if unbounded (v2/v3, `unindexed`, `AllBlocks`, `NULL` `max_at`, or delta-touched).
+pub fn SidecarCandidates::max_at_of(self : SidecarCandidates, thread : Int64) -> Option[Int64] {
+  self.thread_max_at.get(thread)
 }
 
 pub enum SidecarLookup {
@@ -179,6 +199,9 @@ struct BlockMeta {
   mut unindexed : Bool
   existing_count : Int
   mut actual_added : Int
+  mut existing_max_at : Option[Int64]
+  mut max_at : Option[Int64]
+  mut max_at_poisoned : Bool
 }
 
 struct SidecarColdStage {
@@ -448,17 +471,14 @@ pub fn open_sidecar_writer(
   }
   // Before deleting the clean-shutdown seal, verify it into `VERIFIED_SIDECARS` so a
   // background builder waking ahead of the first reader after a clean restart still skips
-  // full `PRAGMA quick_check`. The seal is then unconditionally unlinked before opening
-  // the writer so any crash during writing leaves no valid seal.
+  // full `PRAGMA quick_check`. Unlink the seal only after the writer opens and passes
+  // identity checks so a quota rejection (`SQLITE_NOMEM`) or busy error leaves a healthy seal intact.
   if is_real_file_path(path) {
     match sql_db::file_id_of(path) {
       Some(fid) if fid != "" && !is_sidecar_verified(path, fid) && !is_sidecar_suspect(path, fid) => {
         let _ = try_verify_sidecar_seal(path, fid)
       }
       _ => ()
-    }
-    if !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
-      return Err("seal_unlink_failed")
     }
   }
   let db = if is_real_file_path(path) && sql_db::file_stat_of(path).is_some() {
@@ -488,6 +508,10 @@ pub fn open_sidecar_writer(
       }
       _ => ()
     }
+  }
+  if is_real_file_path(path) && !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
+    let _ = db.close()
+    return Err("seal_unlink_failed")
   }
   match apply_sidecar_pragmas(db, true) {
     Ok(_) => Ok(db)
@@ -646,7 +670,7 @@ fn apply_sidecar_pragmas(db : sql_db::Db, writer : Bool) -> Result[Unit, String]
 fn ensure_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
   let ddl = [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS blocks (thread INTEGER NOT NULL, block INTEGER NOT NULL, bid INTEGER NOT NULL UNIQUE, unindexed INTEGER NOT NULL DEFAULT 0, gram_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, block)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS blocks (thread INTEGER NOT NULL, block INTEGER NOT NULL, bid INTEGER NOT NULL UNIQUE, unindexed INTEGER NOT NULL DEFAULT 0, gram_count INTEGER NOT NULL DEFAULT 0, max_at INTEGER, PRIMARY KEY (thread, block)) WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS blocks_unindexed ON blocks(bid) WHERE unindexed = 1",
     "CREATE TABLE IF NOT EXISTS unindexed_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID",
@@ -668,6 +692,16 @@ fn block_row_hash64(thread : Int64, block : Int64, bid : Int64, unindexed : Int6
   h = mix64(h ^ bid ^ 0x3C6EF372FE94F82BL)
   h = mix64(h ^ ((unindexed << 32) ^ gram_count) ^ 0x1F83D9ABFB41BD6BL)
   h
+}
+
+fn block_row_hash64_v4(thread : Int64, block : Int64, bid : Int64, unindexed : Int64, gram_count : Int64, max_at : Option[Int64]) -> Int64 {
+  let h = block_row_hash64(thread, block, bid, unindexed, gram_count)
+  let (has_tag, v) = match max_at {
+    Some(x) => (1L, x)
+    None => (0L, 0L)
+  }
+  let h2 = mix64(h ^ has_tag ^ 0x9E3779B97F4A7C15L)
+  mix64(h2 ^ v ^ 0xBF58476D1CE4E5B9L)
 }
 
 fn unidx_thread_hash64(thread : Int64) -> Int64 {
@@ -1210,6 +1244,71 @@ pub fn compute_sidecar_main_schema_sig(main_db : sql_db::Db) -> Result[String, S
   Ok("v1:" + f1.to_string() + ":" + f2.to_string())
 }
 
+/// Format-aware main DB schema fingerprint. For legacy v2/v3 formats returns the `"v1:..."`
+/// signature unchanged; for v4 (`blocks.max_at`) requires the canonical
+/// `SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL` trigger AND a non-empty `search_sidecar_at_installed`
+/// random token (else `Err("at_trigger_missing")`), embedding the token in both the prefix
+/// (`"v4:<token>:<f1>:<f2>"`) and hash digest alongside the table and trigger DDL.
+/// Must be called inside a held `main_db` read snapshot.
+pub fn compute_sidecar_main_schema_sig_for_format(
+  main_db : sql_db::Db,
+  format_version : String,
+) -> Result[String, String] {
+  if !sidecar_format_has_max_at(format_version) {
+    return compute_sidecar_main_schema_sig(main_db)
+  }
+  match main_db.sqlite_master_sql("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER) {
+    Ok(Some(sql)) if sql == SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL => ()
+    Ok(_) => return Err("at_trigger_missing")
+    Err(e) => return Err(e.message)
+  }
+  let token = match read_at_installed_token(main_db) {
+    Ok(Some(t)) => t
+    Ok(None) => return Err("at_trigger_missing")
+    Err(e) => return Err(e.message)
+  }
+  let targets : Array[(String, String)] = [
+    ("table", "attachment_changes"),
+    ("table", "entries"),
+    ("table", SIDECAR_AT_INSTALLED_TABLE),
+    ("table", "search_sidecar_epoch"),
+    ("trigger", "attachment_changes_entries"),
+    ("trigger", "search_sidecar_epoch_entries_delete_v2"),
+    ("trigger", "search_sidecar_epoch_entries_update"),
+    ("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER),
+    ("view", "attachment_changes"),
+    ("view", "entries"),
+    ("view", "search_sidecar_epoch"),
+  ]
+  let mut h1 = crc32_update_u32_le(0xFFFFFFFFL, 0x53494733L)
+  let mut h2 = crc32_update_u32_le(0xFFFFFFFFL, 0x53494734L)
+  h1 = crc32_update_len_str(h1, token)
+  h2 = crc32_update_len_str(h2, token)
+  let mut row_count = 0L
+  for target in targets {
+    let ty = target.0
+    let name = target.1
+    match main_db.sqlite_master_sql(ty, name) {
+      Ok(Some(sql)) => {
+        h1 = crc32_update_len_str(h1, ty)
+        h1 = crc32_update_len_str(h1, name)
+        h1 = crc32_update_len_str(h1, sql)
+        h2 = crc32_update_len_str(h2, sql)
+        h2 = crc32_update_len_str(h2, name)
+        h2 = crc32_update_len_str(h2, ty)
+        row_count = row_count + 1L
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  h1 = crc32_update_i64_le(h1, row_count)
+  h2 = crc32_update_i64_le(h2, row_count)
+  let f1 = (h1 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+  let f2 = (h2 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+  Ok("v4:" + token + ":" + f1.to_string() + ":" + f2.to_string())
+}
+
 fn compute_meta_crc(meta : SidecarMeta) -> Int64 {
   let mut c = 0xFFFFFFFFL
   c = crc32_update_u32_le(c, 0x4D455441L)
@@ -1396,10 +1495,19 @@ pub fn verify_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String]
         Some(mg) => mg.to_int64()
         None => return Ok(false)
       }
+      let has_max_at = sidecar_format_has_max_at(meta.format_version)
+      if has_max_at && !meta.main_schema_sig.starts_with("v4:") {
+        return Ok(false)
+      }
       let mut blk_cnt = 0L
       let mut blk_xor = 0L
       let mut blk_bad = false
-      match sidecar_db.each_row_args("SELECT thread, block, bid, unindexed, gram_count FROM blocks", [], fn(cur : sql_db::RowCursor) -> Unit {
+      let blk_sql = if has_max_at {
+        "SELECT thread, block, bid, unindexed, gram_count, max_at FROM blocks"
+      } else {
+        "SELECT thread, block, bid, unindexed, gram_count FROM blocks"
+      }
+      match sidecar_db.each_row_args(blk_sql, [], fn(cur : sql_db::RowCursor) -> Unit {
         if blk_bad { return }
         let t = match cur.strict_i64(0) { Some(v) => v; None => { blk_bad = true; return } }
         let b = match cur.strict_i64(1) { Some(v) => v; None => { blk_bad = true; return } }
@@ -1410,7 +1518,23 @@ pub fn verify_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String]
         let unidx = match cur.strict_i64(3) { Some(v) if v == 0L || v == 1L => v; _ => { blk_bad = true; return } }
         let gc = match cur.strict_i64(4) { Some(v) if v >= 0L && v <= max_grams => v; _ => { blk_bad = true; return } }
         blk_cnt = blk_cnt + 1L
-        blk_xor = blk_xor ^ block_row_hash64(t, b, bid, unidx, gc)
+        if has_max_at {
+          let ma = if cur.is_null(5) {
+            None
+          } else {
+            match cur.strict_i64(5) {
+              Some(v) if v >= -SIDECAR_MAX_SAFE_INT && v <= SIDECAR_MAX_SAFE_INT => Some(v)
+              _ => { blk_bad = true; return }
+            }
+          }
+          if unidx == 1L && ma.is_some() {
+            blk_bad = true
+            return
+          }
+          blk_xor = blk_xor ^ block_row_hash64_v4(t, b, bid, unidx, gc, ma)
+        } else {
+          blk_xor = blk_xor ^ block_row_hash64(t, b, bid, unidx, gc)
+        }
       }) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
@@ -1554,6 +1678,67 @@ fn tx_abort_sql(e : sql_db::SqlError) -> TxAbort {
   TxAbort::Err(e.message)
 }
 
+enum EntryMaxAt {
+  Absent
+  Bound(Int64)
+  Poison
+}
+
+fn parse_entry_max_at(cur : sql_db::RowCursor, index : Int) -> EntryMaxAt {
+  let ty = cur.col_type(index)
+  if ty == 5 {
+    EntryMaxAt::Absent
+  } else if ty == 1 {
+    let v = cur.raw_i64(index)
+    if v >= -SIDECAR_MAX_SAFE_INT && v <= SIDECAR_MAX_SAFE_INT {
+      EntryMaxAt::Bound(v)
+    } else {
+      EntryMaxAt::Poison
+    }
+  } else if ty == 2 {
+    let d = cur.double(index)
+    if d != d || d - d != 0.0 || d < -SIDECAR_MAX_SAFE_DOUBLE || d > SIDECAR_MAX_SAFE_DOUBLE {
+      EntryMaxAt::Poison
+    } else {
+      let f = d.floor()
+      let c = if f == d { f } else { f + 1.0 }
+      if c < -SIDECAR_MAX_SAFE_DOUBLE || c > SIDECAR_MAX_SAFE_DOUBLE {
+        EntryMaxAt::Poison
+      } else {
+        EntryMaxAt::Bound(c.to_int64())
+      }
+    }
+  } else {
+    EntryMaxAt::Poison
+  }
+}
+
+fn fold_block_max_at(meta : BlockMeta, b : EntryMaxAt) -> Unit {
+  if meta.unindexed || meta.max_at_poisoned {
+    return
+  }
+  match b {
+    EntryMaxAt::Absent => ()
+    EntryMaxAt::Poison => {
+      meta.max_at_poisoned = true
+      meta.max_at = None
+      meta.dirty = true
+    }
+    EntryMaxAt::Bound(v) => match meta.max_at {
+      Some(cur) => {
+        if v > cur {
+          meta.max_at = Some(v)
+          meta.dirty = true
+        }
+      }
+      None => {
+        meta.max_at = Some(v)
+        meta.dirty = true
+      }
+    }
+  }
+}
+
 struct ScannedEntry {
   rowid : Int64
   thread_opt : Option[Int64]
@@ -1566,6 +1751,7 @@ struct ScannedEntry {
   thread_repr : String
   n_repr : String
   at_repr : String
+  at_bound : EntryMaxAt
 }
 
 struct AttDeltaRow {
@@ -1592,6 +1778,7 @@ fn scan_entry_cursor(cur : sql_db::RowCursor) -> ScannedEntry {
   let thread_repr = anchor_repr(cur, 1)
   let n_repr = anchor_repr(cur, 2)
   let at_repr = anchor_repr(cur, 7)
+  let at_bound = parse_entry_max_at(cur, 7)
   ScannedEntry::{
     rowid,
     thread_opt,
@@ -1604,6 +1791,7 @@ fn scan_entry_cursor(cur : sql_db::RowCursor) -> ScannedEntry {
     thread_repr,
     n_repr,
     at_repr,
+    at_bound,
   }
 }
 
@@ -1628,16 +1816,26 @@ fn get_or_alloc_block(
     Some(b) => return Ok((b, false))
     None => ()
   }
-  let mut found : Option[(Int64, Bool, Int)] = None
+  let mut found : Option[(Int64, Bool, Int, Option[Int64], Bool)] = None
   let mut bad_bid = false
   if !skip_db_reads {
     match sidecar_db.each_row_args(
-      "SELECT bid, unindexed, gram_count FROM blocks WHERE thread = ?1 AND block = ?2",
+      "SELECT bid, unindexed, gram_count, max_at FROM blocks WHERE thread = ?1 AND block = ?2",
       [sql_db::SqlArg::I64(thread), sql_db::SqlArg::I64(block)],
       fn(cur : sql_db::RowCursor) -> Unit {
         match cur.strict_i64(0) {
           Some(bid) if bid >= 1L && bid <= SIDECAR_MAX_BID => {
-            found = Some((bid, cur.raw_i64(1) != 0L, cur.raw_i64(2).to_int()))
+            let unidx = cur.raw_i64(1) != 0L
+            let gc = cur.raw_i64(2).to_int()
+            let (ex_max_at, ex_poisoned) = if unidx || cur.is_null(3) {
+              (None, true)
+            } else {
+              match cur.strict_i64(3) {
+                Some(v) if v >= -SIDECAR_MAX_SAFE_INT && v <= SIDECAR_MAX_SAFE_INT => (Some(v), false)
+                _ => (None, true)
+              }
+            }
+            found = Some((bid, unidx, gc, ex_max_at, ex_poisoned))
           }
           _ => bad_bid = true
         }
@@ -1651,7 +1849,7 @@ fn get_or_alloc_block(
     return Err(TxAbort::Rebuild("bid_out_of_range"))
   }
   let meta = match found {
-    Some((bid, unidx, cnt)) => BlockMeta::{
+    Some((bid, unidx, cnt, ex_max_at, ex_poisoned)) => BlockMeta::{
       thread,
       block,
       bid,
@@ -1662,6 +1860,9 @@ fn get_or_alloc_block(
       unindexed: unidx,
       existing_count: cnt,
       actual_added: 0,
+      existing_max_at: ex_max_at,
+      max_at: ex_max_at,
+      max_at_poisoned: ex_poisoned,
     }
     None => {
       let bid = next_bid_ref[0]
@@ -1681,6 +1882,9 @@ fn get_or_alloc_block(
         unindexed: false,
         existing_count: 0,
         actual_added: 0,
+        existing_max_at: None,
+        max_at: None,
+        max_at_poisoned: false,
       }
     }
   }
@@ -1837,6 +2041,9 @@ fn process_entry_for_batch(
       bid_to_acc.set(acc.meta.bid, acc)
       all_blocks.push(acc)
     }
+    if row.kind == "message" && i == 0 {
+      fold_block_max_at(acc.meta, row.at_bound)
+    }
     index_entry_into_block(acc, row.text_opt, row.att_opt)
   }
   Ok(())
@@ -1901,6 +2108,9 @@ fn process_entry_for_cold_stage(
       st.bid_to_block.set(acc.meta.bid, acc)
       st.all_blocks.push(acc)
     }
+    if row.kind == "message" && i == 0 {
+      fold_block_max_at(acc.meta, row.at_bound)
+    }
     if acc.meta.unindexed {
       continue
     }
@@ -1944,7 +2154,7 @@ fn SidecarIndexBuilder::ensure_initialized(
           Ok(v) => v
           Err(e) => return Err(e.message)
         }
-        let sig = compute_sidecar_main_schema_sig(main_db)?
+        let sig = compute_sidecar_main_schema_sig_for_format(main_db, SIDECAR_FORMAT_VERSION)?
         let ep = match read_epoch(main_db) {
           Ok(v) => v
           Err(e) => return Err("epoch_error:" + e)
@@ -2184,14 +2394,14 @@ pub fn write_sidecar_seal(db_path : String, fid : String, meta_crc : String) -> 
 /// 4. read-only open parses `meta` cleanly with `ready == true` and `meta_crc == seal.meta_crc`.
 /// On success marks `(db_path, cur_fid)` verified in-process; on any mismatch returns `false`
 /// so callers fall back to full `verify_sidecar_integrity`.
-pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
-  if !is_real_file_path(db_path) || cur_fid == "" { return false }
-  if is_sidecar_suspect(db_path, cur_fid) { return false }
-  if !wal_absent_or_empty(db_path) { return false }
+pub fn try_verify_sidecar_seal_res(db_path : String, cur_fid : String) -> Result[Bool, String] {
+  if !is_real_file_path(db_path) || cur_fid == "" { return Ok(false) }
+  if is_sidecar_suspect(db_path, cur_fid) { return Ok(false) }
+  if !wal_absent_or_empty(db_path) { return Ok(false) }
   let seal_path = sidecar_seal_path_for_db(db_path)
   let raw = match sql_db::read_small_file(seal_path, 512) {
     Some(s) => s
-    None => return false
+    None => return Ok(false)
   }
   let mut ver = ""
   let mut s_fid = ""
@@ -2212,24 +2422,28 @@ pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
     } else if t.starts_with("meta_crc=") {
       s_crc = t.slice(9, t.length())
     } else {
-      return false
+      return Ok(false)
     }
   }
-  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return false }
+  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return Ok(false) }
   let (expected_sz, expected_mt) = match (s_size, s_mtime) {
     (Some(sz), Some(mt)) if sz >= 0L => (sz, mt)
-    _ => return false
+    _ => return Ok(false)
   }
   let (live_fid, live_sz, live_mt) = match sql_db::file_stat_of(db_path) {
     Some(s) => s
-    None => return false
+    None => return Ok(false)
   }
   if live_fid != cur_fid || live_sz != expected_sz || live_mt != expected_mt {
-    return false
+    return Ok(false)
   }
   let r = match open_sidecar_reader(db_path, verify=false) {
     Ok(d) => d
-    Err(_) => return false
+    Err(e) => {
+      if e.contains("derived_pool_limit") { return Err("derived_pool_limit") }
+      if e.contains("out of memory") || e.contains("SQLITE_NOMEM") { return Err("sqlite_nomem") }
+      return Ok(false)
+    }
   }
   let ok = if r.opened_file_id() != Some(cur_fid) {
     false
@@ -2243,14 +2457,18 @@ pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
     }
   }
   r.close()
-  if !ok || !wal_absent_or_empty(db_path) { return false }
+  if !ok || !wal_absent_or_empty(db_path) { return Ok(false) }
   match sql_db::file_stat_of(db_path) {
     Some((post_fid, post_sz, post_mt)) if post_fid == cur_fid && post_sz == expected_sz && post_mt == expected_mt => {
       mark_sidecar_verified(db_path, cur_fid)
-      true
+      Ok(true)
     }
-    _ => false
+    _ => Ok(false)
   }
+}
+
+pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
+  try_verify_sidecar_seal_res(db_path, cur_fid).unwrap_or(false)
 }
 
 /// Checks whether a `(sidecar_db)` connection already holds a verified identity or passes seal fast-verify.
@@ -2358,13 +2576,45 @@ pub fn SidecarIndexBuilder::step(
         Some(st) => st.pending_main_schema_version == Some(sv)
         None => false
       }
+      if sidecar_format_has_max_at(pre_meta.format_version) && !pre_meta.main_schema_sig.starts_with("v4:") {
+        snap_outcome = Some(SidecarStepResult::NeedsRebuild("schema_changed"))
+        return Ok(())
+      }
       if sv != pre_meta.main_schema_version && !already_verified_sv {
-        let cur_sig = compute_sidecar_main_schema_sig(main_db)?
+        let cur_sig = match compute_sidecar_main_schema_sig_for_format(main_db, pre_meta.format_version) {
+          Ok(s) => s
+          Err("at_trigger_missing") => {
+            snap_outcome = Some(SidecarStepResult::NeedsRebuild("at_trigger_missing"))
+            return Ok(())
+          }
+          Err(e) => return Err(e)
+        }
         if cur_sig != pre_meta.main_schema_sig {
           snap_outcome = Some(SidecarStepResult::NeedsRebuild("schema_changed"))
           return Ok(())
         }
         refreshed_main_sv = Some(sv)
+      } else if sidecar_format_has_max_at(pre_meta.format_version) {
+        match has_sidecar_at_update_trigger(main_db) {
+          Ok(true) => ()
+          Ok(false) => {
+            snap_outcome = Some(SidecarStepResult::NeedsRebuild("at_trigger_missing"))
+            return Ok(())
+          }
+          Err(e) => return Err(e)
+        }
+        match read_at_installed_token(main_db) {
+          Ok(Some(tok)) if pre_meta.main_schema_sig.starts_with("v4:" + tok + ":") => ()
+          Ok(Some(_)) => {
+            snap_outcome = Some(SidecarStepResult::NeedsRebuild("schema_changed"))
+            return Ok(())
+          }
+          Ok(None) => {
+            snap_outcome = Some(SidecarStepResult::NeedsRebuild("at_trigger_missing"))
+            return Ok(())
+          }
+          Err(e) => return Err(e.message)
+        }
       }
       let snap_epoch = match read_epoch(main_db) {
         Ok(v) => v.to_string()
@@ -2986,18 +3236,65 @@ fn commit_sidecar_state_tx(
   let mut postings_count = cur_meta.postings_count
   let mut postings_xor = cur_meta.postings_xor
 
-  // 1. Persist newly unindexed threads and maintain exact count/XOR digest.
+  // 1. Persist newly unindexed threads, clear any persisted `blocks.max_at` for them, and maintain exact count/XOR digests.
+  let newly_unidx_set : Map[Int64, Bool] = Map::new()
   for i in 0..<new_unidx_threads.length() {
+    let ut_tid = new_unidx_threads[i]
     let changed = match tx.run_args(
       "INSERT OR IGNORE INTO unindexed_threads(thread) VALUES(?1)",
-      [sql_db::SqlArg::I64(new_unidx_threads[i])],
+      [sql_db::SqlArg::I64(ut_tid)],
     ) {
       Ok(c) => c
       Err(e) => return Err(TxAbort::Err(e.message))
     }
     if changed == 1 {
       unidx_threads_count = unidx_threads_count + 1L
-      unidx_threads_xor = unidx_threads_xor ^ unidx_thread_hash64(new_unidx_threads[i])
+      unidx_threads_xor = unidx_threads_xor ^ unidx_thread_hash64(ut_tid)
+      newly_unidx_set.set(ut_tid, true)
+      let prev_blocks : Array[(Int64, Int64, Int64, Int64, Int64)] = []
+      let mut bad_ma = false
+      match tx.each_row_args(
+        "SELECT block, bid, unindexed, gram_count, max_at FROM blocks WHERE thread = ?1 AND max_at IS NOT NULL",
+        [sql_db::SqlArg::I64(ut_tid)],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          match cur.strict_i64(4) {
+            Some(ma) => prev_blocks.push((cur.raw_i64(0), cur.raw_i64(1), cur.raw_i64(2), cur.raw_i64(3), ma))
+            None => bad_ma = true
+          }
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Err(e.message))
+      }
+      if bad_ma {
+        return Err(TxAbort::Rebuild("corrupt_sidecar"))
+      }
+      if prev_blocks.length() > 0 {
+        match tx.run_args(
+          "UPDATE blocks SET max_at = NULL WHERE thread = ?1 AND max_at IS NOT NULL",
+          [sql_db::SqlArg::I64(ut_tid)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        for bi in 0..<prev_blocks.length() {
+          let (blk, bid, unidx, gc, old_ma) = prev_blocks[bi]
+          blocks_xor = blocks_xor ^ block_row_hash64_v4(ut_tid, blk, bid, unidx, gc, Some(old_ma))
+          blocks_xor = blocks_xor ^ block_row_hash64_v4(ut_tid, blk, bid, unidx, gc, None)
+        }
+      }
+    }
+  }
+  if newly_unidx_set.length() > 0 {
+    for i in 0..<all_blocks.length() {
+      let acc = all_blocks[i]
+      if newly_unidx_set.contains(acc.thread) {
+        acc.max_at_poisoned = true
+        acc.max_at = None
+        if !acc.is_new {
+          acc.existing_max_at = None
+        }
+      }
     }
   }
 
@@ -3008,7 +3305,7 @@ fn commit_sidecar_state_tx(
       let init_unidx = if acc.unindexed { 1L } else { 0L }
       acc.inserted_unidx = init_unidx
       match tx.run_args(
-        "INSERT INTO blocks(thread, block, bid, unindexed, gram_count) VALUES(?1, ?2, ?3, ?4, 0)",
+        "INSERT INTO blocks(thread, block, bid, unindexed, gram_count, max_at) VALUES(?1, ?2, ?3, ?4, 0, NULL)",
         [
           sql_db::SqlArg::I64(acc.thread),
           sql_db::SqlArg::I64(acc.block),
@@ -3151,31 +3448,38 @@ fn commit_sidecar_state_tx(
     tx_updates = tx_updates + flush_posting_writes(tx, pending_updates, true)?
   }
 
-  // 4. Persist final `unindexed` / exact `gram_count` using guarded UPDATE (never REPLACE)
+  // 4. Persist final `unindexed` / exact `gram_count` / conservative `max_at` using guarded UPDATE (never REPLACE)
   //    and maintain exact `blocks_xor`.
   for i in 0..<all_blocks.length() {
     let acc = all_blocks[i]
     let final_unidx_i = if acc.unindexed { 1L } else { 0L }
     let final_count = (acc.existing_count + acc.actual_added).to_int64()
+    let final_max_at = if acc.unindexed || acc.max_at_poisoned { None } else { acc.max_at }
     if acc.is_new {
-      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
-      if final_unidx_i == acc.inserted_unidx && final_count == 0L {
+      blocks_xor = blocks_xor ^ block_row_hash64_v4(acc.thread, acc.block, acc.bid, final_unidx_i, final_count, final_max_at)
+      if final_unidx_i == acc.inserted_unidx && final_count == 0L && final_max_at.is_none() {
         continue
       }
     } else {
       let old_unidx_i = if acc.existing_unindexed { 1L } else { 0L }
       let old_count = acc.existing_count.to_int64()
-      if final_unidx_i == old_unidx_i && final_count == old_count {
+      let old_max_at = acc.existing_max_at
+      if final_unidx_i == old_unidx_i && final_count == old_count && final_max_at == old_max_at {
         continue
       }
-      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, old_unidx_i, old_count)
-      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
+      blocks_xor = blocks_xor ^ block_row_hash64_v4(acc.thread, acc.block, acc.bid, old_unidx_i, old_count, old_max_at)
+      blocks_xor = blocks_xor ^ block_row_hash64_v4(acc.thread, acc.block, acc.bid, final_unidx_i, final_count, final_max_at)
+    }
+    let max_at_arg = match final_max_at {
+      Some(v) => sql_db::SqlArg::I64(v)
+      None => sql_db::SqlArg::Null
     }
     let updated = match tx.run_args(
-      "UPDATE blocks SET unindexed = ?1, gram_count = ?2 WHERE thread = ?3 AND block = ?4 AND bid = ?5",
+      "UPDATE blocks SET unindexed = ?1, gram_count = ?2, max_at = ?3 WHERE thread = ?4 AND block = ?5 AND bid = ?6",
       [
         sql_db::SqlArg::I64(final_unidx_i),
         sql_db::SqlArg::I64(final_count),
+        max_at_arg,
         sql_db::SqlArg::I64(acc.thread),
         sql_db::SqlArg::I64(acc.block),
         sql_db::SqlArg::I64(acc.bid),
@@ -3525,6 +3829,7 @@ fn add_candidate_block(cands : Map[Int64, ThreadCandidate], cand_keys : Array[In
 fn finalize_candidates(
   cands : Map[Int64, ThreadCandidate],
   cand_keys : Array[Int64],
+  thread_max_at : Map[Int64, Int64],
   entry_delta_rows : Int,
   att_delta_rows : Int,
   query_grams : Int,
@@ -3543,7 +3848,10 @@ fn finalize_candidates(
   for i in 0..<cand_keys.length() {
     let t = cand_keys[i]
     match cands.get(t) {
-      Some(ThreadCandidate::AllBlocks) => all_block_threads = all_block_threads + 1
+      Some(ThreadCandidate::AllBlocks) => {
+        all_block_threads = all_block_threads + 1
+        let _ = thread_max_at.remove(t)
+      }
       Some(ThreadCandidate::Blocks(xs)) => {
         sort_i64s(xs)
         let dedup = dedupe_sorted_i64s(xs)
@@ -3556,6 +3864,7 @@ fn finalize_candidates(
   SidecarCandidates::{
     threads: cands,
     thread_keys: cand_keys,
+    thread_max_at,
     cand_threads: cands.length(),
     cand_blocks,
     all_block_threads,
@@ -3617,6 +3926,7 @@ struct SidecarPhase1 {
   meta : SidecarMeta
   cands : Map[Int64, ThreadCandidate]
   cand_keys : Array[Int64]
+  thread_max_at : Map[Int64, Int64]
   used_grams : Int
 }
 
@@ -3825,6 +4135,28 @@ pub fn with_sidecar_candidates[T](
         }
       }
 
+      let has_max_at = sidecar_format_has_max_at(meta.format_version)
+      if has_max_at && !meta.main_schema_sig.starts_with("v4:") {
+        return Err("schema_changed")
+      }
+      let thread_max_at : Map[Int64, Int64] = Map::new()
+      let thread_max_at_poison : Map[Int64, Bool] = Map::new()
+      let poison_thread_max_at = fn(t : Int64) -> Unit {
+        thread_max_at_poison.set(t, true)
+        let _ = thread_max_at.remove(t)
+      }
+      let record_block_max_at = fn(t : Int64, ma : Option[Int64]) -> Unit {
+        if thread_max_at_poison.contains(t) {
+          return
+        }
+        match ma {
+          None => poison_thread_max_at(t)
+          Some(v) => match thread_max_at.get(t) {
+            Some(prev) => if v > prev { thread_max_at.set(t, v) }
+            None => thread_max_at.set(t, v)
+          }
+        }
+      }
       let mut pos = 0
       while pos < surviving_bids.length() {
         let mut end = pos + 128
@@ -3835,11 +4167,25 @@ pub fn with_sidecar_candidates[T](
           marks.push("?" + (i - pos + 1).to_string())
           args.push(sql_db::SqlArg::I64(surviving_bids[i]))
         }
-        let sql = "SELECT thread, block FROM blocks WHERE bid IN (" + join_strs(marks, ",") + ")"
+        let sql = if has_max_at {
+          "SELECT thread, block, max_at FROM blocks WHERE bid IN (" + join_strs(marks, ",") + ")"
+        } else {
+          "SELECT thread, block FROM blocks WHERE bid IN (" + join_strs(marks, ",") + ")"
+        }
         let mut mapped = 0
         match sidecar_db.each_row_args(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
           mapped = mapped + 1
-          add_candidate_block(cands, cand_keys, cur.raw_i64(0), cur.raw_i64(1))
+          let t = cur.raw_i64(0)
+          add_candidate_block(cands, cand_keys, t, cur.raw_i64(1))
+          if has_max_at {
+            let ma = match cur.strict_i64(2) {
+              Some(v) if v >= -SIDECAR_MAX_SAFE_INT && v <= SIDECAR_MAX_SAFE_INT => Some(v)
+              _ => None
+            }
+            record_block_max_at(t, ma)
+          } else {
+            poison_thread_max_at(t)
+          }
         }) {
           Ok(_) => ()
           Err(e) => return Err("sidecar_error:" + e.message)
@@ -3854,7 +4200,9 @@ pub fn with_sidecar_candidates[T](
         "SELECT thread, block FROM blocks WHERE unindexed = 1",
         [],
         fn(cur : sql_db::RowCursor) -> Unit {
-          add_candidate_block(cands, cand_keys, cur.raw_i64(0), cur.raw_i64(1))
+          let t = cur.raw_i64(0)
+          add_candidate_block(cands, cand_keys, t, cur.raw_i64(1))
+          poison_thread_max_at(t)
         },
       ) {
         Ok(_) => ()
@@ -3864,13 +4212,15 @@ pub fn with_sidecar_candidates[T](
         "SELECT thread FROM unindexed_threads",
         [],
         fn(cur : sql_db::RowCursor) -> Unit {
-          add_candidate_all(cands, cand_keys, cur.raw_i64(0))
+          let t = cur.raw_i64(0)
+          add_candidate_all(cands, cand_keys, t)
+          poison_thread_max_at(t)
         },
       ) {
         Ok(_) => ()
         Err(e) => return Err("sidecar_error:" + e.message)
       }
-      Ok(SidecarPhase1::{ meta, cands, cand_keys, used_grams })
+      Ok(SidecarPhase1::{ meta, cands, cand_keys, thread_max_at, used_grams })
     },
   )
   let p1 = match p1_res {
@@ -3902,16 +4252,33 @@ pub fn with_sidecar_candidates[T](
         Err(e) => return Err("schema_check_error:" + e.message)
       }
       let main_sv = main_sv_i64.to_string()
+      let is_v4 = sidecar_format_has_max_at(p1.meta.format_version)
+      if is_v4 && !p1.meta.main_schema_sig.starts_with("v4:") {
+        return Err("schema_changed")
+      }
       let mut schema_sv_stale = p1.meta.format_version != SIDECAR_FORMAT_VERSION
       if main_sv != p1.meta.main_schema_version {
-        let cur_sig = match compute_sidecar_main_schema_sig(main_db) {
+        let cur_sig = match compute_sidecar_main_schema_sig_for_format(main_db, p1.meta.format_version) {
           Ok(s) => s
+          Err("at_trigger_missing") => return Err("at_trigger_missing")
           Err(e) => return Err("schema_check_error:" + e)
         }
         if cur_sig != p1.meta.main_schema_sig {
           return Err("schema_changed")
         }
         schema_sv_stale = true
+      } else if is_v4 {
+        match has_sidecar_at_update_trigger(main_db) {
+          Ok(true) => ()
+          Ok(false) => return Err("at_trigger_missing")
+          Err(e) => return Err("schema_check_error:" + e)
+        }
+        match read_at_installed_token(main_db) {
+          Ok(Some(tok)) if p1.meta.main_schema_sig.starts_with("v4:" + tok + ":") => ()
+          Ok(Some(_)) => return Err("schema_changed")
+          Ok(None) => return Err("at_trigger_missing")
+          Err(e) => return Err("schema_check_error:" + e.message)
+        }
       }
       let snap_epoch_i64 = match read_epoch(main_db) {
         Ok(v) => v
@@ -3933,14 +4300,21 @@ pub fn with_sidecar_candidates[T](
 
       let cands = p1.cands
       let cand_keys = p1.cand_keys
+      let thread_max_at = p1.thread_max_at
       let mut delta_rows = 0
       let mut delta_overflow = false
       let mut delta_refused = ""
       let mut max_rowid_seen : Option[Int64] = None
       let eff_delta_cap = if delta_cap < 0 { 0 } else { delta_cap }
       let delta_limit_arg = (eff_delta_cap + 1).to_int64()
-      let on_block = fn(thread : Int64, block : Int64) -> Unit { add_candidate_block(cands, cand_keys, thread, block) }
-      let on_all = fn(thread : Int64) -> Unit { add_candidate_all(cands, cand_keys, thread) }
+      let on_block = fn(thread : Int64, block : Int64) -> Unit {
+        add_candidate_block(cands, cand_keys, thread, block)
+        let _ = thread_max_at.remove(thread)
+      }
+      let on_all = fn(thread : Int64) -> Unit {
+        add_candidate_all(cands, cand_keys, thread)
+        let _ = thread_max_at.remove(thread)
+      }
       let on_delta_row = fn(cur : sql_db::RowCursor) -> Bool {
         delta_rows = delta_rows + 1
         if delta_rows > eff_delta_cap {
@@ -3995,7 +4369,10 @@ pub fn with_sidecar_candidates[T](
               return false
             }
             match cur.strict_i64(1) {
-              Some(t) => add_candidate_all(cands, cand_keys, t)
+              Some(t) => {
+                add_candidate_all(cands, cand_keys, t)
+                let _ = thread_max_at.remove(t)
+              }
               None => {
                 att_non_int_thread = true
                 return false
@@ -4028,6 +4405,7 @@ pub fn with_sidecar_candidates[T](
       let final_cands = finalize_candidates(
         cands,
         cand_keys,
+        thread_max_at,
         delta_rows,
         att_rows,
         unique_grams.length(),
@@ -4061,6 +4439,7 @@ enum SidecarDeltaRow {
 }
 
 fn SidecarCandidates::take_block(self : SidecarCandidates, thread : Int64, block : Int64) -> Unit {
+  let _ = self.thread_max_at.remove(thread)
   match self.threads.get(thread) {
     Some(ThreadCandidate::AllBlocks) => ()
     Some(ThreadCandidate::Blocks(xs)) => {
@@ -4081,6 +4460,7 @@ fn SidecarCandidates::take_block(self : SidecarCandidates, thread : Int64, block
 }
 
 fn SidecarCandidates::take_all(self : SidecarCandidates, thread : Int64) -> Unit {
+  let _ = self.thread_max_at.remove(thread)
   match self.threads.get(thread) {
     Some(ThreadCandidate::AllBlocks) => return
     Some(ThreadCandidate::Blocks(xs)) => self.cand_blocks = self.cand_blocks - xs.length()

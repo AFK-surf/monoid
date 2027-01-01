@@ -227,13 +227,28 @@ fn station_pick_places(v : view::View, src : sfbase::Source, ws : String) -> Uni
       PlacesNone => narrow_empty_node(b, fn() { sf::t("web-main.rail.filesNone") }, Option::None)
       PlacesListed => {
         let lines = fn() { place_lines(src, ws, drive_pick_stations(src, ws).0.unwrap_or([])) }
-        sf::panel_list_node(b, fn() { collections::arr_map(lines(), pick_place_key) }, fn(r, k) {
+        sf::panel_list_node(b, fn() { collections::arr_map(lines(), pick_place_key) }, fn(r, k_fn) {
           // (what the line is as it is now, the one it was made for kept where it has gone: it goes with it)
           let made = signals::untracked(lines)
-          let first = made.length() > 0 && pick_place_key(made[0]) == k
-          guard collections::arr_iter(made).find_first(fn(l) { pick_place_key(l) == k }) is Some(was) else { return }
-          let line = fn() { collections::arr_iter(lines()).find_first(fn(l) { pick_place_key(l) == k }).unwrap_or(was) }
+          let k0 = signals::untracked(k_fn)
+          guard collections::arr_iter(made).find_first(fn(l) { pick_place_key(l) == k0 }) is Some(was) else { return }
+          let first = fn() {
+            let ls = lines()
+            ls.length() > 0 && pick_place_key(ls[0]) == k_fn()
+          }
+          let line = fn() {
+            let k = k_fn()
+            collections::arr_iter(lines()).find_first(fn(l) { pick_place_key(l) == k }).unwrap_or(was)
+          }
           place_line(r, first, line)
+        }, shape=fn(k) {
+          let ls = signals::untracked(lines)
+          match collections::arr_iter(ls).find_first(fn(l) { pick_place_key(l) == k }) {
+            Some(l) if l.1 == "" && l.3 == "" => 0
+            _ => 1
+          }
+        }, reuses=fn(k) {
+          signals::untracked(fn() { collections::arr_iter(lines()).find_first(fn(l) { pick_place_key(l) == k }) is Some(_) })
         }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.pion@stillfail")
         |> ignore
       }
@@ -244,12 +259,12 @@ fn station_pick_places(v : view::View, src : sfbase::Source, ws : String) -> Uni
 ///|
 /// Line `line` of the places in node `v` (`first`, the first of them): a station's name over its places (离线 while
 /// away), or a place.
-fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, String, String, String, Bool)) -> Unit {
-  let (_, root, _, name, home) = signals::untracked(line)
+fn place_line(v : view::View, first : () -> Bool, line : () -> (sfbase::DvStation, String, String, String, Bool)) -> Unit {
+  let (_, root, _, name, _) = signals::untracked(line)
   if root == "" && name == "" {
     let words_in = sf::panel_words_in_node(v)
     v.box(fn(h) {
-      sf::style_node(h, fn() { words_in.then(if first { pick_head_first() } else { pick_head() }) }, loc="src/sfpages/station_pick.pion@stillfail")
+      sf::style_node(h, fn() { words_in.then(if first() { pick_head_first() } else { pick_head() }) }, loc="src/sfpages/station_pick.pion@stillfail")
       sf::words_node(h, fn() {
         let s = line().0
         if s.online {
@@ -263,13 +278,13 @@ fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, Str
     |> ignore
   } else {
     sf::link_row_node(v, fn() { line().3 }, fn() {
-      let (s, root, path, name, _) = line()
+      let (s, root, path, name, _) = signals::untracked(line)
       let root_name = if path == "" { name } else { sfbase::dv_root_label(s.roots, root) }
       spick.at.set(Some(PickAt::{ station: s.station, station_name: s.name, root: root, root_name: root_name, path: path }))
     }, note=fn() {
       let l = line()
       sfbase::dv_absolute(l.1, l.2)
-    }, lead=sf::RowLead::LeadLine(fn(l) { pick_mark_node(l, fn() { if home { "server" } else { "folder" } }) }), loc="src/sfpages/station_pick.pion@stillfail")
+    }, lead=sf::RowLead::LeadLine(fn(l) { pick_mark_node(l, fn() { if line().4 { "server" } else { "folder" } }) }), loc="src/sfpages/station_pick.pion@stillfail")
   }
 }
 
@@ -283,11 +298,11 @@ fn pick_mark_node(v : view::View, icon : () -> String) -> Unit {
 /// The places to come while the stations are read (the library's Waiting, in its bones), in node `v`: a made-up
 /// station's name and its places, as place_line draws them.
 fn places_pick_sample(v : view::View) -> Unit {
-  let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4))), ("online", codec::Json::True)])))
+  let s = sfbase::dv_station_empty("sample", name=sf::sample_words(4), online=true)
   let rows : Array[(sfbase::DvStation, String, String, String, Bool)] = collections::arr_concat([(s, "", "", "", false), (s, sf::sample_words(12), "", sf::sample_words(3), true)], collections::arr_map([(18, 5), (14, 7), (20, 4)], fn(n) { (s, sf::sample_words(n.0), "", sf::sample_words(n.1), false) }))
 
   for i, l in rows {
-    place_line(v, i == 0, fn() { l })
+    place_line(v, fn() { i == 0 }, fn() { l })
   }
 }
 
@@ -383,33 +398,35 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
         }, loc="src/sfpages/station_pick.pion@stillfail")
       }, loc="src/sfpages/station_pick.pion@stillfail")
       FolderRead =>
-      sf::panel_list_node(b, fn() { collections::arr_concat([""], sfbase::dv_names(shown())) }, fn(r, k) {
-        if k == "" {
+      sf::panel_list_node(b, fn() { collections::arr_concat([""], sfbase::dv_names(shown())) }, fn(r, k_fn) {
+        let k0 = signals::untracked(k_fn)
+        if k0 == "" {
           tick_row(r, fn() { "folder" }, fn() { sf::t("web-mobile.files.wholeFolder") }, fn() { whole.abs }, fn() {
             whole
           })
           return
         }
         // (the entry as it is now, the one it was made for kept where it has gone: it goes with it)
-        guard sfbase::dv_entry_first(signals::untracked(shown), fn(e) { e.name == k }) is Some(was) else { return }
-        let e = fn() { sfbase::dv_entry_first(shown(), fn(e) { e.name == k }).unwrap_or(was) }
-        let path = sfbase::dv_join(at.path, k)
+        guard sfbase::dv_entry_first(signals::untracked(shown), fn(e) { e.name == k0 }) is Some(was) else { return }
+        let e = fn() { let k = k_fn(); sfbase::dv_entry_first(shown(), fn(e) { e.name == k }).unwrap_or(was) }
+        let path = fn() { sfbase::dv_join(at.path, k_fn()) }
         let icon = fn() {
           let e = e()
           sfbase::dv_kind_icon(if e.dir { "folder" } else { e.kind })
         }
         if was.dir {
           // (a folder: entered)
-          sf::link_row_node(r, fn() { k }, fn() { spick.at.set(Some(PickAt::{ ..at, path: path })) }, note=fn() { e().time_text }, lead=sf::RowLead::LeadLine(mark(icon)), loc="src/sfpages/station_pick.pion@stillfail")
+          sf::link_row_node(r, k_fn, fn() { spick.at.set(Some(PickAt::{ ..at, path: signals::untracked(path) })) }, note=fn() { e().time_text }, lead=sf::RowLead::LeadLine(mark(icon)), loc="src/sfpages/station_pick.pion@stillfail")
         } else {
           let d = fn() -> sfbase::Dragged {
             let e = e()
+            let p = path()
             sfbase::Dragged::{
               station: at.station,
               station_name: at.station_name,
               root: at.root,
-              path: path,
-              abs: sfbase::dv_absolute(at.root, path),
+              path: p,
+              abs: sfbase::dv_absolute(at.root, p),
               name: e.name,
               size: e.size,
               dir: false,
@@ -419,8 +436,19 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
             let e = e()
             sfbase::dv_words([if e.size_text == "" { sf::file_size(e.size) } else { e.size_text }, e.time_text], " · ")
           }
-          tick_row(r, icon, fn() { k }, sub, d)
+          tick_row(r, icon, k_fn, sub, d)
         }
+      }, shape=fn(k) {
+        if k == "" {
+          0
+        } else {
+          match sfbase::dv_entry_first(signals::untracked(shown), fn(e) { e.name == k }) {
+            Some(e) if e.dir => 1
+            _ => 2
+          }
+        }
+      }, reuses=fn(k) {
+        k == "" || signals::untracked(fn() { sfbase::dv_entry_first(shown(), fn(e) { e.name == k }) is Some(_) })
       }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.pion@stillfail")
 
       |> ignore

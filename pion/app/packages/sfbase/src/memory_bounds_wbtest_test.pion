@@ -195,7 +195,7 @@ test "first frames beyond 64: the least lately asked for let go of, but not a pi
   for i in 0..<65 {
     let key = "mem:pv-first/\{i}"
     ui::add_image(key, bounds_bytes(10))
-    pv_first.set("f\{i}", FirstFrame::{ view: Option::None, picture: key })
+    pv_first.set("f\{i}", FirstFrame::{ view: Option::None, picture: key, retry: false })
     if i == 1 {
       writing_picture_put("d1", key)
     }
@@ -204,7 +204,7 @@ test "first frames beyond 64: the least lately asked for let go of, but not a pi
   if !(pv_first.length() == 64) { panic("assert_eq failed at memory_bounds_wbtest.mbt:198") }
   if !(collections::ordered_map_get_mapkey(pv_first, "f0") is Option::None) { panic("assertion failed at memory_bounds_wbtest.mbt:199: expected true") }
   if ui::has_image("mem:pv-first/0") { panic("assertion failed at memory_bounds_wbtest.mbt:200: expected false") }
-  pv_first.set("f65", FirstFrame::{ view: Option::None, picture: "!" })
+  pv_first.set("f65", FirstFrame::{ view: Option::None, picture: "!", retry: false })
   pv_first_asked("f65")
   if !(collections::ordered_map_get_mapkey(pv_first, "f1") is Option::None) { panic("assertion failed at memory_bounds_wbtest.mbt:203: expected true") }
   if !(ui::has_image("mem:pv-first/1")) { panic("assertion failed at memory_bounds_wbtest.mbt:204: a draft's file shows it") }
@@ -283,7 +283,7 @@ test "a mermaid chart a node shows is never let go of for the bound; let go of o
 test "a first frame a node grabbed is never let go of for the bound while that node shows it; asked for again, kept the latest" {
   bounds_run()
   // (come to what it is before its node is made: its picture here)
-  pv_first.set("draft/v", FirstFrame::{ view: Option::None, picture: "mem:pv-first/v" })
+  pv_first.set("draft/v", FirstFrame::{ view: Option::None, picture: "mem:pv-first/v", retry: false })
   let on = signals::signal(true)
   let shown : signals::Ref[() -> String] = signals::ref_new(fn() { "" })
   let t = ui::Tester::new(fn(_c) { }, tree=fn(root) {
@@ -295,7 +295,7 @@ test "a first frame a node grabbed is never let go of for the bound while that n
   if !(collections::ordered_map_get_mapkey(pv_first_shown, "draft/v") == Some(1)) { panic("assert_eq failed at memory_bounds_wbtest.mbt:299") }
   if !((shown.v)() == "mem:pv-first/v") { panic("assert_eq failed at memory_bounds_wbtest.mbt:300") }
   for i in 0..<64 {
-    pv_first.set("f\{i}", FirstFrame::{ view: Option::None, picture: "!" })
+    pv_first.set("f\{i}", FirstFrame::{ view: Option::None, picture: "!", retry: false })
     pv_first_asked("f\{i}")
   }
   if !(collections::ordered_map_get_mapkey(pv_first, "draft/v") is Some(_)) { panic("assertion failed at memory_bounds_wbtest.mbt:305: shown by a node: kept") }
@@ -303,7 +303,7 @@ test "a first frame a node grabbed is never let go of for the bound while that n
   on.set(false)
   t.run_for(ui::move_most_ms)
   if !(pv_first_shown.is_empty()) { panic("assertion failed at memory_bounds_wbtest.mbt:309: expected true") }
-  pv_first.set("f64", FirstFrame::{ view: Option::None, picture: "!" })
+  pv_first.set("f64", FirstFrame::{ view: Option::None, picture: "!", retry: false })
   pv_first_asked("f64")
   if !(collections::ordered_map_get_mapkey(pv_first, "draft/v") is Option::None) { panic("assertion failed at memory_bounds_wbtest.mbt:312: let go of once no node shows it") }
   if ui::has_image("mem:pv-first/v") { panic("assertion failed at memory_bounds_wbtest.mbt:313: expected false") }
@@ -607,7 +607,7 @@ test "viewer_from_tab preserves whole image after ChatImages::trim_idle and reta
   let other_key = "mem:preview/st/k//w/other-near.png"
   ui::add_image(k_key, bounds_bytes(60))
   ui::add_image(other_key, bounds_bytes(40))
-  let chat = ChatRef::{ station: "st", session: "s-tab", title: "t", station_name: "Willow" }
+  let chat = ChatRef::{ station: "st", session: "s-tab", title: "t", station_name: "Willow", chat_id: "" }
   let f = TabFull::{ chat: chat, tab: "t1" }
   let tab_v = new_viewer("st", "k", bounds_attachment("tab.png"), Option::None, .NoSteps)
   tab_v.image = k_key

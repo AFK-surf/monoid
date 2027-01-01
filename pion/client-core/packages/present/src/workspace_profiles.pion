@@ -647,17 +647,6 @@ struct WpSortKey {
 
 let WP_NO_SORT : WpSortKey = WpSortKey::{ rank: 0, key: false, priority: None, look: 0, title: "" }
 
-fn wp_sort_key(item : base_codec::Json) -> WpSortKey {
-  let g = cj_string(item, "group").unwrap_or("")
-  WpSortKey::{
-    rank: profile_group_rank(Some(g)),
-    key: g == "key",
-    priority: wp_key_priority(item),
-    look: if cj_true(item, "look") { 1 } else { 0 },
-    title: cj_string(item, "title").unwrap_or(""),
-  }
-}
-
 /// `wp_order` of what it reads of each (`wp_sort_key`).
 fn wp_order_keys(a : WpSortKey, b : WpSortKey) -> Int {
   let by_group = a.rank - b.rank
@@ -905,17 +894,6 @@ fn wp_member_rank(m : base_codec::Json, p : base_codec::Json) -> Int {
   if !owns {
     if cj_true(m, "usable") && !troubled { 2 } else if cj_true(m, "usable") { 1 } else { 0 }
   } else if cj_true(m, "usable") && !troubled { 6 } else if cj_true(m, "usable") { 5 } else if cj_true(m, "online") { 4 } else { 3 }
-}
-
-/// Representative rank (`0..=6`) for each member in `list`, sharing the exact rule `WpCtx::item` uses to pick an
-/// account's representative (`rank DESC, ord ASC, address ASC, pid ASC`).
-pub fn account_member_ranks(stations : Array[ProfilesStation], list : Array[(ProfilesStation, base_codec::Json)], lang : String, cloud_origin : String) -> Array[Int] {
-  let ctx = WpCtx::new(stations, lang, cloud_origin)
-  let out : Array[Int] = []
-  for x in list {
-    out.push(wp_member_rank(ctx.member(x.0, x.1), x.1))
-  }
-  out
 }
 
 /// One account's item (`workspaceProfiles`' `items.push`).

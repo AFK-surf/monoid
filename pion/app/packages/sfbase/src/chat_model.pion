@@ -4,6 +4,7 @@ import "core_bus"
 import "settings"
 import "sf"
 import "signals"
+import "ui"
 import "utf16"
 
 // A chat as its page shows it, read from the core's `chat` view (client/core-ts src/shapes/schema.ts: ChatView,
@@ -162,12 +163,20 @@ pub struct Card {
   pub context : String
   pub context_md : Option[codec::Json]
   pub quote : Option[core_bus::TypedQuote]
+  pub question_context_mds : Array[Option[codec::Json]]
 }
 
 ///|
-/// Whether a conversational decision card carries its own heading, context, or quote.
+/// Whether a conversational decision card carries its own heading, context, quote,
+/// or per-question context/quote.
 pub fn card_has_context(c : Card) -> Bool {
-  c.title != "" || c.context != "" || c.quote is Some(_)
+  if c.title != "" || c.context != "" || c.quote is Some(_) { return true }
+  if c.questions is Some(qs) {
+    for q in qs.items {
+      if q.context.unwrap_or("") != "" || q.quote is Some(_) { return true }
+    }
+  }
+  false
 }
 
 ///|
@@ -261,6 +270,7 @@ pub fn linked_chat_agents(c : core_bus::TypedLinkedChat) -> Array[(String, Strin
 #derive(Eq)
 pub struct Message {
   pub seq : Double
+  pub seq_i64 : Int64
   pub thread : Double
   pub ts : String
   pub author_kind : String
@@ -297,18 +307,18 @@ pub struct Message {
   pub notice_link : Int
   pub notice_profile_action : String
   pub notice_proxy_action : String
-  pub notice_job_action : String
-  pub notice_job_id : String
   pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String
   pub notice_again_session : String
   pub notice_continue_session : String
   pub notice_compact_session : String
+  pub notice_afresh_session : String
   pub notice_reassign_session : String
   pub notice_detail : String
   pub notice_count : Int
   pub notice_last_seq : Double
+  pub notice_last_seq_i64 : Int64
   pub notice_opened_chat : Bool
   pub notice_lines : Array[String]
   pub notice_sides : Option[core_bus::TypedRunSides]
@@ -361,9 +371,25 @@ pub fn message_of(m : codec::Json) -> Message {
   let made = message_of_typed(msg_typed_from_json(msg_without_trees(m)), Option::None)
   let notice = settings::field(Some(m), "notice")
   let card_raw = settings::field(Some(m), "card")
-  let card_out = match (made.card, settings::field(card_raw, "contextMd")) {
-    (Some(c), Some(md)) => Some(Card::{ ..c, context_md: Some(md) })
-    _ => made.card
+  let card_out = match made.card {
+    Some(c) => {
+      let next_ctx_md = match settings::field(card_raw, "contextMd") {
+        Some(md) => Some(md)
+        Option::None => c.context_md
+      }
+      let next_q_mds = match settings::field(card_raw, "questions") {
+        Some(codec::Json::Array(qs)) => {
+          let out : Array[Option[codec::Json]] = Array::with_capacity(qs.length())
+          for q in qs {
+            out.push(settings::field(Some(q), "contextMd"))
+          }
+          out
+        }
+        _ => c.question_context_mds
+      }
+      Some(Card::{ ..c, context_md: next_ctx_md, question_context_mds: next_q_mds })
+    }
+    Option::None => Option::None
   }
   Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd"), card: card_out }
 }
@@ -386,6 +412,20 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
   if collections::ordered_map_get_mapkey(o, "card") is Some(.Object(cd)) {
     let cdc = cd.copy()
     cdc.remove("contextMd")
+    if collections::ordered_map_get_mapkey(cd, "questions") is Some(.Array(qs)) {
+      let next_qs : Array[codec::Json] = Array::with_capacity(qs.length())
+      for q in qs {
+        match q {
+          codec::Json::Object(qo) => {
+            let qoc = qo.copy()
+            qoc.remove("contextMd")
+            next_qs.push(codec::Json::Object(qoc))
+          }
+          other => next_qs.push(other)
+        }
+      }
+      cdc.set("questions", codec::Json::Array(next_qs))
+    }
     c.set("card", codec::Json::Object(cdc))
   }
   codec::Json::Object(c)
@@ -637,6 +677,7 @@ pub struct ChatView {
   /// Destination station owning `thread` when `thread_moved` is true (none when on the page's original station).
   pub thread_station : Option[String]
   pub thread : Option[Double]
+  pub thread_i64 : Option[Int64]
   pub unread : Double
   pub people : Array[Person]
   pub agents : Array[Agent]
@@ -650,6 +691,7 @@ pub struct ChatView {
   pub room : Option[Int]
   pub first_entry : Option[Double]
   pub last_entry : Option[Double]
+  pub last_entry_i64 : Option[Int64]
   pub older : String
   pub older_failed : String
   pub letters : Int
@@ -672,6 +714,9 @@ pub struct ChatView {
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
+  /// The post this chat waits on that can be asked again once let go of (the core's `askBack`): asked still, or let go
+  /// of; none on a station that cannot take that back.
+  pub ask_back : Option[Double]
   pub ask_clear : Bool
   pub archived : Bool
   pub archivable : Bool
@@ -679,6 +724,7 @@ pub struct ChatView {
   pub muted : Bool
   pub pending : Bool
   pub key : String
+  pub chat_id : Option[String]
   pub asks : Array[Double]
   /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: where the chat opens
   /// (sfpages' chat_open_place).
@@ -744,61 +790,53 @@ pub struct Station {
   pub name : String
   pub emoji : String
   pub icon : String
+  pub os : String
+  pub os_icon : Option[Bool]
   pub via : String
 }
 
 ///|
 pub fn stations_of(v : Option[codec::Json]) -> Array[Station] {
-  match v {
-    // (the same rows as the last read, as the core's deltas keep what they do not touch: what was made of them, not
-    // made again at every read of a chat's bar or page)
-    j if (match j { // (the same rows as the last read, as the core's deltas keep what they do not touch: what was made of them, not
-      // made again at every read of a chat's bar or page)
-      Some(codec::Json::Array(list)) => true, _ => false }) => match j { // (the same rows as the last read, as the core's deltas keep what they do not touch: what was made of them, not
-      // made again at every read of a chat's bar or page)
-      Some(codec::Json::Array(list)) => match stations_made.v {
-        Some((was, made)) if physical_equal(was, list) => made
-        // (a change of one station's row: the core's delta keeps every other row the same object, so what was made of
-        // those is kept and that row alone made again; a workspace of many stations reads one row a change, not all)
-        Some((was, made)) if was.length() == list.length() => {
-          let now = collections::arr_mapi(list, fn(i, x) { if physical_equal(was[i], x) { made[i] } else { station_read(x) } })
-          stations_made.v = Some((list, now))
-          now
-        }
-        _ => {
-          let made = stations_read(j)
-          stations_made.v = Some((list, made))
-          made
-        }
-      }, _ => panic("unreachable") }
-    _ => []
+  match stations_view_of(v) {
+    Some(list) => match stations_made.v {
+      Some((was, made)) =>
+      if physical_equal(was, list) {
+        made
+      } else if was.length() == list.length() {
+        let now = collections::arr_mapi(list.to_array(), fn(i, x) { if physical_equal(was[i], x) { made[i] } else { station_read(x) } })
+        stations_made.v = Some((list, now))
+        now
+      } else {
+        let made = stations_read_rows(list)
+        stations_made.v = Some((list, made))
+        made
+      }
+      None => {
+        let made = stations_read_rows(list)
+        stations_made.v = Some((list, made))
+        made
+      }
+    }
+    None => []
   }
 }
 
 ///|
-// kept across runs: made of the rows it is kept with alone, the same whichever run reads them
-/// What stations_of made last, with the rows it read.
-// moved to 00_init_order.pion: stations_made
-
-///|
-/// The stations' rows as stations_of says them.
-fn stations_read(v : Option[codec::Json]) -> Array[Station] {
-  match v {
-    Some(codec::Json::Array(list)) => collections::arr_map(list, station_read)
-    _ => []
-  }
+fn stations_read_rows(list : ImmArray[core_bus::TypedStationRow]) -> Array[Station] {
+  collections::arr_map(list.to_array(), station_read)
 }
 
 ///|
 /// One station's row as stations_of says it.
-fn station_read(x : codec::Json) -> Station {
-  let s = Some(x)
+fn station_read(r : core_bus::TypedStationRow) -> Station {
   Station::{
-    address: settings::text(s, "station"),
-    name: settings::text(s, "name"),
-    emoji: settings::text(s, "emoji"),
-    icon: settings::text(s, "icon"),
-    via: settings::station_via(s),
+    address: r.station,
+    name: r.name,
+    emoji: r.emoji.unwrap_or(""),
+    icon: r.icon.unwrap_or(""),
+    os: match r.host { Some(h) => h.os; Option::None => "" },
+    os_icon: r.os_icon,
+    via: settings::station_row_via(r),
   }
 }
 
@@ -836,10 +874,57 @@ pub fn station_marks(src : Source, scope_ : String) -> Array[Station] {
   }
 }
 
+let ambiguous_chat_sessions : ui::WindowSlot[Map[String, Bool]] = ui::WindowSlot::new(fn() { Map::new() })
+
+fn note_chat_session_id(seen : Map[String, String], station : String, session : String, chat_id : String) -> Unit {
+  if station == "" || session == "" || chat_id == "" { return }
+  let key = station + "\u{0}" + session
+  match seen.get(key) {
+    Some(prev) if prev != chat_id => ambiguous_chat_sessions.untracked().set(key, true)
+    Some(_) => ()
+    None => seen.set(key, chat_id)
+  }
+}
+
 ///|
-/// A chat's topics' params: its station and session.
+/// Record `(station, session)` pairs that map to more than one distinct row `id` in the same list,
+/// so `chat_params` only appends `chatId` when disambiguation is actually needed.
+pub fn note_chat_items_sessions(items : Array[ChatItem]) -> Unit {
+  if items.length() < 2 { return }
+  let seen : Map[String, String] = Map::new()
+  for item in items {
+    note_chat_session_id(seen, item.station, item.session, item.id)
+  }
+}
+
+///|
+/// Record ambiguous `(station, session)` pairs across all days/groups of a `ChatsView`.
+pub fn note_chat_list_sessions(days : Array[ChatDay]) -> Unit {
+  let seen : Map[String, String] = Map::new()
+  for day in days {
+    for item in day.items {
+      note_chat_session_id(seen, item.station, item.session, item.id)
+    }
+  }
+}
+
+pub fn chat_session_ambiguous(station : String, session : String) -> Bool {
+  station != "" && session != "" && ambiguous_chat_sessions.untracked().get(station + "\u{0}" + session).unwrap_or(false)
+}
+
+pub fn reset_ambiguous_chat_sessions() -> Unit {
+  ambiguous_chat_sessions.untracked().clear()
+}
+
+///|
+/// A chat's topics' params: its station, session, and `chatId` whenever `r.chat_id` differs from
+/// `r.session` or `(station, session)` is ambiguous across multiple rows (plain single-row chats keep `chatId` omitted).
 pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]; collections::ordered_map_from_array(pairs) })
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]
+  if r.chat_id != "" && (r.chat_id != r.session || chat_session_ambiguous(r.station, r.session)) {
+    pairs.push(("chatId", codec::Json::String(r.chat_id)))
+  }
+  collections::ordered_map_from_array(pairs)
 }
 
 ///|
@@ -847,15 +932,12 @@ pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] 
 /// `station` where it is on another station than the job's, a task run there for it): none where it is in none. A job
 /// row opens this, never a chat of the job's own station by the chat's id (2026-11-12: a task Studio ran for a chat on
 /// another station opened a chat Studio has not, waiting for good).
-pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
-  let chat = settings::field(job, "chat")
-  let station = match settings::opt_text(chat, "station") {
-    Some(s) if s != "" => s
-    _ => settings::text(job, "station")
-  }
-  let session = settings::text(chat, "id")
-  if chat is Some(codec::Json::Object(_)) && station != "" && session != "" {
-    Some(ChatRef::{ station: station, session: session, title: settings::text(chat, "title"), station_name: "" })
+pub fn job_chat(job : Option[core_bus::TypedJob]) -> Option[ChatRef] {
+  guard job is Some(j) && j.chat is Some(c) else { return Option::None }
+  let cs = c.station.unwrap_or("")
+  let station = if cs != "" { cs } else { j.station.unwrap_or("") }
+  if station != "" && c.id != "" {
+    Some(ChatRef::{ station, session: c.id, title: c.title.unwrap_or(""), station_name: "", chat_id: "" })
   } else {
     Option::None
   }
@@ -1327,53 +1409,33 @@ pub fn chat_jobs_summary_params(r : ChatRef) -> collections::OrderedMap[String, 
 /// Whether a chat has current web services, reading `hasServices` from a summary `chatJobs` payload, falling back to
 /// checking `service: true` items in a full payload, or `hasJobs` for legacy summary payloads before `hasServices`
 /// existed.
-pub fn chat_jobs_has_services(j : Option[codec::Json]) -> Bool {
-  match settings::field(j, "hasServices") {
-    Some(codec::Json::True) => true
-    Some(codec::Json::False) => false
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() > 0 {
-        for x in list {
-          if settings::flag(Some(x), "service") {
-            return true
-          }
-        }
-        false
-      } else {
-        // Legacy summary payload from an older core / replay trace before `hasServices` existed
-        settings::flag(j, "hasJobs")
-      }
+pub fn chat_jobs_has_services(j : Option[core_bus::TypedChatJobsView]) -> Bool {
+  guard j is Some(v) else { return false }
+  match v.has_services {
+    Some(b) => b
+    None => if v.jobs.items.length() > 0 {
+      for x in v.jobs.items { if x.service == Some(true) { return true } }
+      false
+    } else {
+      v.has_jobs == Some(true)
     }
   }
 }
 
 ///|
 /// Service-only alarm ("fail", "restart", or "") from a summary or full `chatJobs` payload.
-pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
-  match settings::field(j, "serviceAlarm") {
-    Some(codec::Json::String(s)) => s
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() == 0 {
-        // Legacy summary payload (no `hasServices` and no `jobs` list): fall back to `alarm`
-        if settings::field(j, "hasServices") is Option::None {
-          return settings::text(j, "alarm")
-        }
-        return ""
+pub fn chat_jobs_service_alarm(j : Option[core_bus::TypedChatJobsView]) -> String {
+  guard j is Some(v) else { return "" }
+  match v.service_alarm {
+    Some(s) => s
+    None => {
+      if v.jobs.items.length() == 0 {
+        return if v.has_services is None { v.alarm.unwrap_or("") } else { "" }
       }
       let mut restart = false
-      for x in list {
-        if !settings::flag(Some(x), "service") {
-          continue
-        }
-        let tn = settings::text(Some(x), "tone")
-        if tn == "fail" {
-          return "fail"
-        }
-        if tn == "restart" {
-          restart = true
-        }
+      for x in v.jobs.items {
+        if x.service != Some(true) { continue }
+        match x.tone { Some("fail") => return "fail"; Some("restart") => restart = true; _ => () }
       }
       if restart { "restart" } else { "" }
     }
@@ -1383,16 +1445,13 @@ pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
 ///|
 /// Count of current non-service background jobs (including watches and scheduled tasks) from a summary or full
 /// `chatJobs` payload.
-pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
-  match settings::field(j, "backgroundCount") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => {
+pub fn chat_jobs_background_count(j : Option[core_bus::TypedChatJobsView]) -> Int {
+  guard j is Some(v) else { return 0 }
+  match v.background_count {
+    Some(n) => n.to_int()
+    None => {
       let mut n = 0
-      for x in settings::items(j, "jobs") {
-        if !settings::flag(Some(x), "service") {
-          n += 1
-        }
-      }
+      for x in v.jobs.items { if x.service != Some(true) { n += 1 } }
       n
     }
   }

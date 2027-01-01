@@ -29,14 +29,18 @@ pub struct TypedComposerRef {
   pub station : String
   pub station_name : String
   pub path : String
+  #json(default = false)
   pub dir : Bool
   pub mode : String
 }
 
 #derive(Eq, Json)
 pub struct TypedComposerFile {
+  #json(default = "")
   pub id : String
+  #json(default = "")
   pub name : String
+  #json(default = 0L)
   pub size : Int64
   pub sent : Option[Int64]
   pub width : Option[Int64]
@@ -49,6 +53,91 @@ pub struct TypedComposerFile {
   #json(rename = "ref")
   pub file_ref : Option[TypedComposerRef]
   pub link : Option[TypedComposerLink]
+}
+
+#derive(Eq, Json)
+pub struct TypedComposerQuote {
+  #json(default = "")
+  pub id : String
+  #json(default = "")
+  pub author : String
+  #json(default = "")
+  pub text : String
+  #json(default = "")
+  pub comment : String
+  pub ts : Option[String]
+  pub role : Option[String]
+  pub mark : Option[String]
+  pub own : Option[TypedComposerFile]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedComposerView {
+  #json(default = "")
+  pub text : String
+  #json(default = 0L)
+  pub rev : Int64
+  #json(default = Rows::of([]))
+  pub quotes : Rows[TypedComposerQuote]
+  pub focus : Option[String]
+  #json(default = Rows::of([]))
+  pub files : Rows[TypedComposerFile]
+  #json(default = false)
+  pub uploading : Bool
+  #json(default = false)
+  pub ready : Bool
+  #json(default = false)
+  pub starting : Bool
+  pub error : Option[String]
+  #json(default = 0L)
+  pub version : Int64
+  pub draft_id : Option[String]
+  pub content_rev : Option[Int64]
+  pub encoding : Option[Int64]
+}
+
+fn cf_strip_pv(f : TypedComposerFile) -> TypedComposerFile {
+  match f.done {
+    Some(d) => if d.pv.is_some() { TypedComposerFile::{ ..f, done: Some(TypedChatAttachment::{ ..d, pv: None }) } } else { f }
+    None => f
+  }
+}
+
+pub fn typed_composer_strip_pv(v : TypedComposerView) -> TypedComposerView {
+  let mut dirty = false
+  for f in v.files.items {
+    if f.done is Some(d) && d.pv.is_some() {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    for q in v.quotes.items {
+      if q.own is Some(o) && o.done is Some(d) && d.pv.is_some() {
+        dirty = true
+        break
+      }
+    }
+  }
+  if !dirty { return v }
+  let files = Array::with_capacity(v.files.items.length())
+  for f in v.files.items { files.push(cf_strip_pv(f)) }
+  let quotes = Array::with_capacity(v.quotes.items.length())
+  for q in v.quotes.items {
+    let own = match q.own { Some(o) => Some(cf_strip_pv(o)); None => None }
+    quotes.push(TypedComposerQuote::{ ..q, own })
+  }
+  TypedComposerView::{ ..v, quotes: Rows::of(quotes), files: Rows::of(files) }
+}
+
+pub fn composer_file_to_json(f : TypedComposerFile) -> String {
+  strip_null_fields(json::to_string(cf_strip_pv(f)))
+}
+
+pub fn composer_quote_to_json(q : TypedComposerQuote) -> String {
+  let own = match q.own { Some(o) => Some(cf_strip_pv(o)); None => None }
+  strip_null_fields(json::to_string(TypedComposerQuote::{ ..q, own }))
 }
 
 #derive(Eq, Json)
@@ -144,10 +233,15 @@ pub struct TypedChatLastBy {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatRowMessage {
   pub seq : Int64
   pub by : Option[TypedChatLastBy]
   pub preview : String
+  #json(default = None)
+  pub ts : Option[String]
+  #json(default = None)
+  pub client_key : Option[String]
 }
 
 #derive(Eq, Json)
@@ -591,6 +685,50 @@ pub struct TypedJob {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedChatJobsView {
+  pub jobs : Rows[TypedJob]
+  pub has_jobs : Option[Bool]
+  pub has_services : Option[Bool]
+  pub service_alarm : Option[String]
+  pub background_count : Option[Int64]
+  pub alarm : Option[String]
+  pub services_note : String
+  pub jobs_note : String
+  pub all_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedLongJobsGroup {
+  pub key : String
+  pub head : String
+  pub jobs : Rows[TypedJob]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLongJobsView {
+  pub groups : Rows[TypedLongJobsGroup]
+  #json(default = false)
+  pub lit : Bool
+  #json(default = Rows::of([]))
+  pub ids : Rows[String]
+  pub other_groups : Option[Rows[TypedLongJobsGroup]]
+  pub other_count : Option[Int64]
+  pub other_text : Option[String]
+}
+
+pub fn empty_typed_job(id : String, name : String, state : String) -> TypedJob {
+  TypedJob::{
+    id, session: "", name, state, port: None, command: "", restarts: 0L, notices: Rows::of([]),
+    watch: None, tone: None, service: None, open: None, word: None, meta: None, detail: None,
+    output_said: None, output_ago: None, output_span: None, output_stale: None, age: None,
+    station: None, station_name: None, chat: None, where_text: None, stop: None, kind: None,
+    summary: None, pulse: None, runs: None, run_count: None, schedule: None, schedule_view: None, prompt: None,
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedSession {
   pub key : String
   pub conv : Option[String]
@@ -771,6 +909,7 @@ pub struct TypedChatView {
   #json(default = false)
   pub pending : Bool
   pub key : Option[String]
+  pub chat_id : Option[String]
   pub failed : Option[String]
   pub connection : Option[TypedLinkShown]
   pub station_update : Option[TypedStationUpdateNotice]
@@ -786,6 +925,7 @@ pub struct TypedChatView {
   pub state_rest : Option[String]
   pub ask_clear : Option[Bool]
   pub state_ask : Option[Int64]
+  pub ask_back : Option[Int64]
   pub moving : Option[TypedChatMoving]
   pub move_failed : Option[TypedMoveFailed]
   pub switch_station : Option[TypedChatSwitchStation]
@@ -861,6 +1001,7 @@ pub fn validate_chat_view(v : TypedChatView) -> Result[TypedChatView, String] {
   if v.unread_line is Some(n) { hj_i54(n, "unreadLine")? }
   if v.joins_until is Some(n) { hj_i54(n, "joinsUntil")? }
   if v.state_ask is Some(n) { hj_i54(n, "stateAsk")? }
+  if v.ask_back is Some(n) { hj_i54(n, "askBack")? }
   if v.pin_folder_at is Some(n) { hj_i54(n, "pinFolderAt")? }
   if v.thread is Some(th) {
     hj_i54(th.id, "thread.id")?

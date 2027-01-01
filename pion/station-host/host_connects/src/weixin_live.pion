@@ -27,14 +27,13 @@ pub fn weixin_resolve_base_url(raw_base_url : String) -> Result[String, String] 
 }
 
 pub fn weixin_resolve_cdn_url(raw_cdn_url : String) -> Result[String, String] {
-  match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
-    Some(v) if v.trim() != "" => {
-      let s = v.trim()
+  match wx_standin_cdn_override() {
+    Some(s) => {
       let mut end = s.length()
       while end > 0 && s.slice(end - 1, end) == "/" { end = end - 1 }
       return Ok(s.slice(0, end))
     }
-    _ => ()
+    None => ()
   }
   let candidate = if raw_cdn_url.trim() != "" { raw_cdn_url.trim() } else { station_connects::WEIXIN_DEFAULT_CDN_BASE_URL }
   station_connects::validate_trusted_weixin_cdn_url(candidate)
@@ -248,8 +247,10 @@ pub fn weixin_process_poll_batch_checked(
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
+      card_choices: [],
     }
     if !is_current() {
       return Err("weixin binding was replaced")
@@ -359,7 +360,7 @@ pub fn run_weixin_worker(
       Ok((status, body, _)) if status >= 200 && status < 300 => {
         let deliver_fn = fn(ev : ConnectInboundEvent) -> Bool {
           if !is_current() { return false }
-          let ack_ch : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
+          let ack_ch : Channel[InboundAck] = Channel::new(INBOUND_ACK_ROOM)
           let stamped = ConnectInboundEvent::{
             kind: ev.kind,
             connect_id: ev.connect_id,
@@ -378,13 +379,15 @@ pub fn run_weixin_worker(
             files_json: ev.files_json,
             quoted: "",
             from_bot: false,
+            ext_shared: false,
             open_thread_id: "",
             message_position: "",
+            card_choices: [],
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {
-            Some(ok) => ok
-            None => false
+            Some(InboundAck::Taken) | Some(InboundAck::Dropped) => true
+            _ => false
           }
         }
         match weixin_process_poll_batch_checked(data, cfg, st, body, is_current, deliver_fn) {

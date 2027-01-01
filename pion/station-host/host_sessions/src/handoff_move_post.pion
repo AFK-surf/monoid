@@ -685,6 +685,7 @@ fn peer_handoff_move_post_at(
     }
   }
   let unlock_auto = prop(ask, "unlockAuto") is Bool(true)
+  let include_target = prop(ask, "includeTarget") is Bool(true)
   let resume_unanswered = prop(ask, "resumeUnanswered") is Bool(true)
   let subscription_only = match base_codec::json_get(ask, "subscriptionOnly") {
     Some(Bool(b)) => b
@@ -721,7 +722,15 @@ fn peer_handoff_move_post_at(
       }
     }
     if unlock_auto {
-      session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [] })?
+      session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [], labels: [] })?
+    } else if include_target && here_id != "" {
+      let kept = session_stations_read(t, key)
+      let bare_to = session_station_bare(here_id)
+      if !kept.auto && kept.labels.length() == 0 && kept.stations.length() >= 2 && bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept.stations.contains(bare_to) && kept.stations.length() < SESSION_STATIONS_MOST {
+        let next = kept.stations.copy()
+        next.push(bare_to)
+        session_stations_write_in_tx(t, key, SessionStations::{ auto: false, stations: next, labels: [] })?
+      }
     }
     if admitted_rt == rt {
       if station_store::set_session_profile(t, key, local_prof, false, allow_pinned=true)? == 0 {

@@ -519,18 +519,20 @@ test "telegram deliver: only the actor's own false is a refusal: a stop, a close
     kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "1",
     author: "u", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(TG_TAKEN_MS > INBOUND_TAKEN_MS, "Telegram waits longer than Slack's envelope")
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
-  let yes : Channel[Bool] = Channel::new(4)
-  let _ = yes.send(true)
+  let yes : Channel[InboundAck] = Channel::new(4)
+  let _ = yes.send(InboundAck::Taken)
   debug_assert(inbound_wait_on(inbound, ev, yes, host_runtime::CancelToken::new(), 1000L) is Taken, "true: taken")
-  let no : Channel[Bool] = Channel::new(4)
-  let _ = no.send(false)
+  let no : Channel[InboundAck] = Channel::new(4)
+  let _ = no.send(InboundAck::Refused)
   debug_assert(inbound_wait_on(inbound, ev, no, host_runtime::CancelToken::new(), 1000L) is Refused, "false: refused")
-  let gone : Channel[Bool] = Channel::new(4)
+  let gone : Channel[InboundAck] = Channel::new(4)
   gone.close()
   debug_assert(inbound_wait_on(inbound, ev, gone, host_runtime::CancelToken::new(), 1000L) is Unsettled, "channel closed: unsettled")
   let stop = host_runtime::CancelToken::new()
@@ -555,14 +557,16 @@ fn tgp_event() -> ConnectInboundEvent {
     kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "pair:7",
     author: "7", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
 // What the first read of a pairing update leaves behind when the actor's word is late: the event sent once, its `ack`
 // kept under the update.
-fn tgp_first_unsettled(run : TgRun, inbound : Channel[ConnectInboundEvent]) -> Channel[Bool] {
+fn tgp_first_unsettled(run : TgRun, inbound : Channel[ConnectInboundEvent]) -> Channel[InboundAck] {
   let got = tg_pair_begin(run, inbound, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 150L)
   debug_assert(got is Unsettled, "no word in time: unsettled")
   match run.pending {
@@ -583,7 +587,7 @@ test "telegram pairing late word, read again after the user is bound: the first 
   let ack = tgp_first_unsettled(run, inbound)
   debug_assert(inbound.recv_timeout(1L) is Ok(Some(_)), "the first read sent the event once")
   // the actor took it after the wait gave up
-  let _ = ack.send(true)
+  let _ = ack.send(InboundAck::Taken)
   match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
     Some((p, got)) => debug_assert(got is Taken && p.user == "7", "the late true settles it as taken")
     None => debug_assert(false, "the same update is answered from the kept ack")
@@ -606,7 +610,7 @@ test "telegram pairing read again before the actor answered: reused ack, the cod
   debug_assert(run.pending.is_some(), "unsettled: kept for the next read")
   debug_assert(!(inbound.recv_timeout(1L) is Ok(Some(_))), "no second telegram-pair was queued")
   // the actor spends the code for the first send
-  let _ = ack.send(true)
+  let _ = ack.send(InboundAck::Taken)
   match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
     Some((_, got)) => debug_assert(got is Taken, "the first word decides: taken, never refused")
     None => debug_assert(false, "answered from the kept ack")
@@ -618,7 +622,7 @@ test "telegram pairing: the actor's false on the kept ack is a refusal, another 
   let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
   let ack = tgp_first_unsettled(run, inbound)
-  let _ = ack.send(false)
+  let _ = ack.send(InboundAck::Refused)
   match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
     Some((p, got)) => {
       debug_assert(got is Refused, "false: refused")

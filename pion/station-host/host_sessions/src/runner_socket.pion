@@ -259,7 +259,11 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
     match base_codec::json_parse(raw.to_string()) {
       Ok(j) => {
         match prop(j,"out") { Num(n,_) if n >= 0.0 && self.out_from < 0L => self.out_from = n.to_int64(); _ => () }
-        match prop(j,"keep") { Num(n,_) if n >= 0.0 => self.kept = n.to_int64(); _ => () }
+        match prop(j,"keep") {
+          // (each ack says it, or the runner lets it go: kept until this process says where its own turns begin)
+          Num(n,_) if n >= 0.0 => { self.kept = n.to_int64(); if self.keep < 0L { self.keep = self.kept } }
+          _ => ()
+        }
         self.marks_said(prop(j,"marks"),prop(j,"read"))
         self.run = field(j,"run")
       }

@@ -318,6 +318,7 @@ fn Plane::hub_finish_put(
       MemConfirm(map_key, entry) => {
         if advanced { h.memory_state.set(map_key, entry) }
       }
+      RecordConfirm(ws, hub_key, at, by) => self.records_confirm_put(ws, hub_key, at, by, true, advanced, "")
       NoConfirm => ()
     }
     if p.ex_id != 0L {
@@ -364,6 +365,10 @@ fn Plane::hub_finish_put(
     _ => ()
   }
   self.hub_sched_put_failed(id, p.key, code)
+  match p.confirm {
+    RecordConfirm(ws, hub_key, at, by) => self.records_confirm_put(ws, hub_key, at, by, false, false, code)
+    _ => ()
+  }
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
       Some(ex) => {

@@ -1,0 +1,241 @@
+// Unified 3-state station target model shared by New Chat and Presets:
+//   - All: all online chat stations in the workspace (ignores empty `acceptAutoChats`)
+//   - Labels: dynamic AND match against `scheduling.station.labels` via `share_selector_matches`
+//     (legacy `autoStation: true` and `"__auto__"` map to `Labels([("工作区白名单", "true")])` at entry)
+//   - Stations: explicit station IDs (length 1 => fixed single station; length >= 2 => multi-station pool)
+//
+// Preset default = `All` (no `allStations` field on preset records).
+// Mutual-exclusion precedence: stationLabels (non-empty) -> stations -> station -> legacy autoStation -> All.
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+pub enum StationTarget {
+  All
+  Labels(Array[(String, String)])
+  Stations(Array[String])
+}
+
+/// The whitelist label selector that legacy `autoStation: true` / `"__auto__"` maps to.
+pub fn whitelist_labels() -> Array[(String, String)] {
+  [(views::WHITELIST_LABEL, "true")]
+}
+
+/// If `t` selects a single fixed station, return its bare id.
+pub fn station_target_single(t : StationTarget) -> Option[String] {
+  match t {
+    Stations(ids) if ids.length() == 1 => Some(ids[0])
+    _ => None
+  }
+}
+
+/// Whether `t` selects a pool of stations (eligible for model union, ranking, and `/scheduling/place`).
+/// `Stations([])` represents an empty restricted intersection and stays a pool so it fails with `stations_empty`.
+pub fn station_target_is_pool(t : StationTarget) -> Bool {
+  match t {
+    All | Labels(_) => true
+    Stations(ids) => ids.length() == 0 || ids.length() >= 2
+  }
+}
+
+/// Wire string for `NewChatView.stationMode`.
+pub fn station_target_mode(t : StationTarget) -> String {
+  match t {
+    All => "all"
+    Labels(_) => "labels"
+    Stations(ids) => if ids.length() == 1 { "station" } else { "stations" }
+  }
+}
+
+/// Normalize a list of station ids/addresses into deduplicated bare ids.
+fn normalize_station_ids(xs : Array[String]) -> Array[String] {
+  let ids : Array[String] = []
+  for x in xs {
+    let bare = choose_station_id(x.trim())
+    if bare.length() > 0 && !ch_has(ids, bare) {
+      ids.push(bare)
+    }
+  }
+  ids
+}
+
+/// Resolve a preset JSON record into its unified 3-state `StationTarget`.
+/// Absent target fields default to `All`; legacy `autoStation: true` maps to `Labels([("工作区白名单", "true")])`.
+pub fn preset_station_target(p : base_codec::Json) -> StationTarget {
+  let labels = views::station_labels_from_json_opt(cj_at(p, "stationLabels"))
+  if labels.length() > 0 {
+    return StationTarget::Labels(labels)
+  }
+  let ids = normalize_station_ids(ch_strings(cj_arr(p, "stations"), empty=false))
+  if ids.length() > 0 {
+    return StationTarget::Stations(ids)
+  }
+  match cj_text(p, "station") {
+    Some(s) => {
+      let bare = choose_station_id(s)
+      if bare.length() > 0 {
+        return StationTarget::Stations([bare])
+      }
+    }
+    None => ()
+  }
+  if cj_true(p, "autoStation") {
+    return StationTarget::Labels(whitelist_labels())
+  }
+  StationTarget::All
+}
+
+/// Resolve the labels JSON object carried by a station row (`NewChatStation.labels` or `overview.scheduling.station.labels`).
+/// Migrated stations (carrying `labels`, `overview.scheduling.station`, or `shareSelector`) are authoritative as-is;
+/// synthesizes `WHITELIST_LABEL: "true"` ONLY for legacy stations lacking label support when `acceptAutoChats == true`.
+pub fn row_station_labels_json(row : base_codec::Json) -> base_codec::Json {
+  let has_labels_field = match cj_get(row, "labels") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let has_ov_sched = match cj_get(cj_at(cj_at(row, "overview"), "scheduling"), "station") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let has_selector = cj_get(row, "shareSelector").is_some() || cj_get(cj_at(cj_at(row, "overview"), "scheduling"), "shareSelector").is_some()
+  let raw = match cj_get(row, "labels") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => station_labels_of(cj_at(row, "overview"))
+  }
+  if has_labels_field || has_ov_sched || has_selector {
+    return raw
+  }
+  if !cj_true(row, "acceptAutoChats") {
+    return raw
+  }
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      if base_codec::json_obj_get(fs, views::WHITELIST_LABEL).is_some() {
+        raw
+      } else {
+        let out = fs.copy()
+        out.push((views::WHITELIST_LABEL, base_codec::json_str("true")))
+        base_codec::Json::Obj(out)
+      }
+    }
+    _ => base_codec::json_obj([(views::WHITELIST_LABEL, base_codec::json_str("true"))])
+  }
+}
+
+/// Dynamic AND match between a label selector map and a station row, reusing `share_selector_matches`.
+pub fn station_labels_match_row(labels_want : Array[(String, String)], row : base_codec::Json) -> Bool {
+  if labels_want.length() == 0 {
+    return false
+  }
+  let sel = base_codec::json_obj([("matchLabels", views::station_labels_to_json(labels_want))])
+  share_selector_matches(sel, row_station_labels_json(row), "")
+}
+
+/// Format a label selector for compact summary/capsule text (`gpu`, `region=tokyo`, or `gpu +1`).
+pub fn station_labels_summary(labels : Array[(String, String)]) -> String {
+  let sorted = views::sort_station_labels(labels)
+  if sorted.length() == 0 {
+    return ""
+  }
+  let first = views::station_label_display(sorted[0].0, sorted[0].1)
+  if sorted.length() == 1 {
+    first
+  } else {
+    first + " +" + (sorted.length() - 1).to_string()
+  }
+}
+
+/// Convert a JSON `stationLabels` object into `Option[Fields[TypedStrEntry]]` for `TypedPresetOne`.
+pub fn typed_station_labels_of(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStrEntry]] {
+  let ls = views::station_labels_from_json_opt(v)
+  if ls.length() == 0 {
+    return None
+  }
+  let out : Array[core_bus::TypedStrEntry] = []
+  for kv in ls {
+    out.push(core_bus::TypedStrEntry::{ key: kv.0, value: kv.1 })
+  }
+  Some(core_bus::Fields::of(out))
+}
+
+/// Canonical JSON text for a `preset-labels:<canonical>` control suffix.
+pub fn preset_labels_form_parse(form : String) -> Option[Array[(String, String)]] {
+  let prefix = "preset-labels:"
+  if !form.starts_with(prefix) {
+    return None
+  }
+  let raw = form.slice(prefix.length(), form.length())
+  if raw.length() == 0 {
+    return None
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match views::parse_station_labels_json(j) {
+      Ok(Some(ls)) => Some(ls)
+      _ => None
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// Build the persisted `ws:<scope>:last` JSON value for pool targets (`All`, `Labels`, `Stations(>=2)`).
+/// Single stations stay plain strings in `ws:<scope>:last`.
+pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
+  match t {
+    StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
+    StationTarget::Labels(ls) if ls.length() > 0 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("labels")),
+      ("labels", views::station_labels_to_json(ls)),
+    ]))
+    StationTarget::Stations(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("stations")),
+      ("stations", ch_str_arr(ids)),
+    ]))
+    _ => None
+  }
+}
+
+/// Serialize any `StationTarget` variant for frozen placement snapshots.
+pub fn station_target_snapshot_json(t : StationTarget) -> Option[base_codec::Json] {
+  match t {
+    StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
+    StationTarget::Labels(ls) if ls.length() > 0 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("labels")),
+      ("labels", views::station_labels_to_json(ls)),
+    ]))
+    StationTarget::Stations(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("stations")),
+      ("stations", ch_str_arr(ids)),
+    ]))
+    StationTarget::Stations(ids) if ids.length() == 1 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("station")),
+      ("station", base_codec::json_str(choose_station_id(ids[0]))),
+    ]))
+    _ => None
+  }
+}
+
+/// Decode a persisted `ws:<scope>:last` or frozen placement snapshot JSON value.
+/// Legacy `"auto"` maps to `Labels([("工作区白名单", "true")])`; legacy `"unrestricted"` maps to `All`.
+pub fn station_target_from_pref_json(v : base_codec::Json) -> Option[StationTarget] {
+  match cj_text(v, "mode") {
+    Some("all") | Some("unrestricted") => Some(StationTarget::All)
+    Some("auto") => Some(StationTarget::Labels(whitelist_labels()))
+    Some("station") => match cj_text(v, "station") {
+      Some(s) => {
+        let bare = choose_station_id(s)
+        if bare.length() > 0 { Some(StationTarget::Stations([bare])) } else { None }
+      }
+      None => None
+    }
+    Some("labels") => {
+      let ls = views::station_labels_from_json_opt(cj_at(v, "labels"))
+      if ls.length() > 0 { Some(StationTarget::Labels(ls)) } else { None }
+    }
+    Some("stations") => {
+      let ids = normalize_station_ids(ch_strings(cj_arr(v, "stations"), empty=false))
+      if ids.length() > 0 { Some(StationTarget::Stations(ids)) } else { None }
+    }
+    _ => None
+  }
+}

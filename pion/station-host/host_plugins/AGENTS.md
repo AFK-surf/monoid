@@ -105,12 +105,11 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - `GET /plugins/module` serves members a pending ask's module, and an installed one only while a plugin naming it is
   `Reckoning::usable` (judged first), each piece cut from bytes hashed whole for that answer.
 - `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` enables it) until apps show its card outside experimental `plugins`.
-- A connect plugin runs on a driver of its own (`connect_driver.pion`): each op in a fresh instance as a tool's call
-  runs, the host telling it its sockets (`wsConns`) and keeping its timers, so it holds no state between ops. It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
+- A connect plugin runs on `connect_driver.pion` (`v1alpha1`: fresh instance/op, host-kept `wsConns` and timers; `v1alpha2`: resident instance in `connect_v2.pion`, binary WS frames, `OP_CONNECT_WS_CLOSED`, per-`instanceId` KV, `OP_CONNECT_VERIFY`, non-blocking `ConnectHttp` via `AsyncHttpJob`). It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
   is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
   inbox until its earliest deadline, never a timer, and redials only as the host starts it again after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
   A connect has no session behind it, so no lease or person's item backs its secret: it is a `credentials` provider's of
-  the workspace, else the vault item its owner opened to the workspace (host_sessions `connect_secret`), and with neither
+  the workspace, else the instance's local `mode=0600` `config.json` `plugin.secrets` (`local_secrets`, never exposed in API overviews or Wasm `config`), else the vault item its owner opened to the workspace (`VaultDoor::workspace_secret`, fail-closed in safe mode), and with none
   the socket is refused and dialed again at the longest backoff. One granted otherwise since is started anew, never
   left running on the grants it had. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
   `MAX_EMITS_PER_USER` a minute, all of a connect's users `MAX_EMITS_PER_CONNECT`.

@@ -145,8 +145,15 @@ fn woke_wake_back_wait(w : StreamWoke) -> Unit {
   }
 }
 
+fn woke_clear_user_send_wake(w : StreamWoke) -> Unit {
+  w.user_send_wake_pending = false
+  w.on_user_send_sleeping = None
+}
+
 fn woke_note_answered(w : StreamWoke, now_ms : Int64) -> Unit {
   w.hub_sleeping = false
+  w.sleeping_link_uid = 0
+  woke_clear_user_send_wake(w)
   w.answered_at = Some(now_ms)
   woke_wake_back_wait(w)
 }
@@ -176,6 +183,9 @@ pub fn StationEvents::set_cloud_online(self : StationEvents, online : Bool) -> U
   let was_offline = self.woke.cloud_offline
   self.woke.cloud_offline = !online
   if online && was_offline {
+    self.woke.hub_sleeping = false
+    self.woke.sleeping_link_uid = 0
+    woke_clear_user_send_wake(self.woke)
     self.wake_back_wait()
   }
 }
@@ -204,7 +214,9 @@ pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
 
 /// Notify that the cloud `/v1/events` socket reconnected (`link.ts` `noteCloudBack`).
 pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
-  self.wake_back_wait()
+  if !self.woke.hub_sleeping {
+    self.wake_back_wait()
+  }
 }
 
 /// The Hub serves this station again (its life back online, or its socket back with it on the roster:
@@ -212,7 +224,113 @@ pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
 /// waiting to be tried again tries now, unless `costly > 1`.
 pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
   self.woke.hub_sleeping = false
+  self.woke.sleeping_link_uid = 0
+  woke_clear_user_send_wake(self.woke)
   self.wake_back_wait()
+}
+
+/// Clear any pending sleeping backoff after an explicit `/wake` reports `running`, invalidating
+/// stale sleeping close/EOF signals from streams started before that wake.
+pub fn StationEvents::clear_station_sleeping(self : StationEvents) -> Unit {
+  self.woke.hub_sleeping = false
+  self.woke.sleeping_link_uid = 0
+  self.woke.sleeping_clear_gen += 1
+  woke_clear_user_send_wake(self.woke)
+}
+
+/// Retain a one-shot wake intent for an unconfirmed explicit user send so a late `station_sleeping`
+/// close (after EOF or pre-EOF) still triggers an explicit wake without letting background flushes wake.
+pub fn StationEvents::note_user_send_wake_pending(self : StationEvents, cb : Option[() -> Unit]) -> Unit {
+  self.woke.user_send_wake_pending = true
+  self.woke.on_user_send_sleeping = cb
+}
+
+pub fn StationEvents::clear_user_send_wake_pending(self : StationEvents) -> Unit {
+  woke_clear_user_send_wake(self.woke)
+}
+
+fn StationEvents::consume_user_send_wake_if_sleeping(self : StationEvents) -> Unit {
+  if !self.woke.hub_sleeping || !self.woke.user_send_wake_pending {
+    return
+  }
+  let cb = self.woke.on_user_send_sleeping
+  woke_clear_user_send_wake(self.woke)
+  match cb {
+    Some(wake) => wake()
+    None => ()
+  }
+}
+
+/// Record that a station P2P link closed with application reason `station_sleeping` so an open or
+/// reconnecting `/events` stream backs off to `OFFLINE_RETRY_MS` instead of immediately redialing.
+pub fn StationEvents::note_station_sleeping(self : StationEvents, link_uid : Int) -> Unit {
+  let cur = self.current_serving_link_uid()
+  if link_uid != 0 && cur != 0 && cur != link_uid {
+    return
+  }
+  if self.link.state == "error" {
+    return
+  }
+  self.woke.hub_sleeping = true
+  self.woke.sleeping_link_uid = link_uid
+  self.woke.sleeping_seq += 1
+  if link_uid == 0 {
+    self.woke.open_bi_sleeping_seq += 1
+  }
+  self.woke.answered_at = None
+  if self.woke.waiting.is_some() {
+    self.woke.waiting_offline = true
+  }
+  if self.link.said && !self.link.lock && self.link.state != "online" {
+    self.link.put("offline", LinkWhy::Failed(effect::EffectError::Custom("station_sleeping")), false)
+    self.note_back_state()
+  }
+  self.consume_user_send_wake_if_sleeping()
+}
+
+fn StationEvents::resolve_sleeping_end(
+  self : StationEvents,
+  opened : Bool,
+  stream_link_uid : Int,
+  sleeping_seq_before : Int,
+  open_bi_seq_before : Int,
+  sleeping_clear_before : Int,
+  err : Option[effect::EffectError],
+) -> Option[effect::EffectError] {
+  match err {
+    Some(e) if link_answered(e) => {
+      self.woke.hub_sleeping = false
+      self.woke.sleeping_link_uid = 0
+      woke_clear_user_send_wake(self.woke)
+      return err
+    }
+    _ => ()
+  }
+  // An explicit `/wake` returning `running` bumps `sleeping_clear_gen`, invalidating stale sleep signals
+  // from streams that began before the wake completed.
+  let cleared_since_start = self.woke.sleeping_clear_gen != sleeping_clear_before
+  let closed_asleep = self.woke.hub_sleeping && (
+    (self.woke.open_bi_sleeping_seq != open_bi_seq_before && self.woke.sleeping_link_uid == 0) ||
+    (self.woke.sleeping_link_uid != 0 && (
+      (stream_link_uid != 0 && self.woke.sleeping_link_uid == stream_link_uid) ||
+      (!opened && self.woke.sleeping_seq != sleeping_seq_before)
+    ))
+  )
+  let sleeping = closed_asleep || (!opened && !cleared_since_start && station_sleeping(err))
+  self.woke.hub_sleeping = sleeping
+  if sleeping {
+    self.woke.answered_at = None
+    self.consume_user_send_wake_if_sleeping()
+  } else {
+    self.woke.sleeping_link_uid = 0
+  }
+  if closed_asleep && !station_sleeping(err) {
+    Some(effect::EffectError::Custom("station_sleeping"))
+  } else if cleared_since_start && !self.woke.hub_sleeping && station_sleeping(err) {
+    None
+  } else {
+    err
+  }
 }
 
 /// Register a connection performance recorder (`record.ts` `Recorder`: `on` + `line`).
@@ -356,6 +474,7 @@ fn StationEvents::can_commit_sql(self : StationEvents) -> Bool {
 /// Discard uncommitted in-memory cursor/reconciliation state after a SQLite write failure and reload from disk
 /// (`link.ts` `replayWrites`). Leaves transport and pending local outbox actions intact.
 fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
+  self.sync_soon_confirmed_null_sigs()
   let was_structured_cursor = self.cursor.since().is_some()
   self.cancel_marks_retry()
   self.clear_handover()
@@ -753,11 +872,11 @@ fn StationEvents::write_thread_one(
   pending : Option[SummaryRead] = None,
   counts_only : Bool = false,
   reply : Option[Array[Int]] = None,
-) -> Option[(Option[Int], Array[String])] {
+) -> Option[(Option[Int64], Array[String])] {
   let due : Array[Int] = []
   let affected : Array[String] = []
   if confirmed { self.rows_told_clear() }
-  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int64]] {
     // Read staged letters and compare inside the same burst that replaces the summary.
     let mut incoming = view
     if pending is Some(read) {
@@ -791,9 +910,9 @@ fn StationEvents::write_thread_one(
       }
     }
     if confirmed && id.is_some() && n.is_some() {
-      let thread = id.unwrap_or(0L).to_int()
-      let reported = n.unwrap_or(0L).to_int()
-      let kept = match store::confirm_thread_read_mark(b, self.station, thread, reported) {
+      let thread = id.unwrap_or(0L)
+      let reported = n.unwrap_or(0L)
+      let kept = match store::confirm_thread_read_mark_i64_seq(b, self.station, thread, reported) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(read) => read
       }
@@ -807,17 +926,19 @@ fn StationEvents::write_thread_one(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match self.reproject_shared_thread_in_burst(b, thread, affected) {
+      let (_has_viewer, prior_sc) = match self.reproject_shared_thread_in_burst_checked(b, thread, affected) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
+        sql::SqlResult::Ok(pair) => pair
       }
-      match store::clear_thread_chat_unread_split(b, self.station, thread, kept) {
+      match self.clear_thread_chat_covered_in_burst(b, self.station, thread, kept, prior_has_sc=prior_sc, strict_null=true, local_pending=(self.woke.local_pending_read_i64)(thread)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(c) => {
-          self.note_unread_cleared(c, thread)
+          if thread >= -2147483648L && thread <= 2147483647L {
+            self.note_unread_cleared(c, thread.to_int())
+          }
           if c.changed + c.legacy > 0 {
             match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-              base_codec::json_str(self.station), base_codec::json_int(thread),
+              base_codec::json_str(self.station), base_codec::json_int64(thread),
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(rows) => {
@@ -839,11 +960,13 @@ fn StationEvents::write_thread_one(
   })
   match res {
     sql::SqlResult::Ok(read) => {
+      self.commit_pending_confirmed_null_sigs()
       for th in due { (self.on_revision_due)(th) }
       if reply is Some(r) { for th in r { (self.on_read_partial)(th) } }
       Some((read, affected))
     }
     sql::SqlResult::Err(_) => {
+      self.discard_pending_confirmed_null_sigs()
       if confirmed { self.rows_told_clear() }
       None
     }
@@ -855,17 +978,17 @@ fn StationEvents::write_thread_one(
 fn summary_with_confirmed_read(
   b : sql::Burst,
   station : String,
-  thread : Int,
+  thread : Int64,
   view : base_codec::Json,
-  read : Int,
+  read : Int64,
 ) -> sql::SqlResult[base_codec::Json] {
-  let summary = j_set_field(view, "read", base_codec::json_int(read))
+  let summary = j_set_field(view, "read", base_codec::json_int64(read))
   match j_opt_u64(view, "last") {
-    Some(last) if read.to_int64() >= last => return sql::SqlResult::Ok(j_set_field(summary, "unread", base_codec::json_int(0)))
+    Some(last) if read >= last => return sql::SqlResult::Ok(j_set_field(summary, "unread", base_codec::json_int(0)))
     _ => ()
   }
   match b.all("SELECT unread FROM thread WHERE station = ? AND id = ?", params=[
-    base_codec::json_str(station), base_codec::json_int(thread),
+    base_codec::json_str(station), base_codec::json_int64(thread),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { j_set_field(summary, "unread", rows[0][0]) } else { summary })
@@ -954,6 +1077,10 @@ fn StationEvents::schedule_reconnect_k(
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded((ui_woken, back_woken)) => {
+        if !ui_woken && !offline && self.woke.hub_sleeping && self.waits_offline(tried_at) {
+          self.schedule_reconnect_k(rt, tried_at, k)
+          return
+        }
         if self.is_recording() {
           let elapsed_s = (rt.now() - wait_from + 500L) / 1000L
           let by_what = if ui_woken {

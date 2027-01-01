@@ -150,20 +150,20 @@ test "profile item covering: query plans use COVERING INDEX profile_item_key and
   let _ = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
 
   let held_plan = pic_plan(db, ITEMS_MADE_HELD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
-  pic_must(held_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=?)"), "held covering plan: " + held_plan)
-  pic_must(held_plan.contains("SEARCH pi2 USING COVERING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)"), "held pi2 covering shortcut plan: " + held_plan)
-  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "held lower bound seek: " + held_plan)
-  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "held upper bound seek: " + held_plan)
-  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || held_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "held last-slot PK seek: " + held_plan)
+  pic_must(held_plan.contains("SEARCH pi USING COVERING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)"), "held single-scan covering plan: " + held_plan)
+  pic_must(!held_plan.contains("pi2") && !held_plan.contains("pi3") && !held_plan.contains("SEARCH sp "), "held has no redundant subqueries: " + held_plan)
   pic_must(!held_plan.contains("USE TEMP B-TREE"), "held no temp B-tree: " + held_plan)
 
   let cold_plan = pic_plan(db, ITEMS_MADE_COLD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
-  pic_must(cold_plan.contains("USING INDEX profile_item_key (key=? AND address=?)"), "cold index plan: " + cold_plan)
-  pic_must(cold_plan.contains("SEARCH pi2 USING COVERING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)"), "cold pi2 covering shortcut plan: " + cold_plan)
-  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "cold lower bound seek: " + cold_plan)
-  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "cold upper bound seek: " + cold_plan)
-  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || cold_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "cold last-slot PK seek: " + cold_plan)
+  pic_must(cold_plan.contains("SEARCH pi USING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)"), "cold single-scan index plan: " + cold_plan)
+  pic_must(!cold_plan.contains("pi2") && !cold_plan.contains("pi3") && !cold_plan.contains("SEARCH sp "), "cold has no redundant subqueries: " + cold_plan)
   pic_must(!cold_plan.contains("USE TEMP B-TREE"), "cold no temp B-tree: " + cold_plan)
+
+  let val_plan = pic_plan(db, ITEMS_MADE_VALIDATE_SQL, [base_codec::json_str("[[\"ws/a\",10,1]]")])
+  pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "validate lower bound seek: " + val_plan)
+  pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "validate upper bound seek: " + val_plan)
+  pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || val_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "validate last-slot PK seek: " + val_plan)
+  pic_must(!val_plan.contains("USE TEMP B-TREE"), "validate no temp B-tree: " + val_plan)
 
   let pi_pk_plan = pic_plan(
     db,
@@ -216,7 +216,7 @@ test "profile item covering: legacy (key) index stays compatible on cold open an
   pic_must(ddl == "CREATE INDEX profile_item_key ON profile_item (key, address, ord, digest)", "upgraded DDL: " + ddl)
 
   let upgraded_plan = pic_plan(legacy_db, ITEMS_MADE_HELD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
-  pic_must(upgraded_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=?)"), "covering after upgrade: " + upgraded_plan)
+  pic_must(upgraded_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)"), "covering after upgrade: " + upgraded_plan)
   legacy_db.close()
 
   // Subsequent reopen hits schema_open 'match' fast-path with zero DROP/CREATE.
@@ -442,7 +442,7 @@ test "profile item covering: metadata preserves slots and only changed profiles 
     pic_must(pic_ran(sh, start, "JOIN station_profile sp ON sp.address=j.value->>0") == batches, "source reads")
     pic_must(pic_ran(sh, start, "INSERT INTO profile_item") == batches, "item writes")
     pic_must(pic_ran(sh, start, "INSERT INTO profile_row") == 1, "one station row")
-    let query = if rev == 3 { ITEMS_MADE_COLD_SQL } else { ITEMS_MADE_HELD_SQL }
+    let query = items_made_sql(rev != 3, !db.indexes_later.contains(store::STATION_MADE_NAME))
     pic_must(pic_ran(sh, start, query) == 1, "slot lookup")
     pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "all slots kept")
     pic_must(read.get("ws/a") == pic_read_all(db, None, false).get("ws/a"), "same rows as uncached")
@@ -685,15 +685,16 @@ test "profile item covering: v3 trigger clears profile_item on out-of-range/non-
   }
   db_cap.close()
 
-  // Cold empty profile_item with an interior hole (slot 2 removed) is rejected directly in SQL.
+  // Cold empty profile_item with an interior hole (slot 2 removed) is rejected by ITEMS_MADE_VALIDATE_SQL and items_made.
   let db_hole = pic_open(sh, "pic-adv-cold-hole")
   pic_seed_station(db_hole, "ws/a", 5)
   pic_run(db_hole, "DELETE FROM station_profile WHERE address='ws/a' AND ord=2")
   pic_must(pic_int(db_hole, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 0, "cold-hole empty pi")
-  for q in [ITEMS_MADE_HELD_SQL, ITEMS_MADE_COLD_SQL] {
-    let rows = pic_ok(db_hole.all(q, params=[base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")]))
-    pic_must(rows.length() == 0, "cold-hole rejected directly by SQL")
-  }
+  let hole_val = pic_ok(db_hole.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str("[[\"ws/a\",5,0]]")]))
+  pic_must(hole_val.length() == 0, "cold-hole rejected by ITEMS_MADE_VALIDATE_SQL")
+  let hole_out : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db_hole, key, ["ws/a"], None, "en", pic_served, pic_decorate, hole_out))
+  pic_must(!hole_out.contains("ws/a"), "cold-hole rejected fail-closed by items_made")
   db_hole.close()
   sh.dispose()
 }

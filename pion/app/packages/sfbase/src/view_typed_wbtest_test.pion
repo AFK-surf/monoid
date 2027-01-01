@@ -1304,3 +1304,61 @@ test "station_rates_view reads native mark, last_said, and wire JSON, and reject
   }
   if station_rates_view(Option::None) is Some(_) || station_rates_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "job_view_of, chat_jobs_view_of, long_jobs_view_of read native mark, last_said, and wire JSON, and reject invalid shapes" {
+  let job_raw = "{\"id\":\"j1\",\"name\":\"build\",\"state\":\"running\",\"session\":\"s1\",\"command\":\"\",\"restarts\":0,\"notices\":[]}"
+  let cj_raw = "{\"jobs\":[" + job_raw + "],\"hasJobs\":true,\"hasServices\":false,\"backgroundCount\":1,\"servicesNote\":\"\",\"jobsNote\":\"1 running\",\"allText\":\"All 1\"}"
+  let lj_raw = "{\"groups\":[{\"key\":\"jobs\",\"head\":\"Jobs\",\"jobs\":[" + job_raw + "]}],\"lit\":true,\"ids\":[\"ws1/st1/j1\"]}"
+  guard job_view_of(Some(tt_codec(job_raw))) is Some(jv) && jv.id == "j1" && jv.name == "build" else { panic("job wire") }
+  guard chat_jobs_view_of(Some(tt_codec(cj_raw))) is Some(cjv) && cjv.jobs.items.length() == 1 && cjv.background_count == Some(1L) else { panic("chatJobs wire") }
+  guard long_jobs_view_of(Some(tt_codec(lj_raw))) is Some(ljv) && ljv.groups.items.length() == 1 && ljv.lit else { panic("longJobs wire") }
+  let j_mark = codec::Json::String("job mark 1")
+  let cj_mark = codec::Json::String("chatJobs mark 1")
+  let lj_mark = codec::Json::String("longJobs mark 1")
+  guard core_bus::view_read("job", job_raw) is Some(j_v) else { panic("job view_read") }
+  guard core_bus::view_read("chatJobs", cj_raw) is Some(cj_v) else { panic("chatJobs view_read") }
+  guard core_bus::view_read("longJobs", lj_raw) is Some(lj_v) else { panic("longJobs view_read") }
+  if dl_marked(j_mark, j_v, fn() { job_view_of(Some(j_mark)) }) != Some(jv) { panic("job mark") }
+  if dl_marked(cj_mark, cj_v, fn() { chat_jobs_view_of(Some(cj_mark)) }) != Some(cjv) { panic("chatJobs mark") }
+  if dl_marked(lj_mark, lj_v, fn() { long_jobs_view_of(Some(lj_mark)) }) != Some(ljv) { panic("longJobs mark") }
+  let last = last_said.v
+  last_said.v = [
+    LastSaid::{ source: made_source(), name: "job", params: collections::ordered_map_new(), key: "j", value: j_mark, version: -2, typed: Some(j_v) },
+    LastSaid::{ source: made_source(), name: "chatJobs", params: collections::ordered_map_new(), key: "cj", value: cj_mark, version: -2, typed: Some(cj_v) },
+    LastSaid::{ source: made_source(), name: "longJobs", params: collections::ordered_map_new(), key: "lj", value: lj_mark, version: -2, typed: Some(lj_v) },
+  ]
+  let kept_ok = job_view_of(Some(j_mark)) == Some(jv) && chat_jobs_view_of(Some(cj_mark)) == Some(cjv) && long_jobs_view_of(Some(lj_mark)) == Some(ljv)
+  last_said.v = last
+  if !kept_ok { panic("last_said mismatch") }
+  if job_view_of(Some(tt_codec("{}"))) is Some(_) || chat_jobs_view_of(Some(tt_codec("{}"))) is Some(_) || long_jobs_view_of(Some(tt_codec("{}"))) is Some(_) {
+    panic("incomplete job views accepted")
+  }
+}
+
+///|
+test "lock_view_of reads native mark, last_said, and wire JSON, preserves defaults, and rejects invalid shapes" {
+  let lock_raw = "{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":true,\"signs\":false,\"me\":{\"device\":\"d1\",\"code\":\"Q4K-7PM\",\"kind\":\"app\",\"confirmed\":false,\"waiting\":true,\"pair\":{\"state\":\"code\",\"devices\":2,\"left\":3,\"approvers\":[{\"id\":\"a1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel 9\",\"lastSeen\":null}]}},\"signers\":1,\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"owner\",\"you\":true,\"nameText\":\"Lin\",\"roleText\":\"Owner\",\"groups\":[]}],\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"version\":null,\"online\":true,\"protected\":true}],\"protected\":1,\"renew\":[],\"attention\":0,\"upgrade\":{\"titleText\":\"Upgrade\",\"lines\":[{\"text\":\"Wait\",\"of\":\"station\",\"station\":\"ws1/st1\"}]}}"
+  guard lock_view_of(Some(tt_codec(lock_raw))) is Some(lv) && lv.locked && lv.pending.items.is_empty() else { panic("lock wire") }
+  guard lv.upgrade is Some(up) && up.lines.items.length() == 1 && !up.lines.items[0].can_update && !up.lines.items[0].updating && up.lines.items[0].can_auto.is_none() else { panic("lock upgrade defaults") }
+  guard lv.me is Some(me) && me.pair is Some(pr) && pr.devices == 2L && pr.left == Some(3L) else { panic("lock me.pair") }
+  let l_mark = codec::Json::String("lock mark 1")
+  guard core_bus::view_read("lock", lock_raw) is Some(l_v) else { panic("lock view_read") }
+  if dl_marked(l_mark, l_v, fn() { lock_view_of(Some(l_mark)) }) != Some(lv) { panic("lock mark") }
+  let last = last_said.v
+  last_said.v = [
+    LastSaid::{ source: made_source(), name: "lock", params: collections::ordered_map_new(), key: "l", value: l_mark, version: -2, typed: Some(l_v) },
+  ]
+  let kept = lock_view_of(Some(l_mark))
+  last_said.v = last
+  guard kept == Some(lv) else { panic("lock last_said mismatch") }
+  for bad in [
+    "{}",
+    "{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":true,\"signs\":false,\"signers\":-1,\"members\":[],\"stations\":[],\"protected\":0,\"renew\":[],\"attention\":0}",
+    "{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":true,\"signs\":false,\"signers\":1,\"members\":[],\"stations\":[],\"protected\":4294967296,\"renew\":[],\"attention\":0}",
+    "{\"available\":true,\"locked\":true,\"notice\":false,\"role\":\"owner\",\"manages\":true,\"owner\":true,\"canSign\":true,\"signs\":false,\"signers\":1,\"signers\":2,\"members\":[],\"stations\":[],\"protected\":0,\"renew\":[],\"attention\":0}",
+  ] {
+    if core_bus::view_read("lock", bad) is Some(_) { panic("invalid lock accepted: " + bad) }
+  }
+  if lock_view_of(Option::None) is Some(_) || lock_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

@@ -70,7 +70,7 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
   ], response_metadata: { next_cursor: "" } });
   s["/api/oauth.v2.access"] = (a) => (a.form.get("code") === "code-1" ? { ok: true, access_token: "xoxb-installed", team: { name: "Acme" } } : { ok: false, error: "invalid_code" });
   // Feishu's open API (web.ts) and its registration (register.ts), one poll pending before its app comes.
-  s["/open-apis/auth/v3/tenant_access_token/internal"] = (a) => (a.json?.app_secret === "good" || a.json?.app_secret === "made-secret" || a.json?.app_secret === "new" ? { code: 0, tenant_access_token: "t-1", expire: 7200 } : { code: 10014, msg: "app secret invalid" });
+  s["/open-apis/auth/v3/tenant_access_token/internal"] = (a) => (a.json?.app_secret === "good" || a.json?.app_secret === "made-secret" || a.json?.app_secret === "next" ? { code: 0, tenant_access_token: "t-1", expire: 7200 } : { code: 10014, msg: "app secret invalid" });
   s["/open-apis/bot/v3/info"] = () => ({ code: 0, bot: { app_name: "Fei Bot", open_id: "ou_bot", avatar_url: "https://img/fei.png" } });
   s["/open-apis/tenant/v2/tenant/query"] = () => ({ code: 0, data: { tenant: { name: "Acme", tenant_key: "tk1" } } });
   s["/callback/ws/endpoint"] = () => ({ code: 0, data: { URL: "wss://127.0.0.1:1/never", ClientConfig: { PingInterval: 120 } } });
@@ -211,11 +211,12 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
     assert.deepEqual(connect("fei-bot").feishu, { appId: "cli_abc", appSecret: "good", domain: "feishu", threads: true, botName: "Fei Bot", botOpenId: "ou_bot", botImage: "https://img/fei.png", tenant: { key: "tk1", name: "Acme" } });
     await given("initial Feishu worker authenticates with old secret", () => p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "good").length >= 2, station.err);
     assert.equal((await ask(owner, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "wrong" })).status, 400);
-    const newSecretBefore = p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "new").length;
-    assert.equal((await ask(owner, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "new" })).status, 200);
-    assert.equal(connect("fei-bot").feishu.appSecret, "new");
-    await given("reconnected Feishu worker authenticates with rotated secret", () => p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "new").length >= newSecretBefore + 2, station.err);
-    assert.equal((await ask(joined, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "new" })).status, 404);
+    // Use a 4+ byte secret fixture to satisfy `plugin_proto::MIN_SECRET_BYTES` (4) in the built-in Feishu plugin host.
+    const newSecretBefore = p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "next").length;
+    assert.equal((await ask(owner, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "next" })).status, 200);
+    assert.equal(connect("fei-bot").feishu.appSecret, "next");
+    await given("reconnected Feishu worker authenticates with rotated secret", () => p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "next").length >= newSecretBefore + 2, station.err);
+    assert.equal((await ask(joined, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "next" })).status, 404);
     const scan = await ask(owner, "POST", "/feishu/registrations", { name: "Scanned", bind: { runtime: "claude" } });
     assert.equal(scan.status, 200, scan.text);
     const link = new URL(scan.json.url);

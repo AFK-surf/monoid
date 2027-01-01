@@ -23,10 +23,12 @@ test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(1,'feishu:t1','oc_1','om_root','t','u',1,'w1')", []).is_ok(), "feishu thread")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(2,'slack:t1','C1','1700.1','s','u',1,'w1')", []).is_ok(), "slack thread")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(3,'chat','CHAT','1700.2','c','u',1,'w1')", []).is_ok(), "chat thread")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(4,'plugin:acme.chat','room','t1','p','u',1,'w1')", []).is_ok(), "plugin thread")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w','t1',1,1,'w1')", []).is_ok(), "session")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s1','ember',1)", []).is_ok(), "join")
   debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'om_msg1','message','person','u','hi',1)", []).is_ok(), "msg1")
   debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'card-99','message','person','u','ans',2)", []).is_ok(), "card-99")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(4,1,'pm_msg1','message','person','plugin:acme.chat:u','hi',1)", []).is_ok(), "plugin msg1")
 
   let feishu_row = match db.first("SELECT id,surface,channel,thread_ts FROM threads WHERE id=1", []) {
     Ok(Some(r)) => r
@@ -36,10 +38,16 @@ test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply
     Ok(Some(r)) => r
     _ => panic("expected slack row")
   }
+  let plugin_row = match db.first("SELECT id,surface,channel,thread_ts FROM threads WHERE id=4", []) {
+    Ok(Some(r)) => r
+    _ => panic("expected plugin row")
+  }
 
-  // Positive: existing Feishu thread + valid message ts
+  // Positive: existing Feishu and plugin threads + valid message ts
   let ok = validate_feishu_reply_to(db, Some(feishu_row), base_codec::json_obj([("reply_to", base_codec::json_str("  om_msg1  "))]))
   debug_assert(ok == Ok(Some("om_msg1")), "valid feishu reply_to should pass trimmed")
+  let ok_plugin = validate_feishu_reply_to(db, Some(plugin_row), base_codec::json_obj([("reply_to", base_codec::json_str("  pm_msg1  "))]))
+  debug_assert(ok_plugin == Ok(Some("pm_msg1")), "valid plugin reply_to should pass trimmed")
 
   // Local Feishu reply target resolution passes reply_in_thread=true and preserves original card_thread_ts
   let (reply_ts, in_thread, card_ts) = resolve_feishu_reply_target("", "c1", Some("om_root"), Some("om_msg1"))
@@ -50,13 +58,13 @@ test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply
   // Empty / omitted reply_to returns Ok(None)
   debug_assert(validate_feishu_reply_to(db, Some(feishu_row), base_codec::json_obj([])) == Ok(None), "omitted reply_to is None")
 
-  // Negative 1: non-Feishu surface (Slack) or new chat (None)
+  // Negative 1: non-Feishu/non-plugin surface (Slack) or new chat (None)
   match validate_feishu_reply_to(db, Some(slack_row), base_codec::json_obj([("reply_to", base_codec::json_str("om_msg1"))])) {
-    Err(e) => debug_assert(e.contains("existing Feishu conversation"), e)
+    Err(e) => debug_assert(e.contains("existing Feishu or plugin conversation"), e)
     Ok(_) => panic("slack reply_to must fail")
   }
   match validate_feishu_reply_to(db, None, base_codec::json_obj([("reply_to", base_codec::json_str("om_msg1"))])) {
-    Err(e) => debug_assert(e.contains("existing Feishu conversation"), e)
+    Err(e) => debug_assert(e.contains("existing Feishu or plugin conversation"), e)
     Ok(_) => panic("new-chat reply_to must fail")
   }
 

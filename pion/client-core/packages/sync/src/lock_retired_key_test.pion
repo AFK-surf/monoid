@@ -92,7 +92,7 @@ test "retired key: a lock back on it is signed with it, put on the present one a
   let _ = rt.run_ready()
   core.self_heal_check_soon()
   rsk_must(cloud.asked.length() == RETIRED_PUT_MOST && named() == id1, "left on K1 after that")
-  rsk_must(core.safe_mode_view_for(LW_WS).signs && !core.safe_mode_view_for(LW_WS).me.unsigned, "still signing there")
+  rsk_must(core.safe_mode_view_for(LW_WS).signs && !(core.safe_mode_view_for(LW_WS).me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true)), "still signing there")
   rsk_must(made[0] == 0, "no key made or promoted")
 }
 
@@ -443,7 +443,7 @@ test "retired key: the person's own lock names it: the verification is offered, 
   cloud.reply(200, base_codec::json_obj([]))
   let _ = rsk_stations(rt, st, id2)
   rsk_must(cloud.asked.length() == 1 && h.asked.length() == 0, "her own lock only by her press")
-  let me = core.safe_mode_view_for(LW_WS).me
+  let me = core.safe_mode_view_for(LW_WS).me.unwrap_or(core_bus::TypedLockMe::empty())
   rsk_must(me.confirm_text.is_some() && me.state_text == Some(i18n::tr(core.lang, "core-misc.lock.sharedSignerUnsaid")), "offered with its words")
   rsk_must(core.personal_effective_sign_key() == Some(id2), "what is said there next is the present one")
   let _ = lw_call(core, 1, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
@@ -454,7 +454,7 @@ test "retired key: the person's own lock names it: the verification is offered, 
   let _ = rsk_stations(rt, st, id2)
   rsk_must(lw_ok(lw_frame(lw_frames(core), 1)), "answered")
   rsk_must(core.personal_has_device_key(id2) && !core.personal_has_device_key(id1), "her own lock on K2")
-  rsk_must(core.safe_mode_view_for(LW_WS).me.confirm_text.is_none() && made[0] == 0, "nothing left to verify, no key made")
+  rsk_must(core.safe_mode_view_for(LW_WS).me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_none() && made[0] == 0, "nothing left to verify, no key made")
 }
 
 /// How often `core` looked for a key in the storage from before, shown the lock.
@@ -483,7 +483,7 @@ test "retired key: named by a moved workspace through the person's own lock, the
   let _ = rsk_keys(core, core.device_id, k1, k2)
   let view = core.safe_mode_view_for(LW_WS)
   // (as with a shared key said there: nothing signed in a moved workspace till the press)
-  rsk_must(view.locked && !view.signs && !view.me.unsigned && view.me.confirm_text.is_some(), "the verification offered")
+  rsk_must(view.locked && !view.signs && !(view.me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true)) && view.me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_some(), "the verification offered")
   rsk_must(core.lock_effective_sign_key_for_ws(LW_WS) == Some(id1), "known as this device's there")
   rsk_must(rsk_looks(w.rt, core).length() == 0 && core.device_sign_key == Some(ed25519_key_id(k2)), "not looked for, K2 in use")
   for status in ["failed", "unloaded"] {

@@ -144,10 +144,16 @@ pub struct FindList {
 
 ///|
 /// How many times `words` are in message `m` as its row draws and marks them: an agent's words as markdown_node draws
-/// them (a link's address, a code block's none of them: @sf.markdown_found_count), else its words as they are.
+/// them (a link's address, a code block's none of them: @sf.markdown_found_count), still.fail's own in what its row says
+/// of it, never in what its station wrote, else its words as they are.
 fn find_times_drawn(m : sfbase::Message, words : Array[String]) -> Int {
   if sfbase::notice_fold_kind(m) == 2 {
     return sf::find_words(opened_chat_display_title(m), words).length()
+  }
+  if m.system && m.notice_words != "" {
+    let said = if notice_marked_up(m.notice_words) { sf::markdown_found_count(m.notice_words, m.notice_md, words) } else { sf::find_words(m.notice_words, words).length() }
+    let last = if m.notice_said != "" { sf::markdown_found_count(m.notice_said, m.notice_said_md, words) } else { 0 }
+    return said + sf::find_words(m.notice_note, words).length() + last
   }
   match m.md {
     Some(_) => sf::markdown_found_count(m.text, m.md, words)

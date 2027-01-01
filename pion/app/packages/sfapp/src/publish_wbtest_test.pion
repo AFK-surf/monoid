@@ -25,7 +25,7 @@ import "view"
 ///|
 /// The page that draws the chat as a picture opened, as 分享图片 in the chat's "…" does (the menu's own: wide_publish_wbtest).
 fn open_publish_page() -> Unit {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0)
 }
 
@@ -287,7 +287,7 @@ test "多选: the chat's picture opened from a message has that message alone ti
   let calls : Array[Made] = []
   // (short, so that Ana's message, the last, is under the window's foot as the page opens)
   let t = publish_core(calls, menu=true, height=520.0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(9.0))
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
@@ -330,7 +330,7 @@ test "多选: the chat's picture opened from a message has that message alone ti
 test "多选: a message not ticked fades, its box to tick does not" {
   let calls : Array[Made] = []
   let t = publish_core(calls, menu=true)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(9.0))
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
@@ -368,7 +368,7 @@ test "多选: a message not ticked fades, its box to tick does not" {
 test "多选 from a message the preview does not hold: all of it ticked" {
   let calls : Array[Made] = []
   let t = publish_core(calls, menu=true)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(11.0))
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
@@ -575,7 +575,7 @@ test "多选: 500 messages virtualizes mounted rows and brings the picked messag
     }
   }
   let t = publish_core(calls, preview=preview, menu=true, width=1280.0, height=800.0, platform=0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "长对话压测", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "长对话压测", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(480.0))
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
@@ -761,7 +761,7 @@ test "分享图片 (Comma): dimmed outgoing bubble and tail share one unclipped 
   if !sf::comma_look_now() {
     fail("expected Comma look to be active")
   }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(6.0))
   t.frame()
   t.run_for(sf::presented_rest() - t.time())

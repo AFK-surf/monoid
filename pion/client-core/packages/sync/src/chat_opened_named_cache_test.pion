@@ -352,7 +352,7 @@ test "chat_opened single station reads the same columns and searches primary key
     for row in rows {
       let detail = sql::col_text(row, 3)
       onc_must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN m") && !detail.starts_with("SCAN chat_opened_named"), detail)
-      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") { searches += 1 }
+      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") || (stmt == store::sql_chat_opened_named_station() && detail.starts_with("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND ")) { searches += 1 }
       if detail.starts_with("SEARCH moved USING PRIMARY KEY (station=?)") { probe = true }
     }
     if stmt == store::sql_moved_stations_for_station() {
@@ -635,7 +635,7 @@ test "T4: archive_page_put on station A preserves station B opened_meta, opened_
   let (kb, cb) = onc_check(s, db, tb, core.opened_meta, "t4 ws/b after archive_page_put")
   onc_must(kb == 0 && cb == 0, "t4 ws/b 0 SQL: " + kb.to_string() + "/" + cb.to_string())
   onc_must(core.job_chats_memo.guard_.is_current(db), "t4 job_chats_memo guard current")
-  let pack_gen = match core.opened_pack.pending.get(pack_key) { Some(v) => v.chat_gen; None => -1L }
+  let pack_gen = match core.opened_pack.pending.get(pack_key) { Some(v) => v.guard_.gen_at(0); None => -1L }
   onc_must(pack_gen == db.table_generation("chat"), "t4 opened_pack ws/b carried: " + pack_gen.to_string())
   // Station A's arch-a1 re-reads from SQLite and returns the new archived row.
   let (ka, _) = onc_check(s, db, [("ws/a", "arch-a1")], core.opened_meta, "t4 ws/a arch-a1")

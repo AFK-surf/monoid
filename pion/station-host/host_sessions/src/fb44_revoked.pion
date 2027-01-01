@@ -607,7 +607,7 @@ fn handle_open_failure_failover_outcome(
       let next_rt = text_column(updated, "runtime")
       let next_prof = text_column(updated, "profile")
       let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
-      let auto = if pending.is_none() && tid_live > 0L { Some(ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, "", None)) } else { None }
+      let auto = if pending.is_none() && tid_live > 0L { Some(ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, "", None, "")) } else { None }
       match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, mirror_external=pending.is_some(), trigger_thread=trig_t, auto~) {
         Some(admitted_prof) => {
           let launch_row = if admitted_prof != next_prof {
@@ -644,7 +644,7 @@ fn handle_open_failure_failover_outcome(
         match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
           Ok(_) => {
             owner.release_slot(key)
-            settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+            settle_waiting_turn(db, owner, key, turn, "aborted", GOES_ELSEWHERE, now_ms)
             return OpenFailoverOutcome::DeferredWithoutPrompt
           }
           Err(e) => {

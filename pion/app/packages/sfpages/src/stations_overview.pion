@@ -25,7 +25,7 @@ import "view"
 /// Concise one-line summary of the workspace's stations for the Stations sidebar `概览` row and narrow list entry.
 /// Counts multi-workspace stations and rigs from `ws_view.station_memberships` when available (including stations homed
 /// here and shared elsewhere, and shared rigs); falls back to `joined` on full stations for non-managers or older clouds.
-pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[codec::Json], ws_view? : Option[codec::Json]) -> String {
+pub fn stations_overview_summary(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], ws_view? : Option[codec::Json]) -> String {
   let ws_view = match ws_view { Some(v) => v, None => Option::None }
 
   let total = stations.length() + rigs.length()
@@ -35,22 +35,16 @@ pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[cod
   let mut online = 0
   let known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for st in stations {
-    if settings::flag(Some(st), "online") {
+    if st.online {
       online += 1
     }
-    let id = settings::text(Some(st), "id")
-    if id != "" {
-      known.set(id, true)
+    if st.id != "" {
+      known.set(st.id, true)
     }
   }
   for r in rigs {
-    if settings::flag(Some(r), "reached") {
-      online += 1
-    }
-    let id = settings::text(Some(r), "id")
-    if id != "" {
-      known.set(id, true)
-    }
+    if r.reached == Some(true) { online += 1 }
+    if r.id != "" { known.set(r.id, true) }
   }
   let mut shared = 0
   match settings::field(ws_view, "station_memberships") {
@@ -63,7 +57,7 @@ pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[cod
     } }
     _ =>
     { for st in stations {
-      if settings::flag(Some(st), "joined") {
+      if st.joined {
         shared += 1
       }
     } }
@@ -95,22 +89,20 @@ pub fn station_workspace_note(w : core_bus::TypedStationMembership, current_stat
 /// How full station `st` stands: `up` (online), `reconnecting` (its figures last said, not now's), `updating` (gone for
 /// its update, back by itself), `offline` (not connected), or `unknown` where the list says nothing of whether it is
 /// online (never taken as offline). The list says nothing of a machine asleep, so none is taken as one.
-fn so_station_state(st : Option[codec::Json]) -> String {
-  match settings::field(st, "online") {
-    Some(codec::Json::True) => if settings::flag(st, "reconnecting") { "reconnecting" } else { "up" }
-    Some(codec::Json::False) => if settings::station_updating(st) { "updating" } else { "offline" }
-    _ => "unknown"
+fn so_station_state(st : core_bus::TypedStationRow) -> String {
+  if st.online {
+    if st.reconnecting { "reconnecting" } else { "up" }
+  } else if settings::station_row_updating(st) {
+    "updating"
+  } else {
+    "offline"
   }
 }
 
 ///|
 /// How rig `r` is reached, as its stations said it alone: `up` (reached), `offline` (not), `unknown` (no station said).
-fn so_rig_reach(r : Option[codec::Json]) -> String {
-  match settings::field(r, "reached") {
-    Some(codec::Json::True) => "up"
-    Some(codec::Json::False) => "offline"
-    _ => "unknown"
-  }
+fn so_rig_reach(r : Option[core_bus::TypedRigRow]) -> String {
+  if r is Some(x) { if x.reached == Some(true) { "up" } else if x.reached == Some(false) { "offline" } else { "unknown" } } else { "unknown" }
 }
 
 ///|
@@ -146,10 +138,10 @@ fn so_count_sub(total : Int, counts : Array[(String, Int)]) -> String {
 
 ///|
 /// Its running chats (the list's `overview.counts.running`), none where the list does not say it: never taken as 0.
-fn so_running(st : Option[codec::Json]) -> Option[Int] {
-  match settings::field(settings::field(settings::field(st, "overview"), "counts"), "running") {
-    Some(codec::Json::Number(n, _)) => Some(n.to_int())
-    _ => Option::None
+fn so_running(st : core_bus::TypedStationRow) -> Option[Int] {
+  match st.overview {
+    Some(o) => if o.counts is Some(c) { Some(c.running.to_int()) } else { Option::None }
+    None => Option::None
   }
 }
 
@@ -167,51 +159,58 @@ fn so_kind_word(kind : Int) -> String {
 /// The meter of `kind` (0 CPU, 1 memory, 2 disk) a machine's `host` says (a full station's, or a rig's that says its
 /// own), as this device says it (meters_said), only while it is `up`: what an away or reconnecting one said last is no
 /// figure to go by.
-fn so_meter_in(holder : Option[codec::Json], up : Bool, kind : Int, busy : Bool) -> Option[codec::Json] {
-  if !up {
-    return Option::None
-  }
-  let ms = settings::meters_said(settings::items(settings::field(holder, "host"), "meters"), busy)
-  // (by its name; by its place only where the meters are the three the core says: one alone is never another's)
-  if ms.length() >= 3 {
-    return sp_meter_of(ms, kind)
-  }
-  let names = match kind {
+fn so_meter_names(kind : Int) -> Array[String] {
+  match kind {
     0 => ["CPU"]
     1 => ["内存", "Mem", "Memory"]
     _ => ["磁盘", "Disk"]
   }
-  collections::arr_iter(ms).find_first(fn(m) { collections::arr_any(names, fn(n) { n == settings::text(Some(m), "short") }) })
 }
 
-///|
-/// Full station `st`'s meter of `kind`, while it is up.
-fn so_meter(st : Option[codec::Json], kind : Int, busy : Bool) -> Option[codec::Json] {
-  so_meter_in(st, so_station_state(st) == "up", kind, busy)
+fn so_meter_find(ms : Array[core_bus::TypedMeter], kind : Int) -> Option[core_bus::TypedMeter] {
+  let names = so_meter_names(kind)
+  let found = collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
+  if found is Some(_) || ms.length() < 3 { found } else { collections::arr_get(ms, kind) }
+}
+
+fn so_meter(st : core_bus::TypedStationRow, kind : Int, busy : Bool) -> Option[core_bus::TypedMeter] {
+  if so_station_state(st) != "up" {
+    return Option::None
+  }
+  match st.host {
+    Some(h) => so_meter_find(settings::typed_meters_said(h.meters.items, busy), kind)
+    None => Option::None
+  }
 }
 
 ///|
 /// Rig `r`'s meter of `kind`, where it says its machine's (`host`) and a station reaches it.
-fn so_rig_meter(r : Option[codec::Json], kind : Int, busy : Bool) -> Option[codec::Json] {
-  so_meter_in(r, so_rig_reach(r) == "up", kind, busy)
-}
-
-///|
-/// A machine's disk or memory running short, the worse first (red before amber, disk before memory), as `meter` says
-/// them: its level and what is left (`磁盘剩余 21.1 GB（5%）`); none where neither is.
-fn so_room_short(meter : (Int) -> Option[codec::Json]) -> Option[(String, String)] {
+fn so_room_short_of(get : (Int) -> Option[(String, String, String)]) -> Option[(String, String)] {
   for level in ["red", "amber"] {
     for kind in [2, 1] {
-      match meter(kind) {
-        Some(m) if settings::text(Some(m), "level") == level => {
-          let pct = settings::number(Some(m), "left").to_int().to_string()
-          return Some((level, sf::t("web-pages.stations.overview.attnLeft", args=[("what", so_kind_word(kind)), ("left", sp_meter_wide(Some(m))), ("percent", pct)])))
+      match get(kind) {
+        Some((lv, left, pct)) => if lv == level {
+          return Some((level, sf::t("web-pages.stations.overview.attnLeft", args=[("what", so_kind_word(kind)), ("left", left), ("percent", pct)])))
         }
-        _ => ()
+        None => ()
       }
     }
   }
   Option::None
+}
+
+fn so_room_short(meter : (Int) -> Option[core_bus::TypedMeter]) -> Option[(String, String)] {
+  so_room_short_of(fn(k) { collections::opt_map(meter(k), fn(m) { (m.level, typed_meter_wide(Some(m)), m.left.to_string()) }) })
+}
+
+fn so_meter_wide_typed(m : core_bus::TypedMeter) -> String {
+  if m.big != "" { if m.unit == "%" || m.unit == "" { m.big + m.unit } else { m.big + " " + m.unit } }
+  else if m.remaining != "" { m.remaining } else { "—" }
+}
+
+fn so_rig_meter(r : Option[core_bus::TypedRigRow], kind : Int, busy : Bool) -> Option[core_bus::TypedMeter] {
+  guard r is Some(rv) && so_rig_reach(r) == "up" && rv.host is Some(h) else { return None }
+  so_meter_find(settings::typed_meters_said(h.meters.items, busy), kind)
 }
 
 ///|
@@ -226,9 +225,8 @@ fn so_level_rank(level : String) -> Int {
 
 ///|
 /// Its name, its address where it has none.
-fn so_name(st : Option[codec::Json], address : String) -> String {
-  let n = settings::text(st, "name")
-  if n != "" { n } else { address }
+fn so_name(st : core_bus::TypedStationRow, address : String) -> String {
+  if st.name != "" { st.name } else { address }
 }
 
 ///|
@@ -252,7 +250,7 @@ struct SoGlance {
 
 ///|
 /// The status strip of `stations` and `rigs`.
-fn so_glance(stations : Array[codec::Json], rigs : Array[codec::Json]) -> SoGlance {
+fn so_glance(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow]) -> SoGlance {
   let states : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let note = fn(s : String) { states.set(s, collections::ordered_map_get_mapkey(states, s).unwrap_or(0) + 1) }
   let mut full_up = 0
@@ -262,16 +260,15 @@ fn so_glance(stations : Array[codec::Json], rigs : Array[codec::Json]) -> SoGlan
   let mut active = 0
   let mut idle = 0
   for st in stations {
-    let sv = Some(st)
-    let state = so_station_state(sv)
+    let state = so_station_state(st)
     note(state)
     // (up alone: one reconnecting is said under the figure, so the states add up to all)
     if state == "up" {
       full_up += 1
-      if settings::flag(sv, "acceptAutoChats") {
+      if st.accept_auto_chats {
         auto_on += 1
       }
-      match so_running(sv) {
+      match so_running(st) {
         Some(n) => {
           said = true
           running += n
@@ -321,8 +318,8 @@ struct SoJobs {
 
 ///|
 /// The jobs of `view` (the core's `longJobs`).
-fn so_jobs(view : Option[codec::Json]) -> SoJobs {
-  guard view is Some(codec::Json::Object(_)) else {
+fn so_jobs(view : Option[core_bus::TypedLongJobsView]) -> SoJobs {
+  guard view is Some(lv) else {
     return SoJobs::{ said: false, running: 0, queued: 0, services: 0, watches: 0, by: [] }
   }
   let mut running = 0
@@ -330,48 +327,29 @@ fn so_jobs(view : Option[codec::Json]) -> SoJobs {
   let mut services = 0
   let mut watches = 0
   let by : Array[(String, Int, Int, Int)] = []
-  // (`kind`: 0 at work, 1 queued, 2 a service or a watch)
-  let note = fn(job : codec::Json, kind : Int) {
-    let st = settings::text(Some(job), "station")
+  let note = fn(job : core_bus::TypedJob, kind : Int) {
+    let st = job.station.unwrap_or("")
     let add = (if kind == 0 { 1 } else { 0 }, if kind == 1 { 1 } else { 0 }, if kind == 2 { 1 } else { 0 })
     match collections::arr_search_by(by, fn(x) { x.0 == st }) {
       Some(i) => by[i] = (st, by[i].1 + add.0, by[i].2 + add.1, by[i].3 + add.2)
       Option::None => by.push((st, add.0, add.1, add.2))
     }
   }
-  for list in ["groups", "otherGroups"] {
-    for g in settings::items(view, list) {
-      let jobs = settings::items(Some(g), "jobs")
-      match settings::text(Some(g), "key") {
-        "jobs" => {
-          running += jobs.length()
-          for j in jobs {
-            note(j, 0)
-          }
-        }
-        "queued" => {
-          queued += jobs.length()
-          for j in jobs {
-            note(j, 1)
-          }
-        }
-        "services" => {
-          services += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
-        "watches" => {
-          watches += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
+  let take = fn(gs : ImmArray[core_bus::TypedLongJobsGroup]) {
+    for g in gs {
+      let jobs = g.jobs.items
+      match g.key {
+        "jobs" => { running += jobs.length(); for j in jobs { note(j, 0) } }
+        "queued" => { queued += jobs.length(); for j in jobs { note(j, 1) } }
+        "services" => { services += jobs.length(); for j in jobs { note(j, 2) } }
+        "watches" => { watches += jobs.length(); for j in jobs { note(j, 2) } }
         _ => ()
       }
     }
   }
-  SoJobs::{ said: true, running: running, queued: queued, services: services, watches: watches, by: by }
+  take(lv.groups.items)
+  if lv.other_groups is Some(og) { take(og.items) }
+  SoJobs::{ said: true, running, queued, services, watches, by }
 }
 
 ///|
@@ -398,6 +376,8 @@ struct SoAttn {
   name : String
   emoji : String
   icon : String
+  os : String
+  os_icon : Option[Bool]
   rig : Bool
   value : String
   note : String
@@ -411,8 +391,8 @@ struct SoAttn {
 
 ///|
 /// A row of what needs a person with nothing to be done in place.
-fn so_attn_row(key : String, kind : Int, address : String, name : String, emoji : String, icon : String, rig : Bool, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
-  SoAttn::{ key: key, kind: kind, address: address, name: name, emoji: emoji, icon: icon, rig: rig, value: value, note: note, bad: bad, tag: tag, n: 1, act: 0, rig_id: "", req: "" }
+fn so_attn_row(key : String, kind : Int, address : String, name : String, emoji : String, icon : String, rig : Bool, value : String, note : String, bad : Bool, tag : String, os? : String, os_icon? : Option[Bool]) -> SoAttn {
+  SoAttn::{ key: key, kind: kind, address: address, name: name, emoji: emoji, icon: icon, os: os.unwrap_or(""), os_icon: os_icon.unwrap_or(Option::None), rig: rig, value: value, note: note, bad: bad, tag: tag, n: 1, act: 0, rig_id: "", req: "" }
 }
 
 ///|
@@ -420,34 +400,33 @@ fn so_attn_row(key : String, kind : Int, address : String, name : String, emoji 
 /// `blocked` / `incompatible`), its disk or memory running short (the chats it runs in its tag, whether it takes new
 /// chats under it; pausing them in place where it takes them), or it down (not connected and not on its way back, or a problem
 /// `away` / `silent`). One updating comes back by itself: none.
-fn so_station_attn(st : Option[codec::Json], busy : Bool) -> Option[SoAttn] {
-  let address = settings::text(st, "station")
+fn so_station_attn(st : core_bus::TypedStationRow, busy : Bool) -> Option[SoAttn] {
+  let address = st.station
   let row = fn(kind : Int, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
     // (its key says how bad it is: a row turned worse is another row, never one drawn as it was)
-    so_attn_row("s/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + address, kind, address, so_name(st, address), settings::text(st, "emoji"), settings::text(st, "icon"), false, value, note, bad, tag)
+    let st_os = match st.host { Some(h) => h.os; Option::None => "" }
+    so_attn_row("s/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + address, kind, address, so_name(st, address), st.emoji.unwrap_or(""), st.icon.unwrap_or(""), false, value, note, bad, tag, os=st_os, os_icon=st.os_icon)
   }
-  let problems = settings::items(st, "problems")
-  let problem = fn(key : String) { collections::arr_iter(problems).find_first(fn(p) { settings::text(Some(p), "key") == key }) }
-  let blocked = settings::text(st, "blocked")
+  let problem = fn(key : String) { collections::arr_iter(st.problems.items.to_array()).find_first(fn(p) { p.key == key }) }
+  let blocked = st.blocked.unwrap_or("")
   if blocked != "" {
     return Some(row(1, sf::t("web-pages.stations.overview.attnBlocked"), blocked, true, ""))
   }
   match problem("blocked") {
-    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnBlocked"), settings::text(Some(p), "text"), true, ""))
+    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnBlocked"), p.text, true, ""))
     Option::None => ()
   }
   match problem("incompatible") {
-    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnIncompatible"), settings::text(Some(p), "text"), true, ""))
+    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnIncompatible"), p.text, true, ""))
     Option::None => ()
   }
   match so_room_short(fn(kind) { so_meter(st, kind, busy) }) {
     Some((level, left)) => {
       let n = so_running(st).unwrap_or(0)
       // (one that takes new chats can be paused here; one that takes none says so under it)
-      let takes = settings::field(st, "acceptAutoChats")
-      let note = if takes is Some(codec::Json::False) { left + sf::t("web-pages.stations.overview.listSep") + sf::t("web-pages.stations.overview.attnPaused") } else { left }
+      let note = if !st.accept_auto_chats { left + sf::t("web-pages.stations.overview.listSep") + sf::t("web-pages.stations.overview.attnPaused") } else { left }
       let a = row(2, "", note, level == "red", if n > 0 { sf::t("web-pages.stations.overview.actTagChats", args=[("n", n.to_string())]) } else { "" })
-      return Some(SoAttn::{ ..a, act: if takes is Some(codec::Json::True) { 2 } else { 0 } })
+      return Some(SoAttn::{ ..a, act: if st.accept_auto_chats { 2 } else { 0 } })
     }
     Option::None => ()
   }
@@ -462,11 +441,11 @@ fn so_station_attn(st : Option[codec::Json], busy : Bool) -> Option[SoAttn] {
   }
   if state == "offline" || gone is Some(_) {
     let why = match gone {
-      Some(p) => settings::text(Some(p), "text")
-      Option::None => settings::text(st, "summary")
+      Some(p) => p.text
+      Option::None => st.summary
     }
     let red = match gone {
-      Some(p) => settings::text(Some(p), "level") == "red"
+      Some(p) => p.level == "red"
       Option::None => false
     }
     // (what it says of itself says it is offline: no second word of it at the row's end)
@@ -478,33 +457,26 @@ fn so_station_attn(st : Option[codec::Json], busy : Bool) -> Option[SoAttn] {
 ///|
 /// Rig `r` of workspace `ws`, if it needs a person: its code not compared yet, its disk or memory running short where
 /// it says its machine's (`jobs`: those it runs, in its tag), or no station reaching it.
-fn so_rig_attn(r : Option[codec::Json], ws : String, busy : Bool, jobs : SoJobs) -> Option[SoAttn] {
-  let id = settings::text(r, "id")
-  let address = ws + "/" + id
+fn so_rig_attn(r : Option[core_bus::TypedRigRow], ws : String, busy : Bool, jobs : SoJobs) -> Option[SoAttn] {
+  guard r is Some(rv) else { return None }
+  let address = ws + "/" + rv.id
   let row = fn(kind : Int, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
-    so_attn_row("r/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + id, kind, address, settings::text(r, "name"), "", "", true, value, note, bad, tag)
+    so_attn_row("r/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + rv.id, kind, address, rv.name, "", "", true, value, note, bad, tag)
   }
-  if !settings::flag(r, "vouched") {
-    return Some(row(3, settings::rig_state(r), settings::rig_whose(r), false, ""))
-  }
-  match so_room_short(fn(kind) { so_rig_meter(r, kind, busy) }) {
+  if !rv.vouched { return Some(row(3, settings::rig_state(rv), settings::rig_whose(rv), false, "")) }
+  match so_room_short_of(fn(k) { collections::opt_map(so_rig_meter(r, k, busy), fn(m) { (m.level, so_meter_wide_typed(m), m.left.to_string()) }) }) {
     Some((level, left)) => {
       let (n, _) = so_jobs_on(jobs, address)
       return Some(row(2, "", left, level == "red", if n > 0 { sf::t("web-pages.stations.overview.actTagJobs", args=[("n", n.to_string())]) } else { "" }))
     }
     Option::None => ()
   }
-  if so_rig_reach(r) == "offline" {
-    return Some(row(3, settings::rig_state(r), settings::rig_whose(r), true, ""))
-  }
+  if so_rig_reach(r) == "offline" { return Some(row(3, settings::rig_state(rv), settings::rig_whose(rv), true, "")) }
   Option::None
 }
 
-///|
-/// What a chat waiting for one of this person's rigs says under its row: the chat and why (`在 arm64 上跑完整测试：在
-/// arm64 Linux 上跑完整的 station 测试`), who asked and for how long.
-fn so_request_note(q : Option[codec::Json]) -> String {
-  sf::t("web-pages.stations.overview.attnRequestNote", args=[("title", rig_chat_title(q)), ("reason", settings::text(q, "reason")), ("by", settings::text(q, "by")), ("time", settings::rig_timeout_words(settings::text(q, "timeoutKind"), sfbase::count(q, "timeoutSeconds")))])
+fn so_request_note(q : core_bus::TypedRigRequestRow) -> String {
+  sf::t("web-pages.stations.overview.attnRequestNote", args=[("title", rig_chat_title(q.title)), ("reason", q.reason), ("by", q.by), ("time", settings::rig_timeout_words(q.timeout_kind, q.timeout_seconds.unwrap_or(0L).to_int()))])
 }
 
 ///|
@@ -513,30 +485,23 @@ fn so_request_note(q : Option[codec::Json]) -> String {
 /// place, where the rig is this person's; one row a rig where it is another's), then each machine once at its worst,
 /// then the releases in one row (updated in place where any can be); in their kind's order, each kind in the list's
 /// order (a figure that moves never moves a row).
-fn so_attention(stations : Array[codec::Json], rigs : Array[codec::Json], updates : Option[core_bus::TypedStationUpdates], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {
+fn so_attention(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], updates : Option[core_bus::TypedStationUpdates], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {
   let out : Array[SoAttn] = []
   for r in rigs {
-    let rv = Some(r)
-    let id = settings::text(rv, "id")
-    let waiting = collections::arr_filter(settings::items(rv, "requests"), fn(q) { settings::text(Some(q), "status") == "pending" })
-    if waiting.is_empty() {
-      continue
-    }
-    let name = settings::text(rv, "name")
-    if settings::flag(rv, "mine") {
+    let waiting = collections::arr_filter(r.requests.items.to_array(), fn(q) { q.status == "pending" })
+    if waiting.is_empty() { continue }
+    if r.mine {
       for q in waiting {
-        let qv = Some(q)
-        let req = settings::text(qv, "id")
-        let a = so_attn_row("q/" + id + "/" + req, 0, ws + "/" + id, name, "", "", true, "", so_request_note(qv), false, sf::t("web-pages.stations.overview.attnRequestTag"))
-        out.push(SoAttn::{ ..a, act: 1, rig_id: id, req: req })
+        let a = so_attn_row("q/" + r.id + "/" + q.id, 0, ws + "/" + r.id, r.name, "", "", true, "", so_request_note(q), false, sf::t("web-pages.stations.overview.attnRequestTag"))
+        out.push(SoAttn::{ ..a, act: 1, rig_id: r.id, req: q.id })
       }
     } else {
-      let a = so_attn_row("q/" + id, 0, ws + "/" + id, name, "", "", true, "", sf::t("web-pages.stations.overview.attnRigRequests", args=[("n", waiting.length().to_string())]), false, "")
+      let a = so_attn_row("q/" + r.id, 0, ws + "/" + r.id, r.name, "", "", true, "", sf::t("web-pages.stations.overview.attnRigRequests", args=[("n", waiting.length().to_string())]), false, "")
       out.push(SoAttn::{ ..a, n: waiting.length() })
     }
   }
   for st in stations {
-    match so_station_attn(Some(st), busy) {
+    match so_station_attn(st, busy) {
       Some(a) => out.push(a)
       Option::None => ()
     }
@@ -602,18 +567,18 @@ struct SoGauge {
 
 ///|
 /// Meter `m` (`kind` 0 CPU, 1 memory, 2 disk) as the board says it, as the core says it however this device says CPU.
-fn so_gauge(m : Option[codec::Json], kind : Int) -> Option[SoGauge] {
-  guard m is Some(_) else { return Option::None }
-  let left = settings::number(m, "left")
+fn so_gauge(m : Option[core_bus::TypedMeter], kind : Int) -> Option[SoGauge] {
+  guard m is Some(x) else { return Option::None }
+  let left = x.left.to_double()
   let used = collections::cmp_maximum(0.0, collections::cmp_minimum(100.0, 100.0 - left))
   let fig = if kind == 0 {
     "\{used.to_int()}%"
+  } else if x.big == "" {
+    typed_meter_wide(m)
   } else {
-    let big = settings::text(m, "big")
-    let unit = settings::text(m, "unit")
-    if big == "" { sp_meter_wide(m) } else { big + utf16::clamped_view(unit, end=1) }
+    x.big + utf16::clamped_view(x.unit, end=1)
   }
-  Some(SoGauge::{ used: used, fig: fig, level: so_level_rank(settings::text(m, "level")) })
+  Some(SoGauge::{ used: used, fig: fig, level: so_level_rank(x.level) })
 }
 
 ///|
@@ -626,6 +591,8 @@ struct SoBoardRow {
   name : String
   emoji : String
   icon : String
+  os : String
+  os_icon : Option[Bool]
   rig : Bool
   org : Bool
   console_only : Bool
@@ -648,29 +615,33 @@ fn so_board_work_n(r : SoBoardRow) -> Int {
 ///|
 /// Every machine of `stations` and `rigs` (workspace `ws`'s) that is up, a row each, in the list's order, and the names
 /// of the others (offline, reconnecting, not heard of or not compared), in that order too.
-fn so_board(stations : Array[codec::Json], rigs : Array[codec::Json], jobs : SoJobs, ws : String) -> (Array[SoBoardRow], Array[String]) {
+fn so_typed_gauge(m : Option[core_bus::TypedMeter], kind : Int) -> Option[SoGauge] {
+  guard m is Some(mv) else { return None }
+  let used = collections::cmp_maximum(0.0, collections::cmp_minimum(100.0, 100.0 - mv.left.to_double()))
+  let fig = if kind == 0 { "\{used.to_int()}%" } else if mv.big == "" { so_meter_wide_typed(mv) } else { mv.big + utf16::clamped_view(mv.unit, end=1) }
+  Some(SoGauge::{ used, fig, level: so_level_rank(mv.level) })
+}
+
+fn so_board(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], jobs : SoJobs, ws : String) -> (Array[SoBoardRow], Array[String]) {
   let rows : Array[SoBoardRow] = []
   let down : Array[String] = []
   let svc_on = fn(address : String) { collections::opt_map(collections::arr_iter(jobs.by).find_first(fn(x) { x.0 == address }), fn(x) { x.3 }).unwrap_or(0) }
   for st in stations {
-    let sv = Some(st)
-    let address = settings::text(sv, "station")
-    if so_station_state(sv) != "up" {
-      down.push(so_name(sv, address))
+    let address = st.station
+    if so_station_state(st) != "up" {
+      down.push(so_name(st, address))
       continue
     }
     let (j, q) = so_jobs_on(jobs, address)
-    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, org: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv), chats: so_running(sv).unwrap_or(0), jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_meter(sv, 0, false), 0), mem: so_gauge(so_meter(sv, 1, false), 1), disk: so_gauge(so_meter(sv, 2, false), 2) })
+    let st_os = match st.host { Some(h) => h.os; Option::None => "" }
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: so_name(st, address), emoji: st.emoji.unwrap_or(""), icon: st.icon.unwrap_or(""), os: st_os, os_icon: st.os_icon, rig: false, org: false, console_only: settings::station_row_console_only(st), console_managed: settings::station_row_console_managed(st), chats: so_running(st).unwrap_or(0), jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_meter(st, 0, false), 0), mem: so_gauge(so_meter(st, 1, false), 1), disk: so_gauge(so_meter(st, 2, false), 2) })
   }
   for r in rigs {
     let rv = Some(r)
-    let address = ws + "/" + settings::text(rv, "id")
-    if so_rig_reach(rv) != "up" {
-      down.push(settings::text(rv, "name"))
-      continue
-    }
+    let address = ws + "/" + r.id
+    if so_rig_reach(rv) != "up" { down.push(r.name); continue }
     let (j, q) = so_jobs_on(jobs, address)
-    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, org: settings::text(rv, "managed") == "org", console_only: false, console_managed: false, chats: 0, jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_rig_meter(rv, 0, false), 0), mem: so_gauge(so_rig_meter(rv, 1, false), 1), disk: so_gauge(so_rig_meter(rv, 2, false), 2) })
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: r.name, emoji: "", icon: "", os: "", os_icon: Option::None, rig: true, org: r.managed == Some("org"), console_only: false, console_managed: false, chats: 0, jobs: j, queued: q, svc: svc_on(address), cpu: so_typed_gauge(so_rig_meter(rv, 0, false), 0), mem: so_typed_gauge(so_rig_meter(rv, 1, false), 1), disk: so_typed_gauge(so_rig_meter(rv, 2, false), 2) })
   }
   (rows, down)
 }
@@ -840,6 +811,8 @@ struct SoCrossRow {
   name : String
   emoji : String
   icon : String
+  os : String
+  os_icon : Option[Bool]
   rig : Bool
   home : Bool
   console_only : Bool
@@ -876,13 +849,13 @@ fn so_cross_part_none() -> SoCrossPart {
 ///|
 /// A machine of another workspace's card while its block's key is not yet read: nothing.
 fn so_cross_row_none() -> SoCrossRow {
-  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }
+  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", os: "", os_icon: Option::None, rig: false, home: false, console_only: false, console_managed: false }
 }
 
 ///|
 /// A machine on the board while its block's key is not yet read: nothing up, nothing said.
 fn so_board_row_none() -> SoBoardRow {
-  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", rig: false, org: false, console_only: false, console_managed: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
+  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", os: "", os_icon: Option::None, rig: false, org: false, console_only: false, console_managed: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
 }
 
 ///|
@@ -983,8 +956,8 @@ struct SoFleet {
 ///|
 /// A station's system as the fleet counts it (its host's `os`): macOS, Windows, Linux (by the names its kernel and
 /// distributions go by), FreeBSD, else 其他; "" where it is not said.
-fn so_system(st : Option[codec::Json]) -> String {
-  let os = utf16::to_lower(settings::text(settings::field(st, "host"), "os"))
+fn so_system(st : core_bus::TypedStationRow) -> String {
+  let os = utf16::to_lower(if st.host is Some(h) { h.os } else { "" })
   let any = fn(words : Array[String]) { collections::arr_iter(words).any(fn(w) { os.contains(w) }) }
   if os == "" {
     ""
@@ -1002,11 +975,11 @@ fn so_system(st : Option[codec::Json]) -> String {
 }
 
 ///|
-fn so_fleet(stations : Array[codec::Json], rigs : Array[codec::Json], devices : Array[codec::Json], g : SoGlance) -> SoFleet {
+fn so_fleet(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], devices : Array[core_bus::TypedDeviceRow], g : SoGlance) -> SoFleet {
   let systems : Array[(String, Int)] = []
   let mut unsaid = 0
   for st in stations {
-    let s = so_system(Some(st))
+    let s = so_system(st)
     if s == "" {
       unsaid += 1
       continue
@@ -1029,14 +1002,12 @@ fn so_fleet(stations : Array[codec::Json], rigs : Array[codec::Json], devices : 
   let mut rigs_open = 0
   let mut grants = 0
   for r in rigs {
-    if settings::text(Some(r), "managed") == "org" { continue }
+    if r.managed == Some("org") { continue }
     personal += 1
-    if settings::flag(Some(r), "open") {
-      rigs_open += 1
-    }
-    grants += settings::items(Some(r), "grants").length()
+    if r.open { rigs_open += 1 }
+    grants += r.grants.length()
   }
-  let devices_open = collections::arr_filter(devices, fn(d) { settings::flag(Some(d), "open") }).length()
+  let devices_open = collections::arr_filter(devices, fn(d) { d.open }).length()
   SoFleet::{ systems: systems, unsaid: unsaid, auto_on: g.auto_on, auto_of: g.auto_of, rigs: personal, rigs_open: rigs_open, grants: grants, devices: devices.length(), devices_open: devices_open }
 }
 
@@ -1074,20 +1045,21 @@ fn so_rigs_said(f : SoFleet) -> String {
 pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, open_scheduling? : () -> Unit, open_updates? : () -> Unit, open_jobs? : () -> Unit, open_usage? : () -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let tl = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Some(v) }) }
   let topic = fn() { settings::stations_of(core, here()) }
-  let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
-    match topic().value {
-      Some(codec::Json::Array(a)) => {
+  let stations_now : signals::Computed[Option[Array[core_bus::TypedStationRow]]] = signals::computed(fn(_) {
+    match settings::stations_rows(topic().value) {
+      Some(rs) => {
+        let a = rs.to_array()
         let here_id = settings::this_machine_id()
-        let local_st = collections::arr_filter(a, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
-        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })) })
+        let local_st = collections::arr_filter(a, fn(st) { settings::station_row_is_this(st, here_id) })
+        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::station_row_is_this(st, here_id) })) })
       }
-      _ => Option::None
+      Option::None => Option::None
     }
   }, loc="src/sfpages/stations_overview.pion@stillfail")
   let stations = fn() { stations_now.get() }
   let listed = fn() { stations().unwrap_or([]) }
-  let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_overview.pion@stillfail")
-  let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let opt_same = fn(a : Option[codec::Json], b : Option[codec::Json]) {
     match (a, b) {
       (Some(x), Some(y)) => json_same(x, y)
@@ -1104,7 +1076,11 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   }
   let glance = signals::computed(fn(_) { so_glance(listed(), rigs_now.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (what runs long on the machines, every one's: what 后台任务 reads, read as the page is drawn whatever comes of it)
-  let jobs_view = signals::computed(fn(_) { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get().value }, same=opt_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let jobs_view = signals::computed(
+    fn(_) { sfbase::long_jobs_view_of((core.topic)("longJobs", jobs_page_asked(here().workspace)).get().value) },
+    same=fn(a, b) { a == b },
+    loc="src/sfpages/stations_overview.pion@stillfail",
+  )
   let jobs = signals::computed(fn(_) { so_jobs(jobs_view.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let attention = signals::computed(fn(_) { so_attention(listed(), rigs_now.get(), updates_now.get(), here().workspace, busy.get(), jobs.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let attn_by = v.keyed_by(fn() { attention.get() }, fn(a) { a.key }, same=fn(a, b) { a == b })
@@ -1172,14 +1148,12 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     // (each machine by its id, as a row of the cross-workspace block lists it)
     let out : Array[(String, SoCrossRow)] = []
     for st in listed() {
-      let sv = Some(st)
-      let address = settings::text(sv, "station")
-      out.push((settings::text(sv, "id"), SoCrossRow::{ key: "station/" + address, address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, home: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv) }))
+      let address = st.station
+      let st_os = match st.host { Some(h) => h.os; Option::None => "" }
+      out.push((st.id, SoCrossRow::{ key: "station/" + address, address: address, name: so_name(st, address), emoji: st.emoji.unwrap_or(""), icon: st.icon.unwrap_or(""), os: st_os, os_icon: st.os_icon, rig: false, home: false, console_only: settings::station_row_console_only(st), console_managed: settings::station_row_console_managed(st) }))
     }
     for r in rigs_now.get() {
-      let rv = Some(r)
-      let id = settings::text(rv, "id")
-      out.push((id, SoCrossRow::{ key: "rig/" + id, address: here().workspace + "/" + id, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, home: false, console_only: false, console_managed: false }))
+      out.push((r.id, SoCrossRow::{ key: "rig/" + r.id, address: here().workspace + "/" + r.id, name: r.name, emoji: "", icon: "", os: "", os_icon: Option::None, rig: true, home: false, console_only: false, console_managed: false }))
     }
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -1225,11 +1199,11 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       return []
     }
     collections::arr_filter_map(listed(), fn(st) {
-      let sv = Some(st)
-      if settings::flag(sv, "joined") {
-        let address = settings::text(sv, "station")
-        let tag_kind = if settings::station_console_only(sv) { 2 } else if settings::station_console_managed(sv) { 1 } else { 0 }
-        Some((address, so_name(sv, address), settings::text(sv, "home"), settings::text(sv, "emoji"), settings::text(sv, "icon"), tag_kind))
+      if st.joined {
+        let address = st.station
+        let tag_kind = if settings::station_row_console_only(st) { 2 } else if settings::station_row_console_managed(st) { 1 } else { 0 }
+        let st_os = match st.host { Some(h) => h.os; Option::None => "" }
+        Some((address, so_name(st, address), st.home.unwrap_or(""), st.emoji.unwrap_or(""), st.icon.unwrap_or(""), tag_kind, st_os, st.os_icon))
       } else {
         Option::None
       }
@@ -1290,10 +1264,10 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   // releases updated, each as the rig's page, the station's switch and the releases' dialog do it)
   let acts = SoActs::{
     decide: fn(a : SoAttn, allow : Bool) {
-      match collections::arr_iter(signals::untracked(fn() { rigs_now.get() })).find_first(fn(r) { settings::text(Some(r), "id") == a.rig_id }) {
+      match collections::arr_iter(signals::untracked(fn() { rigs_now.get() })).find_first(fn(r) { r.id == a.rig_id }) {
         Some(r) =>
-        match collections::arr_iter(settings::items(Some(r), "requests")).find_first(fn(q) { settings::text(Some(q), "id") == a.req }) {
-          Some(q) => so_decide(rig_decider(core, fn() { a.req }, allow).core, Some(r), Some(q), allow)
+        match collections::arr_iter(r.requests.items.to_array()).find_first(fn(q) { q.id == a.req }) {
+          Some(q) => settings::rig_decide_req(rig_decider(core, fn() { a.req }, allow).core, r.id, r.name, q, allow)
           Option::None => ()
         }
         Option::None => ()
@@ -1417,7 +1391,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
         so_cross_row_node(b, core, piece, part, kind == 3, manager, open, tl)
       }
       _ => {
-        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", "", 0))
+        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", "", 0, "", Option::None))
         so_joined_row_node(b, piece, row, open, tl)
       }
     }
@@ -1506,24 +1480,6 @@ fn rig_decider(core : settings::Core, request : () -> String, allow : Bool) -> s
 }
 
 ///|
-/// A chat's request for rig `r` (request `q`) answered: allowed for the time it asked for (what its agent is told it
-/// may use and where, rig_use_node's), or denied.
-fn so_decide(core : settings::Core, r : Option[codec::Json], q : Option[codec::Json], allow : Bool) -> Unit {
-  let station = settings::str(settings::text(q, "station"))
-  let request = settings::str(settings::text(q, "id"))
-  if !allow {
-    settings::act(core, sf::t("web-pages.rigs.deny"), "rig.decide", settings::obj([("station", station), ("request", request), ("allow", codec::Json::False)]))
-    return
-  }
-  let ask_fields : Array[(String, codec::Json)] = [("rig", settings::str(settings::text(r, "id"))), ("name", settings::str(settings::text(r, "name"))), ("session", settings::str(settings::text(q, "session"))), ("chat", settings::str(settings::text(q, "chat"))), ("title", settings::str(settings::text(q, "title"))), ("by", settings::str(settings::text(q, "by")))]
-  let target_station = settings::text(q, "targetStation")
-  if target_station != "" {
-    ask_fields.push(("station", settings::str(target_station)))
-  }
-  settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", station), ("request", request), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(q, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(q, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj(ask_fields))]))
-}
-
-///|
 /// What the rows of what needs a person do in place, and whether each is under way: a rig's request answered, a
 /// station's new chats paused (by who manages the workspace alone), the releases updated.
 struct SoActs {
@@ -1560,16 +1516,20 @@ fn so_section_end_node(b : view::View, make : (view::View) -> Unit) -> Unit {
 }
 
 ///|
-/// A machine's mark at a row's lead: its own (emoji or icon) where it has one, else a full station's monitor or a
-/// rig's boxes (`rig`, read as the row is drawn).
-fn so_machine_mark_node(l : view::View, emoji : () -> String, icon : () -> String, rig : Bool) -> Unit {
-  l.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(k, has) {
-    if has {
-      sf::station_mark_node(k, emoji, icon, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
-    } else {
-      sf::icon_node(k, if rig { "boxes" } else { "monitor" }, st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-    }
-  }, loc="src/sfpages/stations_overview.pion@stillfail")
+/// A machine's mark at a row's lead: rigs show their own mark or boxes; full stations use `station_mark_at_node`
+/// so explicit colour glyphs and automatic hardware colour device icons match the sidebar and Remote views.
+fn so_machine_mark_node(l : view::View, address : () -> String, emoji : () -> String, icon : () -> String, os : () -> String, name : () -> String, os_icon : () -> Option[Bool], rig : Bool) -> Unit {
+  if rig {
+    l.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(k, has) {
+      if has {
+        sf::station_mark_node(k, emoji, icon, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+      } else {
+        sf::icon_node(k, "boxes", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    return
+  }
+  sfbase::station_mark_at_node(l, address, emoji, icon, .Row, os=os, name=name, os_icon=os_icon, loc="src/sfpages/stations_overview.pion@stillfail")
 }
 
 ///|
@@ -1719,20 +1679,35 @@ fn so_attn_node(b : view::View, a : () -> Option[SoAttn], piece : () -> sf::Card
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     let body = fn(r : sf::RowScope) {
       r.lead(fn(l) {
-        let kind = fn() {
+        let picked = fn() -> (Int, String) {
           match a() {
-            Some(x) if x.address == "" => 2
-            Some(x) if x.rig => 1
-            Some(x) if sf::has_station_mark(x.emoji, x.icon) => 3
-            _ => 0
+            Some(x) if x.address == "" => (2, "")
+            Some(x) if x.rig => (1, "")
+            Some(x) =>
+            match sfbase::station_resolved_color_icon(x.address, x.emoji, x.icon, x.os, x.name, x.os_icon) {
+              Some(ck) => (3, ck)
+              Option::None =>
+              if sf::has_station_mark(x.emoji, x.icon) {
+                (4, "")
+              } else if sfbase::is_this_machine(x.address) {
+                (5, "")
+              } else {
+                (6, "")
+              }
+            }
+            Option::None => (6, "")
           }
         }
-        l.pick(kind, fn(k, w) {
-          match w {
-            3 => sf::station_mark_node(k, fn() { f(fn(x) { x.emoji }) }, fn() { f(fn(x) { x.icon }) }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+        let side = sfbase::station_mark_side(.Row)
+        let ink = fn() { sfbase::station_mark_ink(.Row, false) }
+        l.pick(picked, at_once=true, fn(k, w) {
+          match w.0 {
             2 => sf::icon_node(k, "update", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
             1 => sf::icon_node(k, "boxes", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            _ => sf::icon_node(k, "monitor", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            3 => sf::color_icon_node(k, fn() { w.1 }, side, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            4 => sf::station_mark_node(k, fn() { f(fn(x) { x.emoji }) }, fn() { f(fn(x) { x.icon }) }, side, ink, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+            5 => sf::icon_node(k, "monitor", side, .By(ink), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            _ => sf::icon_node(k, "server", side, .By(ink), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
           }
         }, loc="src/sfpages/stations_overview.pion@stillfail")
       }, icon_line=true)
@@ -1987,7 +1962,7 @@ fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool, tips 
     c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
     c.box(fn(l) {
       l.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, rig)
+      so_machine_mark_node(l, fn() { m().address }, fn() { m().emoji }, fn() { m().icon }, fn() { m().os }, fn() { m().name }, fn() { m().os_icon }, rig)
     }, loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore
     sf::words_node(c, fn() { m().name }, fn() { so_board_name }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
@@ -2412,7 +2387,7 @@ fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::Ca
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     so_piece_rules_node(card, piece)
     sf::row_box_node(card, fn() { m().name }, press=fn() { open(signals::untracked(m).address) }, fn(r) {
-      r.lead(fn(l) { so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, is_rig) }, icon_line=true)
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { m().address }, fn() { m().emoji }, fn() { m().icon }, fn() { m().os }, fn() { m().name }, fn() { m().os_icon }, is_rig) }, icon_line=true)
       r.title(cut=true, after=fn(t) {
         sf::row_tag_node(t, row_tag, loc="src/sfpages/stations_overview.pion@stillfail")
         sf::tip_node(tips, t, fn() {
@@ -2436,12 +2411,12 @@ fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::Ca
 ///|
 /// A machine that came from another workspace, as a member is shown it (`item`: its address, name, home, mark), a
 /// piece of their card: its mark, its name, where it is from; pressed, its page.
-fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String, Int), open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
+fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String, Int, String, Option[Bool]), open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
   b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     so_piece_rules_node(card, piece)
     sf::row_box_node(card, fn() { item().1 }, press=fn() { open(signals::untracked(item).0) }, fn(r) {
-      r.lead(fn(l) { so_machine_mark_node(l, fn() { item().3 }, fn() { item().4 }, false) }, icon_line=true)
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { item().0 }, fn() { item().3 }, fn() { item().4 }, fn() { item().6 }, fn() { item().1 }, fn() { item().7 }, false) }, icon_line=true)
       r.title(cut=true, after=fn(t) {
         sf::row_tag_node(t, fn() { sf::t(if item().5 == 2 { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/stations_overview.pion@stillfail")
         sf::tip_node(tips, t, fn() {

@@ -4,12 +4,14 @@
 // `entry_thing` alone: `test/fixtures/ts-core-made.json`), derived of `entry` and kept by its own triggers, so it stands
 // beside `entry_thing` without changing it.
 //
-// Every edit with text is kept: one may give a message attachments, take them away or make it a letter (`present::merge_messages`).
-// Made at once where `entry` is empty; else filled by `entry.media` after the first views a page of the log's rows a step
-// (`(station, thread, n)` order, the cursor in `meta`; only adding, as it starts of an empty table with its triggers
-// standing), and read only once whole (`ENTRY_MEDIA_READY`); till then (and on a handle that may not write it)
-// `entry_things_rows` is read instead. An `INSERT OR REPLACE` over a number held runs no `DELETE` trigger
-// (`recursive_triggers` off): `entry_media_put` takes the number off first.
+// Every edit with text and a numeric target is kept: one may give a message attachments, take them away or make it a
+// letter (`present::merge_messages`). Non-card edits without attachments store their clearing projection directly at
+// write/backfill time so cold `imageNear` reads skip `entry_rows_at` for them. Made at once where `entry` is empty;
+// else filled by `entry.media` after the first views a page of the log's rows a step (`(station, thread, n)` order, the
+// cursor in `meta`; only adding, as it starts of an empty table with its triggers standing), and read only once whole
+// (`ENTRY_MEDIA_READY`); till then (and on a handle that may not write it) `entry_things_rows` is read instead. An
+// `INSERT OR REPLACE` over a number held runs no `DELETE` trigger (`recursive_triggers` off): `entry_media_put` takes
+// the number off first.
 import "sql"
 
 /// What `verified_tables` holds once `entry_media` is whole: its triggers current and no `entry.media` fill left.
@@ -19,11 +21,19 @@ pub let ENTRY_MEDIA_FILL_KEY : String = "entry_media_fill"
 
 let ENTRY_MEDIA_TABLE : String = "CREATE TABLE IF NOT EXISTS entry_media (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, media TEXT, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
 // Only the author and letter of a message matter. An edit changes its target regardless of who made it.
-// A NULL projection needs the original text to resolve placement, a letter head or a card edit.
+// A NULL projection needs the original text to resolve placement, a letter head, attachments or a card edit.
+// Non-card edits with no attachments immediately project to a minimal v=2 clearing edit (`text: ""`).
 // Keep both complete trigger statements in lockstep with the fill below (checked against each other on real SQLite).
-pub let ENTRY_MEDIA_PRED : String = "(json_array_length(entry.json, '$.attachments') > 0 AND entry.json ->> '$.kind' = 'message' AND json_type(entry.json, '$.letter') IS NOT 'object' AND entry.json ->> '$.authorKind' IS NOT 'station' AND entry.json ->> '$.authorKind' IS NOT 'ember' AND entry.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(entry.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(entry.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (entry.json ->> '$.kind' = 'edit' AND json_type(entry.json, '$.text') = 'text')"
-let ENTRY_MEDIA_PUT : String = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
-let ENTRY_MEDIA_SET : String = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+pub let ENTRY_MEDIA_PRED : String = "(json_array_length(entry.json, '$.attachments') > 0 AND entry.json ->> '$.kind' = 'message' AND json_type(entry.json, '$.letter') IS NOT 'object' AND entry.json ->> '$.authorKind' IS NOT 'station' AND entry.json ->> '$.authorKind' IS NOT 'ember' AND entry.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(entry.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(entry.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (entry.json ->> '$.kind' = 'edit' AND json_type(entry.json, '$.text') = 'text' AND json_type(entry.json, '$.target') IN ('integer', 'real'))"
+let ENTRY_MEDIA_FILL_MEDIA : String = "CASE WHEN entry.json ->> '$.kind' = 'edit' AND json_type(entry.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(entry.json, '$.attachments'), 0) = 0 AND json_type(entry.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(entry.json, '$.target'), 'text', '') ELSE NULL END"
+let ENTRY_MEDIA_PUT : String = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n, media) SELECT new.station, new.thread, new.n, CASE WHEN new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(new.json, '$.attachments'), 0) = 0 AND json_type(new.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(new.json, '$.target'), 'text', '') ELSE NULL END WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text' AND json_type(new.json, '$.target') IN ('integer', 'real')); END"
+let ENTRY_MEDIA_SET : String = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n, media) SELECT new.station, new.thread, new.n, CASE WHEN new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(new.json, '$.attachments'), 0) = 0 AND json_type(new.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(new.json, '$.target'), 'text', '') ELSE NULL END WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text' AND json_type(new.json, '$.target') IN ('integer', 'real')); END"
+// Frozen pre-#19065 source and approved #19065 target trigger signatures (via `entry_companion_trigger_sig`)
+// kept independent from ENTRY_MEDIA_PUT/SET without duplicating raw SQL literals (Rule 30).
+let ENTRY_MEDIA_PUT_PRE_19065_SIG : String = "1196.974333621445434242.1763741530957094628"
+let ENTRY_MEDIA_SET_PRE_19065_SIG : String = "1315.-8675817461187860702.-1068199037957153136"
+let ENTRY_MEDIA_PUT_19065_SIG : String = "1592.-1352052519789541200.2375905151747729718"
+let ENTRY_MEDIA_SET_19065_SIG : String = "1711.106412948668041104.2059363848243572074"
 let ENTRY_MEDIA_DROP : String = "CREATE TRIGGER entry_media_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; END"
 
 /// Read only the sparse key range. The first reader fills in missing projections from the log.
@@ -40,9 +50,10 @@ fn entry_media_spec() -> EntryCompanionSpec {
     ready_key: ENTRY_MEDIA_READY,
     fill_key: ENTRY_MEDIA_FILL_KEY,
     defs: entry_media_defs(),
+    compat_triggers: [("entry_media_put", ENTRY_MEDIA_PUT_PRE_19065_SIG, ENTRY_MEDIA_PUT_19065_SIG), ("entry_media_set", ENTRY_MEDIA_SET_PRE_19065_SIG, ENTRY_MEDIA_SET_19065_SIG)],
     pred: ENTRY_MEDIA_PRED,
-    insert_cols: "(station, thread, n)",
-    select_cols: "station, thread, n",
+    insert_cols: "(station, thread, n, media)",
+    select_cols: "station, thread, n, " + ENTRY_MEDIA_FILL_MEDIA,
     rebuild_all: true,
     delete_empty_if_pending: false,
     ready_short_circuit: true,
@@ -51,9 +62,11 @@ fn entry_media_spec() -> EntryCompanionSpec {
 }
 
 /// `entry_media` as an open finds it (`defs`: what `sqlite_master` keeps of its names; `pending`: its `meta` cursor
-/// stands): read of where whole, its fill taken up where pending; where anything differs, the table and its triggers
-/// made again empty, whole at once where `entry` is empty, else filled from the first row (never on open); a handle that
-/// may not write leaves it as it is, read past.
+/// stands): read of where whole, its fill taken up where pending; when every object exists, the table DDL matches, and
+/// drifted triggers match the explicit pre-#19065 compatible definitions (strict superset with `media = NULL`), replaces
+/// those triggers in place without dropping the table, clearing `ENTRY_MEDIA_READY`, or resetting the fill cursor; any
+/// missing object, table DDL change, or unknown trigger drift rebuilds empty (whole at once where `entry` is empty, else
+/// filled from the first row, never on open); a handle that may not write leaves it as it is, read past.
 fn entry_media_open(db : sql::Sql, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
   entry_companion_open(db, entry_media_spec(), defs, pending, writable)
 }

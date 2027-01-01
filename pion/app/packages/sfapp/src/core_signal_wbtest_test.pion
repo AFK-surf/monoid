@@ -802,7 +802,7 @@ fn wide_chat_subscription_case(intermediate : Bool, leave_pending : Bool) -> Uni
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = fixture_app("home")
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let params = sfbase::chat_params(chat)
   let core_params = sfbase::core_topic_params("chat", params)
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, p) {
@@ -972,7 +972,7 @@ test "home releases transfers while a chat covers it and reads current transfers
       t.frame()
       if !(t.query(.Button, label="1 个传输 · 25% · 100 B") is Some(_)) { panic("assertion failed at core_signal_wbtest.mbt:951: home shows the transfer") }
       let covered_at = t.time()
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       t.frame()
       // The 390-point page slide's declared boundary is relative to the open event, independent of intermediate frames.
       let cover_boundary = covered_at + ui::move_ms(390.0)
@@ -1026,7 +1026,7 @@ test "reopening a chat reads the current station and follows later updates" {
   }, release: fn(name, p) {
     if name == "stations" { client.release_topic(name, params=p) } else { (base.release)(name, p) }
   } }
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/core_signal_wbtest.mbt:1006:11-1006:100@stillfail")
   sfbase::open_chat(chat)
   t.frame()
@@ -1656,8 +1656,8 @@ test "actual page-leave callbacks hand over and release a held topic in the same
   }, release: fn(name, params) {
     if name == "held-check" { client.release_topic(name, params=params) } else { (base.release)(name, params) }
   } }
-  let first : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
-  let second : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  let first : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
+  let second : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" }
   let phase = signals::ref_new(0)
   let t = ui::Tester::new(fn(c) {
     view(c, src)
@@ -1687,7 +1687,7 @@ fn chat_signal_page_case(pop : Bool, intermediate : Bool) -> Unit {
   let chat_lefts = signals::ref_new(0)
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("chat")
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let params = sfbase::chat_params(chat)
   let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
     name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(codec::Json::String("s-c1")))
@@ -1738,7 +1738,7 @@ fn chat_signal_page_case(pop : Bool, intermediate : Bool) -> Unit {
             t.frame()
             let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(chat)), fn(d) { d.files.get() }).unwrap_or([])
             if !(refs.length() == 1) { panic("assert_eq failed at core_signal_wbtest.mbt:1725") }
-            if !(settings::text(settings::field(collections::arr_get(refs, 0), "ref"), "mode") == "file") { panic("assert_eq failed at core_signal_wbtest.mbt:1726") }
+            if !((match collections::arr_get(refs, 0) { Some(f) => (match f.file_ref { Some(r) => r.mode; Option::None => "" }); Option::None => "" }) == "file") { panic("assert_eq failed at core_signal_wbtest.mbt:1726") }
             if !(sent.length() == before_events) { panic("assert_eq failed at core_signal_wbtest.mbt:1727: the file-drop frames kept the page subscription; sent=\{repr_array(collections::arr_map(sent, fn(e) { utf16::debug_quote(e) }))}") }
             // (a page over the chat: another chat, by a chat's link, over it on 大屏 as a link in a message opens it,
             // Nav::push_over; popped or replaced before a frame builds it)
@@ -1946,7 +1946,7 @@ test "a chat after closing the switcher reads station changes made in the gap" {
       if !(client.peek_topic("stations", params=params) is Option::None) { panic("assertion failed at core_signal_wbtest.mbt:1928: the switcher's reader was not released before the chat's reader: \{repr_array(collections::arr_map(sent, fn(x) { utf16::debug_quote(x) }))}") }
       // The server changes after unsubscribe. A late message from the old wire id must not become the new value.
       client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Outdated"))]))]))])))
-      open_chat_beside(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      open_chat_beside(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       t.frame()
       match client.peek_topic("stations", params=params) {
         Some(second) => {
@@ -2074,7 +2074,7 @@ test "an agent's history opened on a chat a press read ahead shows it to the cor
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = sfbase::Source::{ ..signal_client_source(client), topic_ahead: fn(read) { client.reading_ahead(read) } }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "", chat_id: "" }
   let shown = fn() { collections::arr_filter(sent, fn(s) { s.contains("\"shown\":true") }).length() }
   let press = src.lease_ahead("chat", sfbase::chat_params(r))
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"ahead\":true") }).length() == 1 && shown() == 0) { panic("the press reads it ahead: " + sent.join(" ")) }
@@ -2093,7 +2093,7 @@ fn two_presses_told(how : String) -> String {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = sfbase::Source::{ ..signal_client_source(client), topic_ahead: fn(read) { client.reading_ahead(read) } }
-  let p = sfbase::chat_params(sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "" })
+  let p = sfbase::chat_params(sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "", chat_id: "" })
   let one : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let two : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let first = view::Tree::new(fn(root) { one.v = Some(if how == "one source" { src } else { src.owned_by(root) }) })

@@ -59,8 +59,11 @@ test "stations_overview_summary counts stations homed here and shared elsewhere 
   // (its words by itself: not what a test run before it left)
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let stations : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-shared")), ("online", codec::Json::True), ("joined", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-only")), ("online", codec::Json::False), ("joined", codec::Json::False)]))]
-  let rigs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("rig-shared")), ("reached", codec::Json::True)]))]
+  let stations : Array[core_bus::TypedStationRow] = [
+    core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/st-home-shared", "st-home-shared", online=true), id: "st-home-shared" },
+    core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/st-home-only", "st-home-only", online=false), id: "st-home-only" },
+  ]
+  let rigs : Array[core_bus::TypedRigRow] = [so_rig("rig-shared", Some(true), None)]
   let ws_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station_memberships", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Lab")), ("home", codec::Json::False)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-only")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("rig-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Other")), ("home", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::False), ("here", codec::Json::True)]))]))]))]))]))
   if !(stations_overview_summary(stations, rigs, ws_view=Some(ws_view)) == "2/3 在线 · 2 台跨 workspace") { panic("assert_eq failed at stations_overview_wbtest.mbt:84") }
 }
@@ -121,29 +124,27 @@ fn so_num(n : Int) -> codec::Json {
 ///|
 /// A full station of a synthetic list: `online` (None: not said), its chats at work (None: not said), its disk's
 /// percent left (None: no meters), and more fields.
-fn so_st(id : String, online : Option[Bool], running : Option[Int], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> codec::Json {
-  let fields : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(id))]
-  match online {
-    Some(b) => fields.push(("online", if b { codec::Json::True } else { codec::Json::False }))
-    Option::None => ()
-  }
-  match disk_left {
+fn so_st(id : String, online : Bool, running : Option[Int], disk_left : Option[Int], reconnecting : Bool = false, accept_auto_chats : Bool = false, blocked : Option[String] = None, problems : Array[core_bus::TypedStationProblem] = []) -> core_bus::TypedStationRow {
+  let host = match disk_left {
     Some(left) => {
       let level = if 100 - left >= 90 { "red" } else if 100 - left >= 75 { "amber" } else { "ok" }
-      let meter = so_obj([("short", codec::Json::String("磁盘")), ("left", so_num(left)), ("level", codec::Json::String(level)), ("big", codec::Json::String("21.1")), ("unit", codec::Json::String("GB")), ("remaining", codec::Json::String("剩 21.1 G"))])
-      fields.push(("host", so_obj([("os", codec::Json::String("Ubuntu 24.04")), ("meters", codec::Json::Array([meter]))])))
+      let meter = core_bus::TypedMeter::{ label: "", short: "磁盘", percent: (100 - left).to_int64(), left: left.to_int64(), level, value: "", remaining: "剩 21.1 G", big: "21.1", unit: "GB", title: "", title_short: None, total: "", total_short: None, note: None }
+      Some(core_bus::TypedHostRow::{ identity: "", os: "Ubuntu 24.04", egress_text: "", meters: core_bus::Rows::of([meter]) })
     }
-    Option::None => ()
+    Option::None => None
   }
-  match running {
-    Some(n) => fields.push(("overview", so_obj([("counts", so_obj([("running", so_num(n))]))])))
-    Option::None => ()
+  let overview = match running {
+    Some(n) => Some(core_bus::TypedOverviewRow::{
+      viewer: Some(core_bus::TypedViewer::{ via: "web", email: None, name: None, sub: None, role: None, workspace: None, device: None }),
+      counts: Some(core_bus::TypedCounts::{ sessions: n.to_int64(), running: n.to_int64(), warm: 0L }),
+      disk: None, drive: None, features: None,
+    })
+    Option::None => None
   }
-  match more {
-    Some(m) => fields.extend(m)
-    Option::None => ()
+  core_bus::TypedStationRow::{
+    ..settings::station_row_sample("ws1/" + id, id, online=online, overview=overview),
+    id, reconnecting, accept_auto_chats, blocked, host, problems: core_bus::Rows::of(problems),
   }
-  so_obj(fields)
 }
 
 ///|
@@ -205,32 +206,67 @@ fn so_calls_over(seen : signals::Ref[Array[(String, codec::Json)]]) -> (sfbase::
 ///|
 /// A rig of a synthetic list: `reached` (None: not said), whether it is this person's, its disk's percent left where it
 /// says its machine's (None: it says none), and more fields.
-fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> codec::Json {
-  let fields : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("vouched", codec::Json::True)]
-  match reached {
-    Some(b) => fields.push(("reached", if b { codec::Json::True } else { codec::Json::False }))
-    Option::None => ()
-  }
-  match disk_left {
+fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> core_bus::TypedRigRow {
+  let host = match disk_left {
     Some(left) => {
       let level = if 100 - left >= 90 { "red" } else if 100 - left >= 75 { "amber" } else { "ok" }
-      let meter = so_obj([("short", codec::Json::String("磁盘")), ("left", so_num(left)), ("level", codec::Json::String(level)), ("big", codec::Json::String("32.4")), ("unit", codec::Json::String("GB")), ("remaining", codec::Json::String("剩 32.4 G"))])
-      fields.push(("host", so_obj([("os", codec::Json::String("Ubuntu 22.04")), ("meters", codec::Json::Array([meter]))])))
+      let m = core_bus::TypedMeter::{ label: "磁盘", short: "磁盘", percent: (100 - left).to_int64(), left: left.to_int64(), level, value: "", remaining: "剩 32.4 G", big: "32.4", unit: "GB", title: "", title_short: Option::None, total: "", total_short: Option::None, note: Option::None }
+      Some(core_bus::TypedHostRow::{ identity: "", os: "Ubuntu 22.04", meters: core_bus::Rows::of([m]), egress_text: "" })
     }
-    Option::None => ()
+    Option::None => Option::None
+  }
+  let base = core_bus::TypedRigRow::{
+    id, name: id, owner: "", owner_email: "", owner_name: "",
+    managed: Option::None, pool_id: Option::None, pool_name: Option::None,
+    isolation_mode: Option::None, vault_allow: Option::None,
+    mine: false, code: "", vouched: true, reached, known: false, open: false, offline: Option::None,
+    grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    host, software: Option::None, network: Option::None,
   }
   match more {
-    Some(m) => fields.extend(m)
-    Option::None => ()
+    Some(m) => {
+      let mut out = base
+      for p in m {
+        match (p.0, p.1) {
+          ("mine", codec::Json::True) => out = core_bus::TypedRigRow::{ ..out, mine: true }
+          ("vouched", codec::Json::False) => out = core_bus::TypedRigRow::{ ..out, vouched: false }
+          ("open", codec::Json::True) => out = core_bus::TypedRigRow::{ ..out, open: true }
+          ("managed", codec::Json::String(s)) => out = core_bus::TypedRigRow::{ ..out, managed: Some(s) }
+          ("requests", codec::Json::Array(arr)) => {
+            let reqs : Array[core_bus::TypedRigRequestRow] = []
+            for item in arr {
+              reqs.push(core_bus::TypedRigRequestRow::{
+                id: settings::text(Some(item), "id"), station: settings::text(Some(item), "station"),
+                session: settings::text(Some(item), "session"), chat: settings::text(Some(item), "chat"),
+                title: settings::text(Some(item), "title"), by: settings::text(Some(item), "by"),
+                reason: settings::text(Some(item), "reason"), timeout_kind: settings::text(Some(item), "timeoutKind"),
+                timeout_seconds: match settings::field(Some(item), "timeoutSeconds") { Some(codec::Json::Number(n, _)) => Some(n.to_int64()); _ => Option::None },
+                at: Option::None, status: settings::text(Some(item), "status"), target_station: Option::None,
+              })
+            }
+            out = core_bus::TypedRigRow::{ ..out, requests: core_bus::Rows::of(reqs) }
+          }
+          _ => ()
+        }
+      }
+      out
+    }
+    Option::None => base
   }
-  so_obj(fields)
+}
+
+fn so_jobs_typed(v : codec::Json) -> core_bus::TypedLongJobsView {
+  match sfbase::long_jobs_view_of(Some(v)) {
+    Some(tv) => tv
+    Option::None => panic("bad longJobs fixture: " + v.stringify())
+  }
 }
 
 ///|
 /// The jobs of a synthetic `longJobs`: at work and queued by machine (`st` an address's id), services and watches.
 fn so_jobs_view(running : Array[String], queued : Array[String], services : Int, watches : Int) -> codec::Json {
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
+  let job = fn(st : String) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
   so_obj([("groups", codec::Json::Array([group("jobs", collections::arr_map(running, job)), group("queued", collections::arr_map(queued, job)), group("services", collections::arr_makei(services, fn(_) { job("s") })), group("watches", collections::arr_makei(watches, fn(_) { job("w") }))]))])
 }
 
@@ -238,18 +274,18 @@ fn so_jobs_view(running : Array[String], queued : Array[String], services : Int,
 test "stations overview strip: machines online with every state not up, rigs by their reach, chats at work and idle" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  if !(so_station_state(Some(so_obj([("online", codec::Json::True)]))) == "up") { panic("up") }
-  if !(so_station_state(Some(so_obj([("online", codec::Json::True), ("reconnecting", codec::Json::True)]))) == "reconnecting") { panic("reconnecting") }
-  if !(so_station_state(Some(so_obj([("online", codec::Json::False)]))) == "offline") { panic("offline") }
-  if !(so_station_state(Some(so_obj([]))) == "unknown") { panic("unknown") }
-  if !(so_rig_reach(Some(so_obj([("reached", codec::Json::True)]))) == "up") { panic("rig up") }
-  if !(so_rig_reach(Some(so_obj([("vouched", codec::Json::True)]))) == "unknown") { panic("rig unknown") }
+  if !(so_station_state(so_st("u", true, None, None)) == "up") { panic("up") }
+  if !(so_station_state(so_st("r", true, None, None, reconnecting=true)) == "reconnecting") { panic("reconnecting") }
+  if !(so_station_state(so_st("o", false, None, None)) == "offline") { panic("offline") }
+  if !(so_station_state(so_st("p", false, None, None, problems=[core_bus::TypedStationProblem::{ key: "updating", level: "amber", text: "正在更新" }])) == "updating") { panic("updating") }
+  if !(so_rig_reach(Some(so_rig("r", Some(true), None))) == "up") { panic("rig up") }
+  if !(so_rig_reach(Some(so_rig("r", None, None))) == "unknown") { panic("rig unknown") }
   let stations = [
-    so_st("a", Some(true), Some(28), None, more=[("acceptAutoChats", codec::Json::True)]),
-    so_st("b", Some(true), Some(9), None, more=[("acceptAutoChats", codec::Json::False)]),
-    so_st("f", Some(true), Some(0), None),
-    so_st("g", Some(false), None, None),
-    so_st("h", Some(true), None, None),
+    so_st("a", true, Some(28), None, accept_auto_chats=true),
+    so_st("b", true, Some(9), None, accept_auto_chats=false),
+    so_st("f", true, Some(0), None),
+    so_st("g", false, None, None),
+    so_st("h", true, None, None),
   ]
   let rigs = [so_rig("r1", Some(true), None), so_rig("r2", None, None)]
   let g = so_glance(stations, rigs)
@@ -259,10 +295,10 @@ test "stations overview strip: machines online with every state not up, rigs by 
   // (h says no chats: not counted as idle, never 0)
   if !(g.running == 37 && g.said && g.active == 2 && g.idle == 1) { panic("running: \{g.running} \{g.active} \{g.idle}") }
   if !(so_running_sub(g) == "2 台运行、1 台空闲") { panic("running sub: " + so_running_sub(g)) }
-  let calm = so_glance([so_st("x", Some(true), Some(0), None)], [])
+  let calm = so_glance([so_st("x", true, Some(0), None)], [])
   if !(calm.sub == "全部在线" && so_running_sub(calm) == "当前空闲") { panic("calm") }
-  if !(so_running_sub(so_glance([so_st("x", Some(true), None, None)], [])) == "") { panic("unsaid") }
-  let mixed = so_glance([so_st("u", Some(true), Some(0), None), so_st("r", Some(true), Some(0), None, more=[("reconnecting", codec::Json::True)]), so_st("o", Some(false), None, None)], [so_rig("q", Some(false), None)])
+  if !(so_running_sub(so_glance([so_st("x", true, None, None)], [])) == "") { panic("unsaid") }
+  let mixed = so_glance([so_st("u", true, Some(0), None), so_st("r", true, Some(0), None, reconnecting=true), so_st("o", false, None, None)], [so_rig("q", Some(false), None)])
   if !(mixed.full_up == 1 && mixed.sub == "2 台离线、1 台重连中") { panic("mixed: " + mixed.sub) }
 }
 
@@ -270,23 +306,23 @@ test "stations overview strip: machines online with every state not up, rigs by 
 test "stations overview jobs: counted from longJobs mine and others', by machine; jobs at work never said idle" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("station", codec::Json::String("ws1/" + st))]) })))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) })))]) }
   let view = so_obj([
     ("groups", codec::Json::Array([group("jobs", ["a", "a", "b"]), group("queued", ["b"]), group("services", ["a", "c"]), group("watches", ["c"])])),
     ("otherGroups", codec::Json::Array([group("jobs", ["c", "r1"])])),
   ])
-  let j = so_jobs(Some(view))
+  let j = so_jobs(Some(so_jobs_typed(view)))
   if !(j.said && j.running == 5 && j.queued == 1 && j.services == 2 && j.watches == 1) { panic("counts") }
   if !(so_jobs_on(j, "ws1/a") == (2, 0) && so_jobs_on(j, "ws1/b") == (1, 1) && so_jobs_on(j, "ws1/r1") == (1, 0) && so_jobs_on(j, "ws1/z") == (0, 0)) { panic("by machine") }
   if !(so_jobs_sub(j) == "1 个排队") { panic("sub queued") }
   if !(so_jobs_said(j) == "5 个运行、1 个排队、2 个服务、1 个定时") { panic("said: " + so_jobs_said(j)) }
   if so_jobs(Option::None).said || so_jobs_sub(so_jobs(Option::None)) != "" { panic("unanswered") }
   // (at work, nothing queued, no service or watch: how many run, never 当前空闲)
-  let busy = so_jobs(Some(so_jobs_view(["a", "b", "c"], [], 0, 0)))
+  let busy = so_jobs(Some(so_jobs_typed(so_jobs_view(["a", "b", "c"], [], 0, 0))))
   if !(so_jobs_sub(busy) == "3 个运行") { panic("running said idle: " + so_jobs_sub(busy)) }
-  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 2, 0)))) == "2 个服务") { panic("services") }
-  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 0, 3)))) == "3 个定时") { panic("watches") }
-  let none = so_jobs(Some(so_obj([("groups", codec::Json::Array([]))])))
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_typed(so_jobs_view([], [], 2, 0))))) == "2 个服务") { panic("services") }
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_typed(so_jobs_view([], [], 0, 3))))) == "3 个定时") { panic("watches") }
+  let none = so_jobs(Some(so_jobs_typed(so_obj([("groups", codec::Json::Array([]))]))))
   if !(so_jobs_sub(none) == "当前空闲" && so_jobs_said(none) == "当前空闲") { panic("idle") }
 }
 
@@ -295,16 +331,16 @@ test "stations overview board: every machine up a row, the rest by name; five so
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
   let stations = [
-    so_st("a", Some(true), Some(3), Some(60)),
-    so_st("b", Some(true), Some(9), Some(5)),
-    so_st("c", Some(true), Some(0), None),
-    so_st("gone", Some(false), None, None),
-    so_st("d", Some(true), Some(0), None),
+    so_st("a", true, Some(3), Some(60)),
+    so_st("b", true, Some(9), Some(5)),
+    so_st("c", true, Some(0), None),
+    so_st("gone", false, None, None),
+    so_st("d", true, Some(0), None),
   ]
   let rigs = [so_rig("r1", Some(true), Some(7)), so_rig("r2", Some(false), None)]
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
-  let j = so_jobs(Some(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))])))
+  let job = fn(st : String) { so_obj([("id", codec::Json::String(st)), ("name", codec::Json::String(st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
+  let j = so_jobs(Some(so_jobs_typed(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))]))))
   let (rows, down) = so_board(stations, rigs, j, "ws1")
   let names = fn(rs : Array[SoBoardRow]) { collections::arr_map(rs, fn(r) { r.name }).join(",") }
   if !(names(rows) == "a,b,c,d,r1" && down == ["gone", "r2"]) { panic("rows: " + names(rows) + " down " + down.join(",")) }
@@ -325,7 +361,7 @@ test "stations overview board: every machine up a row, the rest by name; five so
   }
   if !(rows[2].disk is Option::None && so_gauge_said(Option::None, 2) == "—" && so_board_said(rows[2]) == "未上报资源") { panic("unsaid") }
   // (CPU as in use, however the device says it)
-  let cpu = so_obj([("short", codec::Json::String("CPU")), ("left", so_num(38)), ("level", codec::Json::String("ok")), ("big", codec::Json::String("38")), ("unit", codec::Json::String("%"))])
+  let cpu = core_bus::TypedMeter::{ label: "", short: "CPU", percent: 62L, left: 38L, level: "ok", value: "", remaining: "", big: "38", unit: "%", title: "", title_short: None, total: "", total_short: None, note: None }
   match so_gauge(Some(cpu), 0) {
     Some(g) => if !(g.fig == "62%" && g.used == 62.0 && g.level == 0) { panic("cpu: " + g.fig) }
     Option::None => panic("cpu none")
@@ -342,7 +378,7 @@ test "stations overview board: every machine up a row, the rest by name; five so
 test "stations overview systems: macOS, Windows, Linux by its names, FreeBSD, else 其他; a machine shared twice counted once" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let os = fn(o : String) { so_system(Some(so_obj([("host", so_obj([("os", codec::Json::String(o))]))]))) }
+  let os = fn(o : String) { so_system(core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/x", "x", online=true), host: Some(core_bus::TypedHostRow::{ identity: "", os: o, egress_text: "", meters: core_bus::Rows::of([]) }) }) }
   if !(os("macOS 26.2") == "macOS" && os("Windows 11 Pro") == "Windows" && os("Ubuntu 24.04") == "Linux" && os("Arch Linux") == "Linux" && os("NixOS 25.05") == "Linux" && os("FreeBSD 14") == "FreeBSD" && os("Haiku R1") == "其他" && os("") == "") { panic("systems") }
   let e = fn(id : String) { so_obj([("id", codec::Json::String(id)), ("workspaces", codec::Json::Array([so_obj([]), so_obj([])]))]) }
   if !(so_shared_count([e("a"), e("a"), e("b")], ["a", "b"]) == 2) { panic("dedupe") }
@@ -352,23 +388,23 @@ test "stations overview systems: macOS, Windows, Linux by its names, FreeBSD, el
 test "stations overview needs-attention: requests first and answered in place, a machine at its worst, the releases in one row" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let away = so_obj([("key", codec::Json::String("away")), ("level", codec::Json::String("red")), ("text", codec::Json::String("离线：在该机器上打开 still.fail 即可重新连接"))])
+  let away = core_bus::TypedStationProblem::{ key: "away", level: "red", text: "离线：在该机器上打开 still.fail 即可重新连接" }
   let stations = [
-    so_st("ok", Some(true), Some(1), Some(60)),
+    so_st("ok", true, Some(1), Some(60)),
     // (short of disk and held by safe mode: one row, the worse)
-    so_st("held", Some(true), Some(4), Some(5), more=[("blocked", codec::Json::String("等待同步安全模式"))]),
-    so_st("full", Some(true), Some(28), Some(5), more=[("acceptAutoChats", codec::Json::True)]),
-    so_st("paused", Some(true), Some(2), Some(6), more=[("acceptAutoChats", codec::Json::False)]),
-    so_st("tight", Some(true), Some(0), Some(20)),
-    so_st("gone", Some(false), None, None, more=[("problems", codec::Json::Array([away]))]),
-    so_st("upd", Some(false), None, None, more=[("problems", codec::Json::Array([so_obj([("key", codec::Json::String("updating")), ("text", codec::Json::String("正在更新"))])]))]),
+    so_st("held", true, Some(4), Some(5), blocked=Some("等待同步安全模式")),
+    so_st("full", true, Some(28), Some(5), accept_auto_chats=true),
+    so_st("paused", true, Some(2), Some(6), accept_auto_chats=false),
+    so_st("tight", true, Some(0), Some(20)),
+    so_st("gone", false, None, None, problems=[away]),
+    so_st("upd", false, None, None, problems=[core_bus::TypedStationProblem::{ key: "updating", level: "amber", text: "正在更新" }]),
   ]
   let ask = fn(id : String) { so_obj([("id", codec::Json::String(id)), ("status", codec::Json::String("pending")), ("station", codec::Json::String("ws1/ok")), ("title", codec::Json::String("跑测试")), ("reason", codec::Json::String("在 arm64 上跑")), ("by", codec::Json::String("ana@example.com")), ("timeoutKind", codec::Json::String("fixed")), ("timeoutSeconds", so_num(3600))]) }
   let rigs = [
     so_rig("mine", Some(true), None, more=[("mine", codec::Json::True), ("requests", codec::Json::Array([ask("q1"), ask("q2"), so_obj([("id", codec::Json::String("q3")), ("status", codec::Json::String("allowed"))])]))]),
     so_rig("theirs", Some(true), None, more=[("requests", codec::Json::Array([ask("q4"), ask("q5")]))]),
     so_rig("gpu", Some(true), Some(7)),
-    so_obj([("id", codec::Json::String("new")), ("name", codec::Json::String("new")), ("vouched", codec::Json::False)]),
+    so_rig("new", None, None, more=[("vouched", codec::Json::False)]),
     so_rig("win", Some(false), None),
     so_rig("farm", None, None),
   ]
@@ -379,7 +415,7 @@ test "stations overview needs-attention: requests first and answered in place, a
     Some(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of(items), offered: 0, label_text: label, title_text: "" })
   }
   let updates = said("2 台 station 有新版本", [update("ws1/a", "Ash", "offered", true), update("ws1/p", "Pine", "failed", true), update("ws1/c", "Cedar", "updating", false)])
-  let jobs = so_jobs(Some(so_jobs_view(["gpu", "gpu"], [], 0, 0)))
+  let jobs = so_jobs(Some(so_jobs_typed(so_jobs_view(["gpu", "gpu"], [], 0, 0))))
   let a = so_attention(stations, rigs, updates, "ws1", false, jobs)
   let names = collections::arr_map(a, fn(x) { x.name })
   if !(names == ["mine", "mine", "theirs", "held", "full", "paused", "tight", "gpu", "gone", "new", "win", "2 台 station 有新版本"]) { panic("order: " + names.join(",")) }
@@ -400,7 +436,7 @@ test "stations overview needs-attention: requests first and answered in place, a
   if !(so_attn_sub(a) == "4 条待批、1 台被拦截") { panic("sub: " + so_attn_sub(a)) }
   if !(so_attn_sub(collections::arr_filter(a, fn(x) { x.kind >= 2 })) == "4 台资源告急、3 台连接异常") { panic("sub short: " + so_attn_sub(collections::arr_filter(a, fn(x) { x.kind >= 2 }))) }
   // (keys stable while a figure moves: the same disk a little fuller keeps every row and key)
-  let moved = [so_st("full", Some(true), Some(29), Some(4), more=[("acceptAutoChats", codec::Json::True)])]
+  let moved = [so_st("full", true, Some(29), Some(4), accept_auto_chats=true)]
   if !(so_attention(moved, [], Option::None, "ws1", false, jobs)[0].key == so_attention([stations[2]], [], Option::None, "ws1", false, jobs)[0].key) { panic("key moved with a figure") }
   // (all well: nothing, 全部正常)
   let well = so_attention([stations[0]], [rigs[5]], said("", []), "ws1", false, jobs)
@@ -421,7 +457,7 @@ test "stations overview cross-workspace groups: by other workspace's name and ow
     // (not this workspace's now: left out)
     so_obj([("id", codec::Json::String("gone")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
   ]
-  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }) } }
+  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", os: "", os_icon: Option::None, rig: false, home: false, console_only: false, console_managed: false }) } }
   let gs = so_cross_groups(entries, name_of)
   if !(gs.length() == 2) { panic("groups \{gs.length()}") }
   if !(gs[0].name == "Lab" && gs[0].owners == "zhou (zhou@example.com)" && collections::arr_map(gs[0].rows, fn(r) { r.name }) == ["S1", "S2"]) { panic("lab zhou") }
@@ -921,5 +957,19 @@ test "shared station warnings never list external workspace names or IDs" {
   let summary = so_warning_names([warning])
   if summary != "Studio · " + sfbase::fill("web-pages.stations.orgExternal", [("count", "2")]) {
     panic(summary)
+  }
+}
+
+test "so_rig_meter matches meters by name before falling back to index" {
+  let mk = fn(short : String) {
+    core_bus::TypedMeter::{ label: short, short, percent: 10L, left: 90L, level: "ok", value: "", remaining: "", big: "1", unit: "G", title: "", title_short: Option::None, total: "", total_short: Option::None, note: Option::None }
+  }
+  let rig = core_bus::TypedRigRow::{
+    ..so_rig("r-ord", Some(true), None),
+    host: Some(core_bus::TypedHostRow::{ identity: "", os: "Linux", meters: core_bus::Rows::of([mk("磁盘"), mk("CPU"), mk("Memory")]), egress_text: "" }),
+  }
+  match (so_rig_meter(Some(rig), 0, false), so_rig_meter(Some(rig), 1, false), so_rig_meter(Some(rig), 2, false)) {
+    (Some(c), Some(m), Some(d)) => if !(c.short == "CPU" && m.short == "Memory" && d.short == "磁盘") { panic("wrong order: " + c.short + "," + m.short + "," + d.short) }
+    _ => panic("missing meter")
   }
 }

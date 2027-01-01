@@ -45,7 +45,7 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
   // when it goes on by itself, and where there is some now: the provider's own words fold
-  for now in ["2 小时 14 分钟后接着做", "Maple 还有 84% 额度，可以现在过去接着做", "详情"] {
+  for now in ["2 小时 14 分钟后恢复。Maple 还有 84% 额度", "详情"] {
     if !(t.find(now) is Some(_)) { panic("not said: " + now) }
   }
   stuck_faults(t, "ways on")
@@ -420,14 +420,15 @@ fn stuck_words_x(t : ui::Tester, says : String) -> Double {
 }
 
 ///|
-test "a stuck chat's row at the chat's foot, no notice of its own to stand in, stands where its notice's does" {
+test "a stuck chat's row at the chat's foot, no notice of its own to stand in, stands where a notice does that waits for a person" {
   for wide in [true, false] {
-    let xs = collections::arr_map(["chat-stuck", "chat-switch-station"], fn(mode) {
+    let at = fn(mode : String, says : String) {
       let t = decide_core([], mode, wide=wide)
       t.run_for(ui::move_most_ms)
-      stuck_words_x(t, "额度用完了")
-    })
-    if (xs[0] - xs[1]).abs() > 0.5 { panic("wide \{wide}: the notice's at \{xs[0]}, its own row's at \{xs[1]}") }
+      stuck_words_x(t, says)
+    }
+    let (notice, own) = (at("chat-turn-failed", "和模型服务的连接断了"), at("chat-switch-station", "额度用完了"))
+    if (notice - own).abs() > 0.5 { panic("wide \{wide}: a notice's at \{notice}, its own row's at \{own}") }
   }
 }
 
@@ -708,7 +709,7 @@ test "switch dialog updates handoffStage live without title change for whole and
     open_fixture_over("chat-stuck", src)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:358@stillfail")
     t.run_for(ui::move_most_ms)
-    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
     let has_keyed = signals::untracked(fn() { sfbase::chat_messages(src, r) }) is Some(_)
     if has_keyed != keyed {
       panic("keyed=\{keyed} unexpected chat_messages presence: \{has_keyed}")
@@ -793,18 +794,26 @@ test "station-chats-batch: more chats than the panel has room for, the last one 
       }
       let name = "第 \{if back == 0.0 { 39 } else { 31 }} 个对话"
       let (x, was) = collections::opt_unwrap(t.find(name))
-      let first = y_of("第 1 个对话")
-      if !(first < 0.0) { panic("\{at}: the list not scrolled, its first chat at \{first}") }
+      match t.find("第 1 个对话") {
+        Some((_, first)) if !(first < 0.0) => panic("\{at}: the list not scrolled, its first chat at \{first}")
+        _ => ()
+      }
       for _ in 0..<2 {
         let picked = t.find("批量切换并解锁 (1)") is Some(_)
         t.tap(x, was)
         t.frame()
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        match t.find("第 1 个对话") {
+          Some((_, first)) if !(first < 0.0) => panic("\{at}: first chat scrolled back into view at \{first}")
+          _ => ()
+        }
         t.run_for(ui::move_most_ms)
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
         if (t.find("批量切换并解锁 (1)") is Some(_)) == picked { panic("\{at}: \{name} not ticked or unticked") }
       }
     }
+    let se = t.scroll_each_faults(limit=20)
+    if !se.is_empty() { panic("\{at}: " + se.join(" | ")) }
     let faults = t.audit().join("; ")
     if faults != "" { panic("\{at}: \{faults}") }
   }

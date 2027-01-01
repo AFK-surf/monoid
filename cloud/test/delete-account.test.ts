@@ -10,8 +10,8 @@ test("an account deletes itself, its own workspaces with it; the last owner of a
   try {
     const aliceTokens = await h.login("alice");
     const alice = h.as(aliceTokens);
-    const operator = h.as(aliceTokens, "admin");
-    const names = async () => (((await (await operator("GET", "/v1/admin/workspaces")).json()) as any).workspaces as any[]).map((w) => w.name).sort();
+    const dir = await h.object("DIRECTORY", "primary");
+    const names = async () => ((await dir.sqlRows("SELECT name FROM workspaces ORDER BY name")) as { name: string }[]).map((w) => w.name);
     const bob = h.as(await h.login("bob"));
     const home = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
     await alice("POST", `/v1/workspaces/${home}/invitations`, { role: "member", email: "bob@example.test" });
@@ -19,7 +19,6 @@ test("an account deletes itself, its own workspaces with it; the last owner of a
     assert.equal((await bob("POST", `/v1/invitations/${invitation.id}/accept`)).status, 200);
     const solo = ((await (await bob("POST", "/v1/workspaces", { name: "Solo" })).json()) as any).id as string;
     const solo2 = ((await (await bob("POST", "/v1/workspaces", { name: "Solo 2" })).json()) as any).id as string;
-    await bob("POST", "/v1/feedback", { key: "k1", title: "broken", body: "it broke" });
 
     // alice is Home's only owner, and bob is in it.
     const refused = await alice("DELETE", "/v1/me");

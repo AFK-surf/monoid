@@ -123,7 +123,8 @@ fn check_focus_group(mode : String) -> Unit {
   }
   for reason in ["dirty", "window", "write", "auth", "pending", "readonly"] {
     visit(one)
-    let prior = value()
+    let prior_wf = sub.wire_from
+    let ran0 = s.ran.length()
     if reason == "dirty" { core.touch_grouped_chats(IT_WS1) }
     if reason == "window" { core.set_chats_window(sub.topic, 60) }
     if reason == "write" {
@@ -133,7 +134,8 @@ fn check_focus_group(mode : String) -> Unit {
     if reason == "pending" { refresh_later(sess, "chats") }
     if reason == "readonly" { db.set_read_only(true) }
     visit(two)
-    pf_must(!physical_equal(prior, value()), mode + " refresh " + reason)
+    let rebuilt = match (prior_wf, sub.wire_from) { (Some(a), Some(b)) => !physical_equal(a, b); _ => true }
+    pf_must(rebuilt && s.ran.length() > ran0, mode + " refresh " + reason)
     if reason == "readonly" { db.set_read_only(false) }
   }
   let target = (st, Some(1), Some("chat:c-1"))

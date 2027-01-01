@@ -1,0 +1,1356 @@
+// Round 15 extracted state & coverage helpers:
+// - `NullRowScope` (`AllThread` / `OnlyRow(id)` / `NoneRow`) shared across online/offline/in-flight/auto-read paths
+// - `read_asked_entry_json` / `read_asked_entry_parse` (with orthogonal `"sa"` = `station_accepted`)
+// - `record_confirmed_null_sigs_in_burst` (only invoked when a cross-device confirmation actually clears NULL-seq rows)
+// - `persist_station_accepted_sa` / `retry_all_station_accepted` / `sync_confirmed_null_sigs_from_events`
+// - `heal_covered_residual_rows` (shared positive-seq + NULL-seq residual self-heal for online & offline `local_only`)
+
+import "base_codec"
+import "core_bus"
+import "shell"
+import "sql"
+import "store"
+
+enum HealOutcome {
+  Healed(Bool, Bool, Bool, Option[store::DbGuard], Array[String], Bool)
+  AuthStale
+  SqlError(shell::ShellError)
+}
+
+/// Acyclic DB-level container for deferred `soon` batch confirmed read state (`db.on_soon_settled` captures only this box).
+/// Shared between `ClientCore.read_recovery.soon_read` and attached `StationEvents.woke.soon_confirmed_box` so
+/// `detach_station_transport` / `ev.reset_state()` never lose uncommitted `soon` batches (P1-4, P1-5, P2-4).
+struct SoonBatchThreadState {
+  station : String
+  thread : Int64
+  null_sigs : Map[String, Map[String, Bool]]
+  mut confirmed_read : Option[Int64]
+  mut confirmed_hw : Option[Int64]
+}
+
+fn SoonBatchThreadState::new(station : String, thread : Int64) -> SoonBatchThreadState {
+  SoonBatchThreadState::{ station, thread, null_sigs: Map::new(), confirmed_read: None, confirmed_hw: None }
+}
+
+fn SoonBatchThreadState::merge_from(self : SoonBatchThreadState, other : SoonBatchThreadState) -> Unit {
+  if sig_set_non_empty(other.null_sigs) { merge_confirmed_sigs_into(self.null_sigs, other.null_sigs) }
+  if let Some(rn) = other.confirmed_read {
+    if rn > self.confirmed_read.unwrap_or(-1L) { self.confirmed_read = Some(rn) }
+  }
+  if let Some(hw) = other.confirmed_hw {
+    if hw > self.confirmed_hw.unwrap_or(-1L) { self.confirmed_hw = Some(hw) }
+  }
+}
+
+struct SoonConfirmedSigsBox {
+  by_batch : Map[Int64, Map[String, SoonBatchThreadState]]
+  promoted : Map[String, SoonBatchThreadState]
+  rolled_back : Map[String, (String, Int64)]
+  mut has_promoted : Bool
+  mut has_rolled_back : Bool
+  mut hook_registered : Bool
+  mut db_ref : Option[sql::Sql]
+  // Plain acyclic maps bound from `ReadRecoveryState` so `flush_soon()` promotes synchronously even after detach (zero RC cycle).
+  mut core_confirmed_reads : Option[Map[String, Int64]]
+  mut core_seen_hw : Option[Map[String, Int64]]
+  mut core_confirmed_null_sigs : Option[Map[String, Map[String, Map[String, Bool]]]]
+  mut core_checked_absent : Option[Map[String, Bool]]
+}
+
+fn SoonConfirmedSigsBox::new() -> SoonConfirmedSigsBox {
+  SoonConfirmedSigsBox::{ by_batch: Map::new(), promoted: Map::new(), rolled_back: Map::new(), has_promoted: false, has_rolled_back: false, hook_registered: false, db_ref: None, core_confirmed_reads: None, core_seen_hw: None, core_confirmed_null_sigs: None, core_checked_absent: None }
+}
+
+fn SoonConfirmedSigsBox::bind_core_maps(
+  self : SoonConfirmedSigsBox,
+  confirmed_reads : Map[String, Int64],
+  seen_hw : Map[String, Int64],
+  confirmed_null_sigs : Map[String, Map[String, Map[String, Bool]]],
+  checked_absent : Map[String, Bool],
+) -> Unit {
+  self.core_confirmed_reads = Some(confirmed_reads)
+  self.core_seen_hw = Some(seen_hw)
+  self.core_confirmed_null_sigs = Some(confirmed_null_sigs)
+  self.core_checked_absent = Some(checked_absent)
+}
+
+fn SoonConfirmedSigsBox::clear(self : SoonConfirmedSigsBox) -> Unit {
+  if let Some(old_db) = self.db_ref {
+    if !old_db.is_closed() { old_db.clear_soon_settled("core-read-soon") }
+  }
+  self.by_batch.clear()
+  self.promoted.clear()
+  self.rolled_back.clear()
+  self.has_promoted = false
+  self.has_rolled_back = false
+  self.hook_registered = false
+  self.db_ref = None
+}
+
+fn SoonConfirmedSigsBox::entry_for(self : SoonConfirmedSigsBox, bid : Int64, st : String, thread : Int64) -> SoonBatchThreadState {
+  let k = rr_thread_key_i64(st, thread)
+  let bm = match self.by_batch.get(bid) { Some(m) => m; None => { let m : Map[String, SoonBatchThreadState] = Map::new(); self.by_batch.set(bid, m); m } }
+  match bm.get(k) {
+    Some(e) => e
+    None => {
+      let e = SoonBatchThreadState::new(st, thread)
+      bm.set(k, e)
+      e
+    }
+  }
+}
+
+fn SoonConfirmedSigsBox::ensure_hook(self : SoonConfirmedSigsBox, db : sql::Sql) -> Unit {
+  match self.db_ref {
+    Some(old) if physical_equal(old, db) && self.hook_registered => return
+    Some(old) => {
+      if !old.is_closed() { old.clear_soon_settled("core-read-soon") }
+      self.by_batch.clear()
+      self.promoted.clear()
+      self.rolled_back.clear()
+      self.has_promoted = false
+      self.has_rolled_back = false
+    }
+    None => ()
+  }
+  self.db_ref = Some(db)
+  self.hook_registered = true
+  let box = self
+  db.on_soon_settled("core-read-soon", fn(batch : Int64, committed : Bool) -> Unit {
+    match box.by_batch.get(batch) {
+      None => ()
+      Some(bm) => {
+        if committed {
+          for k in bm.keys() {
+            if let Some(entry) = bm.get(k) {
+              let mk = rr_mark_key_i64(entry.station, entry.thread)
+              if let Some(rn) = entry.confirmed_read {
+                if let Some(ca) = box.core_checked_absent { ca.remove(mk) }
+                if let Some(cr) = box.core_confirmed_reads {
+                  if rn > cr.get(mk).unwrap_or(-1L) { cr.set(mk, rn) }
+                }
+              }
+              if let Some(hw) = entry.confirmed_hw {
+                if let Some(shw) = box.core_seen_hw {
+                  if hw > shw.get(k).unwrap_or(-1L) { shw.set(k, hw) }
+                }
+              }
+              if sig_set_non_empty(entry.null_sigs) {
+                if let Some(cns) = box.core_confirmed_null_sigs {
+                  let dst = match cns.get(k) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); cns.set(k, m); m } }
+                  merge_confirmed_sigs_into(dst, entry.null_sigs)
+                }
+              }
+              let dst = match box.promoted.get(k) {
+                Some(e) => e
+                None => {
+                  let e = SoonBatchThreadState::new(entry.station, entry.thread)
+                  box.promoted.set(k, e)
+                  e
+                }
+              }
+              dst.merge_from(entry)
+              box.has_promoted = true
+            }
+          }
+        } else {
+          for k in bm.keys() {
+            if let Some(entry) = bm.get(k) {
+              box.rolled_back.set(k, (entry.station, entry.thread))
+              box.has_rolled_back = true
+            }
+          }
+        }
+        box.by_batch.remove(batch)
+      }
+    }
+  })
+}
+
+fn SoonConfirmedSigsBox::drop_thread(self : SoonConfirmedSigsBox, st : String, thread : Int64) -> Unit {
+  let k = rr_thread_key_i64(st, thread)
+  for bid in self.by_batch.keys() {
+    if let Some(bm) = self.by_batch.get(bid) {
+      bm.remove(k)
+      if bm.length() == 0 { self.by_batch.remove(bid) }
+    }
+  }
+  self.promoted.remove(k)
+  self.rolled_back.remove(k)
+  if self.promoted.length() == 0 { self.has_promoted = false }
+  if self.rolled_back.length() == 0 { self.has_rolled_back = false }
+}
+
+fn SoonConfirmedSigsBox::drop_station(self : SoonConfirmedSigsBox, st : String) -> Unit {
+  let pref = st + "\u{01}"
+  for bid in self.by_batch.keys() {
+    if let Some(bm) = self.by_batch.get(bid) {
+      for k in bm.keys() { if k.starts_with(pref) { bm.remove(k) } }
+      if bm.length() == 0 { self.by_batch.remove(bid) }
+    }
+  }
+  for k in self.promoted.keys() { if k.starts_with(pref) { self.promoted.remove(k) } }
+  for k in self.rolled_back.keys() { if k.starts_with(pref) { self.rolled_back.remove(k) } }
+  if self.promoted.length() == 0 { self.has_promoted = false }
+  if self.rolled_back.length() == 0 { self.has_rolled_back = false }
+}
+
+enum NullRowScope {
+  AllThread
+  OnlyRow(String)
+  NoneRow
+}
+
+#derive(Eq)
+enum ReadRowTarget {
+  ExplicitId(String)
+  UniqueSession(String)
+  ThreadOnly
+}
+
+fn read_asked_entry_json(e : ReadAskedEntry) -> String {
+  let rs : Array[base_codec::Json] = []
+  for r in e.rows {
+    let tone_j = match r.tone { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+    if r.has_seq {
+      let seq_j = match r.last_seq { Some(s) => base_codec::json_int64(s); None => base_codec::json_null() }
+      let ord_j = match r.ord_opt { Some(o) => base_codec::json_int64(o); None => base_codec::json_null() }
+      let bf_j = match r.base_floor { Some(bf) if bf >= 0L => base_codec::json_int64(bf); _ => base_codec::json_null() }
+      if r.prev_unread_is_null || r.prev_unread == -1 {
+        let sig_j = match r.sig { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+        let cn_j = match r.cleared_n { Some(cn) => base_codec::json_int64(cn); None => base_codec::json_null() }
+        rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j, bf_j, sig_j, cn_j, base_codec::json_int(r.prev_unread), base_codec::json_bool(r.prev_unread_is_null)]))
+      } else if r.sig.is_some() || r.cleared_n.is_some() {
+        let sig_j = match r.sig { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+        let cn_j = match r.cleared_n { Some(cn) => base_codec::json_int64(cn); None => base_codec::json_null() }
+        if r.prev_unread != 1 {
+          rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j, bf_j, sig_j, cn_j, base_codec::json_int(r.prev_unread)]))
+        } else {
+          rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j, bf_j, sig_j, cn_j]))
+        }
+      } else if r.prev_unread != 1 {
+        rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j, bf_j, base_codec::json_null(), base_codec::json_null(), base_codec::json_int(r.prev_unread)]))
+      } else {
+        match r.base_floor {
+          Some(bf) if bf >= 0L => rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j, base_codec::json_int64(bf)]))
+          _ => rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, seq_j, ord_j]))
+        }
+      }
+    } else if r.prev_unread_is_null || r.prev_unread == -1 {
+      rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(r.prev_unread), base_codec::json_bool(r.prev_unread_is_null)]))
+    } else if r.prev_unread != 1 {
+      rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(r.prev_unread)]))
+    } else {
+      rs.push(base_codec::json_arr([base_codec::json_str(r.id), tone_j]))
+    }
+  }
+  let p_j = match e.pending { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }
+  let l_j = match e.local_only { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }
+  let fields : Array[(String, base_codec::Json)] = [("p", p_j), ("l", l_j), ("u", base_codec::json_bool(e.masked)), ("r", base_codec::json_arr(rs))]
+  if e.refused_undo > 0 { fields.push(("x", base_codec::json_int(e.refused_undo))) }
+  if e.legacy_no_seq { fields.push(("g", base_codec::json_bool(true))) }
+  if e.clicked_versions.length() > 0 {
+    let vs : Array[base_codec::Json] = []
+    for v in e.clicked_versions {
+      vs.push(base_codec::json_arr([base_codec::json_str(v.0), base_codec::json_str(v.1), base_codec::json_int64(v.2)]))
+    }
+    fields.push(("v", base_codec::json_arr(vs)))
+  }
+  if e.confirmed_sigs.length() > 0 {
+    let cs : Array[(String, base_codec::Json)] = []
+    for pair in e.confirmed_sigs {
+      let arr : Array[base_codec::Json] = []
+      for s in pair.1 { arr.push(base_codec::json_str(s)) }
+      if arr.length() > 0 { cs.push((pair.0, base_codec::json_arr(arr))) }
+    }
+    if cs.length() > 0 { fields.push(("c", base_codec::json_obj(cs))) }
+  }
+  if let Some(su) = e.scoped_up_to { fields.push(("su", base_codec::json_int64(su))) }
+  if let Some(rl) = e.rate_limit_until_wall_ms { fields.push(("rl", base_codec::json_int64(rl))) }
+  if let Some(sa) = e.station_accepted { fields.push(("sa", base_codec::json_int64(sa))) }
+  if let Some(hw) = e.confirmed_hw { fields.push(("hw", base_codec::json_int64(hw))) }
+  if e.row_target != ReadRowTarget::ThreadOnly { fields.push(("rt", read_row_target_json(e.row_target))) }
+  if e.auto { fields.push(("au", base_codec::json_bool(true))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn parse_exact_non_neg_i64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(n, repr) => {
+      if repr.length() > 0 {
+        match core_bus::parse_exact_json_i64(repr) {
+          Some(v) if v >= 0L => Some(v)
+          _ => None
+        }
+      } else if is_exact_int(n) && n >= 0.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn parse_exact_opt_i64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(n, repr) => {
+      if repr.length() > 0 {
+        core_bus::parse_exact_json_i64(repr)
+      } else if is_exact_int(n) {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn is_exact_int(n : Double) -> Bool {
+  n == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n
+}
+
+fn parse_read_asked_row_json(x : base_codec::Json) -> Option[ReadAskedRow] {
+  let ps = match x { base_codec::Json::Arr(v) if v.length() >= 2 && v.length() <= 9 => v; _ => return None }
+  let id = match ps[0] { base_codec::Json::Str(s) => s; _ => return None }
+  let tone = match ps[1] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
+  let (has_seq, last_seq) : (Bool, Option[Int64]) = if ps.length() >= 3 {
+    match ps[2] {
+      base_codec::Json::Null => (true, None)
+      v => match parse_exact_opt_i64(v) { Some(i) => (true, Some(i)); None => return None }
+    }
+  } else {
+    (false, None)
+  }
+  let ord_opt : Option[Int64] = if ps.length() >= 4 {
+    match ps[3] {
+      base_codec::Json::Null => None
+      v => match parse_exact_opt_i64(v) { Some(i) => Some(i); None => return None }
+    }
+  } else {
+    None
+  }
+  let base_floor : Option[Int64] = if ps.length() >= 5 {
+    match ps[4] {
+      base_codec::Json::Null => None
+      v => match parse_exact_opt_i64(v) {
+        Some(i) if i >= 0L => Some(i)
+        Some(-1L) => None
+        _ => return None
+      }
+    }
+  } else {
+    None
+  }
+  let sig : Option[String] = if ps.length() >= 6 {
+    match ps[5] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
+  } else {
+    None
+  }
+  let cleared_n : Option[Int64] = if ps.length() >= 7 {
+    match ps[6] {
+      base_codec::Json::Null => None
+      v => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+    }
+  } else {
+    None
+  }
+  let prev_unread : Int = if ps.length() >= 8 {
+    match ps[7] {
+      base_codec::Json::Num(n, _) if is_exact_int(n) && n != 0.0 => n.to_int()
+      base_codec::Json::Null => 1
+      _ => return None
+    }
+  } else {
+    1
+  }
+  let prev_unread_is_null : Bool = if ps.length() == 9 {
+    match ps[8] {
+      base_codec::Json::Bool(b) => b
+      base_codec::Json::Num(n, _) if n == 1.0 => true
+      base_codec::Json::Num(n, _) if n == 0.0 => false
+      _ => return None
+    }
+  } else if ps.length() == 8 && prev_unread == -1 {
+    // Legacy 8-element format encoded SQL `NULL` as `-1`.
+    true
+  } else {
+    false
+  }
+  Some(ReadAskedRow::{ id, tone, last_seq, has_seq, ord_opt, base_floor, sig, cleared_n, prev_unread, prev_unread_is_null })
+}
+
+fn read_asked_entry_parse(raw : String) -> Option[ReadAskedEntry] {
+  let fs = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let mut has_known = false
+  for pair in fs {
+    let k = pair.0
+    if k == "p" || k == "l" || k == "u" || k == "r" || k == "x" || k == "g" || k == "o" || k == "c" || k == "v" || k == "su" || k == "rl" || k == "sa" || k == "hw" { has_known = true }
+  }
+  if !has_known { return None }
+  let j = base_codec::Json::Obj(fs)
+  let pending : Option[Int64] = match base_codec::json_get(j, "p") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let local_only : Option[Int64] = match base_codec::json_get(j, "l") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let masked = match base_codec::json_get(j, "u") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return None
+  }
+  let refused_undo : Int = match base_codec::json_get(j, "x") {
+    None => 0
+    Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
+    Some(base_codec::Json::Num(n, _)) if is_exact_int(n) && (n == 0.0 || n == 1.0 || n == 2.0) => n.to_int()
+    Some(_) => return None
+  }
+  let legacy_no_seq = match base_codec::json_get(j, "g") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return None
+  }
+  let rows : Array[ReadAskedRow] = []
+  match base_codec::json_get(j, "r") {
+    None => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match parse_read_asked_row_json(x) { Some(r) => rows.push(r); None => return None }
+      }
+    }
+    Some(_) => return None
+  }
+  let clicked_versions : Array[(String, String, Int64)] = []
+  match base_codec::json_get(j, "v") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(vs)) => {
+      for x in vs {
+        match x {
+          base_codec::Json::Arr(ps) if ps.length() == 3 => {
+            match (ps[0], ps[1], parse_exact_non_neg_i64(ps[2])) {
+              (base_codec::Json::Str(id), base_codec::Json::Str(s), Some(cn)) if id.length() > 0 && s.length() > 0 => clicked_versions.push((id, s, cn))
+              _ => return None
+            }
+          }
+          _ => return None
+        }
+      }
+    }
+    Some(_) => return None
+  }
+  let confirmed_sigs : Array[(String, Array[String])] = []
+  match base_codec::json_get(j, "c") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Obj(cfs)) => {
+      for pair in cfs {
+        let sigs : Array[String] = []
+        match pair.1 {
+          base_codec::Json::Arr(xs) => {
+            for x in xs {
+              match x { base_codec::Json::Str(s) => if s.length() > 0 { sigs.push(s) }; _ => return None }
+            }
+          }
+          _ => return None
+        }
+        if sigs.length() > 0 { confirmed_sigs.push((pair.0, sigs)) }
+      }
+    }
+    Some(_) => return None
+  }
+  let scoped_up_to : Option[Int64] = match base_codec::json_get(j, "su") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let rate_limit_until_wall_ms : Option[Int64] = match base_codec::json_get(j, "rl") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let station_accepted : Option[Int64] = match base_codec::json_get(j, "sa") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let confirmed_hw : Option[Int64] = match base_codec::json_get(j, "hw") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(i) => Some(i); None => return None }
+  }
+  let row_target = match read_row_target_parse_strict(base_codec::json_get(j, "rt")) {
+    Some(rt) => rt
+    None => return None
+  }
+  let auto = j_bool(j, "au")
+  Some(ReadAskedEntry::{ pending, local_only, masked, refused_undo, legacy_no_seq, rows, clicked_versions, confirmed_sigs, scoped_up_to, rate_limit_until_wall_ms, station_accepted, confirmed_hw, row_target, auto })
+}
+
+/// R15 P1-3: persist confirmed NULL-seq `(id, sig)` pairs inside the SAME burst tx as marks/SSE clear.
+/// Skips `Corrupt` entries without overwriting.
+fn record_confirmed_null_sigs_in_burst(
+  b : sql::Burst,
+  st : String,
+  thread : Int64,
+  pairs : Array[(String, String)],
+  prefetched : Option[ReadAskedLookup] = None,
+) -> sql::SqlResult[Option[Map[String, Map[String, Bool]]]] {
+  if pairs.length() == 0 { return sql::SqlResult::Ok(None) }
+  let entry = match prefetched {
+    Some(ReadAskedLookup::Corrupt) => return sql::SqlResult::Ok(None)
+    Some(ReadAskedLookup::Found(e)) => e
+    Some(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+    None => match read_asked_get_in_burst(b, st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Ok(None)
+      sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+      sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+    }
+  }
+  let conf_map = confirmed_sigs_to_map(entry.confirmed_sigs)
+  let mut changed = false
+  for pair in pairs {
+    if pair.0.length() > 0 && pair.1.length() > 0 && !sig_set_contains(conf_map, pair.0, pair.1) {
+      sig_set_add(conf_map, pair.0, pair.1)
+      changed = true
+    }
+  }
+  if !changed { return sql::SqlResult::Ok(None) }
+  entry.confirmed_sigs = map_to_confirmed_sigs(conf_map)
+  match read_asked_put_in_burst(b, st, thread, entry) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some(conf_map))
+  }
+}
+
+/// Batch-load persisted `shared_mark('read', th)` for restored threads lacking `confirmed_reads` (R18 P1-6).
+fn ClientCore::hydrate_disk_read_floors_for_restore(self : ClientCore, db0 : sql::Sql, rows : Array[Array[base_codec::Json]]) -> Unit {
+  if db0.is_closed() { return }
+  let probe_pairs : Array[(String, Int64)] = []
+  let probe_seen : Map[String, Bool] = Map::new()
+  for r in rows {
+    let (st, th) = match parse_read_asked_key(sql::col_text(r, 0)) { Some(p) => p; None => continue }
+    let mk = rr_mark_key_i64(st, th)
+    if self.read_recovery.confirmed_reads.get(mk).is_none() && !probe_seen.contains(mk) {
+      probe_seen.set(mk, true)
+      probe_pairs.push((st, th))
+    }
+  }
+  if probe_pairs.length() == 0 { return }
+  if let sql::SqlResult::Ok(rs) = store::load_persisted_read_marks_i64(db0, probe_pairs) {
+    let found_mks : Map[String, Bool] = Map::new()
+    for rmk in rs.keys() {
+      let sep = rmk.index_of("\u{0}")
+      if sep > 0 {
+        if let (Some(ti), Some(vi)) = (base_codec::parse_int64_str(rmk.slice(sep + 1, rmk.length())), rs.get(rmk)) {
+          let mk_m = rr_mark_key_i64(rmk.slice(0, sep), ti)
+          found_mks.set(mk_m, true)
+          if vi > self.read_recovery.confirmed_reads.get(mk_m).unwrap_or(-1L) {
+            self.read_recovery.set_confirmed_i64(mk_m, vi)
+          }
+        }
+      }
+    }
+    for pair in probe_pairs {
+      let mk_m = rr_mark_key_i64(pair.0, pair.1)
+      if !found_mks.contains(mk_m) && self.read_recovery.confirmed_reads.get(mk_m).is_none() {
+        self.read_recovery.confirmed_reads_checked_absent.set(mk_m, true)
+      }
+    }
+  }
+}
+
+/// R15 P1-3 / R19 P1-4, P1-5: reconcile DB-level `soon` batch commits and rollbacks into `ClientCore`
+/// (and attached `StationEvents` if present), surviving `detach_station_transport` / `ev.reset_state()`.
+fn ClientCore::sync_soon_read_batches(self : ClientCore) -> Unit {
+  let box = self.read_recovery.soon_read
+  if !box.has_promoted && !box.has_rolled_back { return }
+  self.sync_soon_read_batches_cold()
+}
+
+/// R15 P1-3: mirror committed `ev.woke.reads_confirmed_null_sigs` entries into `read_recovery.confirmed_null_sigs`.
+fn ClientCore::sync_confirmed_null_sigs_from_events(self : ClientCore, st : String, threads : Array[Int64]) -> Unit {
+  self.sync_soon_read_batches()
+  let ev = match self.station_events(st) { Some(e) => e; None => return }
+  ev.sync_soon_confirmed_null_sigs(notify=false)
+  let sync_one = fn(th : Int64) -> Unit {
+    if let Some(em) = ev.woke.reads_confirmed_null_sigs.get(th) {
+      if sig_set_non_empty(em) {
+        let rk = rr_thread_key_i64(st, th)
+        let dst = match self.read_recovery.confirmed_null_sigs.get(rk) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); self.read_recovery.confirmed_null_sigs.set(rk, m); m } }
+        merge_confirmed_sigs_into(dst, em)
+        rr_track_thread(self.read_recovery, st, th)
+      }
+    }
+  }
+  if threads.length() == 0 {
+    for th in ev.woke.reads_confirmed_null_sigs.keys() { sync_one(th) }
+  } else {
+    for th in threads { sync_one(th) }
+  }
+}
+
+/// R15 P1-6: best-effort immediate write of `"sa"` (`station_accepted`) into `read-asked:*` `meta`.
+fn ClientCore::persist_station_accepted_sa(self : ClientCore, st : String, thread : Int64, acc_n : Int64) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() { return }
+  let _ = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let entry = match read_asked_get_in_burst(b, st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+      sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+    }
+    let prev_sa = entry.station_accepted.unwrap_or(-1L)
+    if acc_n <= prev_sa { return sql::SqlResult::Ok(()) }
+    entry.station_accepted = Some(acc_n)
+    entry.pending = match entry.pending { Some(p) if p >= acc_n => Some(p); _ => Some(acc_n) }
+    entry.masked = true
+    read_asked_put_in_burst(b, st, thread, entry)
+  })
+}
+
+/// R17 P2-1 / P1-5: zero-copy per-batch deferred `soon` confirmed NULL-seq sig staging using `db.on_soon_settled`.
+fn StationEvents::stage_confirmed_null_sigs(self : StationEvents, thread : Int64, cm : Map[String, Map[String, Bool]]) -> Unit {
+  if !sig_set_non_empty(cm) { return }
+  let dst = match self.woke.pending_confirmed_null_sigs.get(thread) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); self.woke.pending_confirmed_null_sigs.set(thread, m); m } }
+  merge_confirmed_sigs_into(dst, cm)
+}
+
+fn StationEvents::ensure_soon_settled_hook(self : StationEvents) -> Unit {
+  self.woke.soon_confirmed_box.ensure_hook(self.db)
+}
+
+fn StationEvents::stage_pending_to_soon_confirmed_null_sigs(self : StationEvents) -> Unit {
+  if self.woke.pending_confirmed_null_sigs.length() == 0 { return }
+  self.ensure_soon_settled_hook()
+  let bid = self.db.soon_batch()
+  let box = self.woke.soon_confirmed_box
+  for th in self.woke.pending_confirmed_null_sigs.keys() {
+    if let Some(pm) = self.woke.pending_confirmed_null_sigs.get(th) {
+      if sig_set_non_empty(pm) {
+        let entry = box.entry_for(bid, self.station, th)
+        merge_confirmed_sigs_into(entry.null_sigs, pm)
+      }
+    }
+  }
+  self.woke.pending_confirmed_null_sigs.clear()
+}
+
+fn StationEvents::sync_soon_confirmed_null_sigs(self : StationEvents, notify : Bool = true) -> Unit {
+  let box = self.woke.soon_confirmed_box
+  if box.has_promoted {
+    let mut promoted_any = false
+    for k in box.promoted.keys() {
+      if let Some(entry) = box.promoted.get(k) {
+        if entry.station == self.station {
+          if sig_set_non_empty(entry.null_sigs) {
+            let dst = match self.woke.reads_confirmed_null_sigs.get(entry.thread) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); self.woke.reads_confirmed_null_sigs.set(entry.thread, m); m } }
+            merge_confirmed_sigs_into(dst, entry.null_sigs)
+            self.woke.dirty_confirmed_null_threads.set(entry.thread, true)
+            promoted_any = true
+          }
+          if let Some(rn) = entry.confirmed_read {
+            if rn > self.woke.reads_confirmed.get(entry.thread).unwrap_or(-1L) {
+              self.woke.reads_confirmed.set(entry.thread, rn)
+            }
+          }
+          if let Some(hw) = entry.confirmed_hw {
+            if hw > self.woke.seen_confirmed_high_water.get(entry.thread).unwrap_or(-1L) {
+              self.woke.seen_confirmed_high_water.set(entry.thread, hw)
+            }
+          }
+        }
+      }
+    }
+    if promoted_any && notify {
+      if let Some(cb) = self.woke.on_burst_committed { cb() }
+    }
+  }
+  if box.has_rolled_back && !self.db.has_soon_open() && !self.db.in_savepoint() && !self.db.in_soon_callback() {
+    for k in box.rolled_back.keys() {
+      if let Some((st, th)) = box.rolled_back.get(k) {
+        if st == self.station {
+          if !self.db.is_closed() {
+            match store::row_typed(self.db, "SELECT v FROM shared_mark WHERE station = ? AND kind = 'read' AND k = ? LIMIT 1", [sql::SqlParam::Text(st), sql::SqlParam::Text(th.to_string())], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+              sql::SqlResult::Ok(Some(v)) => match store::parse_strict_non_neg_i64_str(v) {
+                Some(rn) => self.woke.reads_confirmed.set(th, rn)
+                None => self.woke.reads_confirmed.remove(th)
+              }
+              _ => self.woke.reads_confirmed.remove(th)
+            }
+          } else {
+            self.woke.reads_confirmed.remove(th)
+          }
+          if self.woke.on_soon_rolled_back.is_none() {
+            box.rolled_back.remove(k)
+          }
+        }
+      }
+    }
+    box.has_rolled_back = box.rolled_back.length() > 0
+  }
+}
+
+/// R17 P1-5 / P2-3: zero-copy O(1) lookup for a single `(thread, id, sig)` across committed, pending, and active `soon` batches.
+fn StationEvents::confirmed_null_sig_matches(self : StationEvents, thread : Int64, id : String, sig : String) -> Bool {
+  self.sync_soon_confirmed_null_sigs(notify=false)
+  if let Some(m) = self.woke.reads_confirmed_null_sigs.get(thread) { if sig_set_contains(m, id, sig) { return true } }
+  if let Some(m) = self.woke.pending_confirmed_null_sigs.get(thread) { if sig_set_contains(m, id, sig) { return true } }
+  let box = self.woke.soon_confirmed_box
+  let rk = rr_thread_key_i64(self.station, thread)
+  if box.promoted.get(rk) is Some(entry) { if sig_set_contains(entry.null_sigs, id, sig) { return true } }
+  for bid in box.by_batch.keys() {
+    if let Some(bm) = box.by_batch.get(bid) {
+      if let Some(entry) = bm.get(rk) {
+        if sig_set_contains(entry.null_sigs, id, sig) { return true }
+      }
+    }
+  }
+  false
+}
+
+fn StationEvents::effective_confirmed_null_sigs_has(self : StationEvents, thread : Int64, id : String, sig : String) -> Bool {
+  self.confirmed_null_sig_matches(thread, id, sig)
+}
+
+fn StationEvents::effective_confirmed_null_sigs(self : StationEvents, thread : Int64) -> Option[Map[String, Map[String, Bool]]] {
+  self.sync_soon_confirmed_null_sigs(notify=false)
+  let c = self.woke.reads_confirmed_null_sigs.get(thread)
+  let p = self.woke.pending_confirmed_null_sigs.get(thread)
+  let box = self.woke.soon_confirmed_box
+  let rk = rr_thread_key_i64(self.station, thread)
+  let mut any_soon = false
+  if box.promoted.get(rk) is Some(e) { if sig_set_non_empty(e.null_sigs) { any_soon = true } }
+  for bid in box.by_batch.keys() {
+    if let Some(bm) = box.by_batch.get(bid) {
+      if let Some(e) = bm.get(rk) { if sig_set_non_empty(e.null_sigs) { any_soon = true; break } }
+    }
+  }
+  if c.is_none() && p.is_none() && !any_soon { return None }
+  if p.is_none() && !any_soon { return c }
+  let out : Map[String, Map[String, Bool]] = Map::new()
+  if let Some(m) = c { merge_confirmed_sigs_into(out, m) }
+  if let Some(e) = box.promoted.get(rk) { merge_confirmed_sigs_into(out, e.null_sigs) }
+  for bid in box.by_batch.keys() {
+    if let Some(bm) = box.by_batch.get(bid) {
+      if let Some(e) = bm.get(rk) { merge_confirmed_sigs_into(out, e.null_sigs) }
+    }
+  }
+  if let Some(m) = p { merge_confirmed_sigs_into(out, m) }
+  Some(out)
+}
+
+fn StationEvents::commit_pending_confirmed_null_sigs(self : StationEvents) -> Unit {
+  self.sync_soon_confirmed_null_sigs(notify=false)
+  if self.woke.pending_confirmed_null_sigs.length() == 0 { return }
+  for th in self.woke.pending_confirmed_null_sigs.keys() {
+    if let Some(pm) = self.woke.pending_confirmed_null_sigs.get(th) {
+      if sig_set_non_empty(pm) {
+        let dst = match self.woke.reads_confirmed_null_sigs.get(th) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); self.woke.reads_confirmed_null_sigs.set(th, m); m } }
+        merge_confirmed_sigs_into(dst, pm)
+        self.woke.dirty_confirmed_null_threads.set(th, true)
+      }
+    }
+  }
+  self.woke.pending_confirmed_null_sigs.clear()
+}
+
+fn StationEvents::discard_pending_confirmed_null_sigs(self : StationEvents) -> Unit {
+  self.woke.pending_confirmed_null_sigs.clear()
+}
+
+/// R15b: retry any in-memory `station_accepted` entries restored from `DeferredReadTerminals` that were absent from `meta`.
+fn ClientCore::retry_unpersisted_station_accepted_on_mount(
+  self : ClientCore,
+  accepted_seen : Map[String, Bool],
+  drain_stations : Map[String, Bool],
+  db0 : sql::Sql,
+) -> Unit {
+  if self.read_recovery.station_accepted.length() == 0 { return }
+  let pending : Array[(String, Int64, String, Int64)] = []
+  for rk_sa in self.read_recovery.station_accepted.keys() {
+    if accepted_seen.contains(rk_sa) { continue }
+    let sa = match self.read_recovery.station_accepted.get(rk_sa) { Some(n) => n; None => continue }
+    let sep = rk_sa.index_of("\u{01}")
+    if sep <= 0 { continue }
+    let st_sa = rk_sa.slice(0, sep)
+    let th_sa = match base_codec::parse_int64_str(rk_sa.slice(sep + 1, rk_sa.length())) { Some(v) => v; None => continue }
+    self.read_recovery.parked.set(rk_sa, th_sa)
+    match self.read_recovery.queued_target.get(rk_sa) { Some(q) if q >= sa => (); _ => self.read_recovery.queued_target.set(rk_sa, sa) }
+    self.read_recovery.asked.set(rk_sa, true)
+    pending.push((st_sa, th_sa, rk_sa, sa))
+    self.rr_enqueue_ready(st_sa, th_sa)
+    drain_stations.set(st_sa, true)
+  }
+  if !db0.is_read_only() && !db0.is_closed() {
+    for item in pending { let _ = self.rr_retry_accepted_local_commit(item.0, item.1, item.2, item.3) }
+  }
+}
+
+/// R15 P1-6: attempt immediate local SQL commit for every pending `station_accepted` before stop/switch.
+fn ClientCore::retry_all_station_accepted(self : ClientCore) -> Unit {
+  if self.read_recovery.station_accepted.length() == 0 || self.db.is_read_only() || self.db.is_closed() { return }
+  for rk in self.read_recovery.station_accepted.keys() {
+    let acc_n = match self.read_recovery.station_accepted.get(rk) { Some(n) => n; None => continue }
+    let sep = rk.index_of("\u{01}")
+    if sep <= 0 { continue }
+    let st = rk.slice(0, sep)
+    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => continue }
+    let _ = self.rr_retry_accepted_local_commit(st, th, rk, acc_n, quiet_teardown=true)
+  }
+}
+
+/// R15 P1-1 / R17 P2-2: shared residual unread row self-heal with explicit `HealOutcome::AuthStale` vs `SqlError`.
+fn ClientCore::heal_covered_residual_rows(
+  self : ClientCore,
+  st : String,
+  ws : String,
+  thread : Int64,
+  conf_heal_seq : Int64,
+  lo_heal_seq : Int64,
+  null_scope : NullRowScope,
+  keep : Bool,
+  from_attend : Bool,
+  defer_marks_push : Bool,
+  thread_rec : Option[store::ThreadRecord],
+  db0 : sql::Sql,
+  run_epoch0 : Int64,
+) -> HealOutcome {
+  let eff_heal_seq = if conf_heal_seq > lo_heal_seq { conf_heal_seq } else { lo_heal_seq }
+  if eff_heal_seq <= 0L || self.db.is_read_only() || self.db.is_closed() {
+    return HealOutcome::Healed(false, false, false, None, [], false)
+  }
+  let epoch0 = self.account_epoch
+  let auth_gen0 = self.auth.workspace_auth_gen(ws)
+  let still_owned = fn() -> Bool {
+    self.account_epoch == epoch0 && self.auth.workspace_auth_gen(ws) == auth_gen0 && physical_equal(db0, self.db) && self.run_epoch == run_epoch0
+  }
+  let pre_probe_guard = self.capture_heal_guard()
+  let (stale_ids, had_blank_id) = match self.stale_unread_ids_with_shared(st, thread, eff_heal_seq) {
+    sql::SqlResult::Err(e) => return if !still_owned() { HealOutcome::AuthStale } else { HealOutcome::SqlError(e) }
+    sql::SqlResult::Ok(pair) => pair
+  }
+  if !still_owned() { return HealOutcome::AuthStale }
+  let has_stale_rows = stale_ids.length() > 0 || had_blank_id
+  if !has_stale_rows {
+    return HealOutcome::Healed(true, false, false, pre_probe_guard, [], false)
+  }
+  if self.db.has_soon_open() && !self.db.in_savepoint() {
+    match self.db.flush_soon() {
+      sql::SqlResult::Ok(()) => ()
+      sql::SqlResult::Err(e) => {
+        if !still_owned() { return HealOutcome::AuthStale }
+        if !self.in_outer_tx() { return HealOutcome::SqlError(e) }
+      }
+    }
+    if !still_owned() { return HealOutcome::AuthStale }
+  }
+  if self.in_outer_tx() {
+    return HealOutcome::Healed(false, true, false, None, [], true)
+  }
+  let stale_records : Array[(store::ChatRecord, base_codec::Json)] = []
+  let in_i32 = thread >= -2147483648L && thread <= 2147483647L
+  if keep && self.inbox_feature_enabled() && stale_ids.length() > 0 {
+    let keys : Array[(String, Int, String)] = []
+    for id in stale_ids { keys.push((st, 0, id)) }
+    if keys.length() > 0 {
+      let fetched = match store::get_chats_by_keys(self.db, keys) {
+        sql::SqlResult::Err(e) => return if !still_owned() { HealOutcome::AuthStale } else { HealOutcome::SqlError(e) }
+        sql::SqlResult::Ok(m) => m
+      }
+      if !still_owned() { return HealOutcome::AuthStale }
+      for k in keys {
+        match fetched.get(st + "\u{1}0\u{1}" + k.2) {
+          Some(rec) => {
+            if let base_codec::JsonParseResult::Ok(raw) = base_codec::json_parse(rec.json) {
+              // R18b P2-1: under `OnlyRow`/`NoneRow`, exclude unselected NULL-seq siblings from inbox `kept`.
+              let is_null_seq = match base_codec::json_get(raw, "last") {
+                Some(l) => match j_opt_u64(l, "seq") { Some(s) if s > 0L => false; _ => true }
+                None => true
+              }
+              let keep_row = match null_scope {
+                NullRowScope::AllThread => true
+                NullRowScope::OnlyRow(rid) => !is_null_seq || rec.id == rid
+                NullRowScope::NoneRow => !is_null_seq
+              }
+              if keep_row { stale_records.push((rec, raw)) }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  self.ensure_search_chat_observer()
+  let before = self.chat_gen_now()
+  let post_heal_guard : Array[Option[store::DbGuard]] = [None]
+  let heal_conf_sigs : Array[Map[String, Map[String, Bool]]] = [Map::new()]
+  let heal_lo_sigs : Array[Map[String, Map[String, Bool]]] = [Map::new()]
+  let lo_rows_saved = [false]
+  let rk = rr_thread_key_i64(st, thread)
+  let auth_lost = [false]
+  let heal_step = fn(b : sql::Burst) -> sql::SqlResult[store::ChatUnreadCleared] {
+    if !still_owned() || !physical_equal(db0, b.db) || b.db.is_read_only() || b.db.is_closed() {
+      if !still_owned() { auth_lost[0] = true }
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
+    }
+    let (me, vid, selves) = match self.shared_viewer_identity_in_burst(b, st) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(triple) => triple }
+    let eff_floor = match confirmed_read_floor_in_burst(b, st, thread, conf_heal_seq) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(f) => f }
+    let plan = match collect_covered_unread_in_burst(b, st, thread, eff_heal_seq, ReadCoverageMode::OptimisticClick(eff_floor, eff_floor), me, selves, null_scope=null_scope, viewer_id=vid) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+    let cleared = match clear_covered_plan_in_burst(b, st, thread, eff_heal_seq, plan, materialize_null=false) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(c) => c }
+    let conf_null_rows : Array[ReadAskedRow] = []
+    let lo_extra_rows : Array[ReadAskedRow] = []
+    for r in plan.legacy_rows {
+      let is_unconfirmed_by_lo = lo_heal_seq > conf_heal_seq && (match r.last_seq { Some(ls) => ls > conf_heal_seq; None => true })
+      if is_unconfirmed_by_lo {
+        lo_extra_rows.push(r)
+      } else if r.last_seq.is_none() {
+        conf_null_rows.push(r)
+      }
+    }
+    if conf_null_rows.length() > 0 {
+      match record_heal_null_seq_in_burst(b, st, thread, conf_heal_seq, false, conf_null_rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok((cs, _)) => heal_conf_sigs[0] = cs
+      }
+    }
+    if lo_extra_rows.length() > 0 {
+      lo_rows_saved[0] = true
+      match record_heal_null_seq_in_burst(b, st, thread, lo_heal_seq, true, lo_extra_rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok((_, ls)) => heal_lo_sigs[0] = ls
+      }
+    } else if lo_heal_seq > conf_heal_seq && plan.shared_ids.length() > 0 {
+      lo_rows_saved[0] = true
+      let entry = match read_asked_get_in_burst(b, st, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+        sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+        sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+      }
+      entry.local_only = match entry.local_only { Some(old) if old >= lo_heal_seq => Some(old); _ => Some(lo_heal_seq) }
+      entry.masked = true
+      if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, st, thread, entry) { return sql::SqlResult::Err(e) }
+    }
+    if !still_owned() || !physical_equal(db0, b.db) || b.db.is_read_only() || b.db.is_closed() {
+      if !still_owned() { auth_lost[0] = true }
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
+    }
+    sql::SqlResult::Ok(cleared)
+  }
+  let after_ok = fn(cleared : store::ChatUnreadCleared) -> Unit {
+    if still_owned() {
+      if sig_set_non_empty(heal_conf_sigs[0]) { self.set_confirmed_null_sigs_core(st, thread, heal_conf_sigs[0]); self.sync_thread_read_overlay(st, thread); rr_track_thread(self.read_recovery, st, thread) }
+      if sig_set_non_empty(heal_lo_sigs[0]) { self.set_local_only_sigs(st, thread, heal_lo_sigs[0]); self.sync_thread_read_overlay(st, thread); rr_track_thread(self.read_recovery, st, thread) }
+      if lo_rows_saved[0] {
+        self.read_recovery.local_only_reads.set(rk, match self.read_recovery.local_only_reads.get(rk) { Some(old) if old >= lo_heal_seq => old; _ => lo_heal_seq })
+        self.read_recovery.asked.set(rk, true)
+        self.sync_thread_read_overlay(st, thread)
+        rr_track_thread(self.read_recovery, st, thread)
+      }
+      self.opened_over_unread(st, cleared, before, thread=if in_i32 { Some(thread.to_int()) } else { None })
+      post_heal_guard[0] = self.capture_heal_guard()
+    }
+  }
+  let heal_res = self.inbox_auto_keep_records_with_tx(
+    st,
+    thread,
+    stale_records,
+    heal_step,
+    seq=Some(eff_heal_seq),
+    only_if_marked=true,
+    from_attend=from_attend,
+    defer_marks_push=defer_marks_push,
+    keep=keep,
+    after_tx=Some(after_ok),
+    immediate=true,
+  )
+  let (cleared, kept_ids) = match heal_res {
+    sql::SqlResult::Err(e) => return if auth_lost[0] || !still_owned() { HealOutcome::AuthStale } else { HealOutcome::SqlError(e) }
+    sql::SqlResult::Ok(pair) => pair
+  }
+  if !still_owned() { return HealOutcome::AuthStale }
+  let mut healed = false
+  let merged_ids : Array[String] = []
+  if cleared.changed > 0 || cleared.legacy > 0 {
+    healed = true
+    for id in kept_ids { if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) } }
+    for id in stale_ids { if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) } }
+    let refresh_ids : Array[String] = if had_blank_id || merged_ids.length() == 0 { [] } else { merged_ids }
+    self.mark_thread_rows_dirty_i64(st, thread)
+    self.tell_rows_read_i64(st, thread, known_thread=if in_i32 { Some(thread_rec) } else { None })
+    self.push_read_affected_subs_i64(st, ws, thread=thread, known_ids=Some(refresh_ids))
+    if !still_owned() { return HealOutcome::AuthStale }
+  }
+  HealOutcome::Healed(true, true, healed, post_heal_guard[0], merged_ids, false)
+}
+
+/// R18b P2-1 / R19 P2-2: fetch live rows covered by `(st, thread, null_scope)` for atomic inbox keeping on `Int64` threads.
+/// Reuses `shared_sidecar.said` effective seq (`said.other` for viewer-authored) matching `collect_covered_unread_in_burst`.
+/// Returns `Ok([])` with 0 SQL when `keep == false` or `experimental.inbox` is OFF.
+fn ClientCore::inbox_keep_records_for_scope(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  null_scope : NullRowScope,
+  max_seq : Option[Int64] = None,
+) -> sql::SqlResult[Array[(store::ChatRecord, base_codec::Json)]] {
+  if !self.inbox_feature_enabled() || self.db.is_closed() { return sql::SqlResult::Ok([]) }
+  let (ids, _) = match store::get_chat_ids_by_thread_checked_i64(self.db, st, thread) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => p
+  }
+  if ids.length() == 0 { return sql::SqlResult::Ok([]) }
+  let keys : Array[(String, Int, String)] = []
+  for id in ids { keys.push((st, 0, id)) }
+  let fetched = match store::get_chats_by_keys(self.db, keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let shared_seq_by_id : Map[String, Int64] = Map::new()
+  match store::rows_typed(
+    self.db,
+    SHARED_THREAD_ROWS_SQL,
+    [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Ok(srows) if srows.length() > 0 => {
+      let (me, selves) = match shared_rows_viewer(self.db, st) {
+        sql::SqlResult::Ok(Some(v)) => (v.me, v.selves)
+        _ => match self.station_events(st) {
+          Some(ev) => match ev.shared_viewer { Some(v) => (v.me, v.selves); None => (ev.answered_as(), []) }
+          None => (self.events.viewer_email, [])
+        }
+      }
+      for sr in srows {
+        shared_seq_by_id.set(sr.0, shared_said_unread_seq(shared_object_of_text(sr.1), me, selves, viewer_id=self.viewer_marks.sub))
+      }
+    }
+    sql::SqlResult::Err(e) if !e.to_string().contains("no such table") => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let out : Array[(store::ChatRecord, base_codec::Json)] = []
+  for id in ids {
+    if let Some(rec) = fetched.get(st + "\u{1}0\u{1}" + id) {
+      if let base_codec::JsonParseResult::Ok(raw) = base_codec::json_parse(rec.json) {
+        let eff_seq_opt : Option[Int64] = match shared_seq_by_id.get(rec.id) {
+          Some(ss) if ss > 0L => Some(ss)
+          Some(_) => None
+          None => match base_codec::json_get(raw, "last") {
+            Some(l) => match j_opt_u64(l, "seq") { Some(s) if s > 0L => Some(s); _ => None }
+            None => None
+          }
+        }
+        let seq_ok = match (eff_seq_opt, max_seq) {
+          (Some(ls), Some(ms)) => ls <= ms
+          _ => true
+        }
+        let scope_ok = match (shared_seq_by_id.contains(rec.id), eff_seq_opt) {
+          (true, _) => true
+          (false, Some(_)) => true
+          (false, None) => match null_scope {
+            NullRowScope::AllThread => true
+            NullRowScope::OnlyRow(rid) => rec.id == rid
+            NullRowScope::NoneRow => false
+          }
+        }
+        if seq_ok && scope_ok { out.push((rec, raw)) }
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// R19b: flush `workspaceMarks` (and failure-changed chat topics) deferred by `run_read_asked_with_keep_tx`
+/// once the caller finishes installing in-memory read state, even when `asked_ids`/`cleared_ids` is empty.
+fn ClientCore::flush_deferred_inbox_read_push(self : ClientCore, defer_marks_push : Bool) -> Unit {
+  if defer_marks_push || self.inbox_memo.defer_marks_push { return }
+  if self.inbox_memo.pending_marks_push {
+    self.inbox_memo.pending_marks_push = false
+    self.push_topic_changes("workspaceMarks")
+  }
+  if self.inbox_memo.pending_failure_push {
+    self.inbox_memo.pending_failure_push = false
+    for name in ["chat", "chats", "chatRow"] { self.push_topic_changes(name) }
+  }
+}
+
+fn ClientCore::run_read_asked_with_keep_tx(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  n : Int64,
+  persist_target : Bool,
+  null_scope : NullRowScope,
+  keep_inbox : Option[(Bool, Bool)],
+  body : (sql::Burst) -> sql::SqlResult[(Bool, Array[String])],
+) -> sql::SqlResult[(Bool, Array[String])] {
+  match keep_inbox {
+    None => self.run_read_asked_tx(persist_target, body)
+    Some((from_attend, _defer_marks_push)) => {
+      let recs = match self.inbox_keep_records_for_scope(st, thread, null_scope, max_seq=Some(n)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) => xs
+      }
+      if recs.length() == 0 { return self.run_read_asked_tx(persist_target, body) }
+      // R19 P1-3: always defer synchronous `workspaceMarks`/`inbox` pushes inside the tx wrapper
+      // so callers finish installing `parked`/`queued_target`/`held_reads`/`waiters` before notifying subs.
+      match self.inbox_auto_keep_records_with_tx(
+        st, thread, recs, body,
+        seq=Some(n), only_if_marked=true, from_attend=from_attend,
+        defer_marks_push=true, keep=true, immediate=persist_target,
+      ) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(((ok, cleared_ids), kept_ids)) => {
+          let merged = cleared_ids.copy()
+          for id in kept_ids { if id.length() > 0 && !merged.contains(id) { merged.push(id) } }
+          sql::SqlResult::Ok((ok, merged))
+        }
+      }
+    }
+  }
+}
+
+/// R15 P1-2 / R15b: resolve a unique consistent active focused `chat.session` for `(st, thread)` on stream reconnect.
+fn ClientCore::unique_focused_chat_session(self : ClientCore, st : String, thread : Int64) -> Option[String] {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let mut uniq_sess : Option[String] = None
+  let mut match_cnt = 0
+  for f in self.focus_windows_all() {
+    if f.visible && f.focused && self.focus_window_matches_chat(f, st, canon, thread, None) {
+      match_cnt += 1
+      let cs_opt = match f.chat { Some(c) => match c.session { Some(cs) if cs.length() > 0 => Some(cs); _ => None }; None => None }
+      match cs_opt {
+        None => return None
+        Some(cs) => match uniq_sess {
+          None => uniq_sess = Some(cs)
+          Some(prev) => if prev != cs { return None }
+        }
+      }
+    }
+  }
+  if match_cnt > 0 { uniq_sess } else { None }
+}
+
+fn ClientCore::persist_reads_on_stop(self : ClientCore) -> Unit {
+  self.cancel_all_read_backoffs()
+  self.retry_all_station_accepted()
+  self.flush_pending_read_terminals()
+  let targets : Map[String, (String, Int64, Int64)] = Map::new()
+  let all_stop : Map[String, (String, Int64, Int64)] = Map::new()
+  let record = fn(rk : String, n : Int64) -> Unit {
+    let sep = rk.index_of("\u{01}")
+    if sep <= 0 { return }
+    let st = rk.slice(0, sep)
+    if self.read_thread_blocked_by_terminal(st, rk) { return }
+    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => return }
+    match all_stop.get(rk) { Some((_, _, prev)) if prev >= n => (); _ => all_stop.set(rk, (st, th, n)) }
+    if self.read_recovery.station_accepted.contains(rk) || self.read_recovery.persisted_pending.get(rk).unwrap_or(-1L) < n || self.read_recovery.pending_local_only_persist.contains(rk) || self.read_recovery.pending_rl_persist.contains(rk) || self.read_recovery.local_persist_fibers.get(rk).is_some() {
+      match targets.get(rk) { Some((_, _, prev)) if prev >= n => (); _ => targets.set(rk, (st, th, n)) }
+    }
+  }
+  for rk in self.read_recovery.in_flight.keys() { if let Some((_, n)) = self.read_recovery.in_flight.get(rk) { record(rk, n) } }
+  for rk in self.read_recovery.held_reads.keys() { if let Some(n) = self.read_recovery.held_reads.get(rk) { record(rk, n) } }
+  for rk in self.read_recovery.queued_target.keys() { if let Some(n) = self.read_recovery.queued_target.get(rk) { record(rk, n) } }
+  for rk in self.read_recovery.station_accepted.keys() { if let Some(n) = self.read_recovery.station_accepted.get(rk) { record(rk, n) } }
+  let persisted = if targets.length() == 0 { true } else if !self.db.is_closed() && !self.db.is_read_only() {
+    match self.read_asked_batch_persist(targets) { sql::SqlResult::Ok(ok) => ok; sql::SqlResult::Err(_) => false }
+  } else { false }
+  if persisted {
+    for rk in all_stop.keys() {
+      if let Some((_, _, t)) = all_stop.get(rk) {
+        let ready = self.take_read_waiters_up_to(rk, t)
+        deliver_read_waiters(ready, Ok(t), waiting=true)
+      }
+    }
+  }
+}
+
+/// R13b: when `thread` row is absent, check durable `shared_mark('read', th)` so repeated SSE `read(n)` stays `strict_null`.
+fn shared_mark_was_past_in_burst(b : sql::Burst, station : String, thread : Int64, n : Int64) -> Bool {
+  match store::row_typed(
+    b.db,
+    "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?",
+    [sql::SqlParam::Text(station), sql::SqlParam::Text("read"), sql::SqlParam::Text(thread.to_string())],
+    fn(r : sql::SqlRow) -> String { r.col_text(0) },
+  ) {
+    sql::SqlResult::Ok(Some(v)) => match base_codec::parse_int64_str(v) {
+      Some(m) => m >= n.to_int64()
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn read_row_target_parse_strict(j : Option[base_codec::Json]) -> Option[ReadRowTarget] {
+  match j {
+    None | Some(base_codec::Json::Null) => Some(ReadRowTarget::ThreadOnly)
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 2 => match (xs[0], xs[1]) {
+      (base_codec::Json::Str("i"), base_codec::Json::Str(id)) if id.length() > 0 => Some(ReadRowTarget::ExplicitId(id))
+      (base_codec::Json::Str("s"), base_codec::Json::Str(s)) if s.length() > 0 => Some(ReadRowTarget::UniqueSession(s))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn read_msg_fp_json(fp : ReadMsgFp) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int64(fp.src_n)),
+    ("ts", base_codec::json_str(fp.ts)),
+    ("a", base_codec::json_str(fp.author)),
+    ("ck", base_codec::json_str(fp.client_key)),
+    ("k", base_codec::json_str(fp.kind)),
+    ("at", base_codec::json_int64(fp.at)),
+    ("tg", base_codec::json_str(fp.target)),
+    ("th", base_codec::json_str(fp.text_hash)),
+  ]
+  if fp.target_ts.length() > 0 { fs.push(("tts", base_codec::json_str(fp.target_ts))) }
+  if fp.target_ck.length() > 0 { fs.push(("tck", base_codec::json_str(fp.target_ck))) }
+  base_codec::json_obj(fs)
+}
+
+fn read_msg_fp_parse(j : base_codec::Json) -> Option[ReadMsgFp] {
+  match j {
+    base_codec::Json::Obj(_) => {
+      let src_n = match base_codec::json_get(j, "n") {
+        Some(v) => match parse_exact_non_neg_i64(v) { Some(n) => n; None => return None }
+        None => return None
+      }
+      let th = match base_codec::json_get(j, "th") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => fp_text_hash(j_str(j, "t"))
+      }
+      Some(ReadMsgFp::{
+        src_n,
+        ts: j_str(j, "ts"),
+        author: j_str(j, "a"),
+        client_key: j_str(j, "ck"),
+        kind: j_str(j, "k"),
+        at: j_opt_int64(j, "at").unwrap_or(0L),
+        target: j_str(j, "tg"),
+        text_hash: th,
+        target_ts: j_str(j, "tts"),
+        target_ck: j_str(j, "tck"),
+      })
+    }
+    _ => None
+  }
+}
+
+fn read_moved_json(r : ReadMovedRecord) -> String {
+  let cs : Array[base_codec::Json] = []
+  for item in r.clicked_sigs {
+    cs.push(base_codec::json_arr([base_codec::json_str(item.0), base_codec::json_str(item.1), base_codec::json_int64(item.2)]))
+  }
+  let ls : Array[base_codec::Json] = []
+  for item in r.local_only_sigs {
+    ls.push(base_codec::json_arr([base_codec::json_str(item.0), base_codec::json_str(item.1)]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ss", base_codec::json_str(r.src_st)),
+    ("st", base_codec::json_int64(r.src_th)),
+    ("ds", base_codec::json_str(r.dest_st)),
+    ("dt", match r.dest_th { Some(d) => base_codec::json_int64(d); None => base_codec::json_null() }),
+    ("se", base_codec::json_str(r.session)),
+    ("p", match r.pending_n { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
+    ("l", match r.local_only_n { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
+    ("rt", read_row_target_json(r.row_target)),
+    ("au", base_codec::json_bool(r.auto)),
+    ("kp", base_codec::json_bool(r.keep)),
+    ("pr", base_codec::json_bool(r.platform_reusable)),
+  ]
+  if cs.length() > 0 { fields.push(("cs", base_codec::json_arr(cs))) }
+  if ls.length() > 0 { fields.push(("ls", base_codec::json_arr(ls))) }
+  if let Some(fp) = r.src_fp { fields.push(("fp", read_msg_fp_json(fp))) }
+  if let Some(lfp) = r.local_only_fp { fields.push(("lfp", read_msg_fp_json(lfp))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// Strict parser: rejects `rm:*` records missing both `p` and `l`, malformed `rt`/`cs`/`ls`, or mismatched `fp.src_n` (P2-4).
+fn read_moved_parse(raw : String) -> Option[ReadMovedRecord] {
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let src_st = j_str(j, "ss")
+  let dest_st = j_str(j, "ds")
+  let src_th = match base_codec::json_get(j, "st") {
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(n) if n > 0L => n; _ => return None }
+    None => return None
+  }
+  if src_st.length() == 0 || dest_st.length() == 0 { return None }
+  let dest_th = match base_codec::json_get(j, "dt") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(n) if n > 0L => Some(n); _ => return None }
+  }
+  let pending_n = match base_codec::json_get(j, "p") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(n) => Some(n); None => return None }
+  }
+  let local_only_n = match base_codec::json_get(j, "l") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(n) => Some(n); None => return None }
+  }
+  if pending_n.is_none() && local_only_n.is_none() { return None }
+  let row_target = match read_row_target_parse_strict(base_codec::json_get(j, "rt")) {
+    Some(rt) => rt
+    None => return None
+  }
+  let clicked_sigs : Array[(String, String, Int64)] = []
+  match base_codec::json_get(j, "cs") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Arr(ps) if ps.length() == 3 => match (ps[0], ps[1], parse_exact_non_neg_i64(ps[2])) {
+            (base_codec::Json::Str(id), base_codec::Json::Str(s), Some(cn)) if id.length() > 0 && s.length() > 0 => clicked_sigs.push((id, s, cn))
+            _ => return None
+          }
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  let local_only_sigs : Array[(String, String)] = []
+  match base_codec::json_get(j, "ls") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Arr(ps) if ps.length() == 2 => match (ps[0], ps[1]) {
+            (base_codec::Json::Str(id), base_codec::Json::Str(s)) if id.length() > 0 && s.length() > 0 => local_only_sigs.push((id, s))
+            _ => return None
+          }
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  let src_fp = match base_codec::json_get(j, "fp") {
+    None | Some(base_codec::Json::Null) => None
+    Some(fp_j) => match read_msg_fp_parse(fp_j) { Some(f) => Some(f); None => return None }
+  }
+  let local_only_fp = match base_codec::json_get(j, "lfp") {
+    None | Some(base_codec::Json::Null) => None
+    Some(fp_j) => match read_msg_fp_parse(fp_j) { Some(f) => Some(f); None => return None }
+  }
+  if let (Some(fp), Some(pn)) = (src_fp, pending_n) { if fp.src_n != pn { return None } }
+  if let (Some(lfp), Some(ln)) = (local_only_fp, local_only_n) { if lfp.src_n != ln { return None } }
+  Some(ReadMovedRecord::{
+    src_st, src_th, dest_st, dest_th,
+    session: j_str(j, "se"),
+    pending_n, local_only_n,
+    row_target,
+    auto: j_bool(j, "au"),
+    keep: match base_codec::json_get(j, "kp") { Some(base_codec::Json::Bool(b)) => b; _ => true },
+    clicked_sigs, local_only_sigs,
+    platform_reusable: j_bool(j, "pr"),
+    src_fp,
+    local_only_fp,
+  })
+}

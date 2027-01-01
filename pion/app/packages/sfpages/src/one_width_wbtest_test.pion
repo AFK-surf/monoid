@@ -810,7 +810,7 @@ test "a workspace's vault locked as Bitwarden is asked from a sign-in's card, th
 ///|
 test "Bitwarden asked from a sign-in's card for the site's logins, or none being there for all it has, then that called off, or signed in on the screen instead: what it says after is not taken" {
   let asks = signin_post_with(more=collections::ordered_map_from_array([("origin", settings::str("https://github.com")), ("farview", codec::Json::False)]))
-  let trouble = fn(code : String) { Err(settings::obj([("code", settings::str(code))])) }
+  let trouble = fn(code : String) -> Result[codec::Json, codec::Json] { Err(settings::obj([("code", settings::str(code))])) }
   for instead in ["取消登录", "在画面中登录"] {
     for all in [false, true] {
       let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
@@ -1275,7 +1275,7 @@ test "what a tool said, read whole, and what failed of a notice: 复制, then �
     sf::set_language(Some(lang))
     t.run_for(ui::move_most_ms)
     t
-  }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"), at=.Start)
+  }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"))
   sf::set_language(Option::None)
   sf::presenters_reset()
   steps_reset()

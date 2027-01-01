@@ -171,28 +171,73 @@ fn apply_quoted_context_in_tx(
   quoted_ts : String,
   quoted_text : String,
   quoted_files_json : String,
+  exclude_n~ : Int64 = 0L,
 ) -> Result[(String, String), sql_db::SqlError] {
   let mut final_text = text
   let mut final_files_json = files_json
   if quoted_ts != "" && (quoted_text != "" || quoted_files_json != "") {
     let has_quoted = station_store::message_number_at(t, tid, quoted_ts)?
-    let already_quoted = t.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts)])?
-    if has_quoted.is_none() && already_quoted.is_none() {
+    if has_quoted.is_none() {
       if quoted_text != "" {
         let block = "> " + quoted_text.replace("\n", "\n> ")
-        final_text = if final_text != "" { block + "\n\n" + final_text } else { block }
+        let block_prefix = block + "\n\n"
+        let tid_j = sql_db::int64_to_json(tid)
+        let mut already_quoted = false
+        for qr in t.all(
+          "SELECT DISTINCT CASE WHEN kind='message' THEN n ELSE COALESCE(target,0) END AS msg_n FROM entries WHERE thread=?1 AND quotes=?2",
+          [tid_j, base_codec::json_str(quoted_ts)],
+        )? {
+          let mn = int_column(qr, "msg_n")
+          if mn <= 0L || (exclude_n > 0L && mn == exclude_n) { continue }
+          let mn_j = sql_db::int64_to_json(mn)
+          let qt = match last_edit(t, tid_j, mn_j)? {
+            Some(le) => text_column(le, "text")
+            None => match t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, mn_j])? {
+              Some(om) => text_column(om, "text")
+              None => ""
+            }
+          }
+          if qt == block || qt.starts_with(block_prefix) { already_quoted = true; break }
+        }
+        if !already_quoted {
+          final_text = if final_text != "" { block_prefix + final_text } else { block }
+        }
       }
       if quoted_files_json != "" {
-        // P2 (R7): deduplicate ONLY parent-quoted attachments by (thread, file_id);
-        // explicit attachments on new messages are always recorded per entry (store.ts:3745).
         let combined : Array[base_codec::Json] = []
         match base_codec::json_parse(quoted_files_json) {
           Ok(Arr(xs)) => {
             for x in xs {
-              let qfid = field(x, "id").trim()
+              let raw_id = field(x, "id").trim()
+              let raw_url = field(x, "url").trim()
+              let raw_ref = field(x, "ref").trim()
+              let raw_handle = field(x, "mediaHandle").trim()
+              let eff_raw_id = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
+              let eff_url = if raw_url != "" {
+                raw_url
+              } else if raw_handle != "" && raw_ref != "" {
+                "plugin-handle:" + raw_handle + "|ref:" + raw_ref
+              } else if raw_handle != "" {
+                "plugin-handle:" + raw_handle
+              } else if raw_ref != "" {
+                "plugin-media:" + raw_ref
+              } else {
+                ""
+              }
+              let qfid = deferred_file_effective_id(eff_raw_id, eff_url)
               if qfid == "" { continue }
-              let dup = t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])?
-              if dup.is_none() { combined.push(x) }
+              let is_dup = if (eff_raw_id == "" || eff_raw_id.starts_with("url:")) && eff_url != "" {
+                let in_name = optional(field(x, "name")).unwrap_or("file")
+                let in_size = handoff_json_i64(x, "size", 0L)
+                let mut found = false
+                for dr in t.all("SELECT name, size FROM deferred_files WHERE thread=?1 AND url=?2", [sql_db::int64_to_json(tid), base_codec::json_str(eff_url)])? {
+                  if handoff_connect_deferred_same_class_compatible(in_name, in_size, text_column(dr, "name"), int_column(dr, "size")) { found = true; break }
+                }
+                found
+              } else {
+                t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])?.is_some()
+              }
+              if !is_dup { combined.push(x) }
             }
           }
           _ => ()
@@ -533,6 +578,7 @@ fn handle_group_inbound_message(
     }
     let targets : Array[String] = if wanted { [target_key] } else { [] }
     let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
+    if quoted_ts != "" && final_text != text { handoff_connect_mark_qprefix_from_text_in_tx(t, tid, entry_n, quoted_ts, final_text)? }
     for k in targets { delivered.push(k) }
     insert_group_deferred_files_in_tx(t, tid, entry_n, final_files_json)?
     moved = tid
@@ -573,8 +619,10 @@ fn dispatch_group_local_inbound_cb(
     is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
@@ -636,8 +684,10 @@ fn dispatch_group_local_edit(
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
@@ -681,8 +731,10 @@ fn dispatch_group_local_stop(
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
     Handled => Ok("ok")
@@ -776,12 +828,12 @@ fn group_notify_live(
 ) -> Unit {
   let row_res = if thread_id > 0L {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, t.links, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'plugin:%') LIMIT 1",
       [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), base_codec::json_str(home_ws)],
     )
   } else {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') ORDER BY m.joined_at DESC LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, t.links, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'plugin:%') ORDER BY m.joined_at DESC LIMIT 1",
       [base_codec::json_str(session_key), base_codec::json_str(home_ws)],
     )
   }
@@ -789,16 +841,33 @@ fn group_notify_live(
     Ok(Some(r)) => {
       let surface = text_column(r, "surface")
       let space = text_column(r, "channel")
-      let thread_ts = text_column(r, "thread_ts")
+      let raw_thread_ts = text_column(r, "thread_ts")
+      let thread_ts = if surface.starts_with("plugin:") {
+        let link_tid = station_store::thread_links_plugin_thread_id(text_column(r, "links"))
+        if link_tid != "" { link_tid } else { raw_thread_ts }
+      } else {
+        raw_thread_ts
+      }
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
+      let eff_trigger_ts = if surface.starts_with("plugin:") {
+        match trigger_ts {
+          Some(ts) if is_plugin_fallback_msg_ts(ts) => {
+            let ext = station_store::thread_links_external_msg_id(text_column(r, "links"), ts)
+            if ext != "" { Some(ext) } else { Some("") }
+          }
+          other => other
+        }
+      } else {
+        trigger_ts
+      }
       if space != "" && connect_id != "" {
-        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:") || surface.starts_with("telegram:")) {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:") || surface.starts_with("telegram:") || surface.starts_with("plugin:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
-          match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
+          match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, eff_trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {
           let topic = host_connects::group_topic_of_thread(space, thread_ts)
-          let _ = bridge.notify_live(connect_id, eff_ws, space, topic, status_text, trigger_ts)
+          let _ = bridge.notify_live(connect_id, eff_ws, space, topic, status_text, eff_trigger_ts)
         }
       }
     }

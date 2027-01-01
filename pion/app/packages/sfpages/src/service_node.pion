@@ -1141,11 +1141,12 @@ fn service_chat_under(station : String) -> Option[sfbase::ChatRef] {
 /// `back_label`: what back says where it is not the page's (a window of its own's: 移回主窗口); `window`: 在新窗口打开 in its
 /// bar while it says so.
 pub fn service_page_node(v : view::View, src : sfbase::Source, station : String, job : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double, back_label? : () -> String, window? : () -> Option[() -> Unit], back_to_main? : () -> Unit) -> Unit {
-  let found = fn() { src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().snapshot() }
+  let found = fn() { src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().snapshot() }
+  let job_of = fn() { sfbase::job_view_of(found().value) }
   let name = fn() {
-    match settings::text(found().value, "name") {
-      "" => sfbase::svc("android-chat.preview.service")
-      n => n
+    match job_of() {
+      Some(j) => if j.name == "" { sfbase::svc("android-chat.preview.service") } else { j.name }
+      None => sfbase::svc("android-chat.preview.service")
     }
   }
   v
@@ -1158,11 +1159,10 @@ pub fn service_page_node(v : view::View, src : sfbase::Source, station : String,
   // what it shows: 0 read, 1 not found, 2 stopped, 3 up
   let state = fn() {
     let f = found()
-    let j = f.value
-    match (j, f.error) {
-      (None, Some(_)) | (Some(.Null), Some(_)) => 1
-      (None, _) | (Some(.Null), _) => 0
-      _ => if settings::number(j, "port").to_int() > 0 && settings::flag(j, "open") { 3 } else { 2 }
+    match (job_of(), f.error) {
+      (None, Some(_)) => 1
+      (None, _) => 0
+      (Some(j), _) => if j.port.unwrap_or(0L) > 0L && j.open == Some(true) { 3 } else { 2 }
     }
   }
   v.pick(at_once=true, state, fn(b, what) {
@@ -1174,18 +1174,15 @@ pub fn service_page_node(v : view::View, src : sfbase::Source, station : String,
         sfbase::service_stopped(station, job)
         let chat = signals::untracked(fn() { service_chat_under(station) })
         service_down_node(b, fn() {
-          sf::t(if settings::text(found().value, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
+          let failed = match job_of() { Some(j) => j.state == "failed"; None => false }
+          sf::t(if failed { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
         }, fn() { sf::t("web-pages.service.startsAgain") }, name, chat, on_back)
       }
       _ =>
       service_view_node(b, src, station, job, fn() {
-        let j = found().value
-        ServiceNow::{
-          port: settings::number(j, "port").to_int(),
-          name: name(),
-          restarting: settings::text(j, "state") == "exited",
-          restarts: settings::number(j, "restarts").to_int(),
-          session: settings::text(j, "session"),
+        match job_of() {
+          Some(j) => ServiceNow::{ port: j.port.unwrap_or(0L).to_int(), name: name(), restarting: j.state == "exited", restarts: j.restarts.to_int(), session: j.session }
+          None => ServiceNow::{ port: 0, name: name(), restarting: false, restarts: 0, session: "" }
         }
       }, fn() { b.window_w() }, loc="src/sfpages/service_node.pion@stillfail")
     }
@@ -1290,7 +1287,7 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
     if held {
       let name = fn() {
         match p {
-          .Service(station, job) => settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name")
+          .Service(station, job) => match sfbase::job_view_of(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value) { Some(j) => j.name; None => "" }
           _ => ""
         }
       }
@@ -1322,7 +1319,10 @@ pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Pag
   match p {
     .Service(station, job) => {
       // (its title the job's name, as the core says it)
-      let name = fn() { settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name") }
+      let name = fn() {
+        let params = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])
+        match sfbase::job_view_of(src.topic("job", params).get().value) { Some(j) => j.name; None => "" }
+      }
       v.reacts(name, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })
       service_page_node(v, src, station, job, back, top, fn() { 0.0 }, back_to_main=back)
     }

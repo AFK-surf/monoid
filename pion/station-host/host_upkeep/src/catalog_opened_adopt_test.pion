@@ -55,6 +55,7 @@ fn coa_empty_plan(cat : Catalog, view : LiveView, target : station_replica::Norm
     confirmed_broken_locators: Map::new(), existing: Map::new(), step_present: Map::new(), init_pages: Map::new(),
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(target, "w1", ORIGIN),
     inv_refreshed: false, inv_absent: [],
   }
 }
@@ -180,7 +181,7 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   plan_cat.opened_used.clear()
   plan_cat.opened_tick = 0L
   let pw = LivePrewrite::{
-    snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
+    snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, prepared: None, flush_now_ms: -1L,
     adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
     stale_read_err: None, put_err: None,

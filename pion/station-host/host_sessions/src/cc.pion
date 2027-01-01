@@ -324,6 +324,15 @@ fn cc_send_one_via(
       } else {
         let file_arr : Array[(String, String, Int64)] = []
         for f in job.files { file_arr.push(f) }
+        if host_connects::slack_plugin_enabled() && file_arr.length() <= 4 {
+          let sl_files : Array[(String, String)] = []
+          for f in file_arr { sl_files.push((f.0, f.1)) }
+          match builtin_slack_post(dest.connect, dest.channel, dest.thread_ts, body_text, None, sl_files) {
+            Some(Ok(ts)) => return CcTargetOutcome::Sent(dest.thread_id, ts, body_text, base_codec::json_stringify(notice_json), job.files_json)
+            Some(Err(e)) => return CcTargetOutcome::Failed(place, e)
+            None => ()
+          }
+        }
         let uploaded = if file_arr.length() > 0 {
           match host_connects::slack_upload_external(world, job.data, dest.connect, job.want_ws, job.home_ws, file_arr, channel=dest.channel) {
             Ok(u) => u

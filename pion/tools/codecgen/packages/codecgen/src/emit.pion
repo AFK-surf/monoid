@@ -63,7 +63,7 @@ fn emit_decode_expr(ty : TypeExpr, val_expr : String, path_expr : String, depth 
     TypeExpr::TInt64 => "codecgen_rt::as_int64(" + val_expr + ", " + path_expr + ")"
     TypeExpr::TUInt64 => "codecgen_rt::as_uint64(" + val_expr + ", " + path_expr + ")"
     TypeExpr::TDouble => "codecgen_rt::as_double(" + val_expr + ", " + path_expr + ")"
-    TypeExpr::TJson => "Ok(" + val_expr + ")"
+    TypeExpr::TJson => "codecgen_rt::as_json(" + val_expr + ", " + path_expr + ")"
     TypeExpr::TNamed(name) => name + "::_from_json_at(" + val_expr + ", " + path_expr + ")"
     TypeExpr::TOption(inner) => {
       let d = "_od" + depth.to_string()

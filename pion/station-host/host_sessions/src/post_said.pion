@@ -30,10 +30,14 @@ fn options_said(card : base_codec::Json) -> String {
 fn questions_said(card : base_codec::Json) -> String {
   let qs = match prop(card, "questions") { Arr(xs) => xs; _ => [] }
   let parts : Array[String] = []
+  let mut any_optional = false
   let recommended = fn(o : base_codec::Json) -> Bool { prop(o, "recommended") is Bool(true) }
   for qi in 0..<qs.length() {
     let q = qs[qi]
     let multiple = prop(q, "multiple") is Bool(true)
+    let optional = prop(q, "optional") is Bool(true)
+    let allow_text = prop(q, "allowText") is Bool(true)
+    if optional { any_optional = true }
     let all = match prop(q, "options") { Arr(xs) => xs; _ => [] }
     let labels : Array[String] = []
     let say = fn(o : base_codec::Json) -> Unit {
@@ -45,9 +49,21 @@ fn questions_said(card : base_codec::Json) -> String {
       for o in all { if !recommended(o) { say(o) } }
       for o in all { if recommended(o) { say(o) } }
     }
-    parts.push("Q" + (qi + 1).to_string() + (if multiple { " (multi)" } else { "" }) + ": " + field(q, "question") + " [" + labels.join("; ") + "]")
+    let tags : Array[String] = []
+    if multiple { tags.push("multi") }
+    if optional { tags.push("optional") }
+    if allow_text { tags.push("note") }
+    let tag_s = if tags.length() > 0 { " (" + tags.join(", ") + ")" } else { "" }
+    parts.push("Q" + (qi + 1).to_string() + tag_s + ": " + field(q, "question") + " [" + labels.join("; ") + "]")
   }
-  " People answer all " + qs.length().to_string() + " questions together (" + parts.join(" | ") + "); their reply reaches you as one message quoting this one with numbered answers." + CARD_CLOSED_BY
+  let lead = if qs.length() == 1 {
+    " People answer 1 question ("
+  } else if any_optional {
+    " People answer required questions (at least 1 of " + qs.length().to_string() + ": "
+  } else {
+    " People answer all " + qs.length().to_string() + " questions together ("
+  }
+  lead + parts.join(" | ") + "); their reply reaches you as one message quoting this one with numbered answers." + CARD_CLOSED_BY
 }
 
 fn card_post_said(card : Option[String], ts : String) -> String {

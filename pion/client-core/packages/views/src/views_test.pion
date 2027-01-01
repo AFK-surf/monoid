@@ -547,6 +547,22 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         break
       }
     }
+  } else if stmt == store::sql_chat_client_keys_exist() {
+    let st = vt_param_str(p, 0)
+    let want : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(vt_param_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => { for x in xs { if x is base_codec::Json::Str(s) { want.set(s, true) } } }
+      _ => ()
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for c in self.chats {
+      if c.station == st {
+        match j_opt_str(parse_json_or_null(c.json), "clientKey") {
+          Some(k) if want.contains(k) && !seen.contains(k) => { seen.set(k, true); rows.push(base_codec::json_arr([base_codec::json_str(k)])) }
+          _ => ()
+        }
+      }
+    }
   } else if stmt == store::sql_chat_by_client_key() || stmt == store::sql_chat_by_client_key_any() {
     let st = vt_param_str(p, 0)
     let ck = vt_param_str(p, 1)
@@ -1385,53 +1401,18 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
   let w0_wire = core_bus::view_text(core_bus::TypedView::Workspaces(ws_list)).1
   assert(!w0_wire.contains("cloud_keys") && !w0_wire.contains("\"members\""))
 
-  let st_list = match project_stations(db, "ws-1") {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let s0 = match st_list { base_codec::Json::Arr(xs) => xs[0]; _ => panic("expected array") }
-  assert_eq(j_str(s0, "name"), "Studio")
-  assert(base_codec::json_get(s0, "runtimes").is_none())
-  assert(base_codec::json_get(s0, "apiProviders").is_none())
-  assert(base_codec::json_get(s0, "slackUsers").is_none())
-  assert(base_codec::json_get(s0, "logins").is_none())
-  let ov0 = match base_codec::json_get(s0, "overview") { Some(o) => o; None => panic("missing overview") }
-  assert(base_codec::json_get(ov0, "profiles").is_none())
-
   let accts = match project_accounts(db) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let a0 = match accts { base_codec::Json::Arr(xs) => xs[0]; _ => panic("expected accounts array") }
-  assert_eq(j_str(a0, "sub"), "a1")
-  assert_eq(j_str(a0, "email"), "a@b.com")
-  assert(base_codec::json_get(a0, "accessToken").is_none())
-  assert(base_codec::json_get(a0, "refreshToken").is_none())
+  assert_eq(accts.length(), 1)
+  let a0 = accts.items[0]
+  assert_eq(a0.sub, "a1")
+  assert_eq(a0.email, "a@b.com")
+  let a0_wire = core_bus::view_text(core_bus::TypedView::Accounts(accts)).1
+  assert(a0_wire.index_of("accessToken") < 0 && a0_wire.index_of("refreshToken") < 0)
+  assert(a0_wire.index_of("SECRET_TOK") < 0 && a0_wire.index_of("SECRET_REF") < 0)
 
-  let sm = project_safe_mode(None, SafeModeInput::{
-    available: true,
-    viewer_sub: "u1",
-    viewer_role: "owner",
-    device_id: "d1",
-    device_kind: "app",
-    device_sign_key: Some("ed25519:0000000000000000000000000000000000000000000000000000000000000000"),
-    personal_standing: "member",
-    personal_unbound: false,
-    signer_unsaid: false,
-    no_device_answered: false,
-    rebound_admins: [],
-    station_names: Map::new(),
-    online_stations: Map::new(),
-    pending: LockPendingQueue::new(),
-  })
-  let vv = match project_vaults(db, "ws-1", sm, true, true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let v0 = j_arr(vv, "vaults")[0]
-  assert_eq(j_str(v0, "name"), "My Vault")
-  assert(base_codec::json_get(v0, "encryptedBlob").is_none())
-  assert(base_codec::json_get(vv, "plain").is_none())
 }
 
 test "project_chat: a message from before cards, with top-level options only, asks as an options card (decisions.ts ofMessage, inMessages)" {

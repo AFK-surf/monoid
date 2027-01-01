@@ -194,7 +194,7 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   let roster = "{\"id\":\"" + DA_WS1 + "\",\"stations\":[{\"id\":\"" + id + "\",\"name\":\"Fixture studio\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(DA_WS1), base_codec::json_str(roster), base_codec::json_int64(1L)])
   let before = core.safe_mode_view_for(DA_WS1)
-  b6b1b2_cloud_must(before.protected_stations == 1, "the station must be protected before reporting the different root")
+  b6b1b2_cloud_must(before.protected == 1L, "the station must be protected before reporting the different root")
   let other = lw_hash(b6b1b2_mesh_genesis(LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(298), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }))
   h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(0, other, other)) + ",\"station\":{\"name\":\"Fixture studio\"}"
   let transport = b6b1b2_attach_mesh(h, core, address=address)
@@ -208,14 +208,14 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   b6b1b2_cloud_must(words.contains("Fixture studio") && words.contains("monoid lock reset"), "a different root must explain the station reset: " + words)
   let after = core.safe_mode_view_for(DA_WS1)
   let mut listed = false
-  for row in after.stations_json {
-    if cj_string(row, "id") == Some(id) {
+  for row in after.stations.items {
+    if row.id == id {
       listed = true
-      b6b1b2_cloud_must(base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(false)),
+      b6b1b2_cloud_must(!row.protected,
         "the other root must not count as a protected station")
     }
   }
-  b6b1b2_cloud_must(listed && after.protected_stations == 0, "the station must remain listed without counting as protected")
+  b6b1b2_cloud_must(listed && after.protected == 0L, "the station must remain listed without counting as protected")
   b6b1b2_cloud_must(core.pinned_lock_root() == Some(lw_hash(genesis)), "the station never replaces the workspace root")
   core.stop()
 }

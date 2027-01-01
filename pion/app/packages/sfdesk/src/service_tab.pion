@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "settings"
 import "sf"
@@ -98,22 +99,17 @@ fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
 
 ///|
 fn service_station_kept(r : sfbase::ChatRef, job : String) -> String {
-  match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(r.station, "\u{1}st:" + job)) {
-    Some(codec::Json::String(st)) if st != "" => st
-    _ => r.station
+  match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(r.station, job)) {
+    Some((_, st)) => if st != "" { st } else { r.station }
+    Option::None => r.station
   }
 }
 
 ///|
 fn service_station_of(src : sfbase::Source, r : sfbase::ChatRef, job : String) -> String {
-  let held_key = sfbase::service_key(r.station, "\u{1}st:" + job)
-  match collections::ordered_map_get_mapkey(jobs_handed, held_key) {
-    Some(codec::Json::String(st)) if st != "" => st
-    _ =>
-    match sfbase::chat_kept_from(src, r) {
-      Some(v) => sfbase::chat_thread_station(r, v)
-      Option::None => r.station
-    }
+  match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(r.station, job)) {
+    Some((_, st)) => if st != "" { st } else { match sfbase::chat_kept_from(src, r) { Some(v) => sfbase::chat_thread_station(r, v); Option::None => r.station } }
+    Option::None => match sfbase::chat_kept_from(src, r) { Some(v) => sfbase::chat_thread_station(r, v); Option::None => r.station }
   }
 }
 
@@ -137,20 +133,24 @@ fn sv_reset() -> Unit {
 /// Job `job` of `station` as the press that opens its service's tab has it (the chat's jobs' row): its tab opens on
 /// it, named and showing its page, never on 服务 and 正在连接 while the core is asked the job (main's switches sweep,
 /// 2026-11-16: the tab named 服务, then the job's name and its page 800 ms later).
-fn job_handed(station : String, job : String, row : Option[codec::Json]) -> Unit {
-  match row {
-    Option::Some(j) if (match j { .Object(_) => true, _ => false }) => jobs_handed.set(sfbase::service_key(station, job), j)
-    _ => ()
-  }
+fn job_handed_station(ref_st : String, job : String, th_st : String) -> Unit {
+  let k = sfbase::service_key(ref_st, job)
+  let prev = match collections::ordered_map_get_mapkey(jobs_handed, k) { Some((j, _)) => j; Option::None => Option::None }
+  jobs_handed.set(k, (prev, th_st))
+}
+
+///|
+fn job_handed(station : String, job : String, row : Option[core_bus::TypedJob]) -> Unit {
+  if row is Some(j) { jobs_handed.set(sfbase::service_key(station, job), (Some(j), station)) }
 }
 
 ///|
 /// Job `job` of `station`: as the core says it (the `job` topic, read), else as the press that opened its tab had it
 /// (job_handed), and the core's error where it found none.
-fn job_now(src : sfbase::Source, station : String, job : String) -> (Option[codec::Json], Option[codec::Json]) {
-  let found = src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().snapshot()
-  match (found.value, found.error) {
-    (None, None) | (Some(.Null), None) => (collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(station, job)), Option::None)
+fn job_now(src : sfbase::Source, station : String, job : String) -> (Option[core_bus::TypedJob], Option[codec::Json]) {
+  let found = src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().snapshot()
+  match (sfbase::job_view_of(found.value), found.error) {
+    (None, None) => match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(station, job)) { Some((j, _)) => (j, Option::None); Option::None => (Option::None, Option::None) }
     (v, e) => (v, e)
   }
 }
@@ -165,31 +165,21 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
   let bar = match bar { Some(v) => v, None => Option::None }
 
   let th_st = sfbase::chat_live_station(src, r)
-  jobs_handed.set(sfbase::service_key(r.station, "\u{1}st:" + job), codec::Json::String(th_st))
+  job_handed_station(r.station, job, th_st)
   let now = fn() { job_now(src, th_st, job) }
-  // (a window of its own's bar over what is said while the page is not up: `bar`; up, its page's own bar the window's,
-  // its 移到侧边 `beside`)
-  let barred = fn(b : view::View) {
-    match bar {
-      Some(make) => make(b)
-      Option::None => ()
-    }
-  }
+  let barred = fn(b : view::View) { if bar is Some(make) { make(b) } }
   let name = fn() {
-    match settings::text(now().0, "name") {
-      "" => sfbase::svc("android-chat.preview.service")
-      n => n
+    match now().0 {
+      Some(j) => if j.name == "" { sfbase::svc("android-chat.preview.service") } else { j.name }
+      None => sfbase::svc("android-chat.preview.service")
     }
   }
   // what it shows: 0 asked, 1 not found, 2 up, 3 stopped or failed
   let state = fn() {
-    let (j, error) = now()
-    let port = settings::number(j, "port").to_int()
-    let st = settings::text(j, "state")
-    match j {
-      Option::None | Some(codec::Json::Null) => if error is Some(_) { 1 } else { 0 }
-      _ if port > 0 && settings::flag(j, "open") && (st == "running" || st == "exited") => 2
-      _ => 3
+    let (jo, error) = now()
+    match jo {
+      Option::None => if error is Some(_) { 1 } else { 0 }
+      Some(j) => if j.port.unwrap_or(0L) > 0L && j.open == Some(true) && (j.state == "running" || j.state == "exited") { 2 } else { 3 }
     }
   }
   q.pick(at_once=true, state, fn(b, what) {
@@ -205,22 +195,18 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
       }
       2 => {
         sfpages::service_view_node(b, src, th_st, job, fn() {
-          let j = now().0
-          sfpages::ServiceNow::{
-            port: settings::number(j, "port").to_int(),
-            name: name(),
-            restarting: settings::text(j, "state") == "exited",
-            restarts: settings::number(j, "restarts").to_int(),
-            session: settings::text(j, "session"),
+          match now().0 {
+            Some(j) => sfpages::ServiceNow::{ port: j.port.unwrap_or(0L).to_int(), name: name(), restarting: j.state == "exited", restarts: j.restarts.to_int(), session: j.session }
+            None => sfpages::ServiceNow::{ port: 0, name: name(), restarting: false, restarts: 0, session: "" }
           }
         }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.pion@stillfail")
       }
       _ => {
         sfbase::service_stopped(th_st, job)
         sfpages::service_down_node(b, fn() {
-          sf::t(if settings::text(now().0, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
+          let failed = collections::opt_map_or(now().0, false, fn(j) { j.state == "failed" })
+          sf::t(if failed { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
         }, fn() { sf::t("web-pages.service.startsAgain") }, name, Some(r), fn() {
-          // (over the whole window: put away, its chat's composer under it)
           if signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, "service:" + job) }) {
             sfbase::tab_full_close()
           }
@@ -268,7 +254,8 @@ fn service_beside_node(v : view::View, src : sfbase::Source, station : String, j
   v.grow(.Is(1.0), loc="src/sfdesk/service_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
   v.show(at_once=true, fn() {
     let f = found()
-    settings::text(f.value, "session") == "" && f.error is Some(_)
+    let sess = collections::opt_map_or(sfbase::job_view_of(f.value), "", fn(j) { j.session })
+    sess == "" && f.error is Some(_)
   }, fn(b) {
     b.grow(.Is(1.0), loc="src/sfdesk/service_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
     sv_said_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(found().error, "message"))]) })
@@ -285,12 +272,12 @@ fn service_beside_node(v : view::View, src : sfbase::Source, station : String, j
 /// let go as it goes, never by the frame's node for as long as that lives.
 fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   let src = src.owned_by(v)
-  let tabs_of = fn(station : String, session : String) { side_now(src, sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }) }
+  let tabs_of = fn(station : String, session : String) { side_now(src, sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }) }
   v.reacts(fn() {
     { let subject = (sfbase::app.nav.top()); match subject {
       .Service(station, job) => { let p = subject; {
-        let job_val = src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().value
-        let session = settings::text(job_val, "session")
+        let job_val = sfbase::job_view_of(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value)
+        let session = collections::opt_map_or(job_val, "", fn(j) { j.session })
         Some((p, session, if session == "" { ([], "") } else { tabs_of(station, session) }, job_val))
       } }
       .History(r, _, _) => { let p = subject; Some((p, "", side_now(src, r), Option::None)) }
@@ -358,7 +345,7 @@ fn chat_on_top(r : sfbase::ChatRef) -> sfbase::ChatRef {
 /// Tab `tab` opened in front beside chat `session` on `station` (its tabs as they are `now`), its page on top
 /// (chat_on_top); over the whole window where `full` asks it (sfbase's tab_full.mbt).
 fn tab_beside(src : sfbase::Source, station : String, session : String, tab : String, now : (Array[String], String), full~ : Bool) -> Unit {
-  let r = chat_on_top(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" })
+  let r = chat_on_top(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" })
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
     return

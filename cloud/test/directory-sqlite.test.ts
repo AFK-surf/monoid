@@ -59,22 +59,17 @@ test("accounts are found by email as JavaScript lowers it, along email_lower, pa
   }
 });
 
-test("a Directory from before drops the index on lower(email) and the one kept twice of admin keys, and gains its cleanup indexes", () => {
+test("a Directory from before drops the index on lower(email) and gains its cleanup indexes", () => {
   const sqlite = new DatabaseSync(":memory:");
   try {
     sqlite.exec(`CREATE TABLE users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
-      CREATE INDEX users_by_email ON users (lower(email));
-      CREATE TABLE admin_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, scopes TEXT, created_by TEXT NOT NULL, created_by_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
-      CREATE INDEX admin_keys_hash ON admin_keys (key_hash);`);
+      CREATE INDEX users_by_email ON users (lower(email));`);
     const { db } = directoryDb(sqlite);
     initSchema(db, migrations);
     initSchema(db, migrations);
     const indexes = new Set(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r) => (r as { name: string }).name));
-    for (const gone of ["users_by_email", "admin_keys_hash"]) assert.ok(!indexes.has(gone), gone);
+    assert.ok(!indexes.has("users_by_email"), "users_by_email");
     for (const kept of ["users_by_email_lower", "station_members_by_station", "station_members_whole_by_station", "enrollments_by_expires", "added_mails_by_at", "lock_requests_by_created"]) assert.ok(indexes.has(kept), kept);
-    // A key is still found by its hash along an index (its UNIQUE one).
-    const byHash = plan(sqlite, "SELECT id FROM admin_keys WHERE key_hash = ?", "h");
-    assert.ok(byHash.some((l) => /USING INDEX sqlite_autoindex_admin_keys_/.test(l)), byHash.join(" | "));
     for (const [query, args] of [
       ["DELETE FROM enrollments WHERE expires_at <= ?", [1]],
       ["DELETE FROM added_mails WHERE at <= ?", [1]],

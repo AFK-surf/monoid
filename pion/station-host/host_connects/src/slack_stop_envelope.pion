@@ -22,7 +22,7 @@ fn parse_slack_stop_envelope(
   team_id : String,
   bind_runtime : String,
   bind_profile : String,
-  ack : Channel[Bool],
+  ack : Channel[InboundAck],
 ) -> Option[ConnectInboundEvent] {
   let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
   let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
@@ -57,8 +57,10 @@ fn parse_slack_stop_envelope(
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   })
 }
 
@@ -67,12 +69,12 @@ fn parse_slack_stop_envelope(
 fn dispatch_slack_stop_and_wait(
   inbound : Channel[ConnectInboundEvent],
   ev : ConnectInboundEvent,
-  ack : Channel[Bool],
+  ack : Channel[InboundAck],
   timeout_ms : Int64,
 ) -> Bool {
   if !inbound.send(move ev) { return false }
   match ack.recv_timeout(timeout_ms) {
-    Ok(Some(true)) => true
+    Ok(Some(InboundAck::Taken)) | Ok(Some(InboundAck::Dropped)) => true
     _ => false
   }
 }
@@ -151,7 +153,7 @@ fn extract_http_date_header(head : String) -> Option[String] {
 
 /// Records `local_now_ms - server_date_ms` for `connect_id` whenever a Slack HTTP response includes a valid `Date` header
 /// (accepts either a full HTTP header block containing `Date: ...` or a bare IMF-fixdate value).
-fn slack_record_http_date(connect_id : String, head : String, local_now_ms : Int64) -> Option[Int64] {
+pub fn slack_record_http_date(connect_id : String, head : String, local_now_ms : Int64) -> Option[Int64] {
   if connect_id == "" || head == "" { return None }
   let date_val = match extract_http_date_header(head) { Some(v) => v; None => head }
   let server_ms = match parse_http_date_ms(date_val) { Some(ms) => ms; None => return None }

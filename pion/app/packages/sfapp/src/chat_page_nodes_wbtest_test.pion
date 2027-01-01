@@ -22,7 +22,7 @@ import "view"
 fn chat_nodes_tester(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_page_nodes_wbtest.mbt:12:11-12:89@stillfail")
   t.run_for(ui::move_most_ms)
   (t, src)
@@ -200,7 +200,7 @@ fn chat_nodes_calling(w : Double, h : Double, platform : Int, calls : Array[(Str
       (base.call)(name, params, done)
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, scale=scale, loc="src/sfapp/chat_page_nodes_wbtest.mbt:162:11-162:97@stillfail")
   if on_pixels {
     t.set_rows_on_pixels(true)
@@ -486,7 +486,7 @@ test "a chat's page made with its inside nodes tells the core what is read and w
     let calls : Array[(String, codec::Json)] = []
     let came = signals::signal(0)
     let (t, src) = chat_nodes_calling(w, h, platform, calls, came=came)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     if sfbase::view_of_chat(src, r).0 is Some(v) && collections::arr_last(v.messages) is Some(last) {
 
       // (what is told of this chat: another's page tells of its own)
@@ -503,7 +503,7 @@ test "a chat's page made with its inside nodes tells the core what is read and w
 
           if !(chat_nodes_focus_told(f) == (Some(codec::Json::True), Some(codec::Json::Number(last.seq, Option::None)))) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:447: " + name) }
           // covered by another page: a message that comes tells nothing (it is not seen)
-          sfbase::open_page_over(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "另一个", station_name: "Willow" }))
+          sfbase::open_page_over(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "另一个", station_name: "Willow", chat_id: "" }))
           t.run_for(ui::move_most_ms)
           let (told, placed) = (focus().length(), places().length())
           came.set(1)
@@ -966,7 +966,7 @@ fn viz_nodes_open(w : Double, h : Double, platform : Int, asked : Array[String],
     asked.push(name)
     (base.read_bytes)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, finish=!held, loc="src/sfapp/chat_page_nodes_wbtest.mbt:882:11-882:103@stillfail")
   // (its list's rows on the host's pixels, as every device's host sets them: the page's hole is put on them, so its row
   // is too; set anywhere, a row stood a fraction of a pixel off the hole wherever what the list had counted of its
@@ -1407,7 +1407,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: a placed p
     ui::came_from_outside()
     viz_nodes_run(t, long_opened_ms, false)
     if t.views().contains("close \{page.id()}") { panic("assertion failed at chat_page_nodes_wbtest.mbt:1012: \{name}: kept as the chat is left") }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     ui::came_from_outside()
     viz_nodes_run(t, long_opened_ms, false)
     if !(physical_equal(viz_nodes_frame(name).view, page)) { panic("assertion failed at chat_page_nodes_wbtest.mbt:1016: \{name}: the same view") }
@@ -1487,7 +1487,7 @@ fn composer_field(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
 fn draft_files() -> String {
 
   collections::arr_map(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"), fn(d) { d.files.get() })
-    .unwrap_or([]), fn(f) { settings::text(Some(f), "name") + "/" + settings::text(settings::field(Some(f), "ref"), "mode") })
+    .unwrap_or([]), fn(f) { f.name + "/" + (match f.file_ref { Some(r) => r.mode; Option::None => "" }) })
   .join(" ")
 }
 
@@ -1677,7 +1677,7 @@ test "a chat's page made with its inside nodes, on 小屏: words sent read up th
 test "大屏, a chat's page made with its inside nodes: a 文件 tab's row carried over its messages frosts them with 松开以添加到消息, not over the composer, gone as it leaves; let go on a message or on the composer, into the draft once by its path" {
   let calls : Array[(String, codec::Json)] = []
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)
@@ -1748,7 +1748,7 @@ fn find_nodes_open(calls : Array[(String, codec::Json)], w : Double, h : Double,
     calls.push((name, params))
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_page_nodes_wbtest.mbt:1275:11-1275:89@stillfail")
   t.run_for(ui::move_most_ms)
   t
@@ -1821,7 +1821,7 @@ test "大屏, a chat's page made with its inside nodes: its find open, another c
   t.run_for(ui::move_most_ms)
   if !(sfpages::find_chat() == key) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:1345") }
   if !(sfpages::find_words_in(key) == ["截图"]) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:1346") }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   ui::came_from_outside()
   t.run_for(ui::move_most_ms)
   if !(sfpages::find_chat() == "") { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:1350: another chat opened: the find still open") }
@@ -2295,7 +2295,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the bands 
 ///|
 test "a chat's page made with its inside nodes, 大屏, its rows on the pixels: a long answer in pieces (a block of its words a row) gone to, right clicked in a piece after its first, or its ⋯ opened is lit by one band from its head to its foot" {
   let (t, _) = chat_nodes_calling(1237.0, 800.0, 0, [], long_md=true, on_pixels=true)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   signals::start_batch()
   sfbase::go_to(r, 3.0)
   signals::end_batch()
@@ -2354,7 +2354,7 @@ test "a chat's page made with its inside nodes, 大屏: a message whose ⋯'s me
     let (t, _) = chat_nodes_calling(1237.0, 800.0, 0, [], long_md=true, on_pixels=true)
     // (the long answer brought into sight, its flash gone: its ⋯'s band the only ground of the pointer's colour)
     signals::start_batch()
-    sfbase::go_to(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }, 3.0)
+    sfbase::go_to(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }, 3.0)
     signals::end_batch()
     t.run_for(sfbase::flash_ms + ui::move_most_ms)
     match t.rect_of("核心的一段在") {
@@ -2459,7 +2459,7 @@ fn message_changed_open(calls : Array[(String, codec::Json)], seq : Int, change 
     })))
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   // (a finger the hand where `finger` says, as on a phone)
   let t = if finger {
     ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfapp/chat_page_nodes_wbtest.mbt:1905:5-1905:126@stillfail")
@@ -3055,7 +3055,7 @@ test "小屏, a chat's composer: the bottom bar's liquid glass and outside shado
     let name = if dark { "dark" } else { "light" }
     new_run()
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2435:13-2442:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
@@ -3141,7 +3141,7 @@ test "大屏, composer and composer-top glass capsules cast outside-only glass_c
     let name = if dark { "dark" } else { "light" }
     new_run()
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2508:13-2515:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
@@ -3415,7 +3415,7 @@ test "a chat's page while waiting: shows skeleton bones under the bar, then swit
         base.topic(topic, params).get().snapshot()
       }
     } }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2739:13-2739:91@stillfail")
     // Before @sf.later_ms (400ms), fast local loads show no skeleton bones.
     t.run_for(sf::later_ms / 2.0)
@@ -3468,7 +3468,7 @@ test "a chat's page when unreadable: shows localized error pill without skeleton
     let (name, w, h, platform, left, min_top) = screen
     new_run()
     let src = sffixture::failed_topics(sffixture::fixture("chat"), ["chat"], "没有这个对话")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2795:13-2795:91@stillfail")
     t.run_for(ui::move_most_ms * 4.0)
     let want = "无法读取此对话：没有这个对话"

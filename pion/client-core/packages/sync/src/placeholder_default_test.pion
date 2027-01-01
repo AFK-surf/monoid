@@ -120,3 +120,16 @@ test "placeholder default: ClientCore::new with mock transport leaves default_is
   pd_must(core.events.is_running(), "mock st-local must start self.events")
   core.stop()
 }
+
+test "station removal: only a missing roster permits the default fallback" {
+  let rt = effect::Runtime::new()
+  let db = pd_open_db(rt, "acct-removed-default")
+  let core = ClientCore::new("ws1", "ws1/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  pd_must(pd_has_brief(core, "ws1", "ws1/st1"), "no cloud roster")
+  let _ = store::upsert_workspace(db, "ws1", "{\"id\":\"ws1\",\"stations\":[{\"id\":\"st2\"}]}", confirmed=Some(1000L))
+  pd_must(pd_has_brief(core, "ws1", "ws1/st2") && !pd_has_brief(core, "ws1", "ws1/st1"), "roster excludes the default")
+  let _ = store::upsert_workspace(db, "ws1", "{\"id\":\"ws1\",\"stations\":[]}", confirmed=Some(1001L))
+  pd_must(core.station_briefs_for_scope("ws1").length() == 0, "empty roster")
+  core.stop()
+}

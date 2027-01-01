@@ -128,6 +128,59 @@ test "copies s3 stop: a cut upload's parts are let go of with the rest of the st
   ca_round_must(got is Err(e) && e == "S3 request cancelled", "it ended before its own limit: " + (match got { Err(e) => e; Ok(a) => a.status.to_string() }))
 }
 
+test "copies s3 stop: handover (closed == 2) skips synchronous abort DELETE while ordinary stop (closed == 1) sends it" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/kept/a?uploadId=u"
+  let store = CloudStoreStop::new()
+  // Handover (`closed == 2`) returns cancelled immediately without touching the listener or entering `copies_s3:abort`.
+  let got_ho = s3_sync_abort(w, Some(store), "DELETE", url, Map::new(), Bytes::new(0), closed=2)
+  ca_round_must(got_ho is Err(e) && e == "S3 request cancelled", "handover skips abort DELETE")
+
+  // Ordinary stop (`closed == 1`) still executes `s3_sync_abort` and sends DELETE to the listener.
+  let seen_method : Mutex[String] = Mutex::new("")
+  let accepted_step : Mutex[String] = Mutex::new("")
+  let mut got_stop : Result[station_replica::S3HttpResponse, String] = Err("")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, lfd)
+      let _ = accepted_step.lock()
+      accepted_step.set(host_mesh::loose_threads().still_running().join(","))
+      accepted_step.unlock()
+      let req = tcp_read(w, fd, 1024)
+      let _ = seen_method.lock()
+      seen_method.set(req)
+      seen_method.unlock()
+      let _ = tcp_write(w, fd, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      let _ = tcp_close(w, fd)
+    })
+    got_stop = s3_sync_abort(w, Some(store), "DELETE", url, Map::new(), Bytes::new(0), closed=1)
+  })
+  let _ = tcp_close(w, lfd)
+  ca_round_must(got_stop is Ok(r) && r.status == 204, "ordinary stop completes abort DELETE")
+  ca_round_must(accepted_step.with_lock(fn(n) { n }).contains("copies_s3:abort"), "ordinary stop enters copies_s3:abort")
+  ca_round_must(seen_method.with_lock(fn(r) { r }).starts_with("DELETE "), "ordinary stop sends DELETE")
+
+  // Verify `S3Backup::reach` `abort_send` obeys `self.closed` even with a fake `send` closure.
+  let r = sst_rig(w)
+  let s3 = s3hc_backup(r.rig.root)
+  let abort_calls = AtomicInt::new(0)
+  let fake_send = fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let _ = abort_calls.fetch_add(1)
+    Ok(station_replica::S3HttpResponse::{ status: 204, headers: Map::new(), body: Bytes::new(0) })
+  }
+  let reach = s3.reach(Some(w), host_runtime::CancelToken::new(), r.target, 0.0, UploadPace::new(), fn() { None }, send=Some(fake_send))
+  s3.closed.store(2)
+  let ho_res = match reach.client.abort_send { Some(f) => f("DELETE", url, Map::new(), Bytes::new(0)); None => panic("abort_send") }
+  ca_round_must(ho_res is Err(e) && e == "S3 request cancelled" && abort_calls.load() == 0, "reach abort_send skips on closed==2")
+  s3.closed.store(1)
+  let stop_res = match reach.client.abort_send { Some(f) => f("DELETE", url, Map::new(), Bytes::new(0)); None => panic("abort_send") }
+  ca_round_must(stop_res is Ok(res) && res.status == 204 && abort_calls.load() == 1, "reach abort_send runs on closed==1")
+  r.rig.db.close()
+  ca_cleanup(r.rig.root)
+}
+
 test "copies s3 stop: letting go of what is left in another's target ends its wait for the store with it, nothing gone" (w : World) {
   let r = sst_rig(w)
   r.claim(w)

@@ -1,0 +1,232 @@
+// Zero-sleep deterministic unit tests for `station.handover` startup/handover telemetry.
+import "base_codec"
+import "station_sys"
+
+fn ht_attr_value(span : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(span, "attributes") {
+    Some(Arr(items)) => {
+      for item in items {
+        if base_codec::json_get(item, "key") is Some(Str(k)) && k == key {
+          return base_codec::json_get(item, "value")
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn ht_attr_int(span : base_codec::Json, key : String) -> Option[Int64] {
+  match ht_attr_value(span, key) {
+    Some(v) => match base_codec::json_get(v, "intValue") {
+      Some(Str(s)) => base_codec::parse_int64_str(s)
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn ht_attr_bool(span : base_codec::Json, key : String) -> Option[Bool] {
+  match ht_attr_value(span, key) {
+    Some(v) => match base_codec::json_get(v, "boolValue") {
+      Some(Bool(b)) => Some(b)
+      _ => None
+    }
+    None => None
+  }
+}
+
+test "handover_trace: handover_trace_attrs keeps all valid fields and drops invalid, duplicate, and PII fields" {
+  let valid_and_invalid = base_codec::json_obj([
+    ("stillfail.handover", base_codec::json_bool(true)),
+    ("stillfail.handover", base_codec::json_bool(false)),
+    ("stillfail.fresh_schema", base_codec::json_bool(false)),
+    ("stillfail.counts_ready", base_codec::json_bool(true)),
+    ("stillfail.total_ms", base_codec::json_int64(15400L)),
+    ("stillfail.total_ms", base_codec::json_int64(1L)),
+    ("stillfail.wait_owner_ms", base_codec::json_int64(9000L)),
+    ("stillfail.schema_ms", base_codec::json_int64(0L)),
+    ("stillfail.actors_ms", base_codec::json_int64(1200L)),
+    ("stillfail.setup_ms", base_codec::json_int64(300L)),
+    ("stillfail.sessions_ready_ms", base_codec::json_int64(2500L)),
+    ("stillfail.prewarm_ms", base_codec::json_int64(400L)),
+    ("stillfail.presence_init_ms", base_codec::json_int64(2000L)),
+    ("stillfail.cloud_store_ms", base_codec::json_int64(150L)),
+    ("stillfail.hub_init_ms", base_codec::json_int64(9007199254740991L)),
+    ("stillfail.ways_ms", base_codec::json_int64(85L)),
+    ("stillfail.hub_change_ms", base_codec::json_int64(120L)),
+    ("stillfail.inbox_db_ms", base_codec::json_int64(60L)),
+    // Invalid types, negatives, fractional, out-of-range, and PII fields:
+    ("stillfail.email", base_codec::json_str("lin@example.com")),
+    ("stillfail.path", base_codec::json_str("/Users/lin/secret")),
+    ("stillfail.station", base_codec::json_str("st-secret-1")),
+    ("stillfail.workspace", base_codec::json_str("ws-secret-1")),
+    ("stillfail.message", base_codec::json_str("private text")),
+    ("stillfail.unknown_ms", base_codec::json_int64(42L)),
+    ("stillfail.total_ms", base_codec::json_num(-5.0)),
+    ("stillfail.wait_owner_ms", base_codec::json_num(-1.0)),
+    ("stillfail.schema_ms", base_codec::json_num(12.5)),
+    ("stillfail.actors_ms", base_codec::json_num(9007199254740992.0)),
+    ("stillfail.setup_ms", base_codec::json_str("300")),
+    ("stillfail.counts_ready", base_codec::json_str("true")),
+  ])
+  let attrs = handover_trace_attrs(valid_and_invalid)
+  debug_assert(attrs.length() == 16, "expected exactly 16 allowlisted attrs, got " + attrs.length().to_string())
+  let mut saw_handover = false
+  let mut saw_fresh = false
+  let mut saw_counts = false
+  let mut saw_total = false
+  let mut saw_hub = false
+  let mut saw_ways = false
+  let mut saw_hub_change = false
+  let mut saw_inbox_db = false
+  for kv in attrs {
+    match (kv.0, kv.1) {
+      ("stillfail.handover", BoolAttr(b)) => { debug_assert(b, "first handover bool wins"); saw_handover = true }
+      ("stillfail.fresh_schema", BoolAttr(b)) => { debug_assert(!b, "fresh_schema=false"); saw_fresh = true }
+      ("stillfail.counts_ready", BoolAttr(b)) => { debug_assert(b, "counts_ready=true"); saw_counts = true }
+      ("stillfail.total_ms", IntAttr(n)) => { debug_assert(n == 15400L, "first total_ms wins"); saw_total = true }
+      ("stillfail.hub_init_ms", IntAttr(n)) => { debug_assert(n == 9007199254740991L, "max safe integer kept"); saw_hub = true }
+      ("stillfail.wait_owner_ms", IntAttr(n)) => debug_assert(n == 9000L, "wait_owner_ms")
+      ("stillfail.schema_ms", IntAttr(n)) => debug_assert(n == 0L, "zero schema_ms")
+      ("stillfail.actors_ms", IntAttr(n)) => debug_assert(n == 1200L, "actors_ms")
+      ("stillfail.setup_ms", IntAttr(n)) => debug_assert(n == 300L, "setup_ms")
+      ("stillfail.sessions_ready_ms", IntAttr(n)) => debug_assert(n == 2500L, "sessions_ready_ms")
+      ("stillfail.prewarm_ms", IntAttr(n)) => debug_assert(n == 400L, "prewarm_ms")
+      ("stillfail.presence_init_ms", IntAttr(n)) => debug_assert(n == 2000L, "presence_init_ms")
+      ("stillfail.cloud_store_ms", IntAttr(n)) => debug_assert(n == 150L, "cloud_store_ms")
+      ("stillfail.ways_ms", IntAttr(n)) => { debug_assert(n == 85L, "ways_ms"); saw_ways = true }
+      ("stillfail.hub_change_ms", IntAttr(n)) => { debug_assert(n == 120L, "hub_change_ms"); saw_hub_change = true }
+      ("stillfail.inbox_db_ms", IntAttr(n)) => { debug_assert(n == 60L, "inbox_db_ms"); saw_inbox_db = true }
+      _ => debug_assert(false, "unexpected attribute kept: " + kv.0)
+    }
+  }
+  debug_assert(saw_handover && saw_fresh && saw_counts && saw_total && saw_hub && saw_ways && saw_hub_change && saw_inbox_db, "all checked attrs present")
+
+  // Rejected invalid values must not survive even without a prior valid duplicate.
+  let bad_only = base_codec::json_obj([
+    ("stillfail.wait_owner_ms", base_codec::json_num(-1.0)),
+    ("stillfail.schema_ms", base_codec::json_num(3.14)),
+    ("stillfail.actors_ms", base_codec::json_num(9007199254740992.0)),
+    ("stillfail.setup_ms", base_codec::json_str("bad")),
+    ("stillfail.handover", base_codec::json_int(1)),
+    ("stillfail.extra", base_codec::json_str("lin@example.com")),
+  ])
+  debug_assert(handover_trace_attrs(bad_only).length() == 0, "all invalid attrs dropped")
+}
+
+test "handover_trace: build_handover_trace_payload clamps negative deltas and sets slowMs by handover flag" {
+  let handover_st = StartupTimings::{
+    start_wall_ms: 1700000000000L,
+    start_mono_ms: 5000L,
+    wait_owner_ms: -10L,
+    schema_ms: 250L,
+    actors_ms: -1L,
+    setup_ms: 100L,
+    sessions_ready_ms: 1800L,
+    prewarm_ms: 300L,
+    handover: true,
+    fresh_schema: false,
+    counts_ready: true,
+  }
+  let handover_raw = build_handover_trace_payload(handover_st, -5L, 700L, -2L, -99L, ways_ms=-7L, hub_change_ms=210L, inbox_db_ms=45L)
+  let handover_j = match base_codec::json_parse(handover_raw) { Ok(j) => j; Err(_) => panic("valid handover json") }
+  debug_assert(base_codec::json_get(handover_j, "name") is Some(Str("station.handover")), "name")
+  debug_assert(base_codec::json_get(handover_j, "slowMs") is Some(Num(n, _)) && n == 1000.0, "handover slowMs=1000")
+  debug_assert(base_codec::json_get(handover_j, "startMs") is Some(Num(n, _)) && n == 1700000000000.0, "startMs")
+  debug_assert(base_codec::json_get(handover_j, "endMs") is Some(Num(n, _)) && n == 1700000000000.0, "clamped endMs == startMs")
+  let ha = base_codec::json_get(handover_j, "attributes").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(ha, "stillfail.wait_owner_ms") is Some(Num(n, _)) && n == 0.0, "wait_owner_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.actors_ms") is Some(Num(n, _)) && n == 0.0, "actors_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.cloud_store_ms") is Some(Num(n, _)) && n == 0.0, "cloud_store_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.presence_init_ms") is Some(Num(n, _)) && n == 0.0, "presence_init_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.total_ms") is Some(Num(n, _)) && n == 0.0, "total_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.hub_init_ms") is Some(Num(n, _)) && n == 700.0, "hub_init_ms kept")
+  debug_assert(base_codec::json_get(ha, "stillfail.ways_ms") is Some(Num(n, _)) && n == 0.0, "ways_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.hub_change_ms") is Some(Num(n, _)) && n == 210.0, "hub_change_ms kept")
+  debug_assert(base_codec::json_get(ha, "stillfail.inbox_db_ms") is Some(Num(n, _)) && n == 45.0, "inbox_db_ms kept")
+  debug_assert(base_codec::json_get(ha, "stillfail.handover") is Some(Bool(true)), "handover=true")
+  debug_assert(base_codec::json_get(ha, "stillfail.fresh_schema") is Some(Bool(false)), "fresh_schema=false")
+  debug_assert(base_codec::json_get(ha, "stillfail.counts_ready") is Some(Bool(true)), "counts_ready=true")
+
+  let cold_st = StartupTimings::{
+    start_wall_ms: -42L,
+    start_mono_ms: 100L,
+    wait_owner_ms: 10L,
+    schema_ms: 400L,
+    actors_ms: 200L,
+    setup_ms: 50L,
+    sessions_ready_ms: 900L,
+    prewarm_ms: 100L,
+    handover: false,
+    fresh_schema: true,
+    counts_ready: true,
+  }
+  let cold_raw = build_handover_trace_payload(cold_st, 80L, 420L, 500L, 2160L)
+  let cold_j = match base_codec::json_parse(cold_raw) { Ok(j) => j; Err(_) => panic("valid cold json") }
+  debug_assert(base_codec::json_get(cold_j, "slowMs") is Some(Num(n, _)) && n == 5000.0, "cold start slowMs=5000")
+  debug_assert(base_codec::json_get(cold_j, "startMs") is Some(Num(n, _)) && n == 0.0, "negative start_wall_ms clamped")
+  debug_assert(base_codec::json_get(cold_j, "endMs") is Some(Num(n, _)) && n == 2160.0, "endMs == startMs + total_ms")
+}
+
+test "handover_trace: record_trace_payload keeps >=1000ms handover under tail_only and gates <1000ms and <5000ms cold start" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+
+  // Fast handover (999 ms) with alwaysKeep=true and slowMs=0 is still gated by eff_slow=1000 under tail_only=true.
+  record_trace_payload(Some(tr), base_codec::json_obj([
+    ("name", base_codec::json_str("station.handover")),
+    ("startMs", base_codec::json_int(1000)),
+    ("endMs", base_codec::json_int(1999)),
+    ("alwaysKeep", base_codec::json_bool(true)),
+    ("slowMs", base_codec::json_int(0)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.handover", base_codec::json_bool(true)),
+      ("stillfail.total_ms", base_codec::json_int(999)),
+    ])),
+  ]))
+  debug_assert(tr.spans.length() == 0, "999ms handover not forced under tail_only")
+
+  // Cold start below slowMs=5000 is gated under tail_only=true.
+  let cold_fast_st = StartupTimings::{
+    start_wall_ms: 1700000000000L, start_mono_ms: 100L,
+    wait_owner_ms: 50L, schema_ms: 200L, actors_ms: 300L, setup_ms: 100L,
+    sessions_ready_ms: 1000L, prewarm_ms: 100L,
+    handover: false, fresh_schema: false, counts_ready: true,
+  }
+  let cold_fast_p = match base_codec::json_parse(build_handover_trace_payload(cold_fast_st, 100L, 400L, 500L, 4999L)) {
+    Ok(j) => j
+    Err(_) => panic("cold fast json")
+  }
+  record_trace_payload(Some(tr), cold_fast_p)
+  debug_assert(tr.spans.length() == 0, "4999ms cold start gated at slowMs=5000")
+
+  // Slow handover (>=1000 ms) is always kept under tail_only=true and strips illegal/PII attributes.
+  record_trace_payload(Some(tr), base_codec::json_obj([
+    ("name", base_codec::json_str("station.handover")),
+    ("startMs", base_codec::json_int(1000)),
+    ("endMs", base_codec::json_int(2000)),
+    ("slowMs", base_codec::json_int(100)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.handover", base_codec::json_bool(true)),
+      ("stillfail.fresh_schema", base_codec::json_bool(false)),
+      ("stillfail.counts_ready", base_codec::json_bool(true)),
+      ("stillfail.total_ms", base_codec::json_int(1000)),
+      ("stillfail.wait_owner_ms", base_codec::json_int(600)),
+      ("stillfail.path", base_codec::json_str("/Users/lin/private")),
+      ("stillfail.email", base_codec::json_str("lin@example.com")),
+      ("stillfail.schema_ms", base_codec::json_num(-1.0)),
+    ])),
+  ]))
+  debug_assert(tr.spans.length() == 1, "1000ms handover kept under tail_only")
+  let span = tr.spans[0]
+  debug_assert(base_codec::json_get(span, "name") is Some(Str("station.handover")), "span name")
+  let raw = base_codec::json_stringify(span)
+  debug_assert(!raw.contains("/Users/lin/private") && !raw.contains("lin@example.com"), "no PII in recorded span")
+  let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs array") }
+  debug_assert(attrs.length() == 5, "only 5 valid attrs kept, got " + attrs.length().to_string())
+  debug_assert(ht_attr_bool(span, "stillfail.handover") is Some(true), "handover=true")
+  debug_assert(ht_attr_int(span, "stillfail.total_ms") is Some(1000L), "total_ms=1000")
+  debug_assert(ht_attr_int(span, "stillfail.wait_owner_ms") is Some(600L), "wait_owner_ms=600")
+  tr.close()
+}

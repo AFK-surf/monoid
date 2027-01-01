@@ -161,7 +161,8 @@ pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replac
         None => LinkWhy::Ended
       }
     }
-    self.put("reconnecting", why, false)
+    let state = if !replaced && !silent && station_sleeping(err) { "offline" } else { "reconnecting" }
+    self.put(state, why, false)
     return
   }
   // A stream parked on lock admission can time out before it opens. Its last refusal still explains the wait.

@@ -1267,10 +1267,10 @@ test "sidecar builder p1e: v1 sidecar without main_schema_sig upgrades cleanly v
   }
   debug_assert(saw_fv_rebuild, "expected rebuild reason=format_version_changed, got: " + logs.join(";"))
 
-  // Verify v1-2.db carries format_version='3' and non-empty main_schema_sig and serves queries.
+  // Verify v1-2.db carries format_version='4' and non-empty main_schema_sig and serves queries.
   let v2_path = dir + "/search-index/v1-2.db"
   let v2_r = match builders_search::open_sidecar_reader(v2_path) { Ok(d) => d; Err(e) => panic(e) }
-  debug_assert(rss_meta_str(v2_r, "format_version") == "3", "v3 format_version")
+  debug_assert(rss_meta_str(v2_r, "format_version") == "4", "v4 format_version")
   debug_assert(rss_meta_str(v2_r, "main_schema_sig") != "", "v2 main_schema_sig populated")
   match builders_search::query_sidecar_candidates(db, v2_r, ["upgradealpha"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
     builders_search::SidecarLookup::Candidates(c) => debug_assert(c.cand_threads >= 1, "v2 hits thread 1")
@@ -1508,6 +1508,50 @@ test "sidecar builder p4f: T5b blocked checkpoint leaves dirty WAL, zero-write r
   debug_assert(state.open_writer_count == open2, "tick 3 does not open writer")
 
   reader.close()
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: derived SQLITE_NOMEM preserves healthy seal, verified state, and generation while backing off" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("nomem-backoff")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && sql_db::file_stat_of(seal1).is_some(), "healthy seal1 present")
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'message','person','lin@example.com','nomem_trigger','[]',2000)").is_ok(),
+    "insert entry 11",
+  )
+  // Force next step past Layer B to open writer while all 64 derived slots are occupied.
+  state.clear_synced()
+  let held : Array[sql_db::Db] = []
+  let need = 64 - sql_db::derived_db_count().to_int()
+  for i in 0..<need {
+    let p = dir + "/fill_" + i.to_string() + ".db"
+    match sql_db::Db::create_isolated(p) {
+      Ok(d) => held.push(d)
+      Err(e) => panic("fill derived slot: " + e.message)
+    }
+  }
+  debug_assert(sql_db::derived_db_count() == 64L, "derived slots saturated at 64")
+  let logs : Array[String] = []
+  let res = b.step_search_sidecar(db, state, log_fn=Some(fn(line : String) { logs.push(line) }))
+  for h in held { h.close() }
+  debug_assert(res is Ok(true), "NOMEM returns Ok(true) with backoff")
+  debug_assert(logs.length() == 1 && logs[0].contains("derived_pool_limit") && !logs[0].contains("sqlite_nomem"), "search log distinguishes derived_pool_limit")
+  debug_assert(!builders_search::is_sidecar_suspect(v1_path, fid1), "healthy generation not marked suspect")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "healthy seal1 preserved on NOMEM")
+  debug_assert(list_sidecar_max_gen(sc_dir, db_only=true) == 1L, "no new generation created on NOMEM")
+  debug_assert(state.backoff_until_ms > 0L, "worker enters backoff after NOMEM")
   b.stop()
   db.close()
   rss_cleanup(dir)

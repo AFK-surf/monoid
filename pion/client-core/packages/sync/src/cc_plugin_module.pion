@@ -119,37 +119,6 @@ fn plugin_module_said(id : Int64, a : PluginAsk, size : Int64, path : Option[Str
   }
 }
 
-/// `plugin.module` (`runModule`): the registry held here (read afresh where none is), the entry it may run, then what
-/// is kept of its module, else the module read of the station and kept.
-fn ClientCore::call_plugin_module(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, viewer : PluginsViewer) -> Option[protocol::CoreEvent] {
-  let st = a.ws + "/" + a.station
-  let sub = match self.db_account_sub {
-    Some(s) => if s.length() > 0 { s } else { return Some(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))) }
-    None => return Some(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
-  }
-  // (one built in is here already: nothing asked of a station, nothing kept)
-  if a.station == stt_builtin_station {
-    return Some(match self.plugin_builtin_asked(a) {
-      Ok(b) => plugin_module_said(id, a, b.module.length().to_int64(), None, b.module, true, b.entry)
-      Err(e) => protocol::CoreEvent::Err(id, e)
-    })
-  }
-  match self.plugins_held_read(st) {
-    Some(read) => self.plugin_module_go(id, a, f, viewer, sub, read)
-    None =>
-    self.plugins_fresh_k(a, f, fn(r : Result[PluginsRead, protocol::CoreError]) -> Unit {
-      match r {
-        Err(e) => self.plugin_fail(id, a, e)
-        Ok(read) => {
-          self.plugins_held_now(st, a.ws, Some(read), self.auth.workspace_auth_gen(a.ws))
-          self.plugin_module_go(id, a, f, viewer, sub, read)
-        }
-      }
-    })
-  }
-  None
-}
-
 fn ClientCore::plugin_module_go(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, viewer : PluginsViewer, sub : String, read : PluginsRead) -> Unit {
   self.plugin_module_had_k(a, f, viewer, sub, read, fn(r : Result[PmHad, protocol::CoreError]) -> Unit {
     match r {

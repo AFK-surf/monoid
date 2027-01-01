@@ -40,7 +40,7 @@ test "a real client follows a chat still watched as its page leaves" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = chat_client_source(client)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let params = sfbase::core_topic_params("chat", sfbase::chat_params(r))
   let seen = signals::ref_new("")
   let watcher = signals::watch(fn() { })
@@ -74,7 +74,7 @@ test "a real client does not resubscribe after its last chat watcher stops" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = chat_client_source(client)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let watcher = signals::watch(fn() { })
   let t = ui::Tester::new(fn(_) { watcher.read(fn() { sfbase::view_of_chat(src, r) |> ignore }) }, loc="src/sfapp/chat_topic_client_wbtest.mbt:75:11-75:91@stillfail")
   t.draw()

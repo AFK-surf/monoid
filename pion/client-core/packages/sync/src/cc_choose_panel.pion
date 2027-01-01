@@ -1478,6 +1478,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     out.push(("unrunnable", base_codec::json_num(unrunnable.to_double())))
     out.push(("showUnrunnable", base_codec::json_bool(show_unrunnable)))
   }
+  let (station_scope, station_scope_writable) = self.choose_session_station_scope(station, o)
+  if station_scope is Some(sc) { out.push(("stationScope", sc)) }
+  if station_scope_writable is Some(wr) { out.push(("stationScopeWritable", base_codec::json_bool(wr))) }
   // (the borrow call needs the drafted option even after the list is filtered back to this station)
   out.push(("borrowOption", if present::cj_none(borrow) { base_codec::Json::Null } else { match option { Some(x) => x; None => base_codec::Json::Null } }))
   out.push(("next", next))

@@ -76,7 +76,7 @@ export function shown(shows: Shows | null, kind: string, workspace = ""): boolea
   if (shows.muted.includes(workspace)) return false;
   if (kind === "block" || kind === "wait" || kind === "approve") return shows.kinds.wait;
   if (kind === "failed") return shows.kinds.failed;
-  if (kind === "message") return shows.kinds.message;
+  if (kind === "message" || kind === "garden_social") return shows.kinds.message;
   if (kind === "billed") return shows.kinds.billed;
   return shows.kinds.done !== "off";
 }
@@ -84,7 +84,7 @@ export function shown(shows: Shows | null, kind: string, workspace = ""): boolea
 /** A notification's text for a device: what was said (noticeBody), or with its preview off only what happened. */
 export function noticeBodyFor(shows: Shows | null, kind: string, text: string, by?: string, lang: Lang = "zh", words?: string): string {
   if (!shows || shows.preview) return noticeBody(kind, text, by, lang, words);
-  const what = kind === "block" || kind === "wait" || kind === "approve" ? "wait" : kind === "failed" || kind === "message" || kind === "billed" ? kind : "done";
+  const what = kind === "block" || kind === "wait" || kind === "approve" ? "wait" : kind === "failed" || kind === "message" || kind === "garden_social" || kind === "billed" ? kind : "done";
   return tr(lang, `cloud.notice.hidden.${what}`);
 }
 

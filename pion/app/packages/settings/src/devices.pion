@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -15,46 +16,41 @@ import "view"
 // only runs tasks), a device's panel (where it is, whose, who uses it, 免批准 and taking it off for its person), and
 // the words a list's row says of one (the stations' place lists them all: settings stations.mbt, sfdesk places.mbt).
 
-///|
-/// The workspace's devices as the core says them now.
-pub fn devices_listed(core : Core, here : Here) -> Array[codec::Json] {
-  if !(core.devices_on)() {
-    return []
-  }
-  let ask = devices_ask(here)
-  items((core.topic)(ask.0, ask.1).get().value, "devices")
+pub fn devices_listed(core : Core, here : Here) -> Array[core_bus::TypedDeviceRow] {
+  if !(core.devices_on)() { return [] }
+  match (devices_view_read.v)(ws_topic(core, "devices", here.workspace)) { Some(v) => v.devices.items.to_array(); None => [] }
 }
 
-///|
-/// What the core is asked for the workspace's devices (devices_listed's, where the core asks them at all): its `devices`.
-pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("devices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) }))
-}
-
-///|
-/// The device `id` attached to station `station` (a phone's: "" for any station it is lent to), as the core says it now.
-fn device_at(core : Core, here : Here, station : String, id : String) -> Option[codec::Json] {
-  for d in devices_listed(core, here) {
-    if text(Some(d), "id") == id && (station == "" || text(Some(d), "station") == station || text(Some(d), "via") == "phone") {
-      return Some(d)
+pub fn dev_or(d : Option[core_bus::TypedDeviceRow]) -> core_bus::TypedDeviceRow {
+  match d {
+    Some(x) => x
+    None => core_bus::TypedDeviceRow::{
+      id: "", name: "", kind: "", target: "", baud: None, model: None, protocols: None, paired: None,
+      via: "", station: "", station_name: "", owner: "", owner_email: "", owner_name: "",
+      mine: false, online: None, open: false, own_open: false,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
     }
+  }
+}
+
+pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("devices", ws_params(here.workspace))
+}
+
+fn device_at(core : Core, here : Here, station : String, id : String) -> Option[core_bus::TypedDeviceRow] {
+  for d in devices_listed(core, here) {
+    if d.id == id && (station == "" || d.station == station || d.via == "phone") { return Some(d) }
   }
   Option::None
 }
 
-///|
-/// What kind of thing `d` is, in words.
-pub fn device_kind_words(d : Option[codec::Json]) -> String {
-  if text(d, "via") == "phone" {
-    return sf::t("web-pages.devices.kind.phone")
-  }
-  sf::t("web-pages.devices.kind." + text(d, "kind"))
+pub fn device_kind_words(d : core_bus::TypedDeviceRow) -> String {
+  if d.via == "phone" { return sf::t("web-pages.devices.kind.phone") }
+  sf::t("web-pages.devices.kind." + d.kind)
 }
 
-///|
-/// Its mark: a phone, a screen, the network's, a plug's.
-pub fn device_icon(d : Option[codec::Json]) -> String {
-  match (text(d, "via"), text(d, "kind")) {
+pub fn device_icon(d : core_bus::TypedDeviceRow) -> String {
+  match (d.via, d.kind) {
     ("phone", _) | (_, "adb") => "phone"
     (_, "serial") => "plug"
     (_, "airplay") | (_, "android_tv") => "monitor"
@@ -62,46 +58,61 @@ pub fn device_icon(d : Option[codec::Json]) -> String {
   }
 }
 
-///|
-/// Whose it is, to the viewer: 我的, or its owner's name.
-pub fn device_whose(d : Option[codec::Json]) -> String {
-  if flag(d, "mine") {
+pub fn device_color_icon(d : core_bus::TypedDeviceRow) -> String {
+  match d.kind {
+    "airplay" | "android_tv" => return "color:monitor"
+    "serial" => return "plug"
+    _ => ()
+  }
+  let name_low = sf::lower(d.name)
+  let target_low = sf::lower(d.target)
+  let model_low = sf::lower(d.model.unwrap_or(""))
+  if name_low.contains("duo") || target_low.starts_with("duo:") || model_low.contains("duo") || model_low.contains("fold") {
+    // non-ui: input matcher
+    if name_low.contains("open") || name_low.contains("展开") || target_low.contains("open") {
+      return "color:foldable-phone-open"
+    }
+    return "color:foldable-phone"
+  }
+  if name_low.contains("chrome") || target_low.starts_with("browser:") || model_low.contains("chrome") {
+    return "color:chrome"
+  }
+  if name_low.contains("iphone") || model_low.contains("iphone") || target_low.starts_with("simulator:") {
+    return "color:smartphone-island"
+  }
+  if name_low.contains("android") || name_low.contains("pixel") || d.kind == "adb" || target_low.starts_with("android:") {
+    return "color:smartphone-android"
+  }
+  if d.via == "phone" {
+    return "color:smartphone-island"
+  }
+  "web"
+}
+
+pub fn device_whose(d : core_bus::TypedDeviceRow) -> String {
+  if d.mine {
     sf::t("web-pages.devices.mine")
   } else {
-    let who = if text(d, "ownerName") != "" { text(d, "ownerName") } else { text(d, "ownerEmail") }
-    sf::t("web-pages.devices.owner", args=[("who", who)])
+    sf::t("web-pages.devices.owner", args=[("who", if d.owner_name != "" { d.owner_name } else { d.owner_email })])
   }
 }
 
-///|
-/// Short kind label for compact sidebar rows (avoids truncation in narrow sidebars).
-fn device_kind_short(d : Option[codec::Json]) -> String {
-  if text(d, "via") != "phone" && text(d, "kind") == "android_tv" {
-    tr("web-pages.devices.androidTv.short")
-  } else {
-    device_kind_words(d)
-  }
+fn device_kind_short(d : core_bus::TypedDeviceRow) -> String {
+  if d.via != "phone" && d.kind == "android_tv" { tr("web-pages.devices.androidTv.short") } else { device_kind_words(d) }
 }
 
-///|
-/// What a list's row says of `d`: its kind, where it is, whose, and how chats use it (or that it is away).
-pub fn device_said(d : Option[codec::Json]) -> String {
-  let state = match field(d, "online") {
-    Some(codec::Json::False) => sf::t("web-pages.devices.offline")
-    _ => if flag(d, "open") { sf::t("web-pages.devices.openAll") } else { sf::t("web-pages.devices.needsGrant") }
+pub fn device_said(d : core_bus::TypedDeviceRow) -> String {
+  let state = match d.online {
+    Some(false) => sf::t("web-pages.devices.offline")
+    _ => if d.open { sf::t("web-pages.devices.openAll") } else { sf::t("web-pages.devices.needsGrant") }
   }
-  let where_ = if text(d, "via") == "phone" { "" } else { sf::t("web-pages.devices.on", args=[("station", text(d, "stationName"))]) }
+  let where_ = if d.via == "phone" { "" } else { sf::t("web-pages.devices.on", args=[("station", d.station_name)]) }
   join([device_kind_short(d), where_, device_whose(d), state], " · ")
 }
 
-///|
-/// A station's 设备 section, made once in `b`: its devices, a row each opening its panel, and 添加设备 where the viewer
-/// may (`can_add`: any member on a whole station, its person on one that only runs tasks).
 pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, station : String, rig : Bool, can_add : () -> Bool) -> Unit {
-  // (worked out once a change, the section's count, its 添加设备 and its list reading it: its rows' own as they were
-  // where what changed is none of this station's)
   let listed = signals::computed(fn(_) {
-    collections::arr_filter(devices_listed(core, here()), fn(d) { text(Some(d), "station") == station && text(Some(d), "via") != "phone" })
+    collections::arr_filter(devices_listed(core, here()), fn(d) { d.station == station && d.via != "phone" })
   }, same=fn(a, b) { a == b }, loc="src/sfapp/settings/devices.pion@stillfail")
   let mine = fn() { listed.get() }
   let note = fn() { if rig { sf::t("web-pages.devices.rigNote") } else { "" } }
@@ -111,7 +122,6 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
       sf::words_node(n, fn() { count().to_string() }, fn() { ui::text_style(size=.Meta, leading=.L7, weight=.Medium, color=.Subtle, wrap=false) }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
   }, ends=fn(e) {
-    // (one being added, paired or paired again on its way: a ring by 添加设备 till the station has it)
     e.show(fn() { is_doing(core, ["device.add", "device.pairStart", "device.rebindPair"], [("station", station)]) }, fn(w) { sf::spinner_node(w, size=sf::spinner_size, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore }, loc="src/sfapp/settings/devices.pion@stillfail")
     e.show(fn() { can_add() && mine().length() > 0 }, fn(a) {
       sf::action_node(a, fn() { sf::t("web-pages.devices.add") }, fn() {
@@ -121,13 +131,23 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
     }, loc="src/sfapp/settings/devices.pion@stillfail")
   }, fn(s) {
     sf::group_node(s, fn(g) {
-      g.each(mine, fn(d) { "d/" + text(Some(d), "id") }, fn(row, d) {
-        let dv = fn() { Some(d.get()) }
+      g.each(mine, fn(d) { "d/" + d.id }, fn(row, d) {
+        let dv = fn() { d.get() }
         row.box(fn(holder) {
-          sf::link_row_node(holder, fn() { text(dv(), "name") }, fn() {
-            let (x, y, w, h) = holder.placed_window_now()
-            open_device(core, signals::untracked(here), station, text(signals::untracked(dv), "id"), sf::Beside::At(x, y, w, h).anchor())
-          }, note=fn() { join([device_kind_words(dv()), text(dv(), "target"), device_whose(dv())], " · ") }, busy=fn() { is_doing(core, ["device.remove"], [("station", station), ("device", text(dv(), "id"))]) }, lead=.LeadLine(fn(l) { sf::icon_node(l, signals::untracked(fn() { device_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore }), loc="src/sfapp/settings/devices.pion@stillfail")
+          sf::link_row_node(
+            holder,
+            fn() { dv().name },
+            fn() {
+              let (x, y, w, h) = holder.placed_window_now()
+              open_device(core, signals::untracked(here), station, signals::untracked(dv).id, sf::Beside::At(x, y, w, h).anchor())
+            },
+            note=fn() { join([device_kind_words(dv()), dv().target, device_whose(dv())], " · ") },
+            busy=fn() { is_doing(core, ["device.remove"], [("station", station), ("device", dv().id)]) },
+            lead=.LeadLine(fn(l) {
+              sf::icon_node(l, signals::untracked(fn() { device_color_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+            }),
+            loc="src/sfapp/settings/devices.pion@stillfail",
+          )
         }, loc="src/sfapp/settings/devices.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
@@ -242,18 +262,17 @@ fn airplay_candidate_status(c : Option[codec::Json]) -> String {
 
 ///|
 /// Pairing status text for an AirPlay device in its detail panel.
-fn airplay_pair_status(d : Option[codec::Json]) -> String {
-  match field(d, "paired") {
-    Some(codec::Json::True) => sf::t("web-pages.devices.airplay.paired")
-    Some(codec::Json::False) => sf::t("web-pages.devices.airplay.unpaired")
+fn airplay_pair_status(paired : Option[Bool]) -> String {
+  match paired {
+    Some(true) => sf::t("web-pages.devices.airplay.paired")
+    Some(false) => sf::t("web-pages.devices.airplay.unpaired")
     _ => sf::t("web-pages.devices.airplay.noPairingNeeded")
   }
 }
 
 ///|
 /// Human-readable capability list derived from an AirPlay device's protocols.
-fn airplay_capabilities_text(d : Option[codec::Json]) -> String {
-  let protos = json_strings(field(d, "protocols"))
+fn airplay_capabilities_text(protos : Array[String]) -> String {
   let caps : Array[String] = []
   let push_cap = fn(key : String) {
     let word = sf::t("web-pages.devices.airplay.cap." + key)
@@ -738,9 +757,9 @@ fn android_tv_candidate_adb_info(c : Option[codec::Json]) -> (Int, Int, String) 
 
 ///|
 /// Capabilities section heading for an Android TV device, including active protocol labels.
-fn android_tv_capabilities_heading(d : Option[codec::Json]) -> String {
+fn android_tv_capabilities_heading(protos : Array[String]) -> String {
   let base = sf::t("web-pages.devices.airplay.capabilities")
-  let protos = android_tv_protocols_text(json_strings(field(d, "protocols")))
+  let protos = android_tv_protocols_text(protos)
   if protos == "" {
     base
   } else {
@@ -750,8 +769,7 @@ fn android_tv_capabilities_heading(d : Option[codec::Json]) -> String {
 
 ///|
 /// Human-readable capability list derived from an Android TV device's protocols.
-fn android_tv_capabilities_text(d : Option[codec::Json]) -> String {
-  let protos = json_strings(field(d, "protocols"))
+fn android_tv_capabilities_text(protos : Array[String]) -> String {
   let caps : Array[String] = []
   let push_cap = fn(word : String) {
     if word != "" && !caps.contains(word) {
@@ -1239,19 +1257,20 @@ fn add_device_named(core : Core, here : Here, station : String, rig : Bool, kind
 /// a whole station's by the workspace's owners and admins too).
 pub fn open_device(core : Core, here : Here, station : String, id : String, from : sf::Anchor) -> Unit {
   let d = fn() { device_at(core, here, station, id) }
-  let first = d()
-  let via = text(first, "via")
+  let d0 = fn() { dev_or(d()) }
+  let first = d0()
+  let via = first.via
+  let first_name = first.name
   let role = text(workspace_view(core, here).value, "role")
   let manager = role == "owner" || role == "admin"
-  let on = fn() { [("device", id)] }
-  let can_remove = fn() { via != "phone" && (flag(d(), "mine") || (via == "station" && manager)) }
+  let d_protos = fn() { match d0().protocols { Some(ps) => ps.items.to_array(); None => [] } }
+  let can_remove = fn() { via != "phone" && (d0().mine || (via == "station" && manager)) }
   let foot : Option[(view::View, () -> Unit) -> Unit] = if via != "phone" {
     Some(fn(f, close) {
-      // (kept open, turning, while its removal is on its way; shut once its station took it)
       let removing : signals::Signal[Bool] = signals::signal(false)
       sf::foot_place_node(f, can_remove, fn(p) {
         sf::button_node(p, fn() { sf::t("web-pages.devices.remove") }, fn() {
-          confirm(sf::t("web-pages.devices.removeAsk"), sf::t("web-pages.devices.removeNote"), sf::t("web-pages.devices.remove"), danger=true, facts=[(sf::t("common.confirmFact.device"), text(first, "name"))], fn() {
+          confirm(sf::t("web-pages.devices.removeAsk"), sf::t("web-pages.devices.removeNote"), sf::t("web-pages.devices.remove"), danger=true, facts=[(sf::t("common.confirmFact.device"), first_name)], fn() {
             removing.set(true)
             act(core, sf::t("web-pages.devices.remove"), "device.remove", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id))]), done=sf::t("web-pages.devices.removed"), then=fn(_) {
               removing.set(false)
@@ -1262,102 +1281,73 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
         |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
     })
-  } else {
-    Option::None
-  }
+  } else { Option::None }
   sf::panel_nodes(sf::t("web-pages.devices.detailTitle"), from=from, foot?=foot, fn(v, close) {
-    // taken off meanwhile (here or elsewhere): the panel goes
-    v.reacts(fn() { d() is Option::None }, fn(gone) {
-      if gone {
-        close()
-      }
-    })
-    // what it is, a row each, named at its start and said at its end: its name, kind, address (pressed, copied), the
-    // station it is on (pressed, that station's page), whose it is, and which chats may use it
+    v.reacts(fn() { d() is Option::None }, fn(gone) { if gone { close() } })
     sf::panel_group_node(v, fn() { "" }, fn(g) {
-      sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.name") }, fn() { }, note=fn() { text(d(), "name") }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.name") }, fn() { }, note=fn() { d0().name }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.kind") }, fn() { }, note=fn() {
-        let model = text(d(), "model")
-        let k = text(d(), "kind")
-        if (k == "airplay" || k == "android_tv") && model != "" {
-          model
-        } else {
-          device_kind_words(d())
-        }
+        let x = d0()
+        if (x.kind == "airplay" || x.kind == "android_tv") && x.model.unwrap_or("") != "" { x.model.unwrap_or("") } else { device_kind_words(x) }
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.target") }, fn() {
-        // (said copied only where the system took it, else that it could not be)
-        ui::clipboard_set_then(text(signals::untracked(d), "target"), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" })) })
+        ui::clipboard_set_then(signals::untracked(fn() { d0().target }), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" })) })
       }, note=fn() {
-        text(d(), "target") +
-        (match field(d(), "baud") {
-          Some(codec::Json::Number(n, _)) => " · " + n.to_int().to_string() + " baud"
-          _ => ""
-        })
+        let x = d0()
+        x.target + match x.baud { Some(n) => " · " + n.to_string() + " baud"; None => "" }
       }, end="copy", loc="src/sfapp/settings/devices.pion@stillfail")
       g.show(fn() { via != "phone" }, fn(o) {
         sf::panel_row_node(o, fn() { sf::t("web-pages.devices.label.station") }, fn() {
           close()
           (core.push)(.Station(here.workspace + "/" + station))
-        }, note=fn() { text(d(), "stationName") }, end="chevron-right", loc="src/sfapp/settings/devices.pion@stillfail")
+        }, note=fn() { d0().station_name }, end="chevron-right", loc="src/sfapp/settings/devices.pion@stillfail")
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.owner") }, fn() { }, note=fn() {
-        if flag(d(), "mine") {
-          sf::t("web-pages.devices.me")
-        } else if text(d(), "ownerName") != "" {
-          text(d(), "ownerName")
-        } else {
-          text(d(), "ownerEmail")
-        }
+        let x = d0()
+        if x.mine { sf::t("web-pages.devices.me") } else if x.owner_name != "" { x.owner_name } else { x.owner_email }
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.who") }, fn() { }, note=fn() {
-        if flag(d(), "open") { sf::t("web-pages.devices.whoAll") } else { sf::t("web-pages.devices.whoGranted") }
-      }, last=fn() { via == "station" && !device_paired_kind(d()) }, loc="src/sfapp/settings/devices.pion@stillfail")
+        if d0().open { sf::t("web-pages.devices.whoAll") } else { sf::t("web-pages.devices.whoGranted") }
+      }, last=fn() { via == "station" && !device_paired_kind(d0().kind) }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    // 免批准 on one of a rig's: its person's switch
-    v.show(fn() { via == "rig" && flag(d(), "mine") }, fn(o) {
-      sf::panel_switch_row_node(o, fn() { sf::t("web-pages.devices.open") }, fn() { flag(d(), "ownOpen") }, fn(to) {
-        act(core, sf::t("web-pages.devices.open"), "device.setOpen", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("open", (if to { codec::Json::True } else { codec::Json::False }))]))
+    v.show(fn() { via == "rig" && d0().mine }, fn(o) {
+      sf::panel_switch_row_node(o, fn() { sf::t("web-pages.devices.open") }, fn() { d0().own_open }, fn(to) {
+        act(core, sf::t("web-pages.devices.open"), "device.setOpen", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("open", if to { codec::Json::True } else { codec::Json::False })]))
       }, note=fn() { sf::t("web-pages.devices.openNote") }, busy=fn() { is_doing(core, ["device.setOpen"], [("station", station), ("device", id)]) }, refused=fn() { refused_of(core, ["device.setOpen"], [("station", station), ("device", id)]) }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    // who uses it: the chats granted it (a grant of its station gives it too), taken back by its person
     v.show(fn() { via != "station" }, fn(o) {
-      // (its heading where the rows' words start, as the rows above it have theirs: not in by a row's padding)
       o.box(fn(l) {
         sf::style_node(l, device_using_at, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(l, fn() { sf::t("web-pages.devices.using") }, device_using_words, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
       sf::panel_group_node(o, fn() { "" }, fn(g) {
-        g.each(fn() { items(d(), "grants") }, fn(x) { "g/" + text(Some(x), "request") }, fn(row, x) {
-          let r = fn() { Some(x.get()) }
-          // (its taking back on its way: a ring at its end, not asked again meanwhile)
-          let revoking = fn() { is_doing(core, ["rig.revoke"], [("request", text(r(), "request"))]) }
+        g.each(fn() { d0().grants.items.to_array() }, fn(x) { "g/" + x.request }, fn(row, x) {
+          let r = fn() { x.get() }
+          let revoking = fn() { is_doing(core, ["rig.revoke"], [("request", r().request)]) }
           sf::panel_row_node(row, fn() { device_chat_title(r()) }, fn() {
             let now = signals::untracked(r)
-            if !flag(signals::untracked(d), "mine") || flag(now, "whole") || via != "rig" || signals::untracked(revoking) {
-              return
-            }
-            confirm(sf::t("web-pages.devices.revokeTitle"), "", sf::t("web-pages.rigs.revoke"), danger=true, facts=[(sf::t("common.confirmFact.chat"), device_chat_title(now)), (sf::t("common.confirmFact.device"), text(first, "name"))], fn() {
-              act(core, sf::t("web-pages.rigs.revoke"), "rig.revoke", obj([("workspace", str(here.workspace)), ("rig", str(station)), ("request", str(text(now, "request"))), ("station", str(text(now, "station")))]))
+            if !signals::untracked(fn() { d0().mine }) || now.whole == Some(true) || via != "rig" || signals::untracked(revoking) { return }
+            confirm(sf::t("web-pages.devices.revokeTitle"), "", sf::t("web-pages.rigs.revoke"), danger=true, facts=[(sf::t("common.confirmFact.chat"), device_chat_title(now)), (sf::t("common.confirmFact.device"), first_name)], fn() {
+              act(core, sf::t("web-pages.rigs.revoke"), "rig.revoke", obj([("workspace", str(here.workspace)), ("rig", str(station)), ("request", str(now.request)), ("station", str(now.station))]))
             })
           }, note=fn() {
-            if flag(r(), "whole") {
-              sf::t("web-pages.devices.byStation", args=[("name", text(d(), "stationName"))])
+            if r().whole == Some(true) {
+              sf::t("web-pages.devices.byStation", args=[("name", d0().station_name)])
             } else {
-              sf::t("web-pages.devices.chatOn", args=[("station", text(r(), "stationName"))])
+              sf::t("web-pages.devices.chatOn", args=[("station", r().station_name)])
             }
           }, busy=revoking, last=fn() {
-            // (the panel's last: the last chat granted, nothing of a paired kind under it)
-            let all = items(d(), "grants")
-            all.length() > 0 && text(Some(all[all.length() - 1]), "request") == text(r(), "request") && !device_paired_kind(d())
+            let all = d0().grants.items
+            all.length() > 0 && all[all.length() - 1].request == r().request && !device_paired_kind(d0().kind)
           }, loc="src/sfapp/settings/devices.pion@stillfail")
         }, loc="src/sfapp/settings/devices.pion@stillfail")
-        g.show(fn() { items(d(), "grants").length() == 0 && !flag(d(), "open") }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.devices.useNone") }, loc="src/sfapp/settings/devices.pion@stillfail") }, loc="src/sfapp/settings/devices.pion@stillfail")
+        g.show(fn() { d0().grants.length() == 0 && !d0().open }, fn(n) {
+          sf::panel_note_node(n, fn() { sf::t("web-pages.devices.useNone") }, loc="src/sfapp/settings/devices.pion@stillfail")
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
       }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    // AirPlay capabilities and pairing status
-    v.show(fn() { text(d(), "kind") == "airplay" && airplay_capabilities_text(d()) != "" }, fn(o) {
+    v.show(fn() { d0().kind == "airplay" && airplay_capabilities_text(d_protos()) != "" }, fn(o) {
       o.box(fn(l) {
         sf::style_node(l, device_using_at, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(l, fn() { sf::t("web-pages.devices.airplay.capabilities") }, device_using_words, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
@@ -1365,72 +1355,55 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       |> ignore
       o.box(fn(c) {
         sf::style_node(c, fn() { airplay_caps_at() }, loc="src/sfapp/settings/devices.pion@stillfail")
-        sf::words_node(c, fn() { airplay_capabilities_text(d()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+        sf::words_node(c, fn() { airplay_capabilities_text(d_protos()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    v.show(fn() { text(d(), "kind") == "airplay" && !(via == "station" && (flag(d(), "mine") || manager)) }, fn(o) {
-      sf::panel_note_node(o, fn() { airplay_pair_status(d()) }, loc="src/sfapp/settings/devices.pion@stillfail")
+    v.show(fn() { d0().kind == "airplay" && !(via == "station" && (d0().mine || manager)) }, fn(o) {
+      sf::panel_note_node(o, fn() { airplay_pair_status(d0().paired) }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    // Re-pair an AirPlay device on a whole station
-    v.show(fn() { text(d(), "kind") == "airplay" && via == "station" && (flag(d(), "mine") || manager) }, fn(o) {
+    v.show(fn() { d0().kind == "airplay" && via == "station" && (d0().mine || manager) }, fn(o) {
       sf::panel_row_node(o, fn() { sf::t("web-pages.devices.airplay.repair") }, fn() {
-        let now = signals::untracked(d)
-        let protos = json_strings(field(now, "protocols"))
+        guard signals::untracked(d) is Some(now) else { return }
+        let protos = signals::untracked(d_protos)
         let target_protos = if protos.length() > 0 { protos } else { ["airplay", "companion", "raop"] }
         close()
-        start_airplay_pairing(core, here, station, text(now, "target"), "", text(now, "name"), text(now, "model"), target_protos, from, fn(pair_id, _paired) {
+        start_airplay_pairing(core, here, station, now.target, "", now.name, now.model.unwrap_or(""), target_protos, from, fn(pair_id, _paired) {
           act(core, sf::t("web-pages.devices.airplay.repair"), "device.rebindPair", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("pairId", str(pair_id))]), done=sf::t("web-pages.devices.airplay.repaired"))
         })
-      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.pion@stillfail")
+      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d0().paired) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    // Android TV capabilities and protocol re-pair / add entry
-    v.show(fn() { text(d(), "kind") == "android_tv" && android_tv_capabilities_text(d()) != "" }, fn(o) {
+    v.show(fn() { d0().kind == "android_tv" && android_tv_capabilities_text(d_protos()) != "" }, fn(o) {
       o.box(fn(l) {
         sf::style_node(l, device_using_at, loc="src/sfapp/settings/devices.pion@stillfail")
-        sf::words_node(l, fn() { android_tv_capabilities_heading(d()) }, device_using_words, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+        sf::words_node(l, fn() { android_tv_capabilities_heading(d_protos()) }, device_using_words, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
       o.box(fn(c) {
         sf::style_node(c, fn() { airplay_caps_at() }, loc="src/sfapp/settings/devices.pion@stillfail")
-        sf::words_node(c, fn() { android_tv_capabilities_text(d()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+        sf::words_node(c, fn() { android_tv_capabilities_text(d_protos()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    v.show(fn() { text(d(), "kind") == "android_tv" && !(via == "station" && (flag(d(), "mine") || manager)) }, fn(o) {
-      sf::panel_note_node(o, fn() { airplay_pair_status(d()) }, loc="src/sfapp/settings/devices.pion@stillfail")
+    v.show(fn() { d0().kind == "android_tv" && !(via == "station" && (d0().mine || manager)) }, fn(o) {
+      sf::panel_note_node(o, fn() { airplay_pair_status(d0().paired) }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    v.show(fn() { text(d(), "kind") == "android_tv" && via == "station" && (flag(d(), "mine") || manager) }, fn(o) {
+    v.show(fn() { d0().kind == "android_tv" && via == "station" && (d0().mine || manager) }, fn(o) {
       sf::panel_row_node(o, fn() { sf::t("web-pages.devices.androidTv.addAdb") }, fn() {
-        let now = signals::untracked(d)
-        let target = text(now, "target")
+        guard signals::untracked(d) is Some(now) else { return }
         close()
-        start_android_tv_pairing(core, here, station, target, target, text(now, "name"), text(now, "model"), ["atv_remote", "adb"], 0, 0, "", from, fn(pair_id, _paired, _model) {
+        start_android_tv_pairing(core, here, station, now.target, now.target, now.name, now.model.unwrap_or(""), ["atv_remote", "adb"], 0, 0, "", from, fn(pair_id, _paired, _model) {
           act(core, sf::t("web-pages.devices.androidTv.addAdb"), "device.rebindPair", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("pairId", str(pair_id))]), done=sf::t("web-pages.devices.airplay.repaired"))
         })
-      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.pion@stillfail")
+      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d0().paired) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
-    ignore(on)
   })
 }
 
-///|
-/// Whether device `d` is of a kind paired over its own protocols (AirPlay, Android TV): its detail panel says its pairing
-/// under what it grants.
-fn device_paired_kind(d : Option[codec::Json]) -> Bool {
-  let k = text(d, "kind")
-  k == "airplay" || k == "android_tv"
-}
+fn device_paired_kind(k : String) -> Bool { k == "airplay" || k == "android_tv" }
 
-///|
-/// A chat as a grant names it: its title, or that it has none yet.
-fn device_chat_title(r : Option[codec::Json]) -> String {
-  let title = text(r, "title")
-  if title == "" {
-    sf::t("web-pages.rigs.grant.untitled")
-  } else {
-    title
-  }
+fn device_chat_title(r : core_bus::TypedDeviceGrant) -> String {
+  if r.title == "" { sf::t("web-pages.rigs.grant.untitled") } else { r.title }
 }
 
 ///|

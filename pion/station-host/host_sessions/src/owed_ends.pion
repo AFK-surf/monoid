@@ -108,19 +108,19 @@ fn OwedEnds::owe_quiet(
 }
 
 // Whether the end owed of `key`'s turn is one it waits by, as its agent said or (`failed`: that alone) for the station's own
-// try or its allowance.
-fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false) -> Bool {
+// try or its allowance. `way` as for `waits_sql`.
+fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false, way~ : Bool = false) -> Bool {
   match self.by.get(key) {
     Some(o) if o.status == "failed" => o.declared is Str("waiting") || (o.detail is Str(d) && d.starts_with("rate_limit:"))
-    Some(o) => !failed && o.declared is Str("waiting")
+    Some(o) => !failed && (o.declared is Str("waiting") || (way && o.status == "aborted" && o.detail is Str(d) && d == GOES_ELSEWHERE))
     None => false
   }
 }
 
 // The wait `key`'s turn ended in is let go of before the store took that end: it is to be written as one of a wait that was
-// stopped (`stop_wait_in_db`), and its leader told nothing of it. Whether it ended in one.
-fn OwedEnds::wait_stopped(self : OwedEnds, key : String) -> Bool {
-  if !self.ends_waiting(key) { return false }
+// stopped (`stop_wait_in_db`), and its leader told nothing of it but of that stop (`idle_stop_told`). Whether it ended in one.
+fn OwedEnds::wait_stopped(self : OwedEnds, key : String, way~ : Bool = false) -> Bool {
+  if !self.ends_waiting(key, way~) { return false }
   let o = self.by[key]
   o.status = "aborted"
   o.detail = base_codec::json_str("other: stopped while waiting")

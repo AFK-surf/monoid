@@ -5,9 +5,33 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
+
+fn bg_det_core(
+  rt : effect::Runtime,
+  s : sqlite_shell::SqliteShell,
+  name : String,
+  seen_ms : Option[Array[Int64]] = None,
+) -> ClientCore {
+  let wrapped = det_sql_shell_with(rt, s, fn(_op : String, args : base_codec::Json) {
+    match (seen_ms, det_budget_ms_of(args)) {
+      (Some(arr), Some(ms)) => arr.push(ms)
+      _ => ()
+    }
+  })
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(wrapped, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: open: " + e.message)
+  }
+  let core = ClientCore::new(CB_WS, CB_STATION, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  core.set_maint_web(true)
+  det_pin_core(core)
+}
 
 fn bg_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -87,7 +111,7 @@ fn bg_assert_searchable(core : ClientCore, needle : String, want_id : String) ->
 test "chat.find bg: multi-row batch exceeding CHAT_FIND_GRAM_CHUNK writes bounded prefix immediately and stays within chunk per tx" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-bg-multi")
+  let core = bg_det_core(rt, s, "acct-bg-multi")
   // 4 chats, 130 distinct CJK chars each -> ~260+ grams per chat, > 1000 grams total
   bg_put_rows(core, [(0, 0x4E00, 130), (1, 0x5000, 130), (2, 0x5200, 130), (3, 0x5400, 130)])
   bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == 0, "grams start empty")
@@ -140,7 +164,7 @@ test "chat.find bg: multi-row batch exceeding CHAT_FIND_GRAM_CHUNK writes bounde
 test "chat.find bg: mixed big row and small row splits big row into ChatFindChunkRun" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-bg-mixed")
+  let core = bg_det_core(rt, s, "acct-bg-mixed")
   // last_active orders unmade DESC: c-1 (big, 360 chars -> > 700 grams) before c-0 (small, 100 chars -> ~200 grams)
   bg_put_rows(core, [(0, 0x6000, 100), (1, 0x4E00, 360)])
 
@@ -186,7 +210,8 @@ test "chat.find bg: mixed big row and small row splits big row into ChatFindChun
 test "chat.find bg: unrelated ord updates between steps do not livelock multi-row batches" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-bg-ord-multi")
+  let seen_ms : Array[Int64] = []
+  let core = bg_det_core(rt, s, "acct-bg-ord-multi", seen_ms=Some(seen_ms))
   // Seed an already-indexed unrelated chat c-99 whose ord is bumped between every step
   bg_put_rows(core, [(99, 0x7000, 4)])
   let _ = core.chat_find_maint_step(None, 8, inline=false)
@@ -213,6 +238,10 @@ test "chat.find bg: unrelated ord updates between steps do not livelock multi-ro
     }
   }
   bg_must(done, "converged despite ord updates every step (steps=" + steps.to_string() + ")")
+  bg_must(seen_ms.length() > 0, "observed budgeted sql ops")
+  for ms in seen_ms {
+    bg_must(ms == store::MAINT_STEP_MS_WEB, "production web budget ms preserved: " + ms.to_string())
+  }
   bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "max tx grams capped: " + max_attempt_grams.to_string())
   bg_must(!core.chat_find_left(), "no rows left")
   bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
@@ -229,7 +258,7 @@ test "chat.find bg: unrelated ord updates between steps do not livelock multi-ro
 test "chat.find bg: single oversized row resumes across unrelated ord update and replans on title change" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-bg-ord-single")
+  let core = bg_det_core(rt, s, "acct-bg-ord-single")
   bg_put_rows(core, [(99, 0x7000, 4)])
   let _ = core.chat_find_maint_step(None, 8, inline=false)
   bg_must(!core.chat_find_left(), "seed row indexed")
@@ -288,7 +317,7 @@ test "chat.find bg: two oversized rows converge under per-step unrelated ord upd
   let whole = ck_whole(rt, s, "acct-bg-ord-two-whole", fn(c : ClientCore) {
     bg_put_rows(c, [(99, 0x7000, 4), (0, 0x4E00, 360), (1, 0x5200, 360)])
   })
-  let core = cb_core(rt, s, "acct-bg-ord-two")
+  let core = bg_det_core(rt, s, "acct-bg-ord-two")
   bg_put_rows(core, [(99, 0x7000, 4)])
   let _ = core.chat_find_maint_step(None, 8, inline=false)
   bg_must(!core.chat_find_left(), "seed row indexed")
@@ -333,7 +362,7 @@ test "chat.find bg: controlled step-budget Out shrinks chunk without advancing c
   let whole = ck_whole(rt, s, "acct-bg-out-whole", fn(c : ClientCore) {
     bg_put_rows(c, [(0, 0x4E00, 360)])
   })
-  let core = cb_core(rt, s, "acct-bg-out")
+  let core = bg_det_core(rt, s, "acct-bg-out")
   bg_put_rows(core, [(0, 0x4E00, 360)])
   let tiny = sql::budget(steps=Some(100L), ms=Some(store::MAINT_STEP_MS_WEB), give_way=false)
   let st_out = core.chat_find_maint_step(Some(tiny), 4, inline=false)
@@ -394,7 +423,7 @@ test "chat.find bg: two oversized rows survive active-row last_active updates an
   let whole = ck_whole(rt, s, "acct-bg-la-whole", fn(c : ClientCore) {
     bg_put_rows(c, [(0, 0x4E00, 360), (1, 0x5200, 360)])
   })
-  let core = cb_core(rt, s, "acct-bg-la")
+  let core = bg_det_core(rt, s, "acct-bg-la")
   bg_put_rows(core, [(0, 0x4E00, 360), (1, 0x5200, 360)])
   let b = bg_web_budget()
   let latest : Map[String, Int64] = Map::new()
@@ -469,7 +498,7 @@ test "chat.find bg: mismatched PK recheck that spends step ms returns Out withou
   let rt = effect::Runtime::live(fn() -> Int64 { clock.look() })
   let s = sqlite_shell::SqliteShell::new(rt)
   clock.shells.push(s)
-  let core = cb_core(rt, s, "acct-bg-recheck-out")
+  let core = bg_det_core(rt, s, "acct-bg-recheck-out")
   bg_put_rows(core, [(0, 0x4E00, 360)])
   let b = bg_web_budget()
   let st0 = core.chat_find_maint_step(Some(b), 4, inline=false)
@@ -509,7 +538,7 @@ test "chat.find bg: forced mode b=None writes full batch without gram cap" {
   direct.stop()
 
   // Budgeted step commits bounded prefix and leaves tail (> CHAT_FIND_GRAM_CHUNK) in find_planned; b=None drains tail unrestricted
-  let planned = cb_core(rt, s, "acct-bg-force-planned")
+  let planned = bg_det_core(rt, s, "acct-bg-force-planned")
   bg_put_rows(planned, [(0, 0x4E00, 130), (1, 0x5000, 130), (2, 0x5200, 130), (3, 0x5400, 130)])
   let from0 = s.ran.length()
   let _ = planned.chat_find_maint_step(Some(bg_web_budget()), 8, inline=false)
@@ -525,5 +554,132 @@ test "chat.find bg: forced mode b=None writes full batch without gram cap" {
   bg_must(!planned.chat_find_left(), "planned forced converged")
   bg_must(ck_check(planned.db, "force planned") == 0, "planned forced complete")
   planned.stop()
+  s.dispose()
+}
+
+test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk without advancing cursor, and converges" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let whole = ck_whole(rt, s, "acct-bg-ms-out-whole", fn(c : ClientCore) {
+    bg_put_rows(c, [(0, 0x4E00, 360)])
+  })
+  let begin_ms : Array[Option[Int64]] = []
+  let inject_left = [1]
+  let injected = [0]
+  let pending_ms_preempt = [false]
+  let rolled_back = [0]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if det_is_budget_op(op) {
+        if op == "sql.begin" {
+          begin_ms.push(det_budget_ms_of(args))
+        }
+        if op == "sql.run" && inject_left[0] > 0 {
+          let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+          if q.contains("INTO chat_find_gram") {
+            let res = s.sh.ask(op, det_strip_budget_ms(args))
+            match res {
+              shell::AskResult::Ok(base_codec::Json::Num(changes, _)) => {
+                bg_must(changes.to_int() > 0, "intercepted chat_find_gram insert must change > 0 rows: " + changes.to_string())
+                inject_left[0] -= 1
+                injected[0] += 1
+                pending_ms_preempt[0] = true
+                return shell::AskResult::Err(shell::ShellError::{
+                  message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":1,\"ms\":16,\"fp\":\"chat_find_gram\"}",
+                })
+              }
+              shell::AskResult::Ok(_) => bg_must(false, "intercepted chat_find_gram insert returned non-numeric changes")
+              shell::AskResult::Err(_) => return res
+            }
+          }
+        }
+        return s.sh.ask(op, det_strip_budget_ms(args))
+      }
+      if op == "sql.end" && pending_ms_preempt[0] {
+        pending_ms_preempt[0] = false
+        rolled_back[0] += 1
+        let is_rollback = match base_codec::json_get(args, "commit") {
+          Some(base_codec::Json::Bool(c)) => !c
+          _ => false
+        }
+        bg_must(is_rollback, "by=ms sql.end must roll back with commit=false")
+        let end_res = s.sh.ask(op, args)
+        match end_res {
+          shell::AskResult::Ok(_) =>
+          return shell::AskResult::Ok(base_codec::json_obj([
+            ("preempted", base_codec::json_obj([
+              ("by", base_codec::json_str("ms")),
+              ("steps", base_codec::json_int(1)),
+              ("ms", base_codec::json_int(16)),
+              ("fp", base_codec::json_str("chat_find_gram")),
+            ])),
+          ]))
+          shell::AskResult::Err(_) => return end_res
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(sz : Int) -> Bytes { Bytes::new(sz) },
+  )
+  seed_empty_account(s, "acct-bg-ms-out")
+  let h = match store::open_account_db(wrapped, "acct-bg-ms-out") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: open: " + e.message)
+  }
+  let core = det_pin_core(ClientCore::new(CB_WS, CB_STATION, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {}))
+  core.membership.set_unauthenticated(false)
+  core.set_maint_web(true)
+  bg_put_rows(core, [(0, 0x4E00, 360)])
+
+  let row_before = ck_row(core.db, 0)
+  begin_ms.clear()
+  let st_out = core.chat_find_maint_step(Some(bg_web_budget()), 4, inline=false)
+  bg_must(injected[0] == 1 && rolled_back[0] == 1, "by=ms inject and rollback ran once")
+  bg_must(begin_ms.length() == 1 && begin_ms[0] == Some(store::MAINT_STEP_MS_WEB), "preempted write sql.begin must carry ms=16")
+  bg_must(st_out is store::MaintStepped::Out, "by=ms preemption returned Out")
+  bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == 0, "by=ms Out rolled back gram writes")
+  bg_must(ck_row(core.db, 0) == row_before, "by=ms Out preserved chat_find row state")
+  let half_chunk = CHAT_FIND_GRAM_CHUNK / 2
+  bg_must(core.station_searches.find_gram_chunk == half_chunk, "chunk shrunk 512 -> 256 on by=ms Out: " + core.station_searches.find_gram_chunk.to_string())
+  match core.station_searches.find_chunk_run {
+    Some(run) => bg_must(run.at == 0, "cursor did not advance on by=ms Out: " + run.at.to_string())
+    None => panic("chat_find_bg_chunk_test: expected find_chunk_run after by=ms Out")
+  }
+
+  begin_ms.clear()
+  let mut steps = 0
+  let mut max_attempt_grams = 0
+  let mut done = false
+  while steps < 20 {
+    let from = s.ran.length()
+    let st = core.chat_find_maint_step(Some(bg_web_budget()), 4, inline=false)
+    let g = bg_gram_writes(s, from)
+    if steps == 0 {
+      bg_must(g >= 1 && g <= half_chunk, "first recovery step must write 1..=256 grams: " + g.to_string())
+    }
+    if g > max_attempt_grams { max_attempt_grams = g }
+    bg_must(g <= CHAT_FIND_GRAM_CHUNK, "post by=ms recovery step within chunk: " + g.to_string())
+    steps += 1
+    match st {
+      store::MaintStepped::More(false) => { done = true; break }
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::Out => panic("chat_find_bg_chunk_test: unexpected Out after by=ms recovery")
+      store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
+    }
+  }
+  bg_must(done, "converged after by=ms Out")
+  bg_must(begin_ms.length() >= 1, "observed recovery budgeted sql.begin calls")
+  for ms in begin_ms {
+    bg_must(ms == Some(store::MAINT_STEP_MS_WEB), "recovery sql.begin must carry ms=16")
+  }
+  bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "recovery max grams capped")
+  bg_must(!core.chat_find_left() && ck_check(core.db, "bg ms out recover") == 0, "recovered cleanly")
+  bg_must(core.station_searches.find_chunk_run.is_none() && core.station_searches.find_planned.is_none(), "runs cleared")
+  bg_must(core.station_searches.find_gram_chunk == CHAT_FIND_GRAM_CHUNK, "chunk restored")
+  bg_must(cb_grams(core.db) == whole, "recovered grams match whole build")
+  core.stop()
   s.dispose()
 }

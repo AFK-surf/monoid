@@ -111,7 +111,7 @@ test "chat_asks_slim keeps independent decisions and custom fields" {
   ch_must(base_codec::json_stringify(slim_chat_asks(answered_by_only)) == "{\"note\":\"wide\"}", "answeredBy stripped alone")
 }
 
-test "chat_asks_slim dismiss SSE clears the options card" {
+test "chat_asks_slim dismiss SSE clears the options card, undismiss asks it again" {
   let rt = effect::Runtime::new()
   let (db, sh) = oe_db(rt)
   let core = ac_core(rt, ChStation::new(), db)
@@ -119,12 +119,19 @@ test "chat_asks_slim dismiss SSE clears the options card" {
   ac_put(core, base_codec::json_stringify(row))
   ch_must(!j_has(slim_saved(db), "decision") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=1").length() == 1, "pending card alone")
   match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    core.events.apply_one_sse_event_untimed(b, "dismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0], [], [])
+    core.events.apply_one_sse_event_untimed(b, "dismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0L], [], [])
   }) {
     sql::SqlResult::Err(e) => panic(e.message)
     _ => ()
   }
   ch_must(j_bool(shared_field(slim_saved(db), "card"), "dismissed") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=0").length() == 1, "dismissed")
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core.events.apply_one_sse_event_untimed(b, "undismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0L], [], [])
+  }) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  ch_must(!j_has(shared_field(slim_saved(db), "card"), "dismissed") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=1").length() == 1, "asked again")
   db.close()
   sh.dispose()
 }

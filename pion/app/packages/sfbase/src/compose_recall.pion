@@ -21,7 +21,7 @@ import "collections"
 
 ///|
 /// `back` after `now`, those `now` has already (by `id`) left out: what was taken put back where more came meanwhile.
-fn writing_joined(now : Array[codec::Json], back : Array[codec::Json], id : (codec::Json) -> String) -> Array[codec::Json] {
+fn writing_joined[T](now : Array[T], back : Array[T], id : (T) -> String) -> Array[T] {
   let had = collections::ordered_set_from_array(collections::arr_map(now, id))
   collections::arr_concat(now, collections::arr_filter(back, fn(x) { !collections::ordered_set_contains_mapkey(had, id(x)) }))
 }

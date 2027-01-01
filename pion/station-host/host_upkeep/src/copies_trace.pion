@@ -8,10 +8,20 @@ import "station_common"
 
 // Spans the sessions actor has not taken yet: past these, a span is dropped rather than waited for.
 let COPIES_TRACES_MOST : Int = 256
+let COPIES_TRACE_MAX_MS : Int64 = 9223372036854L
+let copies_traces_dropped : AtomicInt = AtomicInt::new(0)
+
+fn copies_trace_clamp_ms(ms : Int64) -> Int64 {
+  if ms < 0L { 0L } else if ms > COPIES_TRACE_MAX_MS { COPIES_TRACE_MAX_MS } else { ms }
+}
 
 // A span told into `traces` (CopiesHandle `next_trace`), as JSON text: closures and `Json` do not cross threads.
 fn copies_trace_to(traces : host_runtime::BoundedChan[String]) -> (base_codec::Json) -> Unit {
-  fn(payload : base_codec::Json) -> Unit { let _ = traces.try_send(base_codec::json_stringify(payload)) }
+  fn(payload : base_codec::Json) -> Unit {
+    if !traces.try_send(base_codec::json_stringify(payload)) {
+      let _ = copies_traces_dropped.fetch_add(1)
+    }
+  }
 }
 
 // What kind of failure an error's words say (copies.ts `errType`): `station` alone tells "old".
@@ -34,10 +44,13 @@ fn replica_level_tell(
 ) -> Unit {
   match on_trace {
     Some(f) => {
+      let s = copies_trace_clamp_ms(start_ms)
+      let e0 = copies_trace_clamp_ms(end_ms)
+      let e = if e0 < s { s } else { e0 }
       let fields : Array[(String, base_codec::Json)] = [
         ("name", base_codec::json_str("replica.level")),
-        ("startMs", base_codec::json_int64(start_ms)),
-        ("endMs", base_codec::json_int64(end_ms)),
+        ("startMs", base_codec::json_int64(s)),
+        ("endMs", base_codec::json_int64(e)),
         ("attributes", base_codec::json_obj(attrs)),
         ("failed", base_codec::json_bool(failed)),
         ("alwaysKeep", base_codec::json_bool(always_keep)),
@@ -92,11 +105,58 @@ fn replica_level_s3_ok(on_trace : Option[(base_codec::Json) -> Unit], start_ms :
   ], false, true)
 }
 
-fn replica_level_s3_stale(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64) -> Unit {
-  replica_level_tell(on_trace, start_ms, end_ms, [
+fn stale_export_sub_reason(why : String) -> String {
+  if is_local_copy_change(why) {
+    "copy_changed"
+  } else if why == live_stale {
+    "live_stale"
+  } else if why == "S3 already holds a newer generation" {
+    "newer_gen"
+  } else {
+    "other"
+  }
+}
+
+fn live_retry_sub_reason(reason : String) -> String {
+  match reason {
+    "plan_retry" | "legacy_retry" | "precheck_retry" | "upload_retry" |
+    "z_defer" | "lock_retry" | "pre_mod" | "pre_swept" |
+    "rebase_exhausted" | "heads_changed" | "deps_stale" |
+    "staged_stale" | "put_err" => reason
+    _ => "other"
+  }
+}
+
+fn replica_level_s3_stale(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  sub_reason~ : String = "",
+) -> Unit {
+  let attrs : Array[(String, base_codec::Json)] = [
     ("stillfail.target_kind", base_codec::json_str("s3")),
     ("stillfail.reason", base_codec::json_str("stale_export")),
-  ], true, true)
+  ]
+  if sub_reason != "" {
+    attrs.push(("stillfail.sub_reason", base_codec::json_str(sub_reason)))
+  }
+  replica_level_tell(on_trace, start_ms, end_ms, attrs, true, true)
+}
+
+fn replica_level_s3_retry(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  sub_reason~ : String = "",
+) -> Unit {
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str("live_retry")),
+  ]
+  if sub_reason != "" {
+    attrs.push(("stillfail.sub_reason", base_codec::json_str(sub_reason)))
+  }
+  replica_level_tell(on_trace, start_ms, end_ms, attrs, true, true)
 }
 
 fn replica_level_s3_failed(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, why : String, reason : String) -> Unit {

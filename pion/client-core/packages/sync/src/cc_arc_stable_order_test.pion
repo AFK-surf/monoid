@@ -96,7 +96,7 @@ test "Arc stable order refreshes a stopped title only in an expanded folder" {
     gp_must(pushed.contains("Renamed while stopped") != collapsed, "collapsed=" + collapsed.to_string() + " " + pushed)
     if collapsed {
       for i in from..<shell.ran.length() {
-        gp_must(!shell.ran[i].contains("AS g JOIN chat AS c"), "reread " + shell.ran[i])
+        gp_must(!shell.ran[i].contains("AS g CROSS JOIN chat AS c"), "reread " + shell.ran[i])
       }
     }
   }

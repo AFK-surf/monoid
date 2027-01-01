@@ -59,8 +59,6 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
   let trouble: { index: string; ends: boolean } | null = null;
   /** What happens the next time what was written is stored; that fails if this does. */
   let storing = () => {};
-  /** Whether the Hub has yet to answer. */
-  let hubBusy = () => false;
   const storage = db.ctx.storage as unknown as { sql: { exec(query: string, ...args: SQLInputValue[]): unknown }; sync(): Promise<void> };
   const exec = storage.sql.exec;
   storage.sql.exec = (query, ...args) => {
@@ -96,7 +94,7 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
 
   let alarm: number | null = null;
   // (shared with all else that waits for a time: never set later than it is)
-  const host = { async scheduleAlarm(at: number) { alarm = Math.min(alarm ?? Infinity, at); }, hubBusy: () => hubBusy() } as DirectoryHost;
+  const host = { async scheduleAlarm(at: number) { alarm = Math.min(alarm ?? Infinity, at); } } as DirectoryHost;
   let object: DirectoryIndexes | null = null;
   /** An object started on the store: by a call, or for the alarm. */
   async function start(at = Date.now()) {
@@ -141,7 +139,6 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
     },
     trouble(index: string | null, ends = false) { trouble = index === null ? null : { index, ends }; },
     storing(happens: () => void) { storing = happens; },
-    hub(busy: () => boolean) { hubBusy = busy; },
     /** The late indexes there, in the order they were made. */
     made: () => sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY rowid").all().map((r) => r.name as string).filter((name) => LATE_NAMES.includes(name)),
     rows: () => [...new Set(LATE_INDEXES.map(([, table]) => table))].map((table) => sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()),
@@ -206,10 +203,10 @@ test("an object called now and then ends between two alarms: each makes the next
 test("an object started again halfway goes on with the next, a minute after the last", async (t) => {
   const d = platform(t, fromBefore);
   await d.start();
-  for (let n = 0; n < 7; n++) await d.ring();
+  for (let n = 0; n < 3; n++) await d.ring();
   const next = d.alarm();
   await d.start();
-  assert.deepEqual([d.made(), d.alarm()], [LATE_NAMES.slice(0, 7), next]);
+  assert.deepEqual([d.made(), d.alarm()], [LATE_NAMES.slice(0, 3), next]);
   await d.toTheEnd();
   assert.deepEqual(d.made(), LATE_NAMES);
   d.asNew();
@@ -218,13 +215,13 @@ test("an object started again halfway goes on with the next, a minute after the 
 test("code from before them run in between: it goes on with the next, calls first", async (t) => {
   const d = platform(t, fromBefore);
   await d.start();
-  for (let n = 0; n < 7; n++) await d.ring();
+  for (let n = 0; n < 3; n++) await d.ring();
   d.old(2 * 3600_000, "INSERT INTO revocations (workspace, kind, id, at) VALUES ('before', 'sid', 'since', 2)", "DELETE FROM enrollments", "INSERT INTO devices (workspace, sub, device, first_seen, last_seen) VALUES ('before', 'dan', 'since', 1, 1)");
   await d.start();
   const from = Date.now();
   // What the start owes others goes off at once.
   await d.ring(from);
-  assert.deepEqual([d.made(), d.alarm()], [LATE_NAMES.slice(0, 7), from + MINUTE]);
+  assert.deepEqual([d.made(), d.alarm()], [LATE_NAMES.slice(0, 3), from + MINUTE]);
   await d.toTheEnd();
   assert.deepEqual(d.made(), LATE_NAMES);
   d.asNew();
@@ -233,8 +230,8 @@ test("code from before them run in between: it goes on with the next, calls firs
 test("another cloud moved into this one in between: it goes on all the same", async (t) => {
   const d = platform(t, fromBefore);
   await d.start();
-  for (let n = 0; n < 7; n++) await d.ring();
-  // (admin.ts moveImport: that one's rows in place of this one's)
+  for (let n = 0; n < 3; n++) await d.ring();
+  // (move.ts moveImport: that one's rows in place of this one's)
   d.sqlite.exec("DELETE FROM migrations");
   await d.toTheEnd();
   assert.deepEqual(d.made(), LATE_NAMES);
@@ -295,28 +292,6 @@ for (const lost of [true, false]) {
   });
 }
 
-test("none is made while the Hub has yet to answer, told something only as the begin was stored or before", async (t) => {
-  const d = platform(t, fromBefore);
-  let told = false;
-  d.hub(() => told);
-  await d.start();
-  d.storing(() => { told = true; });
-  await d.ring();
-  assert.deepEqual([d.made(), d.alarm()], [[], NOW + 2 * MINUTE]);
-  await d.ring();
-  assert.deepEqual([d.made(), d.alarm()], [[], NOW + 3 * MINUTE]);
-  told = false;
-  await d.ring();
-  assert.deepEqual(d.made(), LATE_NAMES.slice(0, 1), "it is still the next");
-  // (nor does an object started in between take one put off for one that ended the object)
-  told = true;
-  await d.ring();
-  told = false;
-  await d.toTheEnd(true);
-  assert.deepEqual(d.made(), LATE_NAMES);
-  d.asNew();
-});
-
 test("of two noted in one second the later is the last, whichever way SQLite reads them", async (t) => {
   const d = platform(t, (sqlite) => {
     fromBefore(sqlite);
@@ -340,12 +315,10 @@ test("an object started once the next one's time has passed sets the alarm for n
 });
 
 test("a Directory as it was first made is given each index and trigger a new one has, and keeps its rows as they were", async (t) => {
-  // Without columns the indexes go by now (an L4ES token was a wake_token), and a trigger as it was made then.
   const d = platform(t, (sqlite) => sqlite.exec(`CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE members (workspace TEXT NOT NULL, sub TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (workspace, sub));
     CREATE TABLE enrollments (token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE revocations (workspace TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (workspace, kind, id));
-    CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, l4es_url TEXT NOT NULL, l4es_org_id INTEGER NOT NULL, l4es_org_name TEXT NOT NULL, token_prefix TEXT NOT NULL, wake_token TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
     CREATE TABLE activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
     CREATE TRIGGER activity_push_left AFTER DELETE ON members BEGIN
       DELETE FROM activity_push WHERE workspace = OLD.workspace AND sub = OLD.sub;
@@ -354,23 +327,21 @@ test("a Directory as it was first made is given each index and trigger a new one
     INSERT INTO members VALUES ('w', 'ann', 'owner', 1), ('w', 'bob', 'member', 2), ('x', 'bob', 'owner', 2);
     INSERT INTO enrollments VALUES ('h1', 'w', 'One', 'ann', 100), ('h2', 'x', 'Two', 'bob', 50);
     INSERT INTO revocations VALUES ('w', 'sub', 'cat', 9), ('x', 'station', 's', 3);
-    INSERT INTO workspace_l4es VALUES ('w', 'https://l4es.example.test', 7, 'Org', 'tok', 'token-from-before', 5, 'ann');
     INSERT INTO activity_push VALUES ('bob', 'phone', 'w', 1000, 'a', '{}'), ('bob', 'watch', 'x', 1000, 'b', '{}'), ('ann', 'phone', 'w', 1000, 'c', '{}');`));
-  const rows = (token: string) => [
+  const rows = () => [
     "id, name, created_by, created_at FROM workspaces",
     "* FROM members",
     "token_hash, workspace, name, created_by, expires_at FROM enrollments",
     "* FROM revocations",
-    `workspace, l4es_url, l4es_org_id, l4es_org_name, token_prefix, ${token} AS token, updated_at, updated_by FROM workspace_l4es`,
     "* FROM activity_push",
   ].map((what) => d.sqlite.prepare(`SELECT ${what} ORDER BY rowid`).all());
-  const before = rows("wake_token");
+  const before = rows();
   await d.start();
   await d.start();
   // (those on tables without rows are there at once)
-  assert.deepEqual(LATE_NAMES.filter((name) => !d.made().includes(name)), ["revocations_by_at", "enrollments_by_creator", "workspace_l4es_unsealed", "workspaces_sign_in_joins", "workspaces_hub_enabled", "workspaces_by_creator_cloud"]);
+  assert.deepEqual(LATE_NAMES.filter((name) => !d.made().includes(name)), ["revocations_by_at", "enrollments_by_creator", "workspaces_sign_in_joins"]);
   await d.toTheEnd();
-  assert.deepEqual(rows("token"), before);
+  assert.deepEqual(rows(), before);
   d.asNew();
   d.sqlite.exec("DELETE FROM members WHERE workspace = 'w' AND sub = 'bob'");
   assert.deepEqual(d.sqlite.prepare("SELECT token FROM activity_push ORDER BY token").all().map((r) => r.token), ["b", "c"]);
