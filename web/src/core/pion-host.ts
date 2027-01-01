@@ -301,7 +301,7 @@ export class PendingStorage {
 // Match core_pion.c. A chat cannot observe writes to these preferences.
 const BARRIER = 0, OTHER_SUB = 1, CHAT_SUB = 2, CHAT_WINDOW = 3, SUB_BYPASS_CAP = 4, MSG_FIRST_CAP = 8;
 const uiKeys = new Set([
-  "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble", "remoteTabs",
+  "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble",
   "boardViews", "boardGroups", "boardShowEmpty", "driveViews", "driveFavorites", "driveFavoritesHidden", "reader",
   "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
   "dropFiles", "monoidHintDismissed", "gardenAsksClosed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",

@@ -82,11 +82,9 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       let page_right = tape_x_at(r, t) + tape_col_at(t) + tape_page_at(t)
       page_right > r.tw - sf::window_in + 0.5
     }, fn(veil) {
-      // (远程's workbench (实验性功能's remoteWorkspace off) on its own ground, a point short of its bar's line)
-      let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) }
       veil
       .over(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
-      .ground(.By(fn() { if is_remote() { sf::theme().p.bg } else { page_ground() } }), loc="src/sfdesk/tape_page.pion@stillfail")
+      .ground(.By(fn() { page_ground() }), loc="src/sfdesk/tape_page.pion@stillfail")
       .offset(.By(fn() {
         let r = tape_room_now()
         let t = tape_drawn_at(veil)
@@ -95,10 +93,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
         (x, 0.0)
       }), loc="src/sfdesk/tape_page.pion@stillfail")
       .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_page.pion@stillfail")
-      .height(.By(fn() {
-        let h = sf::wide_bar_h() + sf::tape_bar_over()
-        Some(if is_remote() { h - 1.0 } else { h })
-      }), loc="src/sfdesk/tape_page.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::tape_bar_over()) }), loc="src/sfdesk/tape_page.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/tape_page.pion@stillfail")
   }, loc="src/sfdesk/tape_page.pion@stillfail")
@@ -415,20 +410,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             0.0
           }
         }
-        // (实验性功能's remoteWorkspace off: its workbench beside the stations' list, as it was)
-        p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
-          b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
-          if on {
-            sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
-              sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
-            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k))
-          } else {
-            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k), keep_screen=fn(st, sc) {
-              side_screen_shown(src, st, sc) ||
-              (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-            })
-          }
-        }, loc="src/sfdesk/tape_page.pion@stillfail")
+        sfpages::remote_arc_canvas_node(p, src, ws, tips, fn(c) {
+          sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
+        }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k))
       }, loc="src/sfdesk/tape_page.pion@stillfail")
     }),)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made

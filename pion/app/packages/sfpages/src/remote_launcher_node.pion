@@ -37,21 +37,10 @@ pub fn remote_connect_show(ws : String, on_pick? : () -> Unit) -> Unit {
 }
 
 ///|
-/// The new 远程's transient parts put away (its switch turned off: sfbase's remote_workspace_off_reset): 连接远程's page
-/// of a phone closed, 一键整理's plan let go of, what a mouse carries dropped nowhere.
-fn remote_workspace_transient_reset() -> Unit {
-  sfbase::close_page(.RemoteConnect) |> ignore
-  sfbase::remote_plan_set(Option::None)
-  rdrag.what.set(Option::None)
-  rdrag.over.set("")
-}
-
-///|
 /// 连接远程 as a phone's page in `v` (Page::RemoteConnect, over 远程 as a new chat is over the chats), of workspace
 /// `ws`, its frame `frame`, `on_back` where it is gone back from (to 远程): its title, past a few machines a filter's line,
 /// the machines a line each as wide as the page (remote_connect_machines_node); what a line opens takes this page's place
-/// on the stack (sfbase's page_left_under_top), so back from it is 远程. With 实验性功能's remoteWorkspace turned off,
-/// gone.
+/// on the stack (sfbase's page_left_under_top), so back from it is 远程.
 pub fn remote_connect_page_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, tips? : sf::TipLayer) -> Unit {
   let tips = match tips {
     Some(t) => t
@@ -60,11 +49,6 @@ pub fn remote_connect_page_node(v : view::View, src : sfbase::Source, ws : () ->
   let field = ui::Field::new(text="")
   let query : signals::Computed[String] = signals::computed(fn(_) { sf::lower(utf16::trim(field.text(), chars=" \t\n\r\u{3000}")) }, same=fn(a : String, b : String) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   let m = RemoteMachines::new(src, ws, query)
-  v.reacts(fn() { !sfbase::remote_workspace_on(src) }, at_start=false, fn(off) {
-    if off {
-      sfbase::close_page(.RemoteConnect) |> ignore
-    }
-  })
   let picked = fn() { sfbase::page_left_under_top(.RemoteConnect) }
   sf::page_node(v, fn() { sf::t("web-pages.remote.connect") }, fn() {
     if m.stations.get().is_empty() && m.away.get().is_empty() { ["none"] } else { ["machines"] }
@@ -205,17 +189,13 @@ fn RemoteMachines::listed(self : RemoteMachines) -> Array[(String, String)] {
 
 ///|
 /// What runs on the machines listed to take over (as chosen and found), in their order, each with its machine's name
-/// (`machine`: drawn in a slot of its own beside what it says), the last said so. Followed.
+/// (`machine`: drawn in a slot of its own beside what it says). Followed.
 fn RemoteMachines::running(self : RemoteMachines) -> Array[RemoteRow] {
-  let all : Array[RemoteRow] = []
+  let out : Array[RemoteRow] = []
   for st in self.listed() {
     for r in self.views(st.0, !self.all()) {
-      all.push(RemoteRow::{ ..r, machine: st.1 })
+      out.push(RemoteRow::{ ..r, machine: st.1 })
     }
-  }
-  let out : Array[RemoteRow] = []
-  for i, r in all {
-    out.push(RemoteRow::{ ..r, last: i == all.length() - 1 })
   }
   out
 }

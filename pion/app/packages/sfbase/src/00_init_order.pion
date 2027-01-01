@@ -2264,9 +2264,6 @@ pub let relaying : Relaying = Relaying::{
 // origin: relay.mbt:193:1:31:43
 let relay_opened : signals::Ref[Int] = signals::ref_new(0)
 
-// origin: remote_tabs.mbt:61:1:72:72
-let remote_tabs_local : sf::LiveMap[String, (Array[String], String)] = sf::LiveMap::new()
-
 // origin: rows.mbt:134:1:67:120
 let chats_asked_kept : collections::OrderedMap[String, (collections::OrderedMap[String, codec::Json], String)] = collections::ordered_map_new()
 

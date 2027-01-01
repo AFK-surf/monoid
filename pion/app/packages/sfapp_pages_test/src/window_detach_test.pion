@@ -658,8 +658,6 @@ test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留收入远�
   sfapp::new_run()
   let src = sffixture::fixture("terminal")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true)
-  // (实验性功能's remoteWorkspace on: the new 远程's)
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 420.0, 360.0)

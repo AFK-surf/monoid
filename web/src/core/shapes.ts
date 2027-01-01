@@ -735,8 +735,6 @@ export interface PrefsView {
 	 * is in front, kept as `files.tabs` writes it (JSON; the `filesTabs` topic reads it).
 	 */
 	filesTabs?: Record<string, string>;
-	/** The remote workbench's tabs on this device, by workspace (JSON). */
-	remoteTabs?: Record<string, string>;
 	/**
 	 * Folders this person keeps at hand on the files' page, by workspace, on this device: each a station's folder
 	 * (JSON: [{station, path, name}]), whoever else browses there.

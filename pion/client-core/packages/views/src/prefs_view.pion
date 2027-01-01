@@ -456,7 +456,6 @@ fn project_prefs_of(
     ("dropFiles", base_codec::json_obj([])),
     ("driveViews", base_codec::json_obj([])),
     ("filesTabs", base_codec::json_obj([])),
-    ("remoteTabs", base_codec::json_obj([])),
     ("driveFavorites", base_codec::json_obj([])),
     ("driveFavoritesHidden", base_codec::json_obj([])),
     ("previewSizes", base_codec::json_obj([])),
@@ -560,6 +559,8 @@ fn prefs_view_made(k : String) -> Bool {
     "testChannel", "experimental", "features", "experimentalItems", "classic", "classicByAccount", "newcomer", "keymap", "railView", "staleBuild",
     // (the list grouped by project or not, retired for the Arc sidebar: what an older app kept is let go of here)
     "listGroups",
+    // (the legacy remote workbench's tabs, retired with the new remote workspace: what an older app kept is let go of here)
+    "remoteTabs",
   ].contains(k)
 }
 

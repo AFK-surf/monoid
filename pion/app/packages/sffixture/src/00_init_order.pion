@@ -774,7 +774,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("monoidLink", true)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("monoidLink", true)]
 
 // (those of them a workspace's managers turn on for everyone in it: no switch of the person's own)
 let fixture_workspace_features : Array[String] = ["plugins", "telegram"]
@@ -789,9 +789,6 @@ let fixture_id_key : String = "\u{0}fixture_id"
 
 // origin: fixture.mbt:3244:1:32:32
 let fixture_ids : FixtureIds = FixtureIds::{ last: 0 }
-
-// origin: fixture.mbt:3248:1:57:110
-let fixture_remote_tabs : collections::OrderedMap[Int, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
 
 // origin: fixture.mbt:3252:1:49:68
 let fixture_terminal_zooms : collections::OrderedMap[Int, String] = collections::ordered_map_new()

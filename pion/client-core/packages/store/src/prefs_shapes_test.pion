@@ -46,6 +46,8 @@ test "prefs.set: listGroups refused (the Arc sidebar the one list), groupCollaps
   let empty = base_codec::json_obj([])
   ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":\"project\"}}") == "unknown_field:listGroups", "listGroups retired")
   ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":null}}") == "unknown_field:listGroups", "listGroups retired, null too")
+  ps_must(ps_err(empty, "{\"remoteTabs\":{\"ws1\":\"{\\\"tabs\\\":[],\\\"active\\\":\\\"\\\"}\"}}") == "unknown_field:remoteTabs", "remoteTabs retired")
+  ps_must(ps_err(empty, "{\"remoteTabs\":{\"ws1\":null}}") == "unknown_field:remoteTabs", "remoteTabs retired, null too")
   // collapsed groups: deduped, normalized; the default deletes the entry
   let c = ps_ok(empty, "{\"groupCollapsed\":{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:a\\\",\\\"p:b\\\"],\\\"y\\\":1}\"}}")
   ps_must(ps_field(c, "groupCollapsed") == "{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:b\\\"]}\"}", "normalized: " + ps_field(c, "groupCollapsed"))

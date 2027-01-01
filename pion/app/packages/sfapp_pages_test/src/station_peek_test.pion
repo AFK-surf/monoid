@@ -373,7 +373,6 @@ test "a machine's screen opened from its card beside a chat, the new 远程 on: 
   } }
   sfapp::open_fixture_over("chat-station-tag", src)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:card-screen")
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.run_for(ui::move_most_ms)
@@ -694,8 +693,6 @@ test "大屏, windows of this run: a sign-in's screen from the chat's login card
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:540")
-  // (实验性功能's remoteWorkspace on: the new 远程's)
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 960.0, 720.0)
@@ -738,8 +735,6 @@ test "大屏, windows of this run: 新建终端 asked twice opens two tabs of �
     } else { (base.stream)(name, params, bytes, value, done) }
   }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:590")
-  // (实验性功能's remoteWorkspace on: the new 远程's)
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 880.0, 580.0)

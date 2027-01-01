@@ -186,7 +186,7 @@ test "the window of its own closed: its view let go of then, once; the first win
 ///|
 /// The rig's screen back in the first window by the key of window `wid` of its own that takes it there, that one closed.
 fn window_back(r : ScreenRig, wid : Int) -> Unit {
-  r.t.in_window(wid, fn() { r.tap_label(tr(if sfbase::remote_workspace_on_now() { "web-pages.remote.arc.toTab" } else { "web-pages.window.backToMain" })) })
+  r.t.in_window(wid, fn() { r.tap_label(tr("web-pages.remote.arc.toTab")) })
   r.t.run_for(ui::move_most_ms)
   nav_rested(r.t)
   if r.t.windows_beside() != [] || !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("not back in the first window") }
@@ -766,7 +766,7 @@ test "departing non-lone stage keeps its own fitted rect and never mutates stand
 }
 
 ///|
-test "remote_workbench_node popping out its only screen via 控制中心 releases Window 0 immediately with zero reconnect" {
+test "remote_arc_canvas_node popping out its only screen via 控制中心 releases Window 0 immediately with zero reconnect" {
   sfbase::reset()
   reset()
   sf::presenters_reset()
@@ -807,6 +807,8 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
       0
     }
   }, cancel: fn(id) { cancelled.push(id) } }
+  let tid = sfbase::remote_space_open("ws-1", .Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "display:0", title: "桌面", until_gone: false }))
+  sfbase::remote_space_select("ws-1", tid)
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let t = ui::Tester::new(fn(c) {
@@ -817,12 +819,12 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
     root.row(.Is(true), loc="src/sfpages/screen_window_wbtest.mbt:434:7-434:25@stillfail") |> ignore
     root.box(fn(side) {
       side.width(.Is(Some(240.0)), loc="src/sfpages/screen_window_wbtest.mbt:436:9-436:36@stillfail") |> ignore
-      remote_list_node(side, src, fn() { "ws-1" }, sf::ListAt::Side, tips, top=fn() { 0.0 }, foot=fn() { 0.0 })
+      remote_arc_list_node(side, src, fn() { "ws-1" }, sf::ListAt::Side, tips, top=fn() { 0.0 }, foot=fn() { 0.0 })
     }, loc="src/sfpages/screen_window_wbtest.mbt:435:7-438:9@stillfail")
     |> ignore
     root.box(fn(main) {
       main.grow(.Is(1.0), loc="src/sfpages/screen_window_wbtest.mbt:441:9-441:27@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_window_wbtest.mbt:441:9-441:52@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_window_wbtest.mbt:441:9-441:78@stillfail") |> ignore
-      remote_workbench_node(main, src, fn() { "ws-1" }, tips)
+      remote_arc_canvas_node(main, src, fn() { "ws-1" }, tips, fn(_) { })
     }, loc="src/sfpages/screen_window_wbtest.mbt:440:7-443:9@stillfail")
     |> ignore
     ui::old(root, fn(c) { sf::presented(c) }, loc="src/sfpages/screen_window_wbtest.mbt:445:7-445:48@stillfail").over(.Is(true), loc="src/sfpages/screen_window_wbtest.mbt:445:7-445:63@stillfail") |> ui::old_takes_own |> ignore
@@ -883,9 +885,9 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
   t.run_for(sf::later_ms)
   if !(t.windows_beside().length() == 1) { panic("assert_eq failed at screen_window_wbtest.mbt:521: standalone window opened") }
   let wid = t.windows_beside()[0].0
-  // Window 0 MUST NOT show the screen any more (no duplicate stream, no magnified 1/4 picture).
+  // Window 0 MUST NOT show the screen any more (detached to Window 1, launchpad active; no duplicate stream).
   if t.drawlist().contains("stream 2560x1600") { panic("assertion failed at screen_window_wbtest.mbt:524: Window 0 must release popped-out screen") }
-  if !(t.find(tr("web-pages.screen.windowOpen")) is Some(_)) { panic("assertion failed at screen_window_wbtest.mbt:525: Window 0 shows standalone-window note") }
+  if sfbase::remote_space_active("ws-1") != "" { panic("assertion failed: Window 0 tab detached when popped out") }
   // Window 1 shows the screen immediately with zero reconnect / zero cancel.
   let dl1 = signals::ref_new("")
   t.in_window(wid, fn() { dl1.v = t.drawlist() })
@@ -897,12 +899,12 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
   t.draw()
   if !(t.window_ids_fronted() == [wid]) { panic("assert_eq failed at screen_window_wbtest.mbt:535: sidebar click fronts Window 1") }
   if t.drawlist().contains("stream 2560x1600") { panic("assertion failed at screen_window_wbtest.mbt:536: sidebar click must not duplicate screen in Window 0") }
-  // Closing Window 1 cleanly releases its session and lets Window 0 resume the screen.
+  // Closing Window 1 cleanly releases its session with no reconnect since its tab was detached.
   t.close_window_beside(wid)
   t.run_for(sf::later_ms)
   if !(t.windows_beside() == []) { panic("assert_eq failed at screen_window_wbtest.mbt:540") }
   if !(cancelled.length() == 1) { panic("assert_eq failed at screen_window_wbtest.mbt:541: closing Window 1 cancels its handed-off session") }
-  if !(views.length() == 2) { panic("assert_eq failed at screen_window_wbtest.mbt:542: Window 0 cleanly opens a fresh view after Window 1 closes") }
+  if !(views.length() == 1) { panic("assert_eq failed: detached Window 1 closing leaves Window 0 idle with no reconnect") }
 }
 
 ///|

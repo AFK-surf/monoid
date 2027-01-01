@@ -121,21 +121,6 @@ pub fn station_new_tab(src : Source, station : String, sr : TopicState, url? : S
 }
 
 ///|
-/// Whether `sr` is confirmed+known by the station and lists `id` as a real (non-optimistic) screen.
-pub fn live_screen_confirmed(sr : TopicState, id : String) -> Bool {
-  if !sr.is_confirmed_known() {
-    return false
-  }
-  for sc in settings::items(sr.value, "screens") {
-    let sv = Some(sc)
-    if settings::text(sv, "id") == id && !settings::flag(sv, "opening") {
-      return true
-    }
-  }
-  false
-}
-
-///|
 /// Whether a station capability topic (`screens` / `terminals`) has settled for the current auth generation:
 /// confirmed by the station, explicitly confirmed `outdated` (404), explicitly `denied` (401/403), or answered with an error
 /// (never a cold-start `confirmed: false` cache).

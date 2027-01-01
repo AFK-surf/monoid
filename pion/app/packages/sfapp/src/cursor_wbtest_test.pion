@@ -131,6 +131,8 @@ test "cursor: hover-bg Role::Link controls stay Arrow across settings, back circ
   let t_files = cursor_mode_tester("files-tree")
   assert_target_arrow(t_files, "files-tree", .Link, fn(l) { l.contains("备份盘") }, "contains \"备份盘\"")
   let t_remote = cursor_mode_tester("place-remote")
+  sfbase::remote_show_all("ws1", true)
+  t_remote.run_for(ui::move_most_ms)
   assert_target_arrow(t_remote, "place-remote", .Link, fn(l) { l.contains("iPhone 17 Pro") }, "contains \"iPhone 17 Pro\"")
   // Open jobs popup rows (home-foot-unified sets sfdesk::wide.jobs_open=true via fixture_app).
   let t_jobs = cursor_mode_tester("home-foot-unified")

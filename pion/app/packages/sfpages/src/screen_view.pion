@@ -552,7 +552,7 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       }
     }
     let leave = fn() {
-      if on_close is Option::None && signals::untracked(fn() { sfbase::remote_workspace_on(src) }) {
+      if on_close is Option::None {
         sfbase::remote_space_close_screen(station, screen)
       }
       close()

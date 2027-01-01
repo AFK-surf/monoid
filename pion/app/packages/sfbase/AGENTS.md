@@ -87,5 +87,4 @@
   is asked first whichever is in place (`by`), its chat in a window of its own then. A web service's page with notes on
   it, not put in its chat yet, goes to another page from its own window alone (`service_opens_at`). What is over the
   pages is put down in the window that shows the result alone (`shell_window_opens`). What is newly opened goes beside a
-  chat only where that chat asks it (`chat_asked_here`); taken back with the new 远程 off, a screen or a terminal goes
-  beside the chat on top.
+  chat only where that chat asks it (`chat_asked_here`).
