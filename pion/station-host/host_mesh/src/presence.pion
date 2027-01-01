@@ -1244,6 +1244,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
   p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
   p.rescue_trust_changed(0L)
+  if host_shim::shell_active() && p.hub.settings.is_some() && p.hub.workspaces.length() > 0 && p.hub.key.is_none() {
+    let _ = p.hub_load_key()
+  }
   let t_pre_gate=clock_ms()
   let mut eff_startup : Option[StartupTimings] = startup
   let mut t_post_gate=t_pre_gate

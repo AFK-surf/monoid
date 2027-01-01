@@ -1,6 +1,6 @@
 // Deterministic tests for PR-18A Plane hot-path optimizations:
 // 1. `Plane::dial_addr` single-workspace O(1) fast path matches `station_mesh::station_addr` and skips `rig_adds`.
-// 2. `Plane::hub_sign` (`hub_ensure_cursor_for_sign`) skips redundant durable cursor SQLite loads and fails closed on invalidation.
+// 2. `Plane::hub_sign` (`hub_ensure_durable_cursor`) skips redundant durable cursor SQLite loads and fails closed on invalidation.
 // 3. `WsRecordsStore::rev` does not create missing `ws-records.db`, caches revs in memory, updates on writes, and reloads after `close()`.
 // 4. `build_roster_json` single-workspace lookup and empty-wanted fallback.
 // 5. `Plane::pool_needs_dial` skips `collect_peer_ips`/`dial_addr` when reusing an active pooled conn or live dial.
@@ -137,17 +137,17 @@ test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after
   let (p, _q) = hid_make_plane(st_id, ws, hub_a, db_path, "/pr18-hubsign")
   pr18_must(p.hub_load_durable_cursor(), "initial cursor load succeeds")
   pr18_must(p.hub.durable_cursor_loaded, "durable_cursor_loaded set after initial load")
-  pr18_must(p.hub_ensure_cursor_for_sign(), "cached hub_ensure_cursor_for_sign succeeds")
+  pr18_must(p.hub_ensure_durable_cursor(), "cached hub_ensure_durable_cursor succeeds")
 
   // Drop hub_inbox_pending on a separate connection to prove the cached path executes ZERO SQLite queries.
   match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
-  pr18_must(p.hub_ensure_cursor_for_sign(), "cached path skipped SQLite after initial load")
+  pr18_must(p.hub_ensure_durable_cursor(), "cached path skipped SQLite after initial load")
   pr18_must(!p.hub.inbox_store.is_halted(), "store remains healthy on cache hit")
 
   // Invalidation 1: `hub_inbox_halt` forces reload -> fails closed on missing table.
   p.hub_inbox_halt("injected halt", 100L, 1000L)
   pr18_must(!p.hub.durable_cursor_loaded, "hub_inbox_halt clears durable_cursor_loaded")
-  pr18_must(!p.hub_ensure_cursor_for_sign(), "after halt, hub_sign reloads and fails closed")
+  pr18_must(!p.hub_ensure_durable_cursor(), "after halt, hub_sign reloads and fails closed")
   pr18_must(p.hub.inbox_store.is_halted(), "store halted after failed reload")
 
   // Restore table and re-warm cache.
@@ -159,7 +159,7 @@ test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after
   p.hub.push_unpersisted_blocked(ws, 9L, "msg-9")
   pr18_must(!p.hub.durable_cursor_loaded, "push_unpersisted_blocked clears cache")
   match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
-  pr18_must(!p.hub_ensure_cursor_for_sign(), "non-empty unpersisted_blocked forces reload and fails closed")
+  pr18_must(!p.hub_ensure_durable_cursor(), "non-empty unpersisted_blocked forces reload and fails closed")
 
   // Restore, clear unpersisted_blocked, re-warm.
   match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -171,7 +171,7 @@ test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after
   p.hub.settings = Some(station_mesh::HubSettings::{ url: hub_b, mode: "resident", token: None, fallback: true })
   p.hub.machine.hub_id = hub_b
   match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
-  pr18_must(!p.hub_ensure_cursor_for_sign(), "hub_id switch forces reload and fails closed")
+  pr18_must(!p.hub_ensure_durable_cursor(), "hub_id switch forces reload and fails closed")
 
   // Restore, re-warm.
   match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -183,7 +183,7 @@ test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after
   p.hub.inbox_store.close()
   pr18_must(p.hub.inbox_store.db.is_none(), "close() drops db handle")
   pr18_must(p.hub.durable_cursor_store_gen != p.hub.inbox_store.generation, "close() bumps store generation")
-  pr18_must(p.hub_ensure_cursor_for_sign(), "reload after close() re-ensures and succeeds")
+  pr18_must(p.hub_ensure_durable_cursor(), "reload after close() re-ensures and succeeds")
   pr18_must(p.hub.inbox_store.db.is_some(), "reload after close() actually reopened SQLite")
   pr18_must(p.hub.durable_cursor_store_gen == p.hub.inbox_store.generation && p.hub.durable_cursor_store_gen > prev_gen, "store generation updated after reload")
 
@@ -191,12 +191,12 @@ test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after
   p.hub_disconnect(200L, 1000L, "network dropped")
   pr18_must(!p.hub.durable_cursor_loaded, "hub_disconnect clears durable_cursor_loaded")
   match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
-  pr18_must(!p.hub_ensure_cursor_for_sign(), "after hub_disconnect, hub_sign reloads and fails closed")
+  pr18_must(!p.hub_ensure_durable_cursor(), "after hub_disconnect, hub_sign reloads and fails closed")
   pr18_must(p.hub.inbox_store.is_halted(), "store halted after post-disconnect reload failure")
 
   // Invalidation 6: `inbox_store.set_path(missing, false)` bumps generation and fails closed.
   p.hub.inbox_store.set_path(dir + "/missing-hub-inbox.db", false)
-  pr18_must(!p.hub_ensure_cursor_for_sign(), "set_path(missing, false) forces reload and fails closed")
+  pr18_must(!p.hub_ensure_durable_cursor(), "set_path(missing, false) forces reload and fails closed")
   pr18_must(p.hub.inbox_store.is_halted(), "store halted after missing DB reload failure")
 
   let _ = db.close()
