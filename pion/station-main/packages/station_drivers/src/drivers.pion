@@ -1994,6 +1994,11 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 
 pub fn grok_scrubbed() -> Array[String] {
   [
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_API_KEY",
+    "GROK_MODELS_BASE_URL",
+    "GROK_MODELS_LIST_URL",
+    "GROK_XAI_API_BASE_URL",
     "XAI_API_KEY",
     "GROK_CODE_XAI_API_KEY",
     "GROK_HOME",
@@ -2049,6 +2054,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   }
   match model {
     Some(m) => {
+      if profile_blocks_grok_model(opts.profile, "grok", m) { return Err("Enable third-party models on this Grok subscription first") }
       args.push("--model")
       args.push(m)
     }

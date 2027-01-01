@@ -3191,11 +3191,11 @@ fn actor_handle_ended_with(
       let entry = profile_entry_of(cfg, run.profile)
       let ran = match optional(text_column(srow, "model")) {
         Some(m) => Some(m)
-        None => match entry { Some(e) => optional(field(e, "model")); None => None }
+        None => match entry { Some(e) => effective_profile_default_model(e); None => None }
       }
       let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
       let status = ProfileStatusSnapshot::load_one(db, run.profile)
-      (circuit_account(w_opt, db, owner, run.profile, runtime, snapshot=Some(status)), started, spent_scope(agy, status.health_at(run.profile, None, now_ms).quota, ran))
+      (circuit_account(w_opt, db, owner, run.profile, runtime, snapshot=Some(status)), started, spent_scope(agy, status.health_at(run.profile, None, now_ms).quota, ran, grok=match entry { Some(e) => grok_subscription(e); None => false }))
     } else {
       ("", 0L, "")
     }

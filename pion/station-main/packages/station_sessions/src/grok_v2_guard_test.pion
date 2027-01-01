@@ -1,0 +1,15 @@
+test "grok: opt-in applies to discovered, configured and allowlisted models" {
+  let models = ["grok-5", "grok-4.7", "composer-2.5", "vendor/model"]
+  for policy in ["", ",\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"vendor/model\",\"grok-5\",\"grok-4.7\",\"composer-2.5\"]"] {
+    for mode in ["off", "on", "api"] {
+      let opt = if mode == "on" { ",\"thirdPartyModels\":true" } else { "" }
+      let cfg = tier_check("{\"runtime\":\"grok\",\"models\":[\"vendor/model\"]" + policy + opt + "}")
+      let r = resolve_profile_models(mode != "api", cfg, Some("vendor/model"), models, models)
+      for m in models {
+        let ok = mode != "off" || m != "vendor/model"
+        if r.models.contains(m) != ok { panic(mode + m) }
+      }
+      if (r.model == Some("vendor/model")) != (mode != "off") || r.named.contains("vendor/model") != (mode != "off") || r.disabled_models.length() != 0 { panic(mode) }
+    }
+  }
+}

@@ -829,8 +829,7 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
     // (none for a copy first placed, Node `profileAdded`; a Codex one whose host is asked first: once it answered)
     if item.3 && (kept || !codex_copy(profiles.data, item.0)) { profiles.shared_login_changed(w, db, o, item.0) }
     if item.2 {
-      let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
-      o.failover.reset_allowance(db, item.0, account_key=acc_key)
+      let acc_key = reset_read_allowance(Some(w), db, o, item.0)
       let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
     }
   }

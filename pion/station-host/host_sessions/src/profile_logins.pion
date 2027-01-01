@@ -666,7 +666,7 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "ANTHROPIC_API_KEY" || k == "ANTHROPIC_AUTH_TOKEN" || k == "ANTHROPIC_BASE_URL" ||
   k == "CLAUDE_CONFIG_DIR" || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" ||
   k == "CODEX_HOME" || k == "OPENAI_API_KEY" || k == "CODEX_API_KEY" ||
-  k == "GROK_HOME" || k == "GROK_AUTH" || k == "GROK_AUTH_PATH" || k == "XAI_API_KEY" ||
+  station_drivers::grok_scrubbed().contains(k) ||
   k == "WINDSURF_API_KEY" || k == "XDG_DATA_HOME" || k == "GEMINI_API_KEY" || k == "GOOGLE_API_KEY" ||
   k == "AGY_ADC_AUTH" || k == "AGY_ACCOUNT" || k == "ANTIGRAVITY_GEMINI_DIR" ||
   k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" || k == "SSH_CONNECTION" ||

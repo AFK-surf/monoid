@@ -1,0 +1,201 @@
+import "base_codec"
+import "host_http"
+import "station_drivers"
+import "station_sys"
+
+test "grok: profile views hide hosted models without changing the check" {
+  let ids = ["grok-5", "grok-4.7", "composer-2.5"]
+  for i in 0..<55 { ids.push("vendor/" + i.to_string()) }
+  let check = base_codec::json_obj([("models", strs_json(ids))])
+  let empty = base_codec::json_null()
+  for mode in ["off", "on", "api"] {
+    let kind = if mode == "api" { "env" } else { "subscription" }
+    let raw = "{\"id\":\"g\",\"runtime\":\"grok\",\"access\":{\"kind\":\"" + kind + "\"},\"models\":[\"vendor/1\"],\"model\":\"vendor/1\""
+    let profile = pjson(raw + if mode == "on" { ",\"thirdPartyModels\":true}" } else { "}" })
+    let v = profile_view_with("/home", profile, check, empty, empty, [], None, None, fn(_ : String) -> Result[base_codec::Json, String] { Err("absent") }, fn(_ : String) -> Bool { false })
+    let n = if mode == "off" { 3 } else { 58 }
+    if string_items(prop(prop(v, "check"), "models")).length() != n || string_items(prop(v, "models")).length() != n { panic(mode) }
+    if mode == "api" {
+      if base_codec::json_get(v, "thirdPartyModels").is_some() { panic("api") }
+    } else if !((prop(v, "thirdPartyModels") is Bool(true)) && mode == "on" || (prop(v, "thirdPartyModels") is Bool(false)) && mode == "off") { panic("switch") }
+    if station_drivers::profile_serves_model(driver_profile_of_json(profile), Some("vendor/1")) != (mode != "off") { panic("driver") }
+  }
+  if string_items(prop(check, "models")).length() != 58 { panic("lost raw models") }
+}
+
+test "grok: login and runtime use the same scrub list" {
+  for k in station_drivers::grok_scrubbed() { if !is_scrubbed_login_var(k) { panic(k) } }
+}
+
+test "grok: select and lease use the same saved catalog immediately after opt-in" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("grok-catalog")
+  let now = 1765440000000L
+  let raw = "{\"profiles\":[{\"id\":\"g\",\"home\":\"homes/g\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"}}]}"
+  ccpp_setup(dir, raw).close()
+  let (door, db) = ar_make_door(dir)
+  let put = fn(value : String) -> Option[host_http::Reply] {
+    let ask = ar_ask("PUT", "/profiles/g", "{\"thirdPartyModels\":" + value + "}", "owner")
+    door.edit_profile_with(config_profile_local(dir, "g"), fn(f) { ar_update_config_local(dir, f) }, "g", ask,
+      fn() -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) },
+      on_updated=Some(fn(keys, np) { door.maybe_recheck_after_edit(db, "g", keys, np) }))
+  }
+  match put("1") { Some(r) if r.status == 400 => (); _ => panic("non-boolean") }
+  let owner = wt_test_owner(dir)
+  let ids = ["grok-5", "grok-4.7", "composer-2.5"]
+  for i in 0..<55 { ids.push("vendor/" + i.to_string()) }
+  let check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", strs_json(ids))])
+  let saved = base_codec::json_stringify(check)
+  fo_set_status(db, "g", saved, ccpp_quota_ok(now, 0, 0))
+  let snap = ProfileStatusSnapshot::load_one(db, "g")
+  for enabled in [false, true, false] {
+    if put(enabled.to_string()).is_some() || door.tokens.checks.contains("g") { panic("edit") }
+    let cfg = base_codec::json_obj(read_config_fields_local(dir))
+    let entry = profile_entry_of(cfg, "g").unwrap_or(base_codec::json_null())
+    if base_codec::json_get(entry, "thirdPartyModels").is_some() != enabled { panic("persist only true") }
+    let live = snap.live_catalog(driver_profile_of_json(entry))
+    if live.models.length() != (if enabled { 58 } else { 3 }) { panic("catalog") }
+    for m in ["grok-5", "vendor/1"] {
+      let ok = enabled || m == "grok-5"
+      if lease_fits_model([(entry, live)], live, Some(m)) != ok { panic("lease " + m) }
+      let picked = select_profile_with_config(Some(w), db, owner, cfg, Some("ws1"), now, "grok", Some(m), Some("ws1"), [], [], false, snap=Some(snap))
+      if picked.is_ok() != ok { panic("pick " + m) }
+    }
+  }
+  match profile_status_load_one(db, "g") { Ok(Some((raw_check, _))) if raw_check == saved => (); _ => panic("check_json changed") }
+  db.close()
+  ace_gone(dir)
+}
+
+test "grok: a weekly quota reading clears only first-party and legacy marks" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("grok-spent")
+  let now = 1765440000000L
+  let db = ccpp_setup(dir, "{\"profiles\":[{\"id\":\"g\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let owner = wt_test_owner(dir)
+  let f = owner.failover
+  let mark = fn(group : String) -> Unit { f.mark_spent_for_limit(db, "g", false, false, "rate limit", now, group~) }
+  mark("grok-3p")
+  if !has_active_spent_for_profile(owner, "g", "", now) || account_circuit(owner, "g", "", None, now, group="grok").open() { panic("paid limit") }
+  mark("grok")
+  mark("")
+  let quota = station_drivers::parse_stored_profile_quota(ccpp_quota_ok(now + 1L, 10, 10))
+  if quota.is_none() || account_circuit(owner, "g", "", quota, now + 2L, group="grok").open() { panic("weekly") }
+  if !account_circuit(owner, "g", "", quota, now + 2L, group="grok-3p").open() { panic("paid cleared") }
+  mark("grok")
+  mark("")
+  let _ = reset_read_allowance(Some(w), db, owner, "g")
+  if fo_spent_row(db, "g", "grok-3p").is_none() || fo_spent_row(db, "g", "grok").is_some() || fo_spent_row(db, "g", "").is_some() { panic("saved marks") }
+  f.note_turn_succeeded("g", now_ms=now + 4L, turn_started_at=now + 3L, group="grok-3p")
+  mark("grok")
+  if account_circuit(owner, "g", "", None, now, group="grok-3p").open() { panic("first party limit") }
+  if pace_spend_scopes("grok", "grok-5") != [""] || pace_spend_scopes("grok", "vendor/1") != ["grok-3p"] { panic("pace") }
+  db.close()
+  ace_gone(dir)
+}
+
+fn grok_review_config(paid : Bool) -> String {
+  "{\"language\":\"zh\",\"profiles\":[{\"id\":\"g\",\"home\":\"homes/g\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"grok-5\",\"vendor/1\"],\"model\":\"vendor/1\",\"thirdPartyModels\":" + paid.to_string() + "}]}"
+}
+
+test "grok account_summary preserves an open account and splits only mixed availability" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("grok-summary")
+  let db = ccpp_setup(dir, grok_review_config(true))
+  let owner = wt_test_owner(dir)
+  let now = OVN_NOW
+  let row = fn(paid : Bool) -> UsableAccount {
+    let rows = usable_profiles(db, owner, pjson(grok_review_config(paid)), Map::new(), Map::new(), now)
+    if rows.length() != 1 { panic("lost circuit") }
+    rows[0]
+  }
+  owner.failover.breaker.trip("g", now)
+  if !row(true).circuit.open() || row(true).circuit.spent { panic("account failure") }
+  owner.failover.breaker.close("g")
+  owner.failover.mark_spent_for_limit(db, "g", false, false, "rate limit", now, group="grok")
+  if !row(false).circuit.spent || !row(false).circuit.open() || !account_runs_chat(row(false), "grok", Some("grok-5")) { panic("weekly") }
+  let mixed = row(true)
+  if account_runs_chat(mixed, "grok", Some("grok-5")) || !account_runs_chat(mixed, "grok", Some("vendor/1")) { panic("peer admission") }
+  if mixed.circuit.open() || mixed.models != Some(["vendor/1"]) || mixed.spent_models != ["grok-5"] { panic("one pool") }
+  owner.failover.mark_spent_for_limit(db, "g", false, false, "rate limit", now, group="grok-3p")
+  if !row(true).circuit.spent || !row(true).circuit.open() || row(true).spent_models.length() != 0 { panic("both pools") }
+  db.close()
+  ace_gone(dir)
+}
+
+test "grok ignores a disabled paid default when judging a turn without a model" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("grok-default")
+  let db = ccpp_setup(dir, grok_review_config(false))
+  let owner = wt_test_owner(dir)
+  owner.failover.mark_spent_for_limit(db, "g", false, false, "rate limit", OVN_NOW, group="grok-3p")
+  for paid in [false, true] {
+    let cfg = pjson(grok_review_config(paid))
+    let parsed = match parse_profile_config(cfg, dir, "g", "grok") { Ok(p) => p; Err(e) => panic(e) }
+    if parsed.model != (if paid { Some("vendor/1") } else { None }) { panic("configured fallback") }
+    if profile_needs_preturn_failover_with_config(db, owner, cfg, OVN_NOW, "grok", "g", None) != paid { panic("stale default") }
+  }
+  db.close()
+  ace_gone(dir)
+}
+
+test "grok overage_notice never reports weekly overage on a metered turn" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("grok-overage", grok_review_config(true))
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "chat", 1L, "g", 0)
+  ovn_read(db, "g", "acct", 100, OVN_NOW + OVN_HOUR)
+  jno_must_run(db, "UPDATE sessions SET runtime='grok',model='vendor/1' WHERE key='chat'", [])
+  note_overage_credits(Some(w), db, owner, "chat", "g", OVN_NOW)
+  if ovn_told(db, "chat") != 0 { panic("paid notice") }
+  jno_must_run(db, "UPDATE sessions SET model='grok-5' WHERE key='chat'", [])
+  note_overage_credits(Some(w), db, owner, "chat", "g", OVN_NOW)
+  if ovn_told(db, "chat") != 1 { panic("missing weekly notice") }
+  engine.close()
+}
+
+test "grok offline scheduling projects only enabled models" {
+  let world = sched_world_input([], pjson(grok_review_config(false)), "here", "ws1", Some("ws1"))
+  let accounts = values(prop(world, "accounts"))
+  if accounts.length() != 1 || string_items(prop(accounts[0], "models")) != ["grok-5"] { panic("offline catalog") }
+  let only_paid = pjson(grok_review_config(false).replace("\"grok-5\",", ""))
+  let filtered = sched_world_input([], only_paid, "here", "ws1", Some("ws1"))
+  if values(prop(filtered, "accounts")).length() != 0 { panic("empty means unrestricted") }
+}
+
+test "grok profiles_quota_apply wakes weekly turns on both reads and resets" (w : World) {
+  station_sys::set_world(w)
+  for paid in [false, true] {
+    let dir = fo_temp("grok-wake")
+    let db = ccpp_setup(dir, grok_review_config(paid))
+    let owner = wt_test_owner(dir)
+    let mono = 5000L
+    let timer = WaitingTimer::{ due_mono_ms: mono + 7200000L, seconds: 7200L }
+    jno_must_run(db, "UPDATE sessions SET runtime='grok',profile='g',model=NULL WHERE key='parent'", [])
+    b5_insert_turn(db, "t-wait", "parent", "failed", "rate_limit: weekly", None, None, ended_at=OVN_NOW - 80000L)
+    fo_set_status(db, "g", "{\"state\":\"ok\"}", ccpp_quota_ok(OVN_NOW, 10, 0))
+    owner.waiting.set("parent", timer)
+    let read = quota_read_wake_waiting(Some(w), db, owner, "g", OVN_NOW, mono, flush=fn() { () })
+    owner.waiting.set("parent", timer)
+    let reset = allowance_reset_wake_waiting(Some(w), db, owner, "g", on_wake=fn() { () })
+    let expected = if paid { 0 } else { 1 }
+    if read != expected || reset != expected { panic("wake " + read.to_string() + "/" + reset.to_string()) }
+    db.close()
+    ace_gone(dir)
+  }
+}
+
+test "grok cap_queue uses the weekly pool for an inherited first-party turn" (w : World) {
+  station_sys::set_world(w)
+  for group in ["grok", "grok-3p"] {
+    let (store, owner) = cap_example(limit=2)
+    let db = store.db
+    let cfg = pjson("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"grok\",\"home\":\"cc\",\"model\":\"vendor/1\",\"models\":[\"grok-5\"],\"maxConcurrentSessions\":2,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cc2\",\"runtime\":\"grok\",\"home\":\"cc2\",\"models\":[\"grok-5\"],\"access\":{\"kind\":\"subscription\"}}]}")
+    ds_write(owner.data + "/config.json", base_codec::json_stringify(cfg))
+    if db.exec("DELETE FROM turns; UPDATE sessions SET runtime='grok',model=NULL,runtime_session_id=NULL").is_err() { panic("seed") }
+    owner.failover.mark_spent_for_limit(db, "cc", false, false, "rate limit", OVN_NOW, group~)
+    let selected = cap_decide(Some(w), db, owner, cfg, Some("W1"), cap_row(db), "chat", "grok", "cc", false, OVN_NOW)
+    if selected != Some(if group == "grok" { "cc" } else { "cc2" }) { panic("spill " + group + " " + selected.unwrap_or("")) }
+    cap_close(store, owner)
+  }
+}

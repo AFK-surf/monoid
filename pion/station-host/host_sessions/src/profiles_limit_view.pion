@@ -210,7 +210,7 @@ fn project_quota_with_spent(
   for m in marks {
     let (group, spent_at, until_at) = m
     if until_at <= now_ms || spent_at <= last_ok_at { continue }
-    if group == "" {
+    if group == "" || group == "grok" {
       match whole_spent {
         Some(prev) if prev >= spent_at => ()
         _ => whole_spent = Some(spent_at)

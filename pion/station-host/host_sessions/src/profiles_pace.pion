@@ -123,6 +123,7 @@ fn pace_bare_model(model : String) -> String {
 }
 
 fn pace_spend_scopes(runtime : String, model : String) -> Array[String] {
+  if runtime == "grok" && station_drivers::is_grok_third_party_model(model) { return ["grok-3p"] }
   let bare = pace_bare_model(model)
   if runtime == "claude" && (bare.contains("fable") || bare.contains("mythos")) {
     return ["Fable", ""]
@@ -679,6 +680,7 @@ fn driver_profile_of_json(entry : base_codec::Json) -> station_drivers::Profile 
     disabled_runtimes: string_items(prop(p, "disabledRuntimes")),
     runtime_order: string_items(prop(p, "runtimeOrder")),
     allowed_models: station_drivers::profile_allowed_models(p),
+    third_party_models: prop(p, "thirdPartyModels") is Bool(true),
     models_off_here: station_drivers::profile_models_off_here(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),

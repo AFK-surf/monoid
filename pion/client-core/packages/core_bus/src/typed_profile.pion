@@ -462,6 +462,7 @@ pub struct TypedProfile {
   pub new_account_protection : Option[Bool]
   pub priority : Option[Int64]
   pub direct_quota : Option[Bool]
+  pub third_party_models : Option[Bool]
   pub enabled : Option[Bool]
   pub fast : Option[Bool]
   pub check : Option[TypedProfileCheck]
@@ -556,6 +557,7 @@ pub struct TypedStationProfile {
   pub new_account_protection : Option[Bool]
   pub priority : Option[Int64]
   pub direct_quota : Option[Bool]
+  pub third_party_models : Option[Bool]
   pub enabled : Option[Bool]
   pub fast : Option[Bool]
   pub check : Option[TypedStationCheck]
@@ -717,7 +719,7 @@ pub fn station_profile_of_profile(p : TypedProfile) -> TypedStationProfile {
     models_saving: p.models_saving, env: p.env, used_by: p.used_by, login_command: p.login_command,
     machine: p.machine, background_on_message: p.background_on_message, claude_artifacts: p.claude_artifacts,
     max_concurrent_sessions: p.max_concurrent_sessions, context_default: p.context_default,
-    new_account_protection: p.new_account_protection, priority: p.priority, direct_quota: p.direct_quota,
+    new_account_protection: p.new_account_protection, priority: p.priority, direct_quota: p.direct_quota, third_party_models: p.third_party_models,
     enabled: p.enabled, fast: p.fast, check, login: p.login, quota, team_limit: p.team_limit,
     check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble, makers: p.makers, names: p.names,
     series: p.series, models_text: p.models_text, available: p.available, added: p.added,

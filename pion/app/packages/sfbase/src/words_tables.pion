@@ -4449,6 +4449,9 @@ let words_keys : String =
 "web-pages.profiles.step2Address\u{1e}" +
 "web-pages.profiles.step2Devin\u{1e}" +
 "web-pages.profiles.subscriptionSignIn\u{1e}" +
+"web-pages.profiles.thirdPartyModels\u{1e}" +
+"web-pages.profiles.thirdPartyModelsOff\u{1e}" +
+"web-pages.profiles.thirdPartyModelsOn\u{1e}" +
 "web-pages.profiles.tokenIntro\u{1e}" +
 "web-pages.profiles.tokenNote\u{1e}" +
 "web-pages.profiles.tokenPlaceholder\u{1e}" +
@@ -10482,6 +10485,9 @@ let zh_packed : String =
 "同意后浏览器会跳到一个以 http://127.0.0.1 开头的地址（页面可能打不开），把地址栏里的完整网址粘贴到此处：\u{1e}" +
 "登录后页面会显示授权码，将其复制到此处：\u{1e}" +
 "{provider} 订阅登录\u{1e}" +
+"允许第三方模型\u{1e}" +
+"仅使用 Grok 和 Composer，避免意外产生按量费用\u{1e}" +
+"也可使用 Grok 托管的第三方模型，按用量付费\u{1e}" +
 "也可以不走浏览器：在任意一台已登录这个 Claude 账号的电脑上运行 claude setup-token，把得到的令牌粘贴到这里。\u{1e}" +
 "令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度。需要这些功能时，在账号页右上角 ⋯ 里点「重新登录」，改用浏览器登录。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -16515,6 +16521,9 @@ let zh_tw_packed : String =
 "同意後瀏覽器會跳到一個以 http://127.0.0.1 開頭的地址（頁面可能打不開），把網址列裡的完整網址貼到此處：\u{1e}" +
 "登入後頁面會顯示授權碼，將其複製到此處：\u{1e}" +
 "{provider} 訂閱登入\u{1e}" +
+"允許第三方模型\u{1e}" +
+"僅使用 Grok 和 Composer，避免意外產生用量費用\u{1e}" +
+"也可使用 Grok 託管的第三方模型，依用量計費\u{1e}" +
 "也可以不透過瀏覽器：在任一台已登入此 Claude 帳號的電腦上執行 claude setup-token，將得到的權杖貼到這裡。\u{1e}" +
 "權杖約一年有效，到期後再執行一次指令並貼上新權杖。用權杖登入的帳號可以查看 5 小時和每週額度，但不能重設額度，也看不到按模型區分的額度。需要這些功能時，在帳號頁右上角 ⋯ 裡點「重新登入」，改用瀏覽器登入。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -22548,6 +22557,9 @@ let en_packed : String =
 "After you allow it, the browser goes to an address starting with http://127.0.0.1 (the page may not load). Paste that whole address here:\u{1e}" +
 "After signing in, the page shows a code. Paste it here:\u{1e}" +
 "{provider} sign-in\u{1e}" +
+"Allow third-party models\u{1e}" +
+"Only Grok and Composer can run, to avoid unexpected usage charges\u{1e}" +
+"Grok can also run hosted third-party models. You pay for what you use\u{1e}" +
 "Or skip the browser: on any computer signed in to this Claude account, run claude setup-token and paste the token it prints here.\u{1e}" +
 "A token lasts about a year; then run the command again and paste a new one. This login shows its 5-hour and weekly limits, but cannot reset them or show per-model limits. For those, choose Sign in again in the account's ⋯ menu at the top right to sign in with a browser.\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -28581,6 +28593,9 @@ let ja_packed : String =
 "許可するとブラウザが http://127.0.0.1 で始まるアドレスに移動します（ページは表示されない場合があります）。アドレスバーの URL 全体をここに貼り付けてください：\u{1e}" +
 "サインイン後に認証コードが表示されます。ここに貼り付けてください：\u{1e}" +
 "{provider} サブスクリプションでサインイン\u{1e}" +
+"サードパーティ製モデルを許可\u{1e}" +
+"予期しない従量課金を避けるため、Grok と Composer のみを使用します\u{1e}" +
+"Grok が提供するサードパーティ製モデルも使用できます。利用量に応じて課金されます\u{1e}" +
 "ブラウザを使わない方法：この Claude アカウントにサインイン済みの任意のコンピュータで claude setup-token を実行し、表示されたトークンをここに貼り付けてください。\u{1e}" +
 "トークンの有効期間は約 1 年です。期限が切れたらコマンドを再実行して新しいトークンを貼り付けてください。このログインでは 5 時間と週間のクォータを確認できますが、クォータのリセットやモデル別のクォータの表示はできません。これらを使うには、アカウントページ右上の ⋯ から「再度サインイン」を選び、ブラウザでサインインしてください。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -34614,6 +34629,9 @@ let ko_packed : String =
 "승인하면 브라우저가 http://127.0.0.1로 시작하는 주소로 이동합니다(페이지가 열리지 않을 수 있음). 주소창의 전체 URL을 여기에 붙여넣으세요:\u{1e}" +
 "로그인 후 페이지에 표시되는 인증 코드를 여기에 붙여넣으세요:\u{1e}" +
 "{provider} 로그인\u{1e}" +
+"타사 모델 허용\u{1e}" +
+"예상치 못한 사용료가 발생하지 않도록 Grok과 Composer만 사용합니다\u{1e}" +
+"Grok이 호스팅하는 타사 모델도 사용할 수 있습니다. 사용량에 따라 요금이 부과됩니다\u{1e}" +
 "브라우저 없이 로그인: 이 Claude 계정에 로그인된 컴퓨터에서 claude setup-token을 실행하고 출력된 토큰을 여기에 붙여넣으세요.\u{1e}" +
 "토큰은 약 1년간 유효합니다. 만료되면 명령을 다시 실행해 새 토큰을 붙여넣으세요. 이 로그인은 5시간 및 주간 할당량을 표시하지만, 할당량을 초기화하거나 모델별 할당량을 표시할 수는 없습니다. 이 기능이 필요하면 계정 페이지 오른쪽 위 ⋯ 에서 '다시 로그인'을 눌러 브라우저로 로그인하세요.\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +

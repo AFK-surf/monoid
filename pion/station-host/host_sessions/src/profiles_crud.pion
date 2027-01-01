@@ -334,12 +334,12 @@ fn ProfileDoor::edit_profile_with(
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["labels", "name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "directQuota", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
+  let allowed = ["labels", "name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "directQuota", "thirdPartyModels", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
   let patch : Map[String, base_codec::Json] = Map::new()
   let applied_keys : Array[String] = []
   // (accounts/index.ts `putProfile`: one on the machine's login is the machine's: only its display name, which of its
   // models are used, and how it runs, are chosen here)
-  let machine_own = ["labels", "name", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault", "withheld", "workspaces"]
+  let machine_own = ["labels", "name", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "thirdPartyModels", "contextDefault", "withheld", "workspaces"]
   let on_machine = prop(existing, "machine") is Bool(true)
   for kv in body {
     if allowed.contains(kv.0) && (!on_machine || machine_own.contains(kv.0)) {
@@ -386,7 +386,7 @@ fn ProfileDoor::edit_profile_with(
     Some(_) => return Some(said_json(400, "runtime must be a string"))
   }
   // (accounts/index.ts `putProfile`: each switch a boolean, only the default's opposite written; Fast written only on)
-  for flag in ["directQuota", "fast", "claudeArtifacts"] {
+  for flag in ["directQuota", "thirdPartyModels", "fast", "claudeArtifacts"] {
     match patch.get(flag) {
       None | Some(Bool(_)) => ()
       Some(_) => return Some(said_json(400, flag + " must be a boolean"))
@@ -518,7 +518,7 @@ fn ProfileDoor::edit_profile_with(
               if pk == "newAccountProtection" {
                 if explicit_cap_edit || !next_has_cap || !(v is Bool(true)) { continue }
               }
-              if (pk == "directQuota" || pk == "fast") && v is Bool(false) { continue }
+              if (pk == "directQuota" || pk == "thirdPartyModels" || pk == "fast") && v is Bool(false) { continue }
               if (pk == "backgroundOnMessage" || pk == "claudeArtifacts") && v is Bool(true) { continue }
               if pk == "acp" {
                 match v {

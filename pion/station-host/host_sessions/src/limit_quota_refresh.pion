@@ -557,7 +557,7 @@ fn has_active_spent_for_profile(owner : TurnOwner, id : String, acc : String, no
         _ => ()
       }
     }
-    for g in ["gemini", "3p"] {
+    for g in ["gemini", "3p", "grok", "grok-3p"] {
       let gk = spent_key(k, g)
       if !owner.failover.spent_api.get(gk).unwrap_or(false) && !owner.failover.spent_admin.contains(gk) {
         match owner.failover.spent_until.get(gk) {
