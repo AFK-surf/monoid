@@ -947,7 +947,7 @@ test "agent card account note shows check detail under its title, while quota no
 }
 
 ///|
-test "what is left of an agent's account stands whole in its card's head, however many windows it has and whenever they were read: on as many lines as it takes, its model's one pool not named again" {
+test "what is left of an agent's account stands whole in its card's head, however many windows it has and whenever they were read: on as many lines as it takes, its model's one pool not named again, the one that is left of several named where it was given no model" {
   let window = fn(label : String, mark : String, pool : String, left : Double) {
     settings::obj([("label", settings::str(label)), ("mark", settings::str(mark)), ("scope", settings::str(pool)), ("left", codec::Json::Number(left, Option::None)), ("level", settings::str("ok")), ("refills", settings::str("3 小时后刷新"))])
   }
@@ -957,18 +957,27 @@ test "what is left of an agent's account stands whole in its card's head, howeve
     settings::obj(collections::arr_concat([("state", settings::str("unavailable")), ("windows", codec::Json::Array([])), ("last", settings::obj([("ago", settings::str("12 分钟前")), ("windows", codec::Json::Array(windows))]))], more))
   }
   let same = fn(j : codec::Json) { j }
+  let (opus, unsaid) = ("Opus 5.5 · High", "默认模型 · High")
   for case in [
-    (settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array(gemini))]), ["5h", "100%", "周", "79%"]),
-    (before(gemini, [("limitHitAt", codec::Json::Number(1.0, Option::None))]), ["5h", "100%", "周", "79%", "已触及限额 · 12 分钟前"]),
-    (before(collections::arr_concat(gemini, others), []), ["Gemini 5h", "100%", "Gemini W", "79%", "Claude / GPT 5h", "64%", "Claude / GPT W", "41%", "12 分钟前"]),
+    (opus, settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array(others))]), ["5h", "64%", "周", "41%"]),
+    (opus, before(others, [("limitHitAt", codec::Json::Number(1.0, Option::None))]), ["5h", "64%", "周", "41%", "已触及限额 · 12 分钟前"]),
+    (unsaid, before(collections::arr_concat(gemini, others), []), ["Gemini 5h", "100%", "Gemini W", "79%", "Claude / GPT 5h", "64%", "Claude / GPT W", "41%", "12 分钟前"]),
+    // (of both pools as they were read before, the windows of one alone not filled again since)
+    (unsaid, before(gemini, []), ["Gemini 5h", "100%", "Gemini W", "79%", "12 分钟前"]),
   ] {
-    let (quota, wanted) = case
-    let src = agent_src(fn(a) { agent_said_as(a, [("account", settings::obj([("name", settings::str("lin.work2027@example.com")), ("planText", settings::str("Ultra 20x")), ("quota", quota)]))]) }, same, fn(v) { v })
+    let (name, quota, wanted) = case
+    let src = agent_src(fn(a) {
+      let session = collections::opt_unwrap(settings::field(Some(a), "session"))
+      agent_said_as(a, [
+        ("session", if name == opus { session } else { agent_said_as(session, [("model", codec::Json::Null), ("modelName", codec::Json::Null)]) }),
+        ("account", settings::obj([("name", settings::str("lin.work2027@example.com")), ("planText", settings::str("Ultra 20x")), ("quota", quota)])),
+      ])
+    }, same, fn(v) { v })
     for comma in [true, false] {
       sf::presenters_reset()
       let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) }, comma=comma)
-      let (x, y, w, h) = t.get(.Button, label="Opus 5.5 · High").rect
-      let said = collections::arr_filter(t.words(), fn(k) { k.5 > 0.5 && k.2 > y && k.2 < y + h && k.0 != "Opus 5.5 · High" && k.0 != "lin.work2027@example.com" && k.0 != "Ultra 20x" })
+      let (x, y, w, h) = t.get(.Button, label=name).rect
+      let said = collections::arr_filter(t.words(), fn(k) { k.5 > 0.5 && k.2 > y && k.2 < y + h && k.0 != name && k.0 != "lin.work2027@example.com" && k.0 != "Ultra 20x" })
       let at = "comma \{comma}, the head \{x}, \{y}, \{w} by \{h}: " + collections::arr_map(said, fn(k) { "\{k.0} at \{k.1}, \{k.2}, \{k.3} wide" }).join("; ")
       if collections::arr_map(said, fn(k) { k.0 }) != wanted { panic("not \{wanted.join(" | ")}, " + at) }
       if collections::arr_any(said, fn(k) { k.1 < x || k.1 + k.3 > x + w || k.2 + k.4 > y + h }) { panic("out of its head, " + at) }
@@ -1019,9 +1028,9 @@ test "an agent's card has nothing of the station it runs on: not the folder it w
 }
 
 ///|
-/// The fixture's chat with agents `agents`, each its model, how hard it thinks, its number and the folder it works in;
-/// on station `moved` where one is named; the stations not read yet where `unread`.
-fn agents_src(agents : Array[(String, String, Double, String)], moved? : String, unread? : Bool) -> sfbase::Source {
+/// The fixture's chat with agents `agents`, each its model, how hard it thinks, its number and its own workspace, all run
+/// in folder `picked` where one is named; on station `moved` where one is named; the stations not read yet where `unread`.
+fn agents_src(agents : Array[(String, String, Double, String)], moved? : String, unread? : Bool, picked? : String) -> sfbase::Source {
   let base = sffixture::fixture("chat-agent-card")
   sfbase::Source::{ ..base, topic_read: fn(topic, params) {
     let got = (base.topic_read)(topic, params)
@@ -1030,7 +1039,7 @@ fn agents_src(agents : Array[(String, String, Double, String)], moved? : String,
     let one = settings::items(got.value, "agents")[0]
     let said = collections::arr_map(agents, fn(a) {
       let (model, effort, nth, folder) = a
-      let session = agent_said_as(collections::opt_unwrap(settings::field(Some(one), "session")), [("agentText", settings::str("Claude Code")), ("model", settings::str(model)), ("modelName", settings::str(model)), ("effort", settings::str(effort)), ("workspace", settings::str(folder))])
+      let session = agent_said_as(collections::opt_unwrap(settings::field(Some(one), "session")), [("agentText", settings::str("Claude Code")), ("model", settings::str(model)), ("modelName", settings::str(model)), ("effort", settings::str(effort)), ("workspace", settings::str(folder)), ("cwd", collections::opt_map_or(picked, codec::Json::Null, settings::str))])
       agent_said_as(one, [("session", session), ("nth", codec::Json::Number(nth, Option::None))])
     })
     let fields = [("agents", codec::Json::Array(said))]
@@ -1055,11 +1064,12 @@ test "a chat's agents by name: the model of each, the default one where it was g
 }
 
 ///|
-test "a chat's way to files: the folders its agents work in, each once by those that work in it, in their order, and called so from before the stations are read; its station's files with none of theirs to open: no agent says one, or the station the chat is on lends only some of its own" {
+test "a chat's way to files: the folders its agents work in, each once by those that work in it, in their order, the one they run in before their own workspaces, and called so from before the stations are read; its station's files with none of theirs to open: no agent says one, or the station the chat is on lends only some of its own" {
   sf::set_words(sfbase::fill)
   let (work, files) = ("web-main.skillMenu.source.session", "web-pages.chat.files")
   for case in [
     ("agents of each kind", agents_src(agents_of_each()), "Opus 5.6 · High、Opus 5.6 · High #2 ws1/st1:/work/list\nGPT-6.3 Astra · Low ws1/st1:/work/review\n默认模型 · High #3 ws1/st1:/work/own", work),
+    ("a folder picked for the chat", agents_src([("Opus 5.6", "high", 0.0, "/work/list"), ("GPT-6.3 Astra", "low", 0.0, "/work/review")], picked="/projects/demo"), "Opus 5.6 · High、GPT-6.3 Astra · Low ws1/st1:/projects/demo", work),
     ("the stations not read yet", agents_src([("Opus 5.6", "high", 0.0, "/work/list")], unread=true), "Opus 5.6 · High ws1/st1:/work/list", work),
     ("one that says none", agents_src([("Opus 5.6", "high", 0.0, "")]), "", files),
     ("one that says none, the stations not read yet", agents_src([("Opus 5.6", "high", 0.0, "")], unread=true), "", files),

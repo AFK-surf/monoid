@@ -18,17 +18,17 @@ import "view"
 /// Use `localized_marks` to translate short period marks such as `W`. `model_said`: quota_lines_node's. `lines`: as wide
 /// as what holds it, each line at its end, going on in lines where one has not the room for all of them; else never
 /// narrower than they are in one.
-pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool, model_said? : Bool, lines? : Bool) -> Unit {
+pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool, model_said? : () -> Bool, lines? : Bool) -> Unit {
   let small = match small { Some(v) => v, None => false }
   let marked = match marked { Some(v) => v, None => true }
   let gap = match gap { Some(v) => v, None => 8.0 }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let localized_marks = match localized_marks { Some(v) => v, None => false }
-  let model_said = match model_said { Some(v) => v, None => false }
+  let model_said = match model_said { Some(f) => f, None => fn() { false } }
   let lines = match lines { Some(v) => v, None => false }
 
   let windows = fn() { quota_windows(q()) }
-  let pool = fn() { if model_said { quota_one_pool(windows()) } else { "" } }
+  let pool = fn() { if model_said() { quota_one_pool(windows()) } else { "" } }
   parent.show(fn() { has_quota(q()) }, fn(r) {
     sf::style_node(r, fn() { if lines { quota_chips_part() } else { quota_chips_row() } }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail") |> ignore

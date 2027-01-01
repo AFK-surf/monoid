@@ -4,10 +4,12 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "signals"
+import "ui"
 
 // A chat's 文件 tab and the folders its agents work in (drive_tab.pion's files_left_work and files_to_work, its places
-// in drive_tab_node.pion): where 工作目录 puts it, what it is called there and elsewhere, what its places begin with;
-// and where it is as a new chat becomes its chat (newchat.pion's new_sent).
+// in drive_tab_node.pion): where 工作目录 puts it, where it starts where nothing put it, what it is called there and
+// elsewhere, what its places begin with; and where it is as a new chat becomes its chat (newchat.pion's new_sent).
 
 ///|
 fn work_chat() -> sfbase::ChatRef {
@@ -99,6 +101,66 @@ test "a chat whose agents work in several folders: its 文件 tab, 工作目录 
   if places(src) != home { panic("none named: " + places(src)) }
   if label(src) != files || files_to_work(src, r) || ftab_place_of(key) is Some(_) { panic("none named: not the station's files") }
   tab_reset()
+}
+
+///|
+/// The chat's 文件 tab drawn as beside it, left open before the app was: nothing chosen in it since. Its core says what
+/// `before` does till `later` is set, then what `after` does.
+fn work_tab(before : sfbase::Source, after : sfbase::Source, later : signals::Signal[Bool]) -> ui::Tester {
+  let src = sfbase::Source::{ ..before, topic_read: fn(name, params) {
+    let now = later.get()
+    let got = if now { (after.topic_read)(name, params) } else { (before.topic_read)(name, params) }
+    sfbase::Topic::{ ..got, version: if now { 2 } else { got.version } }
+  } }
+  let r = work_chat()
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(pane) {
+      pane.width(.Is(Some(480.0)), loc="src/sfdesk/files_work_wbtest.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfdesk/files_work_wbtest.pion@stillfail") |> ignore
+      files_tab_node(pane, src, "ws1", tabs_key(r), r.station, fn() { ui::css("pb=S4") }, tips, scope_=tabs_key(r), work=fn() { sfpages::chat_work(src, r) })
+    }, loc="src/sfdesk/files_work_wbtest.pion@stillfail")
+    |> ignore
+  }, w=480.0, h=600.0, platform=0, loc="src/sfdesk/files_work_wbtest.pion:60@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a chat's 文件 tab left open before the app was: it starts as 工作目录 asked for puts it, in the folder its agent works in, of several at the places to choose whose, once the stations are read; an agent that joins or goes after moves it nowhere" {
+  let key = tabs_key(work_chat())
+  let (one, two) = (["/w/1"], ["/w/1", "/w/2"])
+  for case in [
+    ("one agent, then another", work_source(one), work_source(two), Some(work_at("/w/1")), Some(work_at("/w/1"))),
+    ("two agents, then one", work_source(two), work_source(one), Some(Option::None), Some(Option::None)),
+    ("two agents, the stations read after", work_source(two, unread=true), work_source(two), Option::None, Some(Option::None)),
+    ("one agent, the stations read after", work_source(one, unread=true), work_source(one), Option::None, Some(work_at("/w/1"))),
+    ("an agent that says where it works after", work_source([""]), work_source(one), Option::None, Some(work_at("/w/1"))),
+  ] {
+    let (name, before, after, starts, ends) = case
+    sfbase::reset()
+    sf::set_words(sfbase::fill)
+    tab_reset()
+    let later = signals::signal(false, same=fn(a, b) { a == b })
+    let t = work_tab(before, after, later)
+    for step in [("at its start", starts), ("after", ends)] {
+      let (when, kept) = step
+      if when == "after" {
+        later.set(true)
+        t.run_for(ui::move_most_ms)
+      }
+      let said = collections::arr_map(t.words(), fn(w) { w.0 })
+      let at = "\{name}, \{when}: " + said.join(" | ")
+      if ftab_place_of(key) != kept { panic("kept elsewhere: " + at) }
+      // (at the places, each agent's folder by its name; in a folder, its name the last step of the trail)
+      let places = collections::arr_any(said, fn(w) { w == "M1" })
+      if kept is Some(k) && places != (k is Option::None) { panic("shown elsewhere: " + at) }
+      if kept is Some(Some(_)) && !collections::arr_any(said, fn(w) { w == "1" }) { panic("not in the folder: " + at) }
+    }
+    t.dispose()
+  }
+  tab_reset()
+  sfbase::reset()
 }
 
 ///|

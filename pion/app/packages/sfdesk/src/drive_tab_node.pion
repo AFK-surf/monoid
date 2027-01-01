@@ -125,9 +125,9 @@ fn ftab_start(stations : Array[sfbase::DvStation], station : String) -> Option[s
 ///|
 /// The tab for chat `chat` (its key: what 添加 puts things into), whose station is `station`, in node `v` (as large as
 /// the panel under its bar), of workspace `ws`: the stations lending their files (`only_station`: that one alone, a
-/// station's 文件 tab), where it is kept by `scope`; it starts in the first of the folders the chat's agents work in
-/// (`work`, sfpages' chat_work), with none of those at the chat's station (ftab_start). 添加 at its foot as `foot` lays
-/// it (in the panel's foot corner, concentric with it). What is said of what the pointer rests on, in `tips`.
+/// station's 文件 tab), where it is kept by `scope`; it starts in what the chat's agents work in (`work`, sfpages'
+/// chat_work: ftab_work_start), with none of that at the chat's station (ftab_start). 添加 at its foot as `foot` lays it
+/// (in the panel's foot corner, concentric with it). What is said of what the pointer rests on, in `tips`.
 pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : String, station : String, foot : () -> ui::Style, tips : sf::TipLayer, only_station? : Bool, scope_? : String, work? : () -> Array[(String, sfbase::DriveAt)], action_src? : sfbase::Source) -> Unit {
   let only_station = match only_station { Some(x) => x, None => false }
   let scope_ = match scope_ { Some(x) => x, None => ws }
@@ -140,13 +140,21 @@ pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : 
   let place = fn() -> Option[sfbase::DriveAt] {
     let at = match ftab_place_of(scope_) {
       Some(p) => p
-      Option::None => match collections::arr_get(work(), 0) { Some(w) => Some(w.1), None => ftab_start(stations(), station) }
+      Option::None => {
+        let theirs = work()
+        if theirs.is_empty() { ftab_start(stations(), station) } else { ftab_work_start(theirs) }
+      }
     }
     match at {
       Some(a) if a.root is Some(_) && ftab_station_in(stations(), a.station) is Some(_) => Some(a)
       _ => Option::None
     }
   }
+  // (left open before the app was, nothing chosen in it since: where it starts in what they work in kept as chosen once
+  // it shows, as 工作目录 asked for keeps it, so an agent that joins with a folder of its own moves nobody from theirs)
+  v.reacts(fn() { ftab_place_of(scope_) is Option::None && sfbase::dv_stations(src, ws).0 is Some(_) && !work().is_empty() }, fn(shows) {
+    if shows { ftab_put(scope_, ftab_work_start(signals::untracked(work))) }
+  })
   v.grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
   v.box(fn(body) {
     body.grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/drive_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore

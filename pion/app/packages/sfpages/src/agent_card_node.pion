@@ -44,10 +44,10 @@ pub fn card_compaction_runs(lead : Array[String], c : core_bus::TypedAgentCardVi
 /// context's to what can be done to it); a quiet line (work / tokens / compaction count); what is wrong (an account that
 /// cannot run, to how it runs); under a hairline, its jobs at work and its run history (`open_history`, its page when not
 /// given). Nothing of the station it runs on: that one's own card (settings::station_peek_card_node, the other half of
-/// the capsule this one is opened from) has its screens, its files and the folders the chat works in, the chat's "…" its
-/// move to another. `tips`: the window's tips; `from`: what is opened from it stands beside (its card while it is made);
-/// `close`: closes its card, called before what is pressed in it goes elsewhere. Whether what it opened is presented now
-/// (followed).
+/// the capsule this one is opened from) has its screens and its files, the chat's info the folder it works in
+/// (chat_work), the chat's "…" its move to another. `tips`: the window's tips; `from`: what is opened from it stands
+/// beside (its card while it is made); `close`: closes its card, called before what is pressed in it goes elsewhere.
+/// Whether what it opened is presented now (followed).
 pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer, from : () -> Option[view::View], close? : () -> Unit, open_history? : () -> Unit) -> () -> Bool {
   let close = match close { Some(f) => f, None => fn() { } }
 
@@ -271,7 +271,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
         }
         // (the model they are for heads the card; under the name, on as many lines as they take)
         let chips = fn(c : view::View, lines : Bool) {
-          sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true, model_said=true, lines=lines)
+          sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true, model_said=fn() { agent_model_named(a()) }, lines=lines)
         }
         ways.box(fn(o) {
           sf::style_node(o, fn() { agent_card_account() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")

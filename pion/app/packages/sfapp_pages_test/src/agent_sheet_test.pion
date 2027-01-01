@@ -280,12 +280,15 @@ test "an agent's account in its sheet: what it is on first on its allowance's li
 }
 
 ///|
-test "an agent's model in its sheet: the first of its rows, there for one on the default model too, and its name over them says the same" {
+test "an agent's model in its sheet: the first of its rows, there for one on the default model too, and its name over them says the same; the one pool left of its account is named for that one alone" {
   for c in [("Gemini 4 Neon", "gemini-4-neon", "high", "Gemini 4 Neon · high"), ("", "new-model-1", "", "New Model 1"), ("", "", "", "默认模型"), ("", "", "high", "默认模型 · high")] {
     let (name, id, effort, called) = c
     let model_is = if name != "" { name } else if id != "" { id } else { "默认模型" }
     let said = if effort == "" { model_is } else { model_is + " · High" }
     let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), over=ast_over(fn(agent) {
+      let week = settings::obj([("label", settings::str("每周 · Gemini")), ("mark", settings::str("Gemini W")), ("scope", settings::str("gemini")), ("left", codec::Json::Number(79.0, Option::None)), ("level", settings::str("ok"))])
+      let quota = settings::obj([("state", settings::str("unavailable")), ("windows", codec::Json::Array([])), ("last", settings::obj([("ago", settings::str("12 分钟前")), ("windows", codec::Json::Array([week]))]))])
+      agent.set("account", settings::obj([("name", settings::str("林的 Ultra")), ("quota", quota)]))
       guard agent.get("session") is Some(codec::Json::Object(m)) else { return }
       let session = m.copy()
       // (`called`: as the core calls it)
@@ -303,6 +306,7 @@ test "an agent's model in its sheet: the first of its rows, there for one on the
     }
     let (model, account) = (at(sf::t("android-chat.new.model")), at(sf::t("android-chat.agent.account")))
     if at(said).2 >= model.2 || model.2 >= account.2 { panic("\{said}: its name, 模型 and 账号 not one under the other") }
+    if at(if id == "" { "Gemini W" } else { "W" }).2 <= account.2 { panic("\{said}: what is left of its account not under 账号") }
     if t.query(.Button, label=sf::t("android-chat.new.model") + " " + said) is None { panic("\{said}: read out: \{t.semantics_dump()}") }
     if t.squeeze_faults() != [] { panic("\{said}: \{t.squeeze_faults().join("\n")}") }
     t.dispose()

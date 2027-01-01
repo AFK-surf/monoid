@@ -82,9 +82,10 @@ pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[
 
 ///|
 /// The folders the agents of chat `r` work in, in their order, each by the names of those that work in it, as they open:
-/// none of an agent that says none, and none at all where the chat's station does not lend every folder of it. (Taken to
-/// lend them while the stations are not read yet, as most do: what is named by these as a chat opens is called what it is
-/// from its first frame.)
+/// the one an agent runs in (picked for its chat, or that of a terminal's session gone on with), else its own workspace;
+/// none of an agent that says neither, and none at all where the chat's station does not lend every folder of it. (Taken
+/// to lend them while the stations are not read yet, as most do: what is named by these as a chat opens is called what it
+/// is from its first frame.)
 pub fn chat_work(src : sfbase::Source, r : sfbase::ChatRef) -> Array[(String, sfbase::DriveAt)] {
   guard sfbase::chat_head_raw(src, r) is Some(chat) else { return [] }
   let station = sfbase::chat_head_raw_station(r.station, Some(chat))
@@ -92,7 +93,8 @@ pub fn chat_work(src : sfbase::Source, r : sfbase::ChatRef) -> Array[(String, sf
   guard collections::opt_map_or(stations, true, fn(all) { collections::arr_any(all, fn(s) { s.station == station && s.drive && s.anywhere }) }) else { return [] }
   let folders : Array[(String, sfbase::DriveAt)] = []
   for a in chat.agents.items {
-    guard a.session.workspace is Some(path) && path != "" else { continue }
+    let folder = match a.session.cwd { Some(p) => Some(p); Option::None => a.session.workspace }
+    guard folder is Some(path) && path != "" else { continue }
     let name = agent_name_said(Some(a))
     match collections::arr_search_by(folders, fn(f) { f.1.root == Some(path) }) {
       Some(i) => folders[i] = (folders[i].0 + sf::t("web-main.list.separator") + name, folders[i].1)

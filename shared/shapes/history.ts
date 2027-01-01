@@ -23,6 +23,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["afresh", opt("bool"), { doc: "Whether it goes on afresh once its prompt cache is over, as chosen in its chat (`session.settings`);\nabsent: as its station is set (`StationContext::afreshWhenCold`)." }],
     ["context", opt("u32"), { doc: "The most context it runs with, in tokens: its runtime compacts at it (`session.settings`); absent, the\nmodel's whole window." }],
     ["workspace", opt("String")],
+    ["cwd", opt("String"), { doc: "The folder it runs in, where that is not `workspace`: one picked for its chat, or that of a runtime's own session\ngone on with." }],
     ["running", opt("bool")],
     ["createdAt", opt("i64"), { client: opt("I54") }],
     ["lastActiveAt", opt("i64"), { client: opt("I54") }],

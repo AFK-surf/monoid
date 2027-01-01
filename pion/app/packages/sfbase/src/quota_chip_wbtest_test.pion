@@ -407,7 +407,7 @@ fn quota_lines_tester(of : Array[(String, String, String, Double)], w : Double, 
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(b) {
       b.width(.Is(Some(w)), loc="src/sfbase/quota_chip_wbtest.pion@stillfail") |> ignore
-      quota_lines_node(b, fn() { profile_quota_of(Some(q)) }, model_said=model_said, lead=fn(r) {
+      quota_lines_node(b, fn() { profile_quota_of(Some(q)) }, model_said=fn() { model_said }, lead=fn(r) {
         sf::words_node(r, fn() { lead }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail") |> ignore
       }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail")
     }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail")

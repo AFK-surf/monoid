@@ -723,7 +723,7 @@ fn allowance_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], fa
     guard what > 0 else { return }
     sf::style_node(b, fn() { allowance_box() }, loc="src/sfapp/sheets.pion@stillfail")
     if what == 2 {
-      sfbase::quota_lines_node(b, quota, in_row=true, model_said=true, lead=named, loc="src/sfapp/sheets.pion@stillfail")
+      sfbase::quota_lines_node(b, quota, in_row=true, model_said=fn() { sfpages::agent_model_named(a()) }, lead=named, loc="src/sfapp/sheets.pion@stillfail")
     } else {
       named(b)
     }
@@ -807,9 +807,9 @@ fn open_info(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 /// body), as the chat and the core's `agentCard` say it now: its head (its mark, its name and where it stands, a stop
 /// while it works), its latest lines, what is wrong, the figures that say most; then what is the agent's own: what it
 /// runs on, its account, its history, its context by hand (context.mbt), its jobs. Of the station it runs on it says only
-/// that it is down: its screens, its files and the folders its chat works in are that one's own card's
-/// (settings::open_station_peek, the other half of the key over the message field), the chat's move to another station the
-/// chat's menu's. A row that opens something closes the panel (`close`) first.
+/// that it is down: its screens and its files are that one's own card's (settings::open_station_peek, the other half of
+/// the key over the message field), the folder it works in the chat's info's (sfpages' chat_work), the chat's move to
+/// another station the chat's menu's. A row that opens something closes the panel (`close`) first.
 fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, close : () -> Unit) -> Unit {
   let chat = fn() { sfbase::chat_head_raw(src, r) }
   // (the agent as the chat has it, told only as it changes: what reads it not run again as each message of the chat

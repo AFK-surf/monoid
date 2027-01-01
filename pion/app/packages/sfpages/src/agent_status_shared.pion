@@ -23,6 +23,13 @@ pub fn agent_model_said(a : Option[core_bus::TypedChatAgent]) -> String {
 }
 
 ///|
+/// Whether agent `a` was given a model, which its name says then: what is left of its account is that model's alone as
+/// the core says it.
+pub fn agent_model_named(a : Option[core_bus::TypedChatAgent]) -> Bool {
+  match a { Some(x) => x.session.model.unwrap_or("") != ""; Option::None => false }
+}
+
+///|
 /// Agent `a`'s name in one piece, as its messages say it in several (model_agent_segments_static): its model
 /// (agent_model_said), how hard it thinks in the words of its levels (effort_text), its number in its chat. One that says
 /// neither its model nor that goes by what the core calls it.

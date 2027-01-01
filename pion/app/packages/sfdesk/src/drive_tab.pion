@@ -10,10 +10,11 @@ import "utf16"
 // few files picked (a press picks a file, goes into a folder; the folder shown picked as a whole from the top of its
 // list), then 添加 n at its foot puts them into the message; what a file is, seen by its row's menu (打开) or the
 // preview under the list; the files themselves kept on the files' page. It starts where the chat's agents work (工作目录:
-// what a chat is made for is there, and its folder lies where nobody finds it from the home), and where none of that is
-// there to open, at the chat's station's home for one who browses every folder, else at its one folder pinned, else at
-// the places (what its agents work in, 个人收藏, each station's home, disks and pinned folders); the way up is a
-// trail of folders over the list, the first of them the places. A list of names and sizes, the folder as a whole at
+// what a chat is made for is there, and its folder lies where nobody finds it from the home; at the places, to choose
+// whose, where they work in several), and where none of that is there to open, at the chat's station's home for one who
+// browses every folder, else at its one folder pinned, else at the places (what its agents work in, 个人收藏, each
+// station's home, disks and pinned folders); the way up is a trail of folders over the list, the first of them the
+// places. A list of names and sizes, the folder as a whole at
 // its top: picking needs no other way of showing (the files' page has its columns and its tree); its preview under the
 // list (`driveViews.tabPreview`). A row's menu
 // (a right click): 添加到消息, 复制路径, 下载, pin; a row dragged onto the chat is put into the message (the composer
@@ -268,16 +269,23 @@ fn files_left_work(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
 }
 
 ///|
-/// 工作目录 asked for (the chat's info, the panel's +): chat `r`'s 文件 tab put in the folder its agents work in, or at the
-/// places to choose whose where they work in several, unless it is there already, as deep as it was left. Whether it had
-/// gone from there. With none of theirs to open, it stays where it is.
+/// Where the tab starts in what a chat's agents work in (`work`, sfpages' chat_work: some): the folder they all work in,
+/// or the places (None), to choose whose, where they work in several.
+fn ftab_work_start(work : Array[(String, sfbase::DriveAt)]) -> Option[sfbase::DriveAt] {
+  if work.length() == 1 { Some(work[0].1) } else { Option::None }
+}
+
+///|
+/// 工作目录 asked for (the chat's info, the panel's +): chat `r`'s 文件 tab put where it starts in what its agents work in
+/// (ftab_work_start), unless it is there already, as deep as it was left. Whether it had gone from there. With none of
+/// theirs to open, it stays where it is.
 fn files_to_work(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
   signals::untracked(fn() {
     let work = sfpages::chat_work(src, r)
     guard work.length() > 0 else { return false }
     let left = files_left_work(src, r)
     if left || ftab_place_of(tabs_key(r)) is None {
-      ftab_put(tabs_key(r), if work.length() == 1 { Some(work[0].1) } else { Option::None })
+      ftab_put(tabs_key(r), ftab_work_start(work))
     }
     left
   })
