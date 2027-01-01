@@ -827,3 +827,65 @@ test "parity: chat.older tail trim clears joins_until/followed, 3-msg FOLLOWED_M
   }
   phys_test_gone(dir)
 }
+
+fn cp_count_delta(before : Map[String, Int64], after : Map[String, Int64], key : String) -> Int64 {
+  after.get(key).unwrap_or(0L) - before.get(key).unwrap_or(0L)
+}
+
+test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on normal refresh" {
+  let dir = phys_test_dir()
+  let path = dir + "/older_telemetry.db"
+  match cp_build_rich_chat_db(path, 300, false, with_sessions=false) {
+    Ok(_) => ()
+    Err(e) => rt_fail(dir, "build older_telemetry", e)
+  }
+  let primary = "ws/s0"
+  let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open older_telemetry: " + e) }
+  }
+  let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "w")
+  let _ = rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"thread\":1001},\"keyed\":true}", "s")
+  let sub_topic = core.router.active_subs_snapshot()[0].1
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+
+  // Normal refresh (no pending `chat.older`) must emit zero `chat.older.*` telemetry.
+  let c0 = core.spent_counts()
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c1 = core.spent_counts()
+  for k in c1.keys() {
+    if k.starts_with("chat.older.") && cp_count_delta(c0, c1, k) != 0L {
+      core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected telemetry on normal refresh: " + k)
+    }
+  }
+
+  // Real `chat.older` hit records `chat.older.hit == 1`.
+  let c2 = core.spent_counts()
+  let _ = rt_wire_must(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_hit")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c3 = core.spent_counts()
+  if cp_count_delta(c2, c3, "chat.older.hit") != 1L {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.hit == 1")
+  }
+
+  // Writing `chat` invalidates `OLDER_FRAME_TABLES` guard and records `chat.older.miss.db_guard == 1`.
+  match core.db.run("UPDATE chat SET json = json_set(json, '$.title', 'Renamed') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("update chat failed: " + e.message) }
+  }
+  match rt_flush_all(core.db) {
+    Ok(_) => ()
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("flush failed: " + e) }
+  }
+  let c4 = core.spent_counts()
+  let _ = rt_wire_must(core, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_miss")
+  let v_after = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  let c5 = core.spent_counts()
+  if cp_count_delta(c4, c5, "chat.older.miss.db_guard") != 1L || !v_after.contains("Renamed") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.miss.db_guard == 1 and fresh title")
+  }
+
+  core.stop()
+  tp.ps.close()
+  phys_test_gone(dir)
+}
