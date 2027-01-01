@@ -362,8 +362,8 @@ fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, ta
     }
     return find_unique_fp_row(
       b.db,
-      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_extract(json, '$.kind') = 'edit' AND CAST(json_extract(json, '$.target') AS INTEGER) = ?3 LIMIT 33",
-      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(t_n)],
+      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_valid(json) AND json_extract(json, '$.kind') = 'edit' AND (json->'$.target' = ?3 OR json->>'$.target' = ?3) LIMIT 33",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(t_n.to_string())],
       fn(ej) {
         let e_at = match j_opt_int64(ej, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(ej, "createdAt").unwrap_or(0L) }
         j_str(ej, "author") == fp.author && e_at == fp.at && fp_text_hash(j_str(ej, "text")) == fp.text_hash

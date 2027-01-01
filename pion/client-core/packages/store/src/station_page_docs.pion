@@ -211,7 +211,9 @@ fn station_page_json_of(value : base_codec::Json, cache : String) -> String {
 // that said true, alongside the brief rows, without making it part of the public station row.
 fn jt(c : String, p : String) -> String { "json_type(" + c + ",'$." + p + "')" }
 let ENF_S : String = jt("s.json", "schedulingEnforced")
+let ENF_T : String = "," + ENF_S
 let ENF_B : String = jt("p.brief", "schedulingEnforced")
+let OV_T : String = jt("s.json", "overview")
 let ENFORCING_COLUMN : String = ENF_S + "='true'"
 /// `ENFORCING_COLUMN` of the brief kept (`station_part.brief`).
 let BRIEF_ENFORCING : String = ENF_B + "='true'"
@@ -242,7 +244,6 @@ fn has_whitelist_label(value : base_codec::Json) -> Bool {
   }
 }
 
-let PART_JOIN : String = " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
 let BRIEF_READY : String = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
 let MISSING_STATIONS : String = " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
 
@@ -277,8 +278,9 @@ fn read_station_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam
 
 let AUTO_BIT : Int64 = 1L
 let WHITELIST_BIT : Int64 = 2L
-let ROW_AUTO_WHITELIST_MASK : String = "(CASE WHEN " + ROW_AUTO_CHATS + " THEN 1 ELSE 0 END)+(CASE WHEN " + ROW_WHITELIST_LABEL + " THEN 2 ELSE 0 END)"
-let AUTO_WHITELIST_MASK_COLUMN : String = "(CASE WHEN " + AUTO_CHATS_COLUMN + " THEN 1 ELSE 0 END)+(CASE WHEN " + WHITELIST_LABEL_COLUMN + " THEN 2 ELSE 0 END)"
+fn mask_sql(a : String, b : String) -> String { "(CASE WHEN " + a + " THEN 1 ELSE 0 END)+(CASE WHEN " + b + " THEN 2 ELSE 0 END)" }
+let ROW_AUTO_WHITELIST_MASK : String = mask_sql(ROW_AUTO_CHATS, ROW_WHITELIST_LABEL)
+let AUTO_WHITELIST_MASK_COLUMN : String = mask_sql(AUTO_CHATS_COLUMN, WHITELIST_LABEL_COLUMN)
 
 fn auto_whitelist_mask(value : base_codec::Json) -> Int64 {
   (if accepts_auto(value) { AUTO_BIT } else { 0L }) + (if has_whitelist_label(value) { WHITELIST_BIT } else { 0L })
@@ -302,7 +304,7 @@ fn station_auto_whitelist_mask(db : sql::Sql, address : String) -> Int64 {
     }
     let entries : Array[(String, (Option[Int64], String))] = []
     let join = if ws == "" {
-      PART_JOIN
+      " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
     } else {
       station_ws_from_sql(ws, 1, "s.address") + " LEFT JOIN station_part p ON p.address=s.address"
     }
@@ -468,7 +470,7 @@ pub fn station_page_clean_mask(value : base_codec::Json) -> Int64 {
 }
 
 fn sn(p : String) -> String { jt("s.json", p) + " IS NULL" }
-let PAGE_CLEAN_MASK_SQL : String = "CASE WHEN NOT json_valid(s.json) THEN NULL WHEN json_type(s.json) != 'object' THEN 0 ELSE (CASE WHEN " + sn("software") + " AND " + sn("dismissedUpdate") + " AND " + sn("overview.software") + " AND " + sn("overview.dismissedUpdate") + " THEN 1 ELSE 0 END)+(CASE WHEN " + sn("overview.copies.formerly") + " THEN 2 ELSE 0 END) END"
+let PAGE_CLEAN_MASK_SQL : String = "CASE WHEN NOT json_valid(s.json) THEN NULL WHEN json_type(s.json) != 'object' THEN 0 ELSE " + mask_sql(sn("software") + " AND " + sn("dismissedUpdate") + " AND " + sn("overview.software") + " AND " + sn("overview.dismissedUpdate"), sn("overview.copies.formerly")) + " END"
 
 /// Compute the 2-bit `PAGE_CLEAN_KEY` mask inside SQLite for each overview in `addrs` without returning `s.json`.
 /// Rows whose JSON fails `json_valid(s.json)` return `NULL` and are omitted.
@@ -646,7 +648,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let cols = match page {
     "marks" => "'id',s.json->'$.id','name',s.json->'$.name'"
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
-    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN " + jt("s.json", "overview") + "='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN " + OV_T + "='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
@@ -667,13 +669,9 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
       "SELECT s.address,s.confirmed,CASE WHEN " + BRIEF_READY + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," + BRIEF_READY
     }
     let covered = !db.indexes_later.contains(STATION_PART_BRIEF_NAME)
-    let fallback : Option[() -> String] = if covered {
-      Some(fn() -> String { head + brief_part_join(workspace, "s.address, s.confirmed", false) + " ORDER BY s.address" })
-    } else {
-      None
-    }
+    let fallback = if covered { Some(fn() -> String { head + brief_part_join(workspace, "s.address, s.confirmed", false) + " ORDER BY s.address" }) } else { None }
     let parts : Array[(String, Option[Int64], String, Bool)] = []
-    let tail = if extras { "," + ENF_S } else { "" }
+    let tail = if extras { ENF_T } else { "" }
     let ready = if extras { 4 } else { 3 }
     let stmt = head + brief_part_join(workspace, "s.address, s.confirmed", covered) + " ORDER BY s.address"
     let fill = fn() -> String { "SELECT s.address,s.confirmed,json_object(" + cols + ")" + tail + MISSING_STATIONS + " WHERE json_valid(s.json)" }
