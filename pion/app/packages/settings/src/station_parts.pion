@@ -363,7 +363,13 @@ fn station_part_in(core : Core, scope_ : String, address : String, part : String
 /// workspace the address is of (`here`'s for one without it); a list of connects reads their rows (`connects`), never
 /// one whole (the user, 2026-11-10).
 pub fn connect_read(core : Core, here : Here, address : String, id : String) -> Read {
-  (core.topic)("connect", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })).get()
+  (core.topic)("connect", connect_asked(here, address, id)).get()
+}
+
+///|
+/// What connect_read asks the topic `connect` with.
+pub fn connect_asked(here : Here, address : String, id : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

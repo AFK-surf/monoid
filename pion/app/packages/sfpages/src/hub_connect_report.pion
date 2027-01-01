@@ -3,20 +3,15 @@ import "collections"
 import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
 
-// What an AI colleague was put to (team_onboarding.pion) and how far it is with it, at the top of its connector's page
-// (hub_connect.pion): where it reports and who was let in there, the channels it is in, its first brief, and whether it
-// looks for itself at what is new. Four facts in a table: a label, what it is, a line on what that means, and at the end
-// what can be done with it. All of it is what the Hub keeps of the onboarding (`TypedConnectOnboarding`), which knows of no
-// page the brief was written on nor of when it looks next: neither is said here.
-
-/// How long the first post may be in coming. The Hub writes it as it is asked, so one not told of by then never comes: the
-/// Hub or the station stopped in between.
-let hub_brief_due_ms : Double = 60000.0
+// What a colleague of the Hub's does day to day, at the top of its connector's page: where it reports, the channels it is in
+// and whether it looks for itself, of the Hub's own record of it. Its first brief is read where it was set to work, the
+// onboarding's page (team_onboarding_debrief.pion): a row leads there.
 
 /// The labels' column where they stand beside what is said of them: as wide as the widest, this at least.
 let hub_fact_label_least : Double = 88.0
@@ -41,16 +36,6 @@ let hub_fact_finger : Double = 13.0
 /// A channel's name among others: whole, or cut where it is longer than the row.
 let hub_fact_name : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 
-let hub_fact_untaken : ui::TextStyle = ui::text_style(color=.WarnInk)
-
-/// How far its first brief is: its first post on its way, there, or the work not taken by its station.
-#derive(Eq)
-enum HubBrief {
-  OnItsWay
-  Posted
-  Untaken
-}
-
 /// What the table is made of.
 struct HubReport {
   core : settings::Core
@@ -58,31 +43,32 @@ struct HubReport {
   item : () -> Option[core_bus::TypedConnectView]
   /// Laid out for a wide page.
   wide : Bool
-  /// Its first post is on its way for longer than one is.
-  late : signals::Signal[Bool]
-  /// The brief is asked for again; its looking for itself is turned: each till the Hub answers.
-  asking : signals::Signal[Bool]
+  /// Its looking for itself is turned, till the Hub answers.
   turning : signals::Signal[Bool]
   /// How often the latter was refused.
   refused : signals::Signal[Int64]
 }
 
-/// The table in `b`, while `item`'s connector was put to work as a colleague.
-fn hub_report_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
+fn hub_report_of(core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], wide : Bool) -> HubReport {
+  HubReport::{ core, here, item, wide, turning: signals::signal(false), refused: signals::signal(0L) }
+}
+
+/// What a connected colleague does day to day, and the way to its first brief.
+fn hub_report_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
   b.show(fn() { cd_view_flag(item(), fn(v) { v.onboarding is Some(_) }) }, fn(v) {
-    let r = HubReport::{
-      core,
-      here,
-      item,
-      wide: sf::look_node(v) is .Wide,
-      late: signals::signal(false),
-      asking: signals::signal(false),
-      turning: signals::signal(false),
-      refused: signals::signal(0L),
-    }
-    r.watches(v)
-    sf::section_node(v, fn() { sf::t("web-pages.connect.report.title") }, fn(sec) {
-      sf::group_node(sec, fn(g) { r.facts_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+    let r = hub_report_of(core, here, item, sf::look_node(v) is .Wide)
+    sf::section_node(v, fn() { sf::t("web-pages.connect.report.duty") }, fn(sec) {
+      sf::group_node(sec, fn(g) {
+        r.facts_node(g)
+        // (who only looks at a workspace has no such page)
+        if !src.read_only {
+          sf::link_row_node(g, fn() { sf::t("web-pages.connect.report.title") }, fn() {
+            let (ws, id) = signals::untracked(fn() { (here().workspace, cd_cv_str(cd_cv_of(item()), fn(c) { c.id })) })
+            team_onboarding_state(ws).named.v = id
+            sfbase::open_onboarding(src, ws)
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        }
+      }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     }, loc="src/sfpages/hub_connect_report.pion@stillfail")
   }, loc="src/sfpages/hub_connect_report.pion@stillfail")
 }
@@ -115,21 +101,15 @@ fn HubReport::direct(self : HubReport) -> Bool {
   self.of(false, fn(o) { o.mode == "dm" })
 }
 
+fn HubReport::unchosen(self : HubReport) -> Bool {
+  self.of(false, fn(o) { o.status == "choosing" || (o.mode == "ask_dm" && o.report_channel_id == "") })
+}
+
 /// The channel it reports in, "#name"; "" where it is none.
 fn HubReport::channel(self : HubReport) -> String {
   self.of("", fn(o) {
     let name = if o.report_channel_name == "" { o.report_channel_id } else { o.report_channel_name }
     if o.mode == "dm" || name == "" { "" } else { "#" + name }
-  })
-}
-
-fn HubReport::brief(self : HubReport) -> HubBrief {
-  self.of(HubBrief::OnItsWay, fn(o) {
-    match o.status {
-      "delivered" => HubBrief::Posted
-      "pending" if !self.late.get() => HubBrief::OnItsWay
-      _ => HubBrief::Untaken
-    }
   })
 }
 
@@ -143,27 +123,17 @@ fn HubReport::channel_link(self : HubReport) -> String {
 fn HubReport::post_link(self : HubReport) -> String {
   self.of("", fn(o) {
     if o.mode == "dm" || o.report_channel_id == "" || o.report_thread_ts == "" { return "" }
-    "https://slack.com/archives/" + o.report_channel_id + "/p" + utf16::replace_first(o.report_thread_ts, old=".", new="")
+    let base = "https://slack.com/archives/" + o.report_channel_id + "/p"
+    if o.brief is Some(b) && b.ts is Some(ts) && ts != "" {
+      return base + utf16::replace_first(ts, old=".", new="") + "?thread_ts=" + o.report_thread_ts
+    }
+    base + utf16::replace_first(o.report_thread_ts, old=".", new="")
   })
 }
 
 /// The chat all of it goes on in, where one of the workspace's stations says it has it.
 fn HubReport::chat(self : HubReport) -> Option[core_bus::TypedConnectSession] {
-  match (self.item)() { Some(v) => v.bound; Option::None => Option::None }
-}
-
-/// Counts what the first post takes in coming, from when it was asked for.
-fn HubReport::watches(self : HubReport, v : view::View) -> Unit {
-  let unwait = signals::ref_new(fn() { })
-  v.reacts(fn() -> Option[Double] { self.of(Option::None, fn(o) { if o.status == "pending" { Some(o.triggered_at.to_double()) } else { Option::None } }) }, fn(since) {
-    (unwait.v)()
-    unwait.v = fn() { }
-    let left = match since { Some(at) => at + hub_brief_due_ms - (self.core.now)(); Option::None => 0.0 }
-    self.late.set(since is Some(_) && left <= 0.0)
-    if left > 0.0 {
-      unwait.v = ui::after(v, if left < hub_brief_due_ms { left } else { hub_brief_due_ms }, fn() { self.late.set(true) }, later=true)
-    }
-  })
+  cd_main_chat("hub", (self.item)())
 }
 
 // --- What can be done -------------------------------------------------------------------------------------------------------
@@ -206,46 +176,12 @@ fn HubReport::patrols(self : HubReport, on : Bool) -> Unit {
   })
 }
 
-/// Puts it to the same work once more, going on with the record there is: its channels, where it reports, whether it looks
-/// for itself.
-fn HubReport::again(self : HubReport) -> Unit {
-  guard signals::untracked(fn() { self.of(Option::None, fn(o) { Some(o) }) }) is Some(o) else { return }
-  let ids : Array[codec::Json] = []
-  for ch in o.signal_channels.items { ids.push(settings::str(ch.id)) }
-  let params : Array[(String, codec::Json)] = [
-    ("channelIds", codec::Json::Array(ids)),
-    ("startOnboarding", codec::Json::True),
-    ("proactiveLoop", hub_bool(o.proactive_loop)),
-    ("reportId", settings::str(o.report_id)),
-  ]
-  if o.mode == "public_channel" && o.report_channel_id != "" {
-    params.push(("reportChannel", settings::obj([
-      ("mode", settings::str("existing")),
-      ("channelId", settings::str(o.report_channel_id)),
-      ("inviteUserIds", codec::Json::Array([])),
-    ])))
-  }
-  let email = utf16::trim(signals::untracked(self.here).email, chars=" \t\n")
-  if email != "" { params.push(("recipientEmail", settings::str(email))) }
-  self.asks("joinChannels", params, self.asking, fn(r) {
-    match r {
-      // (or taken since: the record says so next)
-      Ok(said) =>
-      if !settings::flag(Some(said), "onboardingTriggered") && settings::text(Some(said), "reason") != "already_queued" {
-        (self.core.say)(sf::t("web-main.onboarding.stationFailed"))
-      }
-      Err(e) => self.says_refused(e)
-    }
-  })
-}
-
 // --- The table --------------------------------------------------------------------------------------------------------------
 
 fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   let labels = [
     fn() { sf::t("web-pages.connect.report.channel") },
     fn() { sf::t("web-pages.connect.report.channels") },
-    fn() { sf::t("web-pages.connect.report.brief") },
     fn() { sf::t("web-main.onboarding.patrol.title") },
   ]
   let label_w = fn() {
@@ -259,15 +195,16 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   }
   // where it reports, and who was let in there
   self.fact_node(g, labels[0], label_w, fn(t) {
-    self.says_node(t, fn() { if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
+    self.says_node(t, fn() { if self.unchosen() { sf::t("web-pages.connect.report.unchosen") } else if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
   }, fn() {
+    if self.unchosen() { return "" }
     if self.direct() { return sf::t("web-pages.connect.report.directNote") }
     // (colleagues invited besides the initiator; 0 when none were invited, < 0 when inviting colleagues failed)
     let n = self.of(0L, fn(o) { o.invited_count })
     if n > 0L { return sf::t("web-pages.connect.report.invited", args=[("n", n.to_string())]) }
     sf::t(if n == 0L { "web-pages.connect.report.anyone" } else { "web-pages.connect.report.nobody" })
   }, acts=fn(e) {
-    self.end_node(e, fn() { self.channel_link() != "" }, fn(at) {
+    self.end_node(e, fn() { !self.unchosen() && self.channel_link() != "" }, fn(at) {
       self.act_node(at, fn() { sf::t("web-pages.connect.report.open") }, fn() { (self.core.open_link)(signals::untracked(fn() { self.channel_link() })) }, icon="external")
     })
   })
@@ -275,35 +212,18 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   self.fact_node(g, labels[1], label_w, fn(t) { self.names_node(t) }, fn() {
     sf::t(if self.called() { "web-pages.connect.report.called" } else { "web-pages.connect.report.hears" })
   })
-  // its first brief, and the chat it is written in
-  self.fact_node(g, labels[2], label_w, fn(t) { self.brief_node(t) }, fn() {
-    match self.brief() {
-      .OnItsWay => { let name = self.channel(); if name == "" { "" } else { sf::t("web-pages.connect.report.preparingNote", args=[("channel", name)]) } }
-      .Posted => sf::t("web-pages.connect.report.postedNote")
-      .Untaken => sf::t(if self.admin() { "web-pages.connect.report.untakenNote" } else { "web-pages.connect.report.untakenAsk" })
-    }
-  }, acts=fn(e) {
-    self.end_node(e, fn() { self.brief() == .Untaken && self.admin() && self.of(false, fn(o) { o.signal_channels.items.length() > 0 }) }, fn(at) {
-      self.act_node(at, fn() { sf::t("common.retry") }, fn() { self.again() }, busy=fn() { self.asking.get() })
-    })
-    self.end_node(e, fn() { self.post_link() != "" }, fn(at) {
-      self.act_node(at, fn() { sf::t("web-pages.connect.report.post") }, fn() { (self.core.open_link)(signals::untracked(fn() { self.post_link() })) }, icon="external")
-    })
-    self.end_node(e, fn() { self.chat() is Some(_) }, fn(at) {
-      self.act_node(at, fn() { sf::t("web-pages.connect.report.chat") }, fn() { cd_open_chat(self.core, "hub", signals::untracked(fn() { self.chat() })) }, chevron=true)
-    })
-  })
   // whether it looks for itself
   let on = fn() { self.of(false, fn(o) { o.proactive_loop }) }
-  self.fact_node(g, labels[3], label_w, fn(t) {
+  self.fact_node(g, labels[2], label_w, fn(t) {
     self.says_node(t, fn() { sf::t(if on() { "web-pages.connect.report.patrolOn" } else { "web-pages.connect.report.patrolOff" }) })
   }, fn() {
     if !on() { return if self.called() { sf::t("web-pages.connect.report.patrolOffNote") } else { "" } }
+    if self.unchosen() { return "" }
     let name = self.channel()
     if name == "" { sf::t("web-pages.connect.report.patrolOnDirect") } else { sf::t("web-pages.connect.report.patrolOnNote", args=[("channel", name)]) }
   }, acts=fn(e) {
     self.end_node(e, fn() { self.admin() }, fn(at) {
-      sf::switch_node(at, on, fn(to) { self.patrols(to) }, labels[3], busy=fn() { self.turning.get() }, refused=fn() { self.refused.get() }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+      sf::switch_node(at, on, fn(to) { self.patrols(to) }, labels[2], busy=fn() { self.turning.get() }, refused=fn() { self.refused.get() }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     })
   })
 }
@@ -393,29 +313,10 @@ fn HubReport::names_node(self : HubReport, t : view::View) -> Unit {
   |> ignore
 }
 
-/// How far its first brief is, a ring after it while its first post is on its way.
-fn HubReport::brief_node(self : HubReport, t : view::View) -> Unit {
-  t.box(fn(line) {
-    line.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))) |> ignore
-    sf::words_node(line, fn() {
-      match self.brief() {
-        .OnItsWay => sf::t("web-pages.connect.report.preparing")
-        .Posted => { let name = self.channel(); if name == "" { sf::t("web-pages.connect.report.postedDirect") } else { sf::t("web-pages.connect.report.posted", args=[("channel", name)]) } }
-        .Untaken => sf::t("web-pages.connect.report.untaken")
-      }
-    }, fn() { if self.brief() == .Untaken { self.says_look().then(hub_fact_untaken) } else { self.says_look() } }, loc="src/sfpages/hub_connect_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-    line.show(fn() { self.brief() == .OnItsWay }, at_once=true, fn(ring) {
-      sf::spinner_node(ring, size=12.0, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
-    }, loc="src/sfpages/hub_connect_report.pion@stillfail")
-  }, loc="src/sfpages/hub_connect_report.pion@stillfail")
-  |> ignore
-}
-
 /// What can be done with a fact, in quiet words with a mark of where they lead, a finger's room around them.
-fn HubReport::act_node(self : HubReport, at : view::View, words : () -> String, press : () -> Unit, icon? : String, chevron? : Bool, busy? : () -> Bool) -> Unit {
+fn HubReport::act_node(self : HubReport, at : view::View, words : () -> String, press : () -> Unit, icon? : String) -> Unit {
   let room = fn() { if sf::touch_input() { (8.0, hub_fact_finger) } else { (4.0, 4.0) } }
-  let leads = busy is Option::None
-  sf::link_node(at, words, press, icon?=icon, chevron?=chevron, style=fn() { if self.wide { hub_fact_act } else { hub_fact_act_near } }, ink=fn() { sf::theme().p.muted }, busy?=busy, role=if leads { view::Role::Link } else { view::Role::Button }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+  sf::link_node(at, words, press, icon?=icon, style=fn() { if self.wide { hub_fact_act } else { hub_fact_act_near } }, ink=fn() { sf::theme().p.muted }, role=.Link, loc="src/sfpages/hub_connect_report.pion@stillfail")
   .padding(.By(fn() { let (x, y) = room(); (x, y, x, y) }))
   .margin(.By(fn() { let (x, y) = room(); (-x, -y, -x, -y) }))
   .gap(.Is(if icon is Some(_) { 4.0 } else { 2.0 }))

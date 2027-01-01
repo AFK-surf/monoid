@@ -1,0 +1,913 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "motion"
+import "paint"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// What the colleague shows of its first look around (team_onboarding_debrief.pion): one sheet from the moment it is set to
+// work until its report stands on it. At the left what it read, each thing by its name with a stroke for every message of it
+// and what it found there; beside it what it made of that, each conclusion with its reasons and the places they are from. A
+// hand on one of these leaves only what belongs to it in full ink. While it reads, the same sheet says what it looks at, as
+// its session's transcript has it. All of it is the colleague's own word (TypedOnboardingReport), or, of one whose runtime
+// wrote no report, what it looked at (TypedOnboardingTrail) and its first post.
+
+/// How wide the sheet is at most, and how far it stays from the window's sides.
+let tob_sheet_most : Double = 1080.0
+
+/// The strokes' height; how far apart they are where there is room, and where there is little.
+let tob_stroke_h : Double = 16.0
+
+let tob_stroke_apart : Double = 4.0
+
+let tob_stroke_least : Double = 2.5
+
+/// How many of its latest looks are listed, and how high the line of one is.
+let tob_log_most : Int = 6
+
+let tob_log_h : Double = 32.0
+
+let tob_part_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, w=ui::Len::Full)
+
+let tob_by_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+let tob_by_more : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false, w=.Cut)
+
+let tob_figure_words : ui::TextStyle = ui::text_style(size=.Exact(24.0, 28.0), weight=.Semibold, color=.Fg, wrap=false, tabular=true, tracking=.Exact(-0.24))
+
+let tob_figure_label : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
+
+let tob_source_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+let tob_source_more : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full, tabular=true)
+
+let tob_source_note : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w=ui::Len::Full)
+
+let tob_how_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
+
+let tob_claim_words : ui::TextStyle = ui::text_style(size=.Exact(17.0, 24.0), weight=.Semibold, color=.Fg, w=ui::Len::Full)
+
+let tob_first_claim : ui::TextStyle = ui::text_style(size=.Exact(20.0, 28.0), weight=.Semibold, color=.Fg, w=ui::Len::Full, tracking=.Exact(-0.1))
+
+let tob_badge_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.AccentText, wrap=false)
+
+let tob_badge_more : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
+
+let tob_why_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
+
+let tob_action_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+
+let tob_cite_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, wrap=false, w=.Cut)
+
+let tob_pulse_label : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+
+let tob_pulse_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Muted, w=ui::Len::Full)
+
+let tob_log_now : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+let tob_log_was : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false, w=.Cut)
+
+// --- What it is made of -----------------------------------------------------------------------------------------------------
+
+/// What is known of a thing it reads.
+#derive(Eq)
+enum TobHow {
+  HowRead
+  HowNow
+  HowNext
+  /// Not said: its session's transcript is not here.
+  HowUnsaid
+}
+
+#derive(Eq)
+struct TobSource {
+  key : String
+  name : String
+  doc : Bool
+  detail : String
+  note : String
+  url : String
+  /// How many messages of it were read, or, while that is not said, how many looks it took.
+  strokes : Int
+  how : TobHow
+}
+
+/// What stands beside its sources.
+#derive(Eq)
+enum TobMain {
+  /// Room for it: nothing of it is known.
+  MainBones
+  /// What it looks at.
+  MainLog
+  MainReport
+  /// Its report, where that says what it read and nothing it made of it.
+  MainQuiet
+  /// Its first post, where it wrote no report.
+  MainPost
+}
+
+/// Whose ink alone is full: a conclusion's (by its place), or a source's (by its key).
+#derive(Eq)
+enum TobLit {
+  LitNone
+  LitClaim(Int)
+  LitSource(String)
+}
+
+/// Words the colleague set apart by a middle dot, in the way the rest of them is written.
+fn tob_flat(text : String) -> String {
+  let parts = tob_parts(text)
+  let wide = collections::arr_any(parts, fn(part) { utf16::len(part) > 0 && utf16::code_unit_at(part, utf16::len(part) - 1).to_int() > 0x2e80 })
+  // non-ui: the comma between the colleague's own words, of their script
+  let comma = if wide { "\u{ff0c}" } else { ", " }
+  parts.join(comma)
+}
+
+fn tob_parts(text : String) -> Array[String] {
+  collections::arr_filter_map(text.split("·"), fn(part) {
+    let part = utf16::trim(part.to_string(), chars=" \t\n")
+    if part == "" { None } else { Some(part) }
+  })
+}
+
+/// The number `text` begins with, or has first; 0 where it says none.
+fn tob_count(text : String) -> Int {
+  let mut n = 0
+  let mut seen = false
+  for i in 0..<utf16::len(text) {
+    let c = utf16::code_unit_at(text, i).to_int()
+    if c >= 48 && c <= 57 {
+      seen = true
+      if n < 100000 { n = n * 10 + c - 48 }
+    } else if seen && c != 44 {
+      break
+    }
+  }
+  n
+}
+
+fn TobDebrief::report(self : TobDebrief) -> Option[core_bus::TypedOnboardingReport] {
+  if self.face.get() != TobBrief::Ready { return Option::None }
+  match self.reply() { Some(b) => b.report; Option::None => Option::None }
+}
+
+fn TobDebrief::trail(self : TobDebrief) -> Option[core_bus::TypedOnboardingTrail] {
+  match self.reply() { Some(b) => b.trail; Option::None => Option::None }
+}
+
+/// Whether the sheet is its page, not the column beside what is to be done in Slack.
+fn TobDebrief::staged(self : TobDebrief) -> Bool {
+  ![TobBrief::Choosing, .Untaken, .Silent, .Away, .Unread].contains(self.face.get())
+}
+
+fn TobDebrief::main(self : TobDebrief) -> TobMain {
+  match self.face.get() {
+    Ready => match self.report() { Some(said) => if said.decisions.items.length() > 0 { .MainReport } else { .MainQuiet }; Option::None => .MainPost }
+    Reading => .MainLog
+    _ => .MainBones
+  }
+}
+
+/// What it read, or is to read: as its report lists it, else the channels it is in and those it looked at besides.
+fn TobDebrief::sources(self : TobDebrief) -> Array[TobSource] {
+  let out : Array[TobSource] = []
+  if self.report() is Some(said) {
+    for s in said.sources.items {
+      let parts = tob_parts(s.detail)
+      let doc = s.kind == "doc"
+      out.push(TobSource::{
+        key: s.label, name: s.label, doc, detail: tob_flat(s.detail), note: s.note, url: s.url,
+        strokes: if doc || parts.length() == 0 { 0 } else { tob_count(parts[0]) }, how: .HowRead,
+      })
+    }
+    return out
+  }
+  let face = self.face.get()
+  let trail = self.trail()
+  let looks = match trail { Some(t) => t.channels.items.to_array(); Option::None => [] }
+  let now = match trail {
+    Some(t) if face == TobBrief::Reading && t.steps.items.length() > 0 => t.steps.items[t.steps.items.length() - 1].name
+    _ => ""
+  }
+  let add = fn(name : String, look : Option[core_bus::TypedOnboardingLook]) {
+    let (strokes, detail) = match look {
+      Some(l) => (
+        1 + l.threads.to_int() + (if l.pins { 1 } else { 0 }),
+        if l.threads > 0L { sf::t("web-main.onboarding.debrief.read.replies", args=[("n", l.threads.to_string())]) } else if l.pins { sf::t("web-main.onboarding.debrief.read.pinned") } else { "" },
+      )
+      Option::None => (0, "")
+    }
+    out.push(TobSource::{
+      key: "#" + name, name: "#" + name, doc: false, detail, note: "", url: "", strokes,
+      how: if look is Some(_) {
+        if name == now { .HowNow } else { .HowRead }
+      } else if face == TobBrief::OnItsWay || trail is Some(_) {
+        .HowNext
+      } else {
+        .HowUnsaid
+      },
+    })
+  }
+  let named = self.r.of([], fn(o) { o.signal_channels.items.to_array() })
+  for ch in named { add(ch.name, collections::arr_find_first(looks, fn(l) { l.id == ch.id })) }
+  for l in looks {
+    if l.name != "" && !collections::arr_any(named, fn(ch) { ch.id == l.id }) { add(l.name, Some(l)) }
+  }
+  out
+}
+
+/// What it went through, in figures: those that are known, and are not none.
+fn TobDebrief::figures(self : TobDebrief) -> Array[(String, Int64)] {
+  let of = match self.report() {
+    Some(said) => [("channels", said.stats.channels), ("messages", said.stats.messages), ("threads", said.stats.threads), ("docs", said.stats.docs)]
+    Option::None => match self.trail() {
+      Some(t) => [("channels", t.channels.items.length().to_int64()), ("threads", collections::arr_fold(t.channels.items.to_array(), 0L, fn(n, l) { n + l.threads })), ("docs", t.docs)]
+      Option::None => if self.face.get() == TobBrief::OnItsWay { [] } else { [("channels", self.r.of(0L, fn(o) { o.signal_channels.items.length().to_int64() + o.restricted_channel_count }))] }
+    }
+  }
+  collections::arr_filter(of, fn(x) { x.1 > 0L })
+}
+
+/// Whether `c` rests on the source `s`: it opens the same place, or is called by its name.
+fn tob_rests(c : core_bus::TypedOnboardingDecision, s : TobSource) -> Bool {
+  collections::arr_any(c.citations.items.to_array(), fn(x) { (x.url != "" && x.url == s.url) || x.label == s.name || (x.label.starts_with(s.name) && x.label.slice(s.name.length(), x.label.length()).starts_with(" ")) })
+}
+
+/// Whether its `i`-th conclusion rests on `s`.
+fn TobDebrief::claim_rests(self : TobDebrief, i : Int, s : TobSource) -> Bool {
+  match self.report() { Some(said) if i < said.decisions.items.length() => tob_rests(said.decisions.items[i], s); _ => false }
+}
+
+/// `text` broken after the comma that leaves its two lines the most alike, where it takes more than one line of `room` at
+/// `px` and two are enough; else as it is.
+fn tob_two_lines(text : String, px : Double, room : Double) -> String {
+  let wide = fn(line : String) { ui::measure_text_width(line, px, weight=600) }
+  if text.contains("\n") || wide(text) <= room { return text }
+  let mut best = text
+  let mut least = room
+  for i in 1..<(utf16::len(text) - 1) {
+    let c = utf16::code_unit_at(text, i).to_int()
+    if c != 0xff0c && c != 0xff1b && c != 0x3001 && !((c == 44 || c == 59) && utf16::code_unit_at(text, i + 1).to_int() == 32) { continue }
+    let a = utf16::substr(text, start=0, end=i + 1).to_string()
+    let b = utf16::trim(utf16::substr(text, start=i + 1, end=utf16::len(text)).to_string(), chars=" ")
+    let most = sf::dmax(wide(a), wide(b))
+    if most <= least {
+      least = most
+      best = a + "\n" + b
+    }
+  }
+  best
+}
+
+/// Its first post's first line, where that is one a page may be headed by.
+fn TobDebrief::opening(self : TobDebrief) -> Option[String] {
+  guard self.reply() is Some(b) && b.text is Some(text) else { return None }
+  let line = utf16::trim(text, chars=" \t\n").split("\n")[0].to_string()
+  if line == "" || line.contains("](") || ["|", "#", "-", "*", ">", "1"].contains(line.slice(0, if line.length() > 0 && utf16::code_unit_at(line, 0).to_int() < 128 { 1 } else { 0 })) { return None }
+  let said = sf::quote_plain_words(line)
+  if said == "" || utf16::len(said) > 120 { None } else { Some(said) }
+}
+
+/// What the sheet is headed by.
+fn TobDebrief::headline(self : TobDebrief) -> String {
+  if self.face.get() == TobBrief::Ready {
+    if self.report() is Some(said) { return said.headline }
+    if self.opening() is Some(said) { return said }
+  }
+  self.title()
+}
+
+// --- The sheet --------------------------------------------------------------------------------------------------------------
+
+/// A whole wide page of it: the head, then the sheet, scrolled as one where it is higher than the window. `known`: how it
+/// stands is known.
+fn TobPage::stage_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  v.box(fn(g) { g.over(.Is(true)).ground(.By(fn() { sf::theme().p.sidebar })) |> ignore }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  v.box(fn(all) {
+    all.over(.Is(true)) |> ignore
+    self.head_node(all, f)
+    all.box(fn(rest) {
+      rest.fill().margin(.Is((0.0, 16.0, 0.0, 0.0))) |> ignore
+      ui::scroll_box(rest, fn(page) {
+        page.box(fn(at) {
+          at.shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).padding(.Is((32.0, 4.0, 32.0, 32.0))) |> ignore
+          at.show(fn() { d.face.get() == TobBrief::Quiet }, at_once=true, tob_reading_node, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+          at.show(fn() { d.face.get() != TobBrief::Quiet }, at_once=true, fn(sheet) {
+            sheet
+            .width_share(.Is(1.0))
+            .max_width(.Is(Some(tob_sheet_most)))
+            .min_height(.By(fn() { Some((f.h)() - f.head_top() - f.head_h() - 52.0) }))
+            .shrink(.Is(0.0))
+            .radius(.Is(16.0))
+            .ground(.By(fn() { sf::theme().p.paper }))
+            .edge(.By(fn() { (1.0, sf::theme().p.line) }))
+            .shadow(.By(fn() { sf::comma_shadow_sm() }))
+            .padding(.By(fn() { let side = if (f.w)() >= 1100.0 { 56.0 } else { 36.0 }; (side, 40.0, side, 56.0) }))
+            |> ignore
+            self.sheet_node(sheet, f)
+          }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+/// What is on the sheet; on a narrow page what there is, one under the other.
+fn TobPage::sheet_node(self : TobPage, sheet : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  // (what comes while it is looked at is seen to come, what was there as it was opened just stands)
+  let open = signals::ref_new(false)
+  signals::after_flush(fn() { open.v = true })
+  let lit = signals::signal(TobLit::LitNone)
+  self.lead_node(sheet, f)
+  sheet.box(fn(body) {
+    body.shrink(.Is(0.0)).margin(.Is((0.0, if f.near { 32.0 } else { 40.0 }, 0.0, 0.0))) |> ignore
+    if !f.near { body.row(.Is(true)).lines_up(.Is(Some(.Start))).gap(.By(fn() { if (f.w)() >= 1100.0 { 64.0 } else { 40.0 } })) |> ignore }
+    body.box(fn(read) {
+      read.shrink(.Is(0.0)) |> ignore
+      if !f.near { read.width(.By(fn() { Some(tob_between((f.w)() * 0.26, 240.0, 304.0)) })) |> ignore }
+      d.read_node(read, f, lit, open)
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+    body.box(fn(main) {
+      if f.near {
+        main.margin(.Is((0.0, 40.0, 0.0, 0.0))) |> ignore
+      } else {
+        main.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      }
+      let was = signals::ref_new(TobMain::MainBones)
+      let now = signals::computed(fn(_) { d.main() }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+      main.pick(fn() { now.get() }, at_once=true, fn(p, how) {
+        if was.v != TobMain::MainBones && open.v { tob_comes(p) }
+        was.v = how
+        match how {
+          MainBones => tob_bones_node(p)
+          MainLog => d.log_node(p)
+          MainReport => {
+            d.why_node(p, f, lit)
+            d.pulse_node(p, f)
+          }
+          MainQuiet => {
+            d.quiet_node(p, f)
+            d.pulse_node(p, f)
+          }
+          MainPost => d.said_node(p, f)
+        }
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  if f.near {
+    sheet.box(fn(more) {
+      more.shrink(.Is(0.0)).margin(.Is((0.0, 32.0, 0.0, 0.0))).lines_up(.Is(Some(.Start))) |> ignore
+      self.ways_node(more, f)
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }
+}
+
+/// What else may be done: all of it in its Canvas, and its channels picked again.
+fn TobPage::ways_node(self : TobPage, p : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  let way = fn(when : () -> Bool, words : String, press : () -> Unit) {
+    p.show(when, at_once=true, fn(at) {
+      at.shrink(.Is(0.0)) |> ignore
+      sf::link_node(at, fn() { sf::t(words) }, press, style=fn() { tob_quiet_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfpages/team_onboarding_report.pion@stillfail").min_height(.Is(if f.near { Some(44.0) } else { None })) |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }
+  let canvas = fn() { match self.debrief.reply() { Some(b) if d.face.get() == TobBrief::Ready => b.canvas_url.unwrap_or(""); _ => "" } }
+  way(fn() { canvas() != "" }, "web-main.onboarding.debrief.card.canvas", fn() { d.opens(canvas) })
+  way(fn() { d.r.admin() && self.act() != Repick }, "web-main.onboarding.debrief.change", fn() { self.repick() })
+}
+
+/// Whose it is and where it was sent; what it comes to in a line; and what it asks, with the one thing to do.
+fn TobPage::lead_node(self : TobPage, sheet : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  sheet.box(fn(all) {
+    all.shrink(.Is(0.0)) |> ignore
+    all.box(fn(by) {
+      by.row(.Is(true)).shrink(.Is(0.0)).gap(.Is(20.0)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(28.0))) |> ignore
+      by.box(fn(who) {
+        who.row(.Is(true)).gap(.Is(10.0)).grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        who.box(fn(says) {
+          says.row(.Is(true)).gap(.Is(10.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).lines_up_baseline(.Is(true)) |> ignore
+          sf::words_node(says, fn() { sf::t("web-main.onboarding.debrief.report.by", args=[("name", d.name())]) }, fn() { tob_by_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+          sf::words_node(says, fn() { d.place() }, fn() { tob_by_more }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(8.0)).min_width(.Is(Some(0.0))) |> ignore
+          says.show(fn() { d.time() != "" }, at_once=true, fn(at) {
+            at.shrink(.Is(0.0)) |> ignore
+            sf::words_node(at, fn() { d.time() }, fn() { tob_by_more }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+          }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      if !f.near { self.ways_node(by, f) }
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+    d.part_node(all, fn(h, face) {
+      h.shrink(.Is(0.0)).margin(.Is((0.0, 24.0, 0.0, 0.0))).gap(.Is(12.0)) |> ignore
+      let px = fn() { if f.near { 24.0 } else if (f.w)() >= 1100.0 { 30.0 } else { 26.0 } }
+      let room = fn() { tob_between((f.w)() - 64.0, 0.0, tob_sheet_most) - 2.0 * (if (f.w)() >= 1100.0 { 56.0 } else { 36.0 }) }
+      sf::words_node(h, fn() { if f.near { d.headline() } else { tob_two_lines(d.headline(), sf::node_sp(h, px()), room()) } }, fn() {
+        let s = px()
+        ui::text_style(size=.Exact(s, (s * 1.32).round()), weight=.Semibold, color=.Fg, tracking=.Exact(-0.01 * s), w=ui::Len::Full, balance=true)
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+      .says(.By(fn() { Some(view::said(.Heading, label=d.headline(), level=1)) }))
+      |> ignore
+      if face != TobBrief::Ready { sf::words_node(h, fn() { d.lead() }, fn() { tob_lead_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore }
+    })
+    let acts = fn() { !f.near && self.act() != Rest }
+    all.show(fn() { acts() || d.asks() is Some(_) }, at_once=true, fn(r) {
+      r.shrink(.Is(0.0)).margin(.Is((0.0, 24.0, 0.0, 0.0))) |> ignore
+      if !f.near { r.row(.Is(true)).gap(.Is(20.0)).lines_up(.Is(Some(.Middle))) |> ignore }
+      r.show(acts, at_once=true, fn(b) {
+        b.width(.Is(Some(208.0))).shrink(.Is(0.0)) |> ignore
+        self.button_node(b)
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+      r.show(fn() { d.asks() is Some(_) }, at_once=true, fn(q) {
+        q.gap(.Is(2.0)) |> ignore
+        if !f.near { q.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore }
+        sf::words_node(q, fn() { sf::t("web-main.onboarding.debrief.asks.label", args=[("name", d.name())]) }, fn() { tob_note_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        sf::words_node(q, fn() {
+          let says = d.asks().unwrap_or("")
+          if says == "" { sf::t("web-main.onboarding.debrief.asks.next") } else { says }
+        }, fn() { tob_asked_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+fn TobDebrief::time(self : TobDebrief) -> String {
+  if self.face.get() != TobBrief::Ready { return "" }
+  match self.reply() { Some(said) => said.time.unwrap_or(""); Option::None => "" }
+}
+
+/// A part's name.
+fn tob_part_node(p : view::View, says : () -> String) -> Unit {
+  sf::words_node(p, says, fn() { tob_part_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  .shrink(.Is(0.0))
+  .says(.By(fn() { Some(view::said(.Heading, label=says(), level=2)) }))
+  |> ignore
+}
+
+/// What of `v` belongs to what the hand is on stays in full ink, the rest goes back.
+fn tob_inks(v : view::View, belongs : () -> Bool) -> Unit {
+  let way = motion::NodeWay::new(1.0)
+  v.reacts(belongs, fn(yes) { way.go_ms(v, if yes { 1.0 } else { 0.32 }, 160.0, loc="src/sfpages/team_onboarding_report.pion@stillfail") }, at_start=false)
+  v.group_alpha(.By(fn() { way.shown(v) })) |> ignore
+}
+
+/// The hand on `v` lights `it`, and it alone lets go of it.
+fn tob_lights(v : view::View, lit : signals::Signal[TobLit], it : TobLit) -> Unit {
+  v.reacts(fn() { ui::pointing() is .Mouse && v.pointed_in() }, fn(on) {
+    if on { lit.set(it) } else if lit.untracked() == it { lit.set(TobLit::LitNone) }
+  }, at_start=false)
+}
+
+// --- What it read -----------------------------------------------------------------------------------------------------------
+
+fn TobDebrief::read_node(self : TobDebrief, p : view::View, f : TobFrame, lit : signals::Signal[TobLit], open : signals::Ref[Bool]) -> Unit {
+  let items = signals::computed(fn(_) { self.sources() }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  // (under a finger the room over each is its row's own, all of it pressed)
+  let touch = sf::touch_input()
+  p.box(fn(head) {
+    head.shrink(.Is(0.0)) |> ignore
+    tob_part_node(head, fn() {
+      sf::t(match self.face.get() {
+        OnItsWay => "web-main.onboarding.debrief.read.next"
+        Reading => "web-main.onboarding.debrief.read.now"
+        _ => "web-main.onboarding.debrief.read.title"
+      })
+    })
+    head.show(fn() { self.figures().length() > 0 }, at_once=true, fn(r) {
+      r.row(.Is(true)).shrink(.Is(0.0)).gap(.Is(8.0)).margin(.Is((0.0, 16.0, 0.0, 0.0))).padding(.Is((0.0, 0.0, 0.0, 4.0))) |> ignore
+      r.each(fn() { self.figures() }, fn(x) { x.0 }, at_once=true, fn(c, x) {
+        c.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).max_width(.Is(Some(96.0))) |> ignore
+        let n = fn() { x.get().1.to_string() }
+        let label = fn() {
+          sf::t(match x.get().0 {
+            "channels" => "web-main.onboarding.debrief.read.channels"
+            "messages" => "web-main.onboarding.debrief.read.messages"
+            "threads" => "web-main.onboarding.debrief.read.threads"
+            _ => "web-main.onboarding.debrief.read.docs"
+          })
+        }
+        sf::words_node(c, n, fn() { tob_figure_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        sf::words_node(c, label, fn() { tob_figure_label }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  let most = fn() { collections::arr_fold(items.get(), 0, fn(m, s) { if s.strokes > m { s.strokes } else { m } }) }
+  p.show(fn() { items.get().length() > 0 }, at_once=true, fn(list) {
+    list.shrink(.Is(0.0)).margin(.Is((0.0, if touch { 0.0 } else { 20.0 }, 0.0, 0.0))).gap(.Is(if touch { 0.0 } else { 20.0 })) |> ignore
+    list.each(fn() { items.get() }, fn(s) { s.key }, at_once=true, fn(slot, s) {
+      slot.shrink(.Is(0.0)) |> ignore
+      let key = s.untracked().key
+      tob_lights(slot, lit, TobLit::LitSource(key))
+      tob_inks(slot, fn() {
+        match lit.get() {
+          LitClaim(i) => match self.report() {
+            // (one that says none of its places takes the ink of none)
+            Some(said) if i < said.decisions.items.length() => {
+              let c = said.decisions.items[i]
+              tob_rests(c, s.get()) || !collections::arr_any(items.get(), fn(x) { tob_rests(c, x) })
+            }
+            _ => true
+          }
+          _ => true
+        }
+      })
+      self.source_node(slot, s, most, lit, open)
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  let others = fn() { if self.report() is Some(_) { 0L } else { self.r.of(0L, fn(o) { o.restricted_channel_count }) } }
+  p.show(fn() { others() > 0L }, at_once=true, fn(n) {
+    n.shrink(.Is(0.0)).margin(.Is((0.0, if touch { 0.0 } else { 20.0 }, 0.0, 0.0))).padding(.Is((0.0, if touch { 20.0 } else { 0.0 }, 0.0, 0.0))) |> ignore
+    sf::words_node(n, fn() { sf::t("web-pages.connect.report.others", args=[("n", others().to_string())]) }, fn() { tob_source_more }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
+
+/// One of them: its name, which opens it, and how far it is; its strokes; what was in it, and what of that matters.
+fn TobDebrief::source_node(self : TobDebrief, p : view::View, s : signals::Signal[TobSource], most : () -> Int, lit : signals::Signal[TobLit], open : signals::Ref[Bool]) -> Unit {
+  let doc = s.untracked().doc
+  let touch = sf::touch_input()
+  // (under a finger what is pressed reaches up from its words: what is under them stays by them)
+  let reach = fn(v : view::View) { if touch { v.padding(.Is((0.0, 24.0, 0.0, 0.0))) |> ignore } }
+  p.box(fn(r) {
+    r.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(if touch { 44.0 } else { 20.0 }))) |> ignore
+    r.pick(fn() { s.get().url }, at_once=true, fn(at, url) {
+      at.row(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      let name = fn(b : view::View) {
+        b.row(.Is(true)).gap(.Is(6.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        if doc { sf::icon_node(b, "file-text", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore }
+        sf::words_node(b, fn() { s.get().name }, fn() { tob_source_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      }
+      if url == "" {
+        reach(at)
+        return name(at)
+      }
+      sf::action_box_node(at, fn() { s.get().name }, fn(_) { (self.r.core.open_link)(url) }, fn(b) {
+        name(b)
+        b.radius(.Is(4.0)).min_height(.Is(if touch { Some(44.0) } else { None })) |> ignore
+        reach(b)
+        b.cursor(.By(fn() { Some(b.tree.pressed_shape()) })) |> ignore
+        sf::icon_node(b, "external", 12.0, .By(fn() { if sf::hovered_node(b) { sf::theme().p.text } else { sf::theme().p.subtle } }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    tob_spring(r)
+    r.pick(fn() { if self.face.get() == TobBrief::Ready { TobHow::HowUnsaid } else { s.get().how } }, at_once=true, fn(e, how) {
+      e.row(.Is(true)).gap(.Is(6.0)).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      reach(e)
+      let says = fn(key : String) { sf::words_node(e, fn() { sf::t(key) }, fn() { tob_how_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore }
+      match how {
+        HowRead => sf::icon_node(e, "check", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        HowNow => {
+          says("web-main.onboarding.debrief.read.at")
+          sf::spinner_node(e, size=14.0, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        }
+        HowNext => says("web-main.onboarding.debrief.read.later")
+        HowUnsaid => ()
+      }
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  // (a report made of what it posted alone counts none: no empty measures then)
+  if !doc {
+    p.show(fn() { most() > 0 || self.face.get() != TobBrief::Ready }, at_once=true, fn(at) {
+      at.shrink(.Is(0.0)).margin(.Is((0.0, if touch { 6.0 } else { 8.0 }, 0.0, 0.0))) |> ignore
+      self.strokes_node(at, s, most, lit, open)
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }
+  p.show(fn() { s.get().detail != "" || s.get().note != "" }, at_once=true, fn(says) {
+    says.shrink(.Is(0.0)).margin(.Is((0.0, if doc { 0.0 } else if touch { 6.0 } else { 8.0 }, 0.0, 0.0))).gap(.Is(2.0)) |> ignore
+    let line = fn(words : () -> String, style : ui::TextStyle) {
+      says.show(fn() { words() != "" }, at_once=true, fn(l) {
+        if open.v { tob_comes(l) }
+        sf::words_node(l, words, fn() { style }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }
+    line(fn() { s.get().detail }, tob_source_more)
+    line(fn() { s.get().note }, tob_source_note)
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
+
+/// A stroke for each message read of `s`, all its sheet's to one measure (`most`: of the one with the most); each comes as
+/// it is read.
+fn TobDebrief::strokes_node(self : TobDebrief, p : view::View, s : signals::Signal[TobSource], most : () -> Int, lit : signals::Signal[TobLit], open : signals::Ref[Bool]) -> Unit {
+  let key = s.untracked().key
+  p.by_room(fn(canvas, room) {
+    canvas.height(.Is(Some(tob_stroke_h))) |> ignore
+    // (how many messages one is, and how far apart they are)
+    let measure = fn() -> (Int, Double) {
+      let n = most()
+      let w = room.width()
+      if n == 0 { return (1, tob_stroke_apart) }
+      let each = (n.to_double() * tob_stroke_least / w).ceil().to_int()
+      let each = if each < 1 { 1 } else { each }
+      let apart = (w / (n.to_double() / each.to_double()).ceil() * 2.0).floor() / 2.0
+      (each, tob_between(apart, tob_stroke_least, tob_stroke_apart))
+    }
+    let count = fn() { (s.get().strokes.to_double() / measure().0.to_double()).ceil() }
+    let shown = motion::NodeWay::new(if open.v { 0.0 } else { signals::untracked(count) })
+    canvas.reacts(count, fn(n) {
+      if !open.v || ui::reduced_motion() { shown.put(n, loc="src/sfpages/team_onboarding_report.pion@stillfail") } else { shown.go_ms(canvas, n, 520.0, loc="src/sfpages/team_onboarding_report.pion@stillfail") }
+    })
+    canvas.rects(.By(fn() {
+      let out : Array[paint::Rect] = []
+      let pal = sf::theme().p
+      let (_, apart) = measure()
+      let wide = if apart >= 4.0 { 2.0 } else if apart >= 3.0 { 1.5 } else { 1.0 }
+      let now = s.get().how == TobHow::HowNow && self.face.get() == TobBrief::Reading
+      let (ink, share) = match lit.get() {
+        _ if now => (pal.accent, 1.0)
+        LitClaim(i) if self.claim_rests(i, s.get()) => (pal.accent, 1.0)
+        LitSource(at) if at == key => (pal.text, 0.8)
+        _ => (pal.text, 0.42)
+      }
+      let upto = shown.shown(canvas)
+      // (the line they stand on, as long as the room is)
+      out.push(paint::rect_of(0.0, tob_stroke_h - 1.0, room.width(), 1.0, color=pal.line))
+      for i in 0..<upto.ceil().to_int() {
+        let a = tob_between(upto - i.to_double(), 0.0, 1.0)
+        out.push(paint::rect_of(i.to_double() * apart, 0.0, wide, tob_stroke_h - 3.0, color=sf::alpha(ink, share * a), corners=(0.5, 0.5, 0.5, 0.5)))
+      }
+      out
+    })) |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+// --- What it looks at, while it reads ---------------------------------------------------------------------------------------
+
+/// A look of its, and how often in a row.
+fn tob_step_words(step : core_bus::TypedOnboardingStep) -> String {
+  let key = match step.kind {
+    "thread" => "web-main.onboarding.debrief.step.thread"
+    "pins" => "web-main.onboarding.debrief.step.pins"
+    "doc" => "web-main.onboarding.debrief.step.doc"
+    "canvas" => "web-main.onboarding.debrief.step.canvas"
+    _ => "web-main.onboarding.debrief.step.history"
+  }
+  sf::t(key, args=[("channel", if step.name == "" { sf::t("web-main.onboarding.debrief.step.private") } else { "#" + step.name })])
+}
+
+fn TobDebrief::log_node(self : TobDebrief, p : view::View) -> Unit {
+  let steps = signals::computed(fn(_) {
+    match self.trail() {
+      Some(t) => {
+        let all = t.steps.items
+        let out : Array[(Int, core_bus::TypedOnboardingStep, Bool)] = []
+        let from = if all.length() > tob_log_most { all.length() - tob_log_most } else { 0 }
+        for i in from..<all.length() { out.push((i, all[i], i == all.length() - 1)) }
+        out
+      }
+      Option::None => []
+    }
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  p.box(fn(log) {
+    log.shrink(.Is(0.0)) |> ignore
+    tob_part_node(log, fn() { sf::t("web-main.onboarding.debrief.step.title") })
+    log.show(fn() { steps.get().length() > 0 }, at_once=true, fn(list) {
+      // (its room is that of all it may list: what is under it stays where it is as they come)
+      list.shrink(.Is(0.0)).margin(.Is((0.0, 10.0, 0.0, 0.0))).min_height(.Is(Some(tob_log_h * tob_log_most.to_double()))) |> ignore
+      let open = signals::ref_new(false)
+      signals::after_flush(fn() { open.v = true })
+      list.each(fn() { steps.get() }, fn(x) { x.0.to_string() }, at_once=true, fn(r, x) {
+        r.row(.Is(true)).height(.Is(Some(tob_log_h))).gap(.Is(10.0)).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
+        if open.v { tob_comes(r) }
+        r.pick(fn() { x.get().2 }, at_once=true, fn(m, now) {
+          m.width(.Is(Some(16.0))).shrink(.Is(0.0)) |> ignore
+          if now {
+            sf::spinner_node(m, size=16.0, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+          } else {
+            sf::icon_node(m, "check", 16.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+        sf::words_node(r, fn() { tob_step_words(x.get().1) }, fn() { if x.get().2 { tob_log_now } else { tob_log_was } }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        r.show(fn() { x.get().1.count > 1L }, at_once=true, fn(n) {
+          n.shrink(.Is(0.0)) |> ignore
+          sf::words_node(n, fn() { sf::t("web-main.onboarding.debrief.step.times", args=[("n", x.get().1.count.to_string())]) }, fn() { tob_how_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  p.box(fn(next) {
+    next.shrink(.Is(0.0)).margin(.Is((0.0, 32.0, 0.0, 0.0))) |> ignore
+    tob_part_node(next, fn() { sf::t("web-main.onboarding.debrief.why.title") })
+    next.box(fn(b) {
+      b.margin(.Is((0.0, 20.0, 0.0, 0.0))) |> ignore
+      tob_bones_node(b)
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+/// The room of conclusions that are not there yet, still: what each says, why, and where it is from.
+fn tob_bones_node(p : view::View) -> Unit {
+  let bone = fn(at : view::View, share : Double, high : Double) {
+    at.box(fn(k) { k.width_share(.Is(share)).height(.Is(Some(high))).radius(.Is(4.0)).shrink(.Is(0.0)).ground(.By(sf::skeleton_bone_color)) |> ignore }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }
+  p.box(fn(all) {
+    all.hides(.Is(true)).shrink(.Is(0.0)).gap(.Is(36.0)) |> ignore
+    for shares in [(0.62, 1.0, 1.0, 0.48), (0.48, 1.0, 1.0, 0.36)] {
+      all.box(fn(c) {
+        c.gap(.Is(12.0)) |> ignore
+        bone(c, shares.0, 16.0)
+        c.box(fn(why) {
+          why.gap(.Is(12.0)).padding(.Is((0.0, 6.0, 0.0, 0.0))) |> ignore
+          bone(why, shares.1, 10.0)
+          bone(why, shares.2, 10.0)
+          bone(why, shares.3, 10.0)
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+// --- What it made of it -----------------------------------------------------------------------------------------------------
+
+fn TobDebrief::why_node(self : TobDebrief, p : view::View, f : TobFrame, lit : signals::Signal[TobLit]) -> Unit {
+  let claims = signals::computed(fn(_) {
+    let out : Array[(Int, core_bus::TypedOnboardingDecision)] = []
+    if self.report() is Some(said) { for i, c in said.decisions.items.to_array() { out.push((i, c)) } }
+    out
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  p.box(fn(why) {
+    why.shrink(.Is(0.0)).gap(.Is(16.0)) |> ignore
+    tob_part_node(why, fn() { sf::t("web-main.onboarding.debrief.why.title") })
+    why.box(fn(list) {
+      list.shrink(.Is(0.0)) |> ignore
+      list.each(fn() { claims.get() }, fn(c) { c.0.to_string() }, at_once=true, fn(slot, c) {
+        let i = c.untracked().0
+        slot.shrink(.Is(0.0)).margin(.Is((0.0, if i == 0 { 0.0 } else { 24.0 }, 0.0, 0.0))) |> ignore
+        if i > 0 { tob_rule(slot) }
+        slot.box(fn(one) {
+          if i > 0 { one.padding(.Is((0.0, 24.0, 0.0, 0.0))) |> ignore }
+          tob_lights(one, lit, TobLit::LitClaim(i))
+          tob_inks(one, fn() {
+            match lit.get() {
+              LitClaim(at) => at == i
+              LitSource(key) => match collections::arr_find_first(self.sources(), fn(s) { s.key == key }) {
+                Some(s) => tob_rests(c.get().1, s) || !collections::arr_any(claims.get(), fn(x) { tob_rests(x.1, s) })
+                Option::None => true
+              }
+              LitNone => true
+            }
+          })
+          self.claim_node(one, fn() { c.get().1 }, i == 0)
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+}
+
+/// Where it concluded nothing: what its first post says, or, where that says no more than the sheet's head, that there is
+/// nothing to do for now.
+fn TobDebrief::quiet_node(self : TobDebrief, p : view::View, f : TobFrame) -> Unit {
+  let says = signals::computed(fn(_) { match self.post() { Some(b) => b.tree is Option::None || b.intro.length() > 0 || b.table; Option::None => false } }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  p.show(fn() { says.get() }, at_once=true, fn(t) { self.said_node(t, f) }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  p.show(fn() { !says.get() }, at_once=true, fn(t) {
+    t.shrink(.Is(0.0)).gap(.Is(12.0)) |> ignore
+    tob_part_node(t, fn() { sf::t("web-main.onboarding.debrief.found.title") })
+    sf::words_node(t, fn() { sf::t("web-main.onboarding.debrief.found.none", args=[("name", self.name())]) }, fn() { tob_why_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
+
+/// Who does what there, and how, as it saw it.
+fn TobDebrief::pulse_node(self : TobDebrief, p : view::View, f : TobFrame) -> Unit {
+  let pulse = fn() { match self.report() { Some(said) => said.pulse.items.to_array(); Option::None => [] } }
+  p.show(fn() { pulse().length() > 0 }, at_once=true, fn(t) {
+    t.shrink(.Is(0.0)).margin(.Is((0.0, 40.0, 0.0, 0.0))) |> ignore
+    tob_part_node(t, fn() { sf::t("web-main.onboarding.debrief.pulse.title") })
+    t.box(fn(rows) {
+      rows.margin(.Is((0.0, 12.0, 0.0, 0.0))).gap(.Is(8.0)) |> ignore
+      rows.each(pulse, fn(x) { x.label }, at_once=true, fn(r, x) {
+        r.row(.Is(true)).gap(.Is(16.0)).shrink(.Is(0.0)).lines_up_baseline(.Is(true)) |> ignore
+        sf::words_node(r, fn() { x.get().label }, fn() { tob_pulse_label }, loc="src/sfpages/team_onboarding_report.pion@stillfail").width(.Is(Some(if f.near { 96.0 } else { 120.0 }))).shrink(.Is(0.0)) |> ignore
+        sf::words_node(r, fn() { tob_flat(x.get().detail) }, fn() { tob_pulse_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
+
+/// A conclusion: what it is and how pressing, why, what was done about it, and where that is from. The `first` is what it
+/// would do first.
+fn TobDebrief::claim_node(self : TobDebrief, p : view::View, c : () -> core_bus::TypedOnboardingDecision, first : Bool) -> Unit {
+  p.box(fn(head) {
+    head.shrink(.Is(0.0)) |> ignore
+    sf::words_node(head, fn() { c().title }, fn() { if first { tob_first_claim } else { tob_claim_words } }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    .says(.By(fn() { Some(view::said(.Heading, label=c().title, level=3)) }))
+    |> ignore
+    let badge = fn() { tob_parts(c().badge) }
+    head.show(fn() { badge().length() > 0 }, at_once=true, fn(r) {
+      r.row(.Is(true)).gap(.Is(8.0)).margin(.Is((0.0, 6.0, 0.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+      if first {
+        r.box(fn(t) {
+          t.shrink(.Is(0.0)).padding(.Is((8.0, 1.0, 8.0, 1.0))).radius(.Is(6.0)).ground(.By(fn() { sf::theme().p.accent_bg })) |> ignore
+          sf::words_node(t, fn() { badge()[0] }, fn() { tob_badge_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }
+      let rest = fn() {
+        let of = badge()
+        if first { collections::array_slice_clamp(of, 1, of.length()).join(" ") } else { tob_flat(c().badge) }
+      }
+      sf::words_node(r, rest, fn() { tob_badge_more }, loc="src/sfpages/team_onboarding_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  p.show(fn() { c().why != "" || c().action != "" }, at_once=true, fn(why) {
+    why.shrink(.Is(0.0)).margin(.Is((0.0, 12.0, 0.0, 0.0))).gap(.Is(10.0)) |> ignore
+    why.show(fn() { c().why != "" }, at_once=true, fn(w) {
+      sf::words_node(w, fn() { c().why }, fn() { tob_why_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+    why.show(fn() { c().action != "" }, at_once=true, fn(a) {
+      a.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Start))) |> ignore
+      a.box(fn(m) {
+        m.height(.Is(Some(24.0))).shrink(.Is(0.0)).lies_along(.Is(.Middle)) |> ignore
+        sf::icon_node(m, "arrow-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      sf::words_node(a, fn() { c().action }, fn() { tob_action_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  p.show(fn() { c().citations.items.length() > 0 }, at_once=true, fn(r) {
+    let touch = sf::touch_input()
+    r.row(.Is(true)).wraps(.Is(Some(if touch { 0.0 } else { 8.0 }))).gap(.Is(8.0)).margin(.Is((0.0, 12.0, 0.0, 0.0))) |> ignore
+    r.each(fn() { c().citations.items.to_array() }, fn(x) { x.label + "\n" + x.url }, at_once=true, fn(slot, x) {
+      slot.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      let (label, url) = (x.untracked().label, x.untracked().url)
+      let look = fn(b : view::View) {
+        b.row(.Is(true)).height(.Is(Some(28.0))).padding(.Is((10.0, 0.0, 10.0, 0.0))).gap(.Is(6.0)).radius(.Is(8.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        b.edge(.By(fn() { (1.0, sf::theme().p.line) })) |> ignore
+        sf::words_node(b, fn() { label }, fn() { tob_cite_words }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        if url != "" { sf::icon_node(b, "external", 12.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore }
+      }
+      if url == "" { return look(slot) }
+      sf::action_box_node(slot, fn() { label }, fn(_) { (self.r.core.open_link)(url) }, fn(b) {
+        b.height(.Is(Some(if touch { 44.0 } else { 28.0 }))).radius(.Is(8.0)).lies_along(.Is(.Middle)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        b.box(fn(t) {
+          look(t)
+          sf::hover_ground_node(t, by=b)
+        }, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
+
+// --- Its first post, where it wrote no report or concluded nothing ----------------------------------------------------------
+
+/// What of its post is under the sheet's head: its words up to its first table, and that table.
+#derive(Eq)
+struct TobPost {
+  words : String
+  tree : Option[codec::Json]
+  intro : Array[codec::Json]
+  table : Bool
+}
+
+fn TobDebrief::post(self : TobDebrief) -> Option[TobPost] {
+  guard self.reply() is Some(b) && b.text is Some(words) else { return None }
+  let tree = md_tree(b.md)
+  let lead : Array[codec::Json] = []
+  let mut table = false
+  let mut before_canvas = true
+  if tree is Some(codec::Json::Array(nodes)) {
+    for i, node in nodes {
+      if node is codec::Json::Array(parts) && parts.length() > 1 && parts[0] == codec::Json::String("table") {
+        table = true
+        break
+      }
+      // (its first line heads the sheet, or says no more than what does)
+      if i == 0 && self.opening() is Some(line) && (self.report() is Option::None || line == self.headline()) { continue }
+      if b.canvas_url is Some(url) && node.stringify().contains(url) { before_canvas = false }
+      if before_canvas { lead.push(node) }
+    }
+  }
+  Some(TobPost::{ words, tree, intro: if !table && before_canvas && lead.length() > 3 { collections::array_slice_clamp(lead, 0, 3) } else { lead }, table })
+}
+
+fn TobDebrief::said_node(self : TobDebrief, t : view::View, f : TobFrame) -> Unit {
+  let post = signals::computed(fn(_) { self.post() }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  let link = fn(url : String) { (self.r.core.open_link)(url) }
+  // (a post of one line is all on the sheet's head)
+  t.show(fn() { match post.get() { Some(b) => b.tree is Option::None || b.intro.length() > 0 || b.table; Option::None => false } }, at_once=true, fn(found) {
+    found.shrink(.Is(0.0)) |> ignore
+    tob_part_node(found, fn() { sf::t("web-main.onboarding.debrief.found.title") })
+    found.pick(fn() { post.get() }, at_once=true, fn(p, now) {
+      guard now is Some(b) else { return }
+      let text = b.words
+      p.gap(.Is(12.0)).margin(.Is((0.0, 12.0, 0.0, 0.0))) |> ignore
+      if b.tree is Option::None {
+        sf::markdown_node(p, fn() { text }, on_link=link, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      } else if b.intro.length() > 0 {
+        // (its text whole, its nodes alone fewer: what is kept of a reading is by the text)
+        sf::markdown_node(p, fn() { text }, nodes=fn() { b.intro }, on_link=link, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+      }
+      // (on a phone its words fold over sooner, so that where each comes from is seen too)
+      if b.table { sf::table_node(p, fn() { text }, tree=fn() { b.tree }, copy=false, on_link=link, readable=if f.near { 7.0 } else { 14.0 }, loc="src/sfpages/team_onboarding_report.pion@stillfail") }
+    }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  // (all it wrote, where its session's transcript has it)
+  let canvas = signals::computed(fn(_) { match self.trail() { Some(c) => (md_tree(c.canvas), c.canvas_text.unwrap_or("")); Option::None => (Option::None, "") } }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+  t.pick(fn() { canvas.get() }, at_once=true, fn(p, now) {
+    let (tree, text) = now
+    guard tree is Some(codec::Json::Array(nodes)) && nodes.length() > 0 else { return }
+    p.margin(.Is((0.0, 32.0, 0.0, 0.0))).gap(.Is(12.0)) |> ignore
+    tob_part_node(p, fn() { sf::t("web-main.onboarding.debrief.card.canvas") })
+    sf::markdown_node(p, fn() { text }, nodes=fn() { nodes }, on_link=link, loc="src/sfpages/team_onboarding_report.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_report.pion@stillfail")
+}
