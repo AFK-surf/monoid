@@ -507,13 +507,19 @@ fn CloudNotifier::on_thread_entries(
   }
 }
 
+/// Whether an agent's post tells a person as it is posted: one it mentions, or whom its card has choose, for that agent
+/// goes on with its work meanwhile (open_choice.pion). What else an agent says is told as its turn ends.
+fn cloud_notify_agent_tells(e : base_codec::Json) -> Bool {
+  field(e, "text").contains("[@") || readops_core::is_choice_card(prop(e, "card"))
+}
+
 fn cloud_notify_entries_worth(entries : Array[base_codec::Json], since_ms : Int64) -> Bool {
   for e in entries {
     let kind = field(e, "kind")
     let at = match prop(e, "at") { Num(n, _) => n.to_int64(); _ => 0L }
     let ak = field(e, "authorKind")
     let txt = field(e, "text")
-    if kind == "message" && at >= since_ms && (ak == "person" || (ak == "station" && txt.starts_with("⚠️")) || (ak == "agent" && txt.contains("[@"))) {
+    if kind == "message" && at >= since_ms && (ak == "person" || (ak == "station" && txt.starts_with("⚠️")) || (ak == "agent" && cloud_notify_agent_tells(e))) {
       return true
     }
   }

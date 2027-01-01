@@ -141,6 +141,21 @@ pub fn card_of(card : base_codec::Json, options : base_codec::Json) -> Option[ba
   }
 }
 
+/// Whether `card` is an agent's own that has people choose (options, questions), not what the station asks with a card of
+/// its own, which says what beside its options as an object (a move, a device, a policy).
+pub fn is_choice_card(card : base_codec::Json) -> Bool {
+  let fields = match card { base_codec::Json::Obj(fs) => fs; _ => return false }
+  let mut chooses = false
+  for f in fields {
+    match f.1 {
+      base_codec::Json::Str(s) if f.0 == "type" => chooses = s == "options" || s == "questions"
+      base_codec::Json::Obj(_) if f.0 != "quote" => return false
+      _ => ()
+    }
+  }
+  chooses
+}
+
 pub fn pending_cards_err(thread : base_codec::Json) -> ReadError {
   refused(503, CARD_POSTS_PENDING + sql_db::stringify_json(base_codec::json_arr([thread])))
 }

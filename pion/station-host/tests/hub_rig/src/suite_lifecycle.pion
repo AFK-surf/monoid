@@ -68,7 +68,7 @@ fn suite_review_pending_card(w : World) -> Unit {
         ])),
       ])),
     ]))
-    t1.complete()
+    rig.ends_on_its_card(t1)
     rig.wait_idle(key)
 
     let db = rig.db()
@@ -124,7 +124,7 @@ fn suite_actor_card_state(w : World) -> Unit {
         ])),
       ])),
     ]))
-    t1.complete()
+    rig.ends_on_its_card(t1)
     rig.wait_idle(key)
 
     // Person replies in thread -> closes pending card and starts turn 2.

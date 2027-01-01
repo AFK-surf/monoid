@@ -28,10 +28,12 @@ fn post_wait_seconds(args : base_codec::Json) -> Result[Int64, String] {
   }
 }
 
-// Why a turn may not end waiting with this post: a card waits on a person, and a watch waited on has to run.
+// Why a turn may not end waiting with this post: a card waits on a person, but one that has them choose stops nothing
+// (open_choice.pion), and a watch waited on has to run.
 fn post_wait_refusal(db : sql_db::Db, key : String, args : base_codec::Json) -> Result[Option[String], sql_db::SqlError] {
   if field(args, "kind") != "waiting" { return Ok(None) }
-  if !(effective_card_arg(args) is Null) { return Ok(Some("a card waits on a person: end with kind \"need_human\"")) }
+  let card = effective_card_arg(args)
+  if !(card is Null) && !card_stops_nothing(db, key, card) { return Ok(Some("a card waits on a person: end with kind \"need_human\"")) }
   if prop(args, "watch") is Bool(true) && !station_store::has_session_active_watch(db, key)? {
     return Ok(Some("start a watch job before waiting with watch: true"))
   }

@@ -4,6 +4,14 @@ import "sql_db"
 // A card chosen in the app (marks.ts closed-card: store.ts `closeCard` then `setRead`): the turn that asked on it final,
 // its need the choice in who chose's words (`station.card.chosen`), and the chat read as far as the card for who chose.
 
+/// The turn `t`, whose agent just posted a card that has a person choose, ends on it: said again, for the first time it is
+/// told to go on (host_sessions `open_choice.pion`).
+fn HubTestRig::ends_on_its_card(self : HubTestRig, t : FakeTurn) -> Unit {
+  let said = self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("their choice"))]))
+  rig_assert(said.body.contains("Recorded state need_human"), "on its card: " + said.body)
+  t.complete()
+}
+
 fn suite_card_chosen_live(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s)
@@ -18,7 +26,7 @@ fn suite_card_chosen_live(w : World) -> Unit {
       ("kind", base_codec::json_str("need_human")),
       ("need", base_codec::json_str("pick yes or no")),
     ]))
-    t1.complete()
+    rig.ends_on_its_card(t1)
     rig.wait_idle(key)
     let db = rig.db()
     let (card_n, card_raw) = match db.first("SELECT n, card, author_kind FROM entries WHERE thread=?1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", [base_codec::json_str(tid)]) {

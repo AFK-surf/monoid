@@ -26,7 +26,7 @@ test "parity(state-question-reader): external commit tx rejects rebound connect 
       "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'slack:A','C777','1700.1','ExtR7',1000,'" + key + "');" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','slack:A',1000);" +
       "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1700.1','person','lin@example.com','go',1001);" +
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,2,'message','1700.2','agent','" + key + "','Approve deploy?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',1002);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,2,'message','1700.2','agent','" + key + "','Approve deploy?','{\"type\":\"text\",\"placeholder\":\"yes\"}',1002);" +
       "INSERT INTO turns(id,session_key,thread,kind,started_at,declared,wait_seconds) VALUES('turn-card', '" + key + "', 1, 'input', 1000, 'waiting', 60);",
     ).is_ok(),
     "seed thread with pending card",
@@ -188,7 +188,7 @@ test "parity(state-question-reader): external commit tx rejects rebound connect 
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'" + key + "','slack:A',1000);" +
       "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 16499) " +
       "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 2, x, 'message', '1800.'||x, 'agent', '" + key + "', 'm', 1000+x FROM seq;" +
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(2,16500,'message','1800.16500','agent','" + key + "','Approve long?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',20000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(2,16500,'message','1800.16500','agent','" + key + "','Approve long?','{\"type\":\"text\",\"placeholder\":\"yes\"}',20000);" +
       "DROP INDEX IF EXISTS entries_options; DROP INDEX IF EXISTS entries_cards;" +
       "DELETE FROM card_post_scopes WHERE thread=2; DELETE FROM card_posts WHERE thread=2;" +
       "UPDATE turns SET ended_at=1011, outcome='completed' WHERE id='turn-rebind';" +
@@ -226,7 +226,7 @@ test "parity(state-question-reader): external commit tx rejects rebound connect 
   debug_assert(!(prop(int_plain, "isError") is Bool(true)), "internal plain need_human ok")
   let ri1 = match db.first("SELECT about_thread, about_n, about_ts FROM turns WHERE id='turn-int'", []) { Ok(Some(r)) => r; _ => panic("turn-int 1") }
   debug_assert(sql_db::row_val(ri1, "about_thread") is base_codec::Json::Null && sql_db::row_val(ri1, "about_n") is base_codec::Json::Null && sql_db::row_val(ri1, "about_ts") is base_codec::Json::Null, "internal plain need_human with no card leaves about NULL")
-  let card_obj = base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Go"))])]))])
+  let card_obj = base_codec::json_obj([("type", base_codec::json_str("text")), ("placeholder", base_codec::json_str("yes"))])
   let int_card = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str("CHAT/1900.1")), ("text", base_codec::json_str("Pick one")), ("card", card_obj), ("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("pick"))]), true, 20005L)
   debug_assert(!(prop(int_card, "isError") is Bool(true)), "internal card need_human ok")
   let ri2 = match db.first("SELECT about_n FROM turns WHERE id='turn-int'", []) { Ok(Some(r)) => r; _ => panic("turn-int 2") }

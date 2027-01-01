@@ -414,7 +414,7 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
       None => ()
     }
     for key in targets { told.push(comma_session_row(key)) }
-    Ok("Sent to " + to + ".")
+    Ok(letter_sent(to,letter_read_at(t,targets,now)?))
   })
   if said is Ok(_) { match on_rows { Some(tell) => if told.length() > 0 { tell(told) }; None => () } }
   said
@@ -787,7 +787,7 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
     hub_dup.push(false)
   }
   for key in targets { told.push(comma_session_row(key)) }
-  Ok((answer, true))
+  Ok((match letter_read_at(t,targets,now)? { Some(at) => with_key(answer,"readAt",sql_db::int64_to_json(at)); None => answer }, true))
 }
 
 // Where the chat thread `id` takes part in was handed, once shown there (store.ts `goneTo`, api 409 `moved`).

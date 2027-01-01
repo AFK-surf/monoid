@@ -1,0 +1,54 @@
+// A card that has people choose (options, questions) stops nothing: it stays open, and the answer reaches its agent
+// whenever it comes. So the first time a turn would end needing a person about one, that state is not recorded: its agent
+// is told to go on with all that does not depend on the answer. Said of that card again, it stands. `turns.posted` keeps
+// which cards a turn was told of (turn_order.pion), so each turn that would stop on one is told.
+// Any other card waits for its person as it is: a value to type, a login, what the station asks itself (a secret, a device,
+// a proposal). So does one in a chat that an agent leads, who answers at once as it hears of it, and in a host-isolated
+// one, whose owner's instructions are all it has.
+// Whom the card asks is told as it is posted, for no turn's end may tell of it for hours (`cloud_notify_agent_tells`).
+// Why: agents put up a choice with going on among its answers, and stood still for hours till somebody pressed it.
+import "base_codec"
+import "readops_core"
+import "sql_db"
+
+/// How many cards a turn is told of. One that puts up another at each answer would never end.
+let CHOICES_TOLD_MOST : Int = 3
+
+/// The card `?3` of thread `?2` that the turn `?1` would end on with its call `?4`, where that state would stand
+/// (`SAYS_STATE_SQL`), and how many cards the turn was told of.
+let OPEN_CHOICE_SQL : String = "SELECT e.card,(SELECT COUNT(*) FROM json_each(t.posted) WHERE key LIKE 'choice%') AS told FROM turns t JOIN entries e ON e.thread=?2 AND e.n=?3 WHERE t.id=?1 AND t.ended_at IS NULL AND (?4=0 OR ?4>=MAX(COALESCE(t.read_seq,0),COALESCE(t.state_seq,0))) AND e.kind='message' AND e.author_kind='agent' AND e.author=t.session_key AND e.card IS NOT NULL"
+
+/// Whether `card`, in the chat of session `key`, has people choose and so stops nothing.
+fn card_stops_nothing(db : sql_db::Db, key : String, card : base_codec::Json) -> Bool {
+  readops_core::is_choice_card(card) && !cloud_notify_is_led(db, key) && !cmft_host_isolated(db, key)
+}
+
+/// A card that stops nothing, by how `turns.posted` names it, and what its agent is told.
+struct OpenChoice { mark : String; words : String }
+
+/// That the agent of `turn` is told, in the write `t`.
+fn OpenChoice::told(self : OpenChoice, t : sql_db::Db, turn : String) -> Result[Unit, sql_db::SqlError] { turn_says_in_tx(t, turn, self.mark) }
+
+/// The card `n` of `thread`, where the agent of `turn` would end that needing a person about it with its call `asked`
+/// (0: as it is now) and is to go on instead. None: that stands.
+fn open_choice(db : sql_db::Db, key : String, turn : String, thread : base_codec::Json, n : base_codec::Json, asked : Int64) -> Result[Option[OpenChoice], sql_db::SqlError] {
+  // (a turn that began on a station from before keeps nothing of what it is told)
+  if matches_null(thread) || matches_null(n) || !db.has_column("turns", "posted")? { return Ok(None) }
+  let row = match db.first(OPEN_CHOICE_SQL, [base_codec::json_str(turn), thread, n, sql_db::int64_to_json(asked)])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let card = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => c; Err(_) => return Ok(None) }
+  if sql_db::row_int(row, "told") >= CHOICES_TOLD_MOST || !card_stops_nothing(db, key, card) { return Ok(None) }
+  let mark = "choice" + base_codec::json_stringify(thread) + "_" + base_codec::json_stringify(n)
+  if turn_says(db, turn, mark)? { return Ok(None) }
+  Ok(Some(OpenChoice::{ mark, words: open_choice_words(card) }))
+}
+
+fn open_choice_words(card : base_codec::Json) -> String {
+  let labels : Array[String] = []
+  for o in values(prop(card, "options")) { labels.push(base_codec::json_stringify(base_codec::json_str(field(o, "label")))) }
+  let offered = if labels.length() > 0 { " You offered " + labels.join(", ") + "." } else { "" }
+  "your card asks a person to choose, and that stops nothing: it stays open, and their answer reaches you as soon as it comes." + offered +
+  " Begin now, in this turn, on the answer that keeps the work going, as if they had picked it: they can still pick another, and idle hours cannot be had back. Where none does, do all that does not depend on their answer. Only what needs their leave or cannot be taken back waits for them: deleting, spending money, using what is others', merging, releasing, how something looks in the end, calling the work done with something missing. Not knowing their answer is no reason to stop: end with chat_state need_human only when every step left needs something they alone can give, and name it in need."
+}

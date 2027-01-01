@@ -3,8 +3,8 @@
 // did compared after each as rows-parity.test.ts compares it: its database, and what its agent was given next.
 //
 // The moments, one hand-over each: the chat idle; a turn under way (its agent holding until told to go on); a card
-// waiting for the person (the agent ended need_human on an options card, closed by the person's choice under the next
-// process, the agent told it with the person's next message). The two
+// waiting for the person (the agent ended need_human on an options card, said twice as in rows-parity.test.ts, closed by
+// the person's choice under the next process, the agent told it with the person's next message). The two
 // tests go each way at each: Pion → Node → Pion → Node, and Node → Pion → Node → Pion. Each person's message is held to
 // have been given to the agent once, under whichever process (none lost, none given twice), and what the agent was
 // given after each hand-over to read as the judge's did (none read wrong).
@@ -40,7 +40,7 @@ async function across(form: string, first: Engine) {
     writeFileSync(join(scripts, "hi.sh"), script([["post", mcp(1, "chat_post", { to: "$TO", text: "hi", kind: "all_done", done: "said hi" })]]));
     // (the agent holds its turn until the test says go on, its own file in each station's $FAKE_OUT)
     writeFileSync(join(scripts, "held.sh"), `/bin/echo started > "$FAKE_OUT/started-held"\nwhile [ ! -f "$FAKE_OUT/release-held" ]; do /bin/sleep 0.1; done\n` + script([["post", mcp(1, "chat_post", { to: "$TO", text: "held", kind: "all_done", done: "held done" })]]));
-    writeFileSync(join(scripts, "ask.sh"), script([["post", mcp(1, "chat_post", { to: "$TO", text: "go on?", kind: "need_human", need: "say yes or no", card: { type: "options", options: [{ label: "yes", action: "close" }, { label: "no" }] } })]]));
+    writeFileSync(join(scripts, "ask.sh"), script([["post", mcp(1, "chat_post", { to: "$TO", text: "go on?", kind: "need_human", need: "say yes or no", card: { type: "options", options: [{ label: "yes", action: "close" }, { label: "no" }] } })], ["state", mcp(2, "chat_state", { kind: "need_human", need: "say yes or no" })]]));
     await pair.say("named", made, SAID[0]!);
 
     // ① idle

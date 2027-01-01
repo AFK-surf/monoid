@@ -14,7 +14,7 @@
 //
 // `turns.posted` says by thread which call was the last one there that its agent posted with, and says so of the whole turn only where
 // it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three. (`names`:
-// name_untitled.pion. `offers`, `refused`, of a pause: cap_choice.pion.)
+// name_untitled.pion. `offers`, `refused`, of a pause: cap_choice.pion. `choice…`: open_choice.pion.)
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -73,6 +73,8 @@ enum SaidState {
   // The agent read something after it asked for it, or said another state, which stands.
   ReadSince
   SaidSince
+  // It would end the turn on a card that stops nothing (open_choice.pion): what its agent is told.
+  GoOn(String)
   // Its turn is over.
   Over
 }
@@ -80,6 +82,7 @@ enum SaidState {
 fn SaidState::why_not(self : SaidState) -> String {
   match self {
     SaidSince => "you said another state since, which stands."
+    GoOn(words) => words
     _ => "you were given something since you asked for it. Take that in, then say your state with chat_state."
   }
 }
@@ -88,6 +91,12 @@ fn SaidState::why_not(self : SaidState) -> String {
 /// call and comes now. What the agent was given before that call is answered by it, recorded or not.
 fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[base_codec::Json], asked : Int64) -> Result[SaidState, sql_db::SqlError] {
   let (id, at) = (base_codec::json_str(turn), sql_db::int64_to_json(asked))
+  if said[0] is Str("need_help") || said[0] is Str("block") {
+    if let Some(card) = open_choice(t, key, turn, said[5], said[6], asked)? {
+      card.told(t, turn)?
+      return Ok(SaidState::GoOn(card.words))
+    }
+  }
   let args = said.copy()
   args.push(id)
   args.push(at)

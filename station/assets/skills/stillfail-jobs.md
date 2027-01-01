@@ -16,7 +16,8 @@ available to workspace members through its returned link.
 - Supply `command` (run by `sh -c`), a short `name`, and optionally `cwd` (defaults to the session workspace).
   Keep clones and outputs in that workspace.
 - Tell people what is running, carry on with whatever does not depend on it, and end `waiting` only when nothing
-  else is left; use `need_human` instead if you also need their input.
+  else is left (a card that has people choose stays open meanwhile); use `need_human` instead where nothing goes on
+  without their input.
 - To wait on CI or another remote run, start a job that polls it and exits on the first failure: its completion
   wakes you, even after your process ended, which ends a background command untold. Do not end `waiting` on a
   guessed duration with nothing watching.
