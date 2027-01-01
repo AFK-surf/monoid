@@ -638,7 +638,6 @@ fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs 
   let res = store.switch_to_monoid_origin(origin)
   match res {
     Ok(true) => {
-      self.supersede_pending_cloud_state()
       self.hub_on_change(now, secs)
       self.ways_cloud_changed(now, secs)
       if self.opening != 0L {
@@ -718,7 +717,7 @@ fn Plane::flush_presence_frame_dirty(self : Plane, now : Int64, secs : Int64) ->
         match self.client.store.take_deferred_save_state_snapshot() {
           Some(spec) => dw.submit_cloud_state(spec)
           None => {
-            if self.client.store.flush_deferred_save_state().is_ok() { self.supersede_pending_cloud_state() }
+            let _ = self.client.store.flush_deferred_save_state()
           }
         }
       }
@@ -793,7 +792,6 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.person_lock_retries.clear()
   self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudClosed)
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
-  self.supersede_pending_cloud_state()
   if phase is station_cloud::PresencePhase::Removed {
     self.client.clear_roster_grace()
     self.client.store.peers_current = false
@@ -916,7 +914,6 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
       Ok(id) => {
         self.opening=0L; self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
-        self.supersede_pending_cloud_state()
         let (due, _, _) = self.inbox.schedule_due.lock()
         self.inbox.schedule_due.set((due, -1L, false))
         self.inbox.schedule_due.unlock()
@@ -1278,6 +1275,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     inbox_required=inbox_required,
     handover_sync_defer_ms=handover_sync_defer_ms(handover))
   let disk_writer = if async_disk { Some(PlaneDiskWriter::start(proc_scope, inbox.retired, gate=disk_gate)) } else { None }
+  match disk_writer { Some(dw) => bind_cloud_state_writer(store, dw); None => () }
   let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data),cloud_entry:CloudEntryWatch::new(cfg_path,app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None,disk_writer:disk_writer,in_burst:false,presence_frame_dirty:false,presence_frame_dirty_secs:0L}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }

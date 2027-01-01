@@ -390,6 +390,7 @@ test "plane disk writer: cloud.json async flush suppresses fake reload while in 
   scope(w, fn(s : Scope) -> Unit {
     let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
     let store = station_cloud::CloudStore::open(dir, host_native::cloud_files(w))
+    bind_cloud_state_writer(store, dw)
     let p = Plane::{
       net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
       inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, self_key), version: "0.1.0",
@@ -446,7 +447,6 @@ test "plane disk writer: P1-1 sync save_state supersedes queued cloud.json and P
     debug_assert(!p.client.store.cloud_raw_text().unwrap_or("").contains("\"async-fail\""), "last_cloud_raw NOT pre-set on failed async write")
     // Sync save_state() with identical content MUST actually persist to disk.
     debug_assert(p.client.store.save_state().is_ok(), "sync save_state succeeded")
-    p.supersede_pending_cloud_state()
     debug_assert(rescue_file_capped(path_a).unwrap_or("").contains("\"async-fail\""), "sync save_state wrote async-fail despite failed async slot")
     let fails = dw.flush_and_stop(drop_presence=true)
     debug_assert(fails.length() == 0, "clean stop a")
@@ -499,7 +499,6 @@ test "plane disk writer: P1-1 sync save_state supersedes queued cloud.json and P
     // on_open clears removed_at synchronously and supersedes the in-flight snapshot carrying removed_at + before-open.
     match p.client.store.state { Some(st) => st.name = "after-open"; None => panic("state") }
     p.client.on_open(42, 1700000002L)
-    p.supersede_pending_cloud_state()
     gate_c.release.send(())
     match gate_c.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected stale dropped") }
     debug_assert(!dw.has_pending_cloud_state(), "superseded in-flight slot must clear in_flight")
@@ -557,6 +556,7 @@ test "plane disk writer: P1 with_file_lock failure fails closed into failed_job 
 fn pdw_cloud_test_plane(w : World, dir : String, self_key : station_cloud::StationKey, dw : PlaneDiskWriter) -> Plane {
   let fs = host_native::cloud_files(w)
   let store = station_cloud::CloudStore::open(dir, fs)
+  bind_cloud_state_writer(store, dw)
   Plane::{
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, self_key), version: "0.1.0",

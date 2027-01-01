@@ -10,8 +10,8 @@ import "station_sys"
 // - Holds `<data>/mesh/cloud.lock` across read + base comparison + atomic replace, matching `CloudStore::save_state`.
 // - Refuses to overwrite external CLI modifications (`disk != base_raw && disk != cloud_written_raw`), returning
 //   code 2 (no retry) so the next `reload_cloud_state` picks up external state.
-// - Checks `s.cloud_seq != my_seq` under lock so any synchronous `save_state()` on `Plane` calling
-//   `supersede_cloud_state()` cleanly invalidates queued, in-flight, and failed async snapshots.
+// - Checks `s.cloud_seq != my_seq` under lock so any synchronous `save_state()` (via `on_cloud_state_sync_saved`
+//   while holding `cloud.lock`) cleanly invalidates queued, in-flight, and failed async snapshots.
 // - Updates `cloud_written` only after confirmed disk persistence; `CloudStore::last_cloud_raw` is updated when
 //   `Plane` drains `take_cloud_state_written()`.
 //
@@ -34,7 +34,11 @@ fn run_cloud_state_slot(
       if stale { result = 2; return Ok(()) }
       match station_ops::read_text_strict(spec.path) {
         Some(disk) => {
-          if disk == spec.body { result = 0; return Ok(()) }
+          if disk == spec.body {
+            slots.with_lock(fn(s) { s.cloud_written_raw = Some(spec.body) })
+            result = 0
+            return Ok(())
+          }
           if disk != spec.base_raw && known_raw != Some(disk) { result = 2; return Ok(()) }
         }
         None => {
@@ -43,6 +47,9 @@ fn run_cloud_state_slot(
       }
       if !write_private_path_body(spec.path, spec.body) { result = 1; return Err("write failed") }
       host_native::cloud_changed(spec.path)
+      // Record the written body before releasing cloud.lock so a newer queued snapshot with an older base matches.
+      slots.with_lock(fn(s) { s.cloud_written_raw = Some(spec.body) })
+      let _ = gate_wait(gate, SLOT_CLOUD_WROTE)
       result = 0
       Ok(())
     })
@@ -56,7 +63,6 @@ fn run_cloud_state_slot(
     if s.cloud_seq != my_seq || s.cloud_state.job.is_some() { s.cloud_state.in_flight = false; superseded = true; return }
     if code == 0 {
       s.cloud_state.in_flight = false; s.cloud_state.failed = false; s.cloud_state.failed_job = None; s.cloud_state.has_retry_at = false
-      s.cloud_written_raw = Some(spec.body)
       s.cloud_written = Some((spec.body, spec.workspace, spec.home_gen))
     } else if code == 2 {
       s.cloud_state.in_flight = false; s.cloud_state.failed = false; s.cloud_state.failed_job = None; s.cloud_state.has_retry_at = false
@@ -75,7 +81,6 @@ fn run_cloud_state_slot(
       s.cloud_state.has_retry_at = false
       if code == 0 {
         s.cloud_state.failed = false; s.cloud_state.failed_job = None
-        s.cloud_written_raw = Some(spec.body)
         s.cloud_written = Some((spec.body, spec.workspace, spec.home_gen))
       } else if code == 2 {
         s.cloud_state.failed = false; s.cloud_state.failed_job = None
@@ -100,17 +105,32 @@ fn PlaneDiskWriter::submit_cloud_state(self : PlaneDiskWriter, spec : station_cl
   if accepted { let _ = self.wake.try_send(()) }
 }
 
+fn supersede_cloud_slots(s : PlaneDiskSlots, new_raw : Option[String], clear_when_none : Bool) -> Unit {
+  s.cloud_seq += 1L
+  s.cloud_meta = None
+  s.cloud_state.job = None
+  s.cloud_state.failed_job = None
+  s.cloud_state.failed = false
+  s.cloud_state.has_retry_at = false
+  s.cloud_written = None
+  match new_raw {
+    Some(r) => s.cloud_written_raw = Some(r)
+    None => if clear_when_none { s.cloud_written_raw = None }
+  }
+}
+
 fn PlaneDiskWriter::supersede_cloud_state(self : PlaneDiskWriter, new_raw : Option[String]) -> Unit {
-  self.slots.with_lock(fn(s) {
-    s.cloud_seq += 1L
-    s.cloud_meta = None
-    s.cloud_state.job = None
-    s.cloud_state.failed_job = None
-    s.cloud_state.failed = false
-    s.cloud_state.has_retry_at = false
-    s.cloud_written = None
-    match new_raw { Some(r) => s.cloud_written_raw = Some(r); None => () }
-  })
+  self.slots.with_lock(fn(s) { supersede_cloud_slots(s, new_raw, false) })
+}
+
+fn PlaneDiskWriter::note_reloaded_cloud_state(self : PlaneDiskWriter, new_raw : Option[String]) -> Unit {
+  self.slots.with_lock(fn(s) { supersede_cloud_slots(s, new_raw, true) })
+}
+
+fn bind_cloud_state_writer(store : station_cloud::CloudStore, dw : PlaneDiskWriter) -> Unit {
+  store.on_cloud_state_sync_saved = Some(fn(body : String) -> Unit { dw.supersede_cloud_state(Some(body)) })
+  store.on_cloud_state_reloaded = Some(fn(raw : Option[String]) -> Unit { dw.note_reloaded_cloud_state(raw) })
+  store.has_pending_cloud_state = Some(fn() -> Bool { dw.has_pending_cloud_state() })
 }
 
 fn PlaneDiskWriter::has_pending_cloud_state(self : PlaneDiskWriter) -> Bool {
@@ -141,11 +161,17 @@ fn Plane::drain_cloud_state_written(self : Plane) -> Unit {
   }
 }
 
-fn Plane::supersede_pending_cloud_state(self : Plane) -> Unit {
-  match self.disk_writer {
-    Some(dw) => dw.supersede_cloud_state(self.client.store.cloud_raw_text())
-    None => ()
+fn Plane::flush_cloud_state_before_disk_merge(self : Plane) -> Unit {
+  let store = self.client.store
+  self.drain_cloud_state_written()
+  let prev_defer = store.defer_save_state
+  store.defer_save_state = false
+  if store.pending_save_state {
+    let _ = store.flush_deferred_save_state()
+  } else if self.cloud_state_writer_pending() {
+    let _ = store.save_state()
   }
+  store.defer_save_state = prev_defer
 }
 
 fn Plane::poll_cloud_state_writer(self : Plane, now : Int64) -> Unit {

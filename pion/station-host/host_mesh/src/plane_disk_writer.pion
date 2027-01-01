@@ -23,6 +23,7 @@ let SLOT_AFTER_FAIL : Int = 64
 let SLOT_STATION_MARKS : Int = 128
 let SLOT_WAYS : Int = 256
 let SLOT_CLOUD_STATE : Int = 512
+let SLOT_CLOUD_WROTE : Int = 1024
 let PRESENCE_RETRY_BACKOFF_MS : Int64 = 1000L
 let PRESENCE_WARN_INTERVAL_MS : Int64 = 30000L
 
@@ -199,7 +200,7 @@ fn gate_wait(gate : Option[PlaneDiskGate], bit : Int) -> Bool {
         let _ = g.entered.try_send(bit)
         let _ = g.release.recv()
       }
-      if bit == SLOT_AFTER_FAIL || bit == SLOT_EMPTY_WAIT { return false }
+      if bit == SLOT_AFTER_FAIL || bit == SLOT_EMPTY_WAIT || bit == SLOT_CLOUD_WROTE { return false }
       let cur = g.fail_once_mask.load()
       if (cur & bit) != 0 {
         g.fail_once_mask.store(cur & (cur ^ bit))
