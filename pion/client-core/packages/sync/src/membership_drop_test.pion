@@ -18,6 +18,12 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   prb_exec(db, store::STATION_HEARD_DDL)
   prb_exec(db, store::NOTICE_ITEM_DDL)
   prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  prb_exec(db, "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_named_was_id ON chat_opened_named_was (station, id)")
+  prb_exec(db, "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_pack_was_at ON chat_opened_pack_was (updated_at)")
+  prb_exec(db, "CREATE TABLE chat_opened_edge_was (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_edge_was_parent ON chat_opened_edge_was (parent_station, parent_id)")
   prb_exec(db, "CREATE TABLE letter_was " + store::LETTER_COLUMNS)
   db
 }
@@ -50,6 +56,9 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "moved(station,session,there_station) VALUES(?,'s','ws/st2')",
     "chat_opened VALUES(?,'c',0,'[]')",
     "chat_opened_was VALUES(?,'c',0,'[]')",
+    "chat_opened_named_was VALUES(?,'r',1,0,'i','t',1,0,1,'{}')",
+    "chat_opened_pack_was VALUES(?,'p','zh','monoid',0,'s','[]','[]','[]','[]','[]',1)",
+    "chat_opened_edge_was VALUES(?1,'r',?1,'p',0)",
     "shared_sidecar(station,id,digest) VALUES(?,'c','d')",
     "thread_digest VALUES(?,1,'d')",
     "shared_meta(station,me,selves,lang) VALUES(?,'me','[]','en')",
@@ -105,11 +114,23 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
   for tbl in drop_workspace_optional_tables() {
     if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) && tbl != store::WS_CHAT_REF_TABLE && tbl != store::INBOX_ITEM_TABLE && tbl != store::STATION_HEARD_TABLE && tbl != store::NOTICE_ITEM_TABLE { tables.push(tbl) }
   }
-  // Nine workspace deletes (including indexed `read-asked:<ws>/..0`, `rm:<ws>/..0`, and `rm:`..`rm;` ranges), one range and one legacy ID per table (plus `read-asked:`, `rm:` prefix, and `rm:`..`rm;` deletes for the deduplicated legacy station), plus workspace-scoped record, chat-ref, inbox, position and notice tables.
-  membership_must(plan.length() == 9 + 2 * tables.length() + 3 + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
+  // Nine workspace deletes (including indexed `read-asked:<ws>/..0`, `rm:<ws>/..0`, and `rm:`..`rm;` ranges), one range and one legacy ID per table (plus 2 extra for `chat_opened_edge_was.parent_station` range+legacy, plus `read-asked:`, `rm:` prefix, and `rm:`..`rm;` deletes for the deduplicated legacy station), plus workspace-scoped record, chat-ref, inbox, position and notice tables.
+  membership_must(plan.length() == 9 + 2 * tables.length() + 2 + 3 + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
   let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
   for tbl in tables {
-    let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }
+    if tbl == "chat_opened_edge_was" {
+      for col in ["sub_station", "parent_station"] {
+        let rows = mt_rows(db, "SELECT " + col + " FROM chat_opened_edge_was")
+        membership_must(rows.length() == keep.length(), tbl + "." + col)
+        for st in keep {
+          let mut found = false
+          for row in rows { if sql::col_text(row, 0) == st { found = true } }
+          membership_must(found, tbl + "." + col + " lost " + st)
+        }
+      }
+      continue
+    }
+    let col = if tbl == "station" || tbl == "profile_pace" { "address" } else if tbl == "chat_opened_pack_was" { "parent_station" } else { "station" }
     let filter = if tbl == "draft" { " WHERE chat <> 'new'" } else { "" }
     let rows = mt_rows(db, "SELECT " + col + " FROM " + tbl + filter)
     membership_must(rows.length() == keep.length(), tbl)
@@ -155,5 +176,20 @@ test "workspace drop takes constant SQLite steps as unrelated logs grow" {
       membership_must(prb_count(db, "SELECT count(*) FROM " + tbl + " WHERE station='keep-ws/st1'") == size, tbl)
     }
   }
+  db.close()
+}
+
+test "workspace drop removes cross-workspace chat_opened_edge_was rows on both sub_station and parent_station" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws/st1', 'r1', 'ws0/st1', 'p1', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r2', 'ws/st1', 'p2', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('legacy_st', 'r3', 'ws0/st1', 'p3', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r4', 'legacy_st', 'p4', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r5', 'ws0/st1', 'p5', 0)")
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", ["ws/st1", "legacy_st"]))
+  let rows = mt_rows(db, "SELECT sub_station, sub_req_id, parent_station, parent_id FROM chat_opened_edge_was")
+  membership_must(rows.length() == 1, "only ws0->ws0 edge survives, got " + rows.length().to_string())
+  membership_must(sql::col_text(rows[0], 0) == "ws0/st1" && sql::col_text(rows[0], 1) == "r5" && sql::col_text(rows[0], 2) == "ws0/st1" && sql::col_text(rows[0], 3) == "p5", "surviving edge identity")
   db.close()
 }

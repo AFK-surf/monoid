@@ -92,28 +92,70 @@ fn opened_layout_drain(db : sql::Sql, n : Int, more_after : Bool) -> sql::SqlRes
   match db.exec("DROP TABLE chat_opened_was") { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more_after) }
 }
 
+fn opened_hex_valid(s : String) -> Bool {
+  if s.length() % 2 != 0 { return false }
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    let ok = (u >= 48 && u <= 57) || (u >= 65 && u <= 70) || (u >= 97 && u <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
 /// Range-prefix drain for retired `WITHOUT ROWID` cache tables (`chat_opened_named_was`, `chat_opened_pack_was`,
-/// `chat_opened_edge_was`): finds the `limit`-th PK key and deletes `WHERE (pk) <= (bound)` in one B-tree sweep instead
-/// of `limit` random `SeekGE` probes (cuts 4 KiB WAL `xRead` by ~75–85%). Drops the table once fewer than `limit` remain.
+/// `chat_opened_edge_was`): finds the `limit`-th PK key (preserving exact SQLite storage class via `typeof()` + `hex()`
+/// so non-STRICT BLOB/INT/REAL keys never loop) and deletes `WHERE (pk) <= (bound)` in one B-tree sweep instead of
+/// `limit` random `SeekGE` probes (cuts 4 KiB WAL `xRead` by ~75–85% and avoids 1-step subquery CPU overhead).
+/// Drops the table once fewer than `limit` remain or if `DELETE` removes 0 rows.
 fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String], limit : Int, more_after : Bool) -> sql::SqlResult[Bool] {
   let pk = cols.join(", ")
-  let q = "SELECT " + pk + " FROM " + table + " WHERE " + cols[0] + " >= '' ORDER BY " + pk + " LIMIT 1 OFFSET " + (limit - 1).to_string()
+  let sel : Array[String] = []
+  for c in cols {
+    sel.push(c)
+    sel.push("typeof(" + c + ")")
+    sel.push("CASE WHEN typeof(" + c + ") = 'blob' THEN hex(" + c + ") ELSE NULL END")
+  }
+  let q = "SELECT " + sel.join(", ") + " FROM " + table + " ORDER BY " + pk + " LIMIT 1 OFFSET " + (limit - 1).to_string()
+  let mut exprs : Array[String] = []
   let mut bound : Array[sql::SqlParam] = []
+  let mut has_bound = false
   match db.query_each(q, [], fn(r : sql::SqlRow) -> Bool {
+    exprs = []
     bound = []
-    for i in 0..<cols.length() { bound.push(sql::SqlParam::Text(r.col_text(i))) }
+    has_bound = true
+    for i in 0..<cols.length() {
+      let base = i * 3
+      let ty = r.col_text(base + 1)
+      if ty == "null" {
+        exprs.push("NULL")
+      } else if ty == "integer" {
+        exprs.push("?")
+        bound.push(sql::SqlParam::Int64(r.col_int64(base)))
+      } else if ty == "real" {
+        exprs.push("?")
+        bound.push(sql::SqlParam::Double(r.col_double(base)))
+      } else if ty == "blob" {
+        let hx = r.col_text(base + 2)
+        if !opened_hex_valid(hx) {
+          has_bound = false
+          return false
+        }
+        exprs.push("X'" + hx + "'")
+      } else {
+        exprs.push("?")
+        bound.push(sql::SqlParam::Text(r.col_text(base)))
+      }
+    }
     false
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  if bound.length() == cols.length() {
-    let marks : Array[String] = []
-    for _ in 0..<cols.length() { marks.push("?") }
-    let del = "DELETE FROM " + table + " WHERE (" + pk + ") <= (" + marks.join(", ") + ")"
+  if has_bound && exprs.length() == cols.length() {
+    let del = "DELETE FROM " + table + " WHERE (" + pk + ") <= (" + exprs.join(", ") + ")"
     match db.run_typed(del, params=bound) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(true)
+      sql::SqlResult::Ok(gone) => if gone > 0 { return sql::SqlResult::Ok(true) }
     }
   }
   match db.exec("DROP TABLE IF EXISTS " + table) {
@@ -149,12 +191,12 @@ pub fn maint_opened_layout(db : sql::Sql, b : Option[sql::Budget], n : Int) -> M
   // (the change of names is as long whatever the lists hold, so it is not cut by a budget)
   let budget = if !at.opened_was && at.copy == "[null]" { None } else { b }
   let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
-    if at.opened_was { return opened_layout_drain(d, n, at.named_was || at.pack_was || at.edge_was) }
+    if at.opened_was { return opened_layout_drain(d, n, at.named_was || at.pack_was || at.edge_was || at.opened_wo) }
     if at.copy == "[null]" { return opened_layout_swap(d) }
     if at.copy != "" { return opened_layout_copy(d, n) }
-    if at.named_was { return opened_layout_drain_range(d, "chat_opened_named_was", ["station", "req_id"], clamp_drain_limit(n, 64), at.pack_was || at.edge_was) }
-    if at.pack_was { return opened_layout_drain_range(d, "chat_opened_pack_was", ["parent_station", "parent_id"], clamp_drain_limit(n, 4), at.edge_was) }
-    if at.edge_was { return opened_layout_drain_range(d, "chat_opened_edge_was", ["sub_station", "sub_req_id", "parent_station", "parent_id"], clamp_drain_limit(n, 256), false) }
+    if at.named_was { return opened_layout_drain_range(d, "chat_opened_named_was", ["station", "req_id"], clamp_drain_limit(n, 64), at.pack_was || at.edge_was || at.opened_wo) }
+    if at.pack_was { return opened_layout_drain_range(d, "chat_opened_pack_was", ["parent_station", "parent_id"], clamp_drain_limit(n, 4), at.edge_was || at.opened_wo) }
+    if at.edge_was { return opened_layout_drain_range(d, "chat_opened_edge_was", ["sub_station", "sub_req_id", "parent_station", "parent_id"], clamp_drain_limit(n, 256), at.opened_wo) }
     if !at.opened_wo { return sql::SqlResult::Ok(false) }
     match d.exec(OPENED_LAYOUT_START) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
   })

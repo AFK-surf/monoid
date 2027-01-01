@@ -38,6 +38,9 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "moved",
     "chat_opened",
     "chat_opened_was",
+    "chat_opened_named_was",
+    "chat_opened_pack_was",
+    "chat_opened_edge_was",
     "shared_sidecar",
     "thread_digest",
     "shared_meta",
@@ -80,6 +83,8 @@ pub fn drop_workspace_sql_plan(
   let opt_seen : Map[String, Bool] = Map::new()
   let mut has_moved = false
   let mut has_profile_pace = false
+  let mut has_pack_was = false
+  let mut has_edge_was = false
   let ws_tables : Array[String] = []
   for i in 0..<optional_tables.length() {
     let ot = optional_tables[i]
@@ -89,8 +94,12 @@ pub fn drop_workspace_sql_plan(
       has_moved = true
     } else if ot == "profile_pace" {
       has_profile_pace = true
+    } else if ot == "chat_opened_pack_was" {
+      has_pack_was = true
+    } else if ot == "chat_opened_edge_was" {
+      has_edge_was = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
-    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "chat_opened" || ot == "chat_opened_was" || ot == "thread_digest" ||
+    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "chat_opened" || ot == "chat_opened_was" || ot == "chat_opened_named_was" || ot == "thread_digest" ||
     ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" || ot == "letter_was" || ot == "chat_linked_meta" {
       push_unique_str(opt_station_tables, opt_seen, ot)
     }
@@ -130,6 +139,13 @@ pub fn drop_workspace_sql_plan(
   if has_profile_pace {
     plan.push(("DELETE FROM profile_pace WHERE address >= ? AND address < ?", bounds))
   }
+  if has_pack_was {
+    plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station >= ? AND parent_station < ?", bounds))
+  }
+  if has_edge_was {
+    plan.push(("DELETE FROM chat_opened_edge_was WHERE sub_station >= ? AND sub_station < ?", bounds))
+    plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station >= ? AND parent_station < ?", bounds))
+  }
 
   for station in legacy {
     append_station_drop(plan, station, tables, opt_station_tables)
@@ -138,6 +154,13 @@ pub fn drop_workspace_sql_plan(
     }
     if has_profile_pace {
       plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(station)]))
+    }
+    if has_pack_was {
+      plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station = ?", [base_codec::json_str(station)]))
+    }
+    if has_edge_was {
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE sub_station = ?", [base_codec::json_str(station)]))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station = ?", [base_codec::json_str(station)]))
     }
   }
   plan
@@ -154,6 +177,11 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   for table in optional_tables {
     if table == "profile_pace" {
       plan.push(("DELETE FROM profile_pace WHERE address = ?", value))
+    } else if table == "chat_opened_pack_was" {
+      plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station = ?", value))
+    } else if table == "chat_opened_edge_was" {
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE sub_station = ?", value))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station = ?", value))
     } else {
       plan.push(("DELETE FROM " + table + " WHERE station = ?", value))
     }

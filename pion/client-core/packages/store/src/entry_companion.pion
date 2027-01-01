@@ -17,6 +17,9 @@ struct EntryCompanionSpec {
   ready_key : String
   fill_key : String
   defs : Array[(String, String)]
+  /// Explicit `(trigger_name, legacy_sqlite_master_sql)` pairs proven to be a safe superset of the current
+  /// triggers. Any trigger SQL matching neither the current definition nor an entry here forces a full rebuild.
+  compat_triggers : Array[(String, String)]
   pred : String
   insert_cols : String
   select_cols : String
@@ -24,6 +27,13 @@ struct EntryCompanionSpec {
   delete_empty_if_pending : Bool
   ready_short_circuit : Bool
   legacy : EntryLegacyIndex
+}
+
+fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actual : String) -> Bool {
+  for pair in spec.compat_triggers {
+    if pair.0 == name && actual == pair.1 { return true }
+  }
+  false
 }
 
 fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], table : String, name : String) -> sql::SqlResult[Unit] {
@@ -47,7 +57,9 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
       Some(actual) => {
         if actual != pair.1.replace(" IF NOT EXISTS", "") {
           changed.push(pair)
-          if pair.0 == spec.table { needs_rebuild = true }
+          if pair.0 == spec.table || !entry_companion_trigger_compat(spec, pair.0, actual) {
+            needs_rebuild = true
+          }
         }
       }
     }
@@ -62,8 +74,9 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
     return sql::SqlResult::Ok(())
   }
   if !writable { return sql::SqlResult::Ok(()) }
-  // When every object in `spec.defs` already exists and the table DDL itself matches, only trigger text drifted:
-  // replace the drifted triggers in place without dropping the table, clearing `ready_key`, or resetting the fill cursor.
+  // When every object exists, the table DDL matches, and every drifted trigger matches an explicit compatible
+  // legacy definition in `spec.compat_triggers`, replace only those triggers in place without dropping the table,
+  // clearing `ready_key`, or resetting the fill cursor. Unknown trigger drift always falls through to rebuild.
   if spec.rebuild_all && !needs_rebuild {
     let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for pair in changed {

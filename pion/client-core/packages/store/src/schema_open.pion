@@ -207,8 +207,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
               if lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME { lower } else { name }
             } else { name }
             names.set(key, true)
-            if stmt != "" || key == CHAT_COUNTS_REMAKE {
-              station_triggers.set(key, stmt)
+            let kept = if (key == "entry_media_put" || key == "entry_media_set") && stmt != "match" && stmt != "" { raw_sql } else { stmt }
+            if kept != "" || key == CHAT_COUNTS_REMAKE {
+              station_triggers.set(key, kept)
             } else if typ == "index" && ascii_lower_eq(tbl_name, "chat") {
               let lower = ascii_lower_preserve(name)
               if lower == "chat_running" || lower == "chat_desk" {
@@ -437,50 +438,43 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   // (a cache alone: where it cannot be made the opened lists read `chat` as before, `chat_named_many`)
-  let named_missing = missing([CHAT_OPENED_NAMED, "chat_opened_named_id", "chat_opened_named_drop_ins", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]) || (!names.contains("chat_opened_named_drop_upd") && !names.contains("chat_opened_named_drop_upd_v2"))
+  let named_missing = missing([CHAT_OPENED_NAMED, "chat_opened_named_drop_ins", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]) || (!names.contains("chat_opened_named_id") && !names.contains("chat_opened_named_id_v2")) || (!names.contains("chat_opened_named_drop_upd") && !names.contains("chat_opened_named_drop_upd_v2"))
   let named_legacy_wo = !db.is_read_only() && names.contains(CHAT_OPENED_NAMED) && sql_has_without_rowid(station_triggers.get(CHAT_OPENED_NAMED).unwrap_or(""))
-  let pack_missing = missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"])
+  let pack_missing = missing([CHAT_OPENED_PACK, "chat_opened_edge", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) || (!names.contains("chat_opened_pack_at") && !names.contains("chat_opened_pack_at_v2")) || (!names.contains("chat_opened_edge_parent") && !names.contains("chat_opened_edge_parent_v2")) || (!names.contains("chat_opened_edge_dirty") && !names.contains("chat_opened_edge_dirty_v2"))
   let pack_legacy_wo = !db.is_read_only() && names.contains(CHAT_OPENED_PACK) && sql_has_without_rowid(station_triggers.get(CHAT_OPENED_PACK).unwrap_or(""))
   let has_edge = names.contains("chat_opened_edge")
   let named_was = names.contains("chat_opened_named_was")
   let pack_was = names.contains("chat_opened_pack_was")
   let edge_was = names.contains("chat_opened_edge_was")
+  let any_was = named_was || pack_was || edge_was
   let mut pack_rebuilt = false
   if named_legacy_wo {
-    if named_was {
-      // Previous parked table has not finished draining yet; leave `opened.layout` queued and fall back to `chat`.
+    if any_was {
+      // Previous parked table(s) have not finished draining yet; defer the entire group with zero synchronous DELETE.
       db.tasks_later.set("opened.layout", true)
     } else {
-      // Drop all triggers referencing `chat_opened_named` and its secondary index before renaming so SQLite neither
-      // rewrites trigger bodies nor leaves `chat_opened_named_id` attached to `chat_opened_named_was`.
+      // Drop all referencing triggers unconditionally before renaming so SQLite does not rewrite or choke on orphan
+      // triggers. Keep legacy secondary indexes attached to `*_was` (dropped in background with the parked tables) and
+      // create `_v2` indexes on the fresh empty rowid tables so open stays O(1).
       let mut ddl = sql_drop_chat_opened_named_triggers() + "\n" +
-      sql_park_table_for_drain("chat_opened_named", "chat_opened_named_was", ["chat_opened_named_id"], sql_ensure_chat_opened_named())
+      sql_park_table_for_drain("chat_opened_named", "chat_opened_named_was", sql_ensure_chat_opened_named_parked())
       if names.contains(CHAT_OPENED_PACK) {
-        if !pack_was {
-          ddl = ddl + "\n" + sql_park_table_for_drain(
-            "chat_opened_pack",
-            "chat_opened_pack_was",
-            ["chat_opened_pack_at"],
-            sql_create_chat_opened_pack() + "\nCREATE INDEX IF NOT EXISTS chat_opened_pack_at ON chat_opened_pack (updated_at);",
-          )
-        } else if !pack_legacy_wo {
-          ddl = ddl + "\nDELETE FROM chat_opened_pack;"
-        }
+        ddl = ddl + "\n" + sql_park_table_for_drain(
+          "chat_opened_pack",
+          "chat_opened_pack_was",
+          sql_create_chat_opened_pack() + "\nCREATE INDEX IF NOT EXISTS chat_opened_pack_at_v2 ON chat_opened_pack (updated_at);",
+        )
       }
       if has_edge {
-        if !edge_was {
-          ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", ["chat_opened_edge_parent", "chat_opened_edge_dirty"], sql_create_chat_opened_edge())
-        } else {
-          ddl = ddl + "\nDELETE FROM chat_opened_edge;"
-        }
-        ddl = ddl + "\n" + sql_create_chat_opened_pack_edge_triggers()
+        ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", sql_create_chat_opened_edge_parked()) +
+        "\n" + sql_create_chat_opened_pack_edge_triggers()
       }
       match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
         sql::SqlResult::Ok(_) => {
           db.verified_tables.set(CHAT_OPENED_NAMED, true)
           db.tasks_later.set("opened.layout", true)
-          if names.contains(CHAT_OPENED_PACK) && pack_legacy_wo && !pack_was { pack_rebuilt = true }
-          if !pack_missing && (!pack_legacy_wo || !pack_was) { db.verified_tables.set(CHAT_OPENED_PACK, true) }
+          if names.contains(CHAT_OPENED_PACK) && pack_legacy_wo { pack_rebuilt = true }
+          if !pack_missing { db.verified_tables.set(CHAT_OPENED_PACK, true) }
         }
         sql::SqlResult::Err(e) => if !is_transient_cache_upgrade_err(e.message) { return sql::SqlResult::Err(e) }
       }
@@ -508,28 +502,23 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   if db.verified_tables.contains(CHAT_OPENED_NAMED) && !db.verified_tables.contains(CHAT_OPENED_PACK) {
     if pack_legacy_wo && !pack_rebuilt {
-      if pack_was {
+      if pack_was || edge_was {
+        // Defer pack/edge upgrade while any previous parked pack/edge table is still draining (zero synchronous DELETE).
         db.tasks_later.set("opened.layout", true)
       } else {
-        let mut ddl = sql_park_table_for_drain(
+        // Drop `chat_opened_pack_edge_*` unconditionally before renaming `chat_opened_pack` so orphaned edge triggers
+        // when `chat_opened_edge` is absent do not make SQLite reject `ALTER TABLE ... RENAME`.
+        let mut ddl = sql_drop_chat_opened_pack_edge_triggers() + "\n" +
+        sql_park_table_for_drain(
           "chat_opened_pack",
           "chat_opened_pack_was",
-          ["chat_opened_pack_at"],
-          sql_create_chat_opened_pack() + "\nCREATE INDEX IF NOT EXISTS chat_opened_pack_at ON chat_opened_pack (updated_at);",
+          sql_create_chat_opened_pack() + "\nCREATE INDEX IF NOT EXISTS chat_opened_pack_at_v2 ON chat_opened_pack (updated_at);",
         )
         if has_edge {
-          // Drop edge triggers before renaming `chat_opened_edge` so SQLite does not rewrite them onto `chat_opened_edge_was`.
-          ddl = "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;\n" +
-          "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;\n" +
-          "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;\n" + ddl
-          if !edge_was {
-            ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", ["chat_opened_edge_parent", "chat_opened_edge_dirty"], sql_create_chat_opened_edge())
-          } else {
-            ddl = ddl + "\nDELETE FROM chat_opened_edge;"
-          }
-          ddl = ddl + "\n" + sql_create_chat_opened_pack_edge_triggers()
+          ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", sql_create_chat_opened_edge_parked()) +
+          "\n" + sql_create_chat_opened_pack_edge_triggers()
         }
-        if pack_missing { ddl = ddl + "\n" + sql_ensure_chat_opened_pack() }
+        if pack_missing { ddl = ddl + "\n" + sql_ensure_chat_opened_pack_parked() }
         match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
           sql::SqlResult::Ok(_) => {
             db.verified_tables.set(CHAT_OPENED_PACK, true)
@@ -790,16 +779,39 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
 }
 
 fn is_transient_cache_upgrade_err(msg : String) -> Bool {
+  let kind = maint_error_kind(msg)
+  if kind == "corrupt" { return false }
+  if kind == "full" || kind == "busy" { return true }
   let m = ascii_lower_preserve(msg)
-  m.contains("busy") || m.contains("locked") || m.contains("disk is full") || m.contains("sqlite_full") ||
-  m.contains("readonly") || m.contains("read-only") || m.contains("i/o error") || m.contains("ioerr") ||
-  m.contains("preempt")
+  m.contains("sqlite_readonly") || m.contains("attempt to write a readonly database") || m.contains("database is read-only") ||
+  m.contains("sqlite_ioerr") || m.contains("disk i/o error") ||
+  m.contains("sqlite_interrupt") || m.contains("preempted")
 }
 
-fn sql_create_chat_opened_edge() -> String {
+fn sql_ensure_chat_opened_named_parked() -> String {
+  sql_ensure_chat_opened_named()
+  .replace("DELETE FROM chat_opened_named;\n", "")
+  .replace("CREATE INDEX IF NOT EXISTS chat_opened_named_id ON", "CREATE INDEX IF NOT EXISTS chat_opened_named_id_v2 ON")
+}
+
+fn sql_ensure_chat_opened_pack_parked() -> String {
+  sql_ensure_chat_opened_pack()
+  .replace("DELETE FROM chat_opened_pack; DELETE FROM chat_opened_edge;\n", "")
+  .replace("CREATE INDEX IF NOT EXISTS chat_opened_pack_at ON", "CREATE INDEX IF NOT EXISTS chat_opened_pack_at_v2 ON")
+  .replace("CREATE INDEX IF NOT EXISTS chat_opened_edge_parent ON", "CREATE INDEX IF NOT EXISTS chat_opened_edge_parent_v2 ON")
+  .replace("CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty ON", "CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty_v2 ON")
+}
+
+fn sql_create_chat_opened_edge_parked() -> String {
   "CREATE TABLE IF NOT EXISTS chat_opened_edge (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_opened_edge_parent ON chat_opened_edge (parent_station, parent_id);\n" +
-  "CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty ON chat_opened_edge (parent_station, parent_id) WHERE dirty = 1;"
+  "CREATE INDEX IF NOT EXISTS chat_opened_edge_parent_v2 ON chat_opened_edge (parent_station, parent_id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty_v2 ON chat_opened_edge (parent_station, parent_id) WHERE dirty = 1;"
+}
+
+fn sql_drop_chat_opened_pack_edge_triggers() -> String {
+  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;"
 }
 
 fn sql_drop_chat_opened_named_triggers() -> String {
@@ -808,15 +820,11 @@ fn sql_drop_chat_opened_named_triggers() -> String {
   "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd_v2;\n" +
   "DROP TRIGGER IF EXISTS chat_opened_named_drop_key;\n" +
   "DROP TRIGGER IF EXISTS chat_opened_named_drop_del;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;"
+  sql_drop_chat_opened_pack_edge_triggers()
 }
 
-fn sql_park_table_for_drain(table : String, was_table : String, indexes : Array[String], create_ddl : String) -> String {
-  let mut s = ""
-  for idx in indexes { s = s + "DROP INDEX IF EXISTS " + idx + ";\n" }
-  s + "ALTER TABLE " + table + " RENAME TO " + was_table + ";\n" + create_ddl
+fn sql_park_table_for_drain(table : String, was_table : String, create_ddl : String) -> String {
+  "ALTER TABLE " + table + " RENAME TO " + was_table + ";\n" + create_ddl
 }
 
 fn table_is_empty(db : sql::Sql, q : String) -> Bool {

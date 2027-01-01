@@ -8,6 +8,10 @@ import "sql"
 import "store"
 
 extern "C" fn uob_puts(line : Ptr) -> Int = "puts"
+extern "C" fn uob_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn uob_fseek(fp : Ptr, off : Int64, whence : Int) -> Int = "fseek"
+extern "C" fn uob_ftell(fp : Ptr) -> Int64 = "ftell"
+extern "C" fn uob_fclose(fp : Ptr) -> Int = "fclose"
 
 fn uob_ok[T](res : sql::SqlResult[T], what : String) -> T {
   match res {
@@ -28,6 +32,11 @@ fn uob_text(db : sql::Sql, q : String) -> String {
   sql::col_text(uob_ok(db.all(q), q)[0], 0)
 }
 
+fn uob_count_if_exists(db : sql::Sql, table : String) -> Int {
+  if !oru_has_obj(db, "table", table) { return -1 }
+  uob_int(db, "SELECT count(*) FROM " + table)
+}
+
 fn uob_meta(db : sql::Sql, key : String) -> String {
   let rows = uob_ok(db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(key)]), "meta " + key)
   if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
@@ -38,12 +47,31 @@ fn uob_log(msg : String) -> Unit {
   let _ = unsafe { uob_puts(str_data_ptr(s)) }
 }
 
-/// Applies the production connection-scoped PRAGMAs on `sql.open` (not persisted in the DB header).
-fn uob_prod_shell(s : SqliteShell) -> shell::Shell {
+fn uob_file_bytes(path : String) -> Int64 {
+  let p = path + "\u{0}"
+  let m = "rb\u{0}"
+  let fp = unsafe { uob_fopen(str_data_ptr(p), str_data_ptr(m)) }
+  if ptr_is_null(fp) { return 0L }
+  let _ = unsafe { uob_fseek(fp, 0L, 2) }
+  let sz = unsafe { uob_ftell(fp) }
+  let _ = unsafe { uob_fclose(fp) }
+  if sz < 0L { 0L } else { sz }
+}
+
+/// Applies the production connection-scoped PRAGMAs on `sql.open` (not persisted in the DB header),
+/// and guards every write statement's SQL and bound JSON params against touching `entry_media_fill`.
+fn uob_prod_shell(s : SqliteShell, guard_fill_writes : Bool) -> shell::Shell {
   shell::Shell::stood_in(
     effect::Runtime::new(),
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if guard_fill_writes && (op == "sql.exec" || op == "sql.batch" || op == "sql.run") {
+        let raw = base_codec::json_stringify(args)
+        let is_write = op == "sql.run" || raw.contains("INSERT") || raw.contains("UPDATE") || raw.contains("DELETE") || raw.contains("REPLACE")
+        if is_write && raw.contains("entry_media_fill") {
+          panic("upgrade_open_budget: forbidden write referencing entry_media_fill (op=" + op + "): " + raw)
+        }
+      }
       let res = s.answer(op, args)
       if op == "sql.open" && res is shell::AskResult::Ok(info) {
         guard id_arg(info) is Some(id) else { panic("upgrade_open_budget: missing connection id") }
@@ -76,12 +104,15 @@ fn uob_configure_wal(db : sql::Sql) -> Unit {
 }
 
 test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_opened_named/pack DROP TABLE storms" {
+  let pre_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
   let dir = clb_mk_wal_dir("uob-wal")
   let path = dir + "/account.db"
+  let wal_path = path + "-wal"
   let s_seed = SqliteShell::new(effect::Runtime::new())
   seed_empty_account_file(path)
   s_seed.keep_wal_file("uob-seed", path)
-  let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed), "uob-seed"), "seed open").db
+  let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed, false), "uob-seed"), "seed open").db
   uob_configure_wal(seed)
 
   // Downgrade chat_opened_named and chat_opened_pack back to legacy WITHOUT ROWID tables with triggers.
@@ -118,24 +149,32 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   uob_ok(seed.exec("COMMIT"), "commit seed")
   uob_must(uob_int(seed, "SELECT count(*) FROM entry_media") == 400, "seeded 400 entry_media rows")
 
-  // Simulate #19065 trigger-text drift (triggers still exist in sqlite_master; only SQL text changed).
-  uob_ok(seed.exec("DROP TRIGGER entry_media_put; CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; END"), "drift media_put")
-  uob_ok(seed.exec("DROP TRIGGER entry_media_set; CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; END"), "drift media_set")
+  // Simulate exact pre-#19065 trigger-text drift (whitelisted compatible legacy definitions).
+  uob_ok(seed.exec("DROP TRIGGER entry_media_put"), "drop media_put")
+  uob_ok(seed.exec(pre_put), "seed pre-19065 media_put")
+  uob_ok(seed.exec("DROP TRIGGER entry_media_set"), "drop media_set")
+  uob_ok(seed.exec(pre_set), "seed pre-19065 media_set")
   let _ = uob_ok(seed.all("PRAGMA wal_checkpoint(TRUNCATE)"), "checkpoint seed")
   seed.close()
   s_seed.dispose()
 
-  // Cold open on the real 4 KiB WAL file with production connection PRAGMAs.
+  let wal_before = uob_file_bytes(wal_path)
+
+  // Cold open on the real 4 KiB WAL file with production connection PRAGMAs and params guard.
   let s_open = SqliteShell::new(effect::Runtime::new())
   s_open.keep_wal_file("uob-open", path)
   let t0 = clock_monotonic_us()
-  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open), "uob-open"), "cold upgrade open").db
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-open"), "cold upgrade open").db
   let open_us = clock_monotonic_us() - t0
   let open_ms = open_us / 1000L
   let open_sql_count = s_open.ran.length()
+  let open_changes = uob_int(db, "SELECT total_changes()")
+  let wal_open_bytes = uob_file_bytes(wal_path) - wal_before
   let freelist_after_open = uob_int(db, "PRAGMA freelist_count")
 
-  // Deterministic structural assertions: zero synchronous DROP TABLE of live caches, zero backfill reset.
+  // Deterministic structural assertions: zero synchronous DROP TABLE of live caches, zero DML row writes on open.
+  uob_must(open_changes == 0, "cold upgrade open performed 0 DML row changes, got " + open_changes.to_string())
+  uob_must(wal_open_bytes <= 262144L, "cold upgrade open WAL growth exceeded 256 KB: " + wal_open_bytes.to_string() + " B")
   for i in 0..<s_open.ran.length() {
     let q = s_open.ran[i]
     for tbl in ["chat_opened_named", "chat_opened_pack", "chat_opened_edge", "entry_media"] {
@@ -161,18 +200,24 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_pack") == 0, "live pack empty")
   uob_must(db.tasks_later.contains("opened.layout"), "opened.layout queued")
   oru_check_all_objects(db, "budget gate open")
-  // Deterministic page-churn gate: old synchronous DROP freed ~1,498 pages (5.85 MB); park-and-rename frees ~12 pages.
+  // Deterministic page-churn gate: old synchronous DROP freed ~1,498 pages (5.85 MB); park-and-rename frees ~0-12 pages.
   uob_must(freelist_after_open < 100, "freelist after open stayed bounded: " + freelist_after_open.to_string())
   // Deterministic SQL-count gate avoids shared-runner wall-clock flake (open_ms is logged for tracking).
   uob_must(open_sql_count <= 32, "cold upgrade open ran too many statements: " + open_sql_count.to_string())
 
-  // Incremental background drain via maint_opened_layout uses range-prefix deletes (never IN (SELECT ...)).
+  // Incremental background drain via maint_opened_layout uses range-prefix deletes and obeys per-step caps.
   let drain_from = s_open.ran.length()
   let mut steps = 0
   let mut max_step_us = 0L
+  let mut max_named_delta = 0
+  let mut max_pack_delta = 0
+  let mut max_edge_delta = 0
   let drain_t0 = clock_monotonic_us()
   while steps < 100 {
     steps += 1
+    let n_before = uob_count_if_exists(db, "chat_opened_named_was")
+    let p_before = uob_count_if_exists(db, "chat_opened_pack_was")
+    let e_before = uob_count_if_exists(db, "chat_opened_edge_was")
     let st0 = clock_monotonic_us()
     let more = match store::maint_opened_layout(db, None, 64) {
       store::MaintStepped::More(m) => m
@@ -182,6 +227,27 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
     }
     let dt = clock_monotonic_us() - st0
     if dt > max_step_us { max_step_us = dt }
+    let n_after = uob_count_if_exists(db, "chat_opened_named_was")
+    let p_after = uob_count_if_exists(db, "chat_opened_pack_was")
+    let e_after = uob_count_if_exists(db, "chat_opened_edge_was")
+    if n_before >= 0 {
+      let nd = if n_after < 0 { n_before } else { n_before - n_after }
+      uob_must(nd <= 64, "named_was step delta exceeded 64: " + nd.to_string())
+      if n_after < 0 { uob_must(n_before < 64, "named_was dropped with >= 64 rows: " + n_before.to_string()) }
+      if nd > max_named_delta { max_named_delta = nd }
+    }
+    if p_before >= 0 {
+      let pd = if p_after < 0 { p_before } else { p_before - p_after }
+      uob_must(pd <= 4, "pack_was step delta exceeded 4: " + pd.to_string())
+      if p_after < 0 { uob_must(p_before < 4, "pack_was dropped with >= 4 rows: " + p_before.to_string()) }
+      if pd > max_pack_delta { max_pack_delta = pd }
+    }
+    if e_before >= 0 {
+      let ed = if e_after < 0 { e_before } else { e_before - e_after }
+      uob_must(ed <= 256, "edge_was step delta exceeded 256: " + ed.to_string())
+      if e_after < 0 { uob_must(e_before < 256, "edge_was dropped with >= 256 rows: " + e_before.to_string()) }
+      if ed > max_edge_delta { max_edge_delta = ed }
+    }
     if !more { break }
   }
   let drain_ms = (clock_monotonic_us() - drain_t0) / 1000L
@@ -206,7 +272,7 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   let s_two = SqliteShell::new(effect::Runtime::new())
   s_two.keep_wal_file("uob-two", path)
   let t2 = clock_monotonic_us()
-  let db2 = uob_ok(store::open_account_db(uob_prod_shell(s_two), "uob-two"), "second cold open").db
+  let db2 = uob_ok(store::open_account_db(uob_prod_shell(s_two, true), "uob-two"), "second cold open").db
   let open2_ms = (clock_monotonic_us() - t2) / 1000L
   uob_must(uob_int(db2, "PRAGMA schema_version") == sv1, "second open schema_version unchanged")
   uob_must(uob_int(db2, "SELECT total_changes()") == 0, "second open 0 row writes")
@@ -216,5 +282,5 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   db2.close()
   s_two.dispose()
   clb_rm_wal(dir, path)
-  uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " freelist_drain=" + freelist_after_drain.to_string())
+  uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_changes=" + open_changes.to_string() + " wal_open_kb=" + (wal_open_bytes / 1024L).to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " max_delta=" + max_named_delta.to_string() + "/" + max_pack_delta.to_string() + "/" + max_edge_delta.to_string() + " freelist_drain=" + freelist_after_drain.to_string())
 }

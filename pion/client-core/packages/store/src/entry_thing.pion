@@ -14,6 +14,7 @@ fn entry_thing_spec() -> EntryCompanionSpec {
     ready_key: ENTRY_THING_READY,
     fill_key: ENTRY_THING_FILL_KEY,
     defs: entry_thing_defs(),
+    compat_triggers: [],
     pred: ENTRY_THING_PRED,
     insert_cols: "(station, thread, n)",
     select_cols: "station, thread, n",
