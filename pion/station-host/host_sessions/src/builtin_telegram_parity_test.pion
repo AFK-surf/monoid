@@ -511,7 +511,7 @@ test "builtin telegram parity: delete drains driver before media delete; move-pa
   tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "non-empty spool preserves media dir")
 
   // Permanent delete waits for running driver to drain before deleting media dir (P2-8).
-  plugin_inbound_spool_remove(d, TGDIFF_WS, "tg-mc")
+  tgp_ck(plugin_inbound_spool_remove(d, TGDIFF_WS, "tg-mc").is_ok(), "remove spool")
   let d_run = mk_test_tg_run(850L, "tg-mc", mdir, inbox=Some(host_plugins::ConnectInbox::new()))
   BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-mc", d_run) })
   let saw_cancel : Channel[Bool] = Channel::new(1)

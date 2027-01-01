@@ -717,3 +717,138 @@ test "C3b-2 R2: claimed synthetic thread_ts never leaks to plugin on post/edit/t
   pcv2_ck(!got.contains("@") && !got.contains("lin@example.com"), "no @ or email in outbound thread_id")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "connect v2: reaction rejected with unsupported_event in plugin_v2_deliver_event" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let react_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat",
+    instance_id: "inst-r",
+    ws: "ws_r",
+    event_type: "reaction",
+    author: "plugin:acme.chat:u-1",
+    payload: proto::obj([("type", proto::js("reaction")), ("channel", proto::js("room-1")), ("messageId", proto::js("m-1")), ("emoji", proto::js("+1"))]),
+    ts: "p-r1",
+  }
+  match plugin_v2_deliver_event(react_ev, true, "", "inst-r", 0L, 0, inbound, stop, stop) {
+    Err((code, _)) => pcv2_ck(code == "unsupported_event", "expected unsupported_event, got " + code)
+    Ok(_) => panic("reaction must never be silently accepted and dropped")
+  }
+}
+
+test "connect v2: 32-combination truth table guarantees exactly 1 receiver for all 4 built-in platforms" {
+  let platforms : Array[(Int, String)] = [(0, "telegram"), (1, "weixin"), (2, "slack"), (3, "feishu")]
+  let mut checked = 0
+  for p in platforms {
+    let (idx, name) = p
+    for toggle_i in 0..<2 {
+      let toggle = toggle_i == 1
+      for plane_i in 0..<2 {
+        let has_plane = plane_i == 1
+        for plugins_i in 0..<2 {
+          let has_plugins = plugins_i == 1
+          let started = plugin_connects_will_start(has_plane, has_plugins)
+          let suppressed = active_plugin_handled_kinds(
+            started,
+            idx == 0 && toggle,
+            idx == 1 && toggle,
+            idx == 2 && toggle,
+            idx == 3 && toggle,
+          )
+          let plugin_receives = started && toggle
+          let native_receives = !suppressed.contains(name)
+          let receivers = (if plugin_receives { 1 } else { 0 }) + (if native_receives { 1 } else { 0 })
+          pcv2_ck(receivers == 1, name + " toggle=" + toggle_i.to_string() + " plane=" + plane_i.to_string() + " plugins=" + plugins_i.to_string() + " receivers=" + receivers.to_string())
+          checked = checked + 1
+        }
+      }
+    }
+  }
+  pcv2_ck(checked == 32, "expected 32 combinations, checked " + checked.to_string())
+}
+
+test "connect v2: sync card.answered respects <3s window on full 64-item queue and maps Dropped cleanly" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  // 1) Full 64-item queue: deadline starts BEFORE enqueueing, so delivery fails in <3s (2.5s window).
+  let full_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  for i in 0..<64 {
+    let filler = host_connects::ConnectInboundEvent::{
+      kind: "message", connect_id: "disc-1", workspace: "ws_d", surface: "plugin:monoid.connect.discord",
+      channel: "ch-1", thread_ts: "th-1", message_ts: "m-" + i.to_string(),
+      author: "u1", text: "fill", attachments: None, is_mention: false,
+      bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
+      ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+      card_choices: [],
+    }
+    pcv2_ck(full_in.try_send(move filler) is Ok(true), "fill queue slot " + i.to_string())
+  }
+  let card_ev = host_plugins::ConnectEvent::{
+    plugin: "monoid.connect.discord", instance_id: "disc-1", ws: "ws_d", event_type: "card.answered",
+    author: "plugin:monoid.connect.discord:u1",
+    payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("ch-1")), ("externalUid", proto::js("u1")), ("cardId", proto::js("c-1")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
+    ts: "p-c1",
+  }
+  let t0 = clock_monotonic_us() / 1000L
+  match plugin_v2_deliver_event(card_ev, true, "", "disc-1", 0L, 0, full_in, stop, stop, connect_kind="discord") {
+    Err((code, msg)) => pcv2_ck(code == "delivery_failed" && msg.contains("timed out"), "expected timeout, got " + code + ": " + msg)
+    Ok(_) => panic("full queue card must time out, not succeed")
+  }
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  pcv2_ck(elapsed >= 2300L && elapsed < 3000L, "sync card enqueue+ack wait must stay under 3000ms, got " + elapsed.to_string() + "ms")
+
+  // 2) Stale/closed card click returning InboundAck::Dropped surfaces delivery_dropped (never Ok/check).
+  let drop_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      match drop_in.recv_timeout(2000L) {
+        Ok(Some(e)) => match e.ack {
+          Some(ch) => { let _ = ch.send(host_connects::InboundAck::Dropped) }
+          None => ()
+        }
+        _ => ()
+      }
+    })
+    match plugin_v2_deliver_event(card_ev, true, "", "disc-1", 0L, 0, drop_in, stop, stop, connect_kind="discord") {
+      Err((code, msg)) => pcv2_ck(code == "delivery_dropped" && msg.contains("card unavailable"), "expected card delivery_dropped, got " + code + ": " + msg)
+      Ok(_) => panic("Dropped card ack must not return Ok")
+    }
+  })
+}
+
+test "connect v2: duplicate (pluginId, botId) with different secretRef rejected 409 on add and patch" {
+  let asker = asker_as("owner", "ws_dup", "ws_dup")
+  let cfg : Array[(String, base_codec::Json)] = [
+    ("profiles", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("enabled", base_codec::json_bool(true))])])),
+  ]
+  let mk_bot = fn(pid : String, bid : String, sref : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("plugin")),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ("plugin", base_codec::json_obj([
+        ("pluginId", base_codec::json_str(pid)),
+        ("botId", base_codec::json_str(bid)),
+        ("secretRef", base_codec::json_str(sref)),
+      ])),
+    ])
+  }
+  pcv2_ck(put_new_connect(cfg, asker, "bot-one", mk_bot("acme.echo", "same-bot", "sec-1")) is Ok(_), "first bot accepted")
+  match put_new_connect(cfg, asker, "bot-two", mk_bot("acme.echo", "same-bot", "sec-2")) {
+    Err(r) => pcv2_ck(r.status == 409 && r.words.contains("same-bot"), "add duplicate bot must 409: " + r.words)
+    Ok(_) => panic("duplicate (pluginId, botId) with different secretRef must be rejected")
+  }
+  // Different botId succeeds, then patching it to collide with bot-one's botId fails 409.
+  pcv2_ck(put_new_connect(cfg, asker, "bot-two", mk_bot("acme.echo", "other-bot", "sec-2")) is Ok(_), "distinct bot accepted")
+  let patch_dup = base_codec::json_obj([
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.echo")),
+      ("botId", base_codec::json_str("same-bot")),
+      ("secretRef", base_codec::json_str("sec-3")),
+    ])),
+  ])
+  match patch_connect(cfg, asker, "bot-two", patch_dup, true) {
+    Err(r) => pcv2_ck(r.status == 409 && r.words.contains("same-bot"), "patch duplicate bot must 409: " + r.words)
+    Ok(_) => panic("patch colliding on (pluginId, botId) with different secretRef must be rejected")
+  }
+}

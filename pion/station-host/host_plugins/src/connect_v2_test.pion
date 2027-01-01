@@ -1612,3 +1612,70 @@ test "connect v2: PostSlot abandon-before-start and wait-after-begin concurrency
     }
   }
 }
+
+test "connect v2: verify/post/media contract validation and reaction unsupported_event" (w : World) {
+  station_sys::set_world(w)
+  set_station_alpha_for_test(Some(true))
+  let c = TestClock::{ now: 1000L }
+  let vnet = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  // 1) connect_verify rejects {"ok":true,"botId":42} and accepts {"ok":true,"botId":"b-42"}.
+  let bad_v_wasm = cv2_wasm([
+    (proto::OP_CONNECT_VERIFY, "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":42}}"),
+  ])
+  let bad_v_sha = crypto::sha256_hex(bad_v_wasm)
+  let bad_v_data = temp_data("cv2-ver-bad")
+  cv2_install_plugin(bad_v_data, cv2_manifest_json(bad_v_sha), bad_v_wasm)
+  match PluginTools::new(bad_v_data, SyncBox::new()).connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) {
+    Err(e) => ck(e.contains("botId") && e.contains("must be a string"), "unexpected verify error: " + e)
+    Ok(j) => panic("expected numeric botId rejection, got: " + proto::json_text(j))
+  }
+  let ok_v_wasm = cv2_wasm([
+    (proto::OP_CONNECT_VERIFY, "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"b-42\",\"botName\":\"Bot\"}}"),
+  ])
+  let ok_v_sha = crypto::sha256_hex(ok_v_wasm)
+  let ok_v_data = temp_data("cv2-ver-ok")
+  cv2_install_plugin(ok_v_data, cv2_manifest_json(ok_v_sha), ok_v_wasm)
+  match PluginTools::new(ok_v_data, SyncBox::new()).connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) {
+    Ok(j) => ck(proto::jstr_or(j, "botId", "") == "b-42", "valid verify accepted")
+    Err(e) => panic("valid verify rejected: " + e)
+  }
+  set_station_alpha_for_test(None)
+
+  // 2) post & media contract checks reject malformed shapes and accept valid shapes.
+  ck(proto::check_connect_post_result(proto::obj([("messageId", proto::js("m-1")), ("threadId", proto::js("t-1"))])) is Ok(("m-1", "t-1")), "valid post ok")
+  ck(proto::check_connect_post_result(proto::obj([("messageId", proto::Json::Int(7L))])) is Err(_), "numeric post messageId rejected")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("h-1")), ("size", proto::Json::Int(5L)), ("contentType", proto::js("image/png"))]), 1024L) is Ok(("h-1", 5L, "", "image/png")), "valid media ok")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("")), ("size", proto::Json::Int(5L))]), 1024L) is Err(_), "empty mediaHandle rejected")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("h-1")), ("size", proto::Json::Int(2048L))]), 1024L) is Err(_), "oversize media rejected")
+
+  // 3) perform_connect_event explicitly rejects `reaction` with `unsupported_event`.
+  let react_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"reaction\",\"channel\":\"room-1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"emoji\":\"+1\",\"action\":\"add\"}}"
+  let react_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + react_eff + "],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let react_sha = crypto::sha256_hex(react_wasm)
+  let react_m = cv2_parse_manifest(cv2_manifest_json(react_sha))
+  let mut delivered = 0
+  let dr = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-react"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    react_m,
+    react_sha,
+    react_wasm,
+    FakeWire::new().wire(),
+    cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_event=Some(fn(_ev) { delivered = delivered + 1; Ok(()) }),
+  )
+  match dr.perform_connect_event(1L, proto::obj([("type", proto::js("reaction")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u1")), ("messageId", proto::js("m1")), ("emoji", proto::js("+1")), ("action", proto::js("add"))])) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "unsupported_event", "expected unsupported_event, got " + code)
+    _ => panic("reaction must return Failed(unsupported_event)")
+  }
+  ck(delivered == 0, "reaction must never reach on_event")
+}

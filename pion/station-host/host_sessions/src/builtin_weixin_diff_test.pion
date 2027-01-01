@@ -1371,7 +1371,7 @@ test "builtin_weixin_rebind_guards_post_media_and_send" (w : World) {
   wxdiff_clear_env()
 }
 
-fn wxdiff_backlog_body() -> String {
+fn wxdiff_backlog_body(aes_key_b64~ : String = "MDEyMzQ1Njc4OWFiY2RlZg==") -> String {
   let long_cjk = "这是一段用于测试微信内置插件两百条积压消息的中文长文本内容，包含标点符号和连续文字。"
   let sb = StringBuilder::new()
   sb.write_string("{\"ret\":0,\"get_updates_buf\":\"cur-backlog-260\",\"msgs\":[")
@@ -1394,7 +1394,9 @@ fn wxdiff_backlog_body() -> String {
     sb.write_string(i.to_string())
     sb.write_string("\",\"item_list\":[{\"type\":2,\"image_item\":{\"hd_size\":4096,\"media\":{\"full_url\":\"https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=eqp-")
     sb.write_string(i.to_string())
-    sb.write_string("\",\"aes_key\":\"MDEyMzQ1Njc4OWFiY2RlZg==\"}}}]}")
+    sb.write_string("\",\"aes_key\":\"")
+    sb.write_string(aes_key_b64)
+    sb.write_string("\"}}}]}")
   }
   sb.write_string("]}")
   sb.to_string()
@@ -1421,7 +1423,15 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
   }), "seed weixin-state.json")
   let media_dir = data + "/media"
   wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
-  let body = wxdiff_backlog_body()
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let key = wxdiff_hex_decode(key_hex)
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let plaintext = "backlog-decrypted-image-payload-200x60!".to_bytes()
+  let cipher = match station_connects::weixin_aes_ecb_encrypt(key, plaintext) {
+    Ok(c) => c
+    Err(e) => panic("encrypt backlog media: " + e)
+  }
+  let body = wxdiff_backlog_body(aes_key_b64=aes_key_b64)
   io_eprintln(w, "BACKLOG_BENCH payload_bytes=" + body.length().to_string())
   let m = match builtin_wx_manifest_for(cfg) {
     Ok(mm) => mm
@@ -1430,9 +1440,14 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
   wxdiff_ck(m.limits.fuel_per_call == 100000000L, "fuelPerCall=100M")
   wxdiff_ck(m.limits.max_async_steps == 16L, "maxAsyncSteps=16")
   let got_ids : Mutex[Array[String]] = Mutex::new([])
+  let got_refs : Mutex[Array[String]] = Mutex::new([])
   let got_media : AtomicInt = AtomicInt::new(0)
   let said_logs : Mutex[Array[String]] = Mutex::new([])
   let stop = host_runtime::CancelToken::new()
+  let standin = wxdiff_standin_new()
+  let standin_stop = host_runtime::CancelToken::new()
+  let cipher_imm = cipher.to_imm()
+  standin.download_cipher.with_lock(fn(b) { b.raw = cipher_imm })
   let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
   let inbox = host_plugins::ConnectInbox::new()
   let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
@@ -1440,7 +1455,11 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
   let wake = host_runtime::subscribe(stop)
   let poll_sent = AtomicInt::new(0)
   let body_imm = body.to_bytes().to_imm()
+  let mut standin_port = 0
   scope(w, fn(s : Scope) -> Unit {
+    standin_port = wxdiff_start_standin(w, s, standin, standin_stop)
+    let base = "http://127.0.0.1:" + standin_port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
     spawn(s, fn() -> Unit {
       while let Some(job) = async_ch.recv() {
         let n = poll_sent.fetch_add(1) + 1
@@ -1495,8 +1514,11 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
         if ev.event_type == "message" {
           let mid = proto::jstr_or(ev.payload, "messageId", "")
           got_ids.with_lock(fn(xs) { xs.push(mid) })
-          if proto::jarr(ev.payload, "attachments").length() > 0 {
+          let atts = proto::jarr(ev.payload, "attachments")
+          if atts.length() > 0 {
             let _ = got_media.fetch_add(1)
+            let r = proto::jstr_or(atts[0], "ref", "")
+            got_refs.with_lock(fn(xs) { xs.push(r) })
           }
         } else if ev.event_type == "status" {
           io_eprintln(w, "BACKLOG_STATUS state=" + proto::jstr_or(ev.payload, "state", "") + " detail=" + proto::jstr_or(ev.payload, "detail", ""))
@@ -1545,7 +1567,6 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
       let cur = match host_connects::read_weixin_state(data, cfg) { Some(st) => st.cursor; None => "" }
       let n_said = said_logs.with_lock(fn(xs) { xs.length() })
       if (n_got >= 260 && cur == "cur-backlog-260") || n_said > 0 {
-        // Give one brief moment for state save or extra logs
         if cur == "cur-backlog-260" || n_said > 0 { break }
       }
       let _ = wait_ch.recv_timeout(25L)
@@ -1561,9 +1582,127 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
     let _ = done_driver.recv_timeout(5000L)
     wxdiff_ck(final_got == 260, "expected 260 messages, got " + final_got.to_string() + " cursor=" + final_cur + " logs=" + logs)
     wxdiff_ck(final_media == 60, "expected 60 media messages, got " + final_media.to_string())
+    // Exact per-ID order and dedup check (`txt-0..199`, `img-0..59`).
+    got_ids.with_lock(fn(xs) {
+      for i in 0..<200 {
+        wxdiff_ck(xs[i] == "txt-" + i.to_string(), "order mismatch at " + i.to_string() + ": " + xs[i])
+      }
+      for i in 0..<60 {
+        wxdiff_ck(xs[200 + i] == "img-" + i.to_string(), "media order mismatch at " + i.to_string() + ": " + xs[200 + i])
+      }
+    })
+    // Verify all 60 media attachments are genuinely fetched & decrypted via the stand-in CDN.
+    let refs = got_refs.with_lock(fn(xs) { xs.copy() })
+    wxdiff_ck(refs.length() == 60, "expected 60 media refs")
+    let dl_hooks = host_plugins::disk_media_hooks(media_dir)
+    let mhook = builtin_wx_media_hook(cfg, dl_hooks, data=data)
+    let dl_stop = host_runtime::CancelToken::new()
+    for i in 0..<60 {
+      let eqp = "eqp-" + i.to_string()
+      wxdiff_ck(refs[i].starts_with("weixin-cdn://"), "expected weixin-cdn:// ref at img-" + i.to_string() + ": " + refs[i])
+      let decoded = match base_codec::base64_decode(refs[i].slice(13, refs[i].length())) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      wxdiff_ck(decoded.contains(eqp), "decoded media ref missing " + eqp + ": " + decoded)
+      let r = station_connects::build_weixin_cdn_url(base + "/c2c/download?encrypted_query_param=" + eqp, eqp, "", key_hex)
+      wxdiff_ck(r != "", "empty media ref at img-" + i.to_string())
+      let dl_req = proto::ConnectHttpReq::{
+        method: "GET",
+        url: base + "/c2c/download",
+        headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: r }],
+        body: "",
+        secret_ref: "",
+        body_encoding: proto::BODY_UTF8,
+        timeout_ms: 15000L,
+        body_file: None,
+        response_mode: "stage_media",
+      }
+      match mhook(i.to_int64() + 1L, dl_req, 1024L * 1024L, clock_monotonic_us() / 1000L + 15000L, dl_stop) {
+        Some(proto::AsyncResult::MediaStaged(_, 200, _, h, sz, _, _)) => {
+          wxdiff_ck(sz == plaintext.length().to_int64(), "media size mismatch at img-" + i.to_string())
+          let got_b = station_sys::read_file_strict(media_dir + "/" + h).unwrap_or(Bytes::new(0))
+          wxdiff_ck(got_b == plaintext, "decrypted media mismatch at img-" + i.to_string() + " handle=" + h)
+        }
+        Some(proto::AsyncResult::Failed(_, code, msg)) => wxdiff_ck(false, "media download failed at img-" + i.to_string() + ": " + code + " " + msg)
+        Some(_) => wxdiff_ck(false, "media download unexpected AsyncResult at img-" + i.to_string())
+        None => wxdiff_ck(false, "media download returned None at img-" + i.to_string())
+      }
+    }
     wxdiff_ck(final_cur == "cur-backlog-260", "expected cursor cur-backlog-260, got " + final_cur)
     wxdiff_ck(logs == "", "expected clean logs without max_async_steps or OOF, got: " + logs)
+
+    // 1) Same-binding restart zero-dup check: replay same 260 msgs under bind-1 -> 0 duplicates.
+    let dup_count = AtomicInt::new(0)
+    let stop2 = host_runtime::CancelToken::new()
+    let async2 : Channel[host_plugins::AsyncHttpJob] = Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
+    let inbox2 = host_plugins::ConnectInbox::new()
+    let done2 : Channel[Bool] = Channel::new(1)
+    let poll2 = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      while let Some(job) = async2.recv() {
+        let n = poll2.fetch_add(1) + 1
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          if n == 1 {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], body_imm.to_bytes().to_string()))
+          } else {
+            let wc : Channel[Bool] = Channel::new(1)
+            let dl = clock_monotonic_us() / 1000L + 3000L
+            while !host_runtime::cancelled(stop2) && clock_monotonic_us() / 1000L < dl { let _ = wc.recv_timeout(20L) }
+            replies.push(proto::AsyncResult::Failed(req.id, "cancelled", "stop"))
+          }
+        }
+        if !host_runtime::cancelled(stop2) { host_plugins::finish_async_http_job(job, replies, [].to_imm()) }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let dcfg = wxdiff_cfg("ws-1", cid)
+      let dm = match builtin_wx_manifest_for(dcfg) { Ok(mm) => mm; Err(e) => panic("manifest2: " + e) }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(host, _ms) { if station_connects::is_trusted_ilink_host(host) { Ok(["101.226.134.1"]) } else { Err("untrusted") } },
+        send: fn(_ask, _ms) { Err("unexpected sync send") },
+      }
+      let env = host_plugins::CallEnv::{
+        secret: fn(_pid, key, host) {
+          if key == "bot_token" && station_connects::is_trusted_ilink_host(host) {
+            Ok(host_plugins::Secret::{ value: dcfg.weixin_bot_token.trim(), active: fn() { !host_runtime::cancelled(stop2) } })
+          } else { Err(proto::policy_err("secret_unavailable", "no secret")) }
+        },
+        net, stop: stop2, now_ms: clock_monotonic_us() / 1000L, clock: fn() { clock_monotonic_us() / 1000L },
+      }
+      let media_hooks = host_plugins::disk_media_hooks(media_dir)
+      let wire = host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _dl) { Err(proto::policy_err("ws_disabled", "http_poll")) }, send: fn(_c, _p, _b) { Err("ws_disabled") }, close: fn(_c) { () } }
+      let d2 = host_plugins::ConnectDriver::new(
+        tools, dcfg.workspace, BUILTIN_WX_PLUGIN_ID, dm, host_connects::BUILTIN_WX_WASM_SHA256,
+        wasm_imm.to_bytes(), wire, env, fn(_m) { () },
+        instance_id=dcfg.id, config=builtin_wx_config(dcfg),
+        on_event=Some(fn(ev) { if ev.event_type == "message" { let _ = dup_count.fetch_add(1) }; Ok(()) }),
+        media=Some(media_hooks), async_transport=Some(async2), async_wake=-1, media_dir=media_dir,
+        enforce_emit_rate_limit=false, kv_hook=Some(builtin_wx_kv_hook(data, dcfg)),
+        media_hook=Some(builtin_wx_media_hook(dcfg, media_hooks, data=data)),
+      )
+      let drained : Channel[String] = Channel::new(1)
+      d2.run(inbox2, stop2, drained)
+      async2.close()
+      let _ = done2.send(true)
+    })
+    let dl2 = clock_monotonic_us() / 1000L + 3000L
+    while poll2.load() < 2 && clock_monotonic_us() / 1000L < dl2 { let _ = wait_ch.recv_timeout(20L) }
+    host_runtime::cancel(stop2)
+    inbox2.nudge()
+    async2.close()
+    let _ = done2.recv_timeout(5000L)
+    wxdiff_ck(dup_count.load() == 0, "restart under same binding must emit 0 duplicates on replay, got " + dup_count.load().to_string())
+
+    // 2) Rebind isolation check: bind-2 must reject bind-1's thread (zero cross-send).
+    let cfg_rebound = host_connects::LiveConnectConfig::{ ..wxdiff_cfg("ws-1", cid), weixin_binding_id: "bind-2" }
+    wxdiff_ck(host_connects::weixin_assert_thread_binding(cfg_rebound, "user@im.wechat", "user@im.wechat.bind-1") is Err(_), "bind-2 must reject bind-1 thread (zero cross-send)")
+    wxdiff_ck(host_connects::read_weixin_state(data, cfg_rebound) is Some(st2) && st2.threads.length() == 0 && st2.context_tokens.length() == 0, "bind-2 state isolated from bind-1")
+    wxdiff_stop_standin(w, standin_stop, standin_port)
   })
+  wxdiff_clear_env()
   if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
 }
 
@@ -2120,6 +2259,88 @@ test "builtin_weixin_notifystop_blackhole_drains_within_stop_budget" (w : World)
     wxdiff_ck(elapsed_ms < host_plugins::STOP_BUDGET_MS, "drain elapsed " + elapsed_ms.to_string() + "ms must stay under STOP_BUDGET_MS=" + host_plugins::STOP_BUDGET_MS.to_string())
 
     BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, standin_stop, port)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin: single markdown filter preserves nested fences and rebind skips typing" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("md-typing")
+  let cid = "wx-md"
+  wxdiff_write_cfg(data, cid)
+  let cfg = wxdiff_cfg("ws-1", cid)
+  wxdiff_ck(host_connects::save_weixin_state(data, cfg, host_connects::WeixinBindingState::{
+    cursor: "cur-0",
+    seen_ids: [],
+    context_tokens: [("user@im.wechat", "ctx-md")],
+    threads: [("user@im.wechat", "user@im.wechat.bind-1")],
+  }), "seed state")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+
+  let standin = wxdiff_standin_new()
+  let standin_stop = host_runtime::CancelToken::new()
+  let driver_stop = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, standin_stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinConnectRun::{
+      connect_id: cid, gen: 997L, config_hash: "fp-md", media_dir,
+      stop: driver_stop, ended: done_driver, inbox: Mutex::new(Some(inbox)),
+      connected: AtomicInt::new(0),
+    }
+    BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, driver_stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let wc : Channel[Bool] = Channel::new(1)
+    let dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < dl { let _ = wc.recv_timeout(20L) }
+
+    // 1) Fenced code block containing markdown heading & image stays intact when host passes raw body once
+    //    (4-backtick outer fence parsing belongs to connect_weixin.wasm in a separate Wasm PR).
+    let fenced = "```md\n##### kept\n![alt](https://example.com/a.png)\n```"
+    let out1 = weixin_plugin_post_outcome(cid, "user@im.wechat", fenced, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(out1.error == "", "fenced markdown post ok: " + out1.error)
+    // Large >3800-char indented code block sent raw by host so wasm splits once & preserves indent on chunk 2.
+    let big_sb = StringBuilder::new()
+    big_sb.write_string("```py\n")
+    for i in 0..<220 {
+      big_sb.write_string("    line_")
+      big_sb.write_string(i.to_string())
+      big_sb.write_string(" = \"0123456789abcdef\"\n")
+    }
+    big_sb.write_string("```")
+    let big = big_sb.to_string()
+    let out2 = weixin_plugin_post_outcome(cid, "user@im.wechat", big, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(out2.error == "", "big code block post ok: " + out2.error)
+    wxdiff_ck(out2.delivered_text_body == big, "host passed raw big code block once without pre-filtering/splitting")
+
+    // 2) Stale binding thread skips typing and returns true (no typing sent, no native fallback).
+    let stale_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-OLD")
+    wxdiff_ck(stale_handled, "stale binding must still return true to block native fallback")
+    let typing_n = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
+    wxdiff_ck(typing_n == 0, "stale binding must not emit sendtyping, got " + typing_n.to_string())
+
+    let sent = standin.sent_bodies.with_lock(fn(xs) { xs.join("\n---\n") })
+    wxdiff_ck(sent.contains("##### kept") && sent.contains("![alt](https://example.com/a.png)"), "single markdown filter must preserve fenced code block contents: " + sent)
+    wxdiff_ck(sent.contains("    line_210 ="), "chunk 2 preserved 4-space indent: " + sent)
+
+    BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove(cid) })
+    host_runtime::cancel(driver_stop)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(5000L)
     wxdiff_stop_standin(w, standin_stop, port)
   })
   wxdiff_clear_env()

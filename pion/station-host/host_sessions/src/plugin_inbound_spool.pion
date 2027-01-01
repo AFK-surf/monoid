@@ -38,6 +38,8 @@ import "station_sys"
 pub let PLUGIN_SPOOL_LANE_CAP : Int = 64
 pub let PLUGIN_SPOOL_TOTAL_CAP : Int = 512
 pub let PLUGIN_SPOOL_MAX_ACTIVE_LANES : Int = 16
+pub let PLUGIN_SPOOL_SLOW_LANE_CAP : Int = 14
+pub let PLUGIN_SPOOL_FAST_OVERFLOW : Int = 2
 let PLUGIN_SPOOL_ACK_WAIT_MS : Int64 = 30000L
 
 fn default_spool_retry_ms() -> Array[Int64] {
@@ -322,9 +324,17 @@ pub fn plugin_inbound_spool_state(data : String, ws : String, connect_id : Strin
 }
 
 /// Removes `(ws, connect_id)`'s spool file when a connect is deleted.
-pub fn plugin_inbound_spool_remove(data : String, ws : String, connect_id : String) -> Unit {
-  if data == "" || ws == "" || connect_id == "" { return }
-  let _ = station_sys::unlink(plugin_inbound_spool_path(data, ws, connect_id))
+/// Treats `ENOENT` (`-2`) as success and returns `Err` on real I/O failures.
+pub fn plugin_inbound_spool_remove(data : String, ws : String, connect_id : String) -> Result[Unit, String] {
+  if data == "" || ws == "" || connect_id == "" { return Ok(()) }
+  let name = crypto::sha256_hex((ws + "\n" + connect_id).to_bytes()).slice(0, 32) + ".jsonl"
+  let dir = spool_dir(data)
+  if station_sys::lstat_raw(dir).is_none() { return Ok(()) }
+  match station_sys::unlink_under_nofollow(dir, name) {
+    Ok(_) => Ok(())
+    Err(-2) => Ok(())
+    Err(code) => Err("cannot remove plugin inbound spool " + dir + "/" + name + " (errno=" + code.to_string() + ")")
+  }
 }
 
 /// Opens (or creates) a spool for `(ws, connect_id)` and reloads unconsumed JSONL entries strictly.
@@ -451,15 +461,27 @@ pub fn PluginInboundSpool::stop(self : PluginInboundSpool) -> Unit {
   self.wake.close()
 }
 
-fn spool_pick_ready_lane(st : SpoolState, now : Int64) -> Option[String] {
+fn spool_pick_ready_lane(st : SpoolState, now : Int64, allow_slow : Bool = true) -> Option[String] {
   let mut picked : Option[String] = None
+  // First pass: always prefer fresh healthy lanes (`attempts == 0`) over backed-off slow lanes.
   for lk in st.lane_order {
     match st.lanes.get(lk) {
-      Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now => {
+      Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now && lane.attempts == 0 => {
         picked = Some(lk)
         break
       }
       _ => ()
+    }
+  }
+  if picked.is_none() && allow_slow {
+    for lk in st.lane_order {
+      match st.lanes.get(lk) {
+        Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now => {
+          picked = Some(lk)
+          break
+        }
+        _ => ()
+      }
     }
   }
   match picked {
@@ -571,7 +593,15 @@ fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane :
         st.active_workers = if st.active_workers > 0 { st.active_workers - 1 } else { 0 }
         return None
       }
-      match spool_pick_ready_lane(st, spool_clock_ms()) {
+      // Keep burst overflow workers strictly for fresh (`attempts == 0`) lanes; never let retried slow lanes exceed `PLUGIN_SPOOL_SLOW_LANE_CAP`.
+      let allow_slow = st.active_workers <= PLUGIN_SPOOL_SLOW_LANE_CAP
+      let can_continue = st.active_workers <= PLUGIN_SPOOL_MAX_ACTIVE_LANES
+      let next_opt = if can_continue {
+        spool_pick_ready_lane(st, spool_clock_ms(), allow_slow=allow_slow)
+      } else {
+        spool_pick_ready_lane(st, spool_clock_ms(), allow_slow=false)
+      }
+      match next_opt {
         Some(lk) => Some(lk)
         None => {
           st.active_workers = if st.active_workers > 0 { st.active_workers - 1 } else { 0 }
@@ -597,8 +627,15 @@ pub fn PluginInboundSpool::start(self : PluginInboundSpool, w : World, sc : Scop
         let (to_spawn, wait_ms) = spool.state.with_lock(fn(st) {
           if st.stopped { return ([], -2L) }
           let picked : Array[String] = []
-          while st.active_workers < PLUGIN_SPOOL_MAX_ACTIVE_LANES {
-            match spool_pick_ready_lane(st, now) {
+          while st.active_workers < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW {
+            let allow_slow = st.active_workers < PLUGIN_SPOOL_SLOW_LANE_CAP
+            let allow_any = st.active_workers < PLUGIN_SPOOL_MAX_ACTIVE_LANES
+            let next_opt = if allow_any {
+              spool_pick_ready_lane(st, now, allow_slow=allow_slow)
+            } else {
+              spool_pick_ready_lane(st, now, allow_slow=false)
+            }
+            match next_opt {
               Some(lk) => {
                 st.active_workers = st.active_workers + 1
                 picked.push(lk)

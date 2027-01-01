@@ -114,3 +114,72 @@ test "feishu.shared propagates through directory claims, same_claim, with_holder
     _ => panic("expected 1 directory_view item")
   }
 }
+
+test "plugin claim preserves pluginId across older-station relay in both merge paths" (w : World) {
+  station_sys::set_world(w)
+  let mk_plugin_claim = fn(holder : String, epoch : Int64, pid : String) -> base_codec::Json {
+    let base = claim_made("p1", "A", "w1", "plugin", "fp-p1", "P1", "", "", "multi-session", [], holder, epoch, false)
+    if pid == "" { return base }
+    match base {
+      Obj(fs) => {
+        let next = fs.copy()
+        base_codec::json_obj_set(next, "pluginId", base_codec::json_str(pid))
+        base_codec::json_obj(next)
+      }
+      _ => base
+    }
+  }
+  let dir1 = station_sys::tmpdir() + "/sf-dir-pid1-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir1), "mkdir dir1")
+  let c1 = mk_plugin_claim("A", 1L, "acme.bot")
+  let c2_old = mk_plugin_claim("B", 2L, "")
+  debug_assert(directory_merge(w, dir1, [c1]).is_ok(), "merge c1")
+  debug_assert(directory_merge(w, dir1, [c2_old]).is_ok(), "merge c2 without pluginId")
+  let kept1 = directory_of(w, dir1, "w1")
+  debug_assert(kept1.length() == 1 && jstr(kept1[0], "pluginId") == "acme.bot" && epoch_of(kept1[0], "epoch") == 2L, "directory_merge preserved pluginId")
+
+  let dir2 = station_sys::tmpdir() + "/sf-dir-pid2-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir2), "mkdir dir2")
+  debug_assert(directory_merge_one_with_prev(dir2, c1) is Ok((true, None)), "merge_one c1")
+  debug_assert(directory_merge_one_with_prev(dir2, c2_old) is Ok((true, Some(_))), "merge_one c2 without pluginId")
+  let kept2 = directory_of(w, dir2, "w1")
+  debug_assert(kept2.length() == 1 && jstr(kept2[0], "pluginId") == "acme.bot" && epoch_of(kept2[0], "epoch") == 2L, "directory_merge_one preserved pluginId")
+}
+
+test "connect directory: A->B move, delete on B, re-add on A allowed; move-then-delete before restart emits removed" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = station_sys::tmpdir() + "/sf-dir-readd-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir_a), "mkdir dir_a")
+  // Claim originated on A, moved to B (epoch 2), deleted on B (epoch 3, removed=true).
+  let rm_by_b = claim_made("c1", "A", "w1", "slack", "fp1", "C1", "", "", "multi-session", [], "B", 3L, true)
+  debug_assert(directory_merge(w, dir_a, [rm_by_b]).is_ok(), "merge removed-by-B")
+  let readd_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("c1")),
+    ("kind", base_codec::json_str("slack")),
+    ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+  ])
+  debug_assert(connect_hub_hijack_reason(dir_a, "A", "w1", readd_entry, Some(rm_by_b), true, allow_readd_removed=true) is None, "origin A re-add after B deleted must be allowed")
+  // External hot-reload (allow_readd_removed=false) stays blocked.
+  debug_assert(connect_hub_hijack_reason(dir_a, "A", "w1", readd_entry, Some(rm_by_b), true, allow_readd_removed=false) is Some(_), "external reload of removed connect must stay blocked")
+  // Non-origin station C re-add of A's connector stays blocked.
+  let readd_foreign = base_codec::json_obj([
+    ("id", base_codec::json_str("c1@A")),
+    ("kind", base_codec::json_str("slack")),
+    ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+  ])
+  debug_assert(connect_hub_hijack_reason(dir_a, "C", "w1", readd_foreign, Some(rm_by_b), true, allow_readd_removed=true) is Some(_), "non-origin re-add must stay blocked")
+
+  // Move to B and delete from B's config.json before restart (`before=Some([])` lacks the id).
+  let dir_b = station_sys::tmpdir() + "/sf-dir-delmv-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir_b), "mkdir dir_b")
+  debug_assert(station_sys::write_file_atomic(dir_b + "/config.json", "{\"connects\":[]}".to_bytes(), mode=384), "write empty config.json")
+  let held_by_b = claim_made("c1", "A", "w1", "slack", "fp1", "C1", "", "", "multi-session", [], "B", 2L, false)
+  debug_assert(directory_merge(w, dir_b, [held_by_b]).is_ok(), "merge held-by-B")
+  match directory_refresh(w, dir_b, "B", "w1", Some([])) {
+    Ok(r) => {
+      debug_assert(r.won.length() == 1, "expected 1 removed claim, got " + r.won.length().to_string())
+      debug_assert(jtrue(r.won[0], "removed") && epoch_of(r.won[0], "epoch") == 3L && jstr(r.won[0], "holder") == "B", "must emit removed:true at epoch 3")
+    }
+    Err(e) => panic("directory_refresh failed: " + e)
+  }
+}

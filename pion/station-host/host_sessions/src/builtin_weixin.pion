@@ -45,14 +45,9 @@
 //   proxy config; `weixin_notify` and `weixin_media` use `http_request_fd` (env proxy).
 // - Typing ticket caching: `connect_weixin` fetches `typing_ticket` via `/ilink/bot/getconfig` on each typing call
 //   instead of sharing native `WEIXIN_TYPINGS`'s 5-minute ticket cache.
-// - Double Markdown filtering: `weixin_plugin_post_outcome` filters and splits, then the plugin's `wx_split_text` filters
-//   again, and the second pass changes text: inside a four-backtick block that holds a three-backtick example, `#####` and
-//   image marks are removed; when a long code block is cut into two messages, the second one's first line loses its indent.
 // - Stop notification timeout: built-in mode sends `notifystop` with `timeout_ms=1000` (vs native 5000ms) so a
 //   slow or unreachable iLink endpoint does not exceed move-pause `STOP_BUDGET_MS` (2000ms).
 // - Start notice: `notifystart` waits 1500ms (native 8000ms) and is not retried.
-// - Typing after a rebind: native checks the thread's binding, the plugin path does not, so an older chat's typing goes
-//   to the new account.
 // - Toggle: only `0`, `false` and `FALSE` turn the plugin off; `off`, `no` and `False` leave it on.
 // - English-only status errors: the failed-to-start and unexpected-disconnect messages (`report_err`).
 
@@ -550,10 +545,26 @@ pub fn builtin_wx_download_media(connect_id : String, desc_url : String, max_byt
 }
 
 /// Typing indicator bridge for built-in Weixin (`weixin_shown.pion`).
-pub fn builtin_wx_working(connect_id : String, user : String, status : String) -> Bool {
+/// Checks live thread binding before emitting typing (parity with native `weixin_typing_config`)
+/// so an older chat's typing never goes to a rebound account or falls back to native.
+pub fn builtin_wx_working(connect_id : String, user : String, status : String, data~ : String = "", thread_ts~ : String = "") -> Bool {
   let (_run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
     Some(pair) => pair
     None => return false
+  }
+  if data != "" && thread_ts != "" {
+    let mut binding_ok = false
+    if let Ok(cfgs) = host_connects::read_connects_config_path_strict(data) {
+      for c in cfgs {
+        if c.id == connect_id && c.kind == "weixin" {
+          binding_ok = c.enabled && c.weixin_bot_token != "" && host_connects::weixin_assert_thread_binding(c, user, thread_ts) is Ok(_)
+          break
+        }
+      }
+    }
+    if !binding_ok {
+      return true
+    }
   }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   cur_inbox.typing(host_plugins::ConnectTypingReq::{

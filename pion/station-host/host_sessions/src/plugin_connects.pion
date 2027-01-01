@@ -352,6 +352,28 @@ let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
 let PLUGIN_CARD_SYNC_ACK_WAIT_MS : Int64 = 2500L
 let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
 
+/// Whether `serve_plugin_connects` will start given `plane` and `plugins` availability.
+fn plugin_connects_will_start(has_plane : Bool, has_plugins : Bool) -> Bool {
+  has_plane && has_plugins
+}
+
+/// Built-in platform kinds whose native workers should be suppressed because the plugin runtime started and handles them.
+fn active_plugin_handled_kinds(
+  plugin_connects_started : Bool,
+  telegram_on : Bool,
+  weixin_on : Bool,
+  slack_on : Bool,
+  feishu_on : Bool,
+) -> ImmArray[String] {
+  if !plugin_connects_started { return [].to_imm() }
+  let out : Array[String] = []
+  if telegram_on { out.push("telegram") }
+  if weixin_on { out.push("weixin") }
+  if slack_on { out.push("slack") }
+  if feishu_on { out.push("feishu") }
+  out.to_imm()
+}
+
 /// Telegram calls `answerCallbackQuery` immediately before/alongside emitting `card.answered`,
 /// so its card clicks can enter the disk spool without blocking `getUpdates`.
 /// Discord and other plugins needing a synchronous callback confirmation stay on `inbound_wait`
@@ -383,6 +405,9 @@ fn plugin_v2_deliver_event(
   spool~ : Option[PluginInboundSpool] = None,
   spool_err~ : Option[String] = None,
 ) -> Result[Unit, (String, String)] {
+  if ev.event_type == "reaction" {
+    return Err(("unsupported_event", "reaction events are not supported by this host"))
+  }
   match plugin_event_to_inbound(ev, trusted~, media_dir~, connect_id~, now_ms~, status_serial~) {
     Some(iev) => {
       let use_spool = ev.event_type == "message" || ev.event_type == "message.edited" || (ev.event_type == "card.answered" && plugin_card_uses_spool(connect_kind, ev.plugin))
@@ -401,12 +426,37 @@ fn plugin_v2_deliver_event(
       } else {
         ack_wait_ms
       }
-      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
-      let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
-      if !inbound.send(move asked) {
-        return Err(("delivery_failed", "sessions inbound queue closed"))
-      }
+      // Start the synchronous delivery deadline BEFORE enqueueing so a full 64-item queue
+      // cannot push `card.answered` past Discord's 3s interaction callback window.
       let until = plugin_claim_now() + eff_wait_ms
+      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+      let mut asked_opt : Option[host_connects::ConnectInboundEvent] = Some(host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices })
+      let retry_ch : Channel[Bool] = Channel::new(1)
+      let mut enqueued = false
+      while !enqueued {
+        if host_runtime::cancelled(stop) || host_runtime::cancelled(global_stop) {
+          return Err(("delivery_failed", "plugin connect stopping"))
+        }
+        let asked = match asked_opt { Some(a) => a; None => break }
+        match inbound.try_send(move asked) {
+          Ok(true) => {
+            asked_opt = None
+            enqueued = true
+          }
+          // In Pion stdlib, `try_send` returns `Ok(false)` when closed and `Err(())` when full.
+          Ok(false) => return Err(("delivery_failed", "sessions inbound queue closed"))
+          Err(_) => {
+            let left = until - plugin_claim_now()
+            if left <= 0L {
+              return Err(("delivery_failed", "timed out waiting for session persistence"))
+            }
+            asked_opt = Some(host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices })
+            let wait = if left > 10L { 10L } else { left }
+            // timer: bounded retry sleep while waiting for room in a full inbound channel within `until`
+            let _ = retry_ch.recv_timeout(wait)
+          }
+        }
+      }
       while !host_runtime::cancelled(stop) && !host_runtime::cancelled(global_stop) {
         let left = until - plugin_claim_now()
         if left <= 0L {
@@ -415,7 +465,10 @@ fn plugin_v2_deliver_event(
         let wait = if left > PLUGIN_EVENT_ACK_SLICE_MS { PLUGIN_EVENT_ACK_SLICE_MS } else { left }
         match ack.recv_timeout(wait) {
           Ok(Some(host_connects::InboundAck::Taken)) => return Ok(())
-          Ok(Some(host_connects::InboundAck::Dropped)) => return Err(("delivery_dropped", "target station unavailable"))
+          Ok(Some(host_connects::InboundAck::Dropped)) => {
+            let why = if ev.event_type == "card.answered" { "card unavailable, closed, or target station unreachable" } else { "target station unavailable" }
+            return Err(("delivery_dropped", why))
+          }
           Ok(Some(host_connects::InboundAck::Refused)) => return Err(("delivery_failed", "session persistence refused event"))
           Ok(None) => return Err(("delivery_failed", "session persistence ack closed"))
           Err(_) => ()

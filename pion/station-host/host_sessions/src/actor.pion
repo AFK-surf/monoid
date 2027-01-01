@@ -39,17 +39,19 @@ fn handle_plugin_card_event(
   // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     ConnectInboundRoute::Local => {
-      let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
-        Ok(pressed) => {
-          pressed_local = pressed
-          true
+      let reply = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+        Ok(true) => {
+          pressed_local = true
+          host_connects::InboundAck::Taken
         }
+        // Stale, already-closed, unmatched, or duplicate clicks must not report success (✓).
+        Ok(false) => host_connects::InboundAck::Dropped
         Err(e) => {
           io_eprintln(w, "plugin card press error: " + e)
-          false
+          host_connects::InboundAck::Refused
         }
       }
-      match ev.ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(reply) }; None => () }
     }
     ConnectInboundRoute::ForwardFailed => {
       match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
@@ -852,13 +854,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // took over while this one was down is let go before it connects here, never connected twice; connect_claims.pion)
       // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
+      let plugin_connects_started = plugin_connects_will_start(plane.is_some(), plugins.is_some())
       let start_connects = fn(s : Scope) -> Unit {
-        let plugin_kinds_arr : Array[String] = []
-        if host_connects::telegram_plugin_active(w) { plugin_kinds_arr.push("telegram") }
-        if host_connects::weixin_plugin_active_with_log(w) { plugin_kinds_arr.push("weixin") }
-        if host_connects::slack_plugin_active() { plugin_kinds_arr.push("slack") }
-        if host_connects::feishu_plugin_active() { plugin_kinds_arr.push("feishu") }
-        let plugin_kinds : ImmArray[String] = plugin_kinds_arr.to_imm()
+        let plugin_kinds = if plugin_connects_started {
+          active_plugin_handled_kinds(
+            true,
+            host_connects::telegram_plugin_active(w),
+            host_connects::weixin_plugin_active_with_log(w),
+            host_connects::slack_plugin_active(),
+            host_connects::feishu_plugin_active(),
+          )
+        } else {
+          [].to_imm()
+        }
         match connects {
           Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)
           None => ()
