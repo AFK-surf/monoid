@@ -661,8 +661,25 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
     store::sql_chat_stale_unread_ids(),
     store::sql_chat_row_unread_again(),
     store::sql_chat_row_unread_again_legacy(),
+    store::SQL_STATION_DOCS_PLAIN,
   ] {
     asked.push(StoreStatement::{ file: "ops.pion", line: 0, sql })
+  }
+  // (`chat_named.pion` and `ws_records.pion` build these from shared SQL fragments: register them here so EQP covers all 11)
+  for sql in [
+    store::sql_chat_job_listed_many(),
+    store::sql_chat_job_fallback_many(),
+    store::sql_chat_records_many(),
+    store::sql_chat_opened_named_put(),
+    store::sql_chat_opened_named_put_none(),
+    store::SQL_CHAT_LINEAGE_ONE,
+    store::sql_chat_running_of(),
+    store::sql_chat_agent_many(),
+  ] {
+    asked.push(StoreStatement::{ file: "chat_named.pion", line: 0, sql })
+  }
+  for sql in [store::WS_RECORD_STAMPS, store::WS_RECORD_VISIBLES] {
+    asked.push(StoreStatement::{ file: "ws_records.pion", line: 0, sql })
   }
   for db in g.dbs {
     for sql in db.gs.seen.keys() {

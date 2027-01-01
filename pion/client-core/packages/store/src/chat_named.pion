@@ -54,16 +54,17 @@ fn job_creator_sql(db : sql::Sql, stmt : String, creator : Bool) -> String {
   stmt.replace(" INDEXED BY chat_named_id", "").replace(" INDEXED BY chat_session", "").replace("c.creator", value)
 }
 
+let CHAT_KEY_0 : String = "json_extract(k.value, '$[0]')"
+let CHAT_KEY_1 : String = "json_extract(k.value, '$[1]')"
+let SQL_CHAT_JOB_LISTED_MANY : String = "SELECT c.station, c.id, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = " + CHAT_KEY_0 + " AND c.archived IN (0, 0) AND c.id = " + CHAT_KEY_1
+let SQL_CHAT_JOB_FALLBACK_MANY : String = "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = " + CHAT_KEY_0 + " AND c.archived IN (1, 1) AND c.id = " + CHAT_KEY_1 + " UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = " + CHAT_KEY_0 + " AND c.session = " + CHAT_KEY_1 + " AND c.id <> c.session"
+
 /// The unique best candidate under named_before. No session or archived row can displace it.
 /// As in sql_chat_agent_many, avoid a unique primary-key lookup when migration removes the index hint.
-pub fn sql_chat_job_listed_many() -> String {
-  "SELECT c.station, c.id, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]')"
-}
+pub fn sql_chat_job_listed_many() -> String { SQL_CHAT_JOB_LISTED_MANY }
 
 /// Only for keys without a listed id. A listed session still beats an archived id.
-pub fn sql_chat_job_fallback_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (1, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
-}
+pub fn sql_chat_job_fallback_many() -> String { SQL_CHAT_JOB_FALLBACK_MANY }
 
 /// Listed chats by `(station, 0, id)` via covering index `chat_named_id`, columns alone (always unique best under `named_before`, always cacheable).
 pub fn sql_chat_opened_active_columns_many() -> String {
@@ -80,10 +81,10 @@ pub fn sql_chat_opened_fallback_many() -> String {
   "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived IN (1, 1) AND c.id = k.value UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.id <> c.session"
 }
 
+let SQL_CHAT_RECORDS_MANY : String = "SELECT c.station, c.archived, c.id, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = " + CHAT_KEY_0 + " AND c.archived = " + CHAT_KEY_1 + " AND c.id = json_extract(k.value, '$[2]')"
+
 /// The records of chats by their keys, `?1` the keys `[[station, archived, id], …]` as JSON.
-pub fn sql_chat_records_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')"
-}
+pub fn sql_chat_records_many() -> String { SQL_CHAT_RECORDS_MANY }
 
 /// `chat_opened_named`'s table and its name in `verified_tables`.
 pub let CHAT_OPENED_NAMED : String = "chat_opened_named"
@@ -107,18 +108,18 @@ pub fn opened_records_param(columns_only : Bool, archived_records : Bool) -> sql
   sql::SqlParam::Int(if archived_records && !columns_only { 1 } else { 0 })
 }
 
+let OPENED_NAMED_PUT_BODY : String = "chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), "
+let SQL_CHAT_OPENED_NAMED_PUT : String = "INSERT INTO " + OPENED_NAMED_PUT_BODY + "1, json_extract(j.value,'$[2]'), json_extract(j.value,'$[3]'), json_extract(j.value,'$[4]'), json_extract(j.value,'$[5]'), json_extract(j.value,'$[6]'), json_extract(j.value,'$[7]'), json_extract(j.value,'$[8]') FROM json_each(?1) AS j WHERE EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived = json_extract(j.value,'$[2]') AND id = json_extract(j.value,'$[3]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT excluded.archived OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT (CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END)"
+let SQL_CHAT_OPENED_NAMED_PUT_NONE : String = "INSERT INTO " + OPENED_NAMED_PUT_BODY + "0, 0, '', NULL, NULL, 0, 0, NULL FROM json_each(?1) AS j WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived IN (0, 1) AND id = json_extract(j.value,'$[1]')) AND NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND session = json_extract(j.value,'$[1]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 0, archived = 0, id = '', title = NULL, thread = NULL, archived_mark = 0, mine = 0, json = NULL WHERE chat_opened_named.found IS NOT 0 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT '' OR chat_opened_named.title IS NOT NULL OR chat_opened_named.thread IS NOT NULL OR chat_opened_named.archived_mark IS NOT 0 OR chat_opened_named.mine IS NOT 0 OR chat_opened_named.json IS NOT NULL"
+
 /// Targets found (`?1`: `[station, req_id, archived, id, title, thread, archived_mark, mine, json]` each), kept after the
 /// view only where its chat still stands as it was read (its triggers drop it with any later write). One put without its
 /// record (`json` none: a link's columns) keeps the record a row of the same chat holds.
-pub fn sql_chat_opened_named_put() -> String {
-  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 1, json_extract(j.value,'$[2]'), json_extract(j.value,'$[3]'), json_extract(j.value,'$[4]'), json_extract(j.value,'$[5]'), json_extract(j.value,'$[6]'), json_extract(j.value,'$[7]'), json_extract(j.value,'$[8]') FROM json_each(?1) AS j WHERE EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived = json_extract(j.value,'$[2]') AND id = json_extract(j.value,'$[3]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT excluded.archived OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT (CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END)"
-}
+pub fn sql_chat_opened_named_put() -> String { SQL_CHAT_OPENED_NAMED_PUT }
 
 /// Targets that name no chat (`?1` a JSON array of `[station, req_id]`), each kept after the view only where still none
 /// has its id or session.
-pub fn sql_chat_opened_named_put_none() -> String {
-  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 0, 0, '', NULL, NULL, 0, 0, NULL FROM json_each(?1) AS j WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived IN (0, 1) AND id = json_extract(j.value,'$[1]')) AND NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND session = json_extract(j.value,'$[1]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 0, archived = 0, id = '', title = NULL, thread = NULL, archived_mark = 0, mine = 0, json = NULL WHERE chat_opened_named.found IS NOT 0 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT '' OR chat_opened_named.title IS NOT NULL OR chat_opened_named.thread IS NOT NULL OR chat_opened_named.archived_mark IS NOT 0 OR chat_opened_named.mine IS NOT 0 OR chat_opened_named.json IS NOT NULL"
-}
+pub fn sql_chat_opened_named_put_none() -> String { SQL_CHAT_OPENED_NAMED_PUT_NONE }
 
 /// What of a chat's record its leader's opened list reads (`present`'s `opened_item`, `opened_state`, `opened_since`;
 /// the sub-chats' `id`, `thread` and `last`). `state` and `unread` are read too, though each is put anew there. A field
@@ -522,17 +523,16 @@ fn named_thread(r : sql::SqlRow, i : Int) -> Option[Int] {
   }
 }
 
+let LINEAGE_PROJ : String = "id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END FROM chat WHERE station=?1 AND "
+
+/// Lineage lookup SQL reading cycle keys from `json`, shared with `core_gate perf` plan scanning.
+pub let SQL_CHAT_LINEAGE_ONE : String = "SELECT " + LINEAGE_PROJ + "archived IN (0,1) AND id=?2 UNION ALL SELECT " + LINEAGE_PROJ + "session=?2 AND id<>?2"
+
 /// Read cycle keys from the document. Older rows can differ from the lookup columns.
 /// Select the winner as the rows arrive so SQLite does not need a temporary sort.
 pub fn chat_lineage_one(db : sql::Sql, station : String, req_id : String) -> sql::SqlResult[Option[ChatNamed]] {
-  let stmt = "SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN " +
-  "json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END " +
-  "FROM chat WHERE station=?1 AND archived IN (0,1) AND id=?2 UNION ALL " +
-  "SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN " +
-  "json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END " +
-  "FROM chat WHERE station=?1 AND session=?2 AND id<>?2"
   let best : Array[Option[(NamedCandidate, String)]] = [None]
-  match db.query_each(stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(req_id)], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(SQL_CHAT_LINEAGE_ONE, [sql::SqlParam::Text(station), sql::SqlParam::Text(req_id)], fn(r : sql::SqlRow) -> Bool {
     let c = NamedCandidate::{
       station, id: r.col_text(0), archived: r.col_int(1) != 0, ord: r.col_double(2), title: r.col_opt_text(3),
       thread: named_thread(r, 4), marked: r.col_int(5) != 0, mine: r.col_int(6) != 0, creator: None,
@@ -618,11 +618,7 @@ pub fn chat_running_of(db : sql::Sql, targets : Array[(String, String)]) -> sql:
       out.clear()
     }
   }
-  let pairs : Array[base_codec::Json] = []
-  for t in targets {
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
-  }
-  match db.query_each(sql_chat_running_of(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(sql_chat_running_of(), [sql::SqlParam::Text(pair_keys_json(targets))], fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0) + "\u{1}" + r.col_text(1), true)
     true
   }) {
@@ -631,10 +627,10 @@ pub fn chat_running_of(db : sql::Sql, targets : Array[(String, String)]) -> sql:
   }
 }
 
+let SQL_CHAT_RUNNING_OF : String = "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = " + CHAT_KEY_0 + " AND c.archived = 0 AND c.id = " + CHAT_KEY_1 + " AND c.state = 'run'"
+
 /// `chat_running_of`'s statement, `?1` the keys `[[station, id], …]` as JSON.
-pub fn sql_chat_running_of() -> String {
-  "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(k.value, '$[1]') AND c.state = 'run'"
-}
+pub fn sql_chat_running_of() -> String { SQL_CHAT_RUNNING_OF }
 
 /// All stations' jobs in batches, with just the columns JOB_CHAT_READS.named projects. `sole` is told each key (`station
 /// \u{1} key`) found as the one listed chat of its session: no listed chat by that id, no other listed chat of that
@@ -676,12 +672,8 @@ fn read_named_many(
     _ => ()
   }
   let remaining = if jobs {
-    let pairs : Array[base_codec::Json] = []
-    for t in asked_pairs {
-      pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
-    }
     let stmt = job_creator_sql(db, sql_chat_job_listed_many(), creator)
-    match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(stmt, [sql::SqlParam::Text(pair_keys_json(asked_pairs))], fn(r : sql::SqlRow) -> Bool {
       let id = r.col_text(1)
       out.set(r.col_text(0) + "\u{1}" + id, ChatNamed::{
         id, marked: false, json: None, title: r.col_opt_text(2), thread: None,
@@ -731,6 +723,14 @@ struct NamedRead {
   record_rows : Int
 }
 
+fn pair_keys_json(keys : Array[(String, String)]) -> String {
+  let pairs : Array[base_codec::Json] = []
+  for t in keys {
+    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(pairs))
+}
+
 pub fn grouped_station_keys_json(keys : Array[(String, String)]) -> String {
   let groups : Map[String, Array[base_codec::Json]] = Map::new()
   let fields : Array[(String, base_codec::Json)] = []
@@ -755,13 +755,7 @@ fn named_read(
   creator~ : Bool = true, archived_slim~ : Bool = false, need_record~ : Array[(String, String, ChatNamed)] = [],
   opened_fallback~ : Bool = false, prefetched~ : Map[String, String] = Map::new(),
 ) -> sql::SqlResult[NamedRead] {
-  let binding = if jobs {
-    let pairs : Array[base_codec::Json] = []
-    for t in asked_pairs {
-      pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
-    }
-    base_codec::json_stringify(base_codec::json_arr(pairs))
-  } else { grouped_station_keys_json(asked_pairs) }
+  let binding = if jobs { pair_keys_json(asked_pairs) } else { grouped_station_keys_json(asked_pairs) }
   let stmt = if jobs { job_creator_sql(db, sql_chat_job_fallback_many(), creator) } else if opened_fallback { job_creator_sql(db, sql_chat_opened_fallback_many(), false) } else { sql_chat_named_many() }
   let best : Map[String, NamedCandidate] = Map::new()
   let order : Array[String] = []
@@ -1065,20 +1059,20 @@ fn read_opened_named(
   sql::SqlResult::Ok(out)
 }
 
+let SQL_CHAT_AGENT_MANY : String = "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = " + CHAT_KEY_0 + " AND a.session = " + CHAT_KEY_1 + " AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
+
 /// `agent`'s statement for many sessions at once, `?1` the pairs `[[station, session], …]` as JSON: every listed chat
 /// each is among the agents of (`chat_agent`), with its place, title and `mine`, of `chat_named_id`'s columns, and its
 /// record's `creator`.
 /// Pin the covering index. SQLite can otherwise choose the unique primary key after the upgrade.
-pub fn sql_chat_agent_many() -> String {
-  "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
-}
+pub fn sql_chat_agent_many() -> String { SQL_CHAT_AGENT_MANY }
 
 /// The listed chat each `(station, session)` is among the agents of, the first by its place and then its id, as
 /// `agent` (`chat-reads.ts`) finds one's (`ORDER BY c.ord, c.id LIMIT 1`): by `station + "\u{1}" + session`, its
 /// columns alone (`json` none, `archived` false).
 pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)], creator~ : Bool = true) -> sql::SqlResult[Map[String, ChatNamed]] {
   let out : Map[String, ChatNamed] = Map::new()
-  let pairs : Array[base_codec::Json] = []
+  let pairs : Array[(String, String)] = []
   let asked : Map[String, Bool] = Map::new()
   for t in targets {
     let k = t.0 + "\u{1}" + t.1
@@ -1086,13 +1080,13 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)], creator
       continue
     }
     asked.set(k, true)
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+    pairs.push(t)
   }
   if pairs.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
   let places : Map[String, Double] = Map::new()
-  match db.query_each(job_creator_sql(db, sql_chat_agent_many(), creator), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(job_creator_sql(db, sql_chat_agent_many(), creator), [sql::SqlParam::Text(pair_keys_json(pairs))], fn(r : sql::SqlRow) -> Bool {
     let k = r.col_text(0) + "\u{1}" + r.col_text(1)
     let id = r.col_text(2)
     let ord = r.col_double(3)

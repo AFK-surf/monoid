@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 394;
+const R30_JSON_EXTRACT_TOTAL = 360;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -478,7 +478,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/chat_held.pion": 16,
   "packages/store/src/chat_linked_meta.pion": 5,
   "packages/store/src/chat_list.pion": 11,
-  "packages/store/src/chat_named.pion": 38,
+  "packages/store/src/chat_named.pion": 23,
   "packages/store/src/chat_opened_delta.pion": 2,
   "packages/store/src/chat_opened_layout.pion": 3,
   "packages/store/src/chat_opened_pack.pion": 8,
@@ -503,7 +503,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/maint_gen.pion": 11,
   "packages/store/src/open.pion": 4,
   "packages/store/src/open_reads.pion": 3,
-  "packages/store/src/ops.pion": 18,
+  "packages/store/src/ops.pion": 3,
   "packages/store/src/overview_fields.pion": 1,
   "packages/store/src/overview_profiles.pion": 10,
   "packages/store/src/own_said.pion": 5,
@@ -521,7 +521,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/station_parts_slim.pion": 13,
   "packages/store/src/station_usage_store.pion": 2,
   "packages/store/src/thread_writes.pion": 3,
-  "packages/store/src/ws_records.pion": 17,
+  "packages/store/src/ws_records.pion": 13,
   "packages/sync/src/archived_page.pion": 2,
   "packages/sync/src/cc_chat_attend.pion": 2,
   "packages/sync/src/cc_chat_shown.pion": 3,

@@ -36,7 +36,9 @@ pub let SQL_CHAT_SET_UNREAD_CLAUSE : String = "unread = 0, tone = CASE WHEN tone
 pub let SQL_CHAT_SET_UNREAD_LEGACY_TAIL : String = ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread')"
 pub let SQL_CHAT_UNREAD_PRED : String = "(unread != 0 OR (unread IS NULL AND (CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS 'true') ELSE 0 END)))"
 let SQL_CHAT_PLUS_UNREAD_PRED : String = "(+unread != 0 OR (+unread IS NULL AND json_valid(json) AND (json_type(json, '$.unread') IS 'true')))"
-let SQL_CHAT_LAST_SEQ_COVERED : String = "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1)"
+let SQL_CHAT_LAST_SEQ : String = "json_extract(json, '$.last.seq')"
+let SQL_CHAT_LAST_SEQ_UNSET : String = "(" + SQL_CHAT_LAST_SEQ + " IS NULL OR " + SQL_CHAT_LAST_SEQ + " <= 0"
+let SQL_CHAT_LAST_SEQ_COVERED : String = SQL_CHAT_LAST_SEQ_UNSET + " OR " + SQL_CHAT_LAST_SEQ + " <= ?1)"
 let SQL_CHAT_ACTIVE_THREAD_WHERE : String = " WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL"
 
 pub fn sql_chat_set_unread() -> String {
@@ -48,7 +50,7 @@ pub fn sql_chat_set_unread_legacy_json() -> String {
 }
 
 pub fn sql_chat_materialize_unread_null() -> String {
-  "UPDATE chat SET unread = CASE WHEN json_valid(json) THEN (CASE WHEN CAST(json_extract(json, '$.last.seq') AS INTEGER) > ?1 THEN 1 ELSE 0 END) ELSE unread END" + SQL_CHAT_ACTIVE_THREAD_WHERE + " AND unread IS NULL AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND json_type(json, '$.last.seq') = 'integer' AND typeof(json_extract(json, '$.last.seq')) = 'integer') ELSE 0 END"
+  "UPDATE chat SET unread = CASE WHEN json_valid(json) THEN (CASE WHEN CAST(" + SQL_CHAT_LAST_SEQ + " AS INTEGER) > ?1 THEN 1 ELSE 0 END) ELSE unread END" + SQL_CHAT_ACTIVE_THREAD_WHERE + " AND unread IS NULL AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND json_type(json, '$.last.seq') = 'integer' AND typeof(" + SQL_CHAT_LAST_SEQ + ") = 'integer') ELSE 0 END"
 }
 
 /// Parse a canonical signed `Int64` decimal string in `[INT64_MIN, INT64_MAX]` without wraparound.
@@ -152,7 +154,7 @@ pub fn load_persisted_read_marks_i64(db : sql::Sql, pairs : Array[(String, Int64
 /// The live rows of a thread a read up to `?1` covers that are unread now, with their tone, `last.seq`, and `ord`:
 /// what a read asked here clears at once (`chats.ts` `readRows`), kept so rollback restores only exact matching rows.
 pub fn sql_chat_rows_read_asked() -> String {
-  "SELECT id, tone, CASE WHEN json_valid(json) AND typeof(json_extract(json, '$.last.seq')) IN ('integer', 'real') AND json_extract(json, '$.last.seq') > 0 THEN json_extract(json, '$.last.seq') ELSE NULL END, CAST(ord AS INTEGER), unread FROM chat" + SQL_CHAT_ACTIVE_THREAD_WHERE + " AND " + SQL_CHAT_PLUS_UNREAD_PRED + " AND CASE WHEN json_valid(json) THEN " + SQL_CHAT_LAST_SEQ_COVERED + " ELSE 0 END"
+  "SELECT id, tone, CASE WHEN json_valid(json) AND typeof(" + SQL_CHAT_LAST_SEQ + ") IN ('integer', 'real') AND " + SQL_CHAT_LAST_SEQ + " > 0 THEN " + SQL_CHAT_LAST_SEQ + " ELSE NULL END, CAST(ord AS INTEGER), unread FROM chat" + SQL_CHAT_ACTIVE_THREAD_WHERE + " AND " + SQL_CHAT_PLUS_UNREAD_PRED + " AND CASE WHEN json_valid(json) THEN " + SQL_CHAT_LAST_SEQ_COVERED + " ELSE 0 END"
 }
 
 /// Live row IDs of thread `?3` covered by read cursor `?1` that still have `unread != 0` (ordinary or legacy `$.unread`).
@@ -167,12 +169,12 @@ let SQL_CHAT_ROLLBACK_WHERE : String = " = 1 THEN json_set(json, '$.unread', jso
 /// (with true `NULL` requiring `?4 <= COALESCE(?8, 0)` and matching `ord` `?7`), and when `last.seq > ?4`.
 /// `?10` (`1` = SQL `NULL` + `$.unread=true`, `0` = explicit integer column including `-1`) cleanly separates `-1` from `NULL` (P2-3).
 pub fn sql_chat_row_unread_again() -> String {
-  "UPDATE chat SET unread = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?9, 1) END" + SQL_CHAT_ROLLBACK_TONE_JSON + "?10" + SQL_CHAT_ROLLBACK_WHERE + "((?6 IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0) AND ?4 <= COALESCE(?8, 0) AND (?7 IS NULL OR CAST(ord AS INTEGER) = ?7)) OR (?6 IS NOT NULL AND json_extract(json, '$.last.seq') = ?6 AND ?6 > ?4))) ELSE 0 END"
+  "UPDATE chat SET unread = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?9, 1) END" + SQL_CHAT_ROLLBACK_TONE_JSON + "?10" + SQL_CHAT_ROLLBACK_WHERE + "((?6 IS NULL AND " + SQL_CHAT_LAST_SEQ_UNSET + ") AND ?4 <= COALESCE(?8, 0) AND (?7 IS NULL OR CAST(ord AS INTEGER) = ?7)) OR (?6 IS NOT NULL AND " + SQL_CHAT_LAST_SEQ + " = ?6 AND ?6 > ?4))) ELSE 0 END"
 }
 
 /// Legacy rollback for upgraded 3-tuple `read-asked` records that did not store `last.seq`.
 pub fn sql_chat_row_unread_again_legacy() -> String {
-  "UPDATE chat SET unread = CASE WHEN ?7 = 1 THEN NULL ELSE COALESCE(?6, 1) END" + SQL_CHAT_ROLLBACK_TONE_JSON + "?7" + SQL_CHAT_ROLLBACK_WHERE + "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') > ?4)) ELSE 0 END"
+  "UPDATE chat SET unread = CASE WHEN ?7 = 1 THEN NULL ELSE COALESCE(?6, 1) END" + SQL_CHAT_ROLLBACK_TONE_JSON + "?7" + SQL_CHAT_ROLLBACK_WHERE + SQL_CHAT_LAST_SEQ_UNSET + " OR " + SQL_CHAT_LAST_SEQ + " > ?4)) ELSE 0 END"
 }
 
 /// What clearing a thread's rows' unread wrote of `chat`: the rows whose columns alone changed (`unread`, `tone`), those
@@ -1117,6 +1119,11 @@ pub fn station_doc_key(address : String, kind : String) -> String {
   address.length().to_string() + ":" + address + kind
 }
 
+let SQL_STATION_DOCS_FROM : String = " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+
+/// Plain (non-overview) station document lookup SQL, shared with `core_gate perf` plan scanning.
+pub let SQL_STATION_DOCS_PLAIN : String = "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL" + SQL_STATION_DOCS_FROM
+
 pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, StationDocRow]] {
   let out : Map[String, StationDocRow] = Map::new()
   if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
@@ -1126,12 +1133,7 @@ pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> 
     if p.1 == "overview" { has_overview = true }
     keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
   }
-  let stmt = if !has_overview {
-    "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
-  } else {
-    "SELECT s.address, s.kind, s.json, s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", " + overview_fields_json_sql(db) +
-    " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
-  }
+  let stmt = if !has_overview { SQL_STATION_DOCS_PLAIN } else { "SELECT s.address, s.kind, s.json, s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", " + overview_fields_json_sql(db) + SQL_STATION_DOCS_FROM }
   match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
     let row = overview_row_of(r)
     out.set(station_doc_key(row.address, row.kind), row)

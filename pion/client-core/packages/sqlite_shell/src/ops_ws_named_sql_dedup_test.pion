@@ -1,0 +1,173 @@
+// Real-SQLite regression tests for deduplicated SQL builders in `ops`, `ws_records`, and `chat_named`.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn ows_ok[T](r : sql::SqlResult[T], label : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("ops_ws_named_sql_dedup: " + label + ": " + e.message)
+  }
+}
+
+fn ows_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ops_ws_named_sql_dedup: " + msg)
+  }
+}
+
+test "ops unread clear, null materialization, rollback, and station docs work on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("ows-ops")
+  let db = ows_ok(store::open_account_db(sh.sh, "ows-ops"), "open").db
+  ows_ok(db.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,unread,tone,json) VALUES " +
+    "('ws/a','c1',0,1,10,'c1',1,'done','{\"id\":\"c1\",\"last\":{\"seq\":5}}')," +
+    "('ws/a','c2',0,2,10,'c2',NULL,NULL,'{\"id\":\"c2\",\"last\":{\"seq\":8}}')," +
+    "('ws/a','c3',0,3,10,'c3',1,NULL,'{\"id\":\"c3\",\"unread\":true,\"last\":{\"seq\":4}}')",
+  ), "insert chats")
+  let asked = ows_ok(db.all(store::sql_chat_rows_read_asked(), params=[base_codec::json_int(5), base_codec::json_str("ws/a"), base_codec::json_int(10)]), "rows_read_asked")
+  ows_must(asked.length() == 2, "expected 2 covered unread rows, got " + asked.length().to_string())
+  let cleared = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::clear_thread_chat_unread_split_i64_seq(b, "ws/a", 10L, 5L, local_pending=0L) }), "clear unread")
+  ows_must(cleared.changed == 2 && cleared.legacy == 1, "cleared counts mismatch: " + cleared.changed.to_string() + "/" + cleared.legacy.to_string())
+  // Rollback c1 (`last.seq = 5 > read_before = 2`, explicit unread = 1, not legacy NULL).
+  let rb = ows_ok(db.run(store::sql_chat_row_unread_again(), params=[
+    base_codec::json_str("done"), base_codec::json_str("ws/a"), base_codec::json_str("c1"),
+    base_codec::json_int(2), base_codec::json_int(10), base_codec::json_int(5),
+    base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(0),
+  ]), "rollback c1")
+  ows_must(rb == 1, "expected rollback c1 to touch 1 row")
+  // Legacy rollback restores c3 when `last.seq = 4 > 2`.
+  let rb_leg = ows_ok(db.run(store::sql_chat_row_unread_again_legacy(), params=[
+    base_codec::json_str("done"), base_codec::json_str("ws/a"), base_codec::json_str("c3"),
+    base_codec::json_int(2), base_codec::json_int(10), base_codec::json_int(1), base_codec::json_int(0),
+  ]), "rollback c3 legacy")
+  ows_must(rb_leg == 1, "expected legacy rollback c3 to touch 1 row")
+  // `get_station_docs_many` both non-overview and overview paths (including real `station_overview_field` overlay).
+  ows_ok(db.exec(
+    "INSERT INTO station(address,kind,json,confirmed) VALUES " +
+    "('ws/a','config','{\"k\":1}',10)," +
+    "('ws/a','overview','{\"name\":\"alpha\"}',20)",
+  ), "insert station docs")
+  ows_ok(db.exec("INSERT INTO station_overview_field(address,field,present,json) VALUES ('ws/a','builtAt',1,'\"2027-01-01\"')"), "insert overview overlay")
+  let cfg_only = ows_ok(store::get_station_docs_many(db, [("ws/a", "config")]), "cfg only")
+  ows_must(cfg_only.contains(store::station_doc_key("ws/a", "config")), "missing config doc")
+  let cfg_row = match cfg_only.get(store::station_doc_key("ws/a", "config")) {
+    Some(r) => r
+    None => panic("ops_ws_named_sql_dedup: config row missing")
+  }
+  ows_must(cfg_row.json == "{\"k\":1}" && cfg_row.confirmed == Some(10L), "config row mismatch")
+  let with_ov = ows_ok(store::get_station_docs_many(db, [("ws/a", "config"), ("ws/a", "overview")]), "with overview")
+  ows_must(with_ov.length() == 2 && with_ov.contains(store::station_doc_key("ws/a", "overview")), "missing overview doc")
+  let ov_row = match with_ov.get(store::station_doc_key("ws/a", "overview")) {
+    Some(r) => r
+    None => panic("ops_ws_named_sql_dedup: overview row missing")
+  }
+  ows_must(ov_row.json.contains("\"name\":\"alpha\"") && ov_row.json.contains("\"builtAt\":\"2027-01-01\"") && ov_row.confirmed == Some(20L), "overview overlay not applied: " + ov_row.json)
+  db.close()
+  sh.dispose()
+}
+
+test "ws_records stamps, visibles, and put_winners helpers behave identically on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("ows-wsr")
+  let db = ows_ok(store::open_account_db(sh.sh, "ows-wsr"), "open").db
+  let wins = fn(at : Int64, by : String, cur : Option[(Int64, String)]) -> Bool {
+    match cur {
+      None => true
+      Some((cat, cby)) => at > cat || (at == cat && by > cby)
+    }
+  }
+  ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_ready(b, "w1", wins) }), "ws_records_ready")
+  let mk = fn(kind : String, id : String, rank : String, at : Int, by : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("kind", base_codec::json_str(kind)),
+      ("scope", base_codec::json_str("team")),
+      ("owner", base_codec::json_str("")),
+      ("id", base_codec::json_str(id)),
+      ("rank", base_codec::json_str(rank)),
+      ("body", base_codec::json_obj([("id", base_codec::json_str(id))])),
+      ("updatedAt", base_codec::json_int(at)),
+      ("updatedBy", base_codec::json_str(by)),
+    ])
+  }
+  // Empty input runs 0 SQL statements and returns 0 / [].
+  let sql0 = sh.ran.length()
+  let empty_kinds = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_put_winners_kinds(b, "w1", [], wins) }), "empty kinds")
+  let empty_cnt = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_put_winners(b, "w1", [], wins) }), "empty winners")
+  ows_must(empty_kinds.is_empty() && empty_cnt == 0, "empty input non-empty result")
+  ows_must(sh.ran.length() == sql0, "empty input ran SQL: " + (sh.ran.length() - sql0).to_string())
+  let r1 = mk("chat_view", "v1", "a", 10, "s1")
+  let r2 = mk("chat_view", "v2", "b", 10, "s1")
+  let r3 = mk("folder", "f1", "c", 10, "s1")
+  let kinds = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_put_winners_kinds(b, "w1", [r1, r2, r3], wins) }), "put_winners_kinds")
+  ows_must(kinds.length() == 2 && kinds[0] == "chat_view" && kinds[1] == "folder", "distinct kinds order mismatch")
+  let stamps = ows_ok(store::ws_record_stamps(db, "w1", [r1, r2, r3]), "stamps")
+  ows_must(stamps.length() == 3, "expected 3 stamps")
+  let vis = ows_ok(store::ws_record_visibles(db, "w1", [r1, r2, r3]), "visibles")
+  ows_must(vis.length() == 3, "expected 3 visibles")
+  // Same-key win-then-tie and win-then-downgrade (`seen` dedup), plus first-win order preserved across kinds.
+  let r1_win = mk("chat_view", "v1", "a2", 20, "s2")
+  let r1_tie = mk("chat_view", "v1", "a-tie", 20, "s2")
+  let r1_low = mk("chat_view", "v1", "a-low", 15, "s9")
+  let r2_new = mk("chat_view", "v2", "b2", 20, "s2")
+  let r3_new = mk("folder", "f1", "c2", 25, "s3")
+  let won = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_put_winners(b, "w1", [r1_win, r1_tie, r1_low, r2_new], wins) }), "put_winners")
+  ows_must(won == 2, "expected 2 winners with seen dedup, got " + won.to_string())
+  let vis_after = ows_ok(store::ws_record_visibles(db, "w1", [r1]), "visibles after dedup")
+  ows_must(vis_after.length() == 1, "expected 1 visible row for v1")
+  let v1_key = vis_after.keys()[0]
+  let v1_rank = match vis_after.get(v1_key) {
+    Some((rank, _, _)) => rank
+    None => ""
+  }
+  ows_must(v1_rank == "a2", "win-then-tie/downgrade overwrote winning rank: " + v1_rank)
+  let order_kinds = ows_ok(sql::Burst::new(db).in_tx(fn(b) { store::ws_records_put_winners_kinds(b, "w1", [r3_new, mk("chat_view", "v1", "a3", 30, "s4"), mk("chat_view", "v1", "a3-low", 29, "s9"), mk("folder", "f1", "c-tie", 25, "s3")], wins) }), "kinds order")
+  ows_must(order_kinds.length() == 2 && order_kinds[0] == "folder" && order_kinds[1] == "chat_view", "first-win kind order mismatch")
+  db.close()
+  sh.dispose()
+}
+
+test "chat_named lineage, opened_named puts, job/agent/running queries work on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("ows-named")
+  let db = ows_ok(store::open_account_db(sh.sh, "ows-named"), "open").db
+  ows_ok(db.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,mine,state,title,json) VALUES " +
+    "('ws/a','c1',0,1,1,'sess1',1,'run','One','{\"id\":\"c1\",\"session\":\"sess1\",\"opener\":\"p1\",\"creator\":\"lin\",\"agents\":[{\"key\":\"ag1\"}]}')," +
+    "('ws/a','c2',1,2,2,'sess2',0,'idle','Two','{\"id\":\"c2\",\"session\":\"sess2\",\"opener\":\"p2\",\"creator\":\"ann\"}')",
+  ), "insert chats")
+  // `chat_lineage_one` matches both direct id and session alias arms.
+  let by_id = match ows_ok(store::chat_lineage_one(db, "ws/a", "c1"), "lineage id") {
+    Some(v) => v
+    None => panic("ops_ws_named_sql_dedup: lineage id missing")
+  }
+  let by_sess = match ows_ok(store::chat_lineage_one(db, "ws/a", "sess2"), "lineage sess") {
+    Some(v) => v
+    None => panic("ops_ws_named_sql_dedup: lineage sess missing")
+  }
+  ows_must(by_id.id == "c1" && by_sess.id == "c2", "lineage target mismatch")
+  ows_must(by_id.json.unwrap_or("").contains("\"opener\":\"p1\""), "lineage opener missing")
+  ows_must(by_sess.json.unwrap_or("").contains("\"opener\":\"p2\""), "lineage session-arm opener missing")
+  // `sql_chat_opened_named_put` and `sql_chat_opened_named_put_none`.
+  let put_n = ows_ok(db.run(store::sql_chat_opened_named_put(), params=[base_codec::json_str("[[\"ws/a\",\"c1\",0,\"c1\",\"One\",1,0,1,\"{\\\"id\\\":\\\"c1\\\"}\"]]")]), "opened put")
+  ows_must(put_n == 1, "expected 1 opened put row")
+  let none_skip = ows_ok(db.run(store::sql_chat_opened_named_put_none(), params=[base_codec::json_str("[[\"ws/a\",\"sess1\"]]")]), "opened put_none skip")
+  ows_must(none_skip == 0, "expected existing session to skip put_none")
+  let none_ins = ows_ok(db.run(store::sql_chat_opened_named_put_none(), params=[base_codec::json_str("[[\"ws/a\",\"missing\"]]")]), "opened put_none ins")
+  ows_must(none_ins == 1, "expected missing key to insert put_none")
+  // `chat_job_many`, `chat_running_of`, `chat_agent_many`.
+  let jobs = ows_ok(store::chat_job_many(db, [("ws/a", "c1"), ("ws/a", "sess2")]), "chat_job_many")
+  ows_must(jobs.contains("ws/a\u{1}c1") && jobs.contains("ws/a\u{1}sess2"), "chat_job_many missing keys")
+  let running = ows_ok(store::chat_running_of(db, [("ws/a", "c1"), ("ws/a", "c2")]), "chat_running_of")
+  ows_must(running.contains("ws/a\u{1}c1") && !running.contains("ws/a\u{1}c2"), "chat_running_of mismatch")
+  let agents = ows_ok(store::chat_agent_many(db, [("ws/a", "ag1")]), "chat_agent_many")
+  let ag_id = match agents.get("ws/a\u{1}ag1") {
+    Some(c) => c.id
+    None => ""
+  }
+  ows_must(ag_id == "c1", "chat_agent_many mismatch")
+  db.close()
+  sh.dispose()
+}
