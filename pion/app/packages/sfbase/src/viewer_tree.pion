@@ -991,7 +991,8 @@ fn Viewer::finger_on(self : Viewer, canvas : view::View, src : Source, d : view:
   // (the canvas's own terms for a point of the window's, as it is drawn at this moment)
   let (ox, oy) = (d.x - d.wx, d.y - d.wy)
   let strip = pv_strip.way
-  let (before, after) = v.near(src)
+  // The last finger of a pinch can pan the picture being marked only as far as its edge.
+  let (before, after) = if marking.on { (Option::None, Option::None) } else { v.near(src) }
   let (has_before, has_after) = (before is Some(_), after is Some(_))
   match d.kind {
     view::DragIs::Down => {
@@ -1284,7 +1285,7 @@ fn Viewer::image_let_go(self : Viewer, c : ui::Ctx, canvas : view::View, src : S
     v.pull_let_go(c, d, vy)
     return
   }
-  if v.held && (v.swiping || s != 0.0) && (!zoomed || s != 0.0) {
+  if !marking.on && v.held && (v.swiping || s != 0.0) && (!zoomed || s != 0.0) {
     // on to the one beside it (this press's way far enough, or flung that way), else back
     let width = z.bw + slide_gap
     let base = if v.strip_down > width / 2.0 { -1 } else if v.strip_down < -width / 2.0 { 1 } else { 0 }
