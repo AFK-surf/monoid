@@ -134,29 +134,33 @@ test "pr20a: 35-client reconnect storm shares one OverviewBatch, matches bytes, 
       "PR20A 35-client reconnect storm: before=" + before_ms.to_string() + "ms (" + before_us.to_string() + "us) after=" + after_ms.to_string() + "ms (" + after_us.to_string() + "us) batch_builds=" + cache.batch_builds.to_string() + " doc_builds=" + cache.doc_builds.to_string() + " doc_hits=" + cache.doc_hits.to_string(),
     )
 
-    // Still hot at +999ms.
-    now_mono = 10999L
+    // Still hot at +1999ms.
+    now_mono = 11999L
     let _ = get_doc(viewers[0])
-    debug_assert(cache.batch_builds == 1, "still valid at 999ms")
+    debug_assert(cache.batch_builds == 1, "still valid at 1999ms")
 
-    // TTL expiry at +1000ms rebuilds.
-    now_mono = 11000L
+    // TTL expiry at +2000ms rebuilds.
+    now_mono = 12000L
     let _ = get_doc(viewers[0])
-    debug_assert(cache.batch_builds == 2, "rebuilds at 1000ms TTL")
+    debug_assert(cache.batch_builds == 2, "rebuilds at 2000ms TTL")
 
-    // Explicit invalidation (publish / non-/events / request / ShellDone) rebuilds.
+    // publish_overview invalidates the stale entry and seeds the freshly built batch.
     let ev = open_member_events("", db, None)
     ev.overviews.resume_cache.entry = cache.entry
     let admin_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
     let events_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
     publish_overview(w, db, data, Some(connects), owner, admin_box, events_box, member_events=Some(ev))
-    debug_assert(ev.overviews.resume_cache.entry.is_none(), "publish_overview must invalidate resume_cache")
+    let seeded_at = match ev.overviews.resume_cache.entry {
+      Some(e) => e.created_mono_ms
+      None => panic("clean publish_overview must seed resume_cache")
+    }
+    debug_assert(seeded_at != 12000L, "publish_overview must replace the stale entry")
     cache.invalidate()
     let _ = get_doc(viewers[0])
     debug_assert(cache.batch_builds == 3, "rebuilds after invalidate")
 
     // Backward monotonic clock invalidates.
-    now_mono = 10999L
+    now_mono = 11999L
     let _ = get_doc(viewers[0])
     debug_assert(cache.batch_builds == 4, "rebuilds on clock rewind")
 

@@ -62,7 +62,7 @@ fn builds_sql_err(e : sql_db::SqlError) -> String {
 fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db::Db], String] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return Ok(None) }
-  match sql_db::Db::attach_brief(path, wait_ms=1000) {
+  match sql_db::Db::attach_brief(path, wait_ms=250) {
     Ok(db) => Ok(Some(db))
     Err(e) => Err(builds_sql_err(e))
   }
@@ -85,8 +85,8 @@ fn ensure_builds_tables(db : sql_db::Db) -> Result[Unit, String] {
 
 // Loads `device_builds_since` and `device_builds` from `<data>/stillfail.db` without writing when
 // an epoch row already exists (so a handover succeeds even while another writer holds `BEGIN IMMEDIATE`).
-// On a fresh DB whose first epoch write hits a writer lock, waits the connection's bounded 1000ms (riding out
-// in-process `host_sessions` schema init without blocking for SQLite's 5s default) and leaves
+// On a fresh DB whose first epoch write hits a writer lock, waits the connection's bounded 250ms (riding out
+// brief in-process `host_sessions` contention without blocking the Plane for seconds) and leaves
 // `self.loaded = false` so the caller backs off and retries.
 fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_cloud::CloudStore, now_s : Int64) -> Result[Int64, String] {
   if self.loaded { return Ok(self.since) }

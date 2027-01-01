@@ -1,0 +1,76 @@
+// Zero-sleep deterministic regression tests for `Plane::mark_serving_now` signaling
+// `on_serving` once/idempotently and `run_presence_in` closing `on_serving` on early exits.
+import "host_runtime"
+import "station_cloud"
+import "station_sys"
+
+test "pr28e: mark_serving_now signals on_serving once and run_presence closes it when stopping before serving" (w : World) {
+  station_sys::set_world(w)
+  let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" }
+  let fs = FaultFs::new().as_fs()
+
+  // Case 1: mark_serving_now triggers on_serving once with true, closes it, and repeat calls are idempotent.
+  let on_serving1 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let store1 = station_cloud::CloudStore::open("/d1", fs)
+  let p1 = Plane::{
+    hub: HubRuntime::new("", "", "", fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store1, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" }),
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d1", "st-pr28e", store1, 100L, fs), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
+  }
+  p1.members.on_serving = Some(on_serving1)
+  debug_assert(on_serving1.try_recv() is Err(_), "on_serving unset before mark_serving_now")
+  p1.mark_serving_now(1000L, 2000L)
+  p1.mark_serving_now(1001L, 2001L)
+  debug_assert(match on_serving1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "on_serving receives true on mark_serving_now")
+  debug_assert(match on_serving1.recv_timeout(5000L) { Ok(None) => true; _ => false }, "on_serving closed after single true")
+
+  // Case 2: sessions_ready_gate closed before releasing -> run_presence closes on_serving without hanging.
+  let inbox2 = PlaneInbox::new()
+  let gate2 : Channel[Option[StartupTimings]] = Channel::new(1)
+  let on_serving2 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let on_ready2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_in(
+        w, s, "/d2", "0.1.9300", FaultFs::new().as_fs(),
+        station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" },
+        inbox2, None, "", host_native::mesh_generation, default_monotonic_ms,
+        inbox_required=false,
+        on_ready=Some(on_ready2),
+        sessions_ready_gate=Some(gate2),
+        on_serving=Some(on_serving2),
+      )
+    })
+    let _ = gate2.send(None)
+    gate2.close()
+    debug_assert(match on_serving2.recv_timeout(5000L) { Ok(None) => true; _ => false }, "early gate abort closes on_serving without true")
+    debug_assert(match on_ready2.recv_timeout(5000L) { Ok(None) => true; _ => false }, "early gate abort closes on_ready")
+  })
+
+  // Case 3: run_presence stopped normally before MarkServing -> closes on_serving without sending true.
+  let inbox3 = PlaneInbox::new()
+  let on_serving3 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let on_ready3 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_in(
+        w, s, "/d3", "0.1.9300", FaultFs::new().as_fs(),
+        station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" },
+        inbox3, None, "", host_native::mesh_generation, default_monotonic_ms,
+        inbox_required=false,
+        on_ready=Some(on_ready3),
+        on_serving=Some(on_serving3),
+      )
+    })
+    debug_assert(match on_ready3.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "presence ready")
+    debug_assert(on_serving3.try_recv() is Err(_), "on_serving unset before MarkServing")
+    inbox3.stop(0L)
+    debug_assert(match on_serving3.recv_timeout(5000L) { Ok(None) => true; _ => false }, "stop before MarkServing closes on_serving without true")
+  })
+  let _ = key
+}
