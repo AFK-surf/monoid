@@ -45,7 +45,7 @@ pub async fn RemoteCtx::resume_k(self : RemoteCtx) -> effect::Exit[Unit] {
     if self.state.stopped || !name.ends_with(".json") { continue }
     let path = self.rjoin([outgoing, name])
     match attempt(self.read_json_k(path).await)? {
-      Some(entry) if !is_delivered(entry) => followed.push(path)
+      Some(entry) if self.follow_task(path, entry) => followed.push(path)
       _ => ()
     }
   }
@@ -308,7 +308,7 @@ pub fn RemoteCtx::later(self : RemoteCtx, path : String, at : Double) -> Unit {
 /// never fails, as `resume_round_k`.
 pub async fn RemoteCtx::unfollowed_k(self : RemoteCtx, path : String) -> effect::Exit[Unit] {
   let entry = match attempt(self.read_json_k(path).await)? {
-    Some(v) if !is_delivered(v) => v
+    Some(v) if self.follow_task(path, v) => v
     _ => return effect::Exit::Succeeded(())
   }
   let message = of_task(entry, "that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get.")
@@ -328,7 +328,7 @@ pub async fn RemoteCtx::round_k(
   let entries : Array[base_codec::Json] = []
   for path in paths {
     match attempt(self.read_json_k(path).await)? {
-      Some(entry) if !is_delivered(entry) => {
+      Some(entry) if self.follow_task(path, entry) => {
         followed.push(path)
         entries.push(entry)
       }
@@ -447,6 +447,7 @@ async fn RemoteCtx::settled_k(
   got : base_codec::Json,
   now : Double,
 ) -> effect::Exit[base_codec::Json] {
+  if self.before_stop(path, asked) { return effect::Exit::Succeeded(sessions_core::jstr("over")) }
   let dated = sessions_core::field_of(asked, "since") is Num(_, _)
   let entry = if dated { asked } else { with_field(asked, "since", sessions_core::jnum(now)) }
   if !dated {
@@ -538,7 +539,7 @@ async fn RemoteCtx::brought_back_k(
     effect::Exit::Interrupted => return effect::Exit::Interrupted
   }
   let next = with_field(entry, "brought", brought)
-  self.write_json_k(path, next).await?
+  if !self.before_stop(path, entry) { self.write_json_k(path, next).await? }
   effect::Exit::Succeeded(next)
 }
 
@@ -651,6 +652,7 @@ pub async fn RemoteCtx::unfollow_session_k(self : RemoteCtx, session : String) -
     let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
       if is_delivered(entry) { None } else { Some(delivered(entry)) }
     }
+    let _ = self.state.following.remove(path)
     let _ = attempt(self.update_json_k(path, over, None).await)?
   }
   let _ = attempt(self.remove_k(self.prepared_dir(session), true).await)?
@@ -946,6 +948,7 @@ pub async fn RemoteCtx::tool_k(
   session : String,
   args : base_codec::Json,
 ) -> effect::Exit[base_codec::Json] {
+  let generation = self.task_generation(session)
   let row = self.rstore_k("getSession", [sessions_core::jstr(session)]).await?
   if row is Null {
     return refuse("unknown session")
@@ -1005,6 +1008,7 @@ pub async fn RemoteCtx::tool_k(
   }
   let full = with_field(request, "spec", spec)
   if action == "start" {
+    if generation != self.task_generation(session) { return refuse("chat stopped. Start a new task to continue.") }
     return self.tool_start_k(workspace, session, station, key, full, prepared, prepared_name).await
   }
   self.work_k(station, full).await
@@ -1152,6 +1156,7 @@ async fn RemoteCtx::tool_start_k(
   prepared : String,
   prepared_name : String,
 ) -> effect::Exit[base_codec::Json] {
+  let generation = self.task_generation(session)
   let unready = "the last prepare failed or is still in progress; prepare again before starting this key"
   let local = self.prepared_here_k(prepared, prepared_name).await?
   if sessions_core::field_of(local, "preparing") is Str(_) {
@@ -1186,8 +1191,15 @@ async fn RemoteCtx::tool_start_k(
       for field in ["dir", "back", "small", "screen"] { entry.push((field, sessions_core::field_of(local, field))) }
       entry.push(("prefix", sessions_core::jstr(sessions_core::text_of(synced, "prefix"))))
     }
-    self.write_json_k(path, base_codec::json_obj(entry)).await?
+    if generation != self.task_generation(session) { return refuse("chat stopped. Start a new task to continue.") }
+    self.state.following.set(path, session)
+    match self.write_json_k(path, base_codec::json_obj(entry)).await {
+      effect::Exit::Succeeded(_) => ()
+      effect::Exit::Failed(e) => { let _ = self.state.following.remove(path); return effect::Exit::Failed(e) }
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
   }
+  if generation != self.task_generation(session) { return refuse("chat stopped. Start a new task to continue.") }
   let file = self.rbasename(path)
   let ref_ = if file.length() >= 5 { file.slice(0, file.length() - 5) } else { file }
   let answer = match self.work_k(station, with_field(request, "push", sessions_core::jstr(ref_))).await {
@@ -1215,6 +1227,7 @@ async fn RemoteCtx::start_failed_k(
     let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
       Some(with_field(delivered(entry), "refused", sessions_core::jbool(true)))
     }
+    let _ = self.state.following.remove(path)
     let _ = self.update_json_k(path, over, None).await
     return effect::Exit::Failed(e)
   }

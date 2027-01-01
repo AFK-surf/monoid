@@ -16,6 +16,8 @@ struct LaProcess {
   told : Array[String]
   /// The other station's answer to a start, and to being asked for a task.
   start : Array[Result[base_codec::Json, base_codec::Json]]
+  stop : Array[Result[base_codec::Json, base_codec::Json]]
+  stop_at_get : Array[Bool]
   task : Array[Result[base_codec::Json, base_codec::Json]]
   /// The disk calls made, and how many are let through: the others fail.
   calls : Array[Int]
@@ -52,7 +54,7 @@ fn LaProcess::new(fs : MemFs) -> LaProcess {
   state.root = "/data/remote"
   gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
   let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
-  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000], steps: [0], over_at: [0], clock: [0], no_clock: [0] }
+  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], stop: [la_over()], stop_at_get: [false], task: [la_running()], calls: [0], most: [1000000], steps: [0], over_at: [0], clock: [0], no_clock: [0] }
 }
 
 fn LaProcess::step(self : LaProcess) -> Unit {
@@ -71,7 +73,15 @@ fn LaProcess::pump(self : LaProcess) -> Unit {
     let method = sessions_core::text_of(args[1], "method")
     self.asked.push(method)
     if method == "task.start" { return self.start[0] }
-    if method == "task.get" { return self.task[0] }
+    if method == "task.stop" {
+      assert(sessions_core::text_of(args[1], "workspace") == "w" && sessions_core::text_of(args[1], "session") == "s")
+      assert(sessions_core::text_of(args[1], "key") == "k" && sessions_core::field_of(args[1], "wake") is Bool(true))
+      return self.stop[0]
+    }
+    if method == "task.get" {
+      if self.stop_at_get[0] { self.stop_at_get[0] = false; self.ctx.stop_tasks("s") }
+      return self.task[0]
+    }
     la_failed("Refused", "unsupported peer method")
   }
   let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
@@ -292,4 +302,76 @@ test "a task followed from before the station's start is told once where a look 
     assert(at < 20)
   }
   assert(at > 2)
+}
+
+test "chat stop asks only this chat's station tasks to stop and drops a reply already on its way" {
+  for when in ["running", "reply", "startup"] {
+    let p = la_lost()
+    p.start_task()
+    if when == "reply" {
+      p.stop_at_get[0] = true
+      p.task[0] = la_over()
+      p.changed()
+    } else if when == "startup" {
+      let next = LaProcess::new(p.fs)
+      next.ctx.stop_tasks("s")
+      next.task[0] = la_over()
+      next.resume()
+      assert(next.told.length() == 0 && next.asked.length() == 1 && next.asked[0] == "task.stop")
+      continue
+    } else {
+      p.ctx.stop_tasks("other")
+      p.pump()
+      assert(!p.asked.contains("task.stop"))
+      p.ctx.stop_tasks("s")
+      p.pump()
+    }
+    assert(p.asked.contains("task.stop") && p.kept().contains("\"delivered\":true"))
+    p.task[0] = la_over()
+    p.changed()
+    assert(p.told.length() == 0 && p.next_told() == 0)
+    let fresh = p.ctx.outgoing_path("w", "s", "peer", "fresh")
+    let req = la_json("{\"method\":\"task.start\",\"key\":\"fresh\"}")
+    p.run(fn(k) {
+      p.ctx.tool_start_k("w", "s", "peer", "fresh", req, "/data/remote/prepared/x/fresh.json", "fresh.json", fn(_ex) { k(effect::Exit::Succeeded(())) })
+    })
+    p.ctx.check(fresh)
+    p.pump()
+    assert(p.told.length() == 1 && p.told[0].contains("Remote task fresh on peer"))
+  }
+}
+
+test "chat stop survives an unreachable peer and retries after a restart without a wake" {
+  for phase in ["offline", "restart", "start on the way"] {
+    let restart = phase == "restart"
+    let p = la_lost()
+    p.start_task()
+    p.stop[0] = if phase == "start on the way" { la_failed("Refused", "task has not started") } else { la_failed("Unreached", "offline") }
+    p.ctx.stop_tasks("s")
+    p.pump()
+    assert(p.kept().contains("\"stop\":\"pending\"") && p.asked.contains("task.stop"))
+    p.task[0] = la_over()
+    p.say_changed()
+    p.pump()
+    assert(p.told.length() == 0)
+    let next = if restart { LaProcess::new(p.fs) } else { p }
+    next.asked.clear()
+    next.stop[0] = la_over()
+    if restart { next.resume() } else { next.settle() }
+    assert(next.asked.length() == 1 && next.asked[0] == "task.stop" && next.kept().contains("\"delivered\":true"))
+    next.changed()
+    assert(next.told.length() == 0 && next.next_told() == 0)
+  }
+}
+
+test "chat stop lets the next task use the mirror once its results are back" {
+  let p = la_station(",\"dir\":\"/mirror\"")
+  p.fs.add_file(p.path(), p.kept().replace("\"delivered\":true", "\"delivered\":false"))
+  p.resume()
+  p.ctx.stop_tasks("s")
+  p.pump()
+  p.task[0] = la_over()
+  p.changed()
+  assert(p.asked.contains("task.stop") && p.asked.contains("task.collected"))
+  assert(p.kept().contains("\"delivered\":true") && p.told.length() == 0)
 }

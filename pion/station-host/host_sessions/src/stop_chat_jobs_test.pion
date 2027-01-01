@@ -1,0 +1,107 @@
+import "base_codec"
+import "host_runtime"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "chat stop takes commands and watches with it when active, idle or waiting" (w : World) {
+  station_sys::set_world(w)
+  for phase in ["active", "idle", "waiting"] {
+    let st = jno_open_mem()
+    let db = st.db
+    let owner = wt_test_owner(scratch("chat-stop-" + phase))
+    let jobs = waiting_jobs(owner.data)
+    abp_seed_session(db, "chat")
+    abp_seed_session(db, "other")
+    let token = host_runtime::CancelToken::new()
+    if phase == "active" {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','chat','input',100)").is_ok(), "active turn")
+      owner.active.set("chat", waiting_run("t", token))
+    }
+    if phase == "waiting" {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t','chat','input',100,110,'completed','waiting',60)").is_ok(), "waiting turn")
+    }
+    for id in ["command", "watch", "service", "other"] {
+      abp_seed_job(db, id, if id == "other" { "other" } else { "chat" }, "running", if id == "service" { Some(47222) } else { None })
+      if id == "watch" { debug_assert(db.exec("UPDATE jobs SET watch=1 WHERE id='watch'").is_ok(), "watch") }
+      let row = match station_store::get_job(db, id) { Ok(Some(r)) => r; _ => panic(id) }
+      let _ = jobs.load_from_store(stored_job(row))
+    }
+    let stopped : Array[String] = []
+    owner.failover.turn_ends.stop_tasks = fn(key) { stopped.push(key) }
+    let notices : Array[String] = []
+    jobs.on_notify = fn(_key, text) { notices.push(text) }
+    let result = stop_session_at(db, owner, "chat", jobs, 200L, fn() { Ok(()) })
+    debug_assert(result.is_ok(), phase + " stop")
+    debug_assert(stopped.length() == 1 && stopped[0] == "chat", phase + " stops outgoing tasks once")
+    debug_assert(host_runtime::cancelled(token) == (phase == "active"), phase + " turn")
+    for id in ["command", "watch"] {
+      debug_assert(jobs.get(id) is Some(j) && j.state is Stopped, phase + " must stop " + id)
+    }
+    for id in ["service", "other"] {
+      debug_assert(jobs.get(id) is Some(j) && j.state is Running, phase + " must keep " + id)
+    }
+    debug_assert(notices.length() == 0 && !owner.notices.rouses("chat"), "no job wake")
+    st.close()
+  }
+}
+
+test "chat stop leaves the next message free to start a turn" (w : World) {
+  for phase in ["active", "watch", "hub"] {
+    nr_run(w, "stop-jobs-" + phase, fn(s : Scope, chat : NrChat) -> Unit {
+      chat.was_over()
+      chat.says(20L, "from lin")
+      chat.begins(s, "1: from lin", "first message")
+      if phase == "watch" {
+        chat.turn_over(s, "waits")
+        sched_must(chat.db.exec("UPDATE turns SET wait_watch=1 WHERE declared='waiting'").is_ok(), "watch")
+        sched_must(is_waiting_in_db(chat.db, "chat") is Ok(true), "still waiting")
+      }
+      let stopped : Array[String] = []
+      chat.owner.failover.turn_ends.stop_tasks = fn(key) { stopped.push(key) }
+      chat.stops(s, if phase == "hub" { "from the hub" } else { "pressed" })
+      sched_must(stopped.length() == 1 && stopped[0] == "chat", phase + " stops its tasks")
+      if phase != "watch" { chat.turn_over(s, "stopped") }
+      chat.begins(s, "", "no turn just from the stop")
+      chat.says(30L, "from another")
+      chat.begins(s, "1: from another", "new message after " + phase)
+    })
+  }
+}
+
+test "chat stop takes a run in preparation and stops a task on the other station" (w : World) {
+  for phase in ["active", "watch"] {
+    let h = pt_open(w, "chat-stop-" + phase)
+    let st = h.a
+    let r = st.remoting
+    let owner = TurnOwner::{ ..wt_test_owner(st.data), notices: r.notices }
+    owner.failover.turn_ends.stop_tasks = fn(key) { r.stop_chat_tasks(st.engine, key) }
+    if phase == "watch" {
+      ds_must(st.db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,wait_watch) VALUES('t','s1','input',100,110,'completed','waiting',60,1)").is_ok(), "watch")
+      ds_must(is_waiting_in_db(st.db, "s1") is Ok(true), "waiting")
+    } else {
+      ds_must(st.db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','s1','input',100)").is_ok(), "active turn")
+      owner.active.set("s1", waiting_run("t", host_runtime::CancelToken::new()))
+    }
+    // Hold the completion on the wire. A second task still waits for the answer to prepare.
+    h.faults.hold.push("task.changed")
+    let running = phase == "watch" && station_sys::os_name() != "win32"
+    let command = if running { "mkfifo gate && read line <gate" } else { "true" }
+    let args = [("name", "t"), ("command", command)]
+    ds_must(h.tool_a("station_task", "s1", pt_args("run", "k1", more=args)).is_ok(), "first run")
+    h.faults.hold.push("task.prepare")
+    let next = pt_ask(h, "station_task", pt_args("run", "k2", more=args))
+    ds_must(next.length() == 0 && pt_seen(h, "task.start") == 1, "second run awaits prepare")
+    ds_must(stop_session_at(st.db, owner, "s1", r.jobs, h.clock[0], fn() { Ok(()) }).is_ok(), "chat stop")
+    h.drain()
+    h.faults.hold.clear()
+    let _ = h.release_held()
+    let done = h.wait_task_done("s1", "k1")
+    if running { ds_must(field(prop(done, "job"), "state") == "stopped", base_codec::json_stringify(done)) }
+    ds_must(pt_seen(h, "task.stop") == 1 && pt_seen(h, "task.start") == 1, phase + ": " + h.faults.methods_seen.join(","))
+    ds_must(next.length() == 1 && next[0] is Err(_), "no late start")
+    ds_must(r.notices.pending.get("s1").unwrap_or([]).length() == 0, "no late notice")
+    h.close()
+    host_native::release_shell()
+  }
+}
