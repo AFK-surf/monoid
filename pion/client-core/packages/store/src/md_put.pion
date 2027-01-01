@@ -50,6 +50,7 @@ fn MdStore::queue_md(self : MdStore, p : MdPut) -> Unit {
     Some(r) => if r != key {
       self.puts.remove(r)
       self.read.remove(r)
+      self.any_pending_replaces = true
     }
     None => ()
   }
@@ -76,10 +77,16 @@ fn MdStore::sync_read_guard(self : MdStore) -> Bool {
   true
 }
 
+/// Whether any active pending put in `self.puts` may carry a non-self `replaces` target (monotonic 1-bit latch).
+pub fn MdStore::pending_replaces_active(self : MdStore) -> Bool {
+  self.any_pending_replaces
+}
+
 /// Whether `key` is scheduled for deletion by an active pending put in `self.puts` (single source of truth).
+/// O(1) and allocation-free when no replaces are queued; walks `self.put_order` without calling `puts.keys()`.
 fn MdStore::is_pending_replace(self : MdStore, key : String) -> Bool {
-  if self.puts.length() == 0 { return false }
-  for k in self.puts.keys() {
+  if !self.any_pending_replaces || self.puts.length() == 0 { return false }
+  for k in self.put_order {
     if k == key { continue }
     match self.puts.get(k) {
       Some(p) => if p.replaces == Some(key) { return true }
@@ -90,10 +97,11 @@ fn MdStore::is_pending_replace(self : MdStore, key : String) -> Bool {
 }
 
 /// Build the set of keys currently superseded by active pending puts, or `None` when none apply (0 alloc).
+/// Walks `self.put_order` to avoid allocating `puts.keys()`.
 fn MdStore::pending_replaces_set(self : MdStore) -> Option[Map[String, Bool]] {
-  if self.puts.length() == 0 { return None }
+  if !self.any_pending_replaces || self.puts.length() == 0 { return None }
   let mut out : Option[Map[String, Bool]] = None
-  for k in self.puts.keys() {
+  for k in self.put_order {
     match self.puts.get(k) {
       Some(p) => match p.replaces {
         Some(r) if r != p.key && !self.puts.contains(r) => match out {
@@ -118,6 +126,7 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.read_guard.clear()
   self.puts.clear()
   self.put_order.clear()
+  self.any_pending_replaces = false
   self.touches.clear()
   self.touch_order.clear()
   self.opened_at.clear()

@@ -1015,6 +1015,30 @@ test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" {
   w35_must(!eb.has(ekb_old) && eb.get(ekb_old, base_ts).is_none(), "station B pending replace must keep ekb_old hidden when A fails")
   ps_err.close()
 
+  // 4f. 520-key cold render without `replaces`: latch stays false (0 scans, 0 allocations, strict O(1)).
+  let md_cold520 = store::MdStore::new(db, "ws/c520")
+  let miss_keys : Array[String] = []
+  for i in 0..<520 {
+    let ck = store::md_key("cold520-item-" + i.to_string())
+    md_cold520.put_prepared(ck, old_json, "t:520", base_ts)
+    if i < 64 { miss_keys.push(store::md_key("cold520-miss-" + i.to_string())) }
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "520 plain puts must keep pending_replaces_active=false")
+  md_cold520.preload(miss_keys, older=false)
+  for mk in miss_keys {
+    w35_must(!md_cold520.has(mk) && md_cold520.get(mk, base_ts).is_none(), "miss key stays absent")
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "after 520-key cold render latch must remain false")
+  let rep_520_old = store::md_key("cold520-old-rep")
+  let rep_520_new = store::md_key("cold520-new-rep")
+  md_cold520.put_prepared(rep_520_new, tmp_json, "t:520", base_ts, replaces=Some(rep_520_old))
+  w35_must(md_cold520.pending_replaces_active(), "replaces=Some(r!=key) must arm latch")
+  match md_cold520.flush_turn(allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("md_cold520 flush_turn failed")
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "flush_turn emptying puts must reset latch to false")
+
   // 5. Multi-station `flush_stations(["ws/a", "ws/b"], allow_evict=false)` keeps station B hot (0 SQL).
   let stores = store::MdStores::new(db, "ws/a")
   let sa = stores.for_station("ws/a")

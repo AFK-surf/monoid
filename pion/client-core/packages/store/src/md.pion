@@ -495,6 +495,7 @@ pub struct MdStore {
   read_guard : DbGuard
   puts : Map[String, MdPut]
   mut put_order : Array[String]
+  mut any_pending_replaces : Bool
   touches : Map[String, Int64]
   mut touch_order : Array[String]
   opened_at : Map[String, Int64]
@@ -541,7 +542,6 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.is_pending_replace(k) { return !older }
   if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
@@ -588,6 +588,7 @@ pub fn MdStore::new(
     read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
     puts: Map::new(),
     put_order: [],
+    any_pending_replaces: false,
     touches: Map::new(),
     touch_order: [],
     opened_at: Map::new(),
@@ -1032,12 +1033,12 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
   if self.puts.get(key).is_some() {
     return true
   }
-  if self.is_pending_replace(key) {
-    return false
-  }
   match self.read.get(key) {
     Some(found) => found.is_some()
     None => {
+      if self.is_pending_replace(key) {
+        return false
+      }
       let found = self.kept_one(key)
       self.read.set(key, found)
       found.is_some()
@@ -1193,12 +1194,12 @@ fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String]
     Some(p) => return Some(p.resolve_json())
     None => ()
   }
-  if self.is_pending_replace(key) {
-    return None
-  }
   let found = match self.read.get(key) {
     Some(f) => f
     None => {
+      if self.is_pending_replace(key) {
+        return None
+      }
       let f = self.kept_one(key)
       self.read.set(key, f)
       f
@@ -1338,6 +1339,7 @@ fn MdStore::flush_owned(
   self.use_order = []
   self.touch_order = []
   self.put_order = []
+  if self.puts.length() == 0 { self.any_pending_replaces = false }
 
   for i in 0..<uses.length() {
     let u = uses[i]
