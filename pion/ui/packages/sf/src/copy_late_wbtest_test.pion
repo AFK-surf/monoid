@@ -147,3 +147,51 @@ test "a command's copy answered after another tab was picked: 已复制 said of 
   if tt.find(md_copy_words(true)) is Option::None { panic("copied said of the tab shown") }
   tt.dispose()
 }
+
+///|
+test "command_tabs_node with header_copy keeps uniform command line height across tabs and keeps narrow copy in header" {
+  let tabs = [
+    ("unix", "macOS、Linux", "", "curl https://still.fail/i | sh -s K7M-4X2", ""),
+    ("windows", "Windows", "", "$c='K7M-4X2'; irm https://still.fail/ps | iex", ""),
+    ("docker", "Docker", "", "docker run -d ghcr.io/afk-surf/stillfail-station K7M-4X2", ""),
+  ]
+  for screen in [(600.0, 0), (390.0, 2)] {
+    let (w, platform) = screen
+    let picked = signals::signal(0)
+    let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=300.0, platform=platform, loc="src/controls/copy_late_wbtest_test.pion:160@ui")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(o) {
+        o.padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+        command_tabs_node(o, fn() { tabs }, fn() { picked.get() }, fn(id) {
+          picked.set(match id { "windows" => 1, "docker" => 2, _ => 0 })
+        }, header_copy=true)
+      })
+      |> ignore
+    })
+    tt.draw()
+    let line_h = fn(needle : String) -> Double {
+      let runs = collections::arr_filter(tt.text_runs(), fn(r) { r.text.contains(needle) })
+      if runs.is_empty() { panic("w=\{w}: missing run containing \{needle}") }
+      runs[0].bottom - runs[0].top
+    }
+    let unix_h = line_h("curl https://still.fail/i")
+    let copy_rect = tt.get(.Button, label=md_copy_words(false)).rect
+    let unix_tab = tt.get(.Button, label="Docker").rect
+    if (copy_rect.1 - unix_tab.1).abs() > 2.0 {
+      panic("w=\{w}: header_copy button y=\{copy_rect.1} did not align with header tabs y=\{unix_tab.1}")
+    }
+    tt.tap_text("Windows")
+    tt.run_for(ui::move_most_ms)
+    let win_h = line_h("irm https://still.fail/ps")
+    tt.tap_text("Docker")
+    tt.run_for(ui::move_most_ms)
+    let docker_h = line_h("docker run")
+    if (unix_h - docker_h).abs() > 0.01 || (win_h - docker_h).abs() > 0.01 {
+      panic("w=\{w}: command line heights diverged: unix=\{unix_h}, win=\{win_h}, docker=\{docker_h}")
+    }
+    let faults = tt.audit()
+    if !faults.is_empty() { panic("w=\{w}: audit faults: " + faults.join(" | ")) }
+    tt.dispose()
+  }
+}
