@@ -38,7 +38,7 @@ fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : 
         if changed {
           rebind_default_if_placeholder(sess, ws)
           cloud_committed_told(sess, [ws])
-          let _ = reconcile_station_autodial(sess)
+          let _ = reconcile_station_autodial(sess, prune_connected=true)
         }
         true
       }

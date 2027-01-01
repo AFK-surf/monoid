@@ -946,6 +946,7 @@ test "station_autodial_focus_perf: cloud-refresh-ws steady multi-workspace prune
   sess.db.invalidate_caches()
   log.clear()
   let r0 = s.ran.length()
+  let ws_seq0 = sess.core.membership.ws_commit_seq_of(IT_WS1)
   b6c2e_cloud_event(base, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
   for _ in 0..<4 { let _ = base.rt.run_ready() }
   match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
@@ -956,7 +957,19 @@ test "station_autodial_focus_perf: cloud-refresh-ws steady multi-workspace prune
   let mut steps = 0L
   for i in r0..<s.ran_steps.length() { steps += s.ran_steps[i] }
   let keys = safp_pref_keys(log)
+  let ws_row_rev2 = match store::get_workspace(sess.db, IT_WS1) {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => panic("missing stored ws1 after rev=2 commit")
+  }
   safp_must(sess.ws_detail_fetched.contains(sess.session_gen.to_string() + "|" + IT_WS1), "cloud_wiring committed rev=2 workspace")
+  safp_must(sess.core.membership.ws_commit_seq_of(IT_WS1) > ws_seq0, "cloud_wiring advanced ws_commit_seq_of(IT_WS1)")
+  safp_must(ws_row_rev2.contains("\"rev\":2"), "stored ws1 row contains rev=2")
+  safp_must(!sess.db.has_soon_open(), "steady cloud_wiring leaves has_soon_open() == false")
+  let mut del_pref = 0
+  for i in r0..<s.ran.length() {
+    if s.ran[i].starts_with("DELETE FROM workspace_pref") { del_pref += 1 }
+  }
+  safp_must(del_pref == 0, "steady cloud_wiring executes 0 DELETE FROM workspace_pref, got " + del_pref.to_string())
   safp_must(s.ran.length() - r0 <= 24, "steady cloud-refresh-ws sql <= 24, got " + (s.ran.length() - r0).to_string())
   safp_must(steps <= 900L, "steady cloud-refresh-ws steps <= 900, got " + steps.to_string())
   safp_must(sess.mesh_transports.length() == 10, "all 10 stations stay connected")
@@ -1004,5 +1017,209 @@ test "station_autodial_focus_perf: cloud-refresh-ws steady multi-workspace prune
   safp_must(!keys_r2.contains(ws3), "relay change still skips stationless ws3")
   cs.stop_events_ws()
   s.dispose()
+  set_current_session(None)
+}
+
+fn safp_wal_stats(s : sqlite_shell::SqliteShell, r0 : Int) -> (Int, Int64, Int, Int, Int) {
+  let sql_n = s.ran.length() - r0
+  let mut steps = 0L
+  for i in r0..<s.ran_steps.length() { steps += s.ran_steps[i] }
+  let mut writes = 0
+  let mut commits = 0
+  let mut del_pref = 0
+  for i in r0..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("INSERT") || q.starts_with("UPDATE") || q.starts_with("DELETE") || q.starts_with("BEGIN") || q.starts_with("COMMIT") {
+      writes += 1
+    }
+    if q.starts_with("COMMIT") { commits += 1 }
+    if q.starts_with("DELETE FROM workspace_pref") { del_pref += 1 }
+  }
+  (sql_n, steps, writes, commits, del_pref)
+}
+
+test "station_autodial_focus_perf: told_soon and runtime_reread_workspace_k 4KiB WAL prune and noop" {
+  let ws3 = safp_ulid(3)
+  let ws1_ids : Array[String] = []
+  let ws2_ids : Array[String] = []
+  for i in 0..<5 {
+    ws1_ids.push(fdl_station("a", i))
+    ws2_ids.push(fdl_station("b", i))
+  }
+  let dir = pst_wal_dir()
+  let path = dir + "/account.db"
+  let base = Harness::new()
+  let s = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file("account-u-a", path)
+  let log = SafpSqlLog::new()
+  let ref_sh : Array[shell::Shell] = []
+  let sql_sh = shell::Shell::stood_in(base.rt, fn(id, op, a, b) {
+    s.sh.call_k(op, a, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(ans) => ref_sh[0].answer(id, ans.json, bytes=ans.bytes)
+        _ => ()
+      }
+    }, bytes=b)
+  }, fn(op, a) {
+    if op == "sql.all" {
+      let sql_text = opt_str_param(a, "sql").unwrap_or("")
+      let ps = match base_codec::json_get(a, "params") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      log.stmts.push(sql_text)
+      log.params.push(ps)
+    }
+    s.sh.ask(op, a)
+  }, fn(n) { s.sh.random(n) })
+  ref_sh.push(sql_sh)
+  let db = match store::open_account_db(sql_sh, "account-u-a") {
+    sql::SqlResult::Ok(d) => d.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  safp_must(sql::col_int(match db.all("PRAGMA page_size") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == 4096, "4KiB page_size")
+  safp_must(sql::col_text(match db.all("PRAGMA journal_mode") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == "wal", "WAL mode")
+  let sess = signed_in_db(base, db, false)
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  sess.live_sync_enabled = true
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let me = match sync::parse_cloud_me_strict(rh_json(safp_me_json([(IT_WS1, ws1_ids.length(), 0, Some(1L)), (IT_WS2, ws2_ids.length(), 0, Some(1L)), (ws3, 0, 0, Some(1L))]))) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  safp_must(sess.core.commit_cloud_me(me, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit me")
+  for entry in [(IT_WS1, ws1_ids), (IT_WS2, ws2_ids), (ws3, [])] {
+    let view = match sync::parse_cloud_workspace_strict(rh_json(safp_ws_json(entry.0, entry.1, rev=1L, relays=["https://r1.example"])), entry.0) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    safp_must(sess.core.commit_cloud_workspace(view, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit ws " + entry.0)
+    sess.core.membership.set_role(entry.0, "owner")
+    sess.ws_detail_fetched.set(sess.session_gen.to_string() + "|" + entry.0, true)
+  }
+  let cs = sync::CloudSync::new(base.sh, sess.db, IT_ORIGIN, token="tok", bound_sub="u-a", bound_session="s-a")
+  wire_live_cloud_sync(sess, cs, "u-a", "s-a")
+  sess.cloud = Some(cs)
+  fdl_send("{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":null}}")
+  fdl_focus(3, IT_WS1)
+  let _ = reconcile_station_autodial(sess)
+  fdl_focus(10, IT_WS2)
+  let _ = sess.db.flush_soon()
+  safp_must(sess.mesh_transports.length() == 10, "all 10 stations connected")
+  let _ = store::put_workspace_pref(sess.db, IT_WS1, "ways", "{\"relays\":[],\"off\":[],\"at\":100,\"station\":\"" + ws1_ids[0] + "\"}")
+  let _ = sess.db.flush_soon()
+
+  // 1) `cloud_commit_told_soon` path with unchanged content (no-op cloud refresh):
+  sess.db.invalidate_caches()
+  log.clear()
+  let r_ts = s.ran.length()
+  let wal_ts = sess.db.wal_dirty_bytes()
+  let _ = base.rt.fork_quiet_named("test-told-soon", fn(fk) {
+    runtime_reread_workspace_k(sess, IT_WS1, fn() { fk(effect::Exit::Succeeded(())) }, told_soon=true)
+  })
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_ids, rev=1L, relays=["https://r1.example"]))
+    None => panic("missing workspace fetch for told_soon noop")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let ts_keys = safp_pref_keys(log)
+  let ts_soon = sess.db.has_soon_open()
+  let _ = sess.db.flush_soon()
+  let (ts_sql, ts_steps, ts_writes, ts_commits, ts_del) = safp_wal_stats(s, r_ts)
+  let ts_wal_delta = sess.db.wal_dirty_bytes() - wal_ts
+  cts_say("w41b-told-soon-noop pref_keys=" + safp_total_pref_keys(ts_keys).to_string() + " sql=" + ts_sql.to_string() + " steps=" + ts_steps.to_string() + " writes=" + ts_writes.to_string() + " commits=" + ts_commits.to_string() + " del_pref=" + ts_del.to_string() + " soon_open=" + ts_soon.to_string() + " wal_delta=" + ts_wal_delta.to_string())
+  safp_must(safp_total_pref_keys(ts_keys) == 2 && ts_keys.get(IT_WS1) == Some(["ways"]) && ts_keys.get(IT_WS2) == Some(["ways"]), "told_soon noop preloads only ways (2 keys)")
+  safp_must(!ts_soon && ts_writes == 0 && ts_commits == 0 && ts_del == 0 && ts_wal_delta == 0L, "told_soon noop has 0 writes, 0 commits, soon_open=false, wal_delta=0")
+
+  // 2) `runtime_reread_workspace_k(..., told_soon=false)` path with unchanged content (no-op cloud refresh):
+  sess.db.invalidate_caches()
+  log.clear()
+  let r_rr = s.ran.length()
+  let wal_rr = sess.db.wal_dirty_bytes()
+  let _ = base.rt.fork_quiet_named("test-reread-sync", fn(fk) {
+    runtime_reread_workspace_k(sess, IT_WS1, fn() { fk(effect::Exit::Succeeded(())) }, told_soon=false)
+  })
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_ids, rev=1L, relays=["https://r1.example"]))
+    None => panic("missing workspace fetch for reread noop")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let rr_keys = safp_pref_keys(log)
+  let rr_soon = sess.db.has_soon_open()
+  let _ = sess.db.flush_soon()
+  let (rr_sql, rr_steps, rr_writes, rr_commits, rr_del) = safp_wal_stats(s, r_rr)
+  let rr_wal_delta = sess.db.wal_dirty_bytes() - wal_rr
+  cts_say("w41b-reread-noop pref_keys=" + safp_total_pref_keys(rr_keys).to_string() + " sql=" + rr_sql.to_string() + " steps=" + rr_steps.to_string() + " writes=" + rr_writes.to_string() + " commits=" + rr_commits.to_string() + " del_pref=" + rr_del.to_string() + " soon_open=" + rr_soon.to_string() + " wal_delta=" + rr_wal_delta.to_string())
+  safp_must(safp_total_pref_keys(rr_keys) == 2 && rr_keys.get(IT_WS1) == Some(["ways"]) && rr_keys.get(IT_WS2) == Some(["ways"]), "reread noop preloads only ways (2 keys)")
+  safp_must(!rr_soon && rr_writes == 0 && rr_commits == 0 && rr_del == 0 && rr_wal_delta == 0L, "reread noop has 0 writes, 0 commits, soon_open=false, wal_delta=0")
+
+  // 3) Negative controls: added station & disconnected station via told_soon / reread still full-preload and dial.
+  fdl_focus(11, IT_WS1)
+  let ws1_plus : Array[String] = []
+  for id in ws1_ids { ws1_plus.push(id) }
+  let added = fdl_station("a", 9)
+  ws1_plus.push(added)
+  sess.db.invalidate_caches()
+  log.clear()
+  let _ = base.rt.fork_quiet_named("test-told-soon-add", fn(fk) {
+    runtime_reread_workspace_k(sess, IT_WS1, fn() { fk(effect::Exit::Succeeded(())) }, told_soon=true)
+  })
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_plus, rev=2L, relays=["https://r1.example"]))
+    None => panic("missing fetch for told_soon add")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let add_keys = safp_pref_keys(log)
+  safp_must(sess.mesh_transports.length() == 11, "told_soon added station connected")
+  safp_must(add_keys.get(IT_WS1).unwrap_or([]).contains("memberships:" + IT_WS1 + "/" + added), "told_soon added station full preload")
+  safp_must(add_keys.get(IT_WS2) == Some(["ways"]), "told_soon unchanged ws2 stays ways-only")
+
+  // Disconnect one station and refresh via `runtime_reread_workspace_k(..., told_soon=false)`: redials with full preload.
+  let disc = IT_WS1 + "/" + ws1_ids[0]
+  if sess.mesh_transports.get(disc) is Some(ctrl) {
+    sess.core.detach_station_transport(disc)
+    sess.mesh_transports.remove(disc)
+    ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+  }
+  let _ = sess.db.flush_soon()
+  sess.db.invalidate_caches()
+  log.clear()
+  let _ = base.rt.fork_quiet_named("test-reread-redial", fn(fk) {
+    runtime_reread_workspace_k(sess, IT_WS1, fn() { fk(effect::Exit::Succeeded(())) }, told_soon=false)
+  })
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_plus, rev=2L, relays=["https://r1.example"]))
+    None => panic("missing fetch for reread redial")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let redial_keys = safp_pref_keys(log)
+  safp_must(sess.mesh_transports.get(disc).is_some(), "reread redialed disconnected station")
+  safp_must(redial_keys.get(IT_WS1).unwrap_or([]).contains("memberships:" + disc), "reread redial full preload on disconnected station")
+  safp_must(redial_keys.get(IT_WS2) == Some(["ways"]), "reread redial unchanged ws2 stays ways-only")
+
+  // Also test `cloud_commit_told_soon` directly with steady connected stations after flushing:
+  let _ = sess.db.flush_soon()
+  sess.db.invalidate_caches()
+  log.clear()
+  let r_ts_only = s.ran.length()
+  cloud_commit_told_soon(sess, IT_WS1)
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let ts_only_keys = safp_pref_keys(log)
+  let tso_soon = sess.db.has_soon_open()
+  let _ = sess.db.flush_soon()
+  let (tso_sql, tso_steps, tso_writes, tso_commits, tso_del) = safp_wal_stats(s, r_ts_only)
+  cts_say("w41b-told-soon-only pref_keys=" + safp_total_pref_keys(ts_only_keys).to_string() + " sql=" + tso_sql.to_string() + " steps=" + tso_steps.to_string() + " writes=" + tso_writes.to_string() + " commits=" + tso_commits.to_string() + " del_pref=" + tso_del.to_string() + " soon_open=" + tso_soon.to_string())
+  safp_must(safp_total_pref_keys(ts_only_keys) == 2 && ts_only_keys.get(IT_WS1) == Some(["ways"]) && ts_only_keys.get(IT_WS2) == Some(["ways"]), "cloud_commit_told_soon direct preloads only ways (2 keys)")
+  safp_must(!tso_soon && tso_writes == 0 && tso_commits == 0 && tso_del == 0, "cloud_commit_told_soon direct has 0 writes, 0 commits, soon_open=false")
+
+  cs.stop_events_ws()
+  s.dispose()
+  pst_wal_cleanup(dir)
   set_current_session(None)
 }
