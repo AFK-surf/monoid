@@ -7,9 +7,9 @@ import "host_runtime"
 import "sql_db"
 import "station_sys"
 
-// How the turn ended: `|` alone is one under way still.
+// How the turn ended: `|` alone is one under way still. An outcome without the time it ended, or that time alone, is neither.
 fn cuw_outcome(rig : CxuRig, turn~ : String = "t") -> String {
-  let t = ma_row(rig.st.db, "SELECT COALESCE(outcome,'') AS outcome,COALESCE(detail,'') AS detail FROM turns WHERE id='" + turn + "'")
+  let t = ma_row(rig.st.db, "SELECT COALESCE(outcome,'')||CASE WHEN (outcome IS NULL)=(ended_at IS NULL) THEN '' ELSE ' by half' END AS outcome,COALESCE(detail,'') AS detail FROM turns WHERE id='" + turn + "'")
   text_column(t, "outcome") + "|" + text_column(t, "detail")
 }
 
@@ -96,10 +96,10 @@ test "codex too old: a store that takes no new turn after the update ends the on
     rig.answer(ask, "{}", 200L)
     debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), more + ": nothing begun, nothing waits")
     debug_assert(!cuw_running(rig) && told.try_recv() is Ok(Some(true)), more + ": not running, the move told at once")
-    debug_assert((cuw_outcome(rig) == "|") == (more == "UPDATE ON turns"), more + ": over by then: " + cuw_outcome(rig))
+    debug_assert(if more == "UPDATE ON turns" { cuw_outcome(rig) == "|" } else { cuw_outcome(rig).starts_with("failed|") }, more + ": over by then: " + cuw_outcome(rig))
     if more != "" { jno_must_run(db, "DROP TRIGGER no_more", []) }
     settle_owed_ends(None, rig.engine, db, rig.owner, 300L)
-    debug_assert(cuw_outcome(rig).contains("requires a newer version of Codex") && rig.engine.owed.by.length() == 0, more + ": over, as it had failed: " + cuw_outcome(rig))
+    debug_assert(cuw_outcome(rig).starts_with("failed|") && cuw_outcome(rig).contains("requires a newer version of Codex") && rig.engine.owed.by.length() == 0, more + ": over, as it had failed: " + cuw_outcome(rig))
     rig.close()
   }
 }
