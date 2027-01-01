@@ -405,8 +405,7 @@ const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_list.pion": 13,
-  "packages/store/src/chat_marks.pion": 2,
-  "packages/store/src/chat_named.pion": 10,
+  "packages/store/src/chat_named.pion": 5,
   "packages/store/src/chat_thread_id.pion": 3,
   "packages/store/src/detail_jobs.pion": 4,
   "packages/store/src/elsewhere_reads.pion": 4,
@@ -426,7 +425,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
   "packages/sync/src/cc_chat_opened.pion": 9,
-  "packages/sync/src/cc_chat_opened_pack.pion": 8,
+  "packages/sync/src/cc_chat_opened_pack.pion": 2,
   "packages/sync/src/cc_station_hooks.pion": 1,
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,

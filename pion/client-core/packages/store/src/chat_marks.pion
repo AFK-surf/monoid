@@ -509,8 +509,7 @@ struct MarksRowFill {
 // Hold only one snapshot. A write or rollback makes all queued fills obsolete.
 pub struct MarksRowPending {
   mut db : Option[sql::Sql]
-  mut gen : Int64
-  mut losses : Int64
+  guard_ : DbGuard
   mut sums : Array[(String, String, Int, String)]
   sums_idx : Map[String, Int]
   mut fills : Array[MarksRowFill]
@@ -518,7 +517,7 @@ pub struct MarksRowPending {
 }
 
 pub fn MarksRowPending::new() -> MarksRowPending {
-  MarksRowPending::{ db: None, gen: -1L, losses: -1L, fills: [], sums: [], sums_idx: Map::new(), seen: Map::new() }
+  MarksRowPending::{ db: None, guard_: DbGuard::new(["chat"], require_trusted=false, allow_read_only=true), fills: [], sums: [], sums_idx: Map::new(), seen: Map::new() }
 }
 
 pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
@@ -527,11 +526,12 @@ pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
   self.fills = []
   self.seen.clear()
   self.db = None
+  self.guard_.clear()
 }
 
 fn MarksRowPending::current(self : MarksRowPending, db : sql::Sql) -> Bool {
   match self.db {
-    Some(d) => physical_equal(db, d) && self.gen == db.table_generation("chat") && self.losses == db.soon_rollback_count()
+    Some(d) => physical_equal(db, d) && self.guard_.is_current(db)
     None => false
   }
 }
@@ -559,8 +559,7 @@ fn MarksRowPending::start_snapshot(self : MarksRowPending, db : sql::Sql) -> Uni
   if !self.current(db) {
     self.clear()
     self.db = Some(db)
-    self.gen = db.table_generation("chat")
-    self.losses = db.soon_rollback_count()
+    let _ = self.guard_.settle(db)
   }
 }
 
@@ -678,13 +677,13 @@ pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sq
   gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
   marks_noop : Bool = false) -> Unit {
   if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
-  let stood = match self.db {
-    Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
+  let same = match self.db {
+    Some(d) => physical_equal(d, db)
     None => false
   }
-  if !stood { return }
+  if !same || !self.guard_.carry(db, 0, gen_before, gen_after) { return }
   // Archived pages never write the live rows counted here.
-  if archived_only { self.gen = gen_after; return }
+  if archived_only { return }
   let keep_station_sums = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   let sums : Array[(String, String, Int, String)] = []
   for s in self.sums {
@@ -706,5 +705,4 @@ pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sq
   self.sums_idx.clear()
   for i, s in self.sums { self.sums_idx.set(s.0, i) }
   self.fills = fills
-  self.gen = gen_after
 }
