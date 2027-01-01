@@ -90,6 +90,46 @@ test "parity(pool-model-week): model-scoped weekly quota steers Fable off spent 
   expect(quota_used_max(eff_prefixed, now) == 10, "fable/claude-sonnet-4 must not match Fable scoped window")
 }
 
+test "an account is picked for what it has left of the model asked for, whatever another model used up there" {
+  let now = 1_700_000_000_000L
+  // Two Antigravity accounts read with windows named for models alone: of Pro `a` has 22% left and `b` 5%.
+  let named = fn(whose : String, used : Int) -> QuotaWindow {
+    QuotaWindow::{ label: "5h", used_percent: used, resets_at: Some(now + 3_600_000L), minutes: Some(300), model_scope: Some(whose) }
+  }
+  let profile = fn(id : String) -> Profile {
+    Profile::{
+      ..make_profile(id, Some(RuntimeKind::Agy), "/h/" + id, true, false, None, AccessKind::Subscription, "", None, None, [], None),
+      models: ["gemini-2.5-pro", "claude-opus-4-5"],
+    }
+  }
+  for opus_used in [15, 100] {
+    for busy in [0, 1] {
+      for new_chat in [false, true] {
+        let signals = PoolSignals::{
+          now_ms: now,
+          health_fn: fn(id : String) -> ProfileHealth { ProfileHealth::ok(if id == "a" { [named("Opus", opus_used), named("Pro", 78)] } else { [named("Opus", 15), named("Pro", 95)] }) },
+          load_fn: fn(id : String) -> Int { if id == "b" { busy } else { 0 } },
+          local_active_fn: fn(id : String) -> Int { if id == "b" { busy } else { 0 } },
+          remote_active_fn: fn(_id : String) -> Int { 0 },
+          last_picked_fn: fn(_id : String) -> Int64 { 0L },
+          max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+        }
+        let case = "Opus used " + opus_used.to_string() + "%, sessions on b " + busy.to_string() + ", new chat " + new_chat.to_string()
+        match pick_profile([profile("a"), profile("b")], Some("gemini-2.5-pro"), signals, true, new_chat=new_chat) {
+          Ok(p) => expect(p.id == "a", case + ": a has more of Pro left, got " + p.id)
+          Err(e) => panic(case + ": " + e)
+        }
+        if opus_used == 100 {
+          match pick_profile([profile("a"), profile("b")], Some("claude-opus-4-5"), signals, true, new_chat=new_chat) {
+            Ok(p) => expect(p.id == "b", case + ": Opus is used up on a, got " + p.id)
+            Err(e) => panic(case + ": " + e)
+          }
+        }
+      }
+    }
+  }
+}
+
 test "parity(pool-repick): spent/expired-window recovery and paid-over-api preference" {
   let now = 1_700_000_000_000L
   let p_sub = make_profile("sub", Some(RuntimeKind::Claude), "/h/sub", true, false, Some("sonnet"), AccessKind::Subscription, "", None, None, [], None)

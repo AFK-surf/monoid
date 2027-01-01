@@ -11,7 +11,8 @@ import "sql_db"
 //   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live.
 // - Single-group limit (Antigravity `"gemini"` or `"3p"` alone) keeps the healthy group in live `windows` (`state: "ok"`),
 //   moves the limited group's windows into `last` (greyed historical style in UI), and annotates `limitHitAt`,
-//   `limitRefreshState`, and `limitScope`.
+//   `limitRefreshState`, and `limitScope`. Where the other group has no live window (the account cannot be read, or its
+//   reading has this group alone) it is the whole card, which names the group too: the limit is no other model's.
 // - Shares in-flight/failed refresh status across sibling profiles sharing the same `account_key` without mutating SQLite.
 //   sharing the same `account_key` without mutating sibling SQLite rows.
 
@@ -154,6 +155,7 @@ fn project_whole_limit_card(
   refresh_state : String,
   lang : String,
   now_ms : Int64,
+  group~ : String = "",
 ) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("state", base_codec::json_str("limited")),
@@ -163,6 +165,7 @@ fn project_whole_limit_card(
     ("limitHitAt", sql_db::int64_to_json(spent_at)),
     ("limitRefreshState", base_codec::json_str(refresh_state)),
   ]
+  if group != "" { fields.push(("limitScope", base_codec::json_str(group))) }
   let plan = field(quota, "plan")
   if plan != "" { fields.push(("plan", base_codec::json_str(plan))) }
   let base = base_codec::json_obj(fields)
@@ -252,7 +255,7 @@ fn project_quota_with_spent(
     Some((group, spent_at)) => {
       let refresh_state = limit_refresh_state_of(tokens, id, eff_acc, spent_at, now_ms)
       if field(quota, "state") != "ok" {
-        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms)
+        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
       }
       let (healthy_wins, limited_wins) = split_windows_by_group(prop(quota, "windows"), group)
       let (healthy_scoped, limited_scoped) = split_windows_by_group(prop(quota, "scoped"), group)
@@ -260,7 +263,7 @@ fn project_quota_with_spent(
         return quota
       }
       if healthy_wins.length() == 0 && healthy_scoped.length() == 0 {
-        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms)
+        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
       }
       let last_fields : Array[(String, base_codec::Json)] = [
         ("checkedAt", sql_db::int64_to_json(if last_ok_at > 0L { last_ok_at } else { spent_at })),

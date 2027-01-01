@@ -2104,3 +2104,47 @@ test "fb293 pr2: project_quota_with_spent preserves live ok quota with active ex
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "fb293 pr2: a limit one Antigravity group hit names the group, whatever is known of the other" (w : World) {
+  station_sys::set_world(w)
+  let t_read = 1700000000000L
+  let t_spent = t_read + 60000L
+  let now = t_spent + 30000L
+  let json = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+  let window = fn(group : String, used : Int) -> String { "{\"label\":\"5h\",\"scope\":\"" + group + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (t_read + 18000000L).to_string() + "}" }
+  let read = "\"checkedAt\":" + t_read.to_string() + ",\"windows\":["
+  let (gemini, others) = (window("gemini", 78), window("3p", 10))
+  let failed = "{\"state\":\"unavailable\",\"detail\":\"HTTP 500\",\"checkedAt\":" + (t_spent + 1000L).to_string() + ",\"windows\":[]"
+  let profile = json("{\"id\":\"agy1\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")
+  let check = json("{\"state\":\"ok\",\"account\":\"kai@example.com\"}")
+  let until = now + 3600000L
+  // Each: what is kept of the allowance, whose limit was hit, then the card's state, the group it names, and the groups
+  // of its windows now and as last read.
+  for k in [
+    (json("{\"state\":\"ok\"," + read + gemini + "," + others + "]}"), ["gemini"], "ok", "gemini", "3p", "gemini"),
+    (json(failed + ",\"last\":{" + read + gemini + "," + others + "]}}"), ["gemini"], "limited", "gemini", "", "gemini,3p"),
+    (json(failed + ",\"last\":{" + read + gemini + "," + others + "]}}"), ["3p"], "limited", "3p", "", "gemini,3p"),
+    (json("{\"state\":\"ok\"," + read + gemini + "]}"), ["gemini"], "limited", "gemini", "", "gemini"),
+    (json(failed + "}"), ["gemini"], "limited", "gemini", "", ""),
+    (base_codec::json_null(), ["gemini"], "limited", "gemini", "", ""),
+    // (both groups, or the account itself: nobody's own)
+    (json(failed + ",\"last\":{" + read + gemini + "," + others + "]}}"), ["gemini", "3p"], "limited", "", "", "gemini,3p"),
+    (json(failed + ",\"last\":{" + read + gemini + "," + others + "]}}"), [""], "limited", "", "", "gemini,3p"),
+  ] {
+    let (kept, hit, state, group, live, last) = k
+    let spent : Map[String, Array[(String, Int64, Int64)]] = Map::new()
+    let marks : Array[(String, Int64, Int64)] = []
+    for g in hit { marks.push((g, t_spent, until)) }
+    spent.set("kai@example.com", marks)
+    let card = project_quota_with_spent(profile, check, kept, spent, None, "zh", now)
+    let groups = fn(reading : base_codec::Json) -> String {
+      let out : Array[String] = []
+      match prop(reading, "windows") { Arr(ws) => { for x in ws { out.push(field(x, "scope")) } }; _ => () }
+      out.join(",")
+    }
+    let said = base_codec::json_stringify(card)
+    debug_assert(field(card, "state") == state && field(card, "limitScope") == group, "whose limit: " + said)
+    debug_assert(groups(card) == live && groups(prop(card, "last")) == last, "the windows: " + said)
+    debug_assert(quota_num(card, "limitHitAt") == Some(t_spent) && field(card, "limitRefreshState") == "stale", "the limit: " + said)
+  }
+}

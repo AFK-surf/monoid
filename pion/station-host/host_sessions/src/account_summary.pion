@@ -256,15 +256,13 @@ struct UsableAccount {
   spent_models : Array[String]
 }
 
-// Whether an account's quota is told apart by model: Antigravity's model groups (`gemini`, `3p`) or windows scoped to
+// Whether an account's quota is told apart by model: Antigravity's model groups (`gemini`, `3p`) or windows named for
 // one model, so one model's may be spent while another's is not (`station_drivers::quota_for_model`).
 fn quota_split_by_model(quota : Option[station_drivers::ProfileQuota]) -> Bool {
   match quota {
     Some(q) => {
       if q.scoped.length() > 0 { return true }
-      for w in q.windows {
-        if w.model_scope == Some("gemini") || w.model_scope == Some("3p") { return true }
-      }
+      for w in q.windows { if w.model_scope is Some(_) { return true } }
       false
     }
     None => false

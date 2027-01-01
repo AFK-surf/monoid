@@ -77,47 +77,31 @@ pub fn agy_scope_for_model(model : Option[String]) -> String {
   if bare == "" || bare.starts_with("gemini") || bare.starts_with("gemma") { "gemini" } else { "3p" }
 }
 
-/// Filters Antigravity model-group windows (`"gemini"` / `"3p"`) and folds model-matching
-/// `scoped` windows (e.g. Claude Fable / Antigravity Argon) into `windows`
-/// (`station/src/sessions/accounts.ts` `quotaForModel` + `modelQuota`).
+/// What of `quota` weighs on `model`: of its windows those of every model, those of `model`'s group (Antigravity's
+/// `"gemini"` / `"3p"`) and those named for it, and its own among `scoped` (Claude's Fable, Antigravity's Argon) as more
+/// of them, by the rule the apps show an allowance by (`account_rules::quota_windows_for_model`). Another model's never
+/// does. With none left nothing is known of `model` here, not even where every window is another's (`quota_used_max`).
 pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> Option[ProfileQuota] {
   let q = match quota { Some(v) => v; None => return None }
   if q.state != "ok" { return Some(q) }
-  let mut base_windows = q.windows
-  let mut has_agy_groups = false
-  for w in base_windows {
-    if w.model_scope == Some("gemini") || w.model_scope == Some("3p") {
-      has_agy_groups = true
-      break
+  let m = model.unwrap_or("")
+  // (the group of a model not named is Gemini's here: Antigravity runs one of its own then)
+  let group = agy_scope_for_model(model)
+  let windows : Array[QuotaWindow] = []
+  for w in q.windows {
+    let weighs = match w.model_scope {
+      Some(sc) if sc == "gemini" || sc == "3p" => sc == group
+      named => account_rules::window_applies_to_model(named, m, false)
     }
+    if weighs { windows.push(w) }
   }
-  if has_agy_groups {
-    let want = agy_scope_for_model(model)
-    let filtered : Array[QuotaWindow] = []
-    for w in base_windows {
-      match w.model_scope {
-        None => filtered.push(w)
-        Some(sc) if sc == want => filtered.push(w)
-        _ => ()
-      }
-    }
-    if filtered.length() > 0 && filtered.length() != base_windows.length() {
-      base_windows = filtered
-    }
-  }
-  let m = match model { Some(s) if s.length() > 0 => s; _ => return Some(ProfileQuota::{ ..q, windows: base_windows }) }
-  let matched : Array[QuotaWindow] = []
   for w in q.scoped {
     match w.model_scope {
-      Some(sc) if account_rules::scope_owned_by_model(sc, m) => matched.push(w)
+      Some(sc) if account_rules::scope_owned_by_model(sc, m) => windows.push(w)
       _ => ()
     }
   }
-  if matched.length() == 0 { return Some(ProfileQuota::{ ..q, windows: base_windows }) }
-  let merged : Array[QuotaWindow] = []
-  for w in base_windows { merged.push(w) }
-  for w in matched { merged.push(w) }
-  Some(ProfileQuota::{ ..q, windows: merged })
+  Some(ProfileQuota::{ ..q, windows })
 }
 
 fn health_for_model(h : ProfileHealth, p : Profile, model : Option[String]) -> ProfileHealth {
