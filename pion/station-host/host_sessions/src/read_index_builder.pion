@@ -703,6 +703,7 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder, history_in_backoff~ : Bo
                                           } else if !history_in_backoff &&
                                           !host_runtime::cancelled(self.stop) &&
                                           !host_runtime::cancelled(self.parent_stop) &&
+                                          host_upkeep::history_sidecar_env_enabled() &&
                                           (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) {
                                             p.set(KEY_HISTORY_SIDECAR, false)
                                             bg.set(KEY_HISTORY_SIDECAR, true)

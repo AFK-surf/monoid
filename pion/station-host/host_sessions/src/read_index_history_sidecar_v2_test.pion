@@ -77,6 +77,27 @@ test "read_index_history_sidecar_v2: seal fast path does zero full verify; unsea
   let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
   debug_assert(sql_db::file_stat_of(seal_path).is_some(), "seal exists")
 
+  // STILLFAIL_HISTORY_SIDECAR=0 skips builder work without deleting existing manifest or seal.
+  let st_off = HistorySidecarWorkerState::new()
+  let off_res = b.step_history_sidecar(Some(db), st_off, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), env_get=fn(_k : String) -> Option[String] { Some("0") })
+  debug_assert(off_res is Ok(true), "env=0 step returns Ok(true)")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "env=0 keeps existing manifest")
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "env=0 keeps existing seal")
+  let dir_empty = rhs_tmp("v2offempty")
+  let (empty_db_path, empty_db) = rhs_open_db(dir_empty)
+  let b_empty = ReadIndexBuilder::new(empty_db_path, stop, handover_open=true)
+  let st_empty = HistorySidecarWorkerState::new()
+  let empty_res = b_empty.step_history_sidecar(Some(empty_db), st_empty, w_opt=Some(w), env_get=fn(_k : String) -> Option[String] { Some("0") })
+  debug_assert(empty_res is Ok(true) && !builders_search::has_history_v3_manifest(dir_empty), "env=0 skips fresh build")
+  // P1-3: due racy_retry + pending_compact + urgent queue still return None under env=0.
+  st_off.racy_retry.push(("/tmp/due.jsonl", "claude", 10L, false, 0))
+  st_off.pending_compact = true
+  builders_search::enqueue_history_sidecar_path("/tmp/urgent.jsonl", runtime="claude")
+  debug_assert(st_off.next_racy_retry_wait_ms(100L, env_get=fn(_k : String) -> Option[String] { Some("0") }).is_none(), "env=0 stops retry wait spin")
+  debug_assert(st_off.next_racy_retry_wait_ms(100L, env_get=fn(_k : String) -> Option[String] { None }) == Some(0L), "unset env keeps due wait")
+  builders_search::clear_history_sidecar_urgent_queue()
+  empty_db.close()
+
   // 1a. Sealed DB + fresh SearchReadConn: 0 full integrity_check calls.
   let fv_before = builders_search::history_sidecar_full_verify_count()
   let rc1 = host_upkeep::SearchReadConn::new()

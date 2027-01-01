@@ -10,11 +10,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_sys"
 
-fn ReadIndexBuilder::history_fg_read_cancel_now(
-  self : ReadIndexBuilder,
-  state : HistorySidecarWorkerState,
-  now_ms_fn : () -> Int64,
-) -> Bool {
+fn ReadIndexBuilder::history_fg_read_cancel_now(self : ReadIndexBuilder, state : HistorySidecarWorkerState, now_ms_fn : () -> Int64) -> Bool {
   if state.fg_yield_streak >= 3 || !self.should_yield_for_fg_reads() || host_upkeep::active_fg_reads() <= 0 {
     return false
   }
@@ -162,7 +158,8 @@ fn HistorySidecarWorkerState::consume_due_rescan_triggers(self : HistorySidecarW
   }
 }
 
-fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64) -> Option[Int64] {
+fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64, env_get~ : (String) -> Option[String] = station_sys::env_get) -> Option[Int64] {
+  if !host_upkeep::history_sidecar_env_enabled(env_get=env_get) { return None }
   let has_evict_rescan = self.scan_done && self.racy_evict_rescan_due_ms > 0L
   let has_cold_verify_due = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now
   let has_cold_verify_wait = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms > now

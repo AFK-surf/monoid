@@ -2677,7 +2677,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         if (g_derived_dbs_used >= (int64_t)STQ_MAX_DERIVED_DBS ||
             g_dbs_used >= (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
             stq_unlock(&g_table_lock);
-            return -(int64_t)STQ_SQLITE_NOMEM;
+            return -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT;
         }
         if (++g_derived_dbs_used > g_derived_dbs_peak) {
             g_derived_dbs_peak = g_derived_dbs_used;
@@ -2793,7 +2793,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         goto release_derived;
     }
 #endif
-    int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
+    int64_t handle = is_derived ? -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT : -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
     if (!is_derived ||
         g_dbs_used < (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
@@ -3188,6 +3188,9 @@ void *stq_errmsg(int64_t db_h, int64_t *out_len) {
 }
 
 void *stq_errstr(int32_t rc, int64_t *out_len) {
+    if (rc == STQ_ERR_DERIVED_POOL_LIMIT) {
+        return copy_cstr("derived_pool_limit", out_len);
+    }
     return copy_cstr(sqlite3_errstr((int)rc), out_len);
 }
 

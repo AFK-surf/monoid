@@ -398,7 +398,7 @@ pub fn open_file_sidecar_reader(
   }
   let db = match res {
     Ok(d) => d
-    Err(e) => return Err(if file_sidecar_is_nomem(e.message) { "sqlite_nomem" } else { "open_error" })
+    Err(e) => return Err(if e.message.contains("derived_pool_limit") { "derived_pool_limit" } else if file_sidecar_is_nomem(e.message) { "sqlite_nomem" } else { "open_error" })
   }
   match apply_file_sidecar_pragmas(db, false, busy_ms=wait_ms) {
     Ok(_) => Ok(db)

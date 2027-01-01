@@ -288,9 +288,11 @@ test "read_index_jobs_sidecar: derived SQLITE_NOMEM preserves healthy seal, veri
     }
   }
   debug_assert(sql_db::derived_db_count() == 64L, "derived slots saturated at 64")
-  let res = b.step_jobs_search_sidecar(db, st)
+  let logs : Array[String] = []
+  let res = b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) { logs.push(line) }))
   for h in held { h.close() }
   debug_assert(res is Ok(true), "jobs NOMEM returns Ok(true) with backoff")
+  debug_assert(logs.length() == 1 && logs[0].contains("derived_pool_limit") && !logs[0].contains("sqlite_nomem"), "jobs log distinguishes derived_pool_limit")
   debug_assert(!builders_search::is_sidecar_suspect(jv1, jfid1), "healthy jobs gen not marked suspect")
   debug_assert(sql_db::file_stat_of(seal1).is_some(), "healthy jobs seal1 preserved on NOMEM")
   debug_assert(list_jobs_sidecar_max_gen(sc_dir, db_only=true) == 1L, "no new jobs gen created on NOMEM")
