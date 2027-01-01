@@ -986,8 +986,11 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
     rows_typed(db, ENTRY_PERSON_ROWS, q_params, of)
   } else {
     match rows_typed(db, q, q_params, of) {
-      sql::SqlResult::Err(e) if e.message.contains("no such index") =>
-      rows_typed(db, "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", q_params, of)
+      sql::SqlResult::Err(e) => if e.message.contains("no such index") {
+        rows_typed(db, q.replace(" INDEXED BY entry_person", ""), q_params, of)
+      } else {
+        sql::SqlResult::Err(e)
+      }
       other => other
     }
   }
@@ -1461,16 +1464,16 @@ pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : Str
 /// Person entries in `(station, thread)` whose `text` is empty, `agyText` is absent, and JSON carries an Antigravity
 /// file input attachment (`pasted-text-a9f10000-`). Uses `entry_person_row` when ready (else the `entry_person` index predicate).
 pub fn agy_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String)]] {
-  let q = if db.verified_tables.contains(ENTRY_PERSON_READY) {
-    "SELECT e.n, e.json FROM entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n " +
-    "WHERE p.station = ? AND p.thread = ? AND coalesce(json_extract(e.json, '$.text'), '') = '' " +
-    "AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
+  let from_where = if db.verified_tables.contains(ENTRY_PERSON_READY) {
+    "entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n " +
+    "WHERE p.station = ? AND p.thread = ?"
   } else {
-    "SELECT e.n, e.json FROM entry e WHERE e.station = ? AND e.thread = ? " +
-    "AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' " +
-    "AND coalesce(json_extract(e.json, '$.text'), '') = '' AND json_extract(e.json, '$.agyText') IS NULL " +
-    "AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
+    "entry e WHERE e.station = ? AND e.thread = ? " +
+    "AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'"
   }
+  let q = "SELECT e.n, e.json FROM " + from_where +
+  " AND coalesce(json_extract(e.json, '$.text'), '') = '' " +
+  "AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
   held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 

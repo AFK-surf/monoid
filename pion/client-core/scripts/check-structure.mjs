@@ -469,22 +469,22 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 431;
+const R30_JSON_EXTRACT_TOTAL = 415;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
   "packages/store/src/chat_filter.pion": 8,
   "packages/store/src/chat_filter_arc.pion": 2,
-  "packages/store/src/chat_held.pion": 23,
+  "packages/store/src/chat_held.pion": 16,
   "packages/store/src/chat_linked_meta.pion": 5,
-  "packages/store/src/chat_list.pion": 15,
+  "packages/store/src/chat_list.pion": 11,
   "packages/store/src/chat_named.pion": 38,
   "packages/store/src/chat_opened_delta.pion": 2,
   "packages/store/src/chat_opened_layout.pion": 3,
   "packages/store/src/chat_opened_pack.pion": 8,
   "packages/store/src/chat_reads_many.pion": 7,
   "packages/store/src/chat_summary_plain.pion": 1,
-  "packages/store/src/chat_tag.pion": 18,
+  "packages/store/src/chat_tag.pion": 13,
   "packages/store/src/chat_tag_backfill.pion": 3,
   "packages/store/src/chat_unread_null.pion": 7,
   "packages/store/src/chat_visible_merge.pion": 7,
@@ -545,13 +545,13 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 257;
+const R30_JSON_TYPE_TOTAL = 234;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
-  "packages/store/src/chat_list.pion": 21,
+  "packages/store/src/chat_list.pion": 9,
   "packages/store/src/chat_organize.pion": 2,
-  "packages/store/src/chat_tag.pion": 36,
+  "packages/store/src/chat_tag.pion": 25,
   "packages/store/src/chat_unread_null.pion": 2,
   "packages/store/src/connect_active.pion": 2,
   "packages/store/src/connect_sessions.pion": 3,
