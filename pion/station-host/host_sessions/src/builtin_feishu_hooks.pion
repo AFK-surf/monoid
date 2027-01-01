@@ -283,18 +283,22 @@ pub fn builtin_fs_run_async_http_job(
       eff_ca,
       media_dir,
       job_deadline_ms=job.deadline_mono_ms,
-      check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
-      via=Some(fn(u) { if has_override { "" } else { job.inbox.async_preflight(0L, u).1 } }),
+      check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "", deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).0 }),
+      via=Some(fn(u) { if has_override { "" } else { job.inbox.async_preflight(0L, u, deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).1 } }),
     )
     let out_res = if path == "/open-apis/bot/v3/info" && req.method == "GET" {
       builtin_fs_bot_info_after(req.id, bot_oid, res)
     } else {
       match res {
         proto::AsyncResult::HttpResponse(id, status, headers, body) => {
-          if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+          let superseded_fatal = if path == "/open-apis/auth/v3/tenant_access_token/internal" {
             builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L, min_seq=start_tok_seq)
+          } else {
+            false
           }
-          if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
+          if superseded_fatal {
+            proto::AsyncResult::Failed(id, "network", "superseded stale auth response")
+          } else if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
             proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
           } else {
             proto::AsyncResult::HttpResponse(id, status, headers, body)
@@ -521,9 +525,9 @@ pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : 
   })
 }
 
-pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String, min_seq~ : Int64 = -1L) -> Unit {
+pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String, min_seq~ : Int64 = -1L) -> Bool {
   self.inner.with_lock(fn(s) {
-    if min_seq >= 0L && min_seq < s.seq { return }
+    if min_seq >= 0L && min_seq < s.seq { return false }
     s.seq = s.seq + 1L
     s.token = ""
     s.expire_ms = 0L
@@ -531,6 +535,7 @@ pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : 
     s.refreshing = false
     s.auth_stopped = true
     s.auth_err = err
+    true
   })
 }
 
@@ -548,13 +553,18 @@ pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int6
 
 /// Seeds `cache` from an observed `/tenant_access_token/internal` response (real `expire`
 /// or fatal auth stop) so the host never performs a duplicate auth HTTP call.
-pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64, min_seq~ : Int64 = -1L) -> Unit {
+/// Returns `true` when a fatal auth error was superseded by a newer token sequence (caller must
+/// downgrade the response to a retryable error instead of forwarding raw 401/403 to Wasm).
+pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64, min_seq~ : Int64 = -1L) -> Bool {
   match host_connects::parse_feishu_tenant_token_detail(Ok((status, body, ""))) {
     Ok(info) => {
       let _ = cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L, min_seq~)
+      false
     }
     Err(err) => if host_connects::feishu_token_is_fatal(err) {
-      cache.record_fatal_auth(err.message, min_seq~)
+      !cache.record_fatal_auth(err.message, min_seq~)
+    } else {
+      false
     }
   }
 }
@@ -595,7 +605,7 @@ pub fn builtin_fs_fetch_host_token(
     Err(err) => {
       let done_now = clock_monotonic_us() / 1000L
       if host_connects::feishu_token_is_fatal(err) {
-        cache.record_fatal_auth(err.message, min_seq=start_seq)
+        let _ = cache.record_fatal_auth(err.message, min_seq=start_seq)
         return if cache.is_auth_stopped() { "" } else { cache.peek(done_now).0 }
       }
       let _ = cache.record_err(done_now, min_seq=start_seq)

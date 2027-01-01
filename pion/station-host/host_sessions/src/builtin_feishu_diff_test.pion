@@ -1469,10 +1469,66 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(cr.is_refreshing() && cr.retry_left_ms(1860L) == 0L, "R3 P1-1 stale record_err did not clear new refresh or add backoff")
   fsdiff_ck(cr.record_ok("tok-fresh", 1900L, ttl_ms=5000L, min_seq=new_seq), "R3 P1-1 new refresh record_ok accepted")
   fsdiff_ck(cr.peek(1900L).0 == "tok-fresh", "R3 P1-1 fresh token served")
-  // R4 P1-1: stale fatal 401/403 from old_seq must NOT auth-stop the newer token; current seq does.
-  cr.record_fatal_auth("401", min_seq=old_seq)
+  // R4 P1-1 / R5 P1-1: stale fatal 401/403 from old_seq must NOT auth-stop the newer token,
+  // and `builtin_fs_tok_from_auth_body` reports `superseded_fatal=true` so the plugin continuation
+  // receives a retryable error instead of raw 401 `stopped_auth`.
+  fsdiff_ck(!cr.record_fatal_auth("401", min_seq=old_seq), "R5 P1-1 stale record_fatal_auth returns false")
   fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1900L).0 == "tok-fresh", "R4 P1-1 stale fatal auth ignored")
+  let superseded = builtin_fs_tok_from_auth_body(cr, 401, "{\"code\":0,\"msg\":\"unauthorized\"}", 1910L, min_seq=old_seq)
+  fsdiff_ck(superseded && !cr.is_auth_stopped() && cr.peek(1910L).0 == "tok-fresh", "R5 P1-1 superseded 401 flagged without stopping cache")
+  let fs_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let fs_in = host_plugins::ConnectInbox::new()
+  let fs_stop = host_runtime::CancelToken::new()
+  let fs_dir = fsdiff_tmpdir("fs-sup-drv")
+  let fs_drained : Channel[String] = Channel::new(1)
+  let fs_auth_stopped : Channel[Bool] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let fs_wasm = match load_builtin_feishu_wasm() { Ok(b) => b; Err(e) => panic("load wasm: " + e) }
+      let fs_m = match builtin_fs_manifest_for(fsdiff_cfg("ws-1", "fs-sup", "sec-123456")) { Ok(m) => m; Err(e) => panic("manifest: " + e) }
+      let fs_net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+        send: fn(_ask, _ms) { Err("unexpected sync send") },
+      }
+      let fs_env = host_plugins::CallEnv::{
+        secret: fn(_p, _k, _h) { Ok(host_plugins::Secret::{ value: "sec-123456", active: fn() { true } }) },
+        net: fs_net,
+        stop: fs_stop,
+        now_ms: 1000L,
+        clock: fn() { 1000L },
+      }
+      let fs_dr = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(fs_dir, host_plugins::SyncBox::new()),
+        "ws-1",
+        BUILTIN_FS_PLUGIN_ID,
+        fs_m,
+        host_connects::BUILTIN_FS_WASM_SHA256,
+        fs_wasm,
+        host_plugins::Wire::{ open: fn(_m, _u, _sr, _g, _dl) { Ok(1L) }, send: fn(_c, _t, _b) { Ok(()) }, close: fn(_c) { () } },
+        fs_env,
+        fn(_m) { () },
+        config=proto::obj([("appId", proto::js("cli_sup"))]),
+        async_transport=Some(fs_ch),
+      )
+      fs_dr.run(fs_in, fs_stop, fs_drained)
+      let _ = fs_auth_stopped.send(fs_dr.auth_stopped)
+    })
+    let tok_job = match fs_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("expected initial feishu token job") }
+    let tok_res = if superseded {
+      proto::AsyncResult::Failed(tok_job.requests[0].id, "network", "superseded stale auth response")
+    } else {
+      proto::AsyncResult::HttpResponse(tok_job.requests[0].id, 401, [], "{\"code\":0,\"msg\":\"unauthorized\"}")
+    }
+    host_plugins::finish_async_http_job(tok_job, [tok_res], [].to_imm())
+    // FIFO barrier: once async_preflight returns, the driver has processed the preceding AsyncDone.
+    let _ = fs_in.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 500L, stop=Some(fs_stop))
+    host_runtime::cancel(fs_stop)
+    fs_in.close()
+    let _ = fs_drained.recv_timeout(5000L)
+  })
+  fsdiff_ck(fs_auth_stopped.recv_timeout(5000L) is Ok(Some(false)), "R5 P1-1 superseded 401 delivered as retryable error leaves real feishu driver alive")
   let cur_seq = cr.current_seq()
-  cr.record_fatal_auth("401", min_seq=cur_seq)
-  fsdiff_ck(cr.is_auth_stopped() && cr.peek(1900L).0 == "", "R4 P1-1 current-seq fatal auth stops cache")
+  fsdiff_ck(cr.record_fatal_auth("401", min_seq=cur_seq), "R5 P1-1 current-seq record_fatal_auth returns true")
+  fsdiff_ck(cr.is_auth_stopped() && cr.peek(1920L).0 == "", "R4 P1-1 current-seq fatal auth stops cache")
 }

@@ -2145,7 +2145,7 @@ test "connect v2 (15): R3 silent timeout slot recovery, mixed outbound batch, re
   "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":5000,\"responseMode\":\"stage_media\"}," +
   "{\"id\":2,\"kind\":\"kv_get\",\"key\":\"k1\"}," +
   "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/next\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":5000}" +
-  "],\"state\":\"s1\"}"
+  "],\"state\":\"s-mix-batch\"}"
   let mix_wasm = cv2_wasm([
     (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
     (proto::OP_CONNECT_WS_FRAME, "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"text\":\"ws-during-mix\"}}],\"state\":\"s1\"}"),
@@ -2173,29 +2173,69 @@ test "connect v2 (15): R3 silent timeout slot recovery, mixed outbound batch, re
   ck(jm2.requests.length() == 1 && jm2.requests[0].id == 3L, "second span dispatched after kv_get")
   let jm2_pre = decode_async_results(jm2.pre_results_json)
   ck(jm2_pre.length() == 3 && jm2_pre[0] is proto::AsyncResult::MediaStaged(1L, _, _, "mix-h1", _, _, _), "second job preserves MediaStaged at slot 0")
-  let mut ac_before = 0
-  for pair in cv2_heard_ops(mix_tools) {
-    if pair.0 == proto::OP_ASYNC_COMPLETE { ac_before = ac_before + 1 }
-  }
   finish_async_http_job(jm2, [proto::AsyncResult::Failed(3L, "timeout", "second failed")], [].to_imm())
   for item in in_mix.waiting() { d_mix.take_with_bg(item, None) }
   ck(r_mix.try_recv() is Ok(Some(Ok(res))) && res.message_id == "mix-done", "mixed batch completed cleanly with valid messageId")
   ck(station_sys::read_file_strict_capped(mdir_mix + "/mix-h1", 16L) is Err(_), "unused staged file deleted after post completion")
-  let mix_acs : Array[String] = []
+  let mix_acs : Array[proto::Json] = []
   for pair in cv2_heard_ops(mix_tools) {
-    if pair.0 == proto::OP_ASYNC_COMPLETE { mix_acs.push(pair.1) }
+    if pair.0 == proto::OP_ASYNC_COMPLETE {
+      match proto::parse_json(pair.1) {
+        Ok(j) if proto::jstr_or(j, "state", "") == "s-mix-batch" => mix_acs.push(j)
+        _ => ()
+      }
+    }
   }
-  ck(mix_acs.length() == ac_before + 1, "OP_ASYNC_COMPLETE invoked exactly once for mixed batch, got " + (mix_acs.length() - ac_before).to_string())
-  let last_ac = mix_acs[mix_acs.length() - 1]
-  ck(
-    last_ac.contains("\"id\":1") &&
-    last_ac.contains("\"mediaHandle\":\"mix-h1\"") &&
-    last_ac.contains("\"id\":2") &&
-    last_ac.contains("\"kind\":\"kv\"") &&
-    last_ac.contains("\"id\":3") &&
-    last_ac.contains("\"code\":\"timeout\""),
-    "OP_ASYNC_COMPLETE received ordered [MediaStaged(1), KvValue(2), Failed(3, timeout)], got: " + last_ac,
-  )
+  ck(mix_acs.length() == 1, "OP_ASYNC_COMPLETE invoked exactly once for s-mix-batch, got " + mix_acs.length().to_string())
+  let mix_rs = match proto::jget(mix_acs[0], "results") {
+    Some(proto::Json::Arr(xs)) => xs
+    _ => panic("missing results array in s-mix-batch OP_ASYNC_COMPLETE")
+  }
+  ck(mix_rs.length() == 3, "s-mix-batch results length == 3")
+  ck(proto::jint_or(mix_rs[0], "id", 0L) == 1L && proto::jstr_or(mix_rs[0], "kind", "") == "media_staged" && proto::jstr_or(mix_rs[0], "mediaHandle", "") == "mix-h1", "results[0] is MediaStaged(1, mix-h1)")
+  ck(proto::jint_or(mix_rs[1], "id", 0L) == 2L && proto::jstr_or(mix_rs[1], "kind", "") == "kv", "results[1] is KvValue(2)")
+  ck(proto::jint_or(mix_rs[2], "id", 0L) == 3L && proto::jstr_or(mix_rs[2], "kind", "") == "error" && proto::jstr_or(mix_rs[2], "code", "") == "timeout", "results[2] is Failed(3, timeout)")
+
+  // (b1b) Outbound mixed batch [ConnectHttp, KvGet] ending in sync KV completes via `drive_v2_loop_inner`
+  //       with `tools.hear(OP_ASYNC_COMPLETE, ...)` and ordered [HttpResponse(1), KvValue(2)].
+  let tkv_pend = "{\"status\":\"pending\",\"effects\":[" +
+  "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/ok\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":5000}," +
+  "{\"id\":2,\"kind\":\"kv_get\",\"key\":\"k2\"}" +
+  "],\"state\":\"s-tail-kv\"}"
+  let tkv_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, tkv_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"tkv-done\"}}"),
+  ])
+  let tkv_sha = crypto::sha256_hex(tkv_wasm)
+  let m_tkv = cv2_parse_manifest(cv2_manifest_json(tkv_sha))
+  let ch_tkv : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_tkv = ConnectInbox::new()
+  let tkv_tools = cv2_tools_with_heard(temp_data("cv2-r5-tkv"))
+  let d_tkv = ConnectDriver::new(tkv_tools, WS, CV2_ID, m_tkv, tkv_sha, tkv_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_tkv))
+  d_tkv.async_inbox = Some(in_tkv)
+  ck(d_tkv.start() is Ok(_), "tkv driver started")
+  let r_tkv : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_tkv.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "tkv", card: "", attachments: [].to_imm() }, r_tkv), None)
+  let jt1 = match ch_tkv.try_recv() { Ok(Some(j)) => j; _ => panic("expected tkv http job") }
+  finish_async_http_job(jt1, [proto::AsyncResult::HttpResponse(1L, 200, [], "{}")], [].to_imm())
+  for item in in_tkv.waiting() { d_tkv.take_with_bg(item, None) }
+  ck(r_tkv.try_recv() is Ok(Some(Ok(res))) && res.message_id == "tkv-done", "trailing-kv mixed batch completed cleanly")
+  let tkv_acs : Array[proto::Json] = []
+  for pair in cv2_heard_ops(tkv_tools) {
+    if pair.0 == proto::OP_ASYNC_COMPLETE {
+      match proto::parse_json(pair.1) {
+        Ok(j) if proto::jstr_or(j, "state", "") == "s-tail-kv" => tkv_acs.push(j)
+        _ => ()
+      }
+    }
+  }
+  ck(tkv_acs.length() == 1, "OP_ASYNC_COMPLETE invoked once for s-tail-kv, got " + tkv_acs.length().to_string())
+  let tkv_rs = match proto::jget(tkv_acs[0], "results") {
+    Some(proto::Json::Arr(xs)) => xs
+    _ => panic("missing results array in s-tail-kv OP_ASYNC_COMPLETE")
+  }
+  ck(tkv_rs.length() == 2 && proto::jint_or(tkv_rs[0], "id", 0L) == 1L && proto::jstr_or(tkv_rs[0], "kind", "") == "http" && proto::jint_or(tkv_rs[1], "id", 0L) == 2L && proto::jstr_or(tkv_rs[1], "kind", "") == "kv", "s-tail-kv received ordered [HttpResponse(1), KvValue(2)]")
 
   // (b2) Sync media_hook returning MediaStaged cleans up file when subsequent step fails.
   let mdir_mh = temp_data("cv2-r3-mh")
@@ -2466,5 +2506,45 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
     _ => panic("expected (false, \"\") on inbox.close()")
   }
   ck(inbox.async_preflight(42L, "https://cdn.example.com/y") == (false, ""), "closed inbox returns (false, \"\") immediately")
+
+  // (f) R5 P1-2: check_active cancelling stop and returning true prefers `stopped` and never calls send.
+  let stop_f = host_runtime::CancelToken::new()
+  let wake_f = host_runtime::subscribe(stop_f)
+  let mut sends_f = 0
+  let send_f = fn(_ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    sends_f = sends_f + 1
+    Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/f", 9L), [], stop_f, wake_f, "", "", resolve=pub_res, send=Some(send_f), check_active=Some(fn(_cid) { host_runtime::cancel(stop_f); true })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "stopped" && sends_f == 0, "stop during check_active returned stopped without sending: " + code)
+    other => panic("expected stopped, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  host_runtime::unsubscribe(w, stop_f, wake_f)
+
+  // (g) R5 P1-2: async_preflight with cancelled stop or short deadline returns (false, "") without blocking.
+  let open_in = ConnectInbox::new()
+  let pre_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(pre_stop)
+  ck(open_in.async_preflight(1L, "https://cdn.example.com/z", stop=Some(pre_stop)) == (false, ""), "cancelled stop aborts async_preflight immediately")
+  let short_dl = clock_monotonic_us() / 1000L + 20L
+  ck(open_in.async_preflight(1L, "https://cdn.example.com/z", deadline_ms=short_dl) == (false, ""), "expired deadline aborts async_preflight without blocking")
+
+  // (h) R5 P2-1: redirect to an allowed public IP literal still calls via(next_url).
+  let ip_allowed = ["https://api.example.com/*", "https://93.184.216.35/*"].to_imm()
+  let ip_ask = AsyncHttpAsk::{ ..mk_s_ask("GET", "https://api.example.com/to-ip", 0L), allowed_http: ip_allowed }
+  let ip_proxies : Array[String] = []
+  let send_ip = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    ip_proxies.push(ask.url + "@" + ask.proxy)
+    if ask.url.ends_with("/to-ip") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://93.184.216.35/ok\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+    }
+  }
+  match run_async_http_ask_shell(ip_ask, [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_ip), via=Some(fn(u) { if u.contains("93.184.216.35") { "http://ip-proxy.example.test:8080" } else { "" } })) {
+    proto::AsyncResult::HttpResponse(1L, 200, _, "ok") => ()
+    other => panic("expected public IP redirect via proxy ok, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  ck(ip_proxies.length() == 2 && ip_proxies[1] == "https://93.184.216.35/ok@http://ip-proxy.example.test:8080", "public IP redirect used via() proxy: " + ip_proxies.join(","))
   host_runtime::unsubscribe(w, r_stop, r_wake)
 }

@@ -630,8 +630,8 @@ pub fn run_builtin_slack_driver(
                 eff_ca,
                 sl_media,
                 job_deadline_ms=job.deadline_mono_ms,
-                check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
-                via=Some(fn(u) { if is_override { "" } else { job.inbox.async_preflight(0L, u).1 } }),
+                check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "", deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).0 }),
+                via=Some(fn(u) { if is_override { "" } else { job.inbox.async_preflight(0L, u, deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).1 } }),
               )
               Err(msg) => proto::AsyncResult::Failed(req.id, "egress_denied", msg)
             }

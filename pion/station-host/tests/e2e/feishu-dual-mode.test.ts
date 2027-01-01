@@ -64,7 +64,7 @@ while IFS= read -r line; do
   fin='"kind":"all_done","done":"replied turn '"$n"'"'
   if [ -n "$to" ]; then
     case "$line" in
-      *om_live_reply*) printf '%s\n' "$sid-$n" > "$FAKE_OUT/asked-live" ;;
+      *om_live_reply*) printf '%s\n' "$sid-$n" > "$FAKE_OUT/asked-live.tmp" && /bin/mv "$FAKE_OUT/asked-live.tmp" "$FAKE_OUT/asked-live" ;;
     esac
     case "$line" in
       *FETCH_SLOW*)

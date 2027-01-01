@@ -240,9 +240,17 @@ pub fn run_async_http_ask_shell(
     }
     if ask_in.secret_check_id > 0L {
       match check_active {
-        Some(f) if !f(ask_in.secret_check_id) =>
-        return proto::AsyncResult::Failed(ask_in.id, "secret_unavailable", "the secret's use ended")
-        _ => ()
+        Some(f) => {
+          let active_ok = f(ask_in.secret_check_id)
+          let _ms_after = match left(deadline, stop, clock) {
+            Ok(ms) => ms
+            Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+          }
+          if !active_ok {
+            return proto::AsyncResult::Failed(ask_in.id, "secret_unavailable", "the secret's use ended")
+          }
+        }
+        None => ()
       }
     }
     let a = match (match send { Some(f) => f(ask, ca_pem, wake); None => shell_send(ask, ca_pem, wake) }) {
@@ -315,13 +323,13 @@ pub fn run_async_http_ask_shell(
         Ok(u) => u
         Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
       }
-      let next_proxy = if next_u.ip.is_some() {
-        ""
-      } else {
-        match via {
-          Some(f) => f(url_of(next_u))
-          None => ask_in.proxy
-        }
+      let next_proxy = match via {
+        Some(f) => f(url_of(next_u))
+        None => if next_u.ip.is_some() { "" } else { ask_in.proxy }
+      }
+      let _rms = match left(deadline, stop, clock) {
+        Ok(rms) => rms
+        Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
       }
       let next_ips = match resolve_redirect_ips(rm, next_u, next_proxy, deadline, stop, clock, given, resolve) {
         Ok(ips) => ips
@@ -397,8 +405,8 @@ pub fn run_async_http_job_shell(job : AsyncHttpJob, ca_pem : String, media_dir :
         eff_ca,
         media_dir,
         job_deadline_ms=job.deadline_mono_ms,
-        check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
-        via=Some(fn(u) { job.inbox.async_preflight(0L, u).1 }),
+        check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "", deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).0 }),
+        via=Some(fn(u) { job.inbox.async_preflight(0L, u, deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).1 }),
       ),
     )
   }

@@ -259,8 +259,21 @@ pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String, co
 /// If the inbox is already closed, any staged media handles attached to the completion are released immediately.
 /// Asks the driver thread to check a secret lease (`check_id > 0`) and/or resolve `net.via(via_url)`
 /// without sharing non-`Send` closures. Enqueued unconditionally so background workers never drop;
-/// returns `(false, "")` immediately once the inbox is closed.
-pub fn ConnectInbox::async_preflight(self : ConnectInbox, check_id : Int64, via_url : String) -> (Bool, String) {
+/// returns `(false, "")` immediately once the inbox is closed, `stop` is cancelled, or `deadline_ms` elapses.
+pub fn ConnectInbox::async_preflight(
+  self : ConnectInbox,
+  check_id : Int64,
+  via_url : String,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> (Bool, String) {
+  let stopped = match stop {
+    Some(tok) => host_runtime::cancelled(tok)
+    None => false
+  }
+  if stopped || (deadline_ms > 0L && clock_monotonic_us() / 1000L >= deadline_ms) {
+    return (false, "")
+  }
   let reply : Channel[(Bool, String)] = Channel::new(1)
   let accepted = self.items.with_lock(fn(q) {
     if self.closed.load() == 0 {
@@ -274,7 +287,30 @@ pub fn ConnectInbox::async_preflight(self : ConnectInbox, check_id : Int64, via_
     return (false, "")
   }
   self.wake.notify()
-  reply.recv().unwrap_or((false, ""))
+  while true {
+    let is_stopped = match stop {
+      Some(tok) => host_runtime::cancelled(tok)
+      None => false
+    }
+    if is_stopped {
+      return (false, "")
+    }
+    let step_ms = if deadline_ms > 0L {
+      let rem = deadline_ms - clock_monotonic_us() / 1000L
+      if rem <= 0L {
+        return (false, "")
+      }
+      if rem < 50L { rem } else { 50L }
+    } else {
+      50L
+    }
+    match reply.recv_timeout(step_ms) {
+      Ok(Some(res)) => return res
+      Ok(None) => return (false, "")
+      Err(_) => ()
+    }
+  }
+  (false, "")
 }
 
 pub fn ConnectInbox::async_done(
