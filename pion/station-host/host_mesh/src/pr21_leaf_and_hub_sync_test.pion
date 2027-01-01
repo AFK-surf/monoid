@@ -1,0 +1,360 @@
+// Zero-sleep deterministic unit tests for PR-21:
+// 1. `LeafScopeUpdate` burst coalescing, consistency flushes, and shared-prefix byte-for-byte serialization.
+// 2. `MeshDir` `last_leaf_snapshot` idempotent dedup and cache invalidation on removal/endpoint rebind.
+// 3. `hub_peer_welcome` handover `state.sync` deferral and per-workspace serial queue.
+// 4. `FlushPresence` / `FlushHubSync` / `FlushLeafScope` `burst_top` trace attribute allowlist.
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "mesh_door"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+fn p21_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pr21: " + msg) }
+}
+
+fn p21_snap_json(sid : String, peers : Array[base_codec::Json], relays : Array[String], stations : Array[String], ready : Bool) -> String {
+  let r_arr : Array[base_codec::Json] = []
+  for u in relays { r_arr.push(base_codec::json_str(u)) }
+  let s_arr : Array[base_codec::Json] = []
+  for s in stations { s_arr.push(base_codec::json_str(s)) }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("scope", base_codec::json_str(sid)),
+    ("peers", base_codec::json_arr(peers)),
+    ("relayUrls", base_codec::json_arr(r_arr)),
+    ("globalRelays", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr(s_arr)),
+    ("ready", base_codec::json_bool(ready)),
+  ]))
+}
+
+fn p21_make_door(conn : Int64, device : String, viewer : Viewer, exp : Int64) -> Door {
+  Door::{
+    conn,
+    device,
+    state: mesh_door::DoorConn::new(conn),
+    control: 1L,
+    writing: false,
+    queue: station_common::FifoQueue::new(),
+    viewer: Some(viewer),
+    lock_id: None,
+    named: "member",
+    exp,
+    iat: 900L,
+    sid: "s-" + conn.to_string(),
+  }
+}
+
+fn p21_make_viewer(ws : String, device : String, sub : String) -> Viewer {
+  Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    no_download: false,
+    sub,
+    email: sub + "@example.com",
+    name: sub,
+    role: "member",
+    workspace: ws,
+    device,
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn p21_collect_type(frames : Array[base_codec::Json], typ : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for f in frames {
+    if hub_text(f, "type") == typ { out.push(f) }
+  }
+  out
+}
+
+fn p21_make_hub_plane(root : String, ws1 : String, ws2 : String, defer_ms : Int64) -> Plane {
+  let id = hss_hex_id(41)
+  let peer_id = hss_hex_id(42)
+  let peers = "[{\"id\":\"" + id + "\",\"name\":\"a\"},{\"id\":\"" + peer_id + "\",\"name\":\"b\"}]"
+  let joined = "[{\"workspace\":\"" + ws2 + "\",\"name\":\"a\",\"peers\":" + peers + "}]"
+  let base = hp_make_plane(id, ws1, peers, MemFs::{ files: Map::new() }, root, "resident", false, true, joined_json=joined)
+  let ways = station_mesh::WaysStore::new(id, [ws1, ws2])
+  p21_must(ways.set_relays(ws1, ["https://relay.example"], Some("alpha"), 100L).is_ok(), "seed ways")
+  let p = Plane::{
+    ..base,
+    hub: HubRuntime::new(root, root + "/config.json", "", base.client.store.fs, 0L, dscp_env=None, idle_ms=1000L, handover_sync_defer_ms=defer_ms),
+    ways,
+  }
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.machine.welcomed = true
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "ws://127.0.0.1/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces = [ws1, ws2]
+  p.hub.announced = [ws1, ws2]
+  p.hub.marks.set(id, base_codec::json_obj([("name", base_codec::json_str("alpha")), ("at", base_codec::json_int64(100L))]))
+  let hash = "cc" + hss_hex_id(9).slice(2, 64)
+  p.hub_sched_set(ws1, 1L, hash, hsc_record(1L, hash, "enforce"), 100L)
+  let _ = hp_drain_outbox(p)
+  p
+}
+
+test "pr21: leaf_scope_update coalesces bursts, None overrides Some, and shares exact JSON prefix" {
+  let ws = "pr21-leaf"
+  let origin = "https://example.invalid"
+  let st_seed = leaf_test_fill(32, 41)
+  let tg_seed = leaf_test_fill(32, 42)
+  let leaf1_seed = leaf_test_fill(32, 71)
+  let leaf2_seed = leaf_test_fill(32, 72)
+  let tg_id = match crypto::ed25519_public_key(tg_seed) { Ok(p) => crypto::bytes_to_hex(p); Err(_) => panic("tg") }
+  let (plane, _, sid) = leaf_test_plane(ws, origin, st_seed, tg_id)
+  let secs = 1000L
+  let (_, _, own_desc) = leaf_test_signed_descriptor(st_seed, sid, true, 51, 1L)
+  let (leaf1_hex, _, _) = leaf_test_signed_descriptor(leaf1_seed, sid, false, 71, 1L)
+  let (leaf2_hex, _, _) = leaf_test_signed_descriptor(leaf2_seed, sid, false, 72, 1L)
+  let v1 = p21_make_viewer(ws, leaf1_hex, "alice")
+  let v2 = p21_make_viewer(ws, leaf2_hex, "bob")
+  let d1 = p21_make_door(10L, leaf1_hex, v1, 2000L)
+  let d2 = p21_make_door(20L, leaf2_hex, v2, 3500L)
+  plane.members.doors.set(10L, d1)
+  plane.members.doors.set(20L, d2)
+  plane.leaf_authenticated(10L, ws, 2000L, secs)
+  plane.leaf_authenticated(20L, ws, 3500L, secs)
+
+  // Open initial scope and two streams with distinct credentialExpiresUnixMs.
+  plane.leaf_scope_update(ws, Some(p21_snap_json(sid, [own_desc], [], [plane.client.key.id, tg_id], true)), secs)
+  plane.leaf_events_open(d1, 1L, v1, secs)
+  plane.leaf_events_open(d2, 2L, v2, secs)
+  let mut tok1 = 0L
+  let mut tok2 = 0L
+  for t in plane.members.leaves.streams.keys() {
+    let ls = plane.members.leaves.streams[t]
+    if ls.conn == 10L { tok1 = t }
+    if ls.conn == 20L { tok2 = t }
+  }
+  p21_must(tok1 != 0L && tok2 != 0L, "both leaf event streams opened")
+  let q1_before = plane.members.streams[tok1].queue.length()
+  let q2_before = plane.members.streams[tok2].queue.length()
+
+  // 1) Burst of 50 updates collapses to 1 flush with the latest snapshot (relay-49).
+  plane.in_burst = true
+  for i in 0..<50 {
+    let raw = p21_snap_json(sid, [own_desc], ["https://relay-" + i.to_string() + ".invalid/"], [plane.client.key.id, tg_id], true)
+    plane.leaf_scope_update(ws, Some(raw), secs)
+  }
+  p21_must(plane.members.leaves.pending_updates.length() == 1, "50 burst updates coalesce to 1 pending key")
+  p21_must(plane.members.streams[tok1].queue.length() == q1_before, "no stream push mid-burst for conn 1")
+  p21_must(plane.members.streams[tok2].queue.length() == q2_before, "no stream push mid-burst for conn 2")
+  plane.in_burst = false
+  plane.flush_leaf_scope_dirty(secs)
+  p21_must(plane.members.leaves.pending_updates.is_empty(), "pending_updates cleared after flush")
+  p21_must(plane.members.streams[tok1].queue.length() == q1_before + 1, "conn 1 received exactly 1 coalesced line")
+  p21_must(plane.members.streams[tok2].queue.length() == q2_before + 1, "conn 2 received exactly 1 coalesced line")
+
+  let line1 = plane.members.streams[tok1].queue[q1_before].to_string()
+  let line2 = plane.members.streams[tok2].queue[q2_before].to_string()
+  let exp1 = match plane.leaf_event_line(10L, ws, secs) { Ok(l) => l; Err(e) => panic(e) }
+  let exp2 = match plane.leaf_event_line(20L, ws, secs) { Ok(l) => l; Err(e) => panic(e) }
+  p21_must(line1 == exp1, "shared-prefix line for conn 1 matches leaf_event_line byte-for-byte")
+  p21_must(line2 == exp2, "shared-prefix line for conn 2 matches leaf_event_line byte-for-byte")
+  p21_must(line1.contains("https://relay-49.invalid/") && line1.contains("\"credentialExpiresUnixMs\":2000000"), "conn 1 has latest relay and expiry")
+  p21_must(line2.contains("https://relay-49.invalid/") && line2.contains("\"credentialExpiresUnixMs\":3500000"), "conn 2 has latest relay and expiry")
+
+  // 2) None overrides an earlier Some within the same burst.
+  plane.in_burst = true
+  plane.leaf_scope_update(ws, Some(p21_snap_json(sid, [own_desc], ["https://temp.invalid/"], [plane.client.key.id, tg_id], true)), secs)
+  plane.leaf_scope_update(ws, None, secs)
+  plane.in_burst = false
+  plane.flush_leaf_scope_dirty(secs)
+  p21_must(!plane.members.leaves.scopes.contains(ws), "None in burst removed cached scope")
+  let after_none = plane.members.streams[tok1].queue[plane.members.streams[tok1].queue.length() - 1].to_string()
+  let exp_none = match plane.leaf_event_line(10L, ws, secs) { Ok(l) => l; Err(e) => panic(e) }
+  p21_must(after_none == exp_none && !after_none.contains("https://temp.invalid/"), "None overrode earlier Some")
+
+  // 3) leaf_events_open auto-flushes pending burst updates (including setting available=true).
+  let (plane2, _, sid2) = leaf_test_plane(ws, origin, st_seed, tg_id)
+  let d3 = p21_make_door(30L, leaf1_hex, v1, 2000L)
+  plane2.members.doors.set(30L, d3)
+  plane2.leaf_authenticated(30L, ws, 2000L, secs)
+  p21_must(!plane2.leaf_available(), "initially unavailable")
+  plane2.in_burst = true
+  plane2.leaf_scope_update(ws, Some(p21_snap_json(sid2, [own_desc], ["https://flushed.invalid/"], [plane2.client.key.id, tg_id], true)), secs)
+  plane2.leaf_events_open(d3, 3L, v1, secs)
+  p21_must(plane2.leaf_available(), "leaf_events_open flushed pending update and saw available=true")
+  p21_must(plane2.members.leaves.pending_updates.is_empty(), "pending_updates drained by leaf_events_open")
+  let tokens2 = plane2.members.leaves.streams.keys()
+  p21_must(tokens2.length() == 1, "stream opened after flush")
+
+  // 4) Zero leaf streams updates cached scope without emitting anything.
+  plane2.members.leaves.streams.clear()
+  plane2.in_burst = false
+  plane2.leaf_scope_update(ws, Some(p21_snap_json(sid2, [own_desc], ["https://zero-sub.invalid/"], [plane2.client.key.id, tg_id], true)), secs)
+  p21_must(match plane2.members.leaves.scopes.get(ws) { Some(s) => s.relay_urls == ["https://zero-sub.invalid/"]; None => false }, "zero-stream update still updates scope")
+
+  // 5) leaf_reset_endpoint(secs=secs) flushes pending ready=true before resetting ready to false.
+  plane2.in_burst = true
+  plane2.leaf_scope_update(ws, Some(p21_snap_json(sid2, [own_desc], ["https://rebind.invalid/"], [plane2.client.key.id, tg_id], true)), secs)
+  plane2.leaf_reset_endpoint(secs=secs)
+  p21_must(plane2.members.leaves.pending_updates.is_empty(), "leaf_reset_endpoint flushed pending updates")
+  p21_must(match plane2.members.leaves.scopes.get(ws) { Some(s) => !s.ready; None => false }, "pending ready=true was reset to false")
+}
+
+test "pr21: MeshDir deduplicates identical leaf snapshots and clears cache on removal and endpoint rebind" (w : World) {
+  station_sys::set_world(w)
+  let a = md_station(95, "leaf-dedup")
+  let b_id = md_id(md_seed(96))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let drain_leaf = fn() -> Array[Option[String]] {
+    let out : Array[Option[String]] = []
+    while true {
+      match a.plane.input.try_recv() {
+        Ok(Some(LeafScopeUpdate(ws, raw))) if ws == MD_WS => out.push(raw)
+        Ok(Some(MeshOp(_, _, reply))) => reply.tell(Err("deferred"))
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    out
+  }
+
+  // Initial apply sends 1 snapshot (ready=false).
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 1L)
+  p21_must(a.dir.apply_rosters().is_ok(), "initial apply_rosters ok")
+  let first = drain_leaf()
+  p21_must(first.length() == 1 && (match first[0] { Some(s) => s.contains("\"ready\":false"); None => false }), "initial push sent once")
+
+  // Identical push is skipped.
+  a.dir.push_leaf_scope(sid)
+  p21_must(drain_leaf().length() == 0, "identical leaf snapshot skipped")
+
+  // Changed snapshot (ready=true) is sent.
+  a.dir.applied.set(sid, "{\"changed\":true}")
+  a.dir.push_leaf_scope(sid)
+  let second = drain_leaf()
+  p21_must(second.length() == 1 && (match second[0] { Some(s) => s.contains("\"ready\":true"); None => false }), "changed snapshot sent")
+
+  // Endpoint rebind clears cache and re-sends.
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 2L)
+  p21_must(a.dir.apply_rosters().is_ok(), "ep_changed apply_rosters ok")
+  let rebound = drain_leaf()
+  p21_must(rebound.length() == 1 && (match rebound[0] { Some(s) => s.contains("\"ready\":false"); None => false }), "endpointGen change re-sent unready snapshot")
+
+  // Workspace removed -> sends None and removes cache entry; re-adding sends snapshot again.
+  a.dir.last_rosters = base_codec::json_obj([
+    ("station", base_codec::json_str(a.dir.id)),
+    ("current", base_codec::json_bool(true)),
+    ("endpointGen", base_codec::json_int64(2L)),
+    ("scopes", base_codec::json_arr([])),
+  ])
+  p21_must(a.dir.apply_rosters().is_ok(), "removal apply_rosters ok")
+  let removed = drain_leaf()
+  p21_must(removed.length() == 1 && removed[0].is_none(), "removal emitted None")
+  p21_must(!a.dir.last_leaf_snapshot.contains(MD_WS), "removal cleared last_leaf_snapshot cache")
+
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 2L)
+  p21_must(a.dir.apply_rosters().is_ok(), "re-add apply_rosters ok")
+  let readded = drain_leaf()
+  p21_must(readded.length() == 1 && readded[0].is_some(), "re-add re-sent snapshot after removal")
+  a.dir.db.close()
+}
+
+test "pr21: hub_peer_welcome defers state.sync once on handover and serializes per workspace with timeout and disconnect reset" (w : World) {
+  station_sys::set_world(w)
+  let ws1 = "01HPR21WS11111111111111111"
+  let ws2 = "01HPR21WS22222222222222222"
+
+  // 1) Handover defer=2000ms: Welcome sends describe/ways/marks immediately and 0 state.sync.
+  let p = p21_make_hub_plane("/p21-hub-defer", ws1, ws2, 2000L)
+  p.hub_peer_welcome(1000L, now=1000L)
+  let welcome_out = hp_drain_outbox(p)
+  let sync0 = p21_collect_type(welcome_out, "state.sync")
+  let puts0 = p21_collect_type(welcome_out, "state.put")
+  p21_must(sync0.length() == 0, "Welcome deferred state.sync while handover_sync_defer_ms active")
+  let mut saw_describe = false
+  let mut saw_ways = false
+  let mut saw_marks = false
+  let mut saw_sched = false
+  for f in puts0 {
+    let k = hub_text(f, "kind")
+    if k == "describe" { saw_describe = true }
+    if k == "ways" { saw_ways = true }
+    if k == "marks" { saw_marks = true }
+    if k == HUB_SCHED_KIND { saw_sched = true }
+  }
+  p21_must(saw_describe && saw_ways && saw_marks && saw_sched, "Welcome still immediately sent describe/ways/marks/sched")
+
+  // Before deadline (1999ms): still 0 state.sync.
+  p.hub_tick(2999L, 1002L)
+  p21_must(p21_collect_type(hp_drain_outbox(p), "state.sync").length() == 0, "no state.sync before sync_due_at")
+
+  // At deadline (2000ms): emits exactly 1 state.sync (ws1).
+  p.hub_tick(3000L, 1002L)
+  let s1_frames = p21_collect_type(hp_drain_outbox(p), "state.sync")
+  p21_must(s1_frames.length() == 1 && hub_text(s1_frames[0], "workspace") == ws1, "deadline emitted ws1 state.sync only")
+  let id1 = hub_text(s1_frames[0], "id")
+
+  // Still in-flight: another tick does not emit ws2.
+  p.hub_tick(3500L, 1002L)
+  p21_must(p21_collect_type(hp_drain_outbox(p), "state.sync").length() == 0, "ws2 waits while ws1 is in-flight")
+
+  // Matching state.sync.ok immediately pumps ws2.
+  p.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("id", base_codec::json_str(id1)),
+    ("workspace", base_codec::json_str(ws1)),
+    ("headSeq", base_codec::json_int(1)),
+    ("items", base_codec::json_arr([])),
+  ]), 3600L, 1003L)
+  let s2_frames = p21_collect_type(hp_drain_outbox(p), "state.sync")
+  p21_must(s2_frames.length() == 1 && hub_text(s2_frames[0], "workspace") == ws2, "state.sync.ok for ws1 immediately emitted ws2")
+
+  // Disconnect clears queue/inflight/due_at, and 2nd Welcome does NOT defer again.
+  p.hub_disconnect(3700L, 1003L, "network reset")
+  p21_must(p.hub.sync_queue.length() == 0 && p.hub.sync_inflight.is_none() && p.hub.sync_due_at == 0L, "disconnect cleared sync queue state")
+  p.hub.handle = Some(2)
+  p.hub.sending = 2L
+  p.hub.machine.welcomed = true
+  p.hub.announced = [ws1, ws2]
+  p.hub_peer_welcome(1004L, now=4000L)
+  let second_welcome_sync = p21_collect_type(hp_drain_outbox(p), "state.sync")
+  p21_must(second_welcome_sync.length() == 1 && hub_text(second_welcome_sync[0], "workspace") == ws1, "2nd Welcome did not defer and sent ws1 immediately")
+
+  // 2) Timeout advances queue past stalled ws1.
+  let pt = p21_make_hub_plane("/p21-hub-timeout", ws1, ws2, 0L)
+  pt.hub_peer_welcome(1000L, now=1000L)
+  let t1 = p21_collect_type(hp_drain_outbox(pt), "state.sync")
+  p21_must(t1.length() == 1 && hub_text(t1[0], "workspace") == ws1, "default defer=0 sends ws1 immediately")
+  pt.hub_tick(1000L + HUB_REQUEST_MS - 1L, 1029L)
+  p21_must(p21_collect_type(hp_drain_outbox(pt), "state.sync").length() == 0, "does not advance before timeout")
+  pt.hub_tick(1000L + HUB_REQUEST_MS, 1030L)
+  let t2 = p21_collect_type(hp_drain_outbox(pt), "state.sync")
+  p21_must(t2.length() == 1 && hub_text(t2[0], "workspace") == ws2, "timeout advances queue to ws2")
+}
+
+test "pr21: traces_attrs allows FlushPresence, FlushHubSync, and FlushLeafScope in burst_top" {
+  let names = ["FlushPresence", "FlushHubSync", "FlushLeafScope"]
+  for name in names {
+    let fields = base_codec::json_obj([
+      ("stillfail.burst_top", base_codec::json_str(name)),
+      ("stillfail.burst_count", base_codec::json_int(3)),
+    ])
+    let attrs = plane_slow_round_attrs(fields)
+    let mut found = false
+    for kv in attrs {
+      if kv.0 == "stillfail.burst_top" {
+        match kv.1 {
+          StrAttr(v) => found = v == name
+          _ => ()
+        }
+      }
+    }
+    p21_must(found, "burst_top allowlist kept " + name)
+  }
+  let bad = plane_slow_round_attrs(base_codec::json_obj([("stillfail.burst_top", base_codec::json_str("NotAllowedFlush"))]))
+  p21_must(bad.length() == 0, "unknown burst_top name rejected")
+}
+
+test "pr21: handover_sync_defer_ms only defers when handover predicate holds at uptime 0" {
+  p21_must(handover_sync_defer_ms(None) == 0L, "None -> 0L")
+  p21_must(handover_sync_defer_ms(Some(fn(_ : Int64) { false })) == 0L, "cold boot predicate false -> 0L")
+  p21_must(handover_sync_defer_ms(Some(fn(u : Int64) { u < 60000L })) == 2000L, "handover predicate true at 0 -> 2000L")
+}
