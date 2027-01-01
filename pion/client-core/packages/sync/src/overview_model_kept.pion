@@ -13,27 +13,91 @@ import "store"
 /// (`store::get_station_model_overview`: a row that is not an object none, as when parsed whole). A row `kept` of an
 /// older generation is read whole again too: that read binds it anew for the readers after, and the cut, walking every
 /// profile's text, costs more than the whole row read and parsed. None where the read failed: nothing is kept of it.
+fn ClientCore::model_row_parse(self : ClientCore, row : Option[(String, Int, Option[String])]) -> Option[(Option[base_codec::Json], Int)] {
+  let (head, pn, profs) = match row {
+    None => return Some((None, 0))
+    Some(("", _, _)) => return None
+    Some(p) => p
+  }
+  let oc = self.overview_cache
+  if pn < -1 {
+    if let base_codec::JsonParseResult::Ok(j) = base_codec::json_parse(head) {
+      if present::cj_is_obj(j) {
+        oc.model_slim_reads += 1
+        oc.model_slim_bytes += head.length()
+        return Some((Some(j), head.length()))
+      }
+    }
+    return Some((None, 0))
+  }
+  let fs = match base_codec::json_parse_strict(head) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let mut prof_idx = -1
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    let k = f.0
+    if k == "profiles" {
+      if pn < 0 { return None }
+      match f.1 {
+        base_codec::Json::Num(n, raw) => if base_codec::json_num_repr(n, raw) != pn.to_string() { return None }
+        _ => return None
+      }
+      prof_idx = out.length()
+      out.push(f)
+    } else if k == "sharing" || k == "modelMakers" || k == "contextCaps" || k == "updates" || k == "schedulingEnforced" || k == "features" {
+      out.push(f)
+    }
+  }
+  let mut bytes = head.length()
+  if pn >= 0 {
+    if prof_idx < 0 { return None }
+    let ps = match profs { Some(s) => s; None => return None }
+    let items : Array[base_codec::Json] = Array::with_capacity(pn)
+    if pn == 0 { if ps.length() != 0 { return None } } else {
+      let slots = ps.split("\u{1}")
+      if slots.length() != pn { return None }
+      for slot in slots {
+        guard base_codec::json_parse("[[" + slot + "]]") is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(outer)) else { return None }
+        if outer.length() != 1 { return None }
+        guard outer[0] is base_codec::Json::Arr(inner) else { return None }
+        if inner.length() != 1 { return None }
+        items.push(inner[0])
+      }
+      bytes += ps.length()
+    }
+    out[prof_idx] = ("profiles", base_codec::Json::Arr(items))
+  }
+  oc.model_slim_reads += 1; oc.model_slim_bytes += bytes
+  Some((Some(base_codec::json_obj(out)), bytes))
+}
+
+fn ClientCore::model_held_whole(self : ClientCore, station : String) -> Bool {
+  let oc = self.overview_cache
+  if let Some(k) = oc.kept.get(station) { return k.doc.is_some() }
+  oc.scope_depth > 0 && oc.full.contains(station) && self.overview_readings.of(self.db.id, station).length() == 0
+}
+
 fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Option[(Option[base_codec::Json], Int)] {
   if let Some((_, fs)) = self.warm_overview_fields(station) {
     return Some((Some(project_model_overview(base_codec::json_obj(fs))), 0))
   }
   let oc = self.overview_cache
-  let held_whole = (oc.scope_depth > 0 && oc.full.contains(station) && self.overview_readings.of(self.db.id, station).length() == 0) || oc.kept.contains(station)
-  if held_whole || !self.db.verified_tables.contains("station_part") {
+  if self.model_held_whole(station) || !self.db.verified_tables.contains("station_part") {
     return self.model_overview_read_whole(station)
   }
   match store::get_station_model_overview(self.db, station, fills=Some(oc.model_row_fills)) {
     sql::SqlResult::Err(_) => self.model_overview_read_whole(station)
-    sql::SqlResult::Ok(None) => Some((None, 0))
-    // (a field named twice: SQLite's `->` takes the first, a parse the last, so it is read whole)
-    sql::SqlResult::Ok(Some("")) => self.model_overview_read_whole(station)
-    sql::SqlResult::Ok(Some(text)) => {
-      oc.model_slim_reads += 1
-      oc.model_slim_bytes += text.length()
-      match base_codec::json_parse(text) {
-        base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => Some((Some(j), text.length()))
-        _ => Some((None, 0))
+    sql::SqlResult::Ok(row) => {
+      if let Some(r) = self.model_row_parse(row) { return Some(r) }
+      let whole = self.model_overview_read_whole(station)
+      if row is Some((_, pn, _)) && pn >= -1 && whole is Some((None, 0)) {
+        if let sql::SqlResult::Ok(cut) = store::get_station_model_overview_cut(self.db, station) {
+          if let Some(r) = self.model_row_parse(cut) { if oc.scope_depth > 0 { oc.model.set(station, r.0) }; return Some(r) }
+        }
       }
+      whole
     }
   }
 }
@@ -82,7 +146,7 @@ fn ClientCore::prewarm_model_overviews(self : ClientCore, ws : String, addrs : A
       }
     }
     if scoped && oc.model.contains(addr) { continue }
-    if (scoped && oc.full.contains(addr) && self.overview_readings.of(self.db.id, addr).length() == 0) || oc.kept.contains(addr) { continue }
+    if self.model_held_whole(addr) { continue }
     need.push(addr)
   }
   if need.length() <= 1 { return }
@@ -91,17 +155,8 @@ fn ClientCore::prewarm_model_overviews(self : ClientCore, ws : String, addrs : A
     sql::SqlResult::Err(_) => return
   }
   for addr in need {
-    match batch.get(addr) {
-      Some(Some("")) | None => ()
-      Some(opt) => {
-        let (computed, sz) = match opt {
-          Some(text) => {
-            oc.model_slim_reads += 1
-            oc.model_slim_bytes += text.length()
-            match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => (Some(j), text.length()); _ => (None, 0) }
-          }
-          None => (None, 0)
-        }
+    if let Some(row) = batch.get(addr) {
+      if let Some((computed, sz)) = self.model_row_parse(row) {
         if kept { let _ = oc.model_keep(addr, computed, sz) }
         if scoped { oc.model.set(addr, computed) }
       }
