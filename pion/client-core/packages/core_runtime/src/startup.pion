@@ -586,12 +586,12 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
             rebind_default_if_placeholder(other, other_ws)
           }
         }
-        reconcile_workspace_prefs_change(other)
+        let _ = reconcile_workspace_prefs_change(other)
       }
     }
   }
   if !sess.core.membership.is_unauthenticated() {
-    reconcile_workspace_prefs_change(sess)
+    let _ = reconcile_workspace_prefs_change(sess)
   }
   follow_mesh_lookup(sess)
   // (what a person chose while it was unread put over it before the app is shown either: an off read here and turned
@@ -606,11 +606,12 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
 
 /// Reconcile linked stations, workspace reads, feedback sync, and delayed autodial
 /// whenever effective `workspace` or `otherWorkspaces` preferences change.
-fn reconcile_workspace_prefs_change(sess : RuntimeSession) -> Unit {
-  let _ = reconcile_station_autodial(sess, frame_alone=true)
+fn reconcile_workspace_prefs_change(sess : RuntimeSession) -> Bool {
+  let (_, complete) = reconcile_station_autodial_complete(sess, frame_alone=true)
   read_linked_workspaces(sess, only_unfetched=true)
   sess.core.feedback_sync_linked()
-  autodial_focus_moved(sess, frame_alone=true)
+  let moved_ok = autodial_focus_moved(sess, frame_alone=true)
+  complete && moved_ok
 }
 
 /// Sync device-level preferences (`prefs_map`) into an account DB's `account_doc("prefs")` (or `core.prefs_override`

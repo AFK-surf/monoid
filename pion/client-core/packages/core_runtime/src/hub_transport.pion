@@ -152,8 +152,8 @@ fn clear_hub_pool(sess : RuntimeSession) -> Unit {
   if take_hub_pool(sess) is Some(pool) { pool.close() }
 }
 
-fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Map[String, String] {
-  let all_routes = sess.core.hub_routes()
+fn linked_hub_routes_with_status(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> (Map[String, String], Bool) {
+  let (all_routes, complete) = sess.core.hub_routes_with_status()
   let linked = sess.core.linked_workspaces()
   // (a workspace's Hub sockets are its owner's alone among the accounts signed in here, and only for linked workspaces)
   let owned : Option[Map[String, Bool]] = if slots_multi(sess) {
@@ -180,18 +180,22 @@ fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]]
     }
     routes.set(ws, all_routes.get(ws).unwrap_or(""))
   }
-  routes
+  (routes, complete)
 }
 
-fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
-  if sess.core.push_only || sess.core.handover_sync_blocked { return }
+fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Map[String, String] {
+  linked_hub_routes_with_status(sess, owners=owners).0
+}
+
+fn reconcile_hub_routes_complete(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Bool {
+  if sess.core.push_only || sess.core.handover_sync_blocked { return true }
   // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
   if sess.cloud.is_none() && sess.origin == "" {
-    return
+    return true
   }
-  let routes = linked_hub_routes(sess, owners=owners)
+  let (routes, complete) = linked_hub_routes_with_status(sess, owners=owners)
   if routes.length() == 0 && sess.hub_pool.is_none() {
-    return
+    return complete
   }
   let pool = hub_client_pool(sess)
   pool.configure(routes)
@@ -199,6 +203,11 @@ fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, Strin
   for ws in routes.keys() {
     pool.probe_connectors(ws, auth_gen=sess.core.auth.workspace_auth_gen(ws))
   }
+  complete
+}
+
+fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
+  let _ = reconcile_hub_routes_complete(sess, owners=owners)
 }
 
 fn refresh_hub_workspace(sess : RuntimeSession, ws : String) -> Unit {

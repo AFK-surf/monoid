@@ -276,7 +276,8 @@ fn read_other_workspaces_opt(sess : RuntimeSession) -> Option[Bool] {
   }
 }
 
-/// Snapshot effective workspace prefs state, failing open (`None`) on any `prefs` or `me` read/decode error.
+/// Snapshot effective workspace prefs state, failing open (`None`) on SQL read errors for `prefs` or `me`
+/// (corrupt `prefs` JSON is normalized to `{}` by the lower `prefs_overlay` layer; corrupt `me` JSON returns `None`).
 fn capture_prefs_ws_snapshot(sess : RuntimeSession) -> Option[PrefsWsSnapshot] {
   let prefs = match sess.core.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
@@ -542,13 +543,15 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         if prefs_ws_snapshot_changed(sess.last_reconciled_prefs_ws, after_prefs_ws) {
           sess.last_reconciled_prefs_ws = None
           let rw_from = unsafe { pion_core_mono_us() }
-          reconcile_workspace_prefs_change(sess)
+          let complete = reconcile_workspace_prefs_change(sess)
           sess.telemetry.steps.note_part("prefs", "reconcile_ws", rw_from, unsafe { pion_core_mono_us() })
-          let settled = capture_prefs_ws_snapshot(sess)
-          if let (Some(a), Some(s)) = (after_prefs_ws, settled) {
-            if !prefs_ws_snapshot_changed(Some(a), Some(s)) {
-              sess.last_reconciled_prefs_ws = Some(s)
-              sess.db.on_savepoint_rollback(fn() { sess.last_reconciled_prefs_ws = None })
+          if complete {
+            let settled = capture_prefs_ws_snapshot(sess)
+            if let (Some(a), Some(s)) = (after_prefs_ws, settled) {
+              if !prefs_ws_snapshot_changed(Some(a), Some(s)) {
+                sess.last_reconciled_prefs_ws = Some(s)
+                sess.db.on_savepoint_rollback(fn() { sess.last_reconciled_prefs_ws = None })
+              }
             }
           }
         }
@@ -580,7 +583,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       // going, as what the one above dialed, left to the wake after the message)
       if focus_ws_changed || waking_from_hidden {
         let autodial_moved_from = unsafe { pion_core_mono_us() }
-        autodial_focus_moved(sess, frame_alone=true)
+        let _ = autodial_focus_moved(sess, frame_alone=true)
         sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
       }
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)

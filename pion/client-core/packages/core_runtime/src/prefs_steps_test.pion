@@ -361,11 +361,13 @@ test "prefs steps: real 4KiB WAL dispatch skips unchanged reconcile_ws, runs rea
   pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "608 post-rollback real change on->off must run reconcile_ws")
   pst_must(!sess.core.other_workspaces_on() && sess.core.linked_workspaces() == [IT_WS2], "608 state updated after rollback")
 
-  // P1-3: fail_commits=1 rolls back a deferred prefs.set commit; a subsequent same-value retry MUST still reconcile.
+  // P1-3: fail_commits=1 rolls back a deferred prefs.set commit; a subsequent SAME-VALUE retry ("off")
+  // MUST still reconcile (fails if rollback_gen invalidation is removed).
   let _ = sess.db.flush_soon()
   pst_timed_send(h, sess, "{\"id\":609,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 90_000L)
   pst_assert_ok(609, "prefs 609")
   let _ = sess.db.flush_soon()
+  pst_must(sess.last_reconciled_prefs_ws.is_some(), "609 locked snapshot before rollback")
   let rb_before = sess.db.soon_rollback_count()
   sq.fail_commits = 1
   pst_timed_send(h, sess, "{\"id\":610,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 100_000L)
@@ -374,11 +376,11 @@ test "prefs steps: real 4KiB WAL dispatch skips unchanged reconcile_ws, runs rea
   pst_must(sess.db.soon_rollback_count() > rb_before, "fail_commits=1 must bump soon_rollback_count")
   pst_must(sess.core.other_workspaces_on(), "rollback restored otherWorkspaces=on")
   let r6 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":611,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 110_000L)
+  pst_timed_send(h, sess, "{\"id\":611,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 110_000L)
   pst_assert_ok(611, "prefs 611")
-  pst_must(sess.autodial_runs > r6, "611 retry after commit rollback must re-run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "611 retry after commit rollback must run prefs:reconcile_ws")
-  pst_must(sess.core.linked_workspaces() == [IT_WS1, IT_WS2], "611 linked both workspaces after rollback retry")
+  pst_must(sess.autodial_runs > r6, "611 same-value off retry after commit rollback must re-run reconcile_station_autodial")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "611 same-value off retry must run prefs:reconcile_ws")
+  pst_must(!sess.core.other_workspaces_on() && sess.core.linked_workspaces() == [IT_WS2], "611 applied off and linked only WS2 after rollback retry")
 
   stop_runtime_session(sess)
   sq.dispose()
@@ -446,50 +448,82 @@ test "prefs steps: capture_prefs_ws_snapshot fails open on me SQL error" {
   pst_must(fail_me[0] == 0, "me fault fired")
   pst_must(sess.autodial_runs > runs_before, "me read error must fail open and run reconcile_station_autodial")
   pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "me read error must run prefs:reconcile_ws")
+  pst_must(sess.last_reconciled_prefs_ws.is_none(), "me fault round must leave last_reconciled_prefs_ws empty")
   stop_runtime_session(sess)
   sq.dispose()
   set_current_session(None)
   pst_wal_cleanup(dir)
 }
 
+fn pst_send_sync(sess : RuntimeSession, json : String, t0 : Int64) -> Unit {
+  let steps = sess.telemetry.steps
+  steps.turn_begin()
+  let b = json.to_bytes()
+  let none = Bytes::new(0)
+  unsafe { pion_rt_test_set_mono_us(t0) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  unsafe { pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L) }
+  let _ = b.length()
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+}
+
 test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss and shown=true focus scales 300->900 <=10%" {
   let dir1 = pst_wal_dir()
   let (h1, sq1, s1) = pst_wal_session("pst-f300", dir1, 300)
   let st1 = IT_WS1 + "/" + IT_ST1
-  // Establish shown=true in WS1.
-  pst_timed_send(h1, s1, "{\"id\":701,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 100_000L)
+  // Establish shown=true in WS1 via direct synchronous ABI send (no hidden run_ready).
+  pst_send_sync(s1, "{\"id\":701,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 100_000L)
   pst_assert_ok(701, "focus 701")
   let _ = s1.db.flush_soon()
-  // Clean hide: 0 commits!
+  let _ = h1.rt.run_ready()
+  // Clean hide: 0 commits directly at synchronous return point BEFORE run_ready!
   let clean_from = sq1.ran.length()
-  pst_timed_send(h1, s1, "{\"id\":702,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 110_000L)
+  pst_send_sync(s1, "{\"id\":702,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 110_000L)
   pst_assert_ok(702, "focus 702")
-  pst_must(psh_commits_since(sq1, clean_from) == 0, "clean hide must issue 0 WAL COMMIT, got " + psh_commits_since(sq1, clean_from).to_string())
+  pst_must(psh_commits_since(sq1, clean_from) == 0, "clean hide sync return must issue 0 WAL COMMIT, got " + psh_commits_since(sq1, clean_from).to_string())
+  let _ = h1.rt.run_ready()
   // Show back in WS1.
-  pst_timed_send(h1, s1, "{\"id\":703,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 120_000L)
+  pst_send_sync(s1, "{\"id\":703,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 120_000L)
   pst_assert_ok(703, "focus 703")
-  // Measure repeated shown=true other + chat_switch at 300 real threads (foreground only, before run_ready).
-  let sql_from1 = sq1.ran.length()
-  let steps_from1 = sq1.ran_steps.length()
-  pst_timed_send(h1, s1, "{\"id\":704,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 130_000L)
+  let _ = h1.rt.run_ready()
+  // Negative control: queue a background SQL task and verify foreground sync return point excludes it.
+  let bg_ran = [0]
+  let _ = h1.rt.fork_quiet_named("pst-bg-probe", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    bg_ran[0] = 1
+    let _ = store::get_account_doc(s1.db, "me")
+    fk(effect::Exit::Succeeded(()))
+  })
+  // Measure `other` separately at 300 real threads (synchronous return point, no run_ready).
+  let other_sql_from1 = sq1.ran.length()
+  let other_steps_from1 = sq1.ran_steps.length()
+  pst_send_sync(s1, "{\"id\":704,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 130_000L)
   pst_assert_ok(704, "focus 704")
+  pst_must(bg_ran[0] == 0, "sync return point excluded queued background SQL task")
   pst_must(fcst_step_us(s1.telemetry.steps, "focus", "autodial") == -1L, "300 other must skip focus:autodial")
-  pst_timed_send(h1, s1, "{\"id\":705,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 140_000L)
+  let other_sql_n1 = sq1.ran.length() - other_sql_from1
+  let other_steps1 = pst_steps_since(sq1, other_steps_from1)
+  let _ = h1.rt.run_ready()
+  pst_must(bg_ran[0] == 1, "background SQL task ran only during run_ready")
+  // Measure `chat_switch` separately at 300 real threads (synchronous return point, no run_ready).
+  let chat_sql_from1 = sq1.ran.length()
+  let chat_steps_from1 = sq1.ran_steps.length()
+  pst_send_sync(s1, "{\"id\":705,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 140_000L)
   pst_assert_ok(705, "focus 705")
   pst_must(fcst_step_us(s1.telemetry.steps, "focus", "autodial") == -1L, "300 chat_switch must skip focus:autodial")
-  let sql_n1 = sq1.ran.length() - sql_from1
-  let vm_steps1 = pst_steps_since(sq1, steps_from1)
+  let chat_sql_n1 = sq1.ran.length() - chat_sql_from1
+  let chat_steps1 = pst_steps_since(sq1, chat_steps_from1)
   let _ = h1.rt.run_ready()
-  // Dirty prefs.set -> hide must issue <=1 WAL COMMIT and survive DB reopen with 0 data loss!
-  pst_timed_send(h1, s1, "{\"id\":706,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\"}}", 150_000L)
+  // Dirty prefs.set -> hide must issue exactly 1 WAL COMMIT directly at synchronous return point BEFORE run_ready!
+  pst_send_sync(s1, "{\"id\":706,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\"}}", 150_000L)
   pst_assert_ok(706, "prefs 706")
   pst_must(s1.db.has_soon_open(), "dirty soon_tx open before hide")
   let dirty_from = sq1.ran.length()
-  pst_timed_send(h1, s1, "{\"id\":707,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 160_000L)
+  pst_send_sync(s1, "{\"id\":707,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 160_000L)
   pst_assert_ok(707, "focus 707")
   let dirty_commits = psh_commits_since(sq1, dirty_from)
-  pst_must(dirty_commits >= 1 && dirty_commits <= 1, "dirty hide must issue exactly 1 WAL COMMIT, got " + dirty_commits.to_string())
-  pst_must(!s1.db.has_soon_open(), "dirty hide flushed soon_tx")
+  pst_must(dirty_commits >= 1 && dirty_commits <= 1, "dirty hide sync return must issue exactly 1 WAL COMMIT, got " + dirty_commits.to_string())
+  pst_must(!s1.db.has_soon_open(), "dirty hide flushed soon_tx synchronously")
   stop_runtime_session(s1)
   sq1.dispose()
   set_current_session(None)
@@ -509,29 +543,39 @@ test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss an
   sq_re.dispose()
   pst_wal_cleanup(dir1)
 
-  // Scale check: 900 real threads with identical warmup sequence.
+  // Scale check: 900 real threads with identical warmup and direct synchronous ABI measurement.
   let dir3 = pst_wal_dir()
   let (h3, sq3, s3) = pst_wal_session("pst-f900", dir3, 900)
-  pst_timed_send(h3, s3, "{\"id\":801,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 200_000L)
+  pst_send_sync(s3, "{\"id\":801,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 200_000L)
   pst_assert_ok(801, "focus 801")
   let _ = s3.db.flush_soon()
-  pst_timed_send(h3, s3, "{\"id\":802,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 210_000L)
+  let _ = h3.rt.run_ready()
+  pst_send_sync(s3, "{\"id\":802,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 210_000L)
   pst_assert_ok(802, "focus 802")
-  pst_timed_send(h3, s3, "{\"id\":803,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 220_000L)
+  let _ = h3.rt.run_ready()
+  pst_send_sync(s3, "{\"id\":803,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 220_000L)
   pst_assert_ok(803, "focus 803")
-  let sql_from3 = sq3.ran.length()
-  let steps_from3 = sq3.ran_steps.length()
-  pst_timed_send(h3, s3, "{\"id\":804,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 230_000L)
+  let _ = h3.rt.run_ready()
+  let other_sql_from3 = sq3.ran.length()
+  let other_steps_from3 = sq3.ran_steps.length()
+  pst_send_sync(s3, "{\"id\":804,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 230_000L)
   pst_assert_ok(804, "focus 804")
   pst_must(fcst_step_us(s3.telemetry.steps, "focus", "autodial") == -1L, "900 other must skip focus:autodial")
-  pst_timed_send(h3, s3, "{\"id\":805,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 240_000L)
+  let other_sql_n3 = sq3.ran.length() - other_sql_from3
+  let other_steps3 = pst_steps_since(sq3, other_steps_from3)
+  let _ = h3.rt.run_ready()
+  let chat_sql_from3 = sq3.ran.length()
+  let chat_steps_from3 = sq3.ran_steps.length()
+  pst_send_sync(s3, "{\"id\":805,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 240_000L)
   pst_assert_ok(805, "focus 805")
   pst_must(fcst_step_us(s3.telemetry.steps, "focus", "autodial") == -1L, "900 chat_switch must skip focus:autodial")
-  let sql_n3 = sq3.ran.length() - sql_from3
-  let vm_steps3 = pst_steps_since(sq3, steps_from3)
+  let chat_sql_n3 = sq3.ran.length() - chat_sql_from3
+  let chat_steps3 = pst_steps_since(sq3, chat_steps_from3)
   let _ = h3.rt.run_ready()
-  pst_must(sql_n3 * 10 <= (if sql_n1 == 0 { 1 } else { sql_n1 * 11 }), "300->900 sql_n grew >10%: n1=" + sql_n1.to_string() + " n3=" + sql_n3.to_string())
-  pst_must(vm_steps3 * 10L <= (if vm_steps1 == 0L { 1L } else { vm_steps1 * 11L }), "300->900 ran_steps grew >10%: s1=" + vm_steps1.to_string() + " s3=" + vm_steps3.to_string())
+  pst_must(other_sql_n3 * 10 <= (if other_sql_n1 == 0 { 1 } else { other_sql_n1 * 11 }), "other 300->900 sql_n grew >10%: n1=" + other_sql_n1.to_string() + " n3=" + other_sql_n3.to_string())
+  pst_must(other_steps3 * 10L <= (if other_steps1 == 0L { 1L } else { other_steps1 * 11L }), "other 300->900 ran_steps grew >10%: s1=" + other_steps1.to_string() + " s3=" + other_steps3.to_string())
+  pst_must(chat_sql_n3 * 10 <= (if chat_sql_n1 == 0 { 1 } else { chat_sql_n1 * 11 }), "chat_switch 300->900 sql_n grew >10%: n1=" + chat_sql_n1.to_string() + " n3=" + chat_sql_n3.to_string())
+  pst_must(chat_steps3 * 10L <= (if chat_steps1 == 0L { 1L } else { chat_steps1 * 11L }), "chat_switch 300->900 ran_steps grew >10%: s1=" + chat_steps1.to_string() + " s3=" + chat_steps3.to_string())
   stop_runtime_session(s3)
   sq3.dispose()
   set_current_session(None)
