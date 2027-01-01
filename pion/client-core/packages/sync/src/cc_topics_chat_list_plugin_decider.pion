@@ -25,14 +25,18 @@ fn clp_parse_opt_json(raw : Option[String]) -> Option[base_codec::Json] {
   }
 }
 
-fn clp_sql_is_sys_card(ok : String, pfx : String) -> String {
+/// Which of the station's own requests the card at `pfx` is, as `views::asks_viewer` tells them apart: 2 one that owners
+/// and admins alone answer where it names nobody (a plugin's, a whole station's), 1 another, 0 none.
+fn clp_sql_sys_card(ok : String, pfx : String) -> String {
   "CASE WHEN " + ok + " AND (" +
+  "substr(c.json -> '" + pfx + ".plugin', 1, 1) IS '{' OR " +
+  "(substr(c.json -> '" + pfx + ".enroll', 1, 1) IS '{' AND (c.json -> '" + pfx + ".enroll.mode') IS NOT '\"tasks\"')" +
+  ") THEN 2 WHEN " + ok + " AND (" +
   "substr(c.json -> '" + pfx + ".vault', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".adb', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".rig', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".signin', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".password', 1, 1) IS '{' OR " +
-  "substr(c.json -> '" + pfx + ".plugin', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".enroll', 1, 1) IS '{' OR " +
   "substr(c.json -> '" + pfx + ".folderOrganize', 1, 1) IS '{'" +
   ") THEN 1 ELSE 0 END"
@@ -42,7 +46,7 @@ fn clp_build_card_body(
   is_obj : Int,
   typ : Option[String],
   assignee : Option[String],
-  is_sys : Int,
+  sys : Int,
 ) -> Option[base_codec::Json] {
   if is_obj != 1 { return None }
   let fs : Array[(String, base_codec::Json)] = []
@@ -54,8 +58,8 @@ fn clp_build_card_body(
     Some(a) => fs.push(("assignee", a))
     None => ()
   }
-  if is_sys == 1 {
-    fs.push(("vault", base_codec::json_obj([])))
+  if sys != 0 {
+    fs.push((if sys == 2 { "plugin" } else { "vault" }, base_codec::json_obj([])))
   }
   Some(base_codec::json_obj(fs))
 }
@@ -65,12 +69,12 @@ fn clp_build_decider_mini_row(
   card_is_obj : Int,
   card_type : Option[String],
   card_assignee : Option[String],
-  card_is_sys : Int,
+  card_sys : Int,
   dec_seq : Option[String],
   dec_is_obj : Int,
   dec_type : Option[String],
   dec_assignee : Option[String],
-  dec_is_sys : Int,
+  dec_sys : Int,
   dec_has_opts : Int,
   need_seq : Option[String],
   need_decider : Option[String],
@@ -81,14 +85,14 @@ fn clp_build_decider_mini_row(
   opener_led : Int,
 ) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = []
-  match (clp_parse_opt_json(card_seq), clp_build_card_body(card_is_obj, card_type, card_assignee, card_is_sys)) {
+  match (clp_parse_opt_json(card_seq), clp_build_card_body(card_is_obj, card_type, card_assignee, card_sys)) {
     (Some(sq), Some(cb)) => fs.push(("card", base_codec::json_obj([("seq", sq), ("card", cb)])))
     _ => ()
   }
   match clp_parse_opt_json(dec_seq) {
     Some(sq) => {
       let dfs : Array[(String, base_codec::Json)] = [("seq", sq)]
-      match clp_build_card_body(dec_is_obj, dec_type, dec_assignee, dec_is_sys) {
+      match clp_build_card_body(dec_is_obj, dec_type, dec_assignee, dec_sys) {
         Some(db) => dfs.push(("card", db))
         None => if dec_has_opts == 1 { dfs.push(("options", base_codec::json_arr([]))) }
       }
@@ -161,12 +165,12 @@ fn clp_fetch_decider_map(
     " CASE WHEN " + ok + " AND substr(" + j + " -> '$.card.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.type' END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.assignee' END," +
-    " " + clp_sql_is_sys_card(ok, "$.card.card") + "," +
+    " " + clp_sql_sys_card(ok, "$.card.card") + "," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.seq' END," +
     " CASE WHEN " + ok + " AND substr(" + j + " -> '$.decision.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.type' END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.assignee' END," +
-    " " + clp_sql_is_sys_card(ok, "$.decision.card") + "," +
+    " " + clp_sql_sys_card(ok, "$.decision.card") + "," +
     " CASE WHEN " + ok + " AND (" + j + " -> '$.decision.options') IS NOT NULL AND (" + j + " -> '$.decision.options') <> 'null' THEN 1 ELSE 0 END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.need.seq' END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.need.decider' END," +

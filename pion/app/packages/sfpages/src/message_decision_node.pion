@@ -568,8 +568,8 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             0
           }
         }
-        // (Comma's look: a card answered here says it in its own foot)
-        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 && answered_by() != 4 }
+        // (Comma's look: a card here says it in its own foot)
+        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 }
         side.box(fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.box(fn(b) {
@@ -865,7 +865,8 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
 
 ///|
 /// Fallback card for an unknown non-system `card.type`: shows any header (`title`/`context`/`quote`)
-/// plus a clear prompt telling the viewer to reply by message or update the app.
+/// plus a clear prompt telling the viewer to reply by message or update the app. Comma's look: as wide as the
+/// other cards, an options card's foot in it (`ask_options_foot_node`), but in a picture of the chat.
 fn decision_unknown_card_node(
   v : view::View,
   src : sfbase::Source,
@@ -876,16 +877,17 @@ fn decision_unknown_card_node(
 ) -> Unit {
   let drop_name = match drop_name { Some(x) => x, None => Option::None }
   let comma = sf::comma_look_now()
+  let asks = here.picture is Option::None
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   v.box(fn(r) {
-    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(r, fn() { if asks { ask_card_wide(sf::ask_card_room_most) } else { sf::ask_card_room_most } }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let body = fn(k : view::View) {
       decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name, action_src?=action_src)
       k.box(fn(box) {
         box
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         .gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-        .padding(.Is((if comma { 16.0 } else { 18.0 }, 12.0, if comma { 16.0 } else { 18.0 }, 14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.Is(if comma { (16.0, 13.0, 16.0, 14.0) } else { (18.0, 12.0, 18.0, 14.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
         box.box(fn(title) {
           title
@@ -913,6 +915,7 @@ fn decision_unknown_card_node(
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
+      if comma && asks { ask_options_foot_node(k, src, here, m) }
     }
     if comma {
       sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore

@@ -82,6 +82,45 @@ test "marks rows read the partial index and the sidecar, batch misses once and s
   s.dispose()
 }
 
+test "marks rows a build before kept are read by nobody where they may only be read, else made afresh at the next open, the counts beside them kept, and what is kept since stays" {
+  let name = "marks-row-behind"
+  let (db, s) = mbb_open(name)
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  for k in 0..<4 { mbb_chat(db, OPS_WS + "/st1", k, 1000 + k) }
+  mt_must(store::derive_chat_step_in(db, 256) is sql::SqlResult::Ok(_), "derive fixture")
+  let full = cmr_fill(db)
+  let _ = cms_fill(db)
+  let kept = cmr_count(db)
+  mt_must(kept > 0 && cms_count(db) == 1, "kept")
+  // (in the table as it was first shipped, and not as this build makes them; a newer build's database, to begin with)
+  mt_exec(db, "CREATE TEMP TABLE was AS SELECT * FROM chat_marks_row; DROP TABLE chat_marks_row; " +
+    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)); " +
+    "INSERT INTO chat_marks_row SELECT station, id, last_active, unread, json_set(json,'$.title','Kept before') FROM was; DROP TABLE was")
+  mt_must(cmr_count(db) == kept && cms_count(db) == 1, "as a build before left it")
+  let version = sql::col_int(mt_rows(db, "PRAGMA user_version")[0], 0)
+  mt_exec(db, "PRAGMA user_version=1000")
+  db.close()
+  let ro = css_real_db(s, name)
+  mt_must(ro.read_only && !ro.verified_tables.contains(store::CHAT_MARKS_ROW) && cmr_fill(ro) == full && cmr_count(ro) == kept, "read by nobody")
+  ro.close()
+  match sql::Sql::open(s.sh, name) {
+    sql::SqlResult::Ok(bare) => {
+      mt_exec(bare, "PRAGMA user_version=" + version.to_string())
+      bare.close()
+    }
+    sql::SqlResult::Err(e) => panic("open bare: " + e.message)
+  }
+  let next = css_real_db(s, name)
+  mt_must(next.verified_tables.contains(store::CHAT_MARKS_ROW) && cmr_count(next) == 0 && cms_count(next) == 1, "made afresh, its counts kept")
+  mt_must(cmr_fill(next) == full && cmr_count(next) == kept, "filled again")
+  next.close()
+  let last = css_real_db(s, name)
+  mt_must(cmr_count(last) == kept && cms_count(last) == 1, "kept since")
+  last.close()
+  s.dispose()
+}
+
 test "marks rows invalidate in the source write and discard snapshots on writes and rollbacks" {
   let (db, s) = mbb_open("marks-row-writes")
   cmr_index(db)

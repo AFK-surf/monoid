@@ -127,7 +127,7 @@ test "notices: exact Int64 parsing for thread, decision, mentioned_seq, and last
   let heard = NoticesHeard::new()
   let mut seq_id = 0
   let look = NoticesLook::{
-    email: Some("alice@example.com"),
+    me: nho_parse("{\"id\":\"u-alice\",\"email\":\"alice@example.com\"}"),
     members: views::Members::none(),
     slack_users: [],
     now: 1000L,

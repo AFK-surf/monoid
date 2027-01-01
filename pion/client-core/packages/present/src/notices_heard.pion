@@ -18,7 +18,8 @@ pub fn notice_body_chars() -> Int { 140 }
 
 /// How a row stood when last looked at (`Seen`). `told`: the message its agent's need without a card asks with (its
 /// `need`) that was last told, or there when first looked at: one that still waits is not told again. `let_go`: the one
-/// the viewer let go of last: asked again (`undismiss`), it is no news.
+/// the viewer let go of last: asked again (`undismiss`), it is no news. `asked`: the message of the latest card they were
+/// told of.
 pub struct NoticeSeen {
   state : Option[String]
   seq : Int64
@@ -27,6 +28,7 @@ pub struct NoticeSeen {
   mut told : Option[Double]
   mut let_go : Option[Double]
   mut mentioned_seq : Int64
+  mut asked : Int64
 }
 
 /// A row that changed (`Changed`): as it was and as it is (none: not there).
@@ -36,11 +38,11 @@ pub struct NoticeRow {
   after : Option[base_codec::Json]
 }
 
-/// What notices read the rows with (`NoticesEnv`), as it stands for one station's write: the viewer's email in that
-/// station's workspace (`emailOf`), its members, the station's Slack people, the clock and a new notice's id
-/// (`ids.ts` `localId("n")`).
+/// What notices read the rows with (`NoticesEnv`), as it stands for one station's write: the viewer, as the chats' rows
+/// know them (`views::ViewerMarks::me_json`), that station's workspace's members, the station's Slack people, the clock
+/// and a new notice's id (`ids.ts` `localId("n")`).
 pub struct NoticesLook {
-  email : Option[String]
+  me : base_codec::Json
   members : views::Members
   slack_users : Array[String]
   now : Int64
@@ -273,11 +275,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
       m
     }
   }
-  let email = match env.email {
-    Some(e) => base_codec::json_str(e)
-    None => base_codec::json_null()
-  }
-  let me = base_codec::json_obj([("id", email), ("email", email)])
+  let me = env.me
   for change in rows {
     let row = match change.after {
       Some(r) => r
@@ -305,6 +303,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         next.told = o.told
         if next.let_go.is_none() { next.let_go = o.let_go }
         next.mentioned_seq = o.mentioned_seq
+        next.asked = o.asked
       }
       None => next.mentioned_seq = 0L
     }
@@ -345,7 +344,11 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
           } else {
             Some(next.seq)
           }
-          normal.push(nh_add(heard, station, row, kind, body, seq, env))
+          if kind == "wait" && next.decision is Some(d) && d > next.asked { next.asked = d }
+          // (a card they were told of is not told as a message too, as the turn ends on it: unlike notices.ts)
+          if next.seq != next.asked || (kind != "done" && kind != "message") {
+            normal.push(nh_add(heard, station, row, kind, body, seq, env))
+          }
         }
       }
       None => ()
@@ -453,7 +456,7 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     }
     None => None
   }
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")) }
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")), asked: 0L }
 }
 
 fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
@@ -538,6 +541,9 @@ fn nh_lower(s : String) -> String {
 
 /// `present.ts` `isViewer(me, person, slackUsers)`.
 pub fn notice_is_viewer(me : base_codec::Json, person : String, slack_users : Array[String]) -> Bool {
+  if person == "" {
+    return false
+  }
   match nh_str(base_codec::json_get(me, "id")) {
     Some(id) => if id == person { return true }
     None => ()
@@ -693,7 +699,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   let now = notice_seen_of(row)
   let then = match then_seen {
     Some(s) => s
-    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L }
+    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L, asked: 0L }
   }
   let by = nh_last_by(row, me, slack_users, members, lang)
   let (by_kind, by_name, mine) = match by {
@@ -713,11 +719,12 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     None => None
   }
   // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it decides
-  // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs)
+  // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs but for
+  // what admins alone may answer)
   let asks_me = if mine_row {
     match decider {
       Some(d) => notice_is_viewer(me, d, slack_users)
-      None => true
+      None => asked_card is None || views::asks_viewer(row, me, fn() { members })
     }
   } else if watching {
     match decider {
@@ -771,29 +778,25 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     if !asks_me {
       return None
     }
+    // (of those that need help, what the one that asks it says where that is known: `views::row_asker`)
+    let agents = session_state::raw_sessions_of_row(row)
+    let asker = match views::asked_of_row(row) { Some(d) => views::row_asker(row, d, agents); None => None }
     let mut need : Option[String] = None
-    match base_codec::json_get(row, "agents") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for a in xs {
-          if session_state::session_status(session_state::raw_session(a)) != "block" {
-            continue
-          }
-          match base_codec::json_get(a, "lastTurn") {
-            Some(t) => match nh_str(base_codec::json_get(t, "need")) {
-              Some(n) => {
-                let tn = nh_js_trim(n)
-                if tn.length() > 0 {
-                  need = Some(tn)
-                  break
-                }
-              }
-              None => ()
+    for a in match asker { Some(by) => [by]; None => agents } {
+      if session_state::session_status(a) != "block" { continue }
+      match base_codec::json_get(a.as_json(), "lastTurn") {
+        Some(t) => match nh_str(base_codec::json_get(t, "need")) {
+          Some(n) => {
+            let tn = nh_js_trim(n)
+            if tn.length() > 0 {
+              need = Some(tn)
+              break
             }
-            None => ()
           }
+          None => ()
         }
+        None => ()
       }
-      _ => ()
     }
     return match need {
       Some(n) => Some(("block", notice_body("block", "", n, lang)))

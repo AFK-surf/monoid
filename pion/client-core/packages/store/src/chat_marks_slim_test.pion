@@ -233,11 +233,23 @@ test "sql_has_without_rowid detects legacy DDL variants without false positives"
   }
 }
 
+test "a chat_marks_row defined before its rows held all they do now is behind, one defined now or none at all is not" {
+  for ddl in [
+    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id))",
+    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)) WITHOUT ROWID",
+  ] {
+    if !marks_row_behind(ddl) { panic("expected behind: " + ddl) }
+  }
+  for ddl in ["", sql_create_chat_marks_row(), sql_rebuild_chat_marks_row()] {
+    if marks_row_behind(ddl) { panic("expected not behind: " + ddl) }
+  }
+}
+
 test "chat_marks_slim_json strips unread nested payloads while preserving all marks semantics" {
   let long_d = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789tail"
   let raw = "{\"id\":\"c1\",\"opened\":[1,2,3],\"last\":{\"seq\":9,\"authorKind\":\"agent\",\"text\":\"huge last body\"}," +
   "\"agents\":[{\"key\":\"a1\",\"process\":\"cold\",\"extra\":\"drop\",\"watch\":{\"names\":[\"CI\"],\"since\":1}," +
-  "\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_human\",\"need\":\"ok\",\"detail\":\"drop completed detail\"}}," +
+  "\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_human\",\"need\":\"ok\",\"about\":{\"thread\":3,\"seq\":5,\"ts\":\"9.000005\"},\"detail\":\"drop completed detail\"}}," +
   "{\"key\":\"a2\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth: 401\"}}]," +
   "\"decision\":{\"seq\":5,\"card\":{\"type\":\"options\",\"title\":\"Approve\",\"context\":\"drop ctx\"," +
   "\"options\":[{\"label\":\"Go\",\"detail\":\"" + long_d + "\",\"recommended\":true,\"extra\":\"drop\"},{\"label\":\"   \",\"detail\":\"blank\"}]}," +
@@ -246,7 +258,7 @@ test "chat_marks_slim_json strips unread nested payloads while preserving all ma
   if slim.contains("huge last body") || slim.contains("drop ctx") || slim.contains("drop completed detail") || slim.contains("drop because title exists") || slim.contains("\"extra\"") || slim.contains("\"since\"") || slim.contains("\"blank\"") {
     panic("slim leaked dropped nested field: " + slim)
   }
-  if !slim.contains("auth: 401") || !slim.contains("\"title\":\"Approve\"") || !slim.contains("\"authorKind\":\"agent\"") {
+  if !slim.contains("auth: 401") || !slim.contains("\"title\":\"Approve\"") || !slim.contains("\"authorKind\":\"agent\"") || !slim.contains("\"about\":{\"thread\":3,\"seq\":5,") {
     panic("slim dropped required field: " + slim)
   }
   if slim.contains("6789tail") {
