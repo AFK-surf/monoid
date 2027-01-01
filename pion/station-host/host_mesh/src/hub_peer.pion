@@ -395,7 +395,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
 }
 
 fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
-  if !self.hub_load_durable_cursor() {
+  if !self.hub_ensure_durable_cursor() {
     // Fail closed: keep inbox halted and do not send ACK or subscribe until recovery succeeds.
     return
   }

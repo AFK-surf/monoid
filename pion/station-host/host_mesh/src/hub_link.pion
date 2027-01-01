@@ -73,6 +73,7 @@ struct HubRuntime {
   mut reading : Int64
   mut sending : Int64
   mut obtaining : Int64
+  mut stale_obtaining : Bool
   mut asked_nonce : String
   mut reconfigure_by : Int64
   mut retry : Int64
@@ -160,7 +161,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   HubRuntime::{
     fs, data, config_path: path, env_url, env_mode, env_sleep_mode, env_cloud_station, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, hub_configured: false, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", cursor_station_id: "", hello_sent_seq: 0L, machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, drop_warn_at: -1L, drop_suppressed: 0, opening: 0L, stale_open: false,
-    reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, replay_by: 0L, welcomed_at: 0L,
+    reading: 0L, sending: 0L, obtaining: 0L, stale_obtaining: false, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, replay_by: 0L, welcomed_at: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
@@ -594,8 +595,10 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.sending = 0L
   if h.obtaining != 0L {
     cancel_cloud_call(h.obtaining)
+    h.stale_obtaining = true
+  } else {
+    h.stale_obtaining = false
   }
-  h.obtaining = 0L
   h.asked_nonce = ""
   h.reconfigure_by = 0L
   h.hello_sent_seq = 0L
@@ -683,35 +686,7 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
   }
   if h.now_ms(now) < h.retry || h.opening != 0L { return stat }
   if h.key.is_none() {
-    let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
-    let args : Array[(String, base_codec::Json)] = []
-    let mut existing_key_text : Option[String] = None
-    match file {
-      Ok(None) => ()
-      Ok(Some(text)) => {
-        let raw = hub_text(decoded(text), "pkcs8")
-        let pkcs8 = match base_codec::base64url_decode(raw) {
-          Some(b) => base_codec::hex_encode(b)
-          None => ""
-        }
-        if !pkcs8.starts_with(HUB_SEED_PREFIX) || pkcs8.length() != HUB_SEED_PREFIX.length() + 64 {
-          self.hub_disconnect(now, secs, "Hub key could not be read")
-          stat.record("key_load", clock_ms() - t0)
-          return stat
-        }
-        existing_key_text = Some(text)
-        args.push(("seed", base_codec::json_str(pkcs8.slice(HUB_SEED_PREFIX.length(), pkcs8.length()))))
-      }
-      Err(_) => {
-        self.hub_disconnect(now, secs, "Hub key could not be read")
-        stat.record("key_load", clock_ms() - t0)
-        return stat
-      }
-    }
-    // sync: the shell's bounded, in-memory FIPS 204 key derivation, once per station process.
-    let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
-    if !self.hub_identity(json, existing_text=existing_key_text) {
-      self.hub_disconnect(now, secs, "Hub key generation failed")
+    if self.hub_ensure_key(now, secs).is_err() {
       stat.record("key_load", clock_ms() - t0)
       return stat
     }
@@ -725,8 +700,68 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
   if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return stat }
   if self.inbox.presence_retired() { return stat }
   h.opening = self.call("ws.open", fields)
+  let token_needs_fetch = match h.token {
+    Some(t) => t.expires - secs <= station_mesh::HUB_TOKEN_REFRESH_MARGIN_SECS
+    None => true
+  }
+  let has_origin = match self.client.store.state {
+    Some(st) => st.origin != ""
+    None => false
+  }
+  if h.cloud_managed && cfg.token.is_none() && (h.obtaining == 0L || h.stale_obtaining) && token_needs_fetch && h.key.is_some() && has_origin {
+    let _ = self.hub_start_token_fetch(now, secs)
+  }
   t1 = clock_ms(); stat.record("ws_open", t1 - t0)
   stat
+}
+
+fn Plane::hub_load_key(self : Plane) -> Result[HubIdentity, String] {
+  let h = self.hub
+  match h.key {
+    Some(k) => return Ok(k)
+    None => ()
+  }
+  let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
+  let args : Array[(String, base_codec::Json)] = []
+  let mut existing_key_text : Option[String] = None
+  match file {
+    Ok(None) => ()
+    Ok(Some(text)) => {
+      let raw = hub_text(decoded(text), "pkcs8")
+      let pkcs8 = match base_codec::base64url_decode(raw) {
+        Some(b) => base_codec::hex_encode(b)
+        None => ""
+      }
+      if !pkcs8.starts_with(HUB_SEED_PREFIX) || pkcs8.length() != HUB_SEED_PREFIX.length() + 64 {
+        return Err("Hub key could not be read")
+      }
+      existing_key_text = Some(text)
+      args.push(("seed", base_codec::json_str(pkcs8.slice(HUB_SEED_PREFIX.length(), pkcs8.length()))))
+    }
+    Err(_) => return Err("Hub key could not be read")
+  }
+  if !host_shim::shell_active() {
+    return Err("Hub key generation failed")
+  }
+  // sync: the shell's bounded, in-memory FIPS 204 key derivation, once per station process.
+  let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
+  if !self.hub_identity(json, existing_text=existing_key_text) {
+    return Err("Hub key generation failed")
+  }
+  match h.key {
+    Some(k) => Ok(k)
+    None => Err("Hub key generation failed")
+  }
+}
+
+fn Plane::hub_ensure_key(self : Plane, now : Int64, secs : Int64) -> Result[HubIdentity, Unit] {
+  match self.hub_load_key() {
+    Ok(k) => Ok(k)
+    Err(why) => {
+      self.hub_disconnect(now, secs, why)
+      Err(())
+    }
+  }
 }
 
 fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {
@@ -763,6 +798,32 @@ fn Plane::hub_identity(self : Plane, json : base_codec::Json, existing_text~ : O
   true
 }
 
+fn Plane::hub_start_token_fetch(self : Plane, now : Int64, secs : Int64) -> Bool {
+  let h = self.hub
+  let key = match h.key { Some(key) => key; None => return false }
+  let origin = match self.client.store.state { Some(st) => st.origin; None => "" }
+  if origin == "" { self.hub_disconnect(now, secs, "no cloud origin for Hub token"); return false }
+  let path = station_mesh::HUB_STATION_TOKEN_PATH
+  let body = base_codec::json_stringify(base_codec::json_obj([("pk_sha256", base_codec::json_str(key.fingerprint))]))
+  let headers = match station_cloud::signed_post_headers(origin, self.client.key.id, station_mesh::HUB_STATION_TOKEN_TAG, body, secs, self.client.key) {
+    Ok(hs) => hs
+    Err(why) => { self.hub_disconnect(now, secs, why); return false }
+  }
+  let pairs : Array[base_codec::Json] = []
+  for pair in headers { pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
+  let url = origin + path
+  let args = [
+    ("method", base_codec::json_str("POST")), ("url", base_codec::json_str(url)), ("headers", base_codec::json_arr(pairs)),
+    ("timeoutMs", base_codec::json_int(10000)),
+  ]
+  match self.cloud_entry.read() { Ok(Some(ce)) => { for f in ce.race_fields(url) { args.push(f) } }; _ => () }
+  if let Err(ca_err) = add_env_ca(args) { self.hub_disconnect(now, secs, ca_err); return false }
+  if self.inbox.presence_retired() { return false }
+  h.stale_obtaining = false
+  h.obtaining = self.hub_issue("fetch", args, Some(body.to_bytes()))
+  true
+}
+
 fn Plane::hub_challenge(self : Plane, nonce : String, now : Int64, secs : Int64) -> Unit {
   let h = self.hub
   let cfg = match h.settings { Some(s) => s; None => return }
@@ -778,29 +839,13 @@ fn Plane::hub_challenge(self : Plane, nonce : String, now : Int64, secs : Int64)
     }
     _ => ()
   }
-  let key = match h.key { Some(key) => key; None => return }
-  let origin = match self.client.store.state { Some(st) => st.origin; None => "" }
-  if origin == "" { self.hub_disconnect(now, secs, "no cloud origin for Hub token"); return }
-  let path = station_mesh::HUB_STATION_TOKEN_PATH
-  let body = base_codec::json_stringify(base_codec::json_obj([("pk_sha256", base_codec::json_str(key.fingerprint))]))
-  let headers = match station_cloud::signed_post_headers(origin, self.client.key.id, station_mesh::HUB_STATION_TOKEN_TAG, body, secs, self.client.key) {
-    Ok(hs) => hs
-    Err(why) => { self.hub_disconnect(now, secs, why); return }
+  if h.obtaining != 0L && !h.stale_obtaining {
+    return
   }
-  let pairs : Array[base_codec::Json] = []
-  for pair in headers { pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
-  let url = origin + path
-  let args = [
-    ("method", base_codec::json_str("POST")), ("url", base_codec::json_str(url)), ("headers", base_codec::json_arr(pairs)),
-    ("timeoutMs", base_codec::json_int(10000)),
-  ]
-  match self.cloud_entry.read() { Ok(Some(ce)) => { for f in ce.race_fields(url) { args.push(f) } }; _ => () }
-  if let Err(ca_err) = add_env_ca(args) { self.hub_disconnect(now, secs, ca_err); return }
-  if self.inbox.presence_retired() { return }
-  h.obtaining = self.hub_issue("fetch", args, Some(body.to_bytes()))
+  let _ = self.hub_start_token_fetch(now, secs)
 }
 
-fn Plane::hub_ensure_cursor_for_sign(self : Plane) -> Bool {
+fn Plane::hub_ensure_durable_cursor(self : Plane) -> Bool {
   let h = self.hub
   let cursor_key = h.durable_cursor_cache_key(self.client.key.id)
   let cursor_cached = h.durable_cursor_loaded && h.durable_cursor_key == cursor_key && h.durable_cursor_store_gen == h.inbox_store.generation && h.unpersisted_blocked.length() == 0 && !h.inbox_store.is_halted()
@@ -813,7 +858,7 @@ fn Plane::hub_ensure_cursor_for_sign(self : Plane) -> Bool {
 fn Plane::hub_sign(self : Plane, workspaces : Array[String]) -> Unit {
   let h = self.hub
   let key = match h.key { Some(k) => k; None => return }
-  if !self.hub_ensure_cursor_for_sign() {
+  if !self.hub_ensure_durable_cursor() {
     self.hub_disconnect(clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L, "Hub durable inbox recovery failed")
     return
   }
@@ -900,7 +945,9 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
   if d.id == h.obtaining {
     self.flush_hub_sync_dirty()
     h.obtaining = 0L
-    if self.inbox.presence_retired() { return "hub:token" }
+    let stale = h.stale_obtaining || self.inbox.presence_retired()
+    h.stale_obtaining = false
+    if stale { return "hub:token" }
     let answer = match station_http::decode_fetch_done(d) {
       Ok(r) if r.status == 200 => decoded(r.body.to_string())
       _ => base_codec::json_null()
@@ -912,13 +959,21 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
       None => false
     }
     if token == "" || expires <= secs {
-      self.hub_disconnect(now, secs, "Hub token request failed")
+      h.asked_nonce = ""
+      if h.handle.is_some() || (h.opening != 0L && !h.stale_open) {
+        self.hub_disconnect(now, secs, "Hub token request failed")
+      }
     } else if !target_matches {
-      self.hub_disconnect(now, secs, "Station Hub token is for a different Hub")
+      h.asked_nonce = ""
+      if h.handle.is_some() || (h.opening != 0L && !h.stale_open) {
+        self.hub_disconnect(now, secs, "Station Hub token is for a different Hub")
+      }
     } else {
       let allowed = hub_words(answer, "workspaces")
       h.token = Some(HubToken::{ token, expires, workspaces: allowed })
-      self.hub_sign(station_mesh::hub_filter_workspaces(h.workspaces, Some(allowed)))
+      if h.asked_nonce != "" && h.handle.is_some() {
+        self.hub_sign(station_mesh::hub_filter_workspaces(h.workspaces, Some(allowed)))
+      }
     }
     return "hub:token"
   }

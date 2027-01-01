@@ -75,6 +75,8 @@ fn Plane::retire_tick(self : Plane, now : Int64, secs : Int64) -> Bool {
     cancel_cloud_call(self.hub.obtaining)
     self.hub.obtaining = 0L
   }
+  self.hub.stale_obtaining = false
+  self.hub.asked_nonce = ""
   if self.hub.handle.is_some() {
     self.hub_disconnect(now, secs, reason)
   }
