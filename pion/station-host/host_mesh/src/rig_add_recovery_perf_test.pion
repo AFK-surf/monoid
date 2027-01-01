@@ -286,21 +286,21 @@ test "rig_add_recovery_perf: chain_for_rig_add_in_store skips unrelated genesis 
   }
   rarp_assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 0 && counts[3] == 0, "bound_genesis hit: 0 bob verifies, 1 alice_bound verify")
 
-  // 2a. bound_genesis is alice_bound (same owner, wrong key) -> checked once, never re-verified in fallback loop.
+  // 2a. bound_genesis is alice_bound (same owner, wrong key) -> hits cache (0 extra verifies), falls back to alice_other (1 verify).
   reset()
   match chain_for_rig_add_in_store(store, "alice", alice_other_key, Some(alice_bound_hash)) {
     Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "bound_genesis mismatch falls back to alice_other")
     None => panic("expected alice_other")
   }
-  rarp_assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 1 && counts[3] == 0, "bound_genesis mismatch: 0 bob verifies, alice_bound verified once, alice_other verified once")
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 1 && counts[3] == 0, "bound_genesis mismatch: 0 bob verifies, alice_bound hits cache, alice_other verified once")
 
-  // 2b. bound_genesis is bob-0 (wrong owner) -> skipped with 0 verify calls.
+  // 2b. bound_genesis is bob-0 (wrong owner) -> skipped with 0 verify calls; alice_bound and alice_other hit cache.
   reset()
   match chain_for_rig_add_in_store(store, "alice", alice_other_key, Some(bob0_hash)) {
     Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "wrong-owner bound_genesis falls back to alice_other")
     None => panic("expected alice_other for bob-0 bound_genesis")
   }
-  rarp_assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 1 && counts[3] == 0, "wrong-owner bound_genesis: 0 bob verifies")
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 0 && counts[3] == 0, "wrong-owner bound_genesis: 0 bob verifies, cached alice chains")
 
   // 3. No bound_genesis -> skips all 10 bob chains with 0 verify calls and selects alice_other.
   reset()
@@ -308,5 +308,130 @@ test "rig_add_recovery_perf: chain_for_rig_add_in_store skips unrelated genesis 
     Some(ch) => rarp_assert(station_cloud::hash_of_entry(ch[0]) == alice_other_hash, "no bound_genesis selects alice_other")
     None => panic("expected alice_other with None bound_genesis")
   }
-  rarp_assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 1 && counts[3] == 0, "no bound_genesis: 0 bob verifies")
+  // alice_bound and alice_other are now cached in `store.person_fold_cache`: 0 verify calls on repeat.
+  rarp_assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 0 && counts[3] == 0, "repeat no bound_genesis hits person_fold_cache with 0 verifies")
+}
+
+test "rig_add_recovery_perf: person_fold_cache hits across 20 recovery payload builds and rejects tampered middle entry" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-pfold-cache")
+  let verify_calls : Array[Int] = [0]
+  let verify_fn = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    verify_calls[0] = verify_calls[0] + 1
+    if alg == "Ed25519" { crypto::ed25519_verify(key, msg, sig) } else { false }
+  }
+  let store = station_cloud::CloudStore::open(t.s0_dir, t.s0_store.fs, verify_fn=Some(verify_fn))
+  let alice_key = "ed25519:" + lp_pub_hex(t.alice_s)
+  let alice_gen_h = station_cloud::hash_of_entry(t.a_gen)
+  // Build a 3-entry personal chain (genesis + 2 ws statements) so there is a real middle entry.
+  let (e1, b1) = lp_person_say("alice", t.alice_s, t.a_gen, t.a_gen, 1L, t.ws, "open", [], None, "s1")
+  let b1_h = station_rules_bridge::body_hash(b1)
+  let (e2, _) = lp_person_say("alice", t.alice_s, t.a_gen, e1, 2L, t.ws, "close", [], b1_h, "s2")
+  let single_chain : Array[form::Json] = [t.a_gen]
+  store.set_person_chains([(alice_gen_h, single_chain)])
+
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+  match take_rig_add_in_store(store, t.ws, t.rig_id, "alice", ws_signed_str, None, RM_SECS) {
+    Ok(None) => ()
+    Ok(Some(p)) => panic("expected no pin, got: " + p)
+    Err((_, e)) => panic("take_rig_add_in_store failed: " + e)
+  }
+
+  // 20 consecutive recovery payload builds must trigger exactly 1 Ed25519 chain verification.
+  verify_calls[0] = 0
+  let first = rarp_must_build(store, t.ws, t.rig_id, "alice")
+  rarp_assert(verify_calls[0] == 1, "first build verifies 1-entry chain once, got: " + verify_calls[0].to_string())
+  for _ in 0..<19 {
+    rarp_assert(rarp_must_build(store, t.ws, t.rig_id, "alice") == first, "cached payload identical")
+  }
+  rarp_assert(verify_calls[0] == 1, "20 builds must trigger exactly 1 verify, got: " + verify_calls[0].to_string())
+
+  // 3-entry chain caches cleanly; tampering its middle entry must miss cache and be rejected.
+  let chain3 : Array[form::Json] = [t.a_gen, e1, e2]
+  store.set_person_chains([(alice_gen_h, chain3)])
+  verify_calls[0] = 0
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_some(), "valid 3-entry chain accepted")
+  let calls_after_valid = verify_calls[0]
+  rarp_assert(calls_after_valid > 0, "valid 3-entry chain verified")
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_some(), "repeat 3-entry chain hits cache")
+  rarp_assert(verify_calls[0] == calls_after_valid, "repeat 3-entry chain triggers 0 extra verifies")
+
+  let tampered_mid = match e1 {
+    form::Json::Obj(fs) => {
+      let next : Array[(String, form::Json)] = []
+      for kv in fs {
+        if kv.0 == "sig" {
+          next.push(("sig", form::Json::Str("00")))
+        } else {
+          next.push(kv)
+        }
+      }
+      form::Json::Obj(next)
+    }
+    _ => panic("expected object entry")
+  }
+  let tampered_chain : Array[form::Json] = [t.a_gen, tampered_mid, e2]
+  store.set_person_chains([(alice_gen_h, tampered_chain)])
+  verify_calls[0] = 0
+  rarp_assert(chain_for_rig_add_in_store(store, "alice", alice_key, Some(alice_gen_h)).is_none(), "tampered middle entry must be rejected")
+  rarp_assert(verify_calls[0] > 0, "tampered middle entry must miss cache and re-verify")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_add_recovery_perf: drop_rig_add_if_matches skips write tx when pin is cached non-empty" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("rarp-drop-pin")
+  let store = t.s0_store
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(t.ws)),
+    ("rig", form::Json::Str(t.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(t.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, t.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+  let pin_seed = lp_seed(95)
+  let pin_signed = rvp_sign_add(add_body, pin_seed)
+
+  // Pinned row: drop_rig_add_if_matches returns Ok(false) without advancing rig_adds_write_gen.
+  match write_persisted_rig_add(store, t.ws, t.rig_id, "alice", ws_signed, Some(pin_signed)) {
+    Ok(_) => ()
+    Err(e) => panic("write_persisted_rig_add failed: " + e.message)
+  }
+  let wg_pinned = sql_db::rig_adds_write_gen()
+  match drop_rig_add_if_matches_in_store(store, t.ws, t.rig_id, ws_signed_str, RM_SECS) {
+    Ok(dropped) => rarp_assert(!dropped, "pinned row must not be dropped")
+    Err(e) => panic("drop_rig_add_if_matches_in_store failed on pinned row: " + e)
+  }
+  rarp_assert(sql_db::rig_adds_write_gen() == wg_pinned, "pinned row must not trigger rig_adds write tx")
+
+  // Unpinned matching row: still deleted and advances rig_adds_write_gen.
+  rh_sql(t, "UPDATE rig_adds SET pin = NULL WHERE ws = ?1 AND rig = ?2")
+  let wg_unpinned = sql_db::rig_adds_write_gen()
+  match drop_rig_add_if_matches_in_store(store, t.ws, t.rig_id, ws_signed_str, RM_SECS) {
+    Ok(dropped) => rarp_assert(dropped, "unpinned matching row must be dropped")
+    Err(e) => panic("drop_rig_add_if_matches_in_store failed on unpinned row: " + e)
+  }
+  rarp_assert(sql_db::rig_adds_write_gen() > wg_unpinned, "unpinned delete must advance rig_adds_write_gen")
+  rarp_assert(read_persisted_rig_add(store, t.ws, t.rig_id).is_ok(), "post-delete read succeeds")
+  match read_persisted_rig_add(store, t.ws, t.rig_id) {
+    Ok(None) => ()
+    _ => panic("deleted row must be absent")
+  }
+  rm_cleanup_dir(t.s0_dir)
 }

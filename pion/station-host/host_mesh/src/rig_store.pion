@@ -426,9 +426,9 @@ pub fn verify_rig_add_in_store(store : station_cloud::CloudStore, ws : String, s
   let person_has_key = fn(genesis : String, sub : String, key_id : String) -> Bool {
     for i in 0..<store.person_chains.length() {
       if store.person_chains[i].0 == genesis {
-        match station_rules_bridge::person_fold(store.person_chains[i].1, sub, verify_fn=store.verify_fn) {
-          Ok(pf) => return !pf.retired && pf.devices.contains(key_id)
-          Err(_) => return false
+        match store.person_fold_cached(store.person_chains[i].1, sub) {
+          Some((retired, devices)) => return !retired && devices.contains(key_id)
+          None => return false
         }
       }
     }
@@ -510,6 +510,7 @@ pub fn drop_rig_add_if_matches_in_store(
     },
     fn(_w : String, _r : String, _b : form::Json) -> Result[Unit, String] { Ok(()) },
     delete_fn=Some(fn(w : String, r : String) -> Result[Bool, String] {
+      match read_persisted_rig_add_pin(store, w, r) { Some(p) if p != "" => return Ok(false); _ => () }
       match delete_persisted_rig_add_if_no_pin(store, w, r) {
         Ok(b) => Ok(b)
         Err(e) => { db_err.push(e); Err(e) }
@@ -545,9 +546,9 @@ pub fn chain_for_rig_add_in_store(
       Some(s) if s != owner => return false
       _ => ()
     }
-    match station_rules_bridge::person_fold(chain, owner, verify_fn=store.verify_fn) {
-      Ok(pf) => !pf.retired && pf.devices.contains(sig_key)
-      Err(_) => false
+    match store.person_fold_cached(chain, owner) {
+      Some((retired, devices)) => !retired && devices.contains(sig_key)
+      None => false
     }
   }
   let skipped_bound = match bound_genesis {
