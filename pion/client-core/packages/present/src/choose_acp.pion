@@ -154,6 +154,13 @@ pub fn lock_acp_account(runtime : Option[String], entry : Option[base_codec::Jso
 
 fn option_profile_names(opt : base_codec::Json) -> Array[String] {
   let names : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_name = fn(nm : String) -> Unit {
+    if nm.length() > 0 && !seen.contains(nm) {
+      seen.set(nm, true)
+      names.push(nm)
+    }
+  }
   match cj_get(opt, "accounts") {
     Some(base_codec::Json::Obj(by_rt)) => {
       for pair in by_rt {
@@ -161,8 +168,8 @@ fn option_profile_names(opt : base_codec::Json) -> Array[String] {
           base_codec::Json::Arr(accts) => {
             for a in accts {
               match cj_string(a, "name") {
-                Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
-                _ => ()
+                Some(nm) => push_name(nm)
+                None => ()
               }
             }
           }
@@ -173,12 +180,12 @@ fn option_profile_names(opt : base_codec::Json) -> Array[String] {
     _ => ()
   }
   match cj_string(cj_at(opt, "borrow"), "profileName") {
-    Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
-    _ => ()
+    Some(nm) => push_name(nm)
+    None => ()
   }
   if names.length() == 0 {
     for nm in ch_strings(cj_arr(opt, "profiles")) {
-      if nm.length() > 0 && !ch_has(names, nm) { names.push(nm) }
+      push_name(nm)
     }
   }
   names
@@ -188,29 +195,79 @@ fn option_profile_names(opt : base_codec::Json) -> Array[String] {
 pub fn pick_option_view(
   opt : base_codec::Json,
   extra : Option[(base_codec::Json, Option[String], Option[String], Bool)] = None,
+  profiles_override : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  // SH_ModelOption order lets shape conformance retain the object.
-  let fs : Array[(String, base_codec::Json)] = [("model", cj_at(opt, "model"))]
-  if cj_true(opt, "acpDefault") {
+  // Single pass over `opt` fields, then emit in SH_ModelOption wire order so shape conformance retains the object.
+  let null_j = base_codec::Json::Null
+  let mut v_model = null_j
+  let mut v_acp_default = false
+  let mut v_acp_profile : Option[String] = None
+  let mut v_name = null_j
+  let mut v_short_name = null_j
+  let mut v_family = null_j
+  let mut v_ids = null_j
+  let mut v_maker = null_j
+  let mut v_runtimes = null_j
+  let mut v_spent = null_j
+  let mut v_availability = null_j
+  let mut v_from_text = null_j
+  let mut v_from_station = null_j
+  match opt {
+    base_codec::Json::Obj(entries) => {
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        match k {
+          "model" => v_model = v
+          "acpDefault" => v_acp_default = v is base_codec::Json::Bool(true)
+          "acpProfile" => v_acp_profile = match v { base_codec::Json::Str(s) => Some(s); _ => None }
+          "name" => v_name = v
+          "shortName" => v_short_name = v
+          "family" => v_family = v
+          "ids" => v_ids = v
+          "maker" => v_maker = v
+          "runtimes" => v_runtimes = v
+          "spent" => v_spent = v
+          "availability" => v_availability = v
+          "fromText" => v_from_text = v
+          "fromStation" => v_from_station = v
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let fs : Array[(String, base_codec::Json)] = [("model", v_model)]
+  if v_acp_default {
     fs.push(("acpDefault", base_codec::json_bool(true)))
   }
-  match cj_string(opt, "acpProfile") {
+  match v_acp_profile {
     Some(pid) => fs.push(("acpProfile", base_codec::json_str(pid)))
     None => ()
   }
-  fs.push(("name", cj_at(opt, "name")))
-  for k in ["shortName", "family", "ids", "maker", "runtimes", "spent", "availability", "fromText", "fromStation"] {
-    let v = cj_at(opt, k)
-    if k == "ids" || k == "runtimes" || !cj_none(v) { fs.push((k, v)) }
-  }
+  fs.push(("name", v_name))
+  if !cj_none(v_short_name) { fs.push(("shortName", v_short_name)) }
+  if !cj_none(v_family) { fs.push(("family", v_family)) }
+  fs.push(("ids", v_ids))
+  if !cj_none(v_maker) { fs.push(("maker", v_maker)) }
+  fs.push(("runtimes", v_runtimes))
+  if !cj_none(v_spent) { fs.push(("spent", v_spent)) }
+  if !cj_none(v_availability) { fs.push(("availability", v_availability)) }
+  if !cj_none(v_from_text) { fs.push(("fromText", v_from_text)) }
+  if !cj_none(v_from_station) { fs.push(("fromStation", v_from_station)) }
   match extra {
     Some((usual, usual_text, usual_most, liked)) => {
       if !cj_none(usual) { fs.push(("usual", usual)) }
       if usual_text.is_some() { fs.push(("usualText", cj_opt_str(usual_text))) }
       if usual_most.is_some() { fs.push(("usualMost", cj_opt_str(usual_most))) }
       fs.push(("liked", base_codec::json_bool(liked)))
-      let profiles = option_profile_names(opt)
-      if profiles.length() > 0 { fs.push(("profiles", ch_str_arr(profiles))) }
+      match profiles_override {
+        Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => fs.push(("profiles", base_codec::Json::Arr(xs)))
+        Some(_) => ()
+        None => {
+          let profiles = option_profile_names(opt)
+          if profiles.length() > 0 { fs.push(("profiles", ch_str_arr(profiles))) }
+        }
+      }
     }
     None => ()
   }

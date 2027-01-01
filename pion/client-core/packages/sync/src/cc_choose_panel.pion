@@ -855,23 +855,22 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     shown.push(listed[i])
   }
-  let format_usual = fn(opt : base_codec::Json, r : Option[UsualR], fallback_speed : Bool, codex_ultrafast : Bool) -> Option[String] {
-    let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
+  let format_usual = fn(opt_rts : Array[String], r : Option[UsualR], fallback_speed : Bool, codex_ultrafast : Bool) -> Option[String] {
     let parts : Array[String] = []
     match r {
       Some(u) => {
         match u.runtime {
           Some(rr) =>
-          if !fixed && rts.length() > 1 {
+          if !fixed && opt_rts.length() > 1 {
             let mut other : Option[String] = None
-            for i in 0..<rts.length() {
-              if rts[i] != rr && other.is_none() {
-                other = Some(rts[i])
+            for i in 0..<opt_rts.length() {
+              if opt_rts[i] != rr && other.is_none() {
+                other = Some(opt_rts[i])
               }
             }
             match other {
-              Some(ot) => if rts.length() == 2 { parts.push(present::runtime_short(rr) + " / " + present::runtime_short(ot)) } else { parts.push(present::runtime_short(rr) + " +" + (rts.length() - 1).to_string()) }
-              None => parts.push(present::runtime_short(rr) + " +" + (rts.length() - 1).to_string())
+              Some(ot) => if opt_rts.length() == 2 { parts.push(present::runtime_short(rr) + " / " + present::runtime_short(ot)) } else { parts.push(present::runtime_short(rr) + " +" + (opt_rts.length() - 1).to_string()) }
+              None => parts.push(present::runtime_short(rr) + " +" + (opt_rts.length() - 1).to_string())
             }
           } else if multi_runtime {
             parts.push(present::runtime_short(rr))
@@ -897,14 +896,14 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         }
       }
       None =>
-      if !fixed && rts.length() > 1 {
+      if !fixed && opt_rts.length() > 1 {
         let shorts : Array[String] = []
-        for i in 0..<rts.length() {
-          shorts.push(present::runtime_short(rts[i]))
+        for i in 0..<opt_rts.length() {
+          shorts.push(present::runtime_short(opt_rts[i]))
         }
         parts.push(present::mn_join(shorts, " · "))
-      } else if multi_runtime && rts.length() == 1 {
-        parts.push(present::runtime_short(rts[0]))
+      } else if multi_runtime && opt_rts.length() == 1 {
+        parts.push(present::runtime_short(opt_rts[0]))
       }
     }
     if parts.length() > 0 { Some(present::mn_join(parts, " · ")) } else { None }
@@ -1041,6 +1040,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   // Include each model’s Ultrafast and fallback support in both memo keys.
   let plain_text : Map[String, (Option[String], Option[String])] = Map::new()
   let candidates : Map[String, Option[String]] = Map::new()
+  let profiles_cache = PickProfilesCache::new()
   for oi in 0..<shown.length() {
     let opt = shown[oi]
     if present::cj_true(opt, "acpDefault") {
@@ -1057,17 +1057,22 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     if !annotated_by_key.contains(id_key) {
       annotated_by_key.set(id_key, present::cj_at(opt, "model"))
     }
-    let opt_codex = present::cj_arr(present::cj_at(opt, "accounts"), "codex")
-    let (opt_ultrafast, codex_can_ultrafast, codex_can_fallback) = if auto_offers(Some(id), "codex", "ultrafast") {
+    let opt_rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
+    let has_codex = present::ch_has(opt_rts, "codex")
+    let (opt_ultrafast, codex_can_ultrafast, codex_can_fallback) = if !has_codex {
+      (false, false, true)
+    } else if (match agg { Some(a) => a.offers(Some(id), "codex", "ultrafast", lang, m_key_override=Some(id_key)); None => false }) {
       (true, true, true)
-    } else { ov_ix.uf_codex(opt_codex, id, asked, multi) }
+    } else {
+      ov_ix.uf_codex(present::cj_arr(present::cj_at(opt, "accounts"), "codex"), id, asked, multi, m_key_override=Some(id_key))
+    }
     let reusable = memo
     let signature = if reusable { pick_option_sig(opt, opt_ultrafast, codex_can_ultrafast, codex_can_fallback) } else { "" }
     let common = reusable && !current_option && hist.is_none()
     if common {
       match plain_text.get(signature) {
         Some((text, widest)) => {
-          annotated.push(present::pick_option_view(opt, extra=Some((base_codec::Json::Null, text, widest, liked_set.contains(id_key)))))
+          annotated.push(profiles_cache.view(opt, Some((base_codec::Json::Null, text, widest, liked_set.contains(id_key)))))
           continue
         }
         None => ()
@@ -1097,7 +1102,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => None
       Some(rn) => Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(rn, "runtime") }, rn, tui_for(rn), agy_file=panel_agy_file_for(can_context, current_option, new_agy_file, rn))))
     }
-    let usual_text = format_usual(opt, match r { Some(rr) => Some(usual_of(rr)); None => None }, false, opt_ultrafast)
+    let usual_text = format_usual(opt_rts, match r { Some(rr) => Some(usual_of(rr)); None => None }, false, opt_ultrafast)
     // (`usualMost` bounds what this option displays as a non-current row)
     let mut usual_most = if current_option { None } else { usual_text }
     match hist {
@@ -1112,19 +1117,19 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         match hr {
           Some(hrr) => {
             let u = usual_of(hrr)
-            usual_most = wider_usual(usual_most, format_usual(opt, Some(u), false, opt_ultrafast))
+            if current_option { usual_most = wider_usual(usual_most, format_usual(opt_rts, Some(u), false, opt_ultrafast)) }
             if is_new && offers_tui && !bound_model && panel_tui && hrr.runtime == Some("claude") && !hrr.tui {
-              usual_most = wider_usual(usual_most, format_usual(opt, Some(UsualR::{ runtime: u.runtime, effort: u.effort, tui: true, agy_file_input: u.agy_file_input, speed: u.speed, fast: u.fast, context: u.context }), false, opt_ultrafast))
+              usual_most = wider_usual(usual_most, format_usual(opt_rts, Some(UsualR::{ runtime: u.runtime, effort: u.effort, tui: true, agy_file_input: u.agy_file_input, speed: u.speed, fast: u.fast, context: u.context }), false, opt_ultrafast))
             }
             if can_context && hrr.runtime == Some("agy") && hrr.agy_file_input != Some(true) {
-              usual_most = wider_usual(usual_most, format_usual(opt, Some(usual_with_agy_file(u, Some(true))), false, opt_ultrafast))
+              usual_most = wider_usual(usual_most, format_usual(opt_rts, Some(usual_with_agy_file(u, Some(true))), false, opt_ultrafast))
             }
             if hrr.runtime == Some("codex") && hrr.speed == Some("ultrafast") && present::ch_has(switch_rts, "codex") {
               if codex_can_ultrafast {
-                usual_most = wider_usual(usual_most, format_usual(opt, Some(u), false, true))
+                usual_most = wider_usual(usual_most, format_usual(opt_rts, Some(u), false, true))
               }
               if codex_can_fallback {
-                usual_most = wider_usual(usual_most, format_usual(opt, Some(u), true, false))
+                usual_most = wider_usual(usual_most, format_usual(opt_rts, Some(u), true, false))
               }
             }
           }
@@ -1134,14 +1139,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => ()
     }
     // One never run here, as it can be set by hand; so one run here too, on another runtime of its own.
-    let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
     let hist_rt = match hist {
       Some(h) => cj_string(h, "runtime")
       None => None
     }
     let mut other_rt = false
-    for i in 0..<rts.length() {
-      if Some(rts[i]) != hist_rt && switched.contains(rts[i]) {
+    for i in 0..<opt_rts.length() {
+      if Some(opt_rts[i]) != hist_rt && switched.contains(opt_rts[i]) {
         other_rt = true
       }
     }
@@ -1155,7 +1159,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         None => {
           let mut bound : Option[String] = None
           if hist.is_none() {
-            bound = wider_usual(bound, format_usual(opt, None, false, opt_ultrafast))
+            bound = wider_usual(bound, format_usual(opt_rts, None, false, opt_ultrafast))
           }
           let cand_rts : Array[String] = []
           let add_rt = fn(rt : Option[String]) -> Unit {
@@ -1167,10 +1171,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
           if fixed {
             add_rt(value_rt)
           } else {
-            add_rt(if rts.length() > 0 { Some(rts[0]) } else { None })
+            add_rt(if opt_rts.length() > 0 { Some(opt_rts[0]) } else { None })
             if can_switch_rt {
               for i in 0..<switch_rts.length() {
-                if present::ch_has(rts, switch_rts[i]) {
+                if present::ch_has(opt_rts, switch_rts[i]) {
                   add_rt(Some(switch_rts[i]))
                 }
               }
@@ -1236,12 +1240,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
             }
             let rt_switched = can_switch_rt && switched.contains(at)
             for si in 0..<cands.length() {
-              let (sc_speed, sc_fast, sc_fb, sc_uf) = cands[si]
+              let (sc_speed, sc_fb, sc_uf) = (cands[si].0, cands[si].2, cands[si].3)
+              let sc_fast = cands[si].1
               let has_any = rt_switched || best_eff.is_some() || best_tui || best_agy_file == Some(true) || sc_fast.is_some() || sc_speed.is_some() || best_ctx.is_some()
               if !has_any {
                 continue
               }
-              bound = wider_usual(bound, format_usual(opt, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, agy_file_input: best_agy_file, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
+              bound = wider_usual(bound, format_usual(opt_rts, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, agy_file_input: best_agy_file, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
             }
           }
           if reusable { candidates.set(candidate_key, bound) }
@@ -1264,7 +1269,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         base_codec::json_obj(fs)
       }
     }
-    let view = present::pick_option_view(opt, extra=Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
+    let view = profiles_cache.view(opt, Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
     annotated.push(view)
   }
   // The configurations new chats here started on most, and the starred models; then every model by its maker.
