@@ -274,8 +274,8 @@ test "connect_slack host_ack_dedupe skips wasm seen for events_api" {
     _ => slt_ck(false, "first events_api expected Pending")
   }
   match resume(ctx, "after_event", [proto::AsyncResult::Ack(ev_id)]) {
-    proto::InvokeResult::Pending(es, "") => slt_ck(es.length() == 1, "ACK still emitted for host gate")
-    _ => slt_ck(false, "after_event Ack expected Pending")
+    proto::InvokeResult::Done(_) => ()
+    _ => slt_ck(false, "host_ack_dedupe must not emit Wasm ACK for submitted events_api")
   }
   slt_ck(!sl_has_seen_envelope(ST.seen_envelopes, "env-hd-1"), "host_ack_dedupe must not record events_api in Wasm seen")
   // Second delivery with same envelope_id still enters Wasm so host SlackAckGate is single authority.
@@ -337,10 +337,93 @@ test "connect_slack classifies mention and notice on full text past 48KB and cap
       proto::Effect::EmitConnectEvent(_, ev) => {
         let sz = proto::json_text(ev).length()
         slt_ck(sz <= SLACK_MAX_BRIDGE_EVENT_BYTES, "huge URL + newline bridge event must fit <= 115KB (got " + sz.to_string() + ")")
-        slt_ck(proto::jarr(ev, "attachments").length() == 16, "all 16 bridge attachment entries kept")
+        let atts = proto::jarr(ev, "attachments")
+        slt_ck(atts.length() == 16, "all 16 bridge attachment entries kept")
+        for i, a in atts {
+          let r = proto::jstr_or(a, "ref", "")
+          slt_ck(r == "raw:" + i.to_string(), "slimmed ref uses non-empty sentinel raw:" + i.to_string() + " (got " + r + ")")
+        }
       }
       _ => slt_ck(false, "expected huge event")
     }
     _ => slt_ck(false, "huge_frame expected Pending after_event")
+  }
+  // Verify allow_raw_ref=false (standalone third-party plugin) NEVER produces raw:<i> sentinels.
+  let base_fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("message")),
+    ("channel", proto::js("C1")),
+    ("threadId", proto::js("3.3")),
+    ("messageId", proto::js("3.3")),
+    ("externalUid", proto::js("U_ALICE")),
+    ("teamId", proto::js("T1")),
+    ("slackKind", proto::js("slack")),
+  ]
+  let raw_atts : Array[proto::Json] = []
+  for fi in 0..<16 {
+    raw_atts.push(proto::obj([
+      ("id", proto::js("FL" + fi.to_string())),
+      ("name", proto::js("f" + fi.to_string() + ".png")),
+      ("ref", proto::js(long_url)),
+      ("thumbUrl", proto::js(long_url)),
+      ("size", proto::ji(10L)),
+    ]))
+  }
+  let ext_ev = sl_fit_bridge_event(base_fs, nl_sb.to_string(), raw_atts, SLACK_MAX_BRIDGE_EVENT_BYTES, allow_raw_ref=false)
+  let ext_sz = proto::json_text(ext_ev).length()
+  slt_ck(ext_sz <= SLACK_MAX_BRIDGE_EVENT_BYTES, "allow_raw_ref=false still fits <= 115KB (got " + ext_sz.to_string() + ")")
+  let ext_atts = proto::jarr(ext_ev, "attachments")
+  slt_ck(ext_atts.length() == 16, "allow_raw_ref=false keeps all 16 attachments")
+  for a in ext_atts {
+    let r = proto::jstr_or(a, "ref", "")
+    slt_ck(r == long_url, "allow_raw_ref=false preserves real downloadable URL (got " + r + ")")
+    slt_ck(proto::jstr_or(a, "thumbUrl", "") == "", "allow_raw_ref=false drops thumbUrl to stay within cap")
+  }
+  let host_ev = sl_fit_bridge_event(base_fs, nl_sb.to_string(), raw_atts, SLACK_MAX_BRIDGE_EVENT_BYTES, allow_raw_ref=true)
+  let host_atts = proto::jarr(host_ev, "attachments")
+  for i, a in host_atts {
+    slt_ck(proto::jstr_or(a, "ref", "") == "raw:" + i.to_string(), "allow_raw_ref=true uses raw:" + i.to_string())
+  }
+}
+
+test "connect_slack host_ack_dedupe never ACKs submitted events_api" {
+  reset_state()
+  ST.team_id = "T1"
+  ST.bot_uid = "U_BOT"
+  let ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([("host_ack_dedupe", proto::Json::Bool(true))]), now_ms: 1000L }
+  let frame = "{\"type\":\"events_api\",\"envelope_id\":\"env-ho-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"4.1\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}"
+  let mut ev_id = 0L
+  match ws_frame(ctx, 7L, frame, false) {
+    proto::InvokeResult::Pending(es, "after_event") => match es[0] {
+      proto::Effect::EmitConnectEvent(id, _) => ev_id = id
+      _ => slt_ck(false, "expected EmitConnectEvent")
+    }
+    _ => slt_ck(false, "expected Pending after_event")
+  }
+  match resume(ctx, "after_event", [proto::AsyncResult::Ack(ev_id)]) {
+    proto::InvokeResult::Done(_) => slt_ck(!sl_has_seen_envelope(ST.seen_envelopes, "env-ho-1"), "host_ack_dedupe must not record seen or ACK on Ack")
+    _ => slt_ck(false, "host_ack_dedupe Ack must return Done without WsSend")
+  }
+  match ws_frame(ctx, 7L, frame, false) {
+    proto::InvokeResult::Pending(es, "after_event") => match es[0] {
+      proto::Effect::EmitConnectEvent(id, _) => ev_id = id
+      _ => slt_ck(false, "expected retry EmitConnectEvent")
+    }
+    _ => slt_ck(false, "retry must re-emit when host owns dedupe")
+  }
+  match resume(ctx, "after_event", [proto::AsyncResult::Failed(ev_id, "delivery_failed", "busy")]) {
+    proto::InvokeResult::Done(_) => slt_ck(!sl_has_seen_envelope(ST.seen_envelopes, "env-ho-1"), "host_ack_dedupe must not record seen or ACK on Failed")
+    _ => slt_ck(false, "host_ack_dedupe Failed must return Done without WsSend")
+  }
+  // Ignored event (ev_id == 0L, e.g. own non-notice echo) still ACKs immediately.
+  let ign = "{\"type\":\"events_api\",\"envelope_id\":\"env-ho-ign\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"4.2\",\"user\":\"U_BOT\",\"text\":\"echo\"}}}"
+  match ws_frame(ctx, 7L, ign, false) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "ignored events_api still ACKs immediately")
+      match es[0] {
+        proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-ho-ign\"}", "ignored ACK exact")
+        _ => slt_ck(false, "expected ignored WsSend ACK")
+      }
+    }
+    _ => slt_ck(false, "ignored frame expected Pending WsSend")
   }
 }

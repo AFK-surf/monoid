@@ -1,4 +1,4 @@
-// Built-in Slack Socket Mode connect bridge (default off; set `STILLFAIL_SLACK_PLUGIN=1` to opt in):
+// Built-in Slack Socket Mode connect bridge (default ON; set `STILLFAIL_SLACK_PLUGIN=0` to roll back):
 // runs the embedded `connect_slack.wasm` module (`builtin_slack_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while reusing `BuiltinConnectRegistry`, `SlackSocketLiveness`,
 // `slack_new_chat.pion`, `slack_file_hydration.pion`, `people_names.pion`, `sync_slack_identity`,
@@ -9,15 +9,15 @@
 // State transition table (built-in Slack plugin mode):
 // | # | State                 | Event / Trigger                              | Guard                              | Next State / Invariant |
 // |---|-----------------------|----------------------------------------------|------------------------------------|------------------------|
-// | 1 | Native default        | Unset, `""`, or `!= "1"`                     | —                                  | Logs `mode=native`; `slack_plugin_active=false`; native `run_slack_worker` runs unchanged |
-// | 2 | Stopped -> Starting   | `STILLFAIL_SLACK_PLUGIN=1` + verified Wasm   | Enabled Slack cfg with both tokens | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped; `auth.test` (`bot_token`) |
+// | 1 | Built-in default      | Unset, `""`, or `!= "0"`                     | Verified embedded Wasm             | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped (`STILLFAIL_SLACK_PLUGIN=0` logs `mode=native` and runs native `run_slack_worker`) |
+// | 2 | Starting -> Auth      | `STILLFAIL_SLACK_PLUGIN != "0"` + Wasm       | Enabled Slack cfg with both tokens | `auth.test` (`bot_token`) |
 // | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Host tap syncs `slack_set_bot_id`, `slack_set_seen`, and waits for first `sync_slack_identity` (`users.info` -> `config.json`) on `connect:slack-bg` BEFORE returning `/auth.test` to Wasm (strictly before `apps.connections.open` / WS dial, matching `live_connects.pion:100`) |
 // | 4 | Auth / Open WS        | Fatal auth error or HTTP 401                 | —                                  | Emits `stopped_auth`; `ConnectDriver.auth_stopped=true`; no retry loop |
 // | 5 | Auth / Open WS        | Transient error / 5xx / network              | —                                  | Emits `error`; supervisor backs off and restarts with fresh inbox |
 // | 6 | Opening Socket Mode   | `apps.connections.open` returns `wss://...`  | Valid `wss://*.slack.com/...`      | `ws_connect(ws_url, "")` (no token on WS URL or header) |
 // | 7 | Connected             | WS frame `hello`                             | —                                  | Triggers `slack_on_connect_opened` (app manifest auto-upgrade); emits `connected` -> `SocketEvent::Opened` |
 // | 8 | Keepalive / Watchdog  | 5s tick / 20s silent socket                  | `SlackSocketLiveness`              | Sends masked WS Ping every 5s; closes silent socket at 20s for automatic reconnect |
-// | 9 | Inbound `events_api`  | `app_mention`/`message`/DM/`message_changed`/`agent_session_stopped` | New `envelope_id` | WS reader records `(conn, gen, raw)` in single `inflight[envelope_id]` table; Wasm caps bridge text at `<= 48,000 B` (`<< 131,072 B` `effect_policy`); 4-worker per-thread-FIFO pool restores lossless text + all raw files (>16), hydrates `files.info` onto full list, learns person + checks `ambient_triage`/`ext_shared`, delivers FIRST (2500ms `INBOUND_TAKEN_MS`); ACKs ONLY on `Taken`/`Dropped` for live `(conn, gen)` (stale gen drops silently with zero retry; any emit `Err(_)` omits ACK & dedup) |
+// | 9 | Inbound `events_api`  | `app_mention`/`message`/DM/`message_changed`/`agent_session_stopped` | New `envelope_id` | WS reader records `(conn, gen, seq, raw)` in bounded `inflight[envelope_id]` table (512 cap rejects new frames with `DropFull` without evicting active entries; `try_frame` full/closed clears `inflight`); Wasm caps bridge text at `<= 48,000 B` (`<< 131,072 B` `effect_policy`, non-empty `raw:<i>` slim refs when `host_ack_dedupe=true`) and NEVER sends ACK for submitted `events_api` (`ev_id > 0L`); `on_frame_done` clears unsubmitted `inflight` entries on every `frame_with_bg` exit (effect_policy reject, early exit, trap); missing raw frame fails closed (`Err("delivery_failed")`); 4-worker per-thread-FIFO pool restores lossless text (incl. notices) + all raw files (>16), hydrates `files.info` onto full list, learns person + checks `ambient_triage`/`ext_shared`, delivers FIRST (2500ms `INBOUND_TAKEN_MS`); host `resolve_inflight(conn, gen, eid, seq, true)` is the sole ACK sender on `Taken`/`Dropped` for live `(conn, gen)` |
 // |10 | Inbound duplicate     | Repeat `envelope_id` (cap 256 ring buffer)   | Already seen                       | ACK immediately, zero duplicate emit |
 // |11 | Interactive / `/sf`   | `slash_commands`, `block_suggestion`, `view_submission`, `block_actions` (>40 KB) | Host live reader | Routed directly to `slack_handle_slash_with_ack` / `slack_handle_interactive_with_ack` (ACK payload w/ `options` or `response_action: errors`; zero fake chats, zero truncation) |
 // |12 | Interactive (normal)  | `block_actions` (<=40 KB)                    | Valid envelope                     | ACK immediately; emits `card.answered` / `slack-press` (`ack: None`); Wasm preserves `slackPayload` up to 60 KB |
@@ -274,6 +274,40 @@ pub fn builtin_slack_map_event(
   })
 }
 
+fn builtin_slack_take_for_submit(
+  ack_gate : SlackAckGate,
+  frame_taken : Map[String, Int64],
+  eid : String,
+) -> Option[(Int64, Int64, Int64, String)] {
+  match ack_gate.take_raw_for_submit(eid) {
+    Some((conn, gen, seq, raw)) => {
+      frame_taken.set(eid, conn)
+      Some((conn, gen, seq, raw))
+    }
+    None => None
+  }
+}
+
+fn builtin_slack_finish_frame_unsubmitted(
+  ack_gate : SlackAckGate,
+  frame_taken : Map[String, Int64],
+  conn : Int64,
+  data : String,
+  binary : Bool,
+) -> Unit {
+  let eid = if !binary { slack_events_api_eid(data) } else { "" }
+  let already_taken = if eid != "" {
+    frame_taken.get(eid) == Some(conn)
+  } else {
+    false
+  }
+  // Unconditionally clear per-frame state so an abnormal frame never leaks into the next frame.
+  frame_taken.clear()
+  if eid != "" && !already_taken {
+    ack_gate.finish_unsubmitted(conn, eid)
+  }
+}
+
 /// Runs one built-in Slack plugin driver until cancelled or terminally stopped.
 pub fn run_builtin_slack_driver(
   w : World,
@@ -401,6 +435,7 @@ pub fn run_builtin_slack_driver(
   let ca_pem = host_plugins::env_ca().unwrap_or("")
   let media_hooks = host_plugins::disk_media_hooks(media_dir)
   let ack_gate = SlackAckGate::new(wake)
+  let frame_taken : Map[String, Int64] = Map::new()
   let process_inbound = fn(
     base_ev : host_connects::ConnectInboundEvent,
     payload_json : String,
@@ -470,21 +505,26 @@ pub fn run_builtin_slack_driver(
     let payload_json = proto::json_text(ev.payload)
     let eid = proto::jstr_or(ev.payload, "envelopeId", "")
     let pool_opt = pool_slot.with_lock(fn(o) { o.inner })
-    match (pool_opt, ack_gate.take_raw_for_submit(eid)) {
-      (Some(pool), Some((conn, gen, raw))) => {
-        let job = SlackPoolJob::{ conn, gen, eid, raw, ev: in_ev, payload_json, ev_team }
+    match (pool_opt, builtin_slack_take_for_submit(ack_gate, frame_taken, eid)) {
+      (Some(pool), Some((conn, gen, seq, raw))) => {
+        let job = SlackPoolJob::{ conn, gen, seq, eid, raw, ev: in_ev, payload_json, ev_team }
         if pool.submit(job) {
           Ok(())
         } else {
-          ack_gate.remove_inflight(eid)
+          ack_gate.remove_inflight_seq(conn, gen, eid, seq)
           io_eprintln(w, "builtin slack " + cfg.id + ": WARN inbound worker pool full, declining ACK for retry")
           Err(("delivery_failed", "slack inbound worker pool full"))
         }
       }
       _ =>
-      match process_inbound(in_ev, payload_json, ev_team, "") {
-        Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => Ok(())
-        _ => Err(("delivery_failed", "slack inbound delivery not durably accepted"))
+      if eid != "" {
+        io_eprintln(w, "builtin slack " + cfg.id + ": WARN inflight raw frame unavailable for " + eid + ", declining ACK for retry")
+        Err(("delivery_failed", "slack inflight raw frame unavailable"))
+      } else {
+        match process_inbound(in_ev, payload_json, ev_team, "") {
+          Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => Ok(())
+          _ => Err(("delivery_failed", "slack inbound delivery not durably accepted"))
+        }
       }
     }
   }
@@ -515,6 +555,9 @@ pub fn run_builtin_slack_driver(
       instance_id=cfg.id,
       config=proto::obj([("host_ack_dedupe", proto::Json::Bool(true))]),
       on_event=Some(on_event),
+      on_frame_done=Some(fn(conn, data, binary) {
+        builtin_slack_finish_frame_unsubmitted(ack_gate, frame_taken, conn, data, binary)
+      }),
       media=Some(media_hooks),
       ca_pem=ca_pem,
       media_dir=media_dir,
@@ -542,7 +585,7 @@ pub fn run_builtin_slack_driver(
                     Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => true
                     _ => false
                   }
-                  ack_gate.resolve_inflight(cur.conn, cur.gen, cur.eid, ok && !host_runtime::cancelled(stop))
+                  ack_gate.resolve_inflight(cur.conn, cur.gen, cur.eid, cur.seq, ok && !host_runtime::cancelled(stop))
                 }
                 match pool_w.next_in_thread(tkey) {
                   Some(nxt) => cur = nxt
