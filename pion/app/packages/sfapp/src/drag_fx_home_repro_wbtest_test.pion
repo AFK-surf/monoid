@@ -416,9 +416,12 @@ test "drag_fx repro: Small 351x805 Android Comma active Home visible" {
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
   let m = dfx_run_batches(t, p, 100)
   let msg = "DFX_SMALL_VISIBLE_HOME plat=\{ui::platform()} comma=\{sf::comma_look_now()} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9}"
+  let updated_ok = t.query(.Link, label="Chat 0.0 #100") is Some(_)
   t.dispose()
-  if m.0 != 100 || m.2 != 100 || m.4 < 100 || m.8 < 100 {
-    panic("expected visible Home to update on chats topic | " + msg)
+  // Fast in-place updates (<1ms, made=0, let_go=0) skip no-op tree-structure
+  // logs, so verify the rendered UI label instead of requiring ts_n >= 100.
+  if m.0 != 100 || m.2 != 100 || m.8 < 100 || !updated_ok {
+    panic("expected visible Home to update on chats topic (updated_ok=\{updated_ok}) | " + msg)
   }
 }
 
