@@ -197,6 +197,7 @@ jobs:
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ !inputs.dry_run && secrets.MONOID_CLOUDFLARE_API_TOKEN || '' }}
+          STREAM_API_TOKEN: ${{ !inputs.dry_run && secrets.MONOID_LINK_STREAM_API_TOKEN || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
           BUNDLE_DIR: ${{ steps.decrypt.outputs.bundle_dir }}
         run: |
