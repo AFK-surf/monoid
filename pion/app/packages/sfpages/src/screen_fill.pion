@@ -388,13 +388,14 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
                 |> ignore
               }
               "choosing" =>
-              // one under another, as wide as its words (none out to the panel's corner)
+              // One under another, with long names wrapping inside the card.
               u.box(fn(list) {
                 sf::style_node(list, fn() { fill_choice_list() }, loc="src/sfpages/screen_fill.pion@stillfail")
                 list.each(at_once=true, fn() { s.fill_step.get() |> ignore; s.fill_choices.copy() }, fn(l) { l.id }, fn(slot, l) {
                   let l = l.untracked()
                   let words = if l.username == "" { l.title } else { l.title + " · " + l.username }
-                  soft_button_node(slot, fn() { words }, fn() { s.fill_pick(l) })
+                  slot.fills_across(.Is(true), loc="src/sfpages/screen_fill.pion@stillfail") |> ignore
+                  soft_button_node(slot, fn() { words }, fn() { s.fill_pick(l) }, wrap_label=true)
                 }, loc="src/sfpages/screen_fill.pion@stillfail")
               }, loc="src/sfpages/screen_fill.pion@stillfail")
               |> ignore
