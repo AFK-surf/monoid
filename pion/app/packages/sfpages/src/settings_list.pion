@@ -221,7 +221,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
     }
   }
   if has_projects {
-    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.projects.tab_tags"), words=sf::t("web-pages.projects.tab_tags") + " tags"))
+    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.settings.nav.chatTags"), words=sf::t("web-pages.settings.nav.chatTags") + " " + sf::t("web-pages.projects.tab_tags") + " tags"))
   }
   work_rows.push(settings_row(.Presets, "presets", "bot", sf::t("web-pages.presets.title"), words=sf::t("web-pages.presets.title") + " 预设 模板 新对话 目录 指令 preset template new chat folder instructions"))
   work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))

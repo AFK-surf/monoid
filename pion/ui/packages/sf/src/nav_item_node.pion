@@ -25,19 +25,21 @@ pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : 
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, hover_ok?=hover_ok, indent?=indent, Option::None, Option::None, loc)
 }
 
 ///|
-/// As `nav_item_node`, with optional context menu (`on_menu`) and extra vertical room (`roomy`) for inline buttons.
+/// As `nav_item_node`, with optional context menu (`on_menu`), extra vertical room (`roomy`) for inline buttons,
+/// optional leading widget (`lead`) rendered inside the clickable row before `mark`, and optional checkbox state
+/// (`check`) so the whole row shares one click target, hover ground, and accessibility role.
 
-pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, loc~ : String = "") -> Unit {
+pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, lead? : (view::View) -> Unit, check? : () -> Option[view::Check], loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
   let roomy = match roomy { Some(v) => v, None => fn() { false } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, hover_ok?=hover_ok, indent?=indent, lead, check, loc)
 }
 
 ///|
@@ -96,7 +98,7 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
 }
 
 ///|
-fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], hover_ok? : () -> Bool, indent? : () -> Double, loc : String) -> Unit {
+fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], hover_ok? : () -> Bool, indent? : () -> Double, lead : Option[(view::View) -> Unit], check : Option[() -> Option[view::Check]], loc : String) -> Unit {
   let comma_card = comma_look_set.untracked() && card_tone is Some(_)
   parent.box(made_for=loc, fn(o) {
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
@@ -109,7 +111,7 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         list_more(at)
       }
     }, loc="src/controls/nav_item_node.pion@ui")
-    headless::button(o, label, press, fn(r, _) {
+    let row_v = headless::button(o, label, press, fn(r, _) {
       match on_menu {
         Some(f) => r.on_menu(f) |> ignore
         Option::None => ()
@@ -205,6 +207,15 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           Option::None => ()
         }
       }
+      match lead {
+        Some(lf) =>
+        r.box(fn(lb) {
+          lb.shrink(.Is(0.0), loc="src/controls/nav_item_node.pion@ui").lies_along(.Is(.Start), loc="src/controls/nav_item_node.pion@ui") |> ignore
+          lf(lb)
+        }, loc="src/controls/nav_item_node.pion@ui")
+        |> ignore
+        Option::None => ()
+      }
       match foot {
         Option::None => r.box(top, loc="src/controls/nav_item_node.pion@ui") |> ignore
         Some(f) =>
@@ -229,7 +240,17 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         |> ignore
       }
     }, loc="src/controls/nav_item_node.pion@ui")
-    |> ignore
+    match check {
+      Some(ck) =>
+      row_v.says(.By(fn() {
+        match ck() {
+          Some(c) => Some(view::said(.Checkbox, label=label(), check=c))
+          Option::None => Some(view::said(.Button, label=label()))
+        }
+      }), loc="src/controls/nav_item_node.pion@ui")
+      |> ignore
+      Option::None => ()
+    }
   }, loc="src/controls/nav_item_node.pion@ui")
   |> ignore
 }

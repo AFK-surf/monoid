@@ -3809,23 +3809,39 @@ let words_keys : String =
 "web-pages.jobs.title\u{1e}" +
 "web-pages.labels.add\u{1e}" +
 "web-pages.labels.addOption\u{1e}" +
+"web-pages.labels.addTag\u{1e}" +
 "web-pages.labels.apply\u{1e}" +
 "web-pages.labels.applyPlain\u{1e}" +
-"web-pages.labels.clear\u{1e}" +
+"web-pages.labels.batchDone\u{1e}" +
+"web-pages.labels.batchDrifted\u{1e}" +
+"web-pages.labels.batchPartial\u{1e}" +
+"web-pages.labels.batchUnchanged\u{1e}" +
+"web-pages.labels.consoleOnly\u{1e}" +
 "web-pages.labels.create\u{1e}" +
+"web-pages.labels.edit\u{1e}" +
+"web-pages.labels.editAction\u{1e}" +
 "web-pages.labels.empty\u{1e}" +
-"web-pages.labels.invalid\u{1e}" +
-"web-pages.labels.key\u{1e}" +
+"web-pages.labels.filterAll\u{1e}" +
+"web-pages.labels.impactAdd\u{1e}" +
+"web-pages.labels.impactMore\u{1e}" +
+"web-pages.labels.impactRemove\u{1e}" +
 "web-pages.labels.limit\u{1e}" +
 "web-pages.labels.local\u{1e}" +
 "web-pages.labels.newGroup\u{1e}" +
 "web-pages.labels.note\u{1e}" +
+"web-pages.labels.offline\u{1e}" +
+"web-pages.labels.reason.failed\u{1e}" +
+"web-pages.labels.reason.limit\u{1e}" +
+"web-pages.labels.reason.local\u{1e}" +
+"web-pages.labels.reason.upgrade\u{1e}" +
+"web-pages.labels.rigUnsupported\u{1e}" +
 "web-pages.labels.search\u{1e}" +
+"web-pages.labels.selectedHidden\u{1e}" +
+"web-pages.labels.selectedStations\u{1e}" +
 "web-pages.labels.showMore\u{1e}" +
 "web-pages.labels.title\u{1e}" +
 "web-pages.labels.undo\u{1e}" +
 "web-pages.labels.upgrade\u{1e}" +
-"web-pages.labels.value\u{1e}" +
 "web-pages.localStation.disk\u{1e}" +
 "web-pages.localStation.installExit\u{1e}" +
 "web-pages.localStation.network\u{1e}" +
@@ -5088,6 +5104,7 @@ let words_keys : String =
 "web-pages.settings.nav.backToChats\u{1e}" +
 "web-pages.settings.nav.backToInbox\u{1e}" +
 "web-pages.settings.nav.changelog\u{1e}" +
+"web-pages.settings.nav.chatTags\u{1e}" +
 "web-pages.settings.nav.connects\u{1e}" +
 "web-pages.settings.nav.general\u{1e}" +
 "web-pages.settings.nav.network\u{1e}" +
@@ -9919,23 +9936,39 @@ let zh_packed : String =
 "后台任务\u{1e}" +
 "添加标签\u{1e}" +
 "新选项\u{1e}" +
+"标签\u{1e}" +
 "应用 ({n})\u{1e}" +
 "应用\u{1e}" +
-"清空\u{1e}" +
+"已更新 {n} 台 station 的标签\u{1e}" +
+"部分 station 的标签已变化，请确认后再次应用：{names}\u{1e}" +
+"已更新 {ok} 台，{failed} 台失败：{names}\u{1e}" +
+"标签未变化\u{1e}" +
+"此 station 由 Monoid Console 管理，暂不支持在此修改标签。\u{1e}" +
 "新建标签 \"{label}\"\u{1e}" +
+"标签…\u{1e}" +
+"编辑标签\u{1e}" +
 "没有匹配的标签\u{1e}" +
-"标签名不能为空或重复。\u{1e}" +
-"标签名\u{1e}" +
+"全部\u{1e}" +
+"将新增同步 {n} 个共享账号：{names}\u{1e}" +
+"{names}，另有 {more} 个\u{1e}" +
+"将移除 {n} 个共享账号：{names}\u{1e}" +
 "最多添加 64 个标签。\u{1e}" +
 "仅所有者和管理员可编辑。\u{1e}" +
 "新建分组 \"{label}\"\u{1e}" +
 "批量添加或移除账号标签\u{1e}" +
+"「{name}」离线，等它上线后才能修改标签\u{1e}" +
+"调用失败\u{1e}" +
+"超 64 个\u{1e}" +
+"无权限\u{1e}" +
+"需更新\u{1e}" +
+"暂不支持给纯任务节点打标签。\u{1e}" +
 "搜索或新建\u{1e}" +
+"另 {n} 台已筛选隐藏\u{1e}" +
+"已选 {n} 台\u{1e}" +
 "查看剩余 {n} 项更改\u{1e}" +
 "标签\u{1e}" +
 "撤销\u{1e}" +
 "更新此 station 后即可编辑标签。\u{1e}" +
-"值（可选）\u{1e}" +
 "磁盘空间不够，station 没能装好。腾出空间后重试。\u{1e}" +
 "安装没有完成（安装程序退出码 {code}）。可以打开日志查看原因，再重试。\u{1e}" +
 "下载 station 时网络出错：{said}。检查网络或代理设置后重试。\u{1e}" +
@@ -11198,6 +11231,7 @@ let zh_packed : String =
 "返回会话\u{1e}" +
 "返回收件箱\u{1e}" +
 "更新日志\u{1e}" +
+"对话标签\u{1e}" +
 "连接\u{1e}" +
 "通用\u{1e}" +
 "网络与同步\u{1e}" +
@@ -16029,23 +16063,39 @@ let zh_tw_packed : String =
 "背景任務\u{1e}" +
 "新增標籤\u{1e}" +
 "新選項\u{1e}" +
+"標籤\u{1e}" +
 "套用 ({n})\u{1e}" +
 "套用\u{1e}" +
-"清空\u{1e}" +
+"已更新 {n} 台 station 的標籤\u{1e}" +
+"部分 station 的標籤已變更，請確認後再次套用：{names}\u{1e}" +
+"已更新 {ok} 台，{failed} 台失敗：{names}\u{1e}" +
+"標籤未變更\u{1e}" +
+"此 station 由 Monoid Console 管理，暫不支援在此修改標籤。\u{1e}" +
 "新增標籤 \"{label}\"\u{1e}" +
+"標籤…\u{1e}" +
+"編輯標籤\u{1e}" +
 "沒有符合的標籤\u{1e}" +
-"標籤名不能為空或重複。\u{1e}" +
-"標籤名\u{1e}" +
+"全部\u{1e}" +
+"將新增同步 {n} 個共用帳號：{names}\u{1e}" +
+"{names}，另有 {more} 個\u{1e}" +
+"將移除 {n} 個共用帳號：{names}\u{1e}" +
 "最多新增 64 個標籤。\u{1e}" +
 "僅擁有者和管理員可編輯。\u{1e}" +
 "新增群組 \"{label}\"\u{1e}" +
 "批次新增或移除帳號標籤\u{1e}" +
+"「{name}」離線，等它上線後才能修改標籤\u{1e}" +
+"呼叫失敗\u{1e}" +
+"超 64 個\u{1e}" +
+"無權限\u{1e}" +
+"需更新\u{1e}" +
+"暫不支援為純任務節點加上標籤。\u{1e}" +
 "搜尋或新增\u{1e}" +
+"另 {n} 台已篩選隱藏\u{1e}" +
+"已選 {n} 台\u{1e}" +
 "查看剩餘 {n} 項變更\u{1e}" +
 "標籤\u{1e}" +
 "復原\u{1e}" +
 "更新此 station 後即可編輯標籤。\u{1e}" +
-"值（可選）\u{1e}" +
 "磁碟空間不足，station 沒能裝好。騰出空間後重試。\u{1e}" +
 "安裝沒有完成（安裝程式結束碼 {code}）。可以開啟日誌查看原因，再重試。\u{1e}" +
 "下載 station 時網路出錯：{said}。檢查網路或代理設定後重試。\u{1e}" +
@@ -17308,6 +17358,7 @@ let zh_tw_packed : String =
 "返回對話\u{1e}" +
 "返回收件匣\u{1e}" +
 "更新日誌\u{1e}" +
+"對話標籤\u{1e}" +
 "連線\u{1e}" +
 "一般\u{1e}" +
 "網路與同步\u{1e}" +
@@ -22139,23 +22190,39 @@ let en_packed : String =
 "Background jobs\u{1e}" +
 "Add label\u{1e}" +
 "New option\u{1e}" +
+"Label\u{1e}" +
 "Apply ({n})\u{1e}" +
 "Apply\u{1e}" +
-"Clear all\u{1e}" +
+"Updated labels on {n} station(s)\u{1e}" +
+"Labels changed on {names}. Review and apply again.\u{1e}" +
+"Updated {ok}, {failed} failed: {names}\u{1e}" +
+"No label changes\u{1e}" +
+"Labels on Monoid Console-managed stations cannot be edited here.\u{1e}" +
 "Create \"{label}\"\u{1e}" +
+"Labels…\u{1e}" +
+"Edit labels\u{1e}" +
 "No matching labels\u{1e}" +
-"Enter a unique label name.\u{1e}" +
-"Label\u{1e}" +
+"All\u{1e}" +
+"Will start syncing {n} shared account(s): {names}\u{1e}" +
+"{names} and {more} more\u{1e}" +
+"Will remove {n} shared account(s): {names}\u{1e}" +
 "Use up to 64 labels.\u{1e}" +
 "Only owners and admins can edit labels.\u{1e}" +
 "New group \"{label}\"\u{1e}" +
 "Add or remove labels across selected accounts\u{1e}" +
+"{name} is offline: its labels can be changed once it is back online\u{1e}" +
+"request failed\u{1e}" +
+"over 64 labels\u{1e}" +
+"no permission\u{1e}" +
+"update needed\u{1e}" +
+"Labels are not supported on task-only stations yet.\u{1e}" +
 "Search or add label\u{1e}" +
+"{n} hidden by filter\u{1e}" +
+"{n} selected\u{1e}" +
 "Show remaining changes ({n})\u{1e}" +
 "Labels\u{1e}" +
 "Undo\u{1e}" +
 "Update this station to edit labels.\u{1e}" +
-"Value (optional)\u{1e}" +
 "There is not enough disk space to install the station. Free up some space, then try again.\u{1e}" +
 "The install did not finish (the installer exited with {code}). Open the log to see why, then try again.\u{1e}" +
 "The network failed while downloading the station: {said}. Check your network or proxy settings, then try again.\u{1e}" +
@@ -23418,6 +23485,7 @@ let en_packed : String =
 "Chats\u{1e}" +
 "Inbox\u{1e}" +
 "Changelog\u{1e}" +
+"Chat tags\u{1e}" +
 "Connects\u{1e}" +
 "General\u{1e}" +
 "Network and sync\u{1e}" +
@@ -28249,23 +28317,39 @@ let ja_packed : String =
 "バックグラウンドジョブ\u{1e}" +
 "ラベルを追加\u{1e}" +
 "新しい値\u{1e}" +
+"ラベル\u{1e}" +
 "適用 ({n})\u{1e}" +
 "適用\u{1e}" +
-"すべて削除\u{1e}" +
+"{n} 台の station のラベルを更新しました\u{1e}" +
+"{names} のラベルが変更されました。確認してもう一度適用してください\u{1e}" +
+"{ok} 台更新、{failed} 台失敗：{names}\u{1e}" +
+"ラベルの変更はありません\u{1e}" +
+"Monoid Console 管理の station のラベルはここでは編集できません。\u{1e}" +
 "「{label}」を作成\u{1e}" +
+"ラベル…\u{1e}" +
+"ラベルを編集\u{1e}" +
 "一致するラベルはありません\u{1e}" +
-"ラベル名は空または重複できません。\u{1e}" +
-"ラベル名\u{1e}" +
+"すべて\u{1e}" +
+"{n} 個の共有アカウントを新規同期：{names}\u{1e}" +
+"{names} 他 {more} 件\u{1e}" +
+"{n} 個の共有アカウントを解除：{names}\u{1e}" +
 "ラベルは 64 個までです。\u{1e}" +
 "オーナーと管理者のみ編集できます。\u{1e}" +
 "グループ「{label}」を作成\u{1e}" +
 "選択したアカウントのラベルを一括で追加・削除\u{1e}" +
+"「{name}」はオフラインです。オンラインに戻るとラベルを変更できます\u{1e}" +
+"呼び出し失敗\u{1e}" +
+"64 個超過\u{1e}" +
+"権限なし\u{1e}" +
+"要更新\u{1e}" +
+"タスク専用ノードのラベルにはまだ対応していません。\u{1e}" +
 "検索または追加\u{1e}" +
+"他 {n} 台はフィルターで非表示\u{1e}" +
+"{n} 台選択中\u{1e}" +
 "残りの変更を表示（{n} 件）\u{1e}" +
 "ラベル\u{1e}" +
 "元に戻す\u{1e}" +
 "ラベルを編集するには station を更新してください。\u{1e}" +
-"値（任意）\u{1e}" +
 "ディスク容量が足りず、station をインストールできませんでした。空き容量を確保してから再試行してください。\u{1e}" +
 "インストールが完了しませんでした（インストーラーの終了コード {code}）。ログで原因を確認してから再試行してください。\u{1e}" +
 "station のダウンロード中にネットワークエラーが発生しました：{said}。ネットワークまたはプロキシの設定を確認してから再試行してください。\u{1e}" +
@@ -29528,6 +29612,7 @@ let ja_packed : String =
 "チャットに戻る\u{1e}" +
 "受信トレイに戻る\u{1e}" +
 "更新履歴\u{1e}" +
+"チャットタグ\u{1e}" +
 "接続\u{1e}" +
 "一般\u{1e}" +
 "ネットワークと同期\u{1e}" +
@@ -34359,23 +34444,39 @@ let ko_packed : String =
 "백그라운드 작업\u{1e}" +
 "라벨 추가\u{1e}" +
 "새 항목\u{1e}" +
+"라벨\u{1e}" +
 "적용 ({n})\u{1e}" +
 "적용\u{1e}" +
-"모두 지우기\u{1e}" +
+"station {n}대의 라벨을 업데이트했습니다\u{1e}" +
+"{names}의 라벨이 변경되었습니다. 확인 후 다시 적용하세요\u{1e}" +
+"{ok}대 업데이트, {failed}대 실패: {names}\u{1e}" +
+"라벨 변경 사항이 없습니다\u{1e}" +
+"Monoid Console에서 관리하는 station의 라벨은 여기에서 편집할 수 없습니다.\u{1e}" +
 "\"{label}\" 만들기\u{1e}" +
+"라벨…\u{1e}" +
+"라벨 편집\u{1e}" +
 "일치하는 라벨 없음\u{1e}" +
-"라벨 이름은 비어 있거나 중복될 수 없습니다.\u{1e}" +
-"라벨 이름\u{1e}" +
+"전체\u{1e}" +
+"공유 계정 {n}개 새로 동기화: {names}\u{1e}" +
+"{names} 외 {more}개\u{1e}" +
+"공유 계정 {n}개 제거: {names}\u{1e}" +
 "라벨은 최대 64개까지 추가할 수 있습니다.\u{1e}" +
 "소유자와 관리자만 편집할 수 있습니다.\u{1e}" +
 "\"{label}\" 그룹 만들기\u{1e}" +
 "선택한 계정의 라벨을 일괄 추가하거나 제거\u{1e}" +
+"‘{name}’ 오프라인 상태입니다. 다시 온라인이 되면 라벨을 변경할 수 있습니다\u{1e}" +
+"요청 실패\u{1e}" +
+"64개 초과\u{1e}" +
+"권한 없음\u{1e}" +
+"업데이트 필요\u{1e}" +
+"작업 전용 노드의 라벨은 아직 지원하지 않습니다.\u{1e}" +
 "검색 또는 추가\u{1e}" +
+"필터로 숨겨진 {n}대\u{1e}" +
+"{n}대 선택됨\u{1e}" +
 "남은 변경 사항 {n}개 보기\u{1e}" +
 "라벨\u{1e}" +
 "되돌리기\u{1e}" +
 "라벨을 편집하려면 station을 업데이트하세요.\u{1e}" +
-"값(선택)\u{1e}" +
 "디스크 공간이 부족해 station을 설치하지 못했습니다. 공간을 확보한 뒤 다시 시도하세요.\u{1e}" +
 "설치가 완료되지 않았습니다(설치 프로그램 종료 코드 {code}). 로그를 열어 원인을 확인한 뒤 다시 시도하세요.\u{1e}" +
 "station을 다운로드하는 중 네트워크 오류가 발생했습니다: {said}. 네트워크 또는 프록시 설정을 확인한 뒤 다시 시도하세요.\u{1e}" +
@@ -35638,6 +35739,7 @@ let ko_packed : String =
 "대화 목록으로\u{1e}" +
 "받은편지함으로\u{1e}" +
 "변경 로그\u{1e}" +
+"대화 태그\u{1e}" +
 "연결\u{1e}" +
 "일반\u{1e}" +
 "네트워크 및 동기화\u{1e}" +

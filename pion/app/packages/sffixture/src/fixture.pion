@@ -22,6 +22,7 @@ import "utf16"
 ///|
 pub struct Fixture {
   mut station_labels : codec::Json
+  station_labels_by : collections::OrderedMap[String, codec::Json]
   profile_labels : collections::OrderedMap[String, codec::Json]
   pub mut device_approved : Bool
   pub mode : String
@@ -1486,14 +1487,40 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       Some(codec::Json::Array([row]))
     } else {
       match wholes() {
-        Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_map(a, settings::station_row)))
+        Some(codec::Json::Array(a)) => {
+          let rows = collections::arr_map(a, settings::station_row)
+          if f.mode == "settings-stations-labels" || f.mode == "settings-station-labels" {
+            for r in rows {
+              if r is codec::Json::Object(m) {
+                let addr = settings::text(Some(r), "station")
+                if f.station_labels_by.get(addr) is Some(ls) {
+                  if ls is codec::Json::Null { m.remove("labels") |> ignore } else { m.set("labels", ls) }
+                }
+                if addr == "ws1/st2" {
+                  m.set("online", codec::Json::True)
+                  m.set("summary", settings::str("空闲 · Apple M4 · 16 GB · macOS 26"))
+                }
+                if addr == "ws1/st1" {
+                  let ov = match m.get("overview") {
+                    Some(codec::Json::Object(om)) => om
+                    _ => { let om = collections::ordered_map_new(); m.set("overview", codec::Json::Object(om)); om }
+                  }
+                  ov.set("features", codec::Json::Array([settings::str("projects")]))
+                }
+              }
+            }
+          }
+          Some(codec::Json::Array(rows))
+        }
         v => v
       }
     }
     "station" => {
-      let station = settings::station_said(wholes(), settings::text(Some(codec::Json::Object(params)), "station"), "")
-      if (f.mode == "settings-station" || f.mode == "settings-station-env") && settings::field(station, "overview") is Some(codec::Json::Object(overview)) {
-        overview.set("scheduling", settings::obj([("station", settings::obj([("labels", f.station_labels)])), ("canEdit", codec::Json::True)]))
+      let addr = settings::text(Some(codec::Json::Object(params)), "station")
+      let station = settings::station_said(wholes(), addr, "")
+      if (f.mode == "settings-station" || f.mode == "settings-station-env" || f.mode == "settings-station-labels") && settings::field(station, "overview") is Some(codec::Json::Object(overview)) {
+        let ls = if f.mode == "settings-station-labels" { f.station_labels_by.get(addr).unwrap_or(codec::Json::Null) } else { f.station_labels }
+        overview.set("scheduling", settings::obj([("station", settings::obj([("labels", ls)])), ("canEdit", codec::Json::True)]))
       }
       station
     }
@@ -1533,7 +1560,39 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
           }
         }
       }
-      rows
+      if f.mode == "settings-stations-labels" || f.mode == "settings-station-labels" {
+        let items = settings::items(rows, "items")
+        let extra : Array[codec::Json] = [
+          settings::obj([
+            ("key", settings::str("ws1/st2#share-lin")),
+            ("station", settings::str("ws1/st2")),
+            ("title", settings::str("lin@example.com")),
+            ("shared", codec::Json::True),
+            ("shareSelector", settings::obj([("matchLabels", settings::obj([("region", settings::str("shanghai"))]))])),
+            ("profile", settings::obj([("id", settings::str("share-lin")), ("name", settings::str("Lin (lin@example.com)"))])),
+          ]),
+          settings::obj([
+            ("key", settings::str("ws1/st3#share-kai")),
+            ("station", settings::str("ws1/st3")),
+            ("title", settings::str("kai@example.com")),
+            ("shared", codec::Json::True),
+            ("shareSelector", settings::obj([("matchLabels", settings::obj([("gpu", settings::str("true"))]))])),
+            ("profile", settings::obj([("id", settings::str("share-kai")), ("name", settings::str("Kai (kai@example.com)"))])),
+          ]),
+          settings::obj([
+            ("key", settings::str("ws1/st2#share-mira")),
+            ("station", settings::str("ws1/st2")),
+            ("title", settings::str("mira@example.com")),
+            ("shared", codec::Json::True),
+            ("shareAuto", codec::Json::True),
+            ("profile", settings::obj([("id", settings::str("share-mira")), ("name", settings::str("Mira (mira@example.com)"))])),
+          ]),
+        ]
+        for x in extra { items.push(x) }
+        Some(settings::obj([("items", codec::Json::Array(items))]))
+      } else {
+        rows
+      }
     }
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
@@ -2875,6 +2934,11 @@ fn f_language(f : Fixture) -> String {
 fn made_fixture(mode : String) -> Fixture {
   Fixture::{
     station_labels: settings::obj([("vip", settings::str("true")), ("pool", settings::str("edge-a"))]),
+    station_labels_by: collections::ordered_map_from_array([
+      ("ws1/st1", settings::obj([("工作区白名单", settings::str("true")), ("region", settings::str("shanghai"))])),
+      ("ws1/st2", settings::obj([("工作区白名单", settings::str("true")), ("region", settings::str("tokyo"))])),
+      ("ws1/st3", settings::obj([("region", settings::str("shanghai"))])),
+    ]),
     profile_labels: collections::ordered_map_from_array([
       ("ws1/st1#cc", settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))])),
       ("ws1/st1#cc2", settings::obj([("team", settings::str("alpha")), ("vip", settings::str("true"))])),
@@ -3297,6 +3361,17 @@ pub fn fixture(mode : String) -> sfbase::Source {
         return
       }
       if name == "scheduling.station" || name == "scheduling.setStation" {
+        let addr = settings::text(Some(params), "station")
+        if f.mode == "settings-station-labels" || f.mode == "settings-stations-labels" {
+          if name == "scheduling.setStation" {
+            let next_ls = settings::field(settings::field(Some(params), "scheduling"), "labels").unwrap_or(codec::Json::Null)
+            f.station_labels_by.set(addr, next_ls)
+            f.changed()
+          }
+          let cur_ls = f.station_labels_by.get(addr).unwrap_or(codec::Json::Null)
+          done(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", cur_ls)]))])))
+          return
+        }
         if name == "scheduling.setStation" {
           f.station_labels = settings::field(settings::field(Some(params), "scheduling"), "labels").unwrap_or(codec::Json::Null)
           f.changed()

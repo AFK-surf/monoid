@@ -505,7 +505,7 @@ fn sp_tag_chip_node(row : view::View, label : () -> String, count : () -> String
   let chosen_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
   let said = fn() { label() + " " + count() }
   sf::action_box_node(row, said, fn(_) { press() }, selected=chosen, fn(hit) {
-    hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
+    hit.shrink(.Is(0.0)).lies_along(.Is(.Middle)).justify(.Middle)
     .min_height(.By(fn() { Some(if remote_key_finger() { 32.0 } else { 26.0 }) })) |> ignore
     hit.reacts(chosen, at_start=false, fn(on) {
       chosen_w.go_ms(hit, if on { 1.0 } else { 0.0 }, sf::dur_ms)
@@ -525,8 +525,8 @@ fn sp_tag_chip_node(row : view::View, label : () -> String, count : () -> String
         let off = if lit() { sf::mix_seen(t.p.text, 0.11, t.p.bg) } else { base_off }
         sf::mix_seen(t.p.text, chosen_w.shown(hit), off)
       })) |> ignore
-      sf::words_node(pill, label, fn() { if chosen() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail").words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
-      sf::words_node(pill, count, fn() { folder_count_quiet }, loc="src/sfpages/station_picker_node.pion@stillfail").words_optical_ink(.Is(true)).ink(.By(fn() {
+      sf::words_node(pill, label, fn() { if chosen() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail").ink(.By(ink)) |> ignore
+      sf::words_node(pill, count, fn() { folder_count_quiet }, loc="src/sfpages/station_picker_node.pion@stillfail").ink(.By(fn() {
         let p = sf::theme().p
         sf::mix(sf::mix(p.bg, 0.72, p.text), chosen_w.shown(hit), p.subtle)
       })) |> ignore
@@ -535,22 +535,27 @@ fn sp_tag_chip_node(row : view::View, label : () -> String, count : () -> String
 }
 
 /// Lightweight neutral gray checkbox shown only when the user explicitly toggles `多选` on.
-fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line? : Bool) -> Unit {
+fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line? : Bool, pad_left? : Double, slot_h? : Double, disabled? : () -> Bool, corner? : () -> Double) -> Unit {
   let single_line = match single_line { Some(v) => v, None => true }
-  let active_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+  let is_disabled = match disabled { Some(f) => f, None => fn() { false } }
+  let effective_on = fn() { !is_disabled() && on() }
+  let active_w = motion::NodeWay::new(if signals::untracked(effective_on) { 1.0 } else { 0.0 })
   parent.box(fn(slot) {
     slot
     .row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .height(.By(fn() { Some(if single_line { sp_mark_slot_w } else { sf::theme().t.ui_line }) }), loc="src/sfpages/station_picker_node.pion@stillfail")
+    .height(.By(fn() { Some(match slot_h { Some(h) => h; None => if single_line { sp_mark_slot_w } else { sf::theme().t.ui_line } }) }), loc="src/sfpages/station_picker_node.pion@stillfail")
     // (clear of its row's corner, as the look rounds it: in Comma's look on the line of what the panel says)
-    .padding(.By(fn() { (sf::dmax(0.0, sf::look_corner(sf::row_corner) - 8.0 + 0.001), 0.0, 0.0, 0.0) }), loc="src/sfpages/station_picker_node.pion@stillfail")
+    .padding(.By(fn() {
+      let left = match pad_left { Some(v) => v; None => sf::dmax(0.0, sf::look_corner(sf::row_corner) - 8.0 + 0.001) }
+      (left, 0.0, 0.0, 0.0)
+    }), loc="src/sfpages/station_picker_node.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")
     |> ignore
     slot.box(fn(cb) {
       let side = signals::untracked(fn() { sf::theme().rows.check })
-      cb.reacts(on, at_start=false, fn(v) {
+      cb.reacts(effective_on, at_start=false, fn(v) {
         let to = if v { 1.0 } else { 0.0 }
         if view::answering_now() {
           active_w.put(to, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -561,20 +566,31 @@ fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line?
       cb
       .width(.By(fn() { Some(sf::theme().rows.check) }), loc="src/sfpages/station_picker_node.pion@stillfail")
       .height(.By(fn() { Some(sf::theme().rows.check) }), loc="src/sfpages/station_picker_node.pion@stillfail")
-      .radius(.By(fn() { sf::theme().rows.check_corner }), loc="src/sfpages/station_picker_node.pion@stillfail")
+      .radius(.By(fn() {
+        match corner {
+          Some(f) => f()
+          Option::None => {
+            let r = sf::theme().rows.check_corner
+            match pad_left {
+              Some(v) if v <= 0.0 => sf::dmin(r, 6.0)
+              _ => r
+            }
+          }
+        }
+      }), loc="src/sfpages/station_picker_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")
       .ground(.By(fn() {
         let t = sf::theme()
-        sf::mix_seen(sp_neutral_on_bg(), active_w.shown(cb), t.p.bg)
+        if is_disabled() { sf::mix_seen(t.p.text, 0.04, t.p.bg) } else { sf::mix_seen(sp_neutral_on_bg(), active_w.shown(cb), t.p.bg) }
       }), loc="src/sfpages/station_picker_node.pion@stillfail")
       .edge(.By(fn() {
         let p = sf::theme().p
-        (1.0, sf::mix_seen(p.line_strong, active_w.shown(cb), p.line))
+        if is_disabled() { (1.0, p.line) } else { (1.0, p.line_strong) }
       }), loc="src/sfpages/station_picker_node.pion@stillfail")
       |> ignore
       cb.box(fn(k) {
-        k.laid_nowhere(.By(fn() { !on() }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+        k.laid_nowhere(.By(fn() { !effective_on() }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
         sf::icon_node(k, "check", side - 4.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore

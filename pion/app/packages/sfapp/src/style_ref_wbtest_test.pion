@@ -224,18 +224,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // of the same kinds; the narrow station lists are shorter for their numbers alone, whole now.
   // Desktop rail no longer mounts the 2026 Christmas replay button icon: all 6 narrow lists match byte for byte; wide lists drop that icon.
   // 密钥 moves into 跟随账号 (personal settings home and wide sidebar): settings and wide me-reading gain its row, wide station matches byte for byte, and narrow station (12 kind 11 icons) and me-reading (3) change only A8 atlas UV slots 12 and 13.
+  // Station header labels are now clickable pills with a trailing `+` chip (on wide untagged stations, `+ 标签` sits beside `•••` in actions for 0pt extra height); settings and me-reading match byte for byte.
+  // Wide untagged `+ 标签` action button matches `•••` at sf::icon_action_side() (32pt desktop / 44pt touch); empty chip padding normalized to 8/10 and gap to 4 for style_census (only the 4 station hashes change, same lengths 69443/92072/69143/91698).
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 34025:a1d255d6
-    #|station narrow 68560:3fc0284e
+    #|station narrow 69443:2234d83f
     #|me-reading narrow 41291:a9480c65
     #|settings wide 75923:75f40ca2
-    #|station wide 91172:84298717
+    #|station wide 92072:a921baf9
     #|me-reading wide 65116:f9322b4
     #|settings-dark narrow 34053:720d852c
-    #|station-dark narrow 68265:9fa264f1
+    #|station-dark narrow 69143:d2fb73d3
     #|me-reading-dark narrow 41337:967317f2
     #|settings-dark wide 75763:1e2125a8
-    #|station-dark wide 90803:7b62c17d
+    #|station-dark wide 91698:6b455343
     #|me-reading-dark wide 65041:afbb3933
     #|
 

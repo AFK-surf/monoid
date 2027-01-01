@@ -848,6 +848,53 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   // otherwise, so its machine's figures changing run nothing of the head)
   let facts_now = signals::computed(fn(_) { station_head_facts(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let facts = fn() { facts_now.get() }
+  let labels_saving = signals::signal(false)
+  let labels_prof_was : signals::Ref[Array[ProfileRow]] = signals::ref_new([])
+  let labels_pairs = fn() { label_pairs(labels_now.get().unwrap_or(ImmArray::new())) }
+  let open_labels_with_along = fn(anchor_v : view::View, along : view::Along) {
+    if labels_saving.untracked() { return }
+    if !signals::untracked(online) {
+      (core.say)(sf::t("web-pages.labels.offline", args=[("name", signals::untracked(name))]))
+      return
+    }
+    let wide = !(sf::look_node(h) is .Narrow)
+    let from = if wide { sf::Anchor::Node(anchor_v) } else { sf::Anchor::Unanchored }
+    let target_now = fn() -> Array[StationLabelTarget] {
+      if !manager || !online() || console_only_now.get() { return [] }
+      let egress = match s() {
+        Some(sv) => match sv.overview {
+          Some(ov) => match ov.scheduling {
+            Some(sc) => match sc.station {
+              Some(st) => st.egress_group.unwrap_or("")
+              Option::None => ""
+            }
+            Option::None => ""
+          }
+          Option::None => ""
+        }
+        Option::None => ""
+      }
+      [StationLabelTarget::{
+        address,
+        id: id_now.get(),
+        name: name(),
+        labels: labels_pairs(),
+        egress_group: egress,
+        console_only: false,
+      }]
+    }
+    let known = fn() -> Array[(String, String)] {
+      let rows = settings::stations_rows(settings::stations_of(core, here()).value).unwrap_or(ImmArray::new()).to_array()
+      share_known_labels(station_label_rows_from_station_rows(rows))
+    }
+    let profiles = fn() -> Array[ProfileRow] {
+      let args = collections::ordered_map_from_array([("scope", settings::str(here().workspace))])
+      profile_rows_of((core.topic)("profiles", args).get().value, labels_prof_was)
+    }
+    open_station_labels_picker(core, target_now, known, profiles, direct=wide, from=from, side=.Bottom, along=along, busy_ext=labels_saving)
+  }
+  let open_labels_at = fn(anchor_v : view::View) { open_labels_with_along(anchor_v, .Start) }
+  let open_labels_at_end = fn(anchor_v : view::View) { open_labels_with_along(anchor_v, .End) }
   sf::own_head_node(h, fn(m, side) {
     let glyph = if side <= 32.0 { st_mark_wide_glyph } else { st_mark_glyph }
     station_head_mark_node(m, fn() { address }, emoji_of, icon_of, os_of, name, os_icon_of, glyph, stint)
@@ -872,19 +919,7 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   } else {
     Option::None
   }, name, rename?=if manager { Some(fn() { station_rename(core, signals::untracked(here), signals::untracked(s)) }) } else { Option::None }, renames=fn() { !org() }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, tags=fn(t) {
-    labels_node(t, fn() { labels_now.get().unwrap_or(ImmArray::new()) })
-    t.show(fn() { console_only_now.get() || console_managed_now.get() }, at_once=true, fn(row) {
-      sf::style_node(row, fn() { pf_tags() }, loc="src/sfpages/station_node.pion@stillfail")
-      row.pick(fn() { console_only_now.get() }, at_once=true, fn(k, is_co) {
-        if is_co {
-          let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfpages/station_node.pion@stillfail")
-          sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
-        } else {
-          let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfpages/station_node.pion@stillfail")
-          sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
-        }
-      }, loc="src/sfpages/station_node.pion@stillfail")
-    }, loc="src/sfpages/station_node.pion@stillfail")
+    station_head_labels_node(t, manager, fn() { labels_now.get().unwrap_or(ImmArray::new()) }, console_only_now, console_managed_now, tips, open_labels_at, skip_empty=fn() { !(sf::look_node(t) is .Narrow) })
   }, lines=fn() {
     match facts() {
       "" => []
@@ -911,14 +946,29 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
       words => out.push((words, true))
     }
     out
-  }, actions=fn(a) { station_actions_node(a, core, here, s, stopped, manager, tips) }, loc="src/sfpages/station_node.pion@stillfail")
+  }, actions=fn(a) {
+    station_actions_node(a, core, here, s, stopped, manager, tips, add_label?=if manager {
+      Some((fn() { s() is Some(_) && !(sf::look_node(a) is .Narrow) && !console_only_now.get() && labels_pairs().is_empty() }, labels_saving, open_labels_at_end))
+    } else {
+      Option::None
+    })
+  }, loc="src/sfpages/station_node.pion@stillfail")
 }
 
 ///|
 /// What its head does at its end (station_head's): trying it again while away, reconnecting or silent, 启动 where it is
 /// this machine's and stopped here (`stopped`), how its renaming goes and its ⋯ for its managers. `s`: the station as
 /// they read it, its ⋯ as it is pressed.
-fn station_actions_node(a : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], stopped : () -> Option[codec::Json], manager : Bool, tips : sf::TipLayer) -> Unit {
+fn station_actions_node(
+  a : view::View,
+  core : settings::Core,
+  here : () -> settings::Here,
+  s : () -> Option[core_bus::TypedStationView],
+  stopped : () -> Option[codec::Json],
+  manager : Bool,
+  tips : sf::TipLayer,
+  add_label? : (() -> Bool, signals::Signal[Bool], (view::View) -> Unit),
+) -> Unit {
   let address = match signals::untracked(s) { Some(sv) => sv.station; Option::None => "" }
   let online_now = signals::computed(fn(_) { station_online(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let online = fn() { online_now.get() }
@@ -937,7 +987,7 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
     // (before its buttons, none of them moved for it. Its mode changing too: asked of the station, then the cloud, a
     // while in all; a restart asked of the station itself, by its address)
     let at = fn() { [("station", address)] }
-    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+    doing_mark_node(a, fn() { (match add_label { Some((_, sav, _)) => sav.get(); Option::None => false }) || settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
       match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
         Some(why) => Some(why)
         Option::None =>
@@ -948,8 +998,8 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
       }
     }, tips=tips)
   }
-  // (3: a serverless one asleep or being woken, its try called 唤醒: the same call, which the core has the Hub wake it by)
-  a.pick(fn() { if stopped() is Some(_) { 1 } else if !online() || reconnecting() || silent() { if asleep_now.get() == "asleep" || asleep_now.get() == "waking" { 3 } else { 2 } } else { 0 } }, fn(e, end) {
+  // (3: a serverless one asleep or being woken, its try called 唤醒; 4: desktop empty-label `+ 标签` chip beside `•••`)
+  a.pick(fn() { if stopped() is Some(_) { 1 } else if !online() || reconnecting() || silent() { if asleep_now.get() == "asleep" || asleep_now.get() == "waking" { 3 } else { 2 } } else if (match add_label { Some((show_fn, _, _)) => show_fn(); Option::None => false }) { 4 } else { 0 } }, fn(e, end) {
     match end {
       // this machine's, not running here: started from here, no try at reaching it again (station_start's)
       // this machine's, not running here: started from here, no try at reaching it again (station_start's)
@@ -983,6 +1033,10 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
           settings::act(core, sf::t(what), "client.wake", settings::obj(retry_params(core, where_, station)))
         }, tone=.Ghost, busy=trying, disabled=trying, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
+      }
+      4 => match add_label {
+        Some((_, _, open_at)) => station_head_add_label_chip(e, true, open_at, in_actions=true)
+        Option::None => ()
       }
       _ => ()
     }
@@ -1799,7 +1853,6 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
           }, loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
-      station_labels_node(g, core, address, s, online)
       g.show(has_search, fn(sr) {
         st_switch_node(sr, core, address, fn() { sf::t("web-pages.stations.search.personal") }, fn() { match search() { Some(x) => x.personal; Option::None => false } }, fn() { sf::t("web-pages.stations.search.personalLine") }, "search.setPersonal", "personal", fn() { sf::t("web-pages.stations.search.what") }, fn() { online() && manager })
       }, loc="src/sfpages/station_node.pion@stillfail")
@@ -3224,77 +3277,130 @@ fn scheduling_with_labels(current : Option[codec::Json], labels : codec::Json) -
   if fields.keys().is_empty() { codec::Json::Null } else { codec::Json::Object(fields) }
 }
 
-fn station_labels_node(g : view::View, core : settings::Core, address : String, s : () -> Option[core_bus::TypedStationView], online : () -> Bool) -> Unit {
-  let title = fn() { sf::t("web-pages.labels.title") }
-  let target = settings::obj([("station", settings::str(address))])
-  let open = signals::signal(false)
-  // (the control pressed for what is on its way, the one at work: `row` as it opens, `retry`, `save`; "" none)
-  let asked = signals::signal("")
-  // (what was asked did not come: 重试 under the row till it does)
-  let lost = signals::signal(false)
-  let labels_now = signals::computed(fn(_) { station_labels(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let loaded : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { a == b })
-  let editable = fn() { online() && settings::flag(loaded.get(), "supported") && settings::flag(loaded.get(), "canEdit") }
-  let labels = fn() {
-    if settings::flag(loaded.get(), "supported") {
-      sfbase::str_entries_of(settings::field(loaded.get(), "scheduling"), "labels")
-    } else { labels_now.get().unwrap_or(ImmArray::new()) }
+fn station_head_add_label_chip(
+  row : view::View,
+  is_empty : Bool,
+  open_at : (view::View) -> Unit,
+  in_actions? : Bool,
+) -> Unit {
+  let in_actions = match in_actions { Some(v) => v, None => false }
+  let add_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let add_said = fn() { sf::t(if is_empty { "web-pages.labels.addTag" } else { "web-pages.labels.add" }) }
+  sf::action_box_node(row, add_said, fn(_) {
+    match add_ref.v {
+      Some(v) => open_at(v)
+      Option::None => ()
+    }
+  }, fn(hit) {
+    let base_h = fn() { if in_actions { sf::icon_action_side() } else { sf::pill_h } }
+    let corner = fn() { sf::word_key_corner(base_h()) }
+    hit
+    .row(.Is(true))
+    .min_height(.By(fn() { Some(base_h()) }))
+    .min_width(.By(fn() { Some(base_h()) }))
+    .shrink(.Is(0.0))
+    .padding(.Is(if is_empty { (if in_actions { 10.0 } else { 8.0 }, 0.0, if in_actions { 10.0 } else { 8.0 }, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }))
+    .gap(.Is(4.0))
+    .lines_up(.Is(Some(.Middle)))
+    .justify(.Middle)
+    .radius(.By(corner))
+    .ground(.By(fn() {
+      let th = sf::theme()
+      if th.dark { sf::alpha(th.p.text, 0.06) } else { sf::alpha(th.p.text, 0.04) }
+    }))
+    |> ignore
+    sf::hover_ground_node(hit)
+    sf::focus_ring_node(hit)
+    sf::icon_node(hit, "plus", 12.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    if is_empty {
+      sf::words_node(hit, fn() { sf::t("web-pages.labels.addTag") }, fn() { ui::text_style(size=.Meta, w=.Hug, wrap=false, color=.Muted) }, loc="src/sfpages/station_node.pion@stillfail").words_optical_ink(.Is(true)) |> ignore
+    }
+    add_ref.v = Some(hit)
+  }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+}
+
+fn station_head_labels_node(
+  t : view::View,
+  manager : Bool,
+  labels : () -> ImmArray[core_bus::TypedStrEntry],
+  console_only_now : signals::Computed[Bool],
+  console_managed_now : signals::Computed[Bool],
+  tips : sf::TipLayer,
+  open_at : (view::View) -> Unit,
+  skip_empty~ : () -> Bool = fn() { false },
+) -> Unit {
+  let pairs = fn() { label_pairs(labels()) }
+  let key_now = fn() -> String {
+    let co = console_only_now.get()
+    let cm = console_managed_now.get()
+    let suffix = if co { "\u{2}C" } else if cm { "\u{2}M" } else { "" }
+    let ps = pairs()
+    if !manager || co {
+      if ps.is_empty() && suffix == "" { return "H" }
+      return "R:" + collections::arr_map(ps, fn(x) { pb_label_entry_id(x.0, x.1) }).join("\u{1}") + suffix
+    }
+    if ps.is_empty() && skip_empty() {
+      return if suffix == "" { "H" } else { "R:" + suffix }
+    }
+    "E:" + collections::arr_map(ps, fn(x) { pb_label_entry_id(x.0, x.1) }).join("\u{1}") + suffix
   }
-  let failed = fn() {
-    asked.set("")
-    if loaded.untracked() is Option::None { lost.set(true) }
-  }
-  let read = fn(by : String, change : Option[codec::Json]) {
-    asked.set(by)
-    settings::act(core, title(), "scheduling.station", target, failed=failed, then=fn(reply) {
-      if change is Some(value) && settings::flag(Some(reply), "supported") && settings::flag(Some(reply), "canEdit") {
-        let next = scheduling_with_labels(settings::field(Some(reply), "scheduling"), value)
-        settings::act(core, title(), "scheduling.setStation", settings::obj([("station", settings::str(address)), ("scheduling", next)]), failed=failed, then=fn(saved) {
-          asked.set("")
-          if settings::flag(Some(saved), "supported") {
-            (core.say)(sf::t("web-pages.profiles.saved"))
-            open.set(false)
-            loaded.set(Option::None)
-          } else { loaded.set(Some(saved)) }
-        })
+  t.pick(key_now, at_once=true, fn(host, key) {
+    if key == "H" {
+      return
+    }
+    let is_co = key.ends_with("\u{2}C")
+    let is_cm = key.ends_with("\u{2}M")
+    let cur = signals::untracked(pairs)
+    let is_edit = key.starts_with("E:")
+    if !is_edit && cur.is_empty() && !is_co && !is_cm {
+      return
+    }
+    sf::style_node(host, fn() { pf_tags() }, loc="src/sfpages/station_node.pion@stillfail")
+    host.wraps(.Is(Some(pf_tags_line_gap)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    for pair in cur {
+      let p = pair
+      let text = fn() { label_text(p) }
+      if is_edit {
+        let pill_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+        sf::action_box_node(host, text, fn(_) {
+          match pill_ref.v {
+            Some(v) => open_at(v)
+            Option::None => ()
+          }
+        }, fn(hit) {
+          let corner = fn() { sf::word_key_corner(sf::pill_h) }
+          hit
+          .row(.Is(true))
+          .height(.Is(Some(sf::pill_h)))
+          .shrink(.Is(0.0))
+          .padding(.Is((8.0, 0.0, 8.0, 0.0)))
+          .gap(.Is(4.0))
+          .lines_up(.Is(Some(.Middle)))
+          .radius(.By(corner))
+          .ground(.By(fn() {
+            let th = sf::theme()
+            if th.dark { sf::alpha(th.p.text, 0.09) } else { sf::alpha(th.p.text, 0.055) }
+          }))
+          |> ignore
+          sf::hover_ground_node(hit)
+          sf::focus_ring_node(hit)
+          pb_label_dot_node(hit, fn() { p.0 }, size=6.0)
+          sf::words_node(hit, text, fn() { ui::text_style(size=.Meta, w=.Hug, wrap=false, color=.Fg) }, loc="src/sfpages/station_node.pion@stillfail").words_optical_ink(.Is(true)) |> ignore
+          pill_ref.v = Some(hit)
+        }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       } else {
-        asked.set("")
-        lost.set(false)
-        loaded.set(Some(reply))
+        sf::tag_node(host, text)
       }
-    })
-  }
-  sf::group_rows_node(g, fn(gr) {
-    sf::link_row_node(gr, title, fn() {
-      if open.untracked() {
-        open.set(false)
-      } else if asked.untracked() != "" {
-        // (shut over what is on its way still: as it stands)
-        open.set(true)
-      } else if signals::untracked(online) {
-        loaded.set(Option::None)
-        lost.set(false)
-        open.set(true)
-        read("row", Option::None)
-      } else { settings::mark_offline(core, match signals::untracked(s) { Some(sv) => sv.name; Option::None => "" }) }
-    }, note=fn() {
-      match labels_now.get() {
-        Some(xs) => collections::arr_map(xs.to_array(), fn(e) { label_text((e.key, e.value)) }).join(", ")
-        Option::None => ""
-      }
-    }, folds=fn() { open.get() }, busy=fn() { asked.get() == "row" })
-    sf::fold_part_node(gr, fn() { open.get() }, fn(ed) {
-      ed.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0))) |> ignore
-      ed.show(editable, fn(k) {
-        labels_editor_node(k, signals::untracked(labels), fn() { asked.get() == "save" }, fn(value) { read("save", Some(value)) })
-      })
-      ed.show(fn() { loaded.get() is Some(_) && !editable() }, fn(row) {
-        labels_node(row, labels)
-        sf::page_said_node(row, fn() { if settings::flag(loaded.get(), "supported") { sf::t("web-pages.labels.local") } else { sf::t("web-pages.labels.upgrade") } })
-      })
-      ed.show(fn() { loaded.get() is Option::None && lost.get() }, fn(row) {
-        sf::button_node(row, fn() { sf::t("common.retry") }, fn() { read("retry", Option::None) }, busy=fn() { asked.get() == "retry" }) |> ignore
-      })
-    })
-  })
+    }
+    if is_edit {
+      station_head_add_label_chip(host, cur.is_empty(), open_at)
+    }
+    if is_co {
+      let pill = sf::pill_node(host, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfpages/station_node.pion@stillfail")
+      sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+    } else if is_cm {
+      let pill = sf::pill_node(host, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfpages/station_node.pion@stillfail")
+      sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+    }
+  }, loc="src/sfpages/station_node.pion@stillfail")
 }
