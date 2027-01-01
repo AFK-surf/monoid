@@ -1,7 +1,8 @@
 // Built-in Slack plugin toggle and verified Wasm loader.
-// Enabled by default; set `STILLFAIL_SLACK_PLUGIN=0` to roll back to native
-// `run_slack_worker`. Optional override via `STILLFAIL_SLACK_PLUGIN_WASM=<path>`;
-// otherwise decodes the embedded bytes from `builtin_slack_wasm.pion` and verifies `BUILTIN_SLACK_WASM_SHA256`.
+// Disabled by default until `P2-3d-3` flips the default; set `STILLFAIL_SLACK_PLUGIN=1`
+// to opt in (unset or `0` runs native `run_slack_worker`). Optional override via
+// `STILLFAIL_SLACK_PLUGIN_WASM=<path>`; otherwise decodes the embedded bytes from
+// `builtin_slack_wasm.pion` and verifies `BUILTIN_SLACK_WASM_SHA256`.
 
 import "base_codec"
 import "crypto"
@@ -28,8 +29,8 @@ let BUILTIN_SLACK_MODE_LOGGED : AtomicInt = AtomicInt::new(0)
 
 pub fn slack_plugin_enabled() -> Bool {
   match station_sys::env_get("STILLFAIL_SLACK_PLUGIN") {
-    Some(v) => v.trim() != "0"
-    None => true
+    Some(v) => v.trim() == "1"
+    None => false
   }
 }
 
@@ -114,7 +115,7 @@ pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
 pub fn slack_plugin_active() -> Bool {
   if !slack_plugin_enabled() {
     if BUILTIN_SLACK_MODE_LOGGED.fetch_add(1) == 0 {
-      host_runtime::log_out("builtin slack: mode=native (STILLFAIL_SLACK_PLUGIN=0)\n")
+      host_runtime::log_out("builtin slack: mode=native\n")
     }
     return false
   }

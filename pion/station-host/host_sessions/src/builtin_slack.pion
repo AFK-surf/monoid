@@ -1,4 +1,4 @@
-// Built-in Slack Socket Mode connect bridge (enabled by default; set `STILLFAIL_SLACK_PLUGIN=0` to roll back to native):
+// Built-in Slack Socket Mode connect bridge (default off; set `STILLFAIL_SLACK_PLUGIN=1` to opt in):
 // runs the embedded `connect_slack.wasm` module (`builtin_slack_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while reusing `BuiltinConnectRegistry`, `SlackSocketLiveness`,
 // `slack_new_chat.pion`, `slack_file_hydration.pion`, `people_names.pion`, `sync_slack_identity`,
@@ -9,8 +9,8 @@
 // State transition table (built-in Slack plugin mode):
 // | # | State                 | Event / Trigger                              | Guard                              | Next State / Invariant |
 // |---|-----------------------|----------------------------------------------|------------------------------------|------------------------|
-// | 1 | Native rollback       | `STILLFAIL_SLACK_PLUGIN=0`                   | —                                  | Logs `mode=native`; `slack_plugin_active=false`; native `run_slack_worker` runs unchanged |
-// | 2 | Stopped -> Starting   | Default (unset or `!= "0"`) + verified Wasm  | Enabled Slack cfg with both tokens | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped; `auth.test` (`bot_token`) |
+// | 1 | Native default        | Unset, `""`, or `!= "1"`                     | —                                  | Logs `mode=native`; `slack_plugin_active=false`; native `run_slack_worker` runs unchanged |
+// | 2 | Stopped -> Starting   | `STILLFAIL_SLACK_PLUGIN=1` + verified Wasm   | Enabled Slack cfg with both tokens | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped; `auth.test` (`bot_token`) |
 // | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Host tap syncs `slack_set_bot_id`, `slack_set_seen`, and waits for first `sync_slack_identity` (`users.info` -> `config.json`) on `connect:slack-bg` BEFORE returning `/auth.test` to Wasm (strictly before `apps.connections.open` / WS dial, matching `live_connects.pion:100`) |
 // | 4 | Auth / Open WS        | Fatal auth error or HTTP 401                 | —                                  | Emits `stopped_auth`; `ConnectDriver.auth_stopped=true`; no retry loop |
 // | 5 | Auth / Open WS        | Transient error / 5xx / network              | —                                  | Emits `error`; supervisor backs off and restarts with fresh inbox |
