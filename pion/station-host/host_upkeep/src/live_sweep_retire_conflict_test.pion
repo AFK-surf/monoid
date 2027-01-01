@@ -38,6 +38,8 @@ fn lsr_run_real_sweep(
   now : Int64,
   max_dirty_pages : Int = 0,
   start_after : String = "",
+  expect_deferred : Array[String] = [],
+  bucket_objs : Option[Map[String, Bytes]] = None,
 ) -> (Int, Bool, String) {
   let cat = w10j4_open(client, pin_ref)
   let comp = [true]
@@ -51,10 +53,55 @@ fn lsr_run_real_sweep(
   ))
   let eff = cat.sweep_effect
   if cat.changed() {
-    live_ok(cat.commit([], now))
-    let _ = cat.flush_deferred_delete()
+    live_ok(cat.commit([], now, defer_delete=true))
+    if expect_deferred.length() > 0 {
+      match cat.deferred_delete {
+        Some(dd) => {
+          for p in expect_deferred {
+            debug_assert(dd.keys.contains(p), "expected deferred_delete to contain " + p)
+            if let Some(objs) = bucket_objs {
+              debug_assert(objs.contains(p), "deferred object must still exist in bucket before flush: " + p)
+            }
+          }
+        }
+        None => panic("expected cat.deferred_delete to be armed with defer_delete=true")
+      }
+    }
+    live_ok(cat.flush_deferred_delete())
+    if expect_deferred.length() > 0 {
+      if let Some(objs) = bucket_objs {
+        for p in expect_deferred {
+          debug_assert(!objs.contains(p), "deferred object must be deleted from bucket after flush: " + p)
+        }
+      }
+    }
   }
   (eff, comp[0], cur[0])
+}
+
+fn lsr_split_b_key(cat : Catalog, key : String, depth : Int) -> String {
+  let route = catalog_route(key)
+  let mut cur_b = cat.bucket(key)
+  while cur_b.length() < depth + 1 {
+    let rows = live_ok(cat.page(cur_b))
+    if let Some(id) = cat.pages.get(cur_b) { cat.retired.set(cat.path(id), true) }
+    cat.remove_page(cur_b)
+    cat.loaded.clear()
+    let sub : Map[String, Map[String, String]] = Map::new()
+    for i in 0..<16 { sub.set(cur_b + lcs_hex1(i), Map::new()) }
+    for k in rows.keys() {
+      let rk = catalog_route(k)
+      sub[cur_b + rk.slice(cur_b.length(), cur_b.length() + 1)].set(k, rows[k])
+    }
+    for sp in sub.keys() {
+      let wire = live_ok(catalog_pack_page(catalog_encode("P1", sub[sp])))
+      let nid = live_ok(cat.write_page("P1", wire))
+      cat.set_page(sp, nid)
+    }
+    cur_b = route.slice(0, cur_b.length() + 1)
+  }
+  cat.root_dirty = true
+  cur_b
 }
 
 fn lsr_count_reason(reasons : Array[String], target : String) -> Int {
@@ -362,9 +409,9 @@ test "live_sweep_retire_conflict T3: same-page existing/step_present CAS+bundle 
   debug_assert(!live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_ex_cas, st_empty, cy_empty, prev_out=Some(prev_cas_hit), data_obj_out=Some(data_flag)),
     "T3 unlocked defers existing CAS check to force_resolve_existing")
   debug_assert(data_flag[0] && prev_cas_hit.contains(cas_path), "T3 data_obj_out set and cas_path injected")
-  let dep_swept = [false]
-  let cas_hit_res = live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept)))
-  debug_assert(cas_hit_res.is_none() && dep_swept[0], "T3 force_resolve_existing must catch same-page existing CAS hit and set swept_conflict_out")
+  let conflict_path = [""]
+  let cas_hit_res = live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path)))
+  debug_assert(cas_hit_res.is_none() && conflict_path[0] == cas_path, "T3 force_resolve_existing must catch same-page existing CAS hit and report cas_path")
   // Same check for step_present CAS hit and miss:
   let plan_sp_cas = lsr_dummy_plan(c0, v0, r_cas_hit)
   plan_sp_cas.step_present.set(cas_h, true)
@@ -372,17 +419,17 @@ test "live_sweep_retire_conflict T3: same-page existing/step_present CAS+bundle 
   plan_sp_cas.meta.set(cas_h, cas_meta)
   debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_sp_cas, st_empty, cy_empty, fail_closed_existing=true),
     "T3 locked fail_closed_existing aborts on step_present")
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_sp_cas, st_meta_empty, prev_cas_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_none() && dep_swept[0],
-    "T3 force_resolve_existing catches same-page step_present CAS hit and sets swept_conflict_out")
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_sp_cas, st_meta_empty, prev_cas_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_none() && conflict_path[0] == cas_path,
+    "T3 force_resolve_existing catches same-page step_present CAS hit and reports cas_path")
   // CAS miss (unrelated CAS retired) for existing and step_present:
   let prev_cas_miss : Map[String, Bool] = Map::new()
   prev_cas_miss.set(unrelated_cas, true)
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_some() && !dep_swept[0],
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_some() && conflict_path[0] == "",
     "T3 unrelated CAS retire must pass force_resolve_existing (existing)")
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_sp_cas, st_meta_empty, prev_cas_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_some() && !dep_swept[0],
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_sp_cas, st_meta_empty, prev_cas_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_some() && conflict_path[0] == "",
     "T3 unrelated CAS retire must pass force_resolve_existing (step_present)")
 
   // Bundle hit vs miss (same-page b:s:) for existing and step_present:
@@ -393,23 +440,23 @@ test "live_sweep_retire_conflict T3: same-page existing/step_present CAS+bundle 
   let h_bun_req = w8b_make_head(2L, fb, [S3_BATCH])
   let prev_bun_hit : Map[String, Bool] = Map::new()
   prev_bun_hit.set(bun_path, true)
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_none() && dep_swept[0],
-    "T3 force_resolve_existing must catch same-page existing bundle hit and set swept_conflict_out")
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_none() && conflict_path[0] == bun_path,
+    "T3 force_resolve_existing must catch same-page existing bundle hit and report bun_path")
   let prev_bun_miss : Map[String, Bool] = Map::new()
   prev_bun_miss.set(unrelated_bun, true)
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_some() && !dep_swept[0],
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_some() && conflict_path[0] == "",
     "T3 unrelated bundle retire must pass force_resolve_existing (existing)")
   let plan_sp_bun = lsr_dummy_plan(c0, v0, r_cas_hit)
   plan_sp_bun.step_present.set(bun_h, true)
   plan_sp_bun.inv.present.set(bun_h, true)
   plan_sp_bun.meta.set(bun_h, bun_meta)
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_sp_bun, st_meta_empty, prev_bun_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_none() && dep_swept[0],
-    "T3 force_resolve_existing must catch same-page step_present bundle hit and set swept_conflict_out")
-  dep_swept[0] = false
-  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_sp_bun, st_meta_empty, prev_bun_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, swept_conflict_out=Some(dep_swept))).is_some() && !dep_swept[0],
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_sp_bun, st_meta_empty, prev_bun_hit, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_none() && conflict_path[0] == bun_path,
+    "T3 force_resolve_existing must catch same-page step_present bundle hit and report bun_path")
+  conflict_path[0] = ""
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_sp_bun, st_meta_empty, prev_bun_miss, Map::new(), allow_unlocked_bundle_reverify=true, force_resolve_existing=true, conflict_path_out=Some(conflict_path))).is_some() && conflict_path[0] == "",
     "T3 unrelated bundle retire must pass force_resolve_existing (step_present)")
 
   // (b) Direct conflict on verified_cas, verified_small, verified_logs, carry.*, vp.packs remove_many, and accum_retired > 4096.
@@ -498,10 +545,12 @@ test "live_sweep_retire_conflict T3: same-page existing/step_present CAS+bundle 
       live_ok(cs.set("p:" + swept_new_path, None))
       live_ok(cs.set("z:" + swept_new_path, Some((wall0 - 86400001L).to_string())))
       live_ok(cs.commit([], wall0))
-      let (eff, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+      let (eff, _, _) = lsr_run_real_sweep(
+        plain_client, pin_ref, wall0,
+        expect_deferred=[swept_new_path],
+        bucket_objs=Some(rig.bucket.objects_in(rig.target.bucket)),
+      )
       debug_assert(eff == 2, "T3 E2E real sweep effect must be 2, got " + eff.to_string())
-      debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(swept_new_path),
-        "T3 E2E real sweep + flush_deferred_delete must remove staged object from bucket")
     }
     base_send(method, url, h, body)
   }
@@ -671,49 +720,75 @@ test "live_sweep_retire_conflict T6: R1 P0 regression - fixed clock, real sweep 
     lsr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, allow_inv_yield=false,
   )) == 0, "T6 seed")
 
-  // Pre-seed z: bucket so adding z:P never alters target base page structure for P.
+  let f1 = rig.parts("lsr-t6-next", 1, small=false)
+  let f1_h = f1.keys()[0]
+  for h in f0.keys() { f1.set(h, f0[h]) }
+  let h1 = w8b_make_head(2L, f1, [S3_BATCH])
+
+  // Split B* into 31 buckets and further split c:f1_h's bucket to 6 hex digits so z:P and z:unrel
+  // live in strictly disjoint buckets and target_b's base page ID stays completely unchanged!
+  let c_pre0 = w10j4_open(plain_client, pin_ref)
+  let _ = clc_expand_b_pages_full(c_pre0)
   let c_pre = w10j4_open(plain_client, pin_ref)
+  let target_b = lsr_split_b_key(c_pre, "c:" + f1_h, 6)
   live_ok(c_pre.set("z:" + c_pre.base + "/idx/preseed.enc", Some(wall0.to_string())))
   live_ok(c_pre.commit([], wall0))
+  let before_target_pid = c_pre.pages.get(target_b).unwrap_or("")
+  debug_assert(before_target_pid != "", "T6 target_b has a non-empty base page ID")
+  let base_prefix = c_pre.base + "/idx/"
 
   // During live_publish prewrite (clock fixed at wall0):
-  // capture first prewritten idx/ leaf P, run sweep #1 (marks z:P = wall0),
-  // backfill ONLY z:P to wall0 - 86400001L, run real sweep #2 + commit + flush_deferred_delete
-  // (NO manual objs.remove!), verify P entered previous, then roll P out via unrelated commit.
+  // capture the exact prewritten idx/ leaf P for target_b (containing c:f1_h),
+  // run sweep #1 (marks z:P = wall0), backfill ONLY z:P to wall0 - 86400001L,
+  // run real sweep #2 with defer_delete=true (verify P queued & still present before flush, gone after),
+  // verify P entered previous, roll P out via unrelated commit in a disjoint bucket,
+  // and assert target_b's base page ID is completely unchanged!
   let mut p_key = ""
   let mut did_p0 = false
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
     let resp = base_send(method, url, h, body)
     if !did_p0 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) && resp.is_ok() {
+      let c_chk = w10j4_open(plain_client, pin_ref)
+      let pid = key.slice(base_prefix.length(), key.length() - 4)
+      let is_target_leaf = match c_chk.load("P1", pid) {
+        Ok(rows) => rows.contains("c:" + f1_h)
+        Err(_) => false
+      }
+      if !is_target_leaf { return resp }
       did_p0 = true
       p_key = key
+      debug_assert(c_chk.bucket("z:" + p_key) != target_b, "T6 z:P must be in a disjoint bucket from target_b")
+      debug_assert(c_chk.pages.get(target_b) == Some(before_target_pid), "T6 target_b unchanged before sweep #1")
       let (e1, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
       debug_assert(e1 == 1, "T6 sweep #1 marks P (effect=1), got " + e1.to_string())
       let c_back = w10j4_open(plain_client, pin_ref)
       debug_assert(live_ok(c_back.get("z:" + p_key)) == Some(wall0.to_string()), "T6 sweep #1 marked z:P at wall0")
       live_ok(c_back.set("z:" + p_key, Some((wall0 - 86400001L).to_string())))
       live_ok(c_back.commit([], wall0))
-      let (e2, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+      let (e2, _, _) = lsr_run_real_sweep(
+        plain_client, pin_ref, wall0,
+        expect_deferred=[p_key],
+        bucket_objs=Some(rig.bucket.objects_in(rig.target.bucket)),
+      )
       debug_assert(e2 == 2, "T6 sweep #2 retires P (effect=2), got " + e2.to_string())
-      debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(p_key),
-        "T6 real sweep #2 + flush_deferred_delete must remove P from bucket")
       let c_after_sw2 = w10j4_open(plain_client, pin_ref)
       debug_assert(c_after_sw2.previous.contains(p_key), "T6 P entered previous after sweep #2")
-      // Unrelated commit rolls P out of fresh.cat.previous.
+      // Unrelated commit in a strictly disjoint bucket rolls P out of fresh.cat.previous.
       let c_unrel = w10j4_open(plain_client, pin_ref)
-      live_ok(c_unrel.set("z:" + c_unrel.base + "/objects/cas/" + crypto::sha256_hex("lsr-t6-unrel".to_bytes()) + ".enc", Some(wall0.to_string())))
+      let unrel_key = "z:" + c_unrel.base + "/objects/cas/" + crypto::sha256_hex("lsr-t6-unrel".to_bytes()) + ".enc"
+      debug_assert(c_unrel.bucket(unrel_key) != target_b, "T6 unrelated commit must be disjoint from target_b")
+      live_ok(c_unrel.set(unrel_key, Some(wall0.to_string())))
       live_ok(c_unrel.commit([], wall0))
       let c_after_unrel = w10j4_open(plain_client, pin_ref)
       debug_assert(!c_after_unrel.previous.contains(p_key), "T6 P rolled out of previous after unrelated commit")
+      debug_assert(c_after_unrel.pages.get(target_b) == Some(before_target_pid),
+        "T6 target_b base page ID must stay completely unchanged across sweep #1, backfill, sweep #2, and unrelated commit")
     }
     resp
   }
   let level = S3Level::{ ..lpu_level(rig.target, send), client: station_replica::S3Client::new(rig.target, fn() { wall0 }, send) }
 
-  let f1 = rig.parts("lsr-t6-next", 1, small=false)
-  for h in f0.keys() { f1.set(h, f0[h]) }
-  let h1 = w8b_make_head(2L, f1, [S3_BATCH])
   let retries : Array[String] = []
   let pub_res = live_publish(
     level, rig.root, h1, fn() { Ok(w10j4_open(level.client, pin_ref)) },
@@ -815,16 +890,20 @@ test "live_sweep_retire_conflict T7: R2 P0 regression - adopted old bundle B (H 
   // Gen 3: re-add H alongside f_keep; stage uploads new pack Q.
   // During first prewrite PUT idx/ callback (after prewrite opens B into pw.adopt_present / pw.snap.opened),
   // real Catalog::sweep deletes B and an unrelated commit rolls B out of previous.
+  let mut read_b_before_sweep = 0
   let mut did_r2 = false
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
+    if !did_r2 && method == "GET" && key == b_path { read_b_before_sweep += 1 }
     let resp = base_send(method, url, h, body)
     if !did_r2 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) && resp.is_ok() {
       did_r2 = true
-      let (eff, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+      let (eff, _, _) = lsr_run_real_sweep(
+        plain_client, pin_ref, wall0,
+        expect_deferred=[b_path],
+        bucket_objs=Some(rig.bucket.objects_in(rig.target.bucket)),
+      )
       debug_assert(eff == 2, "T7 real sweep retires B (effect=2), got " + eff.to_string())
-      debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(b_path),
-        "T7 real sweep + flush_deferred_delete must remove B from bucket")
       let c_unrel = w10j4_open(plain_client, pin_ref)
       live_ok(c_unrel.set("z:" + c_unrel.base + "/objects/cas/" + crypto::sha256_hex("lsr-t7-unrel".to_bytes()) + ".enc", Some(wall0.to_string())))
       live_ok(c_unrel.commit([], wall0))
@@ -839,7 +918,8 @@ test "live_sweep_retire_conflict T7: R2 P0 regression - adopted old bundle B (H 
     level, rig.root, h3, fn() { Ok(w10j4_open(level.client, pin_ref)) },
     lsr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, allow_inv_yield=false,
   )
-  debug_assert(did_r2, "T7 prewrite callback ran real sweep on B")
+  debug_assert(did_r2 && read_b_before_sweep >= 1,
+    "T7 gen 3 must have GET-read B before prewrite sweep deleted it, got " + read_b_before_sweep.to_string())
   debug_assert(pub_res == Ok(0), "T7 gen 3 live_publish must succeed Ok(0)")
   debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(b_path), "T7 deleted bundle B stays gone")
 

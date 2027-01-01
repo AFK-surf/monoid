@@ -350,6 +350,7 @@ fn live_inventory_verified_inner(
   objects.clear(); keys.clear(); c_seq.clear()
   let packs = live_objects_sink(snap.cat.sink, bundle_prefix, distinct_packs)?
   let groups : Map[String, Array[String]] = Map::new()
+  let missing_locs : Array[String] = []
   for locator in raw_loc_groups.keys() {
     let hashes = raw_loc_groups[locator]
     let pack_hash = locator.slice(0, 64)
@@ -357,15 +358,18 @@ fn live_inventory_verified_inner(
       groups.set(locator, hashes)
       for hash in hashes { st.inv.present.set(hash, true) }
     } else {
-      if let Some(vp) = verified_packs { vp.remove(locator) }
-      for hash in hashes {
-        if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-          live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
-          last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
-        } else {
-          st.confirmed_broken_locators.set(hash, locator)
-          st.inv.broken.set(hash, true)
-        }
+      missing_locs.push(locator)
+    }
+  }
+  if missing_locs.length() > 0 { if let Some(vp) = verified_packs { vp.remove_many(missing_locs) } }
+  for locator in missing_locs {
+    for hash in raw_loc_groups[locator] {
+      if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
+        live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+      } else {
+        st.confirmed_broken_locators.set(hash, locator)
+        st.inv.broken.set(hash, true)
       }
     }
   }
