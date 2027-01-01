@@ -52,7 +52,9 @@ struct WarmRunner {
   lease : Option[station_drivers::CredentialLease]
   // Whether this Claude process was launched with Artifacts enabled (true when unknown/adopted without explicit disable).
   claude_artifacts : Bool
-  // Set when org `no_claude_artifacts` flips while a turn is active/suspended: refuse self-started turns and cancel on end.
+  // Whether this Claude process was launched with internal subagent tools (`Agent`/`Task`) disabled.
+  claude_disable_subagents : Bool
+  // Set when org `no_claude_artifacts` or `no_claude_subagents` flips while a turn is active/suspended: refuse self-started turns and cancel on end.
   mut recycle_on_end : Bool
   // Whether this runner serves a terminal-takeover session (`cwd != ""` and context not cleared).
   is_takeover : Bool
@@ -1219,7 +1221,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     None => warm_runner_lease_for(w, owner.data, spec, profile_id, first.input.profile_home, is_adopted, said)
   }
   let is_takeover = spec.runtime is Claude && text_column(row, "cwd") != "" && spec.opening_meta_json is None
-  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signed,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease,claude_artifacts:claude_artifacts,recycle_on_end:false,is_takeover:is_takeover}
+  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signed,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease,claude_artifacts:claude_artifacts,claude_disable_subagents:claude_disable_subagents,recycle_on_end:false,is_takeover:is_takeover}
   owner.warm_put(key,slot)
   if is_adopted { background_taken_up(owner,key,slot.stamp) }
   sync_owner_read_procs(owner)
