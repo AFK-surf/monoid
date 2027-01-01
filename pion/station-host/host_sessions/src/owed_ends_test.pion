@@ -106,6 +106,24 @@ test "owed_ends: a failed turn keeps its error, and its chat is told of it once"
   r.close()
 }
 
+// (what one that did not fail declared is not known, so it is left as it is)
+test "owed_ends: a failed turn that cannot be read is owed its end too, and its chat and its leader are told once" (w : World) {
+  station_sys::set_world(w)
+  for error in [Some("the tool broke"), None] {
+    let r = owe_plain("owed-unseen-" + error.is_some().to_string())
+    jno_must_run(r.db, "ALTER TABLE turns RENAME COLUMN need TO away", [])
+    let _ = finish_with(None, r.engine, r.db, "s", "t", error, 61000L, data=r.data, opener=r.owner.opener, owner=Some(r.owner), owe=true)
+    debug_assert(r.turn("t") == "//open" && r.notices() == "0" && r.told.length() == 0, "nothing of it written: " + r.turn("t"))
+    jno_must_run(r.db, "ALTER TABLE turns RENAME COLUMN away TO need", [])
+    settle_owed_ends(None, r.engine, r.db, r.owner, 20000L)
+    settle_owed_ends(None, r.engine, r.db, r.owner, 90000L)
+    let (end, said, told) = if error is Some(_) { ("failed//61000", "1", "t:failed") } else { ("//open", "0", "") }
+    debug_assert(r.turn("t") == end && r.notices() == said && r.told.join(",") == told, r.turn("t") + " " + r.notices() + " " + r.told.join(","))
+    debug_assert(r.engine.owed.by.length() == 0, "nothing owed")
+    r.close()
+  }
+}
+
 test "owed_ends: a turn that begins meanwhile waits for nothing and ends the one before it as it ended" (w : World) {
   station_sys::set_world(w)
   let r = owe_rig("owed-next")
