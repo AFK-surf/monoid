@@ -232,6 +232,10 @@ fn positive_last_seq(row_json : base_codec::Json) -> Option[Int64] {
   }
 }
 
+/// Raw NULL-seq unread predicate (no `json_valid` wrapper): a malformed `json` row with `unread != 0` raises
+/// a SQL error so read rollback/replay aborts and retries instead of silently dropping pending state.
+let NULL_SEQ_RAW_UNREAD_PRED : String = store::SQL_CHAT_UNREAD_PRED + " AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
+
 /// R13 P1-5 / R21 P1-2: targeted probe checking whether a focused `sess` row is currently an active non-shared unread NULL-seq row.
 /// Uses the same merged row-identity predicate as `resolve_target_chat_row_id_db` (`session` or `json.session`, else `id` when unsessioned).
 fn ClientCore::session_is_unread_null_seq(self : ClientCore, st : String, thread : Int64, sess : Option[String], row_target : Option[ReadRowTarget] = None) -> Bool {
@@ -246,14 +250,14 @@ fn ClientCore::session_is_unread_null_seq(self : ClientCore, st : String, thread
     sql::SqlResult::Ok(Some(id)) => id
     _ => return false
   }
-  let sql_sc = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_JSON_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id) LIMIT 1"
+  let sql_sc = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id) LIMIT 1"
   let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(matched)]
   match store::row_typed(self.db, sql_sc, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Ok(Some(_)) => true
     sql::SqlResult::Ok(None) => false
     sql::SqlResult::Err(e) => {
       if !e.to_string().contains("no such table") { return false }
-      let sql_plain = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_JSON_UNREAD_PRED + " LIMIT 1"
+      let sql_plain = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " LIMIT 1"
       store::row_typed(self.db, sql_plain, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) is sql::SqlResult::Ok(Some(_))
     }
   }
@@ -267,13 +271,13 @@ fn clear_replayed_null_seq_rows_matching_sigs_in_burst(
   sigs : Map[String, Map[String, Bool]],
 ) -> sql::SqlResult[Array[String]] {
   if !sig_set_non_empty(sigs) { return sql::SqlResult::Ok([]) }
-  let sql_sc = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_JSON_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let sql_sc = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
   let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)]
   let cands = match store::rows_typed(b.db, sql_sc, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
     sql::SqlResult::Ok(xs) => xs
     sql::SqlResult::Err(e) => {
       if !e.to_string().contains("no such table") { return sql::SqlResult::Err(e) }
-      let sql_plain = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_JSON_UNREAD_PRED
+      let sql_plain = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED
       match store::rows_typed(b.db, sql_plain, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
         sql::SqlResult::Ok(xs) => xs
         sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
@@ -299,8 +303,8 @@ fn ClientCore::batch_sweep_replayed_null_seq_rows(
   sweep_by_station : Map[String, Map[Int64, Map[String, Map[String, Bool]]]],
 ) -> sql::SqlResult[Unit] {
   if sweep_by_station.length() == 0 || db0.is_read_only() || db0.is_closed() { return sql::SqlResult::Ok(()) }
-  let sql_sc = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_JSON_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
-  let sql_plain = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_JSON_UNREAD_PRED
+  let sql_sc = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let sql_plain = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED
   for st in sweep_by_station.keys() {
     let by_th = match sweep_by_station.get(st) { Some(m) => m; None => continue }
     let th_js : Array[base_codec::Json] = []

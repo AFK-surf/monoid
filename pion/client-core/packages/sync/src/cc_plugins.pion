@@ -312,11 +312,30 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   let (viewer, _) = self.plugins_viewer(ws)
   let station = topic_text(topic, "station")
   if topic.name == "plugins" {
-    let page = match topic.param("page") {
+    let asked = match topic.param("page") {
       Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 4294967295.0 { n.to_int64() } else { 0L }
       _ => 0L
     }
-    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Plugins(plugins_value(station, read, viewer, page))))
+    let page = if asked < 0L { 0 } else if asked > PLUGINS_LAST_PAGE.to_int64() { PLUGINS_LAST_PAGE } else { asked.to_int() }
+    let entries = read.registry.entries
+    let rows : Array[core_bus::TypedPluginRow] = []
+    let from = page * PLUGINS_PAGE_SIZE
+    let end = pv_cap(entries.length(), from + PLUGINS_PAGE_SIZE)
+    for i in from..<end {
+      rows.push(pv_row_parts(read, entries[i]).0)
+    }
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Plugins(core_bus::TypedPluginsView::{
+      station,
+      epoch: read.registry.epoch,
+      locked: viewer.locked,
+      can_write: viewer.can_write,
+      can_sign: viewer.can_sign,
+      head_ok: read.head_ok,
+      total: entries.length().to_int64(),
+      page: page.to_int64(),
+      page_size: PLUGINS_PAGE_SIZE.to_int64(),
+      plugins: core_bus::Rows::of(rows),
+    })))
   }
   Some(wrap_plugin(plugin_value(station, read, viewer, topic_text(topic, "id"))))
 }
@@ -685,8 +704,8 @@ fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : 
 }
 
 /// `plugin.setEnabled`, `plugin.uninstall`, `plugin.resignHead`, `plugin.clearQuarantine` (`runPlugin`): `{ epoch }` of
-/// the registry the station took, `{ id }` of a quarantine lifted; an agent's ask's (`plugin.inspectAsk`,
-/// `plugin.approveInstall`, `plugin.rejectInstall`) as `call_plugin_ask` answers them.
+/// the registry the station took, `{ id }` of a quarantine lifted; `plugin.rejectInstall` is handled inline here, and
+/// `plugin.inspectAsk` / `plugin.approveInstall` go to `call_plugin_ask`.
 fn ClientCore::call_plugin(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
   let a = match self.plugin_ask_of(name, params) {
