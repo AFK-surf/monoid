@@ -493,6 +493,7 @@ pub struct MdStore {
   pub mut station : String
   read : Map[String, Option[Kept]]
   read_guard : DbGuard
+  pending_replaces : Map[String, Bool]
   puts : Map[String, MdPut]
   mut put_order : Array[String]
   touches : Map[String, Int64]
@@ -541,6 +542,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
+  if self.pending_replaces.contains(k) { return !older }
   if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
@@ -585,6 +587,7 @@ pub fn MdStore::new(
     station: station,
     read: Map::new(),
     read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
+    pending_replaces: Map::new(),
     puts: Map::new(),
     put_order: [],
     touches: Map::new(),
@@ -721,7 +724,7 @@ pub fn MdStores::flush_stations_with_budget(
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
-      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx) {
+      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx, already_drained=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(w) => if w { wrote = true }
       }
@@ -739,6 +742,7 @@ pub fn MdStores::flush_stations_with_budget(
       for i in 0..<pending_stores.length() {
         pending_stores[i].kept_there = kept_before[i]
         pending_stores[i].read.clear()
+        pending_stores[i].pending_replaces.clear()
       }
     }
     sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
@@ -886,26 +890,6 @@ fn MdStore::drain_evicted(self : MdStore) -> Unit {
   }
 }
 
-/// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
-pub fn MdStore::clear(self : MdStore) -> Unit {
-  self.read.clear()
-  self.read_guard.clear()
-  self.puts.clear()
-  self.put_order.clear()
-  self.touches.clear()
-  self.touch_order.clear()
-  self.opened_at.clear()
-  self.uses.clear()
-  self.use_order.clear()
-  self.key_memo.clear()
-  self.older_readings = None
-  self.older_readings_gen = -1L
-  self.budget.size = None
-  self.budget.evicting = false
-  self.budget.evicted.remove(self.station)
-  self.asked_later = false
-}
-
 /// Switch backing SQLite handle atomically, discarding any caches from the previous database.
 pub fn MdStore::switch_db(self : MdStore, new_db : sql::Sql) -> Unit {
   self.clear()
@@ -998,6 +982,10 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
   let missed : Array[String] = []
   for k in keys {
     if self.puts.contains(k) { continue }
+    if self.pending_replaces.contains(k) {
+      if older { missed.push(k) }
+      continue
+    }
     match self.read.get(k) {
       None => rest.push(k)
       Some(None) => if older { missed.push(k) }
@@ -1025,7 +1013,7 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
       None => older_md_keys(k)
     }
     for o in cand {
-      if !self.puts.contains(o) && !self.read.contains(o) { olders.push(o) }
+      if !self.puts.contains(o) && !self.pending_replaces.contains(o) && !self.read.contains(o) { olders.push(o) }
     }
   }
   if olders.length() == 0 {
@@ -1042,6 +1030,9 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
   self.drain_evicted()
   if self.puts.get(key).is_some() {
     return true
+  }
+  if self.pending_replaces.contains(key) {
+    return false
   }
   match self.read.get(key) {
     Some(found) => found.is_some()
@@ -1064,6 +1055,8 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
   for k in keys {
     if self.puts.get(k).is_some() {
       out.set(k, true)
+    } else if self.pending_replaces.contains(k) {
+      ()
     } else {
       match self.read.get(k) {
         Some(found) => if found.is_some() { out.set(k, true) }
@@ -1198,6 +1191,9 @@ fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String]
     Some(p) => return Some(p.resolve_json())
     None => ()
   }
+  if self.pending_replaces.contains(key) {
+    return None
+  }
   let found = match self.read.get(key) {
     Some(f) => f
     None => {
@@ -1280,8 +1276,9 @@ fn MdStore::flush_owned(
   page_limit : Int,
   byte_limit : Int,
   allow_evict : Bool = true,
+  already_drained : Bool = false,
 ) -> sql::SqlResult[Bool] {
-  self.drain_evicted()
+  if !already_drained { self.drain_evicted() }
   self.asked_later = false
   let do_evict = allow_evict && self.budget.evicting
   if !self.pending() && !do_evict {
@@ -1330,6 +1327,12 @@ fn MdStore::flush_owned(
   }
   for i in 0..<self.put_order.length() {
     self.puts.remove(self.put_order[i])
+  }
+  for pv in puts {
+    if pv.replaces is Some(r) {
+      self.pending_replaces.remove(r)
+      if !put_keys.contains(r) { self.read.remove(r) }
+    }
   }
   self.use_order = []
   self.touch_order = []
@@ -1468,6 +1471,7 @@ fn MdStore::flush_turn_with_budget(
     sql::SqlResult::Err(_) => {
       self.kept_there = kept_before
       self.read.clear()
+      self.pending_replaces.clear()
       self.budget.size = None
       self.budget.evicting = false
     }

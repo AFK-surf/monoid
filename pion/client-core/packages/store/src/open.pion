@@ -387,8 +387,7 @@ fn valid_card_questions_contexts(card : base_codec::Json) -> Option[Array[String
 
 /// Push trimmed `card.context` and valid `card.questions[].context` strings matching `views`
 /// `project_card` / `project_card_questions` so `chat:make` does not emit a second `sql_md_many`.
-fn push_card_context_words(out : Array[String], card : Option[base_codec::Json], hidden : Bool) -> Unit {
-  if hidden { return }
+fn push_card_context_words(out : Array[String], card : Option[base_codec::Json]) -> Unit {
   guard card is Some(base_codec::Json::Obj(fields)) else { return }
   let ctype = match base_codec::json_obj_get(fields, "type") {
     Some(base_codec::Json::Str(s)) => s
@@ -435,20 +434,21 @@ fn drawn_chat_words_i64(entries : Array[Entry], raw : Array[(Int64, base_codec::
     let e = entries[i]
     let en = raw[i].0
     if !e.shown() || deleted.contains(en) { continue }
+    let agent = e.author_kind == "agent"
+    let system = is_system_author(e.author_kind)
+    if !agent && !system { continue }
     let steps_opt = edits.get(en)
-    let mut card = base_codec::json_get(raw[i].1, "card")
-    if steps_opt is Some(steps) {
-      for s in steps {
-        if base_codec::json_get(s, "card") is Some(base_codec::Json::Obj(c)) {
-          card = Some(base_codec::Json::Obj(c))
+    if agent {
+      let mut card = base_codec::json_get(raw[i].1, "card")
+      if steps_opt is Some(steps) {
+        for s in steps {
+          if base_codec::json_get(s, "card") is Some(base_codec::Json::Obj(c)) {
+            card = Some(base_codec::Json::Obj(c))
+          }
         }
       }
+      push_card_context_words(out, card)
     }
-    let system = is_system_author(e.author_kind)
-    let hidden_card = system && base_codec::json_get(raw[i].1, "install") is Some(base_codec::Json::Obj(_))
-    push_card_context_words(out, card, hidden_card)
-    let agent = e.author_kind == "agent"
-    if !agent && !system { continue }
     let coded = base_codec::json_get(raw[i].1, "noticeCode") is Some(base_codec::Json::Obj(_))
     let (words, coded) = match steps_opt {
       Some(steps) => edited_words(e.text, coded, steps)

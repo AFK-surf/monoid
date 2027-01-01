@@ -46,10 +46,12 @@ fn MdStore::queue_md(self : MdStore, p : MdPut) -> Unit {
     None => ()
   }
   self.touches.remove(key)
+  self.pending_replaces.remove(key)
   match p.replaces {
-    Some(r) => {
+    Some(r) => if r != key {
       self.puts.remove(r)
-      self.read.set(r, None)
+      self.read.remove(r)
+      self.pending_replaces.set(r, true)
     }
     None => ()
   }
@@ -74,4 +76,25 @@ fn MdStore::sync_read_guard(self : MdStore) -> Bool {
   self.read.clear()
   let _ = self.read_guard.settle(self.db)
   true
+}
+
+/// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
+pub fn MdStore::clear(self : MdStore) -> Unit {
+  self.read.clear()
+  self.read_guard.clear()
+  self.pending_replaces.clear()
+  self.puts.clear()
+  self.put_order.clear()
+  self.touches.clear()
+  self.touch_order.clear()
+  self.opened_at.clear()
+  self.uses.clear()
+  self.use_order.clear()
+  self.key_memo.clear()
+  self.older_readings = None
+  self.older_readings_gen = -1L
+  self.budget.size = None
+  self.budget.evicting = false
+  self.budget.evicted.remove(self.station)
+  self.asked_later = false
 }
