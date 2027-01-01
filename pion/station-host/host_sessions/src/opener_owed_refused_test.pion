@@ -23,17 +23,22 @@ fn or_station(w : World, leader~ : String = "") -> OoStation {
 // A person stops turn `t1` of `c`.
 fn OoStation::stopping(self : OoStation) -> Unit {
   r2_seed_turn(self.db, "c", "t1", "cc", "input", 1000L)
+  if self.owner.active.get("c") is Some(prev) { prev.input.release(self.w) }
   self.owner.active.set("c", r2_make_run("cc", "t1", ["cc"]))
   self.owner.stopping.set("c", "t1")
 }
 
 // Its runner is gone at `at`, so it ends, as the actor has it: said nowhere of one that goes on after it.
 fn OoStation::ends_so(self : OoStation, at : Int64) -> Unit {
+  let prev = self.owner.active.get("c")
   let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
     let goes_on = self.owner.switching.contains("c") || self.owner.clearing.contains("c")
     let _ = self.owner.switching.remove("c")
     let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, say=!goes_on)
   })
+  if prev is Some(r) && r.turn == "t1" && (match self.owner.active.get("c") { Some(cur) => cur.turn != r.turn; None => true }) {
+    r.input.release(self.w)
+  }
 }
 
 // Both; `locked`: the store takes nothing of it.

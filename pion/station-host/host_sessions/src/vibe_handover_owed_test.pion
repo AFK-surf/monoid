@@ -151,7 +151,7 @@ test "vibe handover: what the store says of an end that Vibe was written stands,
   t.does("one read")
   let next = t.ends()
   sched_must(count_occurrences(next, "words of one") == 1, "nor is that write read by what is read of another: " + next)
-  t.a.close()
+  t.done()
   // (one that it lacks, and cannot say as the next process takes the turn up)
   let t = vh_turn(w, "stands-dark", 1)
   t.full = "owed"
@@ -163,7 +163,7 @@ test "vibe handover: what the store says of an end that Vibe was written stands,
   t.next(from)
   t.does("readable owed")
   sched_must(says(t, "one").starts_with("p2 1 " + t.names["one"] + " "), "it is noted once it can be: " + says(t, "one"))
-  t.a.close()
+  t.done()
 }
 
 test "vibe handover: an end that its leader did not read is told as new, unless the station was killed: that may have been read" (w : World) {
@@ -231,7 +231,7 @@ test "vibe handover: an end told again waits for its leader though that cannot b
     }
     let next = t.ends()
     sched_must(count_occurrences(next, "words of one") == 1, "locked " + locked.to_string() + ": told: " + next)
-    t.a.close()
+    t.done()
   }
 }
 
