@@ -254,18 +254,6 @@ fn prefs_moves_view_after_drain(req : protocol::CoreRequest) -> Bool {
   }
 }
 
-/// Returns `Some(true)` only when `otherWorkspaces` is explicitly readable and not `"off"`,
-/// `Some(false)` when `"off"`, and `None` on SQL read error (fail-open).
-fn read_other_workspaces_opt(sess : RuntimeSession) -> Option[Bool] {
-  match sess.core.current_prefs_doc() {
-    sql::SqlResult::Ok(prefs) => match base_codec::json_get(prefs, "otherWorkspaces") {
-      Some(base_codec::Json::Str("off")) => Some(false)
-      _ => Some(true)
-    }
-    sql::SqlResult::Err(_) => None
-  }
-}
-
 /// The drain of a `client.wake` told (to the primary's slot, or to every other account's: `tell_other_slots`): what
 /// the wake set going, every station's reconnect and probe, is no work of the message's own, so it is left to the wake
 /// after it (`core_pion.c` asks one as a message ends), run a task a step under its slice and the app's messages, the
@@ -350,8 +338,6 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => None
   }
   let is_focus_call = req is protocol::CoreRequest::Call(_, "client.focus", _, _)
-  let other_on_before : Option[Bool] = if is_focus_call { read_other_workspaces_opt(sess) } else { Some(true) }
-  let track_focus_stations = is_focus_call && other_on_before != Some(true)
   let classify_focus = is_focus_call && !quiet && slot_dev(sess).held.focus_turn_kind == ""
   let was_shown = classify_focus && match focus_was_shown {
     Some(w) => w
@@ -359,7 +345,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   let was_hidden = is_focus_call && !sess.core.attend_shown_now()
   let prev_focus_ws : Array[String] = if is_focus_call { sess.core.focus_workspaces() } else { [] }
-  let prev_focus_stations : Array[String] = if track_focus_stations { sess.core.focus_stations() } else { [] }
+  let prev_focus_stations : Array[String] = if is_focus_call { sess.core.focus_stations() } else { [] }
   let focus_win = match req {
     protocol::CoreRequest::Call(_, "client.focus", params, _) if classify_focus => sync::focus_window_id(params)
     _ => 0L
@@ -493,11 +479,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
     } else if call_name == "client.focus" && call_ok {
       let focus_ws_changed = sess.core.focus_workspaces() != prev_focus_ws
-      let other_on_after = if other_on_before == Some(true) { Some(true) } else { read_other_workspaces_opt(sess) }
-      let scope_focus_dial = other_on_after != Some(true)
-      let focus_stations_changed = track_focus_stations && !focus_ws_changed && sess.core.focus_stations() != prev_focus_stations
+      let focus_stations_changed = !focus_ws_changed && sess.core.focus_stations() != prev_focus_stations
       let waking_from_hidden = was_hidden && sess.core.attend_shown_now()
-      if (focus_ws_changed || focus_stations_changed) && scope_focus_dial {
+      if (focus_ws_changed || focus_stations_changed) && !sess.core.other_workspaces_on() {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)

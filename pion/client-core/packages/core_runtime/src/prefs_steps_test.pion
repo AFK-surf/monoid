@@ -212,7 +212,10 @@ fn pst_wal_session(name : String, dir : String, n_threads : Int) -> (Harness, sq
     Ok((_, true)) => panic("unexpected rebuilt db")
     Err(e) => panic("open_checked_account_db failed: " + e)
   }
-  let _ = db.exec("PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0")
+  match db.exec("PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("pragma exec failed: " + e.to_string())
+  }
   match db.all("PRAGMA page_size") {
     sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 4096, "page_size must be 4096")
     sql::SqlResult::Err(e) => panic("page_size check failed: " + e.to_string())
@@ -220,6 +223,21 @@ fn pst_wal_session(name : String, dir : String, n_threads : Int) -> (Harness, sq
   match db.all("PRAGMA mmap_size") {
     sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 0, "mmap_size must be 0")
     sql::SqlResult::Err(e) => panic("mmap_size check failed: " + e.to_string())
+  }
+  match db.all("PRAGMA journal_mode") {
+    sql::SqlResult::Ok(rs) => {
+      let jm = if rs.length() > 0 { sql::col_text(rs[0], 0) } else { "" }
+      pst_must(jm == "wal" || jm == "WAL", "journal_mode must be wal, got " + jm)
+    }
+    sql::SqlResult::Err(e) => panic("journal_mode check failed: " + e.to_string())
+  }
+  match db.all("PRAGMA synchronous") {
+    sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 1, "synchronous must be 1 (NORMAL)")
+    sql::SqlResult::Err(e) => panic("synchronous check failed: " + e.to_string())
+  }
+  match db.all("PRAGMA wal_autocheckpoint") {
+    sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 0, "wal_autocheckpoint must be 0")
+    sql::SqlResult::Err(e) => panic("wal_autocheckpoint check failed: " + e.to_string())
   }
   let sess = signed_in_db(h, db, false)
   let st1 = IT_WS1 + "/" + IT_ST1
