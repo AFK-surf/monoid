@@ -252,7 +252,32 @@ test "C5 P1-1: real telegram wasm outbound attachment staging sends multipart up
       d.run(inbox, stop, drained)
     })
 
-    let _ = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing getUpdates poll") }
+    let poll_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+    spawn(sc, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        if job.rpc_id == 0L {
+          let _ = poll_ch.send(job)
+          continue
+        }
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          if req.url.ends_with("/sendPhoto") || req.url.ends_with("/sendDocument") {
+            let mut ct = ""
+            for h in req.headers { if proto::ascii_lower(h.0) == "content-type" { ct = h.1 } }
+            let body_s = match req.body { Some(b) => b.to_bytes().to_string(); None => "" }
+            uploads.with_lock(fn(xs) { xs.push((req.url, ct, body_s)) })
+            let mid = next_mid.with_lock(fn(xs) { xs[0] = xs[0] + 1; xs[0] })
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":" + mid.to_string() + "}}"))
+          } else {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 404, [], "{\"ok\":false}"))
+          }
+        }
+        host_plugins::finish_async_http_job(job, replies, [].to_imm())
+      }
+      poll_ch.close()
+    })
+
+    let _ = match poll_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing getUpdates poll") }
     match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", "", None, [png_path], surface="plugin:" + C5_TG_ID) {
       Ok((mid, _)) => c5_ck(mid == "801", "empty-text png returned messageId 801, got " + mid)
       Err(e) => panic("empty-text png post failed: " + e)
@@ -264,6 +289,7 @@ test "C5 P1-1: real telegram wasm outbound attachment staging sends multipart up
 
     host_runtime::cancel(stop)
     inbox.nudge()
+    async_ch.close()
     c5_ck(drained.recv() == Some(C5_TG_ID), "tg driver drained")
   })
   plugin_connect_ended(run_key, run)
@@ -591,7 +617,35 @@ test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId 
       d.run(inbox, stop, drained)
     })
 
-    let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
+    let poll_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+    spawn(sc, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        if job.rpc_id == 0L {
+          let _ = poll_ch.send(job)
+          continue
+        }
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          let body_s = match req.body { Some(b) => b.to_bytes().to_string(); None => "" }
+          if req.url.ends_with("/sendMessage") {
+            let mid = next_mid.with_lock(fn(xs) { xs[0] = xs[0] + 1; xs[0] })
+            sent_msgs.with_lock(fn(xs) { xs.push((mid, body_s)) })
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":" + mid.to_string() + "}}"))
+          } else if req.url.ends_with("/editMessageReplyMarkup") {
+            edits.with_lock(fn(xs) { xs.push(body_s) })
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":true}"))
+          } else if req.url.ends_with("/answerCallbackQuery") || req.url.ends_with("/editMessageText") {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":true}"))
+          } else {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 404, [], "{\"ok\":false}"))
+          }
+        }
+        host_plugins::finish_async_http_job(job, replies, [].to_imm())
+      }
+      poll_ch.close()
+    })
+
+    let job0 = match poll_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
     let long_text = c5_repeat("word ", 800)
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"},{\"label\":\"No\"}]}"
     let posted_mid = match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", long_text, Some(card_json), [], surface="plugin:" + C5_TG_ID) {
@@ -639,6 +693,7 @@ test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId 
 
     host_runtime::cancel(stop)
     inbox.nudge()
+    async_ch.close()
     c5_ck(drained.recv() == Some(C5_TG_ID), "tg driver drained")
   })
   plugin_connect_ended(run_key, run)

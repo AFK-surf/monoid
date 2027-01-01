@@ -243,6 +243,10 @@ fn ask_bot_info(fx : sdk::Effects) -> Int64 {
 }
 
 fn send_message_step(fx : sdk::Effects) -> proto::InvokeResult {
+  if ST.tenant_token == "" {
+    let _ = ask_tenant_token(fx)
+    return fx.then("post_tok")
+  }
   // Upload any remaining attachments zero-copy first.
   if POST.att_idx < POST.atts.length() && POST.att_idx < FS_MAX_OUTBOUND_ATTS {
     let a = POST.atts[POST.att_idx]
@@ -330,11 +334,16 @@ fn send_message_step(fx : sdk::Effects) -> proto::InvokeResult {
 }
 
 fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
-  ST.base_url = fs_base_url(ctx.config)
-  ST.app_id = fs_trim(proto::jstr_or(ctx.config, "appId", ""))
+  let next_base = fs_base_url(ctx.config)
+  let next_app = fs_trim(proto::jstr_or(ctx.config, "appId", ""))
+  let keep_tok = ST.tenant_token != "" && ST.token_expire_ms > ctx.now_ms && ST.base_url == next_base && ST.app_id == next_app
+  ST.base_url = next_base
+  ST.app_id = next_app
   ST.bot_open_id = fs_trim(proto::jstr_or(ctx.config, "botOpenId", ""))
-  ST.tenant_token = ""
-  ST.token_expire_ms = 0L
+  if !keep_tok {
+    ST.tenant_token = ""
+    ST.token_expire_ms = 0L
+  }
   ST.ws_conn = 0L
   ST.connected = false
   ST.auth_stopped = false
