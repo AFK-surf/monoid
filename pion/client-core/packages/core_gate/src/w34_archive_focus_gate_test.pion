@@ -552,3 +552,131 @@ test "w34_client_focus_changing_zero_miss" (world : World) {
   psr.close()
   phys_test_gone(dir)
 }
+
+fn w41_seed_entries(db : sql::Sql, station : String, threads : Array[Int], count : Int) -> Unit {
+  let b = sql::Burst::new(db)
+  for th in threads {
+    for n in 1..<(count + 1) {
+      let ej = "{\"seq\":" + n.to_string() + ",\"thread\":" + th.to_string() + ",\"ts\":\"t" + n.to_string() +
+      "\",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"Wave 41 message " +
+      n.to_string() + " for thread " + th.to_string() + " " + perf_repeat_char("m", 120) +
+      "\",\"at\":" + (1790000000000L + n.to_int64()).to_string() + "}"
+      let _ = b.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[
+        base_codec::json_str(station), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(ej),
+      ])
+    }
+  }
+  let _ = b.commit()
+}
+
+test "w41_read_sub_fanout_wal_bench" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let pf = dir + "/w41_fanout.db"
+  let stf = match w34_build_db(pf, 2, 16) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let sts : Array[OptStation] = [OptStation::new(), OptStation::new()]
+  let (ps, core) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let ths : Array[Int] = []
+  for i in 0..<12 { ths.push(1000 + i) }
+  w41_seed_entries(core.db, "ws/s0", ths, 30)
+  let _ = core.db.run("UPDATE thread SET last = 30, read = 10, unread = 20 WHERE station = 'ws/s0' AND id = 1002", params=[])
+  let _ = core.db.run("UPDATE chat SET unread = 1 WHERE station = 'ws/s0' AND thread = 1002", params=[])
+  let _ = core.db.flush_soon()
+  let _ = ps.checkpoint_truncate()
+  core.set_spent_clock_us(Some(fn() -> Int64 { store::md_now_us() }))
+  core.start()
+
+  let wire = OptWire::new()
+  let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let _ = wire.sub(core, 2, "{\"topic\":\"chatListPluginData\",\"scope\":\"ws\"}", keyed=true)
+  let _ = wire.sub(core, 3, "{\"topic\":\"workspaceMarks\",\"scope\":\"ws\"}", keyed=true)
+  let _ = wire.sub(core, 4, "{\"topic\":\"chatRow\",\"station\":\"ws/s0\",\"session\":\"c-0-2\"}", keyed=true)
+  let _ = wire.sub(core, 5, "{\"topic\":\"chatRow\",\"station\":\"ws/s0\",\"session\":\"c-0-3\"}", keyed=true)
+  // 12 open chat subscriptions on ws/s0: 6 App-default {station, session} + 6 {station, thread}.
+  // Target is thread 1002 (c-0-2), subscribed as {station, session}.
+  for i in 0..<12 {
+    let sid = 100 + i
+    let th = 1000 + i
+    let sess = "c-0-" + i.to_string()
+    let topic = if i < 6 {
+      "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"" + sess + "\"}"
+    } else {
+      "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":" + th.to_string() + "}"
+    }
+    let _ = wire.sub(core, sid, topic, keyed=true)
+  }
+  let _ = core.rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  let make_us_0 = core.spent_part_us("chat.make")
+  let ans_us_0 = core.spent_part_us("chat.answer")
+  let chat_pushes = [0]
+  let target_pushed = [0]
+  let other_pushed = [0]
+  let row_target_pushed = [0]
+  let row_other_pushed = [0]
+  let chats_pushed = [0]
+  let wm_pushed = [0]
+  let sql_n = [0]
+  let chat_thread_sql = [0]
+  let chat_id_sess_sql = [0]
+  let entry_sql = [0]
+  let ans_calls = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    if q.contains("INDEXED BY chat_thread") { chat_thread_sql[0] += 1 }
+    if q.contains("SELECT id, session FROM chat INDEXED BY chat_thread") || q.contains("SELECT id FROM chat INDEXED BY chat_thread") { chat_id_sess_sql[0] += 1 }
+    if q.contains("FROM entry") { entry_sql[0] += 1 }
+  }, fn() -> Unit {
+    let _ = wire.call(core, 900, "chat.read", "{\"station\":\"ws/s0\",\"thread\":1002,\"n\":30}")
+    let _ = core.rt.run_ready()
+    let events = core.drain_pending_wire_events()
+    for ev in events {
+      let frame = opt_parse(ev.0, "w41_drain")
+      let id = opt_id(frame)
+      if id >= 100 && id < 112 {
+        chat_pushes[0] += 1
+        if id == 102 { target_pushed[0] += 1 } else { other_pushed[0] += 1 }
+      } else if id == 1 { chats_pushed[0] += 1 }
+      else if id == 3 { wm_pushed[0] += 1 }
+      else if id == 4 { row_target_pushed[0] += 1 }
+      else if id == 5 { row_other_pushed[0] += 1 }
+    }
+    ans_calls[0] = events.length()
+  })
+  let wall_us = store::md_now_us() - t0
+  let make_us = core.spent_part_us("chat.make") - make_us_0
+  let ans_us = core.spent_part_us("chat.answer") - ans_us_0
+  let steps = ps.take_vm_steps()
+  let read_ops = ps.read_ops()
+  let read_bytes = ps.read_bytes()
+  w34_say(
+    "W41A_WAL|chat_read_12subs|chat_pushes=" + chat_pushes[0].to_string() +
+    "|target=" + target_pushed[0].to_string() +
+    "|other=" + other_pushed[0].to_string() +
+    "|events=" + ans_calls[0].to_string() +
+    "|chats=" + chats_pushed[0].to_string() +
+    "|wm=" + wm_pushed[0].to_string() +
+    "|row_t=" + row_target_pushed[0].to_string() +
+    "|row_o=" + row_other_pushed[0].to_string() +
+    "|chat_make_us=" + make_us.to_string() +
+    "|chat_answer_us=" + ans_us.to_string() +
+    "|wall_us=" + wall_us.to_string() +
+    "|sql=" + sql_n[0].to_string() +
+    "|ct_sql=" + chat_thread_sql[0].to_string() +
+    "|cid_sql=" + chat_id_sess_sql[0].to_string() +
+    "|entry_sql=" + entry_sql[0].to_string() +
+    "|read_ops=" + read_ops.to_string() +
+    "|read_bytes=" + read_bytes.to_string() +
+    "|steps=" + steps.to_string()
+  )
+  let _ = sts[0].answer_next("PUT", "/threads/1002/read", 200, "{\"n\":30}")
+  let _ = core.rt.run_ready()
+  opt_must(chat_pushes[0] == 1 && target_pushed[0] == 1 && other_pushed[0] == 0, "expected exact 1 chat push on target 102, got total=" + chat_pushes[0].to_string() + " target=" + target_pushed[0].to_string() + " other=" + other_pushed[0].to_string())
+  opt_must(row_target_pushed[0] >= 1, "target chatRow 4 must be pushed")
+  opt_must(chats_pushed[0] >= 1, "chats must be pushed")
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}
